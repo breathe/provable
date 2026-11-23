@@ -4,6 +4,7 @@
 pub mod build;
 pub mod cache;
 pub mod check;
+pub mod gate;
 pub mod nix;
 pub mod roots;
 pub mod run;

@@ -37,10 +37,10 @@ only once it exists and is tested.
 | `provable-supervise` | Children as process groups (cgroup v2 on Linux, kqueue on macOS); a whole tree stopped and proven gone; every process journalled into its step. | Process groups: timeout, interrupt, strays; macOS follows processes out of the group (best effort) |
 | `provable-trust` | Authority catalogue, `acquire`, routes, audit. | Planned |
 | `provable-broker` | The credential broker daemon (separate small binary, own system user). | Planned |
-| `provable-verdict` | Keys, the verdict store, targets, the gate, explain. | Keys, passes, explain |
+| `provable-verdict` | Keys, the verdict store, targets, the gate, explain. | Keys, passes, explain; targets and the gate are in `provable-cli` (`provable gate`) |
 | `provable-build` | Catalogue entries built at a commit, pushed to a binary cache and read back; build records; locks. | First slice, in `provable-cli` (`provable build`): entries, revision check, local cache, read-back, lock |
 | `provable-promote` | `land`, `check`, `deploy`, `qualify`, `publish`; switching through a plugin. | Planned |
-| `provable-cli` | The one `provable` binary. | `check`, `run`, `shell-env`, `build` |
+| `provable-cli` | The one `provable` binary. | `check`, `run`, `shell-env`, `build`, `gate` |
 
 Later, designed for now so they need no record changes:
 - `provable-graph`: steps as a dependency graph with a parallelism bound. Until it has a
@@ -271,11 +271,12 @@ command's status.
 
 ## Builds
 
-The plan for `provable-build`. The first slice is built, as `provable build` (see
-[docs/reference.md](reference.md)): declared entries, the revision check, a local binary
-cache with read-back, and the lock per commit and system. Not yet built: the gate, the
-per-deployment stamp, roots for locks, recording which machine built a path, and caches
-that need credentials.
+The plan for `provable-build`. Built (see [docs/reference.md](reference.md)): `provable
+build` (declared entries, the revision check, a local binary cache with read-back, the lock
+per commit and system) and `provable gate` (targets, judged at a commit from passes and the
+cache, with an admission record and the lock). Not yet built: the per-deployment stamp,
+roots for locks, recording which machine built a path, caches that need credentials, and
+reading passes made on other machines (the gate reads this machine's state folder).
 
 `provable build` takes its snapshot by copying the source to the store once (`nix flake
 prefetch` of the reference Nix resolves the directory to, so only tracked files), and both

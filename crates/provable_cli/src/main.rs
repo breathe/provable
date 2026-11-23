@@ -5,16 +5,19 @@
 //! provable run [--flake DIR] [--cache DIR] CHECK [-- COMMAND ...]
 //! provable shell-env [--flake DIR] [--cache DIR] [SHELL]
 //! provable build [--flake DIR] [--state DIR] [--signing-key FILE] [ENTRY ...]
+//! provable gate [--flake DIR] [--state DIR] [--rev COMMIT] TARGET
 //! ```
 //!
 //! `check` exits 0 when every check Succeeded or was Reused, 1 when any did not, 2 when the
 //! checks could not be run at all, 130 when it was interrupted. `run` exits with the command's status, or 2 when it could
 //! not start. `shell-env` exits 0, or 2 when the shell cannot be used. `build` exits as
-//! `check` does, for its entries.
+//! `check` does, for its entries. `gate` exits 0 when the commit is admitted, 1 when it is
+//! refused, 2 when it could not be judged.
 
 use provable_cli::build::{BuildOptions, LockOutcome, build};
 use provable_cli::cache::{CacheConfig, DEFAULT_BUDGET};
 use provable_cli::check::{Options, Report, check};
+use provable_cli::gate::{GateOptions, gate};
 use provable_cli::nix::{Nix, NixCli};
 use provable_cli::run::{RunOptions, SHELL_VARIABLE, prepare_run, shell_env, stale_shell, start};
 use std::path::PathBuf;
@@ -24,11 +27,13 @@ const USAGE: &str = "usage: provable check [--flake DIR] [--state DIR] [--cache 
        provable run [--flake DIR] [--cache DIR] CHECK [-- COMMAND ...]
        provable shell-env [--flake DIR] [--cache DIR] [SHELL]
        provable build [--flake DIR] [--state DIR] [--signing-key FILE] [ENTRY ...]
+       provable gate [--flake DIR] [--state DIR] [--rev COMMIT] TARGET
        provable --help";
 
 enum Request {
     Check(Options),
     Build(BuildOptions),
+    Gate(GateOptions),
     Run(RunOptions),
     ShellEnv {
         flake: PathBuf,
@@ -39,23 +44,24 @@ enum Request {
 
 fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
     let command = match args.next() {
-        Some(c) if matches!(c.as_str(), "check" | "build" | "run" | "shell-env") => c,
+        Some(c) if matches!(c.as_str(), "check" | "build" | "gate" | "run" | "shell-env") => c,
         Some(c) if c == "-h" || c == "--help" => return Err(USAGE.into()),
         None => return Err(USAGE.into()),
         Some(other) => return Err(format!("unknown command {other:?}\n{USAGE}")),
     };
     let (mut flake, mut state, mut words, mut rest) = (PathBuf::from("."), None, vec![], vec![]);
-    let (mut cache_root, mut budget, mut signing_key) = (None, DEFAULT_BUDGET, None);
+    let (mut cache_root, mut budget, mut signing_key, mut rev) = (None, DEFAULT_BUDGET, None, None);
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--flake" => flake = args.next().ok_or("--flake needs a directory")?.into(),
-            "--state" if command == "check" || command == "build" => {
+            "--state" if matches!(command.as_str(), "check" | "build" | "gate") => {
                 state = Some(PathBuf::from(args.next().ok_or("--state needs a directory")?))
             }
             "--signing-key" if command == "build" => {
                 signing_key = Some(PathBuf::from(args.next().ok_or("--signing-key needs a file")?))
             }
-            "--cache" if command != "build" => {
+            "--rev" if command == "gate" => rev = Some(args.next().ok_or("--rev needs a commit")?),
+            "--cache" if matches!(command.as_str(), "check" | "run" | "shell-env") => {
                 cache_root = Some(PathBuf::from(args.next().ok_or("--cache needs a directory")?))
             }
             "--cache-budget" if command == "check" => {
@@ -96,6 +102,15 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
                 signing_key,
             }))
         }
+        "gate" => match <[String; 1]>::try_from(words) {
+            Ok([target]) => Ok(Request::Gate(GateOptions {
+                state: state.unwrap_or_else(|| flake.join(".provable")),
+                flake,
+                target,
+                commit: rev,
+            })),
+            Err(_) => Err(format!("provable gate takes one target\n{USAGE}")),
+        },
         "run" => match <[String; 1]>::try_from(words) {
             Ok([check]) => Ok(Request::Run(RunOptions {
                 flake,
@@ -234,6 +249,61 @@ fn main() -> ExitCode {
             }
             Err(message) => {
                 eprintln!("provable build: {message}");
+                ExitCode::from(2)
+            }
+        },
+        Request::Gate(options) => match gate(&NixCli, &options) {
+            Ok(report) => {
+                let admission = &report.admission;
+                println!(
+                    "provable gate: {} at {}: {}",
+                    admission.target,
+                    admission.commit,
+                    if admission.admitted { "admitted" } else { "refused" }
+                );
+                let width = admission
+                    .requirements
+                    .iter()
+                    .map(|r| r.kind.len() + r.system.len() + r.name.len() + 2)
+                    .max()
+                    .unwrap_or(0);
+                for requirement in &admission.requirements {
+                    let name = format!("{} {}/{}", requirement.kind, requirement.system, requirement.name);
+                    let state = if requirement.met { "met" } else { "not met" };
+                    let detail = requirement
+                        .evidence
+                        .as_deref()
+                        .or(requirement.why.as_deref())
+                        .unwrap_or("");
+                    println!("  {name:width$}  {state:7}  {detail}");
+                }
+                for (system, lock) in &report.locks {
+                    match lock {
+                        LockOutcome::Written(name) => {
+                            println!(
+                                "lock {system}: {} (written)",
+                                options.state.join(name.as_str()).display()
+                            )
+                        }
+                        LockOutcome::Confirmed(name) => {
+                            println!(
+                                "lock {system}: {} (already there)",
+                                options.state.join(name.as_str()).display()
+                            )
+                        }
+                        LockOutcome::Conflict(why) => println!("lock {system}: refused, {why}"),
+                        _ => println!("lock {system}: none, not every declared entry is in the binary cache"),
+                    }
+                }
+                println!("record: {}", options.state.join(report.record.as_str()).display());
+                if admission.admitted {
+                    ExitCode::SUCCESS
+                } else {
+                    ExitCode::from(1)
+                }
+            }
+            Err(message) => {
+                eprintln!("provable gate: {message}");
                 ExitCode::from(2)
             }
         },

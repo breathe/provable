@@ -161,35 +161,46 @@ pub fn build(nix: &dyn Nix, options: &BuildOptions) -> Result<BuildReport, Strin
     let lock = match revision {
         None => LockOutcome::NotACommit { dirty_revision },
         Some(_) if !report.all_passed() || !options.only.is_empty() => LockOutcome::Incomplete,
-        Some(commit) => {
-            let lock = Lock {
-                commit: commit.clone(),
-                system: system.clone(),
-                source,
-                binary_cache: cache.url.clone(),
-                entries: entries
-                    .iter()
-                    .map(|e| {
-                        let locked = LockedEntry {
-                            drv: e.drv.clone(),
-                            outputs: e.outputs.clone(),
-                        };
-                        (e.name.clone(), locked)
-                    })
-                    .collect(),
-            };
-            let name = Name::new(format!("locks/{commit}/{system}.json")).map_err(|e| e.to_string())?;
-            match provable_records::create(&store, &name, &lock) {
-                Ok(Created::New) => LockOutcome::Written(name),
-                Ok(Created::Confirmed) => LockOutcome::Confirmed(name),
-                Err(provable_records::Error::Conflict { .. }) => LockOutcome::Conflict(format!(
-                    "{name} already holds another lock for commit {commit}: the same commit evaluated to other paths"
-                )),
-                Err(error) => return Err(format!("{name}: {error}")),
-            }
-        }
+        Some(commit) => write_lock(&store, &commit, &system, &source, &cache.url, &entries)?,
     };
     Ok(BuildReport { report, lock })
+}
+
+/// Write the lock of `entries` for `commit` and `system`, or confirm the same one; another
+/// lock already there is a conflict, never overwritten.
+pub fn write_lock(
+    store: &dyn Store,
+    commit: &str,
+    system: &str,
+    source: &str,
+    binary_cache: &str,
+    entries: &[Entry],
+) -> Result<LockOutcome, String> {
+    let lock = Lock {
+        commit: commit.into(),
+        system: system.into(),
+        source: source.into(),
+        binary_cache: binary_cache.into(),
+        entries: entries
+            .iter()
+            .map(|e| {
+                let locked = LockedEntry {
+                    drv: e.drv.clone(),
+                    outputs: e.outputs.clone(),
+                };
+                (e.name.clone(), locked)
+            })
+            .collect(),
+    };
+    let name = Name::new(format!("locks/{commit}/{system}.json")).map_err(|e| e.to_string())?;
+    match provable_records::create(store, &name, &lock) {
+        Ok(Created::New) => Ok(LockOutcome::Written(name)),
+        Ok(Created::Confirmed) => Ok(LockOutcome::Confirmed(name)),
+        Err(provable_records::Error::Conflict { .. }) => Ok(LockOutcome::Conflict(format!(
+            "{name} already holds another lock for commit {commit}: the same commit evaluated to other paths"
+        ))),
+        Err(error) => Err(format!("{name}: {error}")),
+    }
 }
 
 fn one(

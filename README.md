@@ -9,8 +9,8 @@ Provable builds, tests and deploys with Nix: every result carries its evidence.
   qualified before it.
 - Every credential is named, minted through one declared route, and audited at each use.
 
-Early work: today there are `provable check`, `provable run`, `provable shell-env` and
-`provable build`.
+Early work: today there are `provable check`, `provable run`, `provable shell-env`,
+`provable build` and `provable gate`.
 [docs/reference.md](docs/reference.md) lists every option, environment variable, flake
 attribute and file. [docs/design.md](docs/design.md) is the target,
 and its crate table says what exists.
@@ -109,6 +109,20 @@ rebuilds nothing. At a clean commit it writes a lock: each entry's exact store p
 A `file://` cache needs an absolute path to a folder you can write. On macOS that is not
 under `/` (the system volume is read-only and has no `/srv`): use a folder in your home or
 on another volume.
+
+## provable gate
+
+A target names what a commit must meet:
+
+```nix
+provable.targets.main = { checks.${system} = [ "tests" ]; builds.${system} = [ "app" ]; };
+```
+
+`provable gate main` judges the repository's HEAD (or `--rev COMMIT`) from evidence alone:
+each check's pass under the key it has at that commit, and each build held in the binary
+cache. It runs and builds nothing, so work checked and built before it was committed counts
+for the commit that holds exactly that work. A refusal says which check lacks a pass and
+which files changed; every judgement is recorded under `.provable/admissions/`.
 
 ## Development
 

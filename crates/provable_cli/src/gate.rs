@@ -1,0 +1,253 @@
+//! `provable gate`: whether a commit meets a target, read from evidence, running and building
+//! nothing.
+//!
+//! The gate evaluates the flake at the commit and looks up what that evaluation names: each
+//! required check's pass by its key, each required build's outputs in the binary cache. Keys
+//! and output paths are content, so evidence made earlier from identical content counts,
+//! from an uncommitted tree or not. A check with no pass is explained (which key field, which
+//! files differ from its nearest pass). The answer is an admission record; when the cache
+//! holds every declared entry of a system, the commit's lock is written or confirmed from the
+//! same evaluation.
+
+use crate::build::{LockOutcome, write_lock};
+use crate::check::run_id;
+use crate::nix::{Nix, at_commit};
+use provable_records::{DirectoryStore, Name, Schema};
+use provable_steps::timestamp;
+use provable_verdict::{KeyInputs, explain, find_pass, pass_name};
+use serde::Serialize;
+use std::fs;
+use std::path::PathBuf;
+use std::time::SystemTime;
+
+pub struct GateOptions {
+    pub flake: PathBuf,
+    /// Where passes are read and admissions and locks written.
+    pub state: PathBuf,
+    pub target: String,
+    /// The commit to admit; the repository's HEAD when unset.
+    pub commit: Option<String>,
+}
+
+/// One thing a target requires, and whether the commit meets it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Requirement {
+    /// `check` or `build`.
+    pub kind: &'static str,
+    pub system: String,
+    pub name: String,
+    pub met: bool,
+    /// What it stands on: a pass, or the binary cache holding the outputs, signed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub evidence: Option<String>,
+    /// Why it is not met.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
+}
+
+/// The gate's answer for one target and commit.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Admission {
+    pub target: String,
+    pub commit: String,
+    /// The flake reference evaluated.
+    pub evaluated: String,
+    pub run: String,
+    pub at: String,
+    pub admitted: bool,
+    pub requirements: Vec<Requirement>,
+}
+
+impl Schema for Admission {
+    const SCHEMA: &'static str = "provable.admission.v1";
+}
+
+#[derive(Debug)]
+pub struct GateReport {
+    pub admission: Admission,
+    pub record: Name,
+    /// The lock of each system whose declared entries the cache holds, or why there is none.
+    pub locks: Vec<(String, LockOutcome)>,
+}
+
+pub fn gate(nix: &dyn Nix, options: &GateOptions) -> Result<GateReport, String> {
+    let resolved = nix.resolve(&options.flake)?;
+    let commit = match (&options.commit, &resolved.head) {
+        (Some(commit), _) => commit.clone(),
+        (None, Some(head)) => head.clone(),
+        (None, None) => {
+            return Err(format!(
+                "{} is not in a Git repository, so it has no commit to admit",
+                options.flake.display()
+            ));
+        }
+    };
+    if !resolved.reference.starts_with("git+") {
+        return Err(format!(
+            "{} is not in a Git repository ({}), so it has no commit to admit",
+            options.flake.display(),
+            resolved.reference
+        ));
+    }
+    let at = at_commit(&resolved.reference, &commit);
+    let targets = nix.targets(&at)?;
+    let Some(target) = targets.get(&options.target) else {
+        let known: Vec<_> = targets.keys().collect();
+        return Err(format!(
+            "no target named {:?} at {commit}; the flake declares {known:?}",
+            options.target
+        ));
+    };
+    let segment = |what: &str, text: &str| {
+        if text.contains('/') || Name::new(text).is_err() {
+            Err(format!("{what} {text:?} cannot name a record"))
+        } else {
+            Ok(())
+        }
+    };
+    segment("target", &options.target)?;
+    segment("commit", &commit)?;
+
+    fs::create_dir_all(&options.state).map_err(|e| format!("{}: {e}", options.state.display()))?;
+    let state = options
+        .state
+        .canonicalize()
+        .map_err(|e| format!("{}: {e}", options.state.display()))?;
+    let ignore = state.join(".gitignore");
+    if !ignore.exists() {
+        fs::write(&ignore, "*\n").map_err(|e| format!("{}: {e}", ignore.display()))?;
+    }
+    let store = DirectoryStore::new(&state);
+
+    let mut requirements = vec![];
+    for (system, names) in &target.checks {
+        let specs = nix.checks_at(&at, system)?;
+        for name in names {
+            let mut requirement = Requirement {
+                kind: "check",
+                system: system.clone(),
+                name: name.clone(),
+                met: false,
+                evidence: None,
+                why: None,
+            };
+            let Some(spec) = specs.iter().find(|s| &s.name == name) else {
+                requirement.why = Some(format!("no check {name:?} is declared for {system} at {commit}"));
+                requirements.push(requirement);
+                continue;
+            };
+            let key_inputs = KeyInputs {
+                check: spec.name.clone(),
+                system: system.clone(),
+                command: spec.command.clone(),
+                inputs: spec.inputs.clone(),
+                shell: spec.shell.as_ref().map(|s| s.path.clone()),
+            };
+            let key = match key_inputs.key(nix.store()) {
+                Ok(key) => key,
+                Err(error) => {
+                    requirement.why = Some(format!("it cannot be keyed: {error}"));
+                    requirements.push(requirement);
+                    continue;
+                }
+            };
+            match find_pass(&store, &key) {
+                Ok(Some(pass)) => {
+                    requirement.met = true;
+                    requirement.evidence = Some(format!("{} (run {})", pass_name(&key), pass.run));
+                }
+                Ok(None) => {
+                    requirement.why = Some(match explain(&store, &key_inputs) {
+                        Ok(reuse) => format!("no pass under its key; {}", reuse.summary()),
+                        Err(error) => format!("no pass under its key {key}; earlier passes unreadable: {error}"),
+                    });
+                }
+                Err(error) => requirement.why = Some(format!("its pass cannot be read: {error}")),
+            }
+            requirements.push(requirement);
+        }
+    }
+
+    let mut locks = vec![];
+    for (system, names) in &target.builds {
+        let builds = nix.builds(&at, system)?;
+        let Some(cache) = &builds.binary_cache else {
+            for name in names {
+                requirements.push(Requirement {
+                    kind: "build",
+                    system: system.clone(),
+                    name: name.clone(),
+                    met: false,
+                    evidence: None,
+                    why: Some("the flake declares no provable.binaryCache".into()),
+                });
+            }
+            continue;
+        };
+        // Every declared entry is looked at, so the lock can be written when all are held.
+        let mut held = std::collections::BTreeMap::new();
+        for entry in &builds.entries {
+            let outputs: Vec<String> = entry.outputs.values().cloned().collect();
+            let status = if entry.drv != entry.drv_without_revision {
+                Err("it reads the flake's revision or time".to_owned())
+            } else {
+                match nix.cache_missing(&cache.url, &outputs) {
+                    Err(error) => Err(format!("the binary cache could not be asked: {error}")),
+                    Ok(missing) if !missing.is_empty() => Err(format!(
+                        "the binary cache {} lacks {missing:?}; run provable build",
+                        cache.url
+                    )),
+                    Ok(_) => nix
+                        .read_back(&cache.url, &cache.public_keys, &outputs)
+                        .map_err(|error| format!("the binary cache's copy does not verify: {error}")),
+                }
+            };
+            held.insert(entry.name.clone(), status);
+        }
+        for name in names {
+            let (met, evidence, why) = match held.get(name) {
+                None => (
+                    false,
+                    None,
+                    Some(format!("no build entry {name:?} is declared for {system} at {commit}")),
+                ),
+                Some(Ok(())) => (true, Some(format!("{} holds it, signed", cache.url)), None),
+                Some(Err(why)) => (false, None, Some(why.clone())),
+            };
+            requirements.push(Requirement {
+                kind: "build",
+                system: system.clone(),
+                name: name.clone(),
+                met,
+                evidence,
+                why,
+            });
+        }
+        let lock = if held.values().all(Result::is_ok) {
+            write_lock(&store, &commit, system, &builds.source, &cache.url, &builds.entries)?
+        } else {
+            LockOutcome::Incomplete
+        };
+        locks.push((system.clone(), lock));
+    }
+
+    let run = run_id(SystemTime::now());
+    let admitted =
+        requirements.iter().all(|r| r.met) && !locks.iter().any(|(_, lock)| matches!(lock, LockOutcome::Conflict(_)));
+    let admission = Admission {
+        target: options.target.clone(),
+        commit: commit.clone(),
+        evaluated: at,
+        run: run.clone(),
+        at: timestamp(SystemTime::now()),
+        admitted,
+        requirements,
+    };
+    let record = Name::new(format!("admissions/{}/{commit}/{run}.json", options.target)).map_err(|e| e.to_string())?;
+    provable_records::create(&store, &record, &admission).map_err(|e| format!("{record}: {e}"))?;
+    Ok(GateReport {
+        admission,
+        record,
+        locks,
+    })
+}

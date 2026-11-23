@@ -60,6 +60,26 @@ lock is written, or confirmed if the same one is there; a different one for that
 refused. Exit status: 0 when every entry `Succeeded` or was `Reused` and no lock was
 refused, 1 otherwise, 2 when the entries could not be evaluated or the options are wrong.
 
+### `provable gate [--flake DIR] [--state DIR] [--rev COMMIT] TARGET`
+
+Judges whether a commit meets a target, from evidence alone: it evaluates the flake at the
+commit and runs and builds nothing.
+
+| Option | Default | Meaning |
+|---|---|---|
+| `--flake DIR` | `.` | The flake, in a Git repository. |
+| `--state DIR` | `<flake>/.provable` | Where passes are read and admissions and locks written. |
+| `--rev COMMIT` | the repository's HEAD | The commit to judge. |
+| `TARGET` | | A name in `provable.targets`. |
+
+A required check is met by a pass under the key it has at the commit, whenever and from
+whatever tree that pass was made; otherwise the reason says which key field and which files
+differ from its nearest pass. A required build is met when the binary cache holds its
+outputs, every path signed by a declared key; an entry that reads the revision is not.
+When the cache holds every declared entry of a system, the commit's lock is written or
+confirmed, as `build` writes it. Exit status: 0 admitted, 1 refused, 2 when the commit could
+not be judged (not a Git repository, an unknown target, an evaluation error).
+
 `-h` and `--help` print the usage of every command.
 
 ## Environment variables
@@ -118,6 +138,13 @@ not starting with `.`:
 | `provable.binaryCache.url` | for `build` | The Nix store URL entries are pushed to and read back from, for example `file:///path/to/nix-cache` (an absolute path to a writable folder; on macOS not under `/`, which is read-only). |
 | `provable.binaryCache.publicKeys` | for `build` | Public keys (`name:base64`); every path read back must be signed by one of them. |
 
+### Targets
+
+| Attribute | Required | Meaning |
+|---|---|---|
+| `provable.targets.<name>.checks.<system>` | no | Check names that must have passed at the commit, on that system. |
+| `provable.targets.<name>.builds.<system>` | no | Build entries the binary cache must hold for the commit, on that system. |
+
 ## Files
 
 | Path | Written by | Meaning |
@@ -126,8 +153,9 @@ not starting with `.`:
 | `<state>/runs/<run>/steps/NN_<check>.json` | `check` | One step record per check, reached or not (`provable.step.v1`). |
 | `<state>/runs/<run>/logs/<check>.log` | `check` | The command's standard output and error. |
 | `<state>/runs/<run>/steps/NN_<entry>.json` | `build` | One step record per build entry (`provable.step.v1`, kind `build`, keyed by its derivation). |
-| `<state>/locks/<commit>/<system>.json` | `build` | The lock (`provable.lock.v1`): for one commit and system, each entry's derivation and output paths, the source's store path and the binary cache. Created once; the same lock again is confirmed. |
-| `<state>/.gitignore` | `check`, `build` | `*`, so the state folder is never source. |
+| `<state>/admissions/<target>/<commit>/<run>.json` | `gate` | The gate's answer (`provable.admission.v1`): the commit, the reference evaluated, whether it was admitted, and each requirement with its evidence or why it is not met. One per judgement, never overwritten. |
+| `<state>/locks/<commit>/<system>.json` | `build`, `gate` | The lock (`provable.lock.v1`): for one commit and system, each entry's derivation and output paths, the source's store path and the binary cache. Created once; the same lock again is confirmed. |
+| `<state>/.gitignore` | `check`, `build`, `gate` | `*`, so the state folder is never source. |
 | `<cache>/<check>-<shell hash>/` | `check`, `run` | A slot: `lock`, `used` (last use), `tree/` (the kept inputs) and `cache/<VARIABLE>/`. Removed whole by the budget. |
 | `<cache>/roots/shell-<hash>/` | `shell-env` | Holds a development shell's environment from Nix's garbage collection: `shell` (a Nix profile) and its one generation `shell-<n>-link`, which Nix registers as a root. `<hash>` names the flake's absolute path and the shell attribute. `used` is its last use. |
 | `<cache>/roots/check-<check>-<hash>/` | `check`, `run` | Holds a check's shell the same way (`shell`), and after a pass its inputs and programs (`pass-<run>`, `pass-<run>-1`, …); the previous pass's links are removed. `<hash>` names the flake's absolute path. |

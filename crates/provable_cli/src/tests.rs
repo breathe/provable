@@ -1125,7 +1125,7 @@ fn the_reference_names_every_option_variable_and_attribute() {
     // The build attributes the evaluation reads are the rows of the Builds table.
     let builds = &nix[nix.find("const BUILDS").unwrap()..];
     let builds = &builds[..builds.find("\"#;").unwrap()];
-    let table = &reference[reference.find("### Builds").unwrap()..reference.find("## Files").unwrap()];
+    let table = &reference[reference.find("### Builds").unwrap()..reference.find("### Targets").unwrap()];
     let rows: Vec<&str> = table
         .lines()
         .filter_map(|l| l.strip_prefix("| `"))
@@ -1141,6 +1141,25 @@ fn the_reference_names_every_option_variable_and_attribute() {
     );
     assert!(builds.contains(".builds.${system}") && builds.contains("provable.binaryCache"));
     assert!(nix.contains("pub url: String") && nix.contains("rename = \"publicKeys\""));
+
+    // A target's attributes are the fields of nix::Target, read from provable.targets.
+    let table = &reference[reference.find("### Targets").unwrap()..reference.find("## Files").unwrap()];
+    let rows: Vec<&str> = table
+        .lines()
+        .filter_map(|l| l.strip_prefix("| `"))
+        .filter_map(|l| l.split('`').next())
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            "provable.targets.<name>.checks.<system>",
+            "provable.targets.<name>.builds.<system>"
+        ]
+    );
+    let target = &nix[nix.find("pub struct Target").unwrap()..];
+    let target = &target[..target.find('}').unwrap()];
+    assert!(target.contains("pub checks:") && target.contains("pub builds:"));
+    assert!(nix.contains("p.targets or { }"));
 }
 
 /// A pass holds its inputs and programs by a root, a newer pass replaces it, a failure leaves
@@ -1564,4 +1583,242 @@ fn real_nix_builds_pushes_reads_back_and_locks_a_commit() {
     let untrusted = build(&NixCli, &options).unwrap();
     let record = &untrusted.report.outcomes[0].record;
     assert_eq!(record.cause.as_ref().unwrap().code, "read_back_failed", "{record:#?}");
+}
+
+/// The gate evaluates at the commit, runs nothing, and admits only on evidence: a pass under
+/// each required check's key and each required build held in the binary cache. A refusal
+/// says why, and every answer is recorded; the lock comes from the same evaluation.
+#[test]
+fn the_gate_admits_a_commit_on_evidence_alone() {
+    use crate::build::LockOutcome;
+    use crate::gate::{GateOptions, gate};
+    let store = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let src = store.path().join("src");
+    fs::create_dir(&src).unwrap();
+    fs::write(src.join("a.txt"), "one").unwrap();
+    let pass = script(store.path(), "pass", "exit 0");
+    let nix = FakeNix::new(store.path(), vec![spec("unit", &pass, &src)]);
+    *nix.head.borrow_mut() = Some("c0ffee".into());
+    let target = crate::nix::Target {
+        checks: [("test-system".to_owned(), vec!["unit".to_owned()])].into(),
+        builds: [("test-system".to_owned(), vec!["app".to_owned()])].into(),
+    };
+    nix.targets.borrow_mut().insert("main".into(), target);
+    *nix.builds.borrow_mut() = Some(builds(Some("c0ffee"), vec![entry("app", false)]));
+    let mut options = GateOptions {
+        flake: PathBuf::from("."),
+        state: state.path().into(),
+        target: "main".into(),
+        commit: None,
+    };
+    let why = |report: &crate::gate::GateReport, name: &str| {
+        let r = report.admission.requirements.iter().find(|r| r.name == name).unwrap();
+        (r.met, r.why.clone().unwrap_or_default())
+    };
+
+    // Nothing has run and nothing is cached: refused, saying why, and recorded.
+    let first = gate(&nix, &options).unwrap();
+    assert!(!first.admission.admitted);
+    assert!(
+        nix.evaluated_at
+            .borrow()
+            .iter()
+            .all(|r| r == "git+file:///flake?rev=c0ffee")
+    );
+    let (met, reason) = why(&first, "unit");
+    assert!(!met && reason.contains("no pass"), "{reason}");
+    let (met, reason) = why(&first, "app");
+    assert!(!met && reason.contains("provable build"), "{reason}");
+    assert_eq!(first.locks, [("test-system".to_owned(), LockOutcome::Incomplete)]);
+    let recorded: serde_json::Value =
+        serde_json::from_slice(&fs::read(state.path().join(first.record.as_str())).unwrap()).unwrap();
+    assert_eq!(recorded["schema"], "provable.admission.v1");
+    assert_eq!(recorded["admitted"], false);
+    assert!(
+        nix.realised.borrow().is_empty() && nix.built.borrow().is_empty(),
+        "the gate runs nothing"
+    );
+
+    // The check passes and the build is in the cache: admitted, and the lock written.
+    let checked = check(
+        &nix,
+        &Options {
+            flake: PathBuf::from("."),
+            state: state.path().into(),
+            only: vec![],
+            cache: no_cache(),
+            interrupted: Default::default(),
+        },
+    )
+    .unwrap();
+    assert!(checked.all_passed());
+    nix.cached.borrow_mut().insert("/nix/store/app".into());
+    let second = gate(&nix, &options).unwrap();
+    assert!(second.admission.admitted, "{:#?}", second.admission);
+    assert!(
+        matches!(second.locks[0].1, LockOutcome::Written(_)),
+        "{:?}",
+        second.locks
+    );
+
+    // Another commit whose inputs changed: refused, naming the changed file.
+    let src2 = store.path().join("src2");
+    fs::create_dir(&src2).unwrap();
+    fs::write(src2.join("a.txt"), "two").unwrap();
+    *nix.specs.borrow_mut() = vec![spec("unit", &pass, &src2)];
+    options.commit = Some("beef".into());
+    let third = gate(&nix, &options).unwrap();
+    assert!(!third.admission.admitted);
+    assert_eq!(nix.evaluated_at.borrow().last().unwrap(), "git+file:///flake?rev=beef");
+    let (met, reason) = why(&third, "unit");
+    assert!(!met && reason.contains("a.txt"), "{reason}");
+
+    // An unknown target, and a flake with no commit, are refused before anything is read.
+    options.target = "nope".into();
+    assert!(gate(&nix, &options).unwrap_err().contains("no target named"));
+    options.target = "main".into();
+    options.commit = None;
+    *nix.head.borrow_mut() = None;
+    assert!(gate(&nix, &options).unwrap_err().contains("Git"));
+}
+
+/// Real Nix, the property the gate exists for: a check and a build made from uncommitted
+/// work count for the commit that holds exactly that work, with nothing run again; a commit
+/// that changes what the check reads is refused, naming the file.
+#[test]
+fn real_nix_gate_admits_a_commit_from_work_done_before_it() {
+    use crate::build::{BuildOptions, LockOutcome, build};
+    use crate::gate::{GateOptions, gate};
+    let repo = tempfile::tempdir().unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let secret = run_in(repo.path(), "nix", &["key", "generate-secret", "--key-name", "test-1"]);
+    let key = state.path().join("signing.key");
+    fs::write(&key, &secret).unwrap();
+    let public = {
+        let mut child = std::process::Command::new("nix")
+            .args(["key", "convert-secret-to-public"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        std::io::Write::write_all(&mut child.stdin.take().unwrap(), secret.as_bytes()).unwrap();
+        String::from_utf8(child.wait_with_output().unwrap().stdout)
+            .unwrap()
+            .trim()
+            .to_owned()
+    };
+    let system = NixCli.system().unwrap();
+    fs::create_dir(repo.path().join("src")).unwrap();
+    fs::write(repo.path().join("src/value.txt"), "42\n").unwrap();
+    script(repo.path(), "check.sh", r#"read value < value.txt; test "$value" = 42"#);
+    fs::write(
+        repo.path().join("flake.nix"),
+        format!(
+            r#"{{
+  outputs = {{ self }}: {{
+    provable.checks.{system:?}.answer = {{ command = [ ./check.sh ]; inputs = ./src; }};
+    provable.binaryCache = {{ url = "file://{cache}"; publicKeys = [ "{public}" ]; }};
+    provable.builds.{system:?}.greeting = derivation {{
+      name = "greeting";
+      system = {system:?};
+      builder = "builtin:buildenv";
+      derivations = [ ];
+      manifest = builtins.toFile "manifest" "hello";
+    }};
+    provable.targets.main = {{
+      checks.{system:?} = [ "answer" ];
+      builds.{system:?} = [ "greeting" ];
+    }};
+  }};
+}}
+"#,
+            cache = cache.path().display()
+        ),
+    )
+    .unwrap();
+    let git = |args: &[&str]| run_in(repo.path(), "git", args);
+    let commit = |message: &str| {
+        git(&["add", "-A"]);
+        git(&[
+            "-c",
+            "user.name=test",
+            "-c",
+            "user.email=test@example.invalid",
+            "commit",
+            "-qm",
+            message,
+        ]);
+        git(&["rev-parse", "HEAD"]).trim().to_owned()
+    };
+    git(&["init", "-q"]);
+    commit("the flake");
+
+    // Uncommitted work: checked and built before it is committed.
+    fs::write(repo.path().join("src/notes.txt"), "draft\n").unwrap();
+    git(&["add", "-A"]);
+    let checked = check(
+        &NixCli,
+        &Options {
+            flake: repo.path().into(),
+            state: state.path().into(),
+            only: vec![],
+            cache: no_cache(),
+            interrupted: Default::default(),
+        },
+    )
+    .unwrap();
+    assert_eq!(states(&checked), [("answer".into(), State::Succeeded)], "{checked:#?}");
+    let built = build(
+        &NixCli,
+        &BuildOptions {
+            flake: repo.path().into(),
+            state: state.path().into(),
+            only: vec![],
+            signing_key: Some(key),
+        },
+    )
+    .unwrap();
+    assert!(built.report.all_passed(), "{built:#?}");
+    assert!(matches!(built.lock, LockOutcome::NotACommit { .. }));
+
+    // Committed exactly as it was checked: admitted on that evidence, and locked.
+    let head = commit("the notes");
+    let options = GateOptions {
+        flake: repo.path().into(),
+        state: state.path().into(),
+        target: "main".into(),
+        commit: None,
+    };
+    let admitted = gate(&NixCli, &options).unwrap();
+    assert_eq!(admitted.admission.commit, head);
+    assert!(admitted.admission.admitted, "{:#?}", admitted.admission);
+    assert!(
+        matches!(admitted.locks[0].1, LockOutcome::Written(_)),
+        "{:?}",
+        admitted.locks
+    );
+
+    // A commit that changes what the check reads, never checked: refused, naming the file.
+    fs::write(repo.path().join("src/notes.txt"), "final\n").unwrap();
+    commit("the final notes");
+    let refused = gate(&NixCli, &options).unwrap();
+    assert!(!refused.admission.admitted);
+    let answer = &refused.admission.requirements[0];
+    assert!(
+        !answer.met && answer.why.as_deref().unwrap_or("").contains("notes.txt"),
+        "{answer:#?}"
+    );
+
+    // The earlier commit is still admitted when named.
+    let again = gate(
+        &NixCli,
+        &GateOptions {
+            commit: Some(head),
+            ..options
+        },
+    )
+    .unwrap();
+    assert!(again.admission.admitted, "{:#?}", again.admission);
 }
