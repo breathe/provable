@@ -22,6 +22,8 @@
           ./Cargo.lock
           ./rustfmt.toml
           ./crates
+          # The tests hold this catalogue to the code.
+          ./docs/reference.md
         ];
       };
 

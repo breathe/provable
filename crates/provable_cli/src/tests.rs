@@ -109,7 +109,7 @@ fn a_pass_is_reused_a_failure_runs_again_and_a_changed_input_is_named() {
     let pass = script(
         store.path(),
         "pass",
-        r#"test -f "$PROVABLE_INPUTS/a.txt" && test "$PROVABLE_CHECK" = unit && test "$HOME" -ef .. && echo 1 >> a.txt && test -z "$CARGO_MANIFEST_DIR" && echo ok"#,
+        r#"test -f a.txt && test -z "$PROVABLE_INPUTS$PROVABLE_CHECK" && test "$HOME" -ef .. && test "$(basename "$HOME")" = unit && echo 1 >> a.txt && test -z "$CARGO_MANIFEST_DIR" && echo ok"#,
     );
     let fail = script(store.path(), "fail", "echo broken 1>&2; exit 3");
     let nix = FakeNix::new(store.path(), vec![spec("lint", &fail, &src), spec("unit", &pass, &src)]);
@@ -247,7 +247,7 @@ fn real_nix_evaluates_runs_and_reuses_a_flake_check() {
     script(
         flake.path(),
         "check.sh",
-        r#"read value < "$PROVABLE_INPUTS/value.txt"; test "$value" = 42"#,
+        r#"read value < value.txt; test "$value" = 42"#,
     );
     let system = NixCli.system().unwrap();
     fs::write(
@@ -485,21 +485,21 @@ fn shell_env_exports_the_shell_and_run_reproduces_a_check() {
     assert_eq!(
         lines,
         format!(
-            "export GREETING='it'\\''s'\nexport PATH='{}':\"$PATH\"\nexport PROVABLE_SHELL='{}'\n\
-             export PROVABLE_SHELL_FROM='{}#devShells.test-system.default'\n",
+            "export GREETING='it'\\''s'\nexport PATH='{}':\"$PATH\"\nexport PROVABLE_SHELL='{} {}#devShells.test-system.default'\n",
             bin.display(),
             shell.path,
             flake_path.display()
         )
     );
     let from = format!("{}#devShells.test-system.default", flake_path.display());
-    assert_eq!(stale_shell(&nix, Some(&shell.path), Some(&from)), None);
-    let warning = stale_shell(&nix, Some("/nix/store/old-shell"), Some(&from)).unwrap();
+    assert_eq!(stale_shell(&nix, Some(&format!("{} {from}", shell.path))), None);
+    let warning = stale_shell(&nix, Some(&format!("/nix/store/old-shell {from}"))).unwrap();
     assert!(
         warning.contains("out of date") && warning.contains(&shell.path),
         "{warning}"
     );
-    assert_eq!(stale_shell(&nix, None, Some(&from)), None);
+    assert_eq!(stale_shell(&nix, None), None);
+    assert_eq!(stale_shell(&nix, Some("no-attribute")), None);
 
     // The check's own command, then another one, each in a kept scratch folder.
     let mut options = RunOptions {
@@ -584,8 +584,8 @@ fn real_nix_runs_a_check_in_its_shell_and_refuses_a_shell_hook() {
     let lines = shell_env(&NixCli, flake.path(), None).unwrap();
     assert!(lines.contains("export ANSWER='42'\n"), "{lines}");
     assert!(lines.contains(&format!(
-        "export PROVABLE_SHELL={}",
-        crate::shell::quote(answer.output["shell"].as_str().unwrap())
+        "export PROVABLE_SHELL='{} ",
+        answer.output["shell"].as_str().unwrap()
     )));
     assert!(!lines.contains("export HOME="), "{lines}");
 }
@@ -849,4 +849,76 @@ fn checks_are_supervised_timeout_interrupt_and_strays() {
         [(State::Failed, "interrupted"), (State::NotStarted, "interrupted")]
     );
     assert!(gone("a_slow"));
+}
+
+/// Each `prefix`-started word in `text`: the prefix and the characters `allowed` accepts after it.
+fn words(text: &str, prefix: &str, allowed: fn(char) -> bool) -> std::collections::BTreeSet<String> {
+    let mut found = std::collections::BTreeSet::new();
+    let mut rest = text;
+    while let Some(at) = rest.find(prefix) {
+        let tail = &rest[at + prefix.len()..];
+        let end = tail.find(|c| !allowed(c)).unwrap_or(tail.len());
+        if tail[..end].starts_with(|c: char| c.is_ascii_alphabetic()) {
+            found.insert(format!("{prefix}{}", &tail[..end]));
+        }
+        rest = &tail[end..];
+    }
+    found
+}
+
+/// docs/reference.md lists exactly the options, `PROVABLE_` variables and check attributes
+/// the code has: one missing from either side fails.
+#[test]
+fn the_reference_names_every_option_variable_and_attribute() {
+    let reference = include_str!("../../../docs/reference.md");
+    let main = include_str!("main.rs");
+    let usage = &main[main.find("const USAGE").unwrap()..];
+    let usage = &usage[..usage.find("\";").unwrap()];
+    let code = [
+        main,
+        include_str!("check.rs"),
+        include_str!("run.rs"),
+        include_str!("shell.rs"),
+        include_str!("cache.rs"),
+        include_str!("nix.rs"),
+    ]
+    .concat();
+    let option = |c: char| c.is_ascii_lowercase() || c == '-';
+    let variable = |c: char| c.is_ascii_uppercase() || c == '_';
+
+    let options = words(usage, "--", option);
+    assert!(options.len() >= 4, "{options:?}");
+    let documented = words(reference, "--", option);
+    assert_eq!(options, documented, "options in USAGE against docs/reference.md");
+
+    // Every variable the code names is documented; every documented one is named somewhere,
+    // the test-only one in these tests.
+    let mut named = words(&code, "PROVABLE_", variable);
+    named.extend(words(include_str!("tests.rs"), "PROVABLE_TEST_", variable));
+    let documented = words(reference, "PROVABLE_", variable);
+    assert_eq!(
+        named, documented,
+        "PROVABLE_ variables in the code against docs/reference.md"
+    );
+
+    let nix = include_str!("nix.rs");
+    let apply = &nix[nix.find("const APPLY").unwrap()..];
+    let attributes: std::collections::BTreeSet<String> = words(&apply[..apply.find("\"#;").unwrap()], "check.", |c| {
+        c.is_ascii_lowercase()
+    })
+    .into_iter()
+    .map(|w| w.trim_start_matches("check.").to_owned())
+    .collect();
+    assert_eq!(attributes.len(), 5, "{attributes:?}");
+    let table = &reference[reference.find("## Flake attributes").unwrap()..reference.find("## Files").unwrap()];
+    let rows: std::collections::BTreeSet<String> = table
+        .lines()
+        .filter_map(|l| l.strip_prefix("| `"))
+        .filter_map(|l| l.split('`').next())
+        .map(str::to_owned)
+        .collect();
+    assert_eq!(
+        attributes, rows,
+        "check attributes read by the evaluation against docs/reference.md"
+    );
 }

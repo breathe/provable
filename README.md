@@ -9,7 +9,9 @@ Provable builds, tests and deploys with Nix: every result carries its evidence.
   qualified before it.
 - Every credential is named, minted through one declared route, and audited at each use.
 
-Early work: today there are `provable check`, `provable run` and `provable shell-env`. [docs/design.md](docs/design.md) is the target,
+Early work: today there are `provable check`, `provable run` and `provable shell-env`.
+[docs/reference.md](docs/reference.md) lists every option, environment variable, flake
+attribute and file. [docs/design.md](docs/design.md) is the target,
 and its crate table says what exists.
 
 ## provable check

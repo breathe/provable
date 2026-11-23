@@ -4,6 +4,10 @@
   person, and its examples use generic names.
 - docs/design.md is the target. A crate or command is described as supported only once it
   exists and is tested; whoever changes behaviour keeps the design doc true for it.
+- docs/reference.md catalogues every command-line option, environment variable, flake
+  attribute and file provable reads or writes. A change to any of them updates it in the
+  same commit; a test holds the lists to the code. Add an environment variable only when no
+  flag or flake attribute will do, and prefer one variable to two.
 - Commands run in the flake's development shell. In Claude Code this is automatic: the
   `SessionStart` hook in `.claude/settings.json` writes the shell's exported variables
   (`nix run .#provable -- shell-env`) to `CLAUDE_ENV_FILE`, which runs before every Bash
@@ -11,9 +15,10 @@
   time zone.
   After changing `flake.nix` or `flake.lock`, run `/clear` or start a new session to load
   the new shell. Elsewhere, use `nix develop --command <command>`.
-- `.claude/settings.json` also lets sandboxed commands use Nix: `~/.cache/nix` is
-  writable, the Nix daemon's socket is reachable, and the hosts Nix and Cargo fetch from
-  are allowed. Commands should not need the sandbox turned off; if one does, say why.
+- `.claude/settings.json` also lets sandboxed commands use Nix and Cargo: `~/.cache/nix`,
+  `~/.cache/provable` and Cargo's download caches (`~/.cargo/registry`, `~/.cargo/git`)
+  are writable, the rest of `~/.cargo` is not, the Nix daemon's socket is reachable, and
+  the hosts Nix and Cargo fetch from are allowed. Commands should not need the sandbox turned off; if one does, say why.
 - `provable check` runs the workspace's tests as provable's own check and reuses its pass
   until something the tests read changes. `cargo nextest run` is the same tests, unrecorded.
 - Tests check behaviour with real code in one process: scripted fakes for remote services,

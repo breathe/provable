@@ -4,7 +4,7 @@
 //! A check runs its command in a writable copy of its inputs, inside a fresh scratch folder
 //! under the system's temporary directory, never inside a source tree. Its environment is its
 //! shell's variables (none without a shell) and `HOME` (the scratch folder), `TMPDIR` (inside
-//! it), `PROVABLE_INPUTS` (the inputs' store path) and `PROVABLE_CHECK` (its name). Its
+//! it). Its
 //! standard output and error go to one log file under the run's records. The scratch folder
 //! is removed when the check passes and kept, named in its cause, when it fails.
 
@@ -408,7 +408,7 @@ pub struct Kept {
 }
 
 /// What a check may not name as a cache: what provable itself sets.
-const RESERVED: &[&str] = &["HOME", "TMPDIR", "PATH", "PROVABLE_INPUTS", "PROVABLE_CHECK"];
+const RESERVED: &[&str] = &["HOME", "TMPDIR", "PATH"];
 
 /// Why a check could not be prepared: a cause code, a summary and details.
 #[derive(Debug)]
@@ -553,8 +553,6 @@ pub fn prepare(
     };
     environment.insert("HOME".into(), scratch.display().to_string());
     environment.insert("TMPDIR".into(), tmp.display().to_string());
-    environment.insert("PROVABLE_INPUTS".into(), spec.inputs.clone());
-    environment.insert("PROVABLE_CHECK".into(), name.clone());
     Ok(Prepared {
         program,
         arguments: arguments.to_vec(),

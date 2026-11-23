@@ -13,13 +13,14 @@
 use provable_cli::cache::{CacheConfig, DEFAULT_BUDGET};
 use provable_cli::check::{Options, Report, check};
 use provable_cli::nix::{Nix, NixCli};
-use provable_cli::run::{RunOptions, SHELL_FROM_VARIABLE, SHELL_VARIABLE, prepare_run, shell_env, stale_shell, start};
+use provable_cli::run::{RunOptions, SHELL_VARIABLE, prepare_run, shell_env, stale_shell, start};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
 const USAGE: &str = "usage: provable check [--flake DIR] [--state DIR] [--cache DIR] [--cache-budget SIZE] [CHECK ...]
        provable run [--flake DIR] [--cache DIR] CHECK [-- COMMAND ...]
-       provable shell-env [--flake DIR] [SHELL]";
+       provable shell-env [--flake DIR] [SHELL]
+       provable --help";
 
 enum Request {
     Check(Options),
@@ -143,8 +144,7 @@ fn print(report: &Report) {
 /// Warn, on standard error, when the session's shell is not the flake's current one.
 fn warn_if_stale(nix: &dyn Nix) {
     let loaded = std::env::var(SHELL_VARIABLE).ok();
-    let from = std::env::var(SHELL_FROM_VARIABLE).ok();
-    if let Some(warning) = stale_shell(nix, loaded.as_deref(), from.as_deref()) {
+    if let Some(warning) = stale_shell(nix, loaded.as_deref()) {
         eprintln!("provable: warning: {warning}");
     }
 }

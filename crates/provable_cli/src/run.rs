@@ -9,10 +9,10 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::SystemTime;
 
-/// The variable naming the store path of the shell a session loaded.
+/// The variable naming the shell a session loaded: its store path, a space, and where it
+/// came from as `<flake directory>#<attribute>`. Store paths hold no spaces, so the first
+/// space divides the two.
 pub const SHELL_VARIABLE: &str = "PROVABLE_SHELL";
-/// The variable naming where that shell came from, as `<flake directory>#<attribute>`.
-pub const SHELL_FROM_VARIABLE: &str = "PROVABLE_SHELL_FROM";
 
 pub struct RunOptions {
     pub flake: PathBuf,
@@ -74,7 +74,7 @@ pub fn default_shell(system: &str) -> String {
 }
 
 /// `export` lines for the shell at `attribute` of `flake` (the default shell when `None`),
-/// ending with the two variables that let a later command see the session's shell is stale.
+/// ending with `PROVABLE_SHELL`, which lets a later command see the session's shell is stale.
 pub fn shell_env(nix: &dyn Nix, flake: &Path, attribute: Option<&str>) -> Result<String, String> {
     let attribute = match attribute {
         Some(attribute) => attribute.to_owned(),
@@ -84,17 +84,17 @@ pub fn shell_env(nix: &dyn Nix, flake: &Path, attribute: Option<&str>) -> Result
     let shell = nix.shell(&flake, &attribute)?;
     let env = ShellEnv::from_dev_env(&nix.dev_env(&shell)?).map_err(|e| e.to_string())?;
     let mut lines = env.exports();
-    lines.push_str(&format!("export {SHELL_VARIABLE}={}\n", quote(&shell.path)));
-    let from = format!("{}#{attribute}", flake.display());
-    lines.push_str(&format!("export {SHELL_FROM_VARIABLE}={}\n", quote(&from)));
+    let loaded = format!("{} {}#{attribute}", shell.path, flake.display());
+    lines.push_str(&format!("export {SHELL_VARIABLE}={}\n", quote(&loaded)));
     Ok(lines)
 }
 
-/// A warning when `loaded` (the value of `PROVABLE_SHELL`) is not what `from` (the value of
-/// `PROVABLE_SHELL_FROM`) evaluates to now. Nothing when either is unset or the shell cannot
+/// A warning when the shell `loaded` names (the value of `PROVABLE_SHELL`) is not what its
+/// flake attribute evaluates to now. Nothing when it is unset or malformed or the shell cannot
 /// be evaluated: the warning is a convenience, never a reason to fail.
-pub fn stale_shell(nix: &dyn Nix, loaded: Option<&str>, from: Option<&str>) -> Option<String> {
-    let (loaded, (flake, attribute)) = (loaded?, from?.rsplit_once('#')?);
+pub fn stale_shell(nix: &dyn Nix, loaded: Option<&str>) -> Option<String> {
+    let (loaded, from) = loaded?.split_once(' ')?;
+    let (flake, attribute) = from.rsplit_once('#')?;
     let ShellRef { path: now, .. } = nix.shell(Path::new(flake), attribute).ok()?;
     (now != loaded).then(|| {
         format!(

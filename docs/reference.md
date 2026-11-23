@@ -1,0 +1,102 @@
+# provable: reference
+
+Every command-line option, environment variable, flake attribute and file provable reads or
+writes, and what each means. A change to any of them changes this page in the same commit;
+the test `the_reference_names_every_option_variable_and_attribute` holds the option, variable
+and attribute lists to the code. provable has no configuration file of its own: what a
+project declares is in its flake, and what one run does is in its flags.
+
+## Commands and options
+
+### `provable check [--flake DIR] [--state DIR] [--cache DIR] [--cache-budget SIZE] [CHECK ...]`
+
+Runs the flake's checks in name order, one recorded step each, reusing stored passes.
+
+| Option | Default | Meaning |
+|---|---|---|
+| `--flake DIR` | `.` | The flake whose `provable.checks.<system>` to run. |
+| `--state DIR` | `<flake>/.provable` | Where verdicts, step records and logs are kept. |
+| `--cache DIR` | `$XDG_CACHE_HOME/provable`, else `$HOME/.cache/provable` | Where checks that declare `cache` keep their slots. |
+| `--cache-budget SIZE` | `20G` | The most the cache folder may hold after a check; bytes, or a number with `K`, `M`, `G` or `T` (powers of 1024). |
+| `CHECK ...` | all | Only these checks. An unknown name is refused. |
+
+Exit status: 0 when every check `Succeeded` or was `Reused`, 1 when any did not, 2 when the
+checks could not be evaluated or the options are wrong, 130 when interrupted.
+
+### `provable run [--flake DIR] [--cache DIR] CHECK [-- COMMAND ...]`
+
+Runs the check's command, or `COMMAND`, in exactly the check's environment and working
+directory, with the terminal attached. Records nothing; keeps the scratch folder and prints
+its path. `--flake` and `--cache` are as for `check`. Exit status: the command's (128 plus
+the signal when a signal ended it), or 2 when it could not start.
+
+### `provable shell-env [--flake DIR] [SHELL]`
+
+Prints a development shell's variables as POSIX `export` lines, by the rule a check's
+environment uses, with `PATH` put before the caller's, and then `PROVABLE_SHELL`. `SHELL` is
+an attribute path in the flake, `devShells.<system>.default` by default. Exit status: 0, or 2
+when the shell cannot be evaluated or has a `shellHook`.
+
+`-h` and `--help` print the usage of every command.
+
+## Environment variables
+
+provable reads few variables and sets as few as it can. Anything not listed here is neither
+read nor set by provable itself; the `nix` it runs reads its own (`NIX_*`) from provable's
+environment.
+
+### Read by provable
+
+| Variable | Meaning |
+|---|---|
+| `PROVABLE_SHELL` | The shell this session loaded, as `provable shell-env` wrote it: `<store path> <flake directory>#<attribute>`. `check` and `run` warn when that attribute now evaluates to another path. Unset or malformed: no warning. |
+| `XDG_CACHE_HOME` | The cache folder's parent, when set and not empty. |
+| `HOME` | The cache folder's parent (`$HOME/.cache`) when `XDG_CACHE_HOME` is not set. |
+| `TMPDIR` | Where scratch folders are made (`provable-<run>/<check>`, `provable-run-<time>-<pid>/<check>`). `/tmp` when unset. |
+| `PATH` | Only to find `nix`. |
+
+### Set for a check's command
+
+A check's command gets these and nothing else; with no shell there is no `PATH`.
+
+| Variable | Meaning |
+|---|---|
+| `HOME` | The check's scratch folder, so no file in the caller's home reaches it. |
+| `TMPDIR` | `tmp` inside the scratch folder. |
+| the shell's variables | With `shell`: what `nix print-dev-env` reports as exported, upper case, and not one of `HOME`, `USER`, `LOGNAME`, `SHELL`, `TERM`, `PWD`, `OLDPWD`, `SHLVL`, `TZ`, `TMPDIR`, `TMP`, `TEMP`, `TEMPDIR`, `NIX_BUILD_TOP`, `NIX_LOG_FD`, `SOURCE_DATE_EPOCH`, `CONFIG_SHELL`. |
+| each `cache` variable | With `cache`: the kept folder for that name. |
+
+### provable's own development
+
+| Variable | Meaning |
+|---|---|
+| `PROVABLE_TEST_NIXPKGS` | Set by provable's development shell to its nixpkgs source; its tests build a fixture flake's shell from it. Nothing else reads it. |
+
+## Flake attributes
+
+`provable.checks.<system>.<name>`, where `<name>` is ASCII letters, digits, `.`, `_` and `-`,
+not starting with `.`:
+
+| Attribute | Required | Meaning | In the key |
+|---|---|---|---|
+| `command` | yes | The program and its arguments. Each word is interpolated: a path is copied to the store, a derivation becomes its output path and is built first. The program is a store path, or with `shell` a name on the shell's `PATH`. | yes |
+| `inputs` | yes | A store path holding everything the check reads; its copy is the working directory. | yes |
+| `shell` | no | A development shell whose variables the command runs with. Refused if it has a `shellHook`. | yes, its store path |
+| `cache` | no | Upper-case variable names provable sets to kept folders; with any, the working directory is a kept copy of the inputs. Not `HOME`, `TMPDIR` or `PATH`. | no |
+| `timeout` | no | Seconds the command may run before its process group is stopped. | no |
+
+## Files
+
+| Path | Written by | Meaning |
+|---|---|---|
+| `<state>/verdicts/<key>.json` | `check` | A pass, created once under its key (`provable.pass.v2`). |
+| `<state>/runs/<run>/steps/NN_<check>.json` | `check` | One step record per check, reached or not (`provable.step.v1`). |
+| `<state>/runs/<run>/logs/<check>.log` | `check` | The command's standard output and error. |
+| `<state>/.gitignore` | `check` | `*`, so the state folder is never source. |
+| `<cache>/<check>-<shell hash>/` | `check`, `run` | A slot: `lock`, `used` (last use), `tree/` (the kept inputs) and `cache/<VARIABLE>/`. Removed whole by the budget. |
+| `$TMPDIR/provable-<run>/<check>/` | `check` | Scratch: the check's `HOME`, `tmp/` and, without a cache, `inputs/`. Removed on a pass, kept on a failure. |
+| `$TMPDIR/provable-run-<time>-<pid>/<check>/` | `run` | Scratch, always kept. |
+
+Files a repository may hold for agents, not read by provable: `.claude/settings.json`, whose
+session hook runs `provable shell-env` and whose sandbox allows `~/.cache/nix`,
+`~/.cache/provable` and Cargo's download caches (`~/.cargo/registry`, `~/.cargo/git`).

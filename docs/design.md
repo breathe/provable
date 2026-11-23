@@ -162,9 +162,8 @@ step each:
   fields differ from the newest pass of the same check and, for the inputs, which files.
 - The command runs in a writable copy of the inputs, inside a fresh scratch folder under
   the system temporary directory, never in a source tree. Its environment is the shell's
-  variables (none without a shell) and `HOME` (the scratch folder), `TMPDIR` (inside it),
-  `PROVABLE_INPUTS` (the inputs' store path) and `PROVABLE_CHECK`; with no shell there is
-  no `PATH`. Its output goes to `logs/<name>.log`. Exit 0 stores a pass; anything else is
+  variables (none without a shell), its cache variables, `HOME` (the scratch folder) and
+  `TMPDIR` (inside it), and nothing else; with no shell there is no `PATH`. Its output goes to `logs/<name>.log`. Exit 0 stores a pass; anything else is
   `Failed` with `check_failed`, the exit code and the end of the log.
 - State lives in `<flake>/.provable` (ignored by Git): `verdicts/<key>.json` and
   `runs/<run>/steps/NN_<name>.json` and `logs/`. A failed check's scratch folder is kept
@@ -179,9 +178,13 @@ person reproduces a check that fails as a check and passes for them.
 `export` lines, by the same rule, with `PATH` put before the caller's: an agent's session
 loads the shell this way, without `nix develop`. `SHELL` is an attribute of the flake,
 `devShells.<system>.default` by default. It also exports `PROVABLE_SHELL` (the shell's
-store path) and `PROVABLE_SHELL_FROM` (the flake and attribute); `provable check` and
-`provable run` evaluate that attribute again and warn when the session's shell is out of
-date.
+store path, then the flake and attribute); `provable check` and `provable run` evaluate that
+attribute again and warn when the session's shell is out of date.
+
+[docs/reference.md](reference.md) catalogues every option, environment variable, flake
+attribute and file. provable sets and reads as few variables as it can and has no
+configuration file: a project declares in its flake, a run says what it does in its
+flags.
 
 ### Stopping a check
 
