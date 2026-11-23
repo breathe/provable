@@ -269,6 +269,96 @@ Exit status of `provable check`: 0 when every check `Succeeded` or was `Reused`,
 otherwise, 2 when the checks could not be evaluated. `provable run` exits with the
 command's status.
 
+## Builds
+
+The plan for `provable-build`. None of it is built yet.
+
+### One model: a snapshot, keyed by content
+
+Every run, check or build, starts from a snapshot: evaluating the flake copies the source it
+reads into the store, and everything after works from that copy, so editing the working
+tree never disturbs a running check or build. A commit is a label on a snapshot, not a
+second way of building: a derivation depends on content, so a build made while checking
+uncommitted work is the same build once exactly that content is committed, found in the
+cache and not rebuilt.
+
+The commit matters only at a gate. To admit commit C, the gate evaluates the flake at C
+(`git+file:…?rev=C`) and looks up what that evaluation names: verdicts by their keys,
+builds by their output paths. Whatever was made earlier from identical content counts,
+from an uncommitted tree or not. Anything missing refuses, named; the gate builds and runs
+nothing. The lock comes from that same evaluation.
+
+### Entries
+
+A flake declares what may be built and pushed, as it declares checks:
+`provable.builds.<system>.<name> = <derivation>;`. Nothing else is built or pushed.
+
+### No revision in a build
+
+An entry is built from content alone, so a commit that changes nothing rebuilds nothing.
+provable holds entries to this. A build evaluates the declared entries twice, at the commit
+(`git+file:…?rev=C`, where `self.rev` is set) and as a plain path (`path:…`, with no
+revision at all); an entry whose derivation differs between the two reads the revision,
+and provable refuses it, naming it. That costs one extra evaluation.
+
+What needs the commit reads it from a stamp. At lock time provable adds, per deployment, a
+small store path holding the commit, the deployment's name and the lock, linking to that
+deployment's revision-free closure. It is made in no time, and a deployment so describes
+itself, as qualify ("everything that ran is the commit's") and the deploy rule ("a target
+older than what the deployment runs is refused") need. Service definitions do not refer to
+the stamp, so a commit that changes nothing restarts nothing.
+
+```
+flake (content only)  ──►  entries: revision-free closures   rebuilt only when content changes
+                                │
+provable at lock time ──►  a stamp per deployment: commit, lock, link to its closure
+                                │
+                           lock record: commit → stamps → store paths
+```
+
+### The cache is the verdict store
+
+A build needs no verdict of provable's own: an output path is its key, and the binary cache
+is where its verdict lives. When the cache holds every output path an evaluation names,
+the build is done in one evaluation and one batched query, with nothing built.
+
+Otherwise provable builds what is missing, pushes it with `nix copy`, which skips what the
+cache holds, and reads it back once: one batched query that every path of the closure is
+there with a signature that verifies against the cache's public key, named in the
+catalogue. That read-back is the evidence a push landed. Nothing repeats it: a later run
+that finds the paths present has that as its evidence, and a deploy, which builds nothing,
+finds a missing path as a failed fetch.
+
+What provable writes is a record of the run (the entries, their output paths, the cache,
+the read-back) and, at a commit, the lock: `provable.lock.v1`, one per commit, listing each
+declared entry's store paths and the stamps. Locks are held from garbage collection (see
+Resources and cleanup) and become per deployment when `provable-promote` declares
+deployments.
+
+### Caches and keys
+
+The first cache needs no credentials: a local folder (`file://`), which is also what the
+tests use, signed with a key the tests make. A cache that needs credentials (an object
+store reached over its HTTP endpoints) waits for `provable-trust`, which does not depend on
+`provable-build`; `provable-build` depends on it for authenticated pushes. Where a signing
+key lives, and whether each machine signs what it built with its own key, is decided with
+`provable-trust`.
+
+### Nix builders and runners
+
+Two different things run work elsewhere, and provable keeps them apart.
+
+- **Nix builders** execute derivations: builds for another system, or extra load. They are
+  Nix's own (`builders` in the Nix daemon's configuration, usually a machines file of
+  `ssh-ng://` lines), and provable adds no code for them. It records which machine built a
+  path from Nix's machine-readable log (`--log-format internal-json`).
+- **Runners** are machines that run provable itself, for steps that are not derivations: a
+  check for another system, a check that needs a device, later a deploy or a qualify from a
+  machine that holds the authority it needs. Nix cannot send these anywhere. For now a
+  runner is `provable check` run on that machine; bringing its records into a shared record
+  store comes with `provable-records`' remote stores, and handing out work unattended
+  (claims, leases, a pool) with `provable-control`.
+
 ## Per-crate builds (crane): how provable leaves room
 
 Crane builds a Rust workspace as Nix derivations. Studied on provable itself (macOS, Apple
