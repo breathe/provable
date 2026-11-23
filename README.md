@@ -97,7 +97,7 @@ go.
 A flake declares what may be built and pushed, and where:
 
 ```nix
-provable.binaryCache = { url = "file:///srv/nix-cache"; publicKeys = [ "cache-1:…" ]; };
+provable.binaryCache = { url = "file:///path/to/nix-cache"; publicKeys = [ "cache-1:…" ]; };
 provable.builds.${system}.app = self.packages.${system}.app;
 ```
 
@@ -105,6 +105,10 @@ provable.builds.${system}.app = self.packages.${system}.app;
 reads it back; an entry the cache already holds is `Reused` with nothing built. An entry
 that reads the flake's revision or time is refused, so a commit that changes nothing
 rebuilds nothing. At a clean commit it writes a lock: each entry's exact store paths.
+
+A `file://` cache needs an absolute path to a folder you can write. On macOS that is not
+under `/` (the system volume is read-only and has no `/srv`): use a folder in your home or
+on another volume.
 
 ## Development
 

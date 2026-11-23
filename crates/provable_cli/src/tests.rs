@@ -21,6 +21,10 @@ struct FakeNix {
     shells: RefCell<std::collections::BTreeMap<String, ShellRef>>,
     /// What `builds` evaluates to.
     builds: RefCell<Option<crate::nix::Builds>>,
+    /// The targets, the repository's HEAD, and each reference evaluated, in order.
+    targets: RefCell<std::collections::BTreeMap<String, crate::nix::Target>>,
+    head: RefCell<Option<String>>,
+    evaluated_at: RefCell<Vec<String>>,
     /// The fake binary cache: the paths it holds, and whether their signatures verify.
     cached: RefCell<std::collections::BTreeSet<String>>,
     signatures_verify: std::cell::Cell<bool>,
@@ -38,6 +42,9 @@ impl FakeNix {
             dev_envs: Default::default(),
             shells: Default::default(),
             builds: Default::default(),
+            targets: Default::default(),
+            head: Default::default(),
+            evaluated_at: Default::default(),
             cached: Default::default(),
             signatures_verify: std::cell::Cell::new(true),
             built: Default::default(),
@@ -90,7 +97,22 @@ impl Nix for FakeNix {
         }
         Ok(json)
     }
-    fn builds(&self, _: &Path, _: &str) -> Result<crate::nix::Builds, String> {
+    fn resolve(&self, _: &Path) -> Result<crate::nix::Resolved, String> {
+        Ok(crate::nix::Resolved {
+            reference: "git+file:///flake".into(),
+            head: self.head.borrow().clone(),
+        })
+    }
+    fn checks_at(&self, reference: &str, _: &str) -> Result<Vec<Spec>, String> {
+        self.evaluated_at.borrow_mut().push(reference.to_owned());
+        Ok(self.specs.borrow().clone())
+    }
+    fn targets(&self, reference: &str) -> Result<std::collections::BTreeMap<String, crate::nix::Target>, String> {
+        self.evaluated_at.borrow_mut().push(reference.to_owned());
+        Ok(self.targets.borrow().clone())
+    }
+    fn builds(&self, reference: &str, _: &str) -> Result<crate::nix::Builds, String> {
+        self.evaluated_at.borrow_mut().push(reference.to_owned());
         self.builds.borrow().clone().ok_or("no builds".into())
     }
     fn build(&self, installables: &[String], _: &Path) -> Result<(), String> {

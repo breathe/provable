@@ -72,6 +72,32 @@ pub struct Builds {
     pub entries: Vec<Entry>,
 }
 
+/// A flake directory as Nix resolves it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Resolved {
+    /// The reference: `git+file:///repo?dir=sub` for a flake in a Git repository.
+    pub reference: String,
+    /// The commit its repository's HEAD is at, for a Git repository.
+    pub head: Option<String>,
+}
+
+/// What a target requires, by system: `provable.targets.<name>`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
+pub struct Target {
+    /// Check names that must have passed, by system.
+    #[serde(default)]
+    pub checks: BTreeMap<String, Vec<String>>,
+    /// Build entries the binary cache must hold, by system.
+    #[serde(default)]
+    pub builds: BTreeMap<String, Vec<String>>,
+}
+
+/// `reference` pinned to `commit`.
+pub fn at_commit(reference: &str, commit: &str) -> String {
+    let separator = if reference.contains('?') { '&' } else { '?' };
+    format!("{reference}{separator}rev={commit}")
+}
+
 pub trait Nix {
     /// The store directory, for example `/nix/store`.
     fn store(&self) -> &str;
@@ -89,9 +115,15 @@ pub trait Nix {
     /// Make `link` a garbage-collection root for `paths` (store paths, or `<drv>^<outputs>`,
     /// built if missing). With several, the links are `link`, `link-1`, `link-2`, ….
     fn add_root(&self, link: &Path, paths: &[String]) -> Result<(), String>;
-    /// The build entries `flake` declares for `system`, evaluated twice from one snapshot:
-    /// as Nix resolves the flake, and as that same source with another revision and time.
-    fn builds(&self, flake: &Path, system: &str) -> Result<Builds, String>;
+    /// The flake directory as Nix resolves it, and its repository's HEAD.
+    fn resolve(&self, flake: &Path) -> Result<Resolved, String>;
+    /// The checks the flake at `reference` declares for `system`, sorted by name.
+    fn checks_at(&self, reference: &str, system: &str) -> Result<Vec<Spec>, String>;
+    /// The targets the flake at `reference` declares.
+    fn targets(&self, reference: &str) -> Result<BTreeMap<String, Target>, String>;
+    /// The build entries the flake at `reference` declares for `system`, evaluated twice
+    /// from one snapshot of its source: with its own revision and time, and with another.
+    fn builds(&self, reference: &str, system: &str) -> Result<Builds, String>;
     /// Build `installables`, held by links starting at `link` while they are used.
     fn build(&self, installables: &[String], link: &Path) -> Result<(), String>;
     /// Which of `paths` the binary cache at `url` does not hold.
@@ -245,7 +277,7 @@ impl Nix for NixCli {
         run(nix().args(["build", "--out-link"]).arg(link).args(paths)).map(|_| ())
     }
 
-    fn builds(&self, flake: &Path, system: &str) -> Result<Builds, String> {
+    fn resolve(&self, flake: &Path) -> Result<Resolved, String> {
         let flake = flake.canonicalize().map_err(|e| format!("{}: {e}", flake.display()))?;
         // The reference Nix resolves the directory to: git+file, with `dir` for a flake in a
         // subfolder, so only tracked files are read and the revision is known.
@@ -254,7 +286,38 @@ impl Nix for NixCli {
             serde_json::from_str(&metadata).map_err(|e| format!("the metadata of {}: {e}", flake.display()))?;
         let reference = metadata["resolvedUrl"]
             .as_str()
-            .ok_or(format!("the metadata of {} has no resolvedUrl", flake.display()))?;
+            .ok_or(format!("the metadata of {} has no resolvedUrl", flake.display()))?
+            .to_owned();
+        let head = metadata["revision"].as_str().map(str::to_owned).or_else(|| {
+            metadata["dirtyRevision"]
+                .as_str()
+                .map(|r| r.trim_end_matches("-dirty").to_owned())
+        });
+        Ok(Resolved { reference, head })
+    }
+
+    fn checks_at(&self, reference: &str, system: &str) -> Result<Vec<Spec>, String> {
+        let attribute = format!("{reference}#provable.checks.{system}");
+        let json = run(nix()
+            .args(["eval", "--json", "--option", "flake-registry", ""])
+            .args([&attribute, "--apply", APPLY]))?;
+        let mut specs: Vec<Spec> =
+            serde_json::from_str(&json).map_err(|e| format!("the checks {attribute} evaluated to: {e}"))?;
+        specs.sort_by(|a, b| a.name.cmp(&b.name));
+        Ok(specs)
+    }
+
+    fn targets(&self, reference: &str) -> Result<BTreeMap<String, Target>, String> {
+        let attribute = format!("{reference}#provable");
+        let json = run(nix().args(["eval", "--json", "--option", "flake-registry", ""]).args([
+            &attribute,
+            "--apply",
+            "p: p.targets or { }",
+        ]))?;
+        serde_json::from_str(&json).map_err(|e| format!("the targets of {reference} evaluated to: {e}"))
+    }
+
+    fn builds(&self, reference: &str, system: &str) -> Result<Builds, String> {
         // The snapshot: the source copied to the store once, with its revision. Nix may read
         // a Git source in place without copying it, and both evaluations read this copy.
         let prefetched = run(nix()

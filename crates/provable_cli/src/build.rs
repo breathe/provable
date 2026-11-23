@@ -79,7 +79,7 @@ pub fn build(nix: &dyn Nix, options: &BuildOptions) -> Result<BuildReport, Strin
         dirty_revision,
         binary_cache,
         mut entries,
-    } = nix.builds(&options.flake, &system)?;
+    } = nix.builds(&nix.resolve(&options.flake)?.reference, &system)?;
     let cache = binary_cache.ok_or("the flake declares no provable.binaryCache to push to")?;
     if cache.public_keys.is_empty() {
         return Err("provable.binaryCache declares no publicKeys to read back with".into());
