@@ -47,7 +47,12 @@ with any flake, a file Git does not track is not part of it. See
 
 ## Development
 
+provable checks itself: the flake declares the workspace's tests as the check `tests`, run
+offline with the crates in `Cargo.lock` fetched by Nix. Its inputs are only what the Rust
+workspace reads, so editing this README reuses the last pass and editing a crate does not.
+
 ```bash
-nix develop
-cargo nextest run
+nix develop --command cargo run --bin provable -- check
 ```
+
+For the tests without a record: `nix develop --command cargo nextest run`.

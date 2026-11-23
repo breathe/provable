@@ -129,12 +129,14 @@ step each:
   store path. A pass under the key is `Reused` without building or running anything.
 - Otherwise the step record's `output.reuse` says why it ran: no earlier pass, or which key
   fields differ from the newest pass of the same check and, for the inputs, which files.
-- The command runs in a fresh work directory with an empty environment except `HOME` and
+- The command runs in a fresh work directory under the system temporary directory, never in
+  a source tree, with an empty environment except `HOME` and
   `TMPDIR` (in the work directory), `PROVABLE_INPUTS` and `PROVABLE_CHECK`; there is no
   `PATH`. Its output goes to `logs/<name>.log`. Exit 0 stores a pass; anything else is
   `Failed` with `check_failed`, the exit code and the end of the log.
 - State lives in `<flake>/.provable` (ignored by Git): `verdicts/<key>.json` and
-  `runs/<run>/steps/NN_<name>.json`, `logs/`, `work/`.
+  `runs/<run>/steps/NN_<name>.json` and `logs/`. A failed check's work directory is kept
+  and named in its cause; a passing one's is removed.
 - The command still sees the network and the filesystem; the key covers what it is given,
   not what it reaches for. A check that reads anything else must take it as an input.
 

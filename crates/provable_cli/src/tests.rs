@@ -93,6 +93,11 @@ fn a_pass_is_reused_a_failure_runs_again_and_a_changed_input_is_named() {
     let cause = lint.cause.as_ref().unwrap();
     assert_eq!(cause.code, "check_failed");
     assert_eq!(cause.details["exit_code"], 3);
+    // A failed check's scratch is kept and named, outside the state directory; a pass's is gone.
+    let kept = PathBuf::from(cause.details["work"].as_str().unwrap());
+    assert!(kept.is_dir() && !kept.starts_with(state.path()), "{kept:?}");
+    let passed_work = PathBuf::from(&first.outcomes[1].record.processes[0].directory);
+    assert!(!passed_work.exists(), "{passed_work:?}");
     assert_eq!(cause.details["log_tail"].as_array().unwrap().last().unwrap(), "broken");
     assert_eq!(first.outcomes[1].record.output["reuse_summary"], "ran: no earlier pass");
     assert_eq!(first.outcomes[1].record.processes[0].exit_code, Some(0));
@@ -204,4 +209,34 @@ fn real_nix_evaluates_runs_and_reuses_a_flake_check() {
 
     let second = check(&NixCli, &options).unwrap();
     assert_eq!(states(&second), [("answer".into(), State::Reused)]);
+}
+
+/// A relative state directory still gives a check absolute HOME and TMPDIR, which hold after
+/// the check changes directory. (Found by running provable's own tests as a check.)
+#[test]
+fn a_check_gets_absolute_paths_from_a_relative_state_directory() {
+    let store = tempfile::tempdir().unwrap();
+    let cwd = tempfile::tempdir().unwrap();
+    // nextest runs each test in its own process, so changing directory touches no other test.
+    std::env::set_current_dir(cwd.path()).unwrap();
+    let src = store.path().join("src");
+    fs::create_dir(&src).unwrap();
+    let program = script(
+        store.path(),
+        "moves",
+        r#"cd / && test -d "$HOME" && test -d "$TMPDIR" && case $TMPDIR in /*) ;; *) exit 9 ;; esac"#,
+    );
+    let nix = FakeNix {
+        store: store.path().to_str().unwrap().into(),
+        specs: RefCell::new(vec![spec("moves", &program, &src)]),
+        realised: RefCell::new(vec![]),
+    };
+    let options = Options {
+        flake: PathBuf::from("."),
+        state: PathBuf::from("state"),
+        only: vec![],
+    };
+    let report = check(&nix, &options).unwrap();
+    assert_eq!(states(&report), [("moves".into(), State::Succeeded)], "{report:#?}");
+    assert!(report.run_dir.is_absolute());
 }

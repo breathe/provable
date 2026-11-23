@@ -1,9 +1,12 @@
 //! `provable check`: run a flake's declared checks, each as one recorded step, reusing a
 //! stored pass when the check's key has one.
 //!
-//! A check runs its command in a fresh work directory with an empty environment except
-//! `HOME` and `TMPDIR` (inside the work directory), `PROVABLE_INPUTS` (the inputs' store
-//! path) and `PROVABLE_CHECK` (its name). Its standard output and error go to one log file.
+//! A check runs its command in a fresh work directory under the system's temporary
+//! directory, never inside a source tree, with an empty environment except `HOME` and
+//! `TMPDIR` (inside the work directory), `PROVABLE_INPUTS` (the inputs' store path) and
+//! `PROVABLE_CHECK` (its name). Its standard output and error go to one log file under the
+//! run's records. The work directory is removed when the check passes and kept, named in its
+//! cause, when it fails.
 
 use crate::nix::{Nix, Spec};
 use provable_records::{DirectoryStore, Name, Store};
@@ -102,14 +105,20 @@ pub fn check(nix: &dyn Nix, options: &Options) -> Result<Report, String> {
     }
 
     fs::create_dir_all(&options.state).map_err(|e| format!("{}: {e}", options.state.display()))?;
+    // Absolute, so every path a check is given (HOME, TMPDIR, its work directory) still
+    // names the same place after the check changes directory.
+    let state = options
+        .state
+        .canonicalize()
+        .map_err(|e| format!("{}: {e}", options.state.display()))?;
     // The state directory is never anyone's source.
-    let ignore = options.state.join(".gitignore");
+    let ignore = state.join(".gitignore");
     if !ignore.exists() {
         fs::write(&ignore, "*\n").map_err(|e| format!("{}: {e}", ignore.display()))?;
     }
-    let store = DirectoryStore::new(&options.state);
+    let store = DirectoryStore::new(&state);
     let run = run_id(SystemTime::now());
-    let run_dir = options.state.join("runs").join(&run);
+    let run_dir = state.join("runs").join(&run);
 
     let mut outcomes = Vec::new();
     for (index, spec) in specs.iter().enumerate() {
@@ -239,7 +248,9 @@ fn one(
         );
     }
 
-    let work = run_dir.join("work").join(&spec.name);
+    // Scratch space outside any source tree, so nothing the check runs finds the user's
+    // repository by walking up from it. Kept when the check fails, removed when it passes.
+    let work = std::env::temp_dir().join(format!("provable-{run}")).join(&spec.name);
     let log_relative = format!("logs/{}.log", spec.name);
     let log_path = run_dir.join(&log_relative);
     let (process, launch_error) = launch(spec, &work, &log_path);
@@ -255,6 +266,8 @@ fn one(
         );
     }
     if exit_code == Some(0) {
+        // Scratch only; what is worth keeping is in the log and the record.
+        let _ = fs::remove_dir_all(&work);
         let pass = Pass {
             key,
             key_inputs,
@@ -278,7 +291,12 @@ fn one(
         _ => "an unknown status".into(),
     };
     let summary = format!("{} ended with {ended}; see {log_relative}", spec.name);
-    let details = json!({ "exit_code": exit_code, "signal": signal, "log_tail": tail(&log_path, 20) });
+    let details = json!({
+        "exit_code": exit_code,
+        "signal": signal,
+        "log_tail": tail(&log_path, 20),
+        "work": work.display().to_string(),
+    });
     finish(
         record,
         State::Failed,
