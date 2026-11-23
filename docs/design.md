@@ -46,7 +46,8 @@ Later, designed for now so they need no record changes:
 - `provable-graph`: steps as a dependency graph with a parallelism bound. Until it has a
   user of its own, a sequence is the graph.
 - `provable-custody`: holders, leases and settlement; removing a worktree settles what it
-  held.
+  held. Also the resource classes, budgets and `provable gc` of Resources and cleanup.
+  Not built.
 - `provable-control`: the control plane. A durable store of requests, runs, claims and
   leases with admission, follow-ons and settlement, and a controller that runs admitted
   work as supervised steps. The store mirrors the file records; commands still run with no
@@ -142,6 +143,36 @@ step each:
 
 Exit status: 0 when every check `Succeeded` or was `Reused`, 1 otherwise, 2 when the checks
 could not be evaluated.
+
+## Resources and cleanup
+
+An agent can be started, work for a long time, and have what it left behind reclaimed
+without anyone tending it, so a machine neither wastes nor runs out of disk. Everything
+provable creates has a holder (see `provable-custody`), a class and a limit, and removing
+it is itself recorded.
+
+| Class | Examples | Rule |
+|---|---|---|
+| Evidence | step records, verdicts | Kept. A verdict that a lock or a pin depends on is never removed. Optional pruning by age. |
+| Logs | `logs/*.log` | Kept for N days or within a size budget. |
+| Scratch | a check's work directory | Removed on a pass. On a failure, kept until that check's next run or a time limit, within a size budget. |
+| Caches | a shared Cargo `target`, a Cargo registry | An explicit cache with a size budget and least-recently-used eviction. Never part of a key, so it cannot change a result. |
+| Nix store | inputs, runners, locks | provable never deletes store paths. It holds GC roots, with an expiry, only for what it needs (each check's last passing inputs, current locks), and leaves collection to Nix. |
+
+- **Budgets.** Enforced at the end of every run and by `provable gc`. Each removal is a step
+  record naming what was removed and which rule removed it, so a missing directory can be
+  explained.
+- **Free-space floor.** Below it a check does not start: it is `Blocked` with cause
+  `disk_low`, rather than failing halfway.
+- **Worktrees as holders.** An agent's worktree can hold its scratch and caches; removing
+  the worktree releases them. Lifetimes then follow something that ends, rather than a
+  timer someone has to tune.
+
+Today none of this is built: a passing check's work directory is removed, a failed one's is
+kept with no limit, `.provable/` grows without bound, and nothing is GC-rooted, so Nix's
+collection can take an earlier pass's inputs and explain then reports them as collected.
+There is no shared cache either: each run of the `tests` check builds the workspace from
+scratch.
 
 ## Practice
 
