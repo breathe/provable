@@ -86,6 +86,9 @@
             pkgs.cargo-nextest
             # provable runs `nix`; its tests run it against real flakes.
             pkgs.nix
+            # On macOS the shell points DEVELOPER_DIR at Nix's SDK, where the system's
+            # /usr/bin/git shim finds no git.
+            pkgs.gitMinimal
           ];
         };
       });
