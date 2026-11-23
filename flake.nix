@@ -90,6 +90,40 @@
         };
       });
 
+      # Turns `nix print-dev-env --json` into export lines for an agent's shell: the
+      # development shell's exported variables, PATH prepended to the caller's. Left out:
+      # what belongs to the caller or its sandbox (HOME, TMPDIR and the like) and the
+      # derivation's own bookkeeping (out, name, builder, ...). Used by .claude/settings.json.
+      apps = forSystems (pkgs: {
+        agent-env = {
+          type = "app";
+          program = lib.getExe (
+            pkgs.writeShellApplication {
+              name = "provable-agent-env";
+              runtimeInputs = [ pkgs.jq ];
+              text = ''
+                jq -r '
+                  .variables | to_entries[]
+                  | select(.value.type == "exported")
+                  # Environment variables are upper case; lower-case and __ names are the
+                  # derivation attributes (buildInputs, out, __structuredAttrs, ...).
+                  | select(.key | test("^[A-Z]"))
+                  | select(.key | IN(
+                      "HOME", "USER", "LOGNAME", "SHELL", "TERM", "PWD", "OLDPWD", "SHLVL", "TZ",
+                      "TMPDIR", "TMP", "TEMP", "TEMPDIR", "NIX_BUILD_TOP", "NIX_LOG_FD",
+                      "SOURCE_DATE_EPOCH", "CONFIG_SHELL"
+                    ) | not)
+                  | if .key == "PATH"
+                    then "export PATH=\(.value.value | @sh):\"$PATH\""
+                    else "export \(.key)=\(.value.value | @sh)"
+                    end
+                '
+              '';
+            }
+          );
+        };
+      });
+
       formatter = forSystems (pkgs: pkgs.nixfmt-rfc-style);
     };
 }

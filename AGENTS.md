@@ -4,10 +4,15 @@
   person, and its examples use generic names.
 - docs/design.md is the target. A crate or command is described as supported only once it
   exists and is tested; whoever changes behaviour keeps the design doc true for it.
-- Work in the flake's development shell. Run commands with
-  `nix develop --command <command>`, or `nix develop --ignore-environment --keep HOME
-  --keep TMPDIR --command <command>` when the calling shell carries another project's
-  environment. Tools come from the flake, never from the calling shell.
+- Commands run in the flake's development shell. In Claude Code this is automatic: the
+  `SessionStart` hook in `.claude/settings.json` writes the shell's exported variables
+  (`nix run .#agent-env`) to `CLAUDE_ENV_FILE`, which runs before every Bash command, so
+  `cargo` and `nix` are the flake's. It keeps the caller's `HOME`, `TMPDIR` and time zone.
+  After changing `flake.nix` or `flake.lock`, run `/clear` or start a new session to load
+  the new shell. Elsewhere, use `nix develop --command <command>`.
+- `.claude/settings.json` also lets sandboxed commands use Nix: `~/.cache/nix` is
+  writable, the Nix daemon's socket is reachable, and the hosts Nix and Cargo fetch from
+  are allowed. Commands should not need the sandbox turned off; if one does, say why.
 - `provable check` runs the workspace's tests as provable's own check and reuses its pass
   until something the tests read changes. `cargo nextest run` is the same tests, unrecorded.
 - Tests check behaviour with real code in one process: scripted fakes for remote services,
