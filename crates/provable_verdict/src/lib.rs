@@ -1,14 +1,17 @@
 //! A check's key, its stored passes, and why a key missed.
 //!
-//! A check is a command and the inputs it reads. Its [`KeyInputs`] bind the check's name, the
-//! system it runs on, every word of its command and the store path of its inputs. Every one
-//! of those that names a file names a store path, so the key covers the bytes of everything
-//! the check runs and reads, through Nix, rather than through a list of files someone keeps.
+//! A check is a command and the inputs it reads, optionally run in a development shell. Its
+//! [`KeyInputs`] bind the check's name, the system it runs on, every word of its command, the
+//! store path of its inputs and the store path of its shell. Every one of those that names a
+//! file names a store path, so the key covers the bytes of everything the check runs and
+//! reads, through Nix, rather than through a list of files someone keeps. A bare program
+//! name is allowed only with a shell, whose `PATH` (bound by the shell's path) resolves it.
 //!
 //! When a check passes, a [`Pass`] is created under its key (`verdicts/<key>.json`). A later
 //! run with the same key reuses the pass instead of running the check. When the key misses,
 //! [`explain`] compares it with the newest pass of the same check and names what moved it:
-//! the system, the command, or the inputs, and, for the inputs, the files that changed.
+//! the system, the command, the inputs or the shell, and, for the inputs, the files that
+//! changed.
 
 mod explain;
 
@@ -24,14 +27,17 @@ use std::fmt;
 pub struct KeyInputs {
     pub check: String,
     pub system: String,
-    /// The program and its arguments. The program is a store path.
+    /// The program and its arguments. The program is a store path, or with a shell, a name
+    /// without a `/` found on the shell's `PATH`.
     pub command: Vec<String>,
     /// The store path of everything the check reads.
     pub inputs: String,
+    /// The store path of the development shell the check runs in, if any.
+    pub shell: Option<String>,
 }
 
 impl Schema for KeyInputs {
-    const SCHEMA: &'static str = "provable.key.v1";
+    const SCHEMA: &'static str = "provable.key.v2";
 }
 
 /// A check's key: the SHA-256 of its [`KeyInputs`]' canonical record, in lower-case hex.
@@ -70,16 +76,26 @@ fn in_store(path: &str, store: &str) -> bool {
 }
 
 impl KeyInputs {
-    /// The key, refused unless the program and the inputs are under `store` (for example
-    /// `/nix/store`): a key binds only what the store makes immutable.
+    /// The key, refused unless the program, the inputs and the shell are under `store` (for
+    /// example `/nix/store`): a key binds only what the store makes immutable. With a shell,
+    /// the program may instead be a bare name, which the shell's path binds.
     pub fn key(&self, store: &str) -> Result<Key, Unkeyable> {
         let Some(program) = self.command.first() else {
             return Err(Unkeyable("the command is empty".into()));
         };
-        if !in_store(program, store) {
-            return Err(Unkeyable(format!(
-                "the program {program:?} is not in the store {store}"
-            )));
+        if let Some(shell) = &self.shell
+            && !in_store(shell, store)
+        {
+            return Err(Unkeyable(format!("the shell {shell:?} is not in the store {store}")));
+        }
+        let bare = !program.is_empty() && !program.contains('/');
+        if !(in_store(program, store) || bare && self.shell.is_some()) {
+            let found = if bare {
+                "is a bare name and the check has no shell to find it on"
+            } else {
+                "is not in the store"
+            };
+            return Err(Unkeyable(format!("the program {program:?} {found} {store}")));
         }
         if !in_store(&self.inputs, store) {
             return Err(Unkeyable(format!(
@@ -106,7 +122,21 @@ pub struct Pass {
 }
 
 impl Schema for Pass {
-    const SCHEMA: &'static str = "provable.pass.v1";
+    const SCHEMA: &'static str = "provable.pass.v2";
+}
+
+/// Whether `error` is a record of an earlier pass schema, which an earlier provable wrote.
+/// Such a pass binds a key this provable no longer computes, so it is never reused or
+/// compared with.
+fn earlier_pass_schema(error: &provable_records::Error) -> bool {
+    match error {
+        provable_records::Error::Schema { found: Some(found), .. } => found
+            .trim_matches('"')
+            .strip_prefix("provable.pass.v")
+            .and_then(|v| v.parse::<u32>().ok())
+            .is_some_and(|v| v < 2),
+        _ => false,
+    }
 }
 
 const VERDICTS: &str = "verdicts";
@@ -144,8 +174,11 @@ pub fn record_pass(store: &dyn Store, pass: &Pass) -> Result<Created, provable_r
 pub fn newest_pass(store: &dyn Store, check: &str) -> Result<Option<Pass>, provable_records::Error> {
     let mut newest: Option<Pass> = None;
     for name in store.list(&Name::new(VERDICTS).expect("a plain name"))? {
-        let Some(pass) = provable_records::read::<Pass>(store, &name)? else {
-            continue;
+        let pass = match provable_records::read::<Pass>(store, &name) {
+            Ok(Some(pass)) => pass,
+            Ok(None) => continue,
+            Err(error) if earlier_pass_schema(&error) => continue,
+            Err(error) => return Err(error),
         };
         if pass.key_inputs.check == check && newest.as_ref().is_none_or(|n| pass.at > n.at) {
             newest = Some(pass);

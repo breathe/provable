@@ -1,5 +1,6 @@
 use crate::check::{Options, check};
-use crate::nix::{Nix, NixCli, Spec};
+use crate::nix::{Nix, NixCli, ShellRef, Spec};
+use crate::run::{RunOptions, prepare_run, shell_env, stale_shell, start};
 use provable_records::{DirectoryStore, Store};
 use provable_steps::State;
 use std::cell::RefCell;
@@ -8,11 +9,26 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 /// A store that is a temporary directory and checks declared by the test. Realising records
-/// what it was asked for and builds nothing.
+/// what it was asked for and builds nothing. A shell's variables are the JSON the test sets
+/// for its derivation, as `nix print-dev-env --json` would print them.
 struct FakeNix {
     store: String,
     specs: RefCell<Vec<Spec>>,
     realised: RefCell<Vec<String>>,
+    dev_envs: RefCell<std::collections::BTreeMap<String, String>>,
+    shells: RefCell<std::collections::BTreeMap<String, ShellRef>>,
+}
+
+impl FakeNix {
+    fn new(store: &Path, specs: Vec<Spec>) -> FakeNix {
+        FakeNix {
+            store: store.to_str().unwrap().into(),
+            specs: RefCell::new(specs),
+            realised: RefCell::new(vec![]),
+            dev_envs: Default::default(),
+            shells: Default::default(),
+        }
+    }
 }
 
 impl Nix for FakeNix {
@@ -29,6 +45,20 @@ impl Nix for FakeNix {
         self.realised.borrow_mut().extend(installables.iter().cloned());
         Ok(())
     }
+    fn shell(&self, _: &Path, attribute: &str) -> Result<ShellRef, String> {
+        self.shells
+            .borrow()
+            .get(attribute)
+            .cloned()
+            .ok_or(format!("no shell {attribute}"))
+    }
+    fn dev_env(&self, shell: &ShellRef) -> Result<String, String> {
+        self.dev_envs
+            .borrow()
+            .get(&shell.drv)
+            .cloned()
+            .ok_or(format!("no derivation {}", shell.drv))
+    }
 }
 
 fn script(dir: &Path, name: &str, body: &str) -> String {
@@ -44,6 +74,7 @@ fn spec(name: &str, program: &str, inputs: &Path) -> Spec {
         command: vec![program.into()],
         inputs: inputs.to_str().unwrap().into(),
         realise: vec![format!("{program}.drv^out")],
+        shell: None,
     }
 }
 
@@ -62,18 +93,15 @@ fn a_pass_is_reused_a_failure_runs_again_and_a_changed_input_is_named() {
     let src = store.path().join("src-1");
     fs::create_dir(&src).unwrap();
     fs::write(src.join("a.txt"), "one").unwrap();
-    // The passing check reads its inputs and its environment; the failing one says why.
+    // The passing check reads its inputs and its environment, and runs in a writable copy of
+    // the inputs inside its HOME; the failing one says why.
     let pass = script(
         store.path(),
         "pass",
-        r#"test -f "$PROVABLE_INPUTS/a.txt" && test "$PROVABLE_CHECK" = unit && test "$HOME" -ef . && test -z "$CARGO_MANIFEST_DIR" && echo ok"#,
+        r#"test -f "$PROVABLE_INPUTS/a.txt" && test "$PROVABLE_CHECK" = unit && test "$HOME" -ef .. && echo 1 >> a.txt && test -z "$CARGO_MANIFEST_DIR" && echo ok"#,
     );
     let fail = script(store.path(), "fail", "echo broken 1>&2; exit 3");
-    let nix = FakeNix {
-        store: store.path().to_str().unwrap().into(),
-        specs: RefCell::new(vec![spec("lint", &fail, &src), spec("unit", &pass, &src)]),
-        realised: RefCell::new(vec![]),
-    };
+    let nix = FakeNix::new(store.path(), vec![spec("lint", &fail, &src), spec("unit", &pass, &src)]);
     let options = Options {
         flake: PathBuf::from("."),
         state: state.path().into(),
@@ -94,9 +122,10 @@ fn a_pass_is_reused_a_failure_runs_again_and_a_changed_input_is_named() {
     assert_eq!(cause.code, "check_failed");
     assert_eq!(cause.details["exit_code"], 3);
     // A failed check's scratch is kept and named, outside the state directory; a pass's is gone.
-    let kept = PathBuf::from(cause.details["work"].as_str().unwrap());
+    let kept = PathBuf::from(cause.details["scratch"].as_str().unwrap());
     assert!(kept.is_dir() && !kept.starts_with(state.path()), "{kept:?}");
     let passed_work = PathBuf::from(&first.outcomes[1].record.processes[0].directory);
+    assert!(passed_work.ends_with("unit/inputs"), "{passed_work:?}");
     assert!(!passed_work.exists(), "{passed_work:?}");
     assert_eq!(cause.details["log_tail"].as_array().unwrap().last().unwrap(), "broken");
     assert_eq!(first.outcomes[1].record.output["reuse_summary"], "ran: no earlier pass");
@@ -144,26 +173,44 @@ fn a_pass_is_reused_a_failure_runs_again_and_a_changed_input_is_named() {
 fn a_check_outside_the_store_fails_unkeyed_and_an_unknown_name_is_refused() {
     let store = tempfile::tempdir().unwrap();
     let state = tempfile::tempdir().unwrap();
-    let nix = FakeNix {
-        store: store.path().to_str().unwrap().into(),
-        specs: RefCell::new(vec![Spec {
-            name: "unit".into(),
-            command: vec!["/bin/sh".into(), "-c".into(), "true".into()],
-            inputs: store.path().join("src").to_str().unwrap().into(),
-            realise: vec![],
-        }]),
-        realised: RefCell::new(vec![]),
-    };
+    let nix = FakeNix::new(
+        store.path(),
+        vec![
+            Spec {
+                name: "bare".into(),
+                command: vec!["sh".into(), "-c".into(), "true".into()],
+                inputs: store.path().join("src").to_str().unwrap().into(),
+                realise: vec![],
+                shell: None,
+            },
+            Spec {
+                name: "unit".into(),
+                command: vec!["/bin/sh".into(), "-c".into(), "true".into()],
+                inputs: store.path().join("src").to_str().unwrap().into(),
+                realise: vec![],
+                shell: None,
+            },
+        ],
+    );
     let mut options = Options {
         flake: PathBuf::from("."),
         state: state.path().into(),
         only: vec![],
     };
+    // A store path is required of the program, and a bare name needs a shell to be found on.
     let report = check(&nix, &options).unwrap();
-    assert_eq!(report.outcomes[0].record.state, State::Failed);
-    assert_eq!(
-        report.outcomes[0].record.cause.as_ref().unwrap().code,
-        "unkeyable_check"
+    for outcome in &report.outcomes {
+        assert_eq!(outcome.record.state, State::Failed);
+        assert_eq!(outcome.record.cause.as_ref().unwrap().code, "unkeyable_check");
+    }
+    assert!(
+        report.outcomes[0]
+            .record
+            .cause
+            .as_ref()
+            .unwrap()
+            .summary
+            .contains("no shell")
     );
 
     options.only = vec!["nope".into()];
@@ -226,11 +273,7 @@ fn a_check_gets_absolute_paths_from_a_relative_state_directory() {
         "moves",
         r#"cd / && test -d "$HOME" && test -d "$TMPDIR" && case $TMPDIR in /*) ;; *) exit 9 ;; esac"#,
     );
-    let nix = FakeNix {
-        store: store.path().to_str().unwrap().into(),
-        specs: RefCell::new(vec![spec("moves", &program, &src)]),
-        realised: RefCell::new(vec![]),
-    };
+    let nix = FakeNix::new(store.path(), vec![spec("moves", &program, &src)]);
     let options = Options {
         flake: PathBuf::from("."),
         state: PathBuf::from("state"),
@@ -239,4 +282,278 @@ fn a_check_gets_absolute_paths_from_a_relative_state_directory() {
     let report = check(&nix, &options).unwrap();
     assert_eq!(states(&report), [("moves".into(), State::Succeeded)], "{report:#?}");
     assert!(report.run_dir.is_absolute());
+}
+
+/// `nix print-dev-env --json` for a shell with these exported variables and this shellHook.
+fn dev_env(variables: &[(&str, &str)], hook: &str) -> String {
+    let mut map = serde_json::Map::new();
+    for (name, value) in variables {
+        map.insert(
+            (*name).into(),
+            serde_json::json!({ "type": "exported", "value": value }),
+        );
+    }
+    map.insert(
+        "shellHook".into(),
+        serde_json::json!({ "type": "exported", "value": hook }),
+    );
+    map.insert(
+        "buildInputs".into(),
+        serde_json::json!({ "type": "exported", "value": "" }),
+    );
+    map.insert("LOCAL_ONLY".into(), serde_json::json!({ "type": "var", "value": "x" }));
+    serde_json::json!({ "bashFunctions": {}, "variables": map }).to_string()
+}
+
+/// A check with a shell runs its bare program from the shell's PATH with the shell's
+/// variables, and nothing of the caller's or the build's; the shell is a key field that
+/// explain names; a shellHook and a program missing from the PATH are refused before running.
+#[test]
+fn a_check_runs_in_its_shell_and_a_shell_hook_is_refused() {
+    let store = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let src = store.path().join("src");
+    fs::create_dir(&src).unwrap();
+    fs::write(src.join("a.txt"), "one").unwrap();
+    let bin = store.path().join("tool/bin");
+    fs::create_dir_all(&bin).unwrap();
+    let ran = store.path().join("ran");
+    script(
+        &bin,
+        "tool",
+        &format!(
+            r#"echo ran >> {ran:?}
+test "$1" = arg && test "$GREETING" = hi && test -z "$LOCAL_ONLY$buildInputs$TZ$NIX_BUILD_TOP" \
+  && test "$HOME" -ef .. && test "$PATH" = {bin:?} && echo two > a.txt && echo ok"#
+        ),
+    );
+    let shell = |n: &str| ShellRef {
+        path: store.path().join(format!("shell-{n}")).to_str().unwrap().into(),
+        drv: format!("shell-{n}.drv"),
+    };
+    let variables = [
+        ("PATH", bin.to_str().unwrap()),
+        ("GREETING", "hi"),
+        ("HOME", "/homeless-shelter"),
+        ("TZ", "UTC"),
+        ("NIX_BUILD_TOP", "/build"),
+    ];
+    let checked = |name: &str, program: &str, shell: ShellRef| Spec {
+        name: name.into(),
+        command: vec![program.into(), "arg".into()],
+        inputs: src.to_str().unwrap().into(),
+        realise: vec![],
+        shell: Some(shell),
+    };
+    let nix = FakeNix::new(store.path(), vec![checked("greets", "tool", shell("1"))]);
+    nix.dev_envs
+        .borrow_mut()
+        .insert("shell-1.drv".into(), dev_env(&variables, ""));
+    nix.dev_envs
+        .borrow_mut()
+        .insert("shell-2.drv".into(), dev_env(&variables, "\n"));
+    nix.dev_envs
+        .borrow_mut()
+        .insert("hooked.drv".into(), dev_env(&variables, "echo hello"));
+    let options = Options {
+        flake: PathBuf::from("."),
+        state: state.path().into(),
+        only: vec![],
+    };
+
+    let first = check(&nix, &options).unwrap();
+    assert_eq!(states(&first), [("greets".into(), State::Succeeded)], "{first:#?}");
+    let record = &first.outcomes[0].record;
+    assert_eq!(record.processes[0].program, bin.join("tool").to_str().unwrap());
+    assert_eq!(record.output["shell"], shell("1").path.as_str());
+    assert_eq!(
+        fs::read_to_string(src.join("a.txt")).unwrap(),
+        "one",
+        "the inputs are copied"
+    );
+
+    // Another shell (a whitespace-only hook is no hook) runs the check again, naming it.
+    *nix.specs.borrow_mut() = vec![checked("greets", "tool", shell("2"))];
+    let second = check(&nix, &options).unwrap();
+    assert_eq!(states(&second), [("greets".into(), State::Succeeded)]);
+    assert_eq!(second.outcomes[0].record.output["reuse_summary"], "ran: shell changed");
+
+    // A shellHook, and a program the shell does not have, fail before anything runs.
+    fs::remove_file(&ran).unwrap();
+    let hooked = ShellRef {
+        path: store.path().join("hooked").to_str().unwrap().into(),
+        drv: "hooked.drv".into(),
+    };
+    *nix.specs.borrow_mut() = vec![
+        checked("hooked", "tool", hooked),
+        checked("missing", "absent", shell("1")),
+    ];
+    let third = check(&nix, &options).unwrap();
+    let codes: Vec<_> = third
+        .outcomes
+        .iter()
+        .map(|o| (o.record.state, o.record.cause.as_ref().unwrap().code.as_str()))
+        .collect();
+    assert_eq!(
+        codes,
+        [
+            (State::Failed, "shell_hook_refused"),
+            (State::Failed, "program_not_found")
+        ]
+    );
+    assert_eq!(
+        third.outcomes[0].record.cause.as_ref().unwrap().details["shell_hook"],
+        "echo hello"
+    );
+    assert!(!ran.exists(), "nothing ran");
+}
+
+/// `provable shell-env` prints the shell's variables by the same rule, with PATH before the
+/// caller's and the shell it came from; a later command warns when that shell is stale.
+/// `provable run` prepares the check's environment and keeps the scratch folder.
+#[test]
+fn shell_env_exports_the_shell_and_run_reproduces_a_check() {
+    let store = tempfile::tempdir().unwrap();
+    let flake = tempfile::tempdir().unwrap();
+    let src = store.path().join("src");
+    fs::create_dir(&src).unwrap();
+    fs::write(src.join("a.txt"), "one").unwrap();
+    let bin = store.path().join("bin");
+    fs::create_dir(&bin).unwrap();
+    script(&bin, "cat", r#"exec /bin/cat "$@""#);
+    script(
+        &bin,
+        "tool",
+        r#"test "$GREETING" = "it's" && test -w a.txt && echo ran > ../ran"#,
+    );
+    let shell = ShellRef {
+        path: store.path().join("shell").to_str().unwrap().into(),
+        drv: "shell.drv".into(),
+    };
+    let nix = FakeNix::new(
+        store.path(),
+        vec![Spec {
+            name: "unit".into(),
+            command: vec!["tool".into()],
+            inputs: src.to_str().unwrap().into(),
+            realise: vec![],
+            shell: Some(shell.clone()),
+        }],
+    );
+    nix.dev_envs.borrow_mut().insert(
+        "shell.drv".into(),
+        dev_env(
+            &[("PATH", bin.to_str().unwrap()), ("GREETING", "it's"), ("HOME", "/h")],
+            "",
+        ),
+    );
+    nix.shells
+        .borrow_mut()
+        .insert("devShells.test-system.default".into(), shell.clone());
+
+    let lines = shell_env(&nix, flake.path(), None).unwrap();
+    let flake_path = flake.path().canonicalize().unwrap();
+    assert_eq!(
+        lines,
+        format!(
+            "export GREETING='it'\\''s'\nexport PATH='{}':\"$PATH\"\nexport PROVABLE_SHELL='{}'\n\
+             export PROVABLE_SHELL_FROM='{}#devShells.test-system.default'\n",
+            bin.display(),
+            shell.path,
+            flake_path.display()
+        )
+    );
+    let from = format!("{}#devShells.test-system.default", flake_path.display());
+    assert_eq!(stale_shell(&nix, Some(&shell.path), Some(&from)), None);
+    let warning = stale_shell(&nix, Some("/nix/store/old-shell"), Some(&from)).unwrap();
+    assert!(
+        warning.contains("out of date") && warning.contains(&shell.path),
+        "{warning}"
+    );
+    assert_eq!(stale_shell(&nix, None, Some(&from)), None);
+
+    // The check's own command, then another one, each in a kept scratch folder.
+    let mut options = RunOptions {
+        flake: flake.path().into(),
+        check: "unit".into(),
+        command: vec![],
+    };
+    let prepared = prepare_run(&nix, &options).unwrap();
+    assert!(start(&prepared).unwrap().success());
+    assert_eq!(fs::read_to_string(prepared.scratch.join("ran")).unwrap(), "ran\n");
+    options.command = vec!["cat".into(), "a.txt".into()];
+    let prepared = prepare_run(&nix, &options).unwrap();
+    assert_eq!(prepared.program, bin.join("cat").to_str().unwrap());
+    assert!(start(&prepared).unwrap().success());
+    assert!(prepared.directory.join("a.txt").is_file());
+    options.check = "nope".into();
+    assert!(prepare_run(&nix, &options).unwrap_err().contains("no check named"));
+}
+
+/// Real Nix with a shell: a fixture flake on the development shell's own nixpkgs declares a
+/// check whose bare program comes from its shell, and one whose shell has a shellHook.
+/// `provable shell-env` reads the same shell.
+#[test]
+fn real_nix_runs_a_check_in_its_shell_and_refuses_a_shell_hook() {
+    let nixpkgs = std::env::var("PROVABLE_TEST_NIXPKGS")
+        .expect("PROVABLE_TEST_NIXPKGS names a nixpkgs source; the development shell sets it");
+    let flake = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    fs::create_dir(flake.path().join("src")).unwrap();
+    fs::write(flake.path().join("src/value.txt"), "42\n").unwrap();
+    let system = NixCli.system().unwrap();
+    fs::write(
+        flake.path().join("flake.nix"),
+        format!(
+            r#"{{
+  inputs.nixpkgs.url = "path:{nixpkgs}";
+  outputs = {{ self, nixpkgs }}:
+    let
+      pkgs = nixpkgs.legacyPackages.{system:?};
+      shell = pkgs.mkShellNoCC {{ packages = [ pkgs.gitMinimal ]; ANSWER = "42"; }};
+      check = s: {{
+        shell = s;
+        inputs = ./src;
+        command = [ "bash" "-c" "git --version && read v < value.txt && test $v = $ANSWER && echo 43 > value.txt" ];
+      }};
+    in {{
+      devShells.{system:?}.default = shell;
+      provable.checks.{system:?} = {{
+        answer = check shell;
+        hooked = check (shell.overrideAttrs {{ shellHook = "export ANSWER=42"; }});
+      }};
+    }};
+}}
+"#
+        ),
+    )
+    .unwrap();
+    let options = Options {
+        flake: flake.path().into(),
+        state: state.path().into(),
+        only: vec![],
+    };
+
+    let first = check(&NixCli, &options).unwrap();
+    assert_eq!(
+        states(&first),
+        [("answer".into(), State::Succeeded), ("hooked".into(), State::Failed)],
+        "{first:#?}"
+    );
+    let answer = &first.outcomes[0].record;
+    assert!(answer.processes[0].program.starts_with("/nix/store/"), "{answer:#?}");
+    assert!(answer.output["shell"].as_str().unwrap().starts_with("/nix/store/"));
+    let hooked = first.outcomes[1].record.cause.as_ref().unwrap();
+    assert_eq!(hooked.code, "shell_hook_refused", "{hooked:#?}");
+
+    let second = check(&NixCli, &options).unwrap();
+    assert_eq!(states(&second)[0], ("answer".into(), State::Reused));
+
+    let lines = shell_env(&NixCli, flake.path(), None).unwrap();
+    assert!(lines.contains("export ANSWER='42'\n"), "{lines}");
+    assert!(lines.contains(&format!(
+        "export PROVABLE_SHELL={}",
+        crate::shell::quote(answer.output["shell"].as_str().unwrap())
+    )));
+    assert!(!lines.contains("export HOME="), "{lines}");
 }

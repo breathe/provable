@@ -6,8 +6,9 @@
   exists and is tested; whoever changes behaviour keeps the design doc true for it.
 - Commands run in the flake's development shell. In Claude Code this is automatic: the
   `SessionStart` hook in `.claude/settings.json` writes the shell's exported variables
-  (`nix run .#agent-env`) to `CLAUDE_ENV_FILE`, which runs before every Bash command, so
-  `cargo` and `nix` are the flake's. It keeps the caller's `HOME`, `TMPDIR` and time zone.
+  (`nix run .#provable -- shell-env`) to `CLAUDE_ENV_FILE`, which runs before every Bash
+  command, so `cargo` and `nix` are the flake's. It keeps the caller's `HOME`, `TMPDIR` and
+  time zone.
   After changing `flake.nix` or `flake.lock`, run `/clear` or start a new session to load
   the new shell. Elsewhere, use `nix develop --command <command>`.
 - `.claude/settings.json` also lets sandboxed commands use Nix: `~/.cache/nix` is

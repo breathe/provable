@@ -25,55 +25,47 @@
         ];
       };
 
-      # Runs the workspace's tests offline from a copy of the source, with the crates
-      # Cargo.lock names fetched by Nix.
-      tests =
-        pkgs:
-        let
-          vendor = pkgs.rustPlatform.importCargoLock { lockFile = ./Cargo.lock; };
-        in
-        pkgs.writeShellApplication {
-          name = "provable-tests";
-          runtimeInputs = [
-            pkgs.cargo
-            pkgs.rustc
-            pkgs.cargo-nextest
-            pkgs.stdenv.cc
-            pkgs.coreutils
-            # The tests run nix against a real flake.
-            pkgs.nix
-          ];
-          # A check starts with an empty environment, so it sets what `nix develop` would for
-          # the linker: on macOS, the SDK and the libiconv that Rust's standard library links.
-          text =
-            lib.optionalString pkgs.stdenv.hostPlatform.isDarwin ''
-              export DEVELOPER_DIR=${pkgs.apple-sdk}
-              export SDKROOT=${pkgs.apple-sdk}/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk
-              export MACOSX_DEPLOYMENT_TARGET=${pkgs.stdenv.hostPlatform.darwinMinVersion}
-              export LIBRARY_PATH=${pkgs.libiconv}/lib
-            ''
-            + ''
-              cp -R "$PROVABLE_INPUTS" source
-              chmod -R u+w source
-              cd source
-              mkdir -p .cargo
-              cat > .cargo/config.toml <<EOF
-              [source.crates-io]
-              replace-with = "vendored-sources"
-              [source.vendored-sources]
-              directory = "${vendor}"
-              EOF
-              export CARGO_HOME="$HOME/.cargo"
-              exec cargo nextest run --workspace --offline --no-fail-fast
-            '';
-        };
+      # The crates Cargo.lock names, fetched by Nix, so the tests run offline.
+      vendor = pkgs: pkgs.rustPlatform.importCargoLock { lockFile = ./Cargo.lock; };
     in
     {
+      # The workspace's tests, run in the development shell from a copy of the source.
       provable.checks = forSystems (pkgs: {
         tests = {
-          command = [ (lib.getExe (tests pkgs)) ];
+          shell = self.devShells.${pkgs.stdenv.hostPlatform.system}.default;
           inputs = source;
+          # nextest runs cargo again itself, so the source replacement is given to nextest,
+          # which passes it on, rather than to the outer cargo.
+          command = [
+            "cargo"
+            "nextest"
+            "run"
+            "--config"
+            ''source.crates-io.replace-with="vendored"''
+            "--config"
+            ''source.vendored.directory="${vendor pkgs}"''
+            "--workspace"
+            "--offline"
+            "--no-fail-fast"
+          ];
         };
+      });
+
+      packages = forSystems (pkgs: rec {
+        provable = pkgs.rustPlatform.buildRustPackage {
+          pname = "provable";
+          version = "0.0.0";
+          src = source;
+          cargoLock.lockFile = ./Cargo.lock;
+          cargoBuildFlags = [
+            "--bin"
+            "provable"
+          ];
+          # The tests run as the check `tests`, which needs the Nix daemon a build has not.
+          doCheck = false;
+          meta.mainProgram = "provable";
+        };
+        default = provable;
       });
 
       devShells = forSystems (pkgs: {
@@ -90,40 +82,8 @@
             # /usr/bin/git shim finds no git.
             pkgs.gitMinimal
           ];
-        };
-      });
-
-      # Turns `nix print-dev-env --json` into export lines for an agent's shell: the
-      # development shell's exported variables, PATH prepended to the caller's. Left out:
-      # what belongs to the caller or its sandbox (HOME, TMPDIR and the like) and the
-      # derivation's own bookkeeping (out, name, builder, ...). Used by .claude/settings.json.
-      apps = forSystems (pkgs: {
-        agent-env = {
-          type = "app";
-          program = lib.getExe (
-            pkgs.writeShellApplication {
-              name = "provable-agent-env";
-              runtimeInputs = [ pkgs.jq ];
-              text = ''
-                jq -r '
-                  .variables | to_entries[]
-                  | select(.value.type == "exported")
-                  # Environment variables are upper case; lower-case and __ names are the
-                  # derivation attributes (buildInputs, out, __structuredAttrs, ...).
-                  | select(.key | test("^[A-Z]"))
-                  | select(.key | IN(
-                      "HOME", "USER", "LOGNAME", "SHELL", "TERM", "PWD", "OLDPWD", "SHLVL", "TZ",
-                      "TMPDIR", "TMP", "TEMP", "TEMPDIR", "NIX_BUILD_TOP", "NIX_LOG_FD",
-                      "SOURCE_DATE_EPOCH", "CONFIG_SHELL"
-                    ) | not)
-                  | if .key == "PATH"
-                    then "export PATH=\(.value.value | @sh):\"$PATH\""
-                    else "export \(.key)=\(.value.value | @sh)"
-                    end
-                '
-              '';
-            }
-          );
+          # provable's tests build a fixture flake's shell from the same nixpkgs.
+          PROVABLE_TEST_NIXPKGS = "${nixpkgs}";
         };
       });
 

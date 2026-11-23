@@ -1,18 +1,20 @@
 //! `provable check`: run a flake's declared checks, each as one recorded step, reusing a
 //! stored pass when the check's key has one.
 //!
-//! A check runs its command in a fresh work directory under the system's temporary
-//! directory, never inside a source tree, with an empty environment except `HOME` and
-//! `TMPDIR` (inside the work directory), `PROVABLE_INPUTS` (the inputs' store path) and
-//! `PROVABLE_CHECK` (its name). Its standard output and error go to one log file under the
-//! run's records. The work directory is removed when the check passes and kept, named in its
-//! cause, when it fails.
+//! A check runs its command in a writable copy of its inputs, inside a fresh scratch folder
+//! under the system's temporary directory, never inside a source tree. Its environment is its
+//! shell's variables (none without a shell) and `HOME` (the scratch folder), `TMPDIR` (inside
+//! it), `PROVABLE_INPUTS` (the inputs' store path) and `PROVABLE_CHECK` (its name). Its
+//! standard output and error go to one log file under the run's records. The scratch folder
+//! is removed when the check passes and kept, named in its cause, when it fails.
 
 use crate::nix::{Nix, Spec};
+use crate::shell::{ShellEnv, ShellError};
 use provable_records::{DirectoryStore, Name, Store};
 use provable_steps::{ActsAs, Cause, Kind, Process, State, StepRecord, timestamp};
 use provable_verdict::{KeyInputs, Pass, Reuse, explain, find_pass, pass_name, record_pass};
 use serde_json::json;
+use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::Write as _;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
@@ -105,7 +107,7 @@ pub fn check(nix: &dyn Nix, options: &Options) -> Result<Report, String> {
     }
 
     fs::create_dir_all(&options.state).map_err(|e| format!("{}: {e}", options.state.display()))?;
-    // Absolute, so every path a check is given (HOME, TMPDIR, its work directory) still
+    // Absolute, so every path a check is given (HOME, TMPDIR, its scratch folder) still
     // names the same place after the check changes directory.
     let state = options
         .state
@@ -186,6 +188,7 @@ fn one(
         system: system.into(),
         command: spec.command.clone(),
         inputs: spec.inputs.clone(),
+        shell: spec.shell.as_ref().map(|s| s.path.clone()),
     };
     let key = match key_inputs.key(nix.store()) {
         Ok(key) => key,
@@ -234,26 +237,25 @@ fn one(
         return finish(record, State::Reused, None);
     }
 
-    if let Err(error) = nix.realise(&spec.realise) {
-        let summary = format!("what {} runs could not be built", spec.name);
-        return finish(
-            record,
-            State::Failed,
-            cause(
-                "realise_failed",
-                summary,
-                json!({ "error": error, "realise": spec.realise }),
-                vec![],
-            ),
-        );
+    if let Some(shell) = &spec.shell {
+        record.output.insert("shell".into(), shell.path.clone().into());
     }
-
     // Scratch space outside any source tree, so nothing the check runs finds the user's
     // repository by walking up from it. Kept when the check fails, removed when it passes.
-    let work = std::env::temp_dir().join(format!("provable-{run}")).join(&spec.name);
+    let scratch = std::env::temp_dir().join(format!("provable-{run}")).join(&spec.name);
+    let prepared = match prepare(nix, spec, &spec.command, &scratch) {
+        Ok(prepared) => prepared,
+        Err(refused) => {
+            return finish(
+                record,
+                State::Failed,
+                cause(refused.code, refused.summary, refused.details, vec![]),
+            );
+        }
+    };
     let log_relative = format!("logs/{}.log", spec.name);
     let log_path = run_dir.join(&log_relative);
-    let (process, launch_error) = launch(spec, &work, &log_path);
+    let (process, launch_error) = launch(spec, &prepared, &log_path);
     let exit_code = process.exit_code;
     let signal = process.signal;
     record.processes.push(process);
@@ -267,7 +269,7 @@ fn one(
     }
     if exit_code == Some(0) {
         // Scratch only; what is worth keeping is in the log and the record.
-        let _ = fs::remove_dir_all(&work);
+        let _ = fs::remove_dir_all(&scratch);
         let pass = Pass {
             key,
             key_inputs,
@@ -295,7 +297,7 @@ fn one(
         "exit_code": exit_code,
         "signal": signal,
         "log_tail": tail(&log_path, 20),
-        "work": work.display().to_string(),
+        "scratch": scratch.display().to_string(),
     });
     finish(
         record,
@@ -304,12 +306,144 @@ fn one(
     )
 }
 
+/// What a check runs: its program found, its environment, and the scratch folder holding a
+/// writable copy of its inputs, which is the working directory.
+#[derive(Debug)]
+pub struct Prepared {
+    pub program: String,
+    pub arguments: Vec<String>,
+    pub environment: BTreeMap<String, String>,
+    pub scratch: PathBuf,
+    pub directory: PathBuf,
+}
+
+/// Why a check could not be prepared: a cause code, a summary and details.
+#[derive(Debug)]
+pub struct Refused {
+    pub code: &'static str,
+    pub summary: String,
+    pub details: serde_json::Value,
+}
+
+/// Build what `spec` runs, take its shell's variables, find `command`'s program and copy the
+/// inputs into `scratch`, which must not exist yet.
+pub fn prepare(nix: &dyn Nix, spec: &Spec, command: &[String], scratch: &Path) -> Result<Prepared, Refused> {
+    let name = &spec.name;
+    let refused = |code, summary: String, details| Refused { code, summary, details };
+    nix.realise(&spec.realise).map_err(|error| {
+        refused(
+            "realise_failed",
+            format!("what {name} runs could not be built"),
+            json!({ "error": error, "realise": spec.realise }),
+        )
+    })?;
+
+    let shell = match &spec.shell {
+        None => None,
+        Some(shell) => {
+            let json = nix.dev_env(shell).map_err(|error| {
+                refused(
+                    "shell_unreadable",
+                    format!("the shell of {name} could not be read"),
+                    json!({ "error": error, "shell": shell.path }),
+                )
+            })?;
+            match ShellEnv::from_dev_env(&json) {
+                Ok(env) => Some(env),
+                Err(error @ ShellError::Hook(_)) => {
+                    let ShellError::Hook(hook) = &error else { unreachable!() };
+                    return Err(refused(
+                        "shell_hook_refused",
+                        format!("{name}: {error}"),
+                        json!({ "shell": shell.path, "shell_hook": hook }),
+                    ));
+                }
+                Err(error) => {
+                    return Err(refused(
+                        "shell_unreadable",
+                        format!("{name}: {error}"),
+                        json!({ "shell": shell.path }),
+                    ));
+                }
+            }
+        }
+    };
+
+    let (program, arguments) = command.split_first().expect("a command has a program");
+    let program = match &shell {
+        Some(env) if !program.contains('/') => match env.find(program) {
+            Some(found) if found.starts_with(nix.store()) => found.display().to_string(),
+            found => {
+                let summary = match found {
+                    Some(found) => format!("{name}: {program} is {}, outside the store", found.display()),
+                    None => format!("{name}: {program} is not on the shell's PATH"),
+                };
+                return Err(refused("program_not_found", summary, json!({ "program": program })));
+            }
+        },
+        _ => program.clone(),
+    };
+
+    let directory = scratch.join("inputs");
+    let tmp = scratch.join("tmp");
+    (|| -> std::io::Result<()> {
+        fs::create_dir_all(scratch.parent().expect("a scratch folder has a parent"))?;
+        fs::create_dir(scratch)?;
+        fs::create_dir(&tmp)?;
+        copy_writable(Path::new(&spec.inputs), &directory)
+    })()
+    .map_err(|error| {
+        refused(
+            "scratch_failed",
+            format!(
+                "{name}: the scratch folder {} could not be made: {error}",
+                scratch.display()
+            ),
+            json!({ "scratch": scratch.display().to_string() }),
+        )
+    })?;
+
+    let mut environment = shell.map(|s| s.variables).unwrap_or_default();
+    environment.insert("HOME".into(), scratch.display().to_string());
+    environment.insert("TMPDIR".into(), tmp.display().to_string());
+    environment.insert("PROVABLE_INPUTS".into(), spec.inputs.clone());
+    environment.insert("PROVABLE_CHECK".into(), name.clone());
+    Ok(Prepared {
+        program,
+        arguments: arguments.to_vec(),
+        environment,
+        scratch: scratch.to_path_buf(),
+        directory,
+    })
+}
+
+/// Copy `from` (a file, a symbolic link or a directory) to `to`, which must not exist, so
+/// that its owner may write everything copied. Symbolic links are copied as links.
+fn copy_writable(from: &Path, to: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let meta = fs::symlink_metadata(from)?;
+    let kind = meta.file_type();
+    if kind.is_symlink() {
+        std::os::unix::fs::symlink(fs::read_link(from)?, to)
+    } else if kind.is_dir() {
+        fs::create_dir(to)?;
+        for entry in fs::read_dir(from)? {
+            let entry = entry?;
+            copy_writable(&entry.path(), &to.join(entry.file_name()))?;
+        }
+        fs::set_permissions(to, fs::Permissions::from_mode(meta.permissions().mode() | 0o700))
+    } else {
+        fs::copy(from, to)?;
+        fs::set_permissions(to, fs::Permissions::from_mode(meta.permissions().mode() | 0o600))
+    }
+}
+
 /// Run the check's command and record its process. The error, if any, is why it never ran.
-fn launch(spec: &Spec, work: &Path, log_path: &Path) -> (Process, Option<String>) {
+fn launch(spec: &Spec, prepared: &Prepared, log_path: &Path) -> (Process, Option<String>) {
     let mut process = Process {
-        program: spec.command[0].clone(),
-        arguments: spec.command[1..].to_vec(),
-        directory: work.display().to_string(),
+        program: prepared.program.clone(),
+        arguments: prepared.arguments.clone(),
+        directory: prepared.directory.display().to_string(),
         started: timestamp(SystemTime::now()),
         ended: None,
         exit_code: None,
@@ -317,19 +451,14 @@ fn launch(spec: &Spec, work: &Path, log_path: &Path) -> (Process, Option<String>
         logs: vec![log_path.display().to_string()],
     };
     let result = (|| -> std::io::Result<std::process::ExitStatus> {
-        let tmp = work.join("tmp");
-        fs::create_dir_all(&tmp)?;
         fs::create_dir_all(log_path.parent().expect("logs/<name>.log"))?;
         let mut log = File::create(log_path)?;
         writeln!(log, "# provable check {}: {:?}", spec.name, spec.command)?;
-        let mut child = Command::new(&spec.command[0])
-            .args(&spec.command[1..])
-            .current_dir(work)
+        let mut child = Command::new(&prepared.program)
+            .args(&prepared.arguments)
+            .current_dir(&prepared.directory)
             .env_clear()
-            .env("HOME", work)
-            .env("TMPDIR", &tmp)
-            .env("PROVABLE_INPUTS", &spec.inputs)
-            .env("PROVABLE_CHECK", &spec.name)
+            .envs(&prepared.environment)
             .stdin(Stdio::null())
             .stdout(log.try_clone()?)
             .stderr(log)

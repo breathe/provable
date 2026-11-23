@@ -15,7 +15,7 @@ only once it exists and is tested.
 | **Step** | One unit of work: a name, a kind (build, test, change, read), whom it acts as, and an optional reuse key. Ends in exactly one state. |
 | **State** | `Succeeded`, `Failed`, `Reused`, `Blocked`, `NotStarted`, `Uncertain`. A state that is not a success has a cause holding the original error. |
 | **Run** | Steps run in order or as a graph, sharing one evidence directory. |
-| **Key** | The digest of what a check depends on: the check, its runner's store path, its arguments, one store path holding everything it reads. |
+| **Key** | The digest of what a check depends on: the check, its command, the shell it runs in, one store path holding everything it reads. |
 | **Verdict** | A check's outcome, stored create-only under its key. A stored pass stands in for running the check (`Reused`). |
 | **Explain** | Why a key missed: the nearest earlier pass of the same check, which key field differs, and which files changed. |
 | **Target** | What a promotion changes (main, a deployment, a release channel) and the checks it requires. |
@@ -40,7 +40,7 @@ only once it exists and is tested.
 | `provable-verdict` | Keys, the verdict store, targets, the gate, explain. | Keys, passes, explain |
 | `provable-build` | Catalogue entries built at a commit, pushed to a binary cache and read back; build records; locks. | Planned |
 | `provable-promote` | `land`, `check`, `deploy`, `qualify`, `publish`; switching through a plugin. | Planned |
-| `provable-cli` | The one `provable` binary. | `check` |
+| `provable-cli` | The one `provable` binary. | `check`, `run`, `shell-env` |
 
 Later, designed for now so they need no record changes:
 - `provable-graph`: steps as a dependency graph with a parallelism bound. Until it has a
@@ -118,31 +118,87 @@ with everything else. The Rust side reads the evaluated catalogue as JSON.
 
 ## Checks
 
-A flake declares `provable.checks.<system>.<name> = { command; inputs; }`. Each word of
-`command` and `inputs` is interpolated at evaluation: a path is copied to the store, a
-derivation becomes its output path. The program (the first word) and the inputs must then
-be store paths, or the check cannot be keyed and fails as `unkeyable_check`. Derivations in
-the command or inputs are built before the check runs, and only then.
+A flake declares `provable.checks.<system>.<name> = { command; inputs; shell; }`. Each word
+of `command` and `inputs` is interpolated at evaluation: a path is copied to the store, a
+derivation becomes its output path. The inputs must then be a store path, or the check
+cannot be keyed and fails as `unkeyable_check`. Derivations in the command or inputs are
+built before the check runs, and only then.
+
+`shell` is optional: a development shell (for example `self.devShells.${system}.default`)
+whose variables the check runs with, so its command is the plain tool and no wrapper
+script repeats what the shell already says:
+
+```nix
+provable.checks.${system}.tests = {
+  shell = self.devShells.${system}.default;
+  inputs = source;
+  command = [ "cargo" "nextest" "run"
+              "--config" ''source.crates-io.replace-with="vendored"''
+              "--config" ''source.vendored.directory="${vendor}"''
+              "--workspace" "--offline" ];
+};
+```
+
+- With a shell, a program without a `/` is found on the shell's `PATH` and must resolve into
+  the store. Without one, the program must be a store path.
+- The shell's variables are what `nix print-dev-env` reports as exported, filtered by one
+  rule that `provable shell-env` shares: derivation attributes (lower-case and `__` names)
+  are dropped, and so are the variables that belong to whoever runs the command (`HOME`,
+  `TMPDIR`, `TZ`, `USER`, `SHELL`, `TERM`, `PWD`, the build's own `TMP`, `NIX_BUILD_TOP`,
+  `NIX_LOG_FD` and the like).
+- A shell with a non-empty `shellHook` is refused before anything runs, with
+  `shell_hook_refused`: `nix develop` runs a hook, the check and `provable shell-env` do
+  not, so a hook would make them differ. Variables and packages are the only way a shell
+  says what a check sees.
+- The shell's store path is a key field, `shell`, so a toolchain change runs the check
+  again and explain names `shell`.
 
 `provable check [--flake DIR] [--state DIR] [CHECK ...]` runs the checks in name order, one
 step each:
-- The key binds the check's name, the system, every word of the command and the inputs'
-  store path. A pass under the key is `Reused` without building or running anything.
+- The key binds the check's name, the system, every word of the command, the inputs' store
+  path and the shell's. A pass under the key is `Reused` without building or running
+  anything.
 - Otherwise the step record's `output.reuse` says why it ran: no earlier pass, or which key
   fields differ from the newest pass of the same check and, for the inputs, which files.
-- The command runs in a fresh work directory under the system temporary directory, never in
-  a source tree, with an empty environment except `HOME` and
-  `TMPDIR` (in the work directory), `PROVABLE_INPUTS` and `PROVABLE_CHECK`; there is no
-  `PATH`. Its output goes to `logs/<name>.log`. Exit 0 stores a pass; anything else is
+- The command runs in a writable copy of the inputs, inside a fresh scratch folder under
+  the system temporary directory, never in a source tree. Its environment is the shell's
+  variables (none without a shell) and `HOME` (the scratch folder), `TMPDIR` (inside it),
+  `PROVABLE_INPUTS` (the inputs' store path) and `PROVABLE_CHECK`; with no shell there is
+  no `PATH`. Its output goes to `logs/<name>.log`. Exit 0 stores a pass; anything else is
   `Failed` with `check_failed`, the exit code and the end of the log.
 - State lives in `<flake>/.provable` (ignored by Git): `verdicts/<key>.json` and
-  `runs/<run>/steps/NN_<name>.json` and `logs/`. A failed check's work directory is kept
+  `runs/<run>/steps/NN_<name>.json` and `logs/`. A failed check's scratch folder is kept
   and named in its cause; a passing one's is removed.
-- The command still sees the network and the filesystem; the key covers what it is given,
-  not what it reaches for. A check that reads anything else must take it as an input.
 
-Exit status: 0 when every check `Succeeded` or was `Reused`, 1 otherwise, 2 when the checks
-could not be evaluated.
+`provable run [--flake DIR] CHECK [-- COMMAND ...]` runs the check's command, or the given
+one, in exactly the check's environment and a fresh copy of its inputs, with the terminal
+attached. It records nothing, keeps the scratch folder and prints its path. This is how a
+person reproduces a check that fails as a check and passes for them.
+
+`provable shell-env [--flake DIR] [SHELL]` prints a development shell's variables as
+`export` lines, by the same rule, with `PATH` put before the caller's: an agent's session
+loads the shell this way, without `nix develop`. `SHELL` is an attribute of the flake,
+`devShells.<system>.default` by default. It also exports `PROVABLE_SHELL` (the shell's
+store path) and `PROVABLE_SHELL_FROM` (the flake and attribute); `provable check` and
+`provable run` evaluate that attribute again and warn when the session's shell is out of
+date.
+
+### What a check is
+
+- **The check is the authority.** A pass counts only from `provable check`; an interactive
+  shell or `provable run` is a convenience for getting there.
+- **The caller's configuration does not reach it.** `HOME` is the scratch folder and the
+  environment is the shell's, so `~/.cargo/config.toml`, `~/.gitconfig`, `RUSTFLAGS`,
+  `CARGO_HOME`, an inherited `PATH` and the rest never affect a check.
+- **What stays impure in every mode.** The key covers what a check is given, not what it
+  reaches for. A check still sees the network, the filesystem by absolute path (`/usr`,
+  `/etc`, `/bin/sh`), the Nix daemon and its settings, the kernel, the CPU and its count,
+  and the clock. A check that reads anything else must take it as an input. An interactive
+  shell adds the caller's own `HOME`, `PATH` tail and variables.
+
+Exit status of `provable check`: 0 when every check `Succeeded` or was `Reused`, 1
+otherwise, 2 when the checks could not be evaluated. `provable run` exits with the
+command's status.
 
 ## Resources and cleanup
 
@@ -155,7 +211,7 @@ it is itself recorded.
 |---|---|---|
 | Evidence | step records, verdicts | Kept. A verdict that a lock or a pin depends on is never removed. Optional pruning by age. |
 | Logs | `logs/*.log` | Kept for N days or within a size budget. |
-| Scratch | a check's work directory | Removed on a pass. On a failure, kept until that check's next run or a time limit, within a size budget. |
+| Scratch | a check's scratch folder | Removed on a pass. On a failure, kept until that check's next run or a time limit, within a size budget. |
 | Caches | a shared Cargo `target`, a Cargo registry | An explicit cache with a size budget and least-recently-used eviction. Never part of a key, so it cannot change a result. |
 | Nix store | inputs, runners, locks | provable never deletes store paths. It holds GC roots, with an expiry, only for what it needs (each check's last passing inputs, current locks), and leaves collection to Nix. |
 
@@ -168,7 +224,7 @@ it is itself recorded.
   the worktree releases them. Lifetimes then follow something that ends, rather than a
   timer someone has to tune.
 
-Today none of this is built: a passing check's work directory is removed, a failed one's is
+Today none of this is built: a passing check's scratch folder is removed, a failed one's is
 kept with no limit, `.provable/` grows without bound, and nothing is GC-rooted, so Nix's
 collection can take an earlier pass's inputs and explain then reports them as collected.
 There is no shared cache either: each run of the `tests` check builds the workspace from

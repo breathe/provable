@@ -1,0 +1,104 @@
+//! `provable run` and `provable shell-env`: a check's environment and a development shell's
+//! variables, for a person or an agent working by hand. Neither records anything; a pass
+//! counts only from `provable check`.
+
+use crate::check::{Prepared, prepare};
+use crate::nix::{Nix, ShellRef};
+use crate::shell::{ShellEnv, quote};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::SystemTime;
+
+/// The variable naming the store path of the shell a session loaded.
+pub const SHELL_VARIABLE: &str = "PROVABLE_SHELL";
+/// The variable naming where that shell came from, as `<flake directory>#<attribute>`.
+pub const SHELL_FROM_VARIABLE: &str = "PROVABLE_SHELL_FROM";
+
+pub struct RunOptions {
+    pub flake: PathBuf,
+    pub check: String,
+    /// The command to run instead of the check's own; the check's when empty.
+    pub command: Vec<String>,
+}
+
+/// The check `options.check` prepared in a fresh scratch folder, which is kept: its program,
+/// environment and copied inputs, ready to start.
+pub fn prepare_run(nix: &dyn Nix, options: &RunOptions) -> Result<Prepared, String> {
+    let system = nix.system()?;
+    let specs = nix.checks(&options.flake, &system)?;
+    let Some(spec) = specs.iter().find(|s| s.name == options.check) else {
+        let known: Vec<_> = specs.iter().map(|s| s.name.as_str()).collect();
+        return Err(format!(
+            "no check named {:?}; the flake declares {known:?}",
+            options.check
+        ));
+    };
+    let command = if options.command.is_empty() {
+        &spec.command
+    } else {
+        &options.command
+    };
+    if command.is_empty() {
+        return Err(format!("check {:?} has no command", spec.name));
+    }
+    let stamp: String = provable_steps::timestamp(SystemTime::now())
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .collect();
+    let scratch = std::env::temp_dir()
+        .join(format!("provable-run-{stamp}-{}", std::process::id()))
+        .join(&spec.name);
+    prepare(nix, spec, command, &scratch).map_err(|refused| {
+        let details = match refused.details {
+            serde_json::Value::Object(map) if !map.is_empty() => format!(" {}", serde_json::Value::Object(map)),
+            _ => String::new(),
+        };
+        format!("{} ({}){details}", refused.summary, refused.code)
+    })
+}
+
+/// Start `prepared` with the terminal attached and wait for it.
+pub fn start(prepared: &Prepared) -> std::io::Result<std::process::ExitStatus> {
+    Command::new(&prepared.program)
+        .args(&prepared.arguments)
+        .current_dir(&prepared.directory)
+        .env_clear()
+        .envs(&prepared.environment)
+        .status()
+}
+
+/// The default shell attribute on `system`.
+pub fn default_shell(system: &str) -> String {
+    format!("devShells.{system}.default")
+}
+
+/// `export` lines for the shell at `attribute` of `flake` (the default shell when `None`),
+/// ending with the two variables that let a later command see the session's shell is stale.
+pub fn shell_env(nix: &dyn Nix, flake: &Path, attribute: Option<&str>) -> Result<String, String> {
+    let attribute = match attribute {
+        Some(attribute) => attribute.to_owned(),
+        None => default_shell(&nix.system()?),
+    };
+    let flake = flake.canonicalize().map_err(|e| format!("{}: {e}", flake.display()))?;
+    let shell = nix.shell(&flake, &attribute)?;
+    let env = ShellEnv::from_dev_env(&nix.dev_env(&shell)?).map_err(|e| e.to_string())?;
+    let mut lines = env.exports();
+    lines.push_str(&format!("export {SHELL_VARIABLE}={}\n", quote(&shell.path)));
+    let from = format!("{}#{attribute}", flake.display());
+    lines.push_str(&format!("export {SHELL_FROM_VARIABLE}={}\n", quote(&from)));
+    Ok(lines)
+}
+
+/// A warning when `loaded` (the value of `PROVABLE_SHELL`) is not what `from` (the value of
+/// `PROVABLE_SHELL_FROM`) evaluates to now. Nothing when either is unset or the shell cannot
+/// be evaluated: the warning is a convenience, never a reason to fail.
+pub fn stale_shell(nix: &dyn Nix, loaded: Option<&str>, from: Option<&str>) -> Option<String> {
+    let (loaded, (flake, attribute)) = (loaded?, from?.rsplit_once('#')?);
+    let ShellRef { path: now, .. } = nix.shell(Path::new(flake), attribute).ok()?;
+    (now != loaded).then(|| {
+        format!(
+            "this session's shell is out of date: it loaded {loaded}, and {flake}#{attribute} is now \
+             {now}; start a new session or reload the shell"
+        )
+    })
+}

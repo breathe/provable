@@ -9,7 +9,7 @@ Provable builds, tests and deploys with Nix: every result carries its evidence.
   qualified before it.
 - Every credential is named, minted through one declared route, and audited at each use.
 
-Early work: today there is `provable check`. [docs/design.md](docs/design.md) is the target,
+Early work: today there are `provable check`, `provable run` and `provable shell-env`. [docs/design.md](docs/design.md) is the target,
 and its crate table says what exists.
 
 ## provable check
@@ -40,15 +40,44 @@ $ provable check
   no_trailing_spaces  Succeeded      0.0s  ran: inputs changed (1 file: ~insects.txt)
 ```
 
-A check runs with an empty environment and no `PATH`, so it names every program it uses by
-store path (for example with `writeShellApplication`). Records are under `.provable/`. As
-with any flake, a file Git does not track is not part of it. See
-[examples/hello](examples/hello).
+Without a shell, a check runs with an empty environment and no `PATH`, so it names every
+program it uses by store path. With `shell`, it runs with that development shell's
+variables, so the command can be the plain tool:
+
+```nix
+provable.checks.${system}.tests = {
+  shell = self.devShells.${system}.default;
+  inputs = ./.;
+  command = [ "cargo" "test" ];
+};
+```
+
+Either way the command runs in a writable copy of the inputs, with `HOME` a scratch folder,
+so nothing in your own home directory or environment reaches it. The shell's store path is
+part of the key: a toolchain change runs the check again. A shell with a `shellHook` is
+refused; say what the check needs as the shell's packages and variables.
+
+Records are under `.provable/`. As with any flake, a file Git does not track is not part of
+it. See [examples/hello](examples/hello).
+
+A check that fails as a check and passes for you can be run by hand in exactly its
+environment, with the scratch folder kept:
+
+```bash
+provable run tests
+```
+
+```bash
+provable run tests -- cargo test -p some-crate
+```
+
+`provable shell-env` prints the development shell's variables as `export` lines by the same
+rule, for loading the shell without `nix develop`.
 
 ## Development
 
 provable checks itself: the flake declares the workspace's tests as the check `tests`, run
-offline with the crates in `Cargo.lock` fetched by Nix. Its inputs are only what the Rust
+in the development shell, offline, with the crates in `Cargo.lock` fetched by Nix. Its inputs are only what the Rust
 workspace reads, so editing this README reuses the last pass and editing a crate does not.
 
 ```bash

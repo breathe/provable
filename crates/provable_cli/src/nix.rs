@@ -1,5 +1,6 @@
-//! What `provable check` asks of Nix: the current system, a flake's declared checks, and the
-//! realisation of what a check needs. [`NixCli`] runs the `nix` command; tests supply their own.
+//! What provable asks of Nix: the current system, a flake's declared checks, the realisation
+//! of what a check needs, and a development shell's variables. [`NixCli`] runs the `nix`
+//! command; tests supply their own.
 
 use serde::Deserialize;
 use std::path::Path;
@@ -14,6 +15,17 @@ pub struct Spec {
     pub inputs: String,
     #[serde(default)]
     pub realise: Vec<String>,
+    /// The development shell the check runs in, if it declares one.
+    #[serde(default)]
+    pub shell: Option<ShellRef>,
+}
+
+/// A development shell: its output path, which keys it, and its derivation, which
+/// `nix print-dev-env` reads. The output is never built.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct ShellRef {
+    pub path: String,
+    pub drv: String,
 }
 
 pub trait Nix {
@@ -24,6 +36,10 @@ pub trait Nix {
     fn checks(&self, flake: &Path, system: &str) -> Result<Vec<Spec>, String>;
     /// Build or substitute `installables`.
     fn realise(&self, installables: &[String]) -> Result<(), String>;
+    /// The shell at `attribute` of `flake`.
+    fn shell(&self, flake: &Path, attribute: &str) -> Result<ShellRef, String>;
+    /// What `nix print-dev-env --json` prints for `shell`, building what it needs.
+    fn dev_env(&self, shell: &ShellRef) -> Result<String, String>;
 }
 
 /// The `nix` command on the PATH.
@@ -32,7 +48,7 @@ pub struct NixCli;
 /// Turns `provable.checks.<system>` into specs. Each command word and the inputs are
 /// interpolated, so a path is copied to the store and a derivation becomes its output path;
 /// their string context names what must be realised; the context is then dropped so the
-/// result is plain JSON.
+/// result is plain JSON. A shell is taken by its paths alone, so nothing builds it.
 const APPLY: &str = r#"
 checks: builtins.attrValues (builtins.mapAttrs (name: check:
   let
@@ -48,7 +64,18 @@ checks: builtins.attrValues (builtins.mapAttrs (name: check:
     inherit name realise;
     command = map builtins.unsafeDiscardStringContext command;
     inputs = builtins.unsafeDiscardStringContext inputs;
+    shell = if check ? shell && check.shell != null then {
+      path = builtins.unsafeDiscardStringContext check.shell.outPath;
+      drv = builtins.unsafeDiscardStringContext check.shell.drvPath;
+    } else null;
   }) checks)
+"#;
+
+const SHELL_PATHS: &str = r#"
+shell: {
+  path = builtins.unsafeDiscardStringContext shell.outPath;
+  drv = builtins.unsafeDiscardStringContext shell.drvPath;
+}
 "#;
 
 fn run(command: &mut Command) -> Result<String, String> {
@@ -99,5 +126,16 @@ impl Nix for NixCli {
             return Ok(());
         }
         run(nix().args(["build", "--no-link"]).args(installables)).map(|_| ())
+    }
+
+    fn shell(&self, flake: &Path, attribute: &str) -> Result<ShellRef, String> {
+        let flake = flake.canonicalize().map_err(|e| format!("{}: {e}", flake.display()))?;
+        let installable = format!("{}#{attribute}", flake.display());
+        let json = run(nix().args(["eval", "--json", &installable, "--apply", SHELL_PATHS]))?;
+        serde_json::from_str(&json).map_err(|e| format!("the shell {installable} evaluated to: {e}"))
+    }
+
+    fn dev_env(&self, shell: &ShellRef) -> Result<String, String> {
+        run(nix().args(["print-dev-env", "--json", &format!("{}^*", shell.drv)]))
     }
 }

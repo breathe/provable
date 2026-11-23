@@ -3,6 +3,8 @@
 
 pub mod check;
 pub mod nix;
+pub mod run;
+pub mod shell;
 
 #[cfg(test)]
 mod tests;

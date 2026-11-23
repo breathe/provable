@@ -25,7 +25,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "cd \"$CLAUDE_PROJECT_DIR\" && nix --extra-experimental-features 'nix-command flakes' print-dev-env --json | nix --extra-experimental-features 'nix-command flakes' run .#agent-env >> \"$CLAUDE_ENV_FILE\" || echo 'provable: the development shell could not be loaded; commands run without it' >&2"
+            "command": "cd \"$CLAUDE_PROJECT_DIR\" && nix --extra-experimental-features 'nix-command flakes' run .#provable -- shell-env >> \"$CLAUDE_ENV_FILE\" || echo 'provable: the development shell could not be loaded; commands run without it' >&2"
           }
         ]
       }

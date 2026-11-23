@@ -19,7 +19,7 @@ pub enum Reuse {
     Miss {
         /// The stored pass compared with.
         compared_with: String,
-        /// The key fields that differ: `system`, `command`, `inputs`.
+        /// The key fields that differ: `system`, `command`, `inputs`, `shell`.
         changed: Vec<&'static str>,
         /// For `inputs`, the files that differ, when both trees can be read.
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -104,6 +104,9 @@ pub fn explain(store: &dyn Store, inputs: &KeyInputs) -> Result<Reuse, provable_
     } else {
         None
     };
+    if old.shell != inputs.shell {
+        changed.push("shell");
+    }
     Ok(Reuse::Miss {
         compared_with: crate::pass_name(&earlier.key).to_string(),
         changed,

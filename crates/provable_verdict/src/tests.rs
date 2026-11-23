@@ -11,6 +11,7 @@ fn inputs(check: &str, command: &[&str], inputs: &str) -> KeyInputs {
         system: "x86_64-linux".into(),
         command: command.iter().map(|s| s.to_string()).collect(),
         inputs: inputs.into(),
+        shell: None,
     }
 }
 
@@ -32,20 +33,32 @@ fn the_key_moves_with_each_bound_field_and_only_store_paths_are_keyed() {
     assert_eq!(base.key(STORE).unwrap(), key, "the same inputs give the same key");
 
     let mut moved = vec![];
-    for change in 0..4 {
+    for change in 0..5 {
         let mut other = base.clone();
         match change {
             0 => other.check = "lint".into(),
             1 => other.system = "aarch64-darwin".into(),
             2 => other.command.push("--slow".into()),
-            _ => other.inputs = "/nix/store/ccc-src".into(),
+            3 => other.inputs = "/nix/store/ccc-src".into(),
+            _ => other.shell = Some("/nix/store/ddd-shell".into()),
         }
         moved.push(other.key(STORE).unwrap());
     }
     moved.push(key);
     moved.sort();
     moved.dedup();
-    assert_eq!(moved.len(), 5, "each field moves the key");
+    assert_eq!(moved.len(), 6, "each field moves the key");
+
+    // A bare program name is keyed only with a shell, and the shell must be in the store.
+    let mut bare = inputs("unit", &["cargo", "test"], "/nix/store/bbb-src");
+    assert!(bare.key(STORE).unwrap_err().0.contains("no shell"));
+    bare.shell = Some("/nix/store/ddd-shell".into());
+    assert!(bare.key(STORE).is_ok());
+    bare.shell = Some("/home/me/shell".into());
+    assert!(bare.key(STORE).unwrap_err().0.contains("shell"));
+    bare.shell = Some("/nix/store/ddd-shell".into());
+    bare.command[0] = "bin/cargo".into();
+    assert!(bare.key(STORE).is_err(), "a relative path is not a bare name");
 
     for (command, input) in [
         (vec![], "/nix/store/bbb-src"),
@@ -153,4 +166,23 @@ fn a_miss_names_the_fields_that_moved_and_the_files_that_changed() {
     };
     assert_eq!(changed, ["system", "command", "inputs"]);
     assert!(matches!(files, Some(FileChanges::EarlierCollected { .. })));
+
+    // A changed shell is named, and a pass an earlier provable wrote (an older schema) is
+    // neither an error nor compared with.
+    let mut shelled = inputs("unit", &[&program], old_src.to_str().unwrap());
+    shelled.shell = Some(format!("{store_root}/shell"));
+    let Reuse::Miss { changed, .. } = explain(&records, &shelled).unwrap() else {
+        panic!("a miss")
+    };
+    assert_eq!(changed, ["shell"]);
+    let old_schema = String::from_utf8(provable_records::encode(&older).unwrap())
+        .unwrap()
+        .replace("provable.pass.v2", "provable.pass.v1");
+    records
+        .create(
+            &provable_records::Name::new(format!("verdicts/{}.json", "0".repeat(64))).unwrap(),
+            old_schema.as_bytes(),
+        )
+        .unwrap();
+    assert!(matches!(explain(&records, &shelled).unwrap(), Reuse::Miss { .. }));
 }
