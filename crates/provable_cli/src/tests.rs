@@ -206,6 +206,7 @@ fn spec(name: &str, program: &str, inputs: &Path) -> Spec {
         shell: None,
         cache: vec![],
         timeout: None,
+        cache_slot: None,
     }
 }
 
@@ -317,6 +318,7 @@ fn a_check_outside_the_store_fails_unkeyed_and_an_unknown_name_is_refused() {
                 shell: None,
                 cache: vec![],
                 timeout: None,
+                cache_slot: None,
             },
             Spec {
                 name: "unit".into(),
@@ -326,6 +328,7 @@ fn a_check_outside_the_store_fails_unkeyed_and_an_unknown_name_is_refused() {
                 shell: None,
                 cache: vec![],
                 timeout: None,
+                cache_slot: None,
             },
         ],
     );
@@ -489,6 +492,7 @@ test "$1" = arg && test "$GREETING" = hi && test -z "$LOCAL_ONLY$buildInputs$TZ$
         shell: Some(shell),
         cache: vec![],
         timeout: None,
+        cache_slot: None,
     };
     let nix = FakeNix::new(store.path(), vec![checked("greets", "tool", shell("1"))]);
     nix.dev_envs
@@ -587,6 +591,7 @@ fn shell_env_exports_the_shell_and_run_reproduces_a_check() {
             shell: Some(shell.clone()),
             cache: vec![],
             timeout: None,
+            cache_slot: None,
         }],
     );
     nix.dev_envs.borrow_mut().insert(
@@ -1104,12 +1109,12 @@ fn the_reference_names_every_option_variable_and_attribute() {
     let nix = include_str!("nix.rs");
     let apply = &nix[nix.find("const APPLY").unwrap()..];
     let attributes: std::collections::BTreeSet<String> = words(&apply[..apply.find("\"#;").unwrap()], "check.", |c| {
-        c.is_ascii_lowercase()
+        c.is_ascii_alphabetic()
     })
     .into_iter()
     .map(|w| w.trim_start_matches("check.").to_owned())
     .collect();
-    assert_eq!(attributes.len(), 5, "{attributes:?}");
+    assert_eq!(attributes.len(), 6, "{attributes:?}");
     let table = &reference[reference.find("### Checks").unwrap()..reference.find("### Builds").unwrap()];
     let rows: std::collections::BTreeSet<String> = table
         .lines()
@@ -1821,4 +1826,66 @@ fn real_nix_gate_admits_a_commit_from_work_done_before_it() {
     )
     .unwrap();
     assert!(again.admission.admitted, "{:#?}", again.admission);
+}
+
+/// Checks that name the same cache slot share its kept folders, so one can build what the
+/// next uses; a slot that names no folder, or a check with no cache, is refused.
+#[test]
+fn checks_naming_one_cache_slot_share_its_folders() {
+    let store = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let cache_root = tempfile::tempdir().unwrap();
+    let src = store.path().join("src");
+    fs::create_dir(&src).unwrap();
+    fs::write(src.join("a.txt"), "one").unwrap();
+    let make = script(store.path(), "make", r#"echo built > "$OUT/artifact""#);
+    let use_it = script(store.path(), "use", r#"test "$(cat "$OUT/artifact")" = built"#);
+    let shared = |name: &str, program: &str, slot: Option<&str>| Spec {
+        cache: vec!["OUT".into()],
+        cache_slot: slot.map(str::to_owned),
+        ..spec(name, program, &src)
+    };
+    let nix = FakeNix::new(
+        store.path(),
+        vec![
+            shared("a_make", &make, Some("work")),
+            shared("b_use", &use_it, Some("work")),
+        ],
+    );
+    let options = Options {
+        flake: PathBuf::from("."),
+        state: state.path().into(),
+        only: vec![],
+        cache: CacheConfig {
+            root: cache_root.path().into(),
+            budget: 1 << 30,
+        },
+        interrupted: Default::default(),
+    };
+    let report = check(&nix, &options).unwrap();
+    assert_eq!(
+        states(&report),
+        [("a_make".into(), State::Succeeded), ("b_use".into(), State::Succeeded)],
+        "{report:#?}"
+    );
+    assert!(cache_root.path().join("work-no_shell/cache/OUT/artifact").is_file());
+
+    // Without the shared slot, the second check has its own empty folder and fails.
+    *nix.specs.borrow_mut() = vec![shared("c_use", &use_it, None)];
+    let alone = check(&nix, &options).unwrap();
+    assert_eq!(states(&alone), [("c_use".into(), State::Failed)]);
+
+    // A slot that names no folder, or a check with no cache, is refused before it runs.
+    let mut bad = shared("d_bad", &make, Some("../escape"));
+    let mut cacheless = shared("e_cacheless", &make, Some("work"));
+    cacheless.cache = vec![];
+    bad.name = "d_bad".into();
+    *nix.specs.borrow_mut() = vec![bad, cacheless];
+    let refused = check(&nix, &options).unwrap();
+    let codes: Vec<_> = refused
+        .outcomes
+        .iter()
+        .map(|o| o.record.cause.as_ref().unwrap().code.as_str())
+        .collect();
+    assert_eq!(codes, ["cache_refused", "cache_refused"]);
 }

@@ -129,6 +129,7 @@ not starting with `.`:
 | `shell` | no | A development shell whose variables the command runs with. Refused if it has a `shellHook`. | yes, its store path |
 | `cache` | no | Upper-case variable names provable sets to kept folders; with any, the working directory is a kept copy of the inputs. Not `HOME`, `TMPDIR` or `PATH`. | no |
 | `timeout` | no | Seconds the command may run before its processes are stopped: its process group and, on macOS, every process followed from it. | no |
+| `cacheSlot` | no | The slot whose kept tree and folders the check uses, the check's name by default. Checks naming the same slot share it, so one can build what the next uses (checks run in name order). Needs `cache`; a name as for a check. | no |
 
 ### Builds
 
@@ -156,7 +157,7 @@ not starting with `.`:
 | `<state>/admissions/<target>/<commit>/<run>.json` | `gate` | The gate's answer (`provable.admission.v1`): the commit, the reference evaluated, whether it was admitted, and each requirement with its evidence or why it is not met. One per judgement, never overwritten. |
 | `<state>/locks/<commit>/<system>.json` | `build`, `gate` | The lock (`provable.lock.v1`): for one commit and system, each entry's derivation and output paths, the source's store path and the binary cache. Created once; the same lock again is confirmed. |
 | `<state>/.gitignore` | `check`, `build`, `gate` | `*`, so the state folder is never source. |
-| `<cache>/<check>-<shell hash>/` | `check`, `run` | A slot: `lock`, `used` (last use), `tree/` (the kept inputs) and `cache/<VARIABLE>/`. Removed whole by the budget. |
+| `<cache>/<slot>-<shell hash>/` | `check`, `run` | A slot: `lock`, `used` (last use), `tree/` (the kept inputs) and `cache/<VARIABLE>/`. Removed whole by the budget. |
 | `<cache>/roots/shell-<hash>/` | `shell-env` | Holds a development shell's environment from Nix's garbage collection: `shell` (a Nix profile) and its one generation `shell-<n>-link`, which Nix registers as a root. `<hash>` names the flake's absolute path and the shell attribute. `used` is its last use. |
 | `<cache>/roots/check-<check>-<hash>/` | `check`, `run` | Holds a check's shell the same way (`shell`), and after a pass its inputs and programs (`pass-<run>`, `pass-<run>-1`, …); the previous pass's links are removed. `<hash>` names the flake's absolute path. |
 | `<cache>/roots/*/used` | `check`, `shell-env`, `run` | The root's last use. `check` removes a root folder whose `used` is older than 30 days, naming it in that step's `output.roots.expired`. Nix may then collect what it held. |

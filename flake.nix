@@ -31,29 +31,35 @@
       vendor = pkgs: pkgs.rustPlatform.importCargoLock { lockFile = ./Cargo.lock; };
     in
     {
-      # The workspace's tests, run in the development shell in a kept copy of the source, with a
-      # kept target folder, so a change rebuilds only the crates it touches.
-      provable.checks = forSystems (pkgs: {
-        tests = {
-          shell = self.devShells.${pkgs.stdenv.hostPlatform.system}.default;
-          inputs = source;
-          cache = [ "CARGO_TARGET_DIR" ];
-          # nextest runs cargo again itself, so the source replacement is given to nextest,
-          # which passes it on, rather than to the outer cargo.
-          command = [
-            "cargo"
-            "nextest"
-            "run"
-            "--config"
-            ''source.crates-io.replace-with="vendored"''
-            "--config"
-            ''source.vendored.directory="${vendor pkgs}"''
-            "--workspace"
-            "--offline"
-            "--no-fail-fast"
-          ];
-        };
-      });
+      # The workspace compiled, then its tests run, in the development shell in a kept copy of
+      # the source with a kept target folder, so a change rebuilds only the crates it touches.
+      # Two checks, so each has its own time and result; they share one cache slot, so
+      # `tests` finds what `compile` built (checks run in name order).
+      provable.checks = forSystems (pkgs:
+        let
+          nextest = extra: {
+            shell = self.devShells.${pkgs.stdenv.hostPlatform.system}.default;
+            inputs = source;
+            cache = [ "CARGO_TARGET_DIR" ];
+            cacheSlot = "workspace";
+            # nextest runs cargo again itself, so the source replacement is given to nextest,
+            # which passes it on, rather than to the outer cargo.
+            command = [
+              "cargo"
+              "nextest"
+              "run"
+              "--config"
+              ''source.crates-io.replace-with="vendored"''
+              "--config"
+              ''source.vendored.directory="${vendor pkgs}"''
+              "--workspace"
+              "--offline"
+            ] ++ extra;
+          };
+        in {
+          compile = nextest [ "--no-run" ];
+          tests = nextest [ "--no-fail-fast" ];
+        });
 
       packages = forSystems (pkgs: rec {
         provable = pkgs.rustPlatform.buildRustPackage {

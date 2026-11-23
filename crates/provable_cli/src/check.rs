@@ -483,6 +483,18 @@ pub fn prepare(
             ));
         }
     }
+    if let Some(slot) = &spec.cache_slot
+        && (spec.cache.is_empty() || slot.contains('/') || Name::new(slot).is_err())
+    {
+        return Err(refused(
+            "cache_refused",
+            format!(
+                "{name}: the cache slot {slot:?} is not usable; it names a folder (ASCII letters, digits, \
+                 '.', '_' and '-') and needs a cache"
+            ),
+            json!({ "cache_slot": slot, "cache": spec.cache }),
+        ));
+    }
     nix.realise(&spec.realise).map_err(|error| {
         refused(
             "realise_failed",
@@ -574,7 +586,7 @@ pub fn prepare(
     } else {
         let shell_path = spec.shell.as_ref().map(|s| s.path.as_str());
         let kept = (|| -> std::io::Result<(PathBuf, Kept)> {
-            let slot = Slot::open(cache, name, shell_path)?;
+            let slot = Slot::open(cache, spec.cache_slot.as_deref().unwrap_or(name), shell_path)?;
             for variable in &spec.cache {
                 environment.insert(variable.clone(), slot.cache(variable)?.display().to_string());
             }

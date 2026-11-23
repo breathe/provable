@@ -238,7 +238,9 @@ sets to kept folders, so a miss builds only what changed instead of everything.
 - **Slots.** Each check has a slot under the cache root (`$XDG_CACHE_HOME/provable`, else
   `~/.cache/provable`, or `--cache DIR`), split by the check's name and its shell's store
   path, so a toolchain change starts an empty slot rather than mixing builds. A slot holds
-  one kept folder per declared variable and a kept source tree.
+  one kept folder per declared variable and a kept source tree. Checks that declare the
+  same `cacheSlot` share one, so one can build what the next uses: provable's own `compile`
+  and `tests` do, and so report the compile and the tests apart without compiling twice.
 - **The kept tree** is the working directory in place of a fresh copy. Before each run it
   is brought to the current inputs by writing only the files whose bytes or mode differ and
   removing what the inputs no longer hold; unchanged files keep their times. Build tools

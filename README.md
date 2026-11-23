@@ -126,8 +126,10 @@ which files changed; every judgement is recorded under `.provable/admissions/`.
 
 ## Development
 
-provable checks itself: the flake declares the workspace's tests as the check `tests`, run
-in the development shell, offline, with the crates in `Cargo.lock` fetched by Nix. Its inputs are only what the Rust
+provable checks itself: the flake declares two checks, `compile` (the workspace built, with
+`cargo nextest run --no-run`) and `tests` (its tests run), each with its own time and result,
+run in the development shell, offline, with the crates in `Cargo.lock` fetched by Nix. They
+share one cache slot, so `tests` finds what `compile` built. Its inputs are only what the Rust
 workspace reads, so editing this README reuses the last pass and editing a crate does not.
 
 ```bash

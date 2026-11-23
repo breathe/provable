@@ -26,6 +26,10 @@ pub struct Spec {
     /// Seconds the command may run before its process group is stopped.
     #[serde(default)]
     pub timeout: Option<u64>,
+    /// The slot whose kept tree and folders the check uses: shared by checks that name the
+    /// same one, so one can build what another then tests. The check's name when unset.
+    #[serde(default)]
+    pub cache_slot: Option<String>,
 }
 
 /// A development shell: its output path, which keys it, and its derivation, which
@@ -164,6 +168,7 @@ checks: builtins.attrValues (builtins.mapAttrs (name: check:
     } else null;
     cache = check.cache or [ ];
     timeout = check.timeout or null;
+    cache_slot = check.cacheSlot or null;
   }) checks)
 "#;
 

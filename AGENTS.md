@@ -19,8 +19,9 @@
   `~/.cache/provable` and Cargo's download caches (`~/.cargo/registry`, `~/.cargo/git`)
   are writable, the rest of `~/.cargo` is not, the Nix daemon's socket is reachable, and
   the hosts Nix and Cargo fetch from are allowed. Commands should not need the sandbox turned off; if one does, say why.
-- `provable check` runs the workspace's tests as provable's own check and reuses its pass
-  until something the tests read changes. `cargo nextest run` is the same tests, unrecorded.
+- `provable check` runs provable's own checks, `compile` then `tests`, and reuses their
+  passes until something they read changes. `cargo nextest run` is the same tests,
+  unrecorded.
 - Tests check behaviour with real code in one process: scripted fakes for remote services,
   real Nix where Nix is the subject. No skip flags or fallbacks.
 - No cloud CLI or SDK: remote services are reached through the few HTTP endpoints each
