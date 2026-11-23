@@ -18,6 +18,10 @@ pub struct Spec {
     /// The development shell the check runs in, if it declares one.
     #[serde(default)]
     pub shell: Option<ShellRef>,
+    /// Environment variables provable sets to kept folders; with any, the working directory
+    /// is the check's kept source tree.
+    #[serde(default)]
+    pub cache: Vec<String>,
 }
 
 /// A development shell: its output path, which keys it, and its derivation, which
@@ -68,6 +72,7 @@ checks: builtins.attrValues (builtins.mapAttrs (name: check:
       path = builtins.unsafeDiscardStringContext check.shell.outPath;
       drv = builtins.unsafeDiscardStringContext check.shell.drvPath;
     } else null;
+    cache = check.cache or [ ];
   }) checks)
 "#;
 

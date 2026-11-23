@@ -1,8 +1,8 @@
 //! `provable`: the command.
 //!
 //! ```text
-//! provable check [--flake DIR] [--state DIR] [CHECK ...]
-//! provable run [--flake DIR] CHECK [-- COMMAND ...]
+//! provable check [--flake DIR] [--state DIR] [--cache DIR] [--cache-budget SIZE] [CHECK ...]
+//! provable run [--flake DIR] [--cache DIR] CHECK [-- COMMAND ...]
 //! provable shell-env [--flake DIR] [SHELL]
 //! ```
 //!
@@ -10,14 +10,15 @@
 //! checks could not be run at all. `run` exits with the command's status, or 2 when it could
 //! not start. `shell-env` exits 0, or 2 when the shell cannot be used.
 
+use provable_cli::cache::{CacheConfig, DEFAULT_BUDGET};
 use provable_cli::check::{Options, Report, check};
 use provable_cli::nix::{Nix, NixCli};
 use provable_cli::run::{RunOptions, SHELL_FROM_VARIABLE, SHELL_VARIABLE, prepare_run, shell_env, stale_shell, start};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: provable check [--flake DIR] [--state DIR] [CHECK ...]
-       provable run [--flake DIR] CHECK [-- COMMAND ...]
+const USAGE: &str = "usage: provable check [--flake DIR] [--state DIR] [--cache DIR] [--cache-budget SIZE] [CHECK ...]
+       provable run [--flake DIR] [--cache DIR] CHECK [-- COMMAND ...]
        provable shell-env [--flake DIR] [SHELL]";
 
 enum Request {
@@ -34,11 +35,18 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
         Some(other) => return Err(format!("unknown command {other:?}\n{USAGE}")),
     };
     let (mut flake, mut state, mut words, mut rest) = (PathBuf::from("."), None, vec![], vec![]);
+    let (mut cache_root, mut budget) = (None, DEFAULT_BUDGET);
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--flake" => flake = args.next().ok_or("--flake needs a directory")?.into(),
             "--state" if command == "check" => {
                 state = Some(PathBuf::from(args.next().ok_or("--state needs a directory")?))
+            }
+            "--cache" if command != "shell-env" => {
+                cache_root = Some(PathBuf::from(args.next().ok_or("--cache needs a directory")?))
+            }
+            "--cache-budget" if command == "check" => {
+                budget = size(&args.next().ok_or("--cache-budget needs a size")?)?
             }
             "--" if command == "run" => {
                 rest = args.by_ref().collect();
@@ -51,6 +59,10 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
             word => words.push(word.to_owned()),
         }
     }
+    let cache = match cache_root.or_else(CacheConfig::default_root) {
+        Some(root) => CacheConfig { root, budget },
+        None => return Err("no cache folder: set HOME or XDG_CACHE_HOME, or pass --cache".into()),
+    };
     match command.as_str() {
         "check" => {
             let state = state.unwrap_or_else(|| flake.join(".provable"));
@@ -58,6 +70,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
                 flake,
                 state,
                 only: words,
+                cache,
             }))
         }
         "run" => match <[String; 1]>::try_from(words) {
@@ -65,6 +78,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
                 flake,
                 check,
                 command: rest,
+                cache,
             })),
             Err(_) => Err(format!("provable run takes one check\n{USAGE}")),
         },
@@ -74,6 +88,24 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
             attribute: words.pop(),
         }),
     }
+}
+
+/// A size in bytes, with an optional K, M, G or T suffix (powers of 1024).
+fn size(text: &str) -> Result<u64, String> {
+    let (digits, shift) = match text.char_indices().last() {
+        Some((i, 'K')) => (&text[..i], 10),
+        Some((i, 'M')) => (&text[..i], 20),
+        Some((i, 'G')) => (&text[..i], 30),
+        Some((i, 'T')) => (&text[..i], 40),
+        _ => (text, 0),
+    };
+    digits
+        .parse::<u64>()
+        .ok()
+        .and_then(|n| n.checked_mul(1 << shift))
+        .ok_or(format!(
+            "{text:?} is not a size; give bytes, or a number with K, M, G or T"
+        ))
 }
 
 fn print(report: &Report) {

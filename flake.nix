@@ -29,11 +29,13 @@
       vendor = pkgs: pkgs.rustPlatform.importCargoLock { lockFile = ./Cargo.lock; };
     in
     {
-      # The workspace's tests, run in the development shell from a copy of the source.
+      # The workspace's tests, run in the development shell in a kept copy of the source, with a
+      # kept target folder, so a change rebuilds only the crates it touches.
       provable.checks = forSystems (pkgs: {
         tests = {
           shell = self.devShells.${pkgs.stdenv.hostPlatform.system}.default;
           inputs = source;
+          cache = [ "CARGO_TARGET_DIR" ];
           # nextest runs cargo again itself, so the source replacement is given to nextest,
           # which passes it on, rather than to the outer cargo.
           command = [

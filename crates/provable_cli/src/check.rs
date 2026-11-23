@@ -8,6 +8,7 @@
 //! standard output and error go to one log file under the run's records. The scratch folder
 //! is removed when the check passes and kept, named in its cause, when it fails.
 
+use crate::cache::{CacheConfig, Slot, evict, sync_tree};
 use crate::nix::{Nix, Spec};
 use crate::shell::{ShellEnv, ShellError};
 use provable_records::{DirectoryStore, Name, Store};
@@ -28,6 +29,8 @@ pub struct Options {
     pub state: PathBuf,
     /// Only these checks; all when empty.
     pub only: Vec<String>,
+    /// Where checks that declare caches keep them.
+    pub cache: CacheConfig,
 }
 
 /// What one check came to.
@@ -128,7 +131,17 @@ pub fn check(nix: &dyn Nix, options: &Options) -> Result<Report, String> {
         let position = index as u32 + 1;
         let record_name = Name::new(format!("runs/{run}/steps/{position:02}_{}.json", spec.name))
             .map_err(|e| format!("check {:?}: {e}", spec.name))?;
-        let record = one(nix, &store, &run, &run_dir, &system, position, spec, &record_name);
+        let record = one(
+            nix,
+            &store,
+            &options.cache,
+            &run,
+            &run_dir,
+            &system,
+            position,
+            spec,
+            &record_name,
+        );
         let bytes = record.encode().map_err(|e| format!("check {}: {e}", spec.name))?;
         store
             .create(&record_name, &bytes)
@@ -152,6 +165,7 @@ pub fn check(nix: &dyn Nix, options: &Options) -> Result<Report, String> {
 fn one(
     nix: &dyn Nix,
     store: &DirectoryStore,
+    cache: &CacheConfig,
     run: &str,
     run_dir: &Path,
     system: &str,
@@ -243,7 +257,7 @@ fn one(
     // Scratch space outside any source tree, so nothing the check runs finds the user's
     // repository by walking up from it. Kept when the check fails, removed when it passes.
     let scratch = std::env::temp_dir().join(format!("provable-{run}")).join(&spec.name);
-    let prepared = match prepare(nix, spec, &spec.command, &scratch) {
+    let prepared = match prepare(nix, spec, &spec.command, &scratch, cache) {
         Ok(prepared) => prepared,
         Err(refused) => {
             return finish(
@@ -256,6 +270,16 @@ fn one(
     let log_relative = format!("logs/{}.log", spec.name);
     let log_path = run_dir.join(&log_relative);
     let (process, launch_error) = launch(spec, &prepared, &log_path);
+    if let Some(kept) = &prepared.kept {
+        let mut used = json!({ "slot": kept.slot.dir.display().to_string(), "synced": kept.synced });
+        match evict(cache, &kept.slot.dir) {
+            Ok(evicted) if evicted.is_empty() => {}
+            Ok(evicted) => used["evicted"] = json!(evicted),
+            Err(error) => used["evict_error"] = error.to_string().into(),
+        }
+        record.output.insert("cache".into(), used);
+    }
+    drop(prepared.kept);
     let exit_code = process.exit_code;
     let signal = process.signal;
     record.processes.push(process);
@@ -306,8 +330,9 @@ fn one(
     )
 }
 
-/// What a check runs: its program found, its environment, and the scratch folder holding a
-/// writable copy of its inputs, which is the working directory.
+/// What a check runs: its program found, its environment, its scratch folder, and its
+/// working directory: a writable copy of its inputs in the scratch folder, or the kept tree
+/// of its slot when it declares caches.
 #[derive(Debug)]
 pub struct Prepared {
     pub program: String,
@@ -315,7 +340,18 @@ pub struct Prepared {
     pub environment: BTreeMap<String, String>,
     pub scratch: PathBuf,
     pub directory: PathBuf,
+    /// The slot, locked until this is dropped, and what syncing its tree did.
+    pub kept: Option<Kept>,
 }
+
+#[derive(Debug)]
+pub struct Kept {
+    pub slot: Slot,
+    pub synced: crate::cache::Synced,
+}
+
+/// What a check may not name as a cache: what provable itself sets.
+const RESERVED: &[&str] = &["HOME", "TMPDIR", "PATH", "PROVABLE_INPUTS", "PROVABLE_CHECK"];
 
 /// Why a check could not be prepared: a cause code, a summary and details.
 #[derive(Debug)]
@@ -327,9 +363,30 @@ pub struct Refused {
 
 /// Build what `spec` runs, take its shell's variables, find `command`'s program and copy the
 /// inputs into `scratch`, which must not exist yet.
-pub fn prepare(nix: &dyn Nix, spec: &Spec, command: &[String], scratch: &Path) -> Result<Prepared, Refused> {
+pub fn prepare(
+    nix: &dyn Nix,
+    spec: &Spec,
+    command: &[String],
+    scratch: &Path,
+    cache: &CacheConfig,
+) -> Result<Prepared, Refused> {
     let name = &spec.name;
     let refused = |code, summary: String, details| Refused { code, summary, details };
+    for variable in &spec.cache {
+        let valid = variable.starts_with(|c: char| c.is_ascii_uppercase() || c == '_')
+            && variable
+                .chars()
+                .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_');
+        if !valid || RESERVED.contains(&variable.as_str()) {
+            return Err(refused(
+                "cache_refused",
+                format!(
+                    "{name}: {variable:?} cannot be a cache; a cache is an upper-case variable provable does not set"
+                ),
+                json!({ "cache": spec.cache }),
+            ));
+        }
+    }
     nix.realise(&spec.realise).map_err(|error| {
         refused(
             "realise_failed",
@@ -384,13 +441,11 @@ pub fn prepare(nix: &dyn Nix, spec: &Spec, command: &[String], scratch: &Path) -
         _ => program.clone(),
     };
 
-    let directory = scratch.join("inputs");
     let tmp = scratch.join("tmp");
     (|| -> std::io::Result<()> {
         fs::create_dir_all(scratch.parent().expect("a scratch folder has a parent"))?;
         fs::create_dir(scratch)?;
-        fs::create_dir(&tmp)?;
-        copy_writable(Path::new(&spec.inputs), &directory)
+        fs::create_dir(&tmp)
     })()
     .map_err(|error| {
         refused(
@@ -404,6 +459,41 @@ pub fn prepare(nix: &dyn Nix, spec: &Spec, command: &[String], scratch: &Path) -
     })?;
 
     let mut environment = shell.map(|s| s.variables).unwrap_or_default();
+    let (directory, kept) = if spec.cache.is_empty() {
+        let directory = scratch.join("inputs");
+        copy_writable(Path::new(&spec.inputs), &directory).map_err(|error| {
+            refused(
+                "scratch_failed",
+                format!(
+                    "{name}: the inputs could not be copied to {}: {error}",
+                    directory.display()
+                ),
+                json!({ "scratch": scratch.display().to_string() }),
+            )
+        })?;
+        (directory, None)
+    } else {
+        let shell_path = spec.shell.as_ref().map(|s| s.path.as_str());
+        let kept = (|| -> std::io::Result<(PathBuf, Kept)> {
+            let slot = Slot::open(cache, name, shell_path)?;
+            for variable in &spec.cache {
+                environment.insert(variable.clone(), slot.cache(variable)?.display().to_string());
+            }
+            let synced = sync_tree(Path::new(&spec.inputs), &slot.tree())?;
+            Ok((slot.tree(), Kept { slot, synced }))
+        })()
+        .map_err(|error| {
+            refused(
+                "cache_failed",
+                format!(
+                    "{name}: its kept folders under {} could not be used: {error}",
+                    cache.root.display()
+                ),
+                json!({ "cache_root": cache.root.display().to_string() }),
+            )
+        })?;
+        (kept.0, Some(kept.1))
+    };
     environment.insert("HOME".into(), scratch.display().to_string());
     environment.insert("TMPDIR".into(), tmp.display().to_string());
     environment.insert("PROVABLE_INPUTS".into(), spec.inputs.clone());
@@ -414,6 +504,7 @@ pub fn prepare(nix: &dyn Nix, spec: &Spec, command: &[String], scratch: &Path) -
         environment,
         scratch: scratch.to_path_buf(),
         directory,
+        kept,
     })
 }
 

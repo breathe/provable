@@ -1,10 +1,11 @@
+use crate::cache::CacheConfig;
 use crate::check::{Options, check};
 use crate::nix::{Nix, NixCli, ShellRef, Spec};
 use crate::run::{RunOptions, prepare_run, shell_env, stale_shell, start};
 use provable_records::{DirectoryStore, Store};
 use provable_steps::State;
 use std::cell::RefCell;
-use std::fs;
+use std::fs::{self, File};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
@@ -61,6 +62,14 @@ impl Nix for FakeNix {
     }
 }
 
+/// For checks that declare no cache, which never touch it.
+fn no_cache() -> CacheConfig {
+    CacheConfig {
+        root: PathBuf::from("/nonexistent/provable-cache"),
+        budget: 0,
+    }
+}
+
 fn script(dir: &Path, name: &str, body: &str) -> String {
     let path = dir.join(name);
     fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
@@ -75,6 +84,7 @@ fn spec(name: &str, program: &str, inputs: &Path) -> Spec {
         inputs: inputs.to_str().unwrap().into(),
         realise: vec![format!("{program}.drv^out")],
         shell: None,
+        cache: vec![],
     }
 }
 
@@ -106,6 +116,7 @@ fn a_pass_is_reused_a_failure_runs_again_and_a_changed_input_is_named() {
         flake: PathBuf::from("."),
         state: state.path().into(),
         only: vec![],
+        cache: no_cache(),
     };
     // The parent's environment is not passed to a check: the test runner sets this one here,
     // and the passing check requires it to be absent.
@@ -182,6 +193,7 @@ fn a_check_outside_the_store_fails_unkeyed_and_an_unknown_name_is_refused() {
                 inputs: store.path().join("src").to_str().unwrap().into(),
                 realise: vec![],
                 shell: None,
+                cache: vec![],
             },
             Spec {
                 name: "unit".into(),
@@ -189,6 +201,7 @@ fn a_check_outside_the_store_fails_unkeyed_and_an_unknown_name_is_refused() {
                 inputs: store.path().join("src").to_str().unwrap().into(),
                 realise: vec![],
                 shell: None,
+                cache: vec![],
             },
         ],
     );
@@ -196,6 +209,7 @@ fn a_check_outside_the_store_fails_unkeyed_and_an_unknown_name_is_refused() {
         flake: PathBuf::from("."),
         state: state.path().into(),
         only: vec![],
+        cache: no_cache(),
     };
     // A store path is required of the program, and a bare name needs a shell to be found on.
     let report = check(&nix, &options).unwrap();
@@ -247,6 +261,7 @@ fn real_nix_evaluates_runs_and_reuses_a_flake_check() {
         flake: flake.path().into(),
         state: state.path().into(),
         only: vec![],
+        cache: no_cache(),
     };
 
     let first = check(&NixCli, &options).unwrap();
@@ -278,6 +293,7 @@ fn a_check_gets_absolute_paths_from_a_relative_state_directory() {
         flake: PathBuf::from("."),
         state: PathBuf::from("state"),
         only: vec![],
+        cache: no_cache(),
     };
     let report = check(&nix, &options).unwrap();
     assert_eq!(states(&report), [("moves".into(), State::Succeeded)], "{report:#?}");
@@ -344,6 +360,7 @@ test "$1" = arg && test "$GREETING" = hi && test -z "$LOCAL_ONLY$buildInputs$TZ$
         inputs: src.to_str().unwrap().into(),
         realise: vec![],
         shell: Some(shell),
+        cache: vec![],
     };
     let nix = FakeNix::new(store.path(), vec![checked("greets", "tool", shell("1"))]);
     nix.dev_envs
@@ -359,6 +376,7 @@ test "$1" = arg && test "$GREETING" = hi && test -z "$LOCAL_ONLY$buildInputs$TZ$
         flake: PathBuf::from("."),
         state: state.path().into(),
         only: vec![],
+        cache: no_cache(),
     };
 
     let first = check(&nix, &options).unwrap();
@@ -438,6 +456,7 @@ fn shell_env_exports_the_shell_and_run_reproduces_a_check() {
             inputs: src.to_str().unwrap().into(),
             realise: vec![],
             shell: Some(shell.clone()),
+            cache: vec![],
         }],
     );
     nix.dev_envs.borrow_mut().insert(
@@ -477,6 +496,7 @@ fn shell_env_exports_the_shell_and_run_reproduces_a_check() {
         flake: flake.path().into(),
         check: "unit".into(),
         command: vec![],
+        cache: no_cache(),
     };
     let prepared = prepare_run(&nix, &options).unwrap();
     assert!(start(&prepared).unwrap().success());
@@ -532,6 +552,7 @@ fn real_nix_runs_a_check_in_its_shell_and_refuses_a_shell_hook() {
         flake: flake.path().into(),
         state: state.path().into(),
         only: vec![],
+        cache: no_cache(),
     };
 
     let first = check(&NixCli, &options).unwrap();
@@ -556,4 +577,173 @@ fn real_nix_runs_a_check_in_its_shell_and_refuses_a_shell_hook() {
         crate::shell::quote(answer.output["shell"].as_str().unwrap())
     )));
     assert!(!lines.contains("export HOME="), "{lines}");
+}
+
+fn mtime(path: &Path) -> std::time::SystemTime {
+    fs::metadata(path).unwrap().modified().unwrap()
+}
+
+/// Syncing a kept tree writes only what differs, keeps the times of what does not, removes
+/// what the inputs no longer hold, and puts back what a command changed in it.
+#[test]
+fn a_kept_tree_is_synced_by_writing_only_what_differs() {
+    use crate::cache::{Synced, sync_tree};
+    let dir = tempfile::tempdir().unwrap();
+    let (one, two, tree) = (dir.path().join("one"), dir.path().join("two"), dir.path().join("tree"));
+    for (root, b) in [(&one, "b"), (&two, "B")] {
+        fs::create_dir_all(root.join("sub")).unwrap();
+        fs::write(root.join("a.rs"), "a").unwrap();
+        fs::write(root.join("sub/b.rs"), b).unwrap();
+    }
+    // Dated 1970 and read-only, as in the store.
+    let epoch = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1);
+    for path in ["one/a.rs", "one/sub/b.rs", "two/a.rs", "two/sub/b.rs"] {
+        let path = dir.path().join(path);
+        File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(epoch)
+            .unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o444)).unwrap();
+    }
+    fs::write(one.join("gone.rs"), "x").unwrap();
+    std::os::unix::fs::symlink("a.rs", two.join("link")).unwrap();
+
+    let first = sync_tree(&one, &tree).unwrap();
+    assert_eq!(first.written, 3);
+    let a_time = mtime(&tree.join("a.rs"));
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    // A command wrote into the tree; the next sync takes it out.
+    fs::write(tree.join("sub/built.o"), "o").unwrap();
+    fs::write(tree.join("a.rs"), "edited").unwrap();
+
+    let before_second = std::time::SystemTime::now();
+    let second = sync_tree(&two, &tree).unwrap();
+    assert_eq!(
+        second,
+        Synced {
+            kept: 0,
+            written: 3,
+            removed: 2
+        },
+        "a.rs and b.rs rewritten, the link added; gone.rs and built.o removed"
+    );
+    let third = sync_tree(&two, &tree).unwrap();
+    assert_eq!(third.written + third.removed, 0, "{third:?}");
+    assert!(mtime(&tree.join("a.rs")) > a_time);
+    let b_time = mtime(&tree.join("sub/b.rs"));
+    assert!(
+        b_time >= before_second,
+        "a rewritten file is dated now, not as its source"
+    );
+    sync_tree(&two, &tree).unwrap();
+    assert_eq!(
+        mtime(&tree.join("sub/b.rs")),
+        b_time,
+        "an unchanged file keeps its time"
+    );
+    assert_eq!(fs::read_to_string(tree.join("a.rs")).unwrap(), "a");
+    assert!(!tree.join("gone.rs").exists() && !tree.join("sub/built.o").exists());
+    assert_eq!(fs::read_link(tree.join("link")).unwrap(), Path::new("a.rs"));
+    // Writable by its owner, so a command may write and the next sync may replace.
+    assert_eq!(
+        fs::metadata(tree.join("a.rs")).unwrap().permissions().mode() & 0o777,
+        0o644
+    );
+}
+
+/// A check that declares a cache runs in its kept tree with its kept folder, both surviving
+/// a pass; the cache is not part of the key; a second holder of a slot waits; the budget
+/// evicts the least recently used slot, never one in use, and the record names it.
+#[test]
+fn a_cached_check_keeps_its_tree_and_folder_and_the_budget_evicts_old_slots() {
+    use crate::cache::Slot;
+    let store = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let cache_root = tempfile::tempdir().unwrap();
+    let (src1, src2) = (store.path().join("src-1"), store.path().join("src-2"));
+    for (src, b) in [(&src1, "one"), (&src2, "two")] {
+        fs::create_dir(src).unwrap();
+        fs::write(src.join("a.txt"), "same").unwrap();
+        fs::write(src.join("b.txt"), b).unwrap();
+    }
+    // Counts its runs in the kept folder, and leaves a file in the tree the sync removes.
+    let program = script(
+        store.path(),
+        "build",
+        r#"test ! -e left.txt && echo x >> "$BUILD_CACHE/runs" && echo left > left.txt && test -f a.txt"#,
+    );
+    let cached = |name: &str, src: &Path| Spec {
+        cache: vec!["BUILD_CACHE".into()],
+        ..spec(name, &program, src)
+    };
+    let nix = FakeNix::new(store.path(), vec![cached("unit", &src1)]);
+    let mut options = Options {
+        flake: PathBuf::from("."),
+        state: state.path().into(),
+        only: vec![],
+        cache: CacheConfig {
+            root: cache_root.path().into(),
+            budget: 1 << 30,
+        },
+    };
+
+    let first = check(&nix, &options).unwrap();
+    assert_eq!(states(&first), [("unit".into(), State::Succeeded)], "{first:#?}");
+    let record = &first.outcomes[0].record;
+    let slot = PathBuf::from(record.output["cache"]["slot"].as_str().unwrap());
+    assert_eq!(slot, cache_root.path().join("unit-no_shell"));
+    assert_eq!(PathBuf::from(&record.processes[0].directory), slot.join("tree"));
+    let a_time = mtime(&slot.join("tree/a.txt"));
+
+    // New inputs miss; the kept folder carries over, the unchanged file keeps its time.
+    *nix.specs.borrow_mut() = vec![cached("unit", &src2)];
+    let second = check(&nix, &options).unwrap();
+    assert_eq!(states(&second), [("unit".into(), State::Succeeded)], "{second:#?}");
+    assert_eq!(second.outcomes[0].record.output["cache"]["synced"]["written"], 1);
+    assert_eq!(
+        fs::read_to_string(slot.join("cache/BUILD_CACHE/runs")).unwrap(),
+        "x\nx\n"
+    );
+    assert_eq!(mtime(&slot.join("tree/a.txt")), a_time);
+
+    // The cache is not a key field: the same check without one is reused.
+    *nix.specs.borrow_mut() = vec![spec("unit", &program, &src2)];
+    assert_eq!(
+        states(&check(&nix, &options).unwrap()),
+        [("unit".into(), State::Reused)]
+    );
+
+    // A second holder waits for the first.
+    let held = Slot::open(&options.cache, "unit", None).unwrap();
+    let config = options.cache.clone();
+    let waited = std::thread::spawn(move || {
+        let started = std::time::Instant::now();
+        drop(Slot::open(&config, "unit", None).unwrap());
+        started.elapsed()
+    });
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    drop(held);
+    assert!(waited.join().unwrap() >= std::time::Duration::from_millis(250));
+
+    // Over budget: another check's run evicts the older slot, not a busy one, not its own.
+    let busy = Slot::open(&options.cache, "busy", None).unwrap();
+    fs::write(busy.dir.join("cache/big"), vec![0u8; 4096]).unwrap();
+    options.cache.budget = 1;
+    *nix.specs.borrow_mut() = vec![cached("other", &src1)];
+    let third = check(&nix, &options).unwrap();
+    let evicted = third.outcomes[0].record.output["cache"]["evicted"].as_array().unwrap();
+    assert_eq!(evicted.len(), 1, "{evicted:?}");
+    assert_eq!(evicted[0]["slot"], slot.to_str().unwrap());
+    assert!(!slot.exists() && busy.dir.exists());
+    assert!(cache_root.path().join("other-no_shell").exists());
+
+    // A variable provable sets itself cannot be a cache.
+    *nix.specs.borrow_mut() = vec![Spec {
+        cache: vec!["HOME".into()],
+        ..spec("bad", &program, &src1)
+    }];
+    let refused = check(&nix, &options).unwrap();
+    assert_eq!(refused.outcomes[0].record.cause.as_ref().unwrap().code, "cache_refused");
 }

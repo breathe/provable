@@ -1,6 +1,7 @@
 //! The `provable` command's library: each subcommand as a function over its effects, so tests
 //! run the same code as the binary.
 
+pub mod cache;
 pub mod check;
 pub mod nix;
 pub mod run;

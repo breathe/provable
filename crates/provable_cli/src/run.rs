@@ -19,6 +19,7 @@ pub struct RunOptions {
     pub check: String,
     /// The command to run instead of the check's own; the check's when empty.
     pub command: Vec<String>,
+    pub cache: crate::cache::CacheConfig,
 }
 
 /// The check `options.check` prepared in a fresh scratch folder, which is kept: its program,
@@ -48,7 +49,7 @@ pub fn prepare_run(nix: &dyn Nix, options: &RunOptions) -> Result<Prepared, Stri
     let scratch = std::env::temp_dir()
         .join(format!("provable-run-{stamp}-{}", std::process::id()))
         .join(&spec.name);
-    prepare(nix, spec, command, &scratch).map_err(|refused| {
+    prepare(nix, spec, command, &scratch, &options.cache).map_err(|refused| {
         let details = match refused.details {
             serde_json::Value::Object(map) if !map.is_empty() => format!(" {}", serde_json::Value::Object(map)),
             _ => String::new(),

@@ -57,6 +57,11 @@ so nothing in your own home directory or environment reaches it. The shell's sto
 part of the key: a toolchain change runs the check again. A shell with a `shellHook` is
 refused; say what the check needs as the shell's packages and variables.
 
+A check may also keep folders between runs, so a miss rebuilds only what changed:
+`cache = [ "CARGO_TARGET_DIR" ];` sets that variable to a kept folder under
+`~/.cache/provable`, and the command then runs in a kept copy of the inputs, updated by
+writing only the files that changed. A cache is never part of the key.
+
 Records are under `.provable/`. As with any flake, a file Git does not track is not part of
 it. See [examples/hello](examples/hello).
 

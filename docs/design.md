@@ -183,6 +183,28 @@ store path) and `PROVABLE_SHELL_FROM` (the flake and attribute); `provable check
 `provable run` evaluate that attribute again and warn when the session's shell is out of
 date.
 
+### Kept trees and caches
+
+A check may declare `cache = [ "CARGO_TARGET_DIR" ];`: environment variables that provable
+sets to kept folders, so a miss builds only what changed instead of everything.
+
+- **Slots.** Each check has a slot under the cache root (`$XDG_CACHE_HOME/provable`, else
+  `~/.cache/provable`, or `--cache DIR`), split by the check's name and its shell's store
+  path, so a toolchain change starts an empty slot rather than mixing builds. A slot holds
+  one kept folder per declared variable and a kept source tree.
+- **The kept tree** is the working directory in place of a fresh copy. Before each run it
+  is brought to the current inputs by writing only the files whose bytes or mode differ and
+  removing what the inputs no longer hold; unchanged files keep their times. Build tools
+  that decide by file times (Cargo among them) then rebuild only what changed.
+- **A lock.** A run holds its slot's lock from the sync to the end of the command; a second
+  run of the same slot waits.
+- **A budget.** After each check the cache root is held to a size budget (`--cache-budget`,
+  20 GiB by default) by removing whole slots, least recently used first, never one in use.
+  Each removal is listed in the step record's `output.evicted` with its size and last use.
+- **Never a key field.** A cache can only make a result faster, never change it: the key
+  is the same with or without one, and a command that gives a different answer from a
+  warm slot is a broken command, not a different check.
+
 ### What a check is
 
 - **The check is the authority.** A pass counts only from `provable check`; an interactive
@@ -200,6 +222,69 @@ Exit status of `provable check`: 0 when every check `Succeeded` or was `Reused`,
 otherwise, 2 when the checks could not be evaluated. `provable run` exits with the
 command's status.
 
+## Per-crate builds (crane): how provable leaves room
+
+Crane builds a Rust workspace as Nix derivations. Studied on provable itself (macOS, Apple
+SDK from nixpkgs, which crane needs no setup for), not adopted.
+
+**How it splits a build.**
+- *Vendoring*: one fixed-output path per crate, from `Cargo.lock`'s checksums.
+- *Dependencies only* (`buildDepsOnly`, the `cargoArtifacts`): the workspace with every
+  member's source replaced by a stub, built and stored as one `target.tar.zst`. It changes
+  with `Cargo.lock`, the dependency fields of the manifests (a comment in `Cargo.toml`
+  rebuilt nothing), the toolchain and the profile and flags; never with workspace source.
+- *Workspace* (`cargoBuild`, `cargoNextest`): unpacks that archive and builds every
+  workspace member, in one derivation that changes with any file of the cleaned source.
+  The split is dependencies against workspace; the workspace's own crates are not split, so
+  any change rebuilds all of them.
+
+**Measured** (load average 25 to 55, so a second or two either way; crane builds the
+release profile, the plain check the debug one):
+
+| | Build | Tests | Wall |
+|---|---|---|---|
+| Plain check, fresh copy (before kept trees) | 4.0 to 5.0 s, 32 crates | 8 to 11 s | 15 to 23 s |
+| Plain check, kept tree and target, one crate changed | 0.4 to 0.8 s, 1 to 4 crates | 9 to 16 s | 16 to 22 s |
+| Crane, cold: dependencies, then nextest | 44 s (with fetching), then 6.3 s | 0.7 s | 58 s |
+| Crane, one crate changed (dependencies reused) | 12.2 s, all 4 workspace crates | 2.8 s | 21 s |
+
+Crane's tests leave out the real-Nix tests: a build has no Nix daemon.
+
+**Two ways a check could use it.**
+- *(a) `cargoArtifacts` as an input.* It is a derivation like any other in a check's
+  command or inputs: it is built before the check, and its store path joins the key, so a
+  dependency change runs the check again and a binary cache can share prebuilt
+  dependencies across machines. Explain today would only say `command` or `inputs`
+  changed; a check should be able to name its derivation inputs so explain can say which.
+  A kept target folder could start from the archive when its slot is empty, but only if
+  the check uses crane's vendored sources, profile and flags; otherwise Cargo's
+  fingerprints differ and it rebuilds anyway.
+- *(b) The whole check as a derivation* (`cargoNextest`): pure where Nix's sandbox is
+  strict (Linux; this macOS machine runs `sandbox = relaxed`), with no network. The pass is
+  then the output path, so Nix's store and binary cache are the verdict store, and the key
+  is in effect the derivation. Explain would compare derivations, not input trees. There
+  is no kept target folder, so every change rebuilds all workspace crates (12.2 s here
+  against under 1 s), and tests that need the Nix daemon, the network or a writable home
+  cannot run.
+
+**What it costs.** An input (`crane`, following nixpkgs) and about 30 lines of flake. Eval
+time is the same within noise (about 1 s). The first build fetched 47 paths (56 MiB). The
+store grows by about 22 MiB per dependency change and 25 MiB per tested commit (each
+workspace derivation stores its `target` archive, which can be turned off), all
+collectable.
+
+**Recommendation.** Keep plain Cargo with a kept tree and target folder as the check: it is
+the fastest loop here, and it runs every test. Leave room for crane without building
+anything for it now:
+- A check's derivation inputs already join the key, so (a) needs no record change. When
+  explain names derivations, it names `cargoArtifacts` too.
+- Keep the key provable's own, so that (b) can arrive as a check whose runner is
+  `nix build` of a derivation, with the derivation path as a key field and the output
+  path as evidence, rather than as a second kind of verdict.
+- Revisit when building dependencies dominates a cold check. For provable it is a few
+  seconds, while for a larger workspace shared prebuilt dependencies could be worth crane's
+  cost.
+
 ## Resources and cleanup
 
 An agent can be started, work for a long time, and have what it left behind reclaimed
@@ -212,7 +297,7 @@ it is itself recorded.
 | Evidence | step records, verdicts | Kept. A verdict that a lock or a pin depends on is never removed. Optional pruning by age. |
 | Logs | `logs/*.log` | Kept for N days or within a size budget. |
 | Scratch | a check's scratch folder | Removed on a pass. On a failure, kept until that check's next run or a time limit, within a size budget. |
-| Caches | a shared Cargo `target`, a Cargo registry | An explicit cache with a size budget and least-recently-used eviction. Never part of a key, so it cannot change a result. |
+| Caches | a check's kept target folder and source tree (see Kept trees and caches), a Cargo registry | An explicit cache with a size budget and least-recently-used eviction. Never part of a key, so it cannot change a result. |
 | Nix store | inputs, runners, locks | provable never deletes store paths. It holds GC roots, with an expiry, only for what it needs (each check's last passing inputs, current locks), and leaves collection to Nix. |
 
 - **Budgets.** Enforced at the end of every run and by `provable gc`. Each removal is a step
@@ -227,8 +312,7 @@ it is itself recorded.
 Today none of this is built: a passing check's scratch folder is removed, a failed one's is
 kept with no limit, `.provable/` grows without bound, and nothing is GC-rooted, so Nix's
 collection can take an earlier pass's inputs and explain then reports them as collected.
-There is no shared cache either: each run of the `tests` check builds the workspace from
-scratch.
+Check caches have their budget (see Kept trees and caches); nothing else does.
 
 ## Practice
 
