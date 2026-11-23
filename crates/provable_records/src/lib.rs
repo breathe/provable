@@ -40,6 +40,9 @@ pub trait Store {
     fn create(&self, name: &Name, bytes: &[u8]) -> Result<Created, Error>;
     /// The bytes under `name`, or `None` when no record has that name.
     fn read(&self, name: &Name) -> Result<Option<Vec<u8>>, Error>;
+    /// The names of the records directly under the directory `prefix`, sorted; empty when
+    /// there is none.
+    fn list(&self, prefix: &Name) -> Result<Vec<Name>, Error>;
 }
 
 #[derive(Debug)]

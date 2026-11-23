@@ -94,3 +94,18 @@ fn a_record_round_trips_under_its_schema_and_an_invalid_one_is_not_encoded() {
 
     assert!(matches!(record(State::Failed).encode(), Err(EncodeError::Invalid(_))));
 }
+
+#[test]
+fn timestamps_are_rfc3339_utc_with_milliseconds() {
+    use std::time::{Duration, UNIX_EPOCH};
+    assert_eq!(timestamp(UNIX_EPOCH), "1970-01-01T00:00:00.000Z");
+    // 2000-02-29 (a leap day in a century leap year) and 2026-11-23.
+    assert_eq!(
+        timestamp(UNIX_EPOCH + Duration::from_millis(951_782_400_000)),
+        "2000-02-29T00:00:00.000Z"
+    );
+    assert_eq!(
+        timestamp(UNIX_EPOCH + Duration::from_millis(1_795_428_930_123)),
+        "2026-11-23T10:15:30.123Z"
+    );
+}

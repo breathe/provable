@@ -90,4 +90,32 @@ impl Store for DirectoryStore {
             }),
         }
     }
+
+    fn list(&self, prefix: &Name) -> Result<Vec<Name>, Error> {
+        let directory = prefix.under(&self.root);
+        let entries = match fs::read_dir(&directory) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(error) => {
+                return Err(Error::Io {
+                    op: "list",
+                    path: directory,
+                    source: error,
+                });
+            }
+        };
+        let mut names = Vec::new();
+        for entry in entries {
+            let entry = entry.map_err(io("list", &directory))?;
+            let is_file = entry.file_type().map_err(io("list", &directory))?.is_file();
+            // Temporary files start with '.', which no name does; other entries are not records.
+            if let (true, Some(file)) = (is_file, entry.file_name().to_str())
+                && let Ok(name) = Name::new(format!("{prefix}/{file}"))
+            {
+                names.push(name);
+            }
+        }
+        names.sort();
+        Ok(names)
+    }
 }

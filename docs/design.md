@@ -33,14 +33,14 @@ only once it exists and is tested.
 | Crate | Does | Status |
 |---|---|---|
 | `provable-records` | Create-only record stores: a local directory now; S3, GCS and Azure Blob through the same interface. | Directory store |
-| `provable-steps` | A sequence declared as a plain Rust function over typed steps; one record per declared step, reached or not; reuse of stored passes. The replacement for shell scripts. | Record types |
+| `provable-steps` | A sequence declared as a plain Rust function over typed steps; one record per declared step, reached or not; reuse of stored passes. The replacement for shell scripts. | Step record |
 | `provable-supervise` | Children as process groups (cgroup v2 on Linux, kqueue on macOS); a whole tree stopped and proven gone; every process journalled into its step. | Planned |
 | `provable-trust` | Authority catalogue, `acquire`, routes, audit. | Planned |
 | `provable-broker` | The credential broker daemon (separate small binary, own system user). | Planned |
-| `provable-verdict` | Keys, the verdict store, targets, the gate, explain. | Planned |
+| `provable-verdict` | Keys, the verdict store, targets, the gate, explain. | Keys, passes, explain |
 | `provable-build` | Catalogue entries built at a commit, pushed to a binary cache and read back; build records; locks. | Planned |
 | `provable-promote` | `land`, `check`, `deploy`, `qualify`, `publish`; switching through a plugin. | Planned |
-| `provable-cli` | The one `provable` binary. | Planned |
+| `provable-cli` | The one `provable` binary. | `check` |
 
 Later, designed for now so they need no record changes:
 - `provable-graph`: steps as a dependency graph with a parallelism bound. Until it has a
@@ -114,6 +114,32 @@ the core. If wanted later they go in a separate crate.
 
 Authorities, checks, targets and deployments are declared in the flake, so they are pinned
 with everything else. The Rust side reads the evaluated catalogue as JSON.
+
+## Checks
+
+A flake declares `provable.checks.<system>.<name> = { command; inputs; }`. Each word of
+`command` and `inputs` is interpolated at evaluation: a path is copied to the store, a
+derivation becomes its output path. The program (the first word) and the inputs must then
+be store paths, or the check cannot be keyed and fails as `unkeyable_check`. Derivations in
+the command or inputs are built before the check runs, and only then.
+
+`provable check [--flake DIR] [--state DIR] [CHECK ...]` runs the checks in name order, one
+step each:
+- The key binds the check's name, the system, every word of the command and the inputs'
+  store path. A pass under the key is `Reused` without building or running anything.
+- Otherwise the step record's `output.reuse` says why it ran: no earlier pass, or which key
+  fields differ from the newest pass of the same check and, for the inputs, which files.
+- The command runs in a fresh work directory with an empty environment except `HOME` and
+  `TMPDIR` (in the work directory), `PROVABLE_INPUTS` and `PROVABLE_CHECK`; there is no
+  `PATH`. Its output goes to `logs/<name>.log`. Exit 0 stores a pass; anything else is
+  `Failed` with `check_failed`, the exit code and the end of the log.
+- State lives in `<flake>/.provable` (ignored by Git): `verdicts/<key>.json` and
+  `runs/<run>/steps/NN_<name>.json`, `logs/`, `work/`.
+- The command still sees the network and the filesystem; the key covers what it is given,
+  not what it reaches for. A check that reads anything else must take it as an input.
+
+Exit status: 0 when every check `Succeeded` or was `Reused`, 1 otherwise, 2 when the checks
+could not be evaluated.
 
 ## Practice
 

@@ -22,6 +22,8 @@
             pkgs.clippy
             pkgs.rustfmt
             pkgs.cargo-nextest
+            # provable runs `nix`; its tests run it against real flakes.
+            pkgs.nix
           ];
         };
       });

@@ -81,6 +81,9 @@ fn a_record_is_created_once_confirmed_with_its_bytes_and_never_replaced() {
     assert!(matches!(refused, Err(Error::Conflict { .. })), "{refused:?}");
     assert_eq!(read::<Pass>(&store, &n).unwrap(), Some(first));
 
+    assert_eq!(store.list(&name("verdicts")).unwrap(), vec![n.clone()]);
+    assert_eq!(store.list(&name("absent")).unwrap(), []);
+
     // Only the record remains: no temporary file is left beside it.
     let names: Vec<_> = std::fs::read_dir(dir.path().join("verdicts"))
         .unwrap()

@@ -9,7 +9,41 @@ Provable builds, tests and deploys with Nix: every result carries its evidence.
   qualified before it.
 - Every credential is named, minted through one declared route, and audited at each use.
 
-Early work. [docs/design.md](docs/design.md) is the target; its crate table says what exists.
+Early work: today there is `provable check`. [docs/design.md](docs/design.md) is the target,
+and its crate table says what exists.
+
+## provable check
+
+Declare checks in your flake. The command and the inputs are copied to the store, so a
+check's key covers their bytes:
+
+```nix
+provable.checks.aarch64-darwin.no_trailing_spaces = {
+  command = [ ./no_trailing_spaces.sh ];
+  inputs = ./words;
+};
+```
+
+Then run them:
+
+```text
+$ provable check
+provable check: 1 checks on aarch64-darwin, run 20261123T174931473Z-28897
+  no_trailing_spaces  Succeeded      0.0s  ran: no earlier pass
+$ provable check
+  no_trailing_spaces  Reused         0.0s  reused the pass from run 20261123T174931473Z-28897
+$ printf 'wasp \n' >> words/insects.txt; provable check
+  no_trailing_spaces  Failed         0.0s  no_trailing_spaces ended with exit code 1; see logs/no_trailing_spaces.log
+    | insects.txt:3 ends with a space
+$ # fix the file
+$ provable check
+  no_trailing_spaces  Succeeded      0.0s  ran: inputs changed (1 file: ~insects.txt)
+```
+
+A check runs with an empty environment and no `PATH`, so it names every program it uses by
+store path (for example with `writeShellApplication`). Records are under `.provable/`. As
+with any flake, a file Git does not track is not part of it. See
+[examples/hello](examples/hello).
 
 ## Development
 
