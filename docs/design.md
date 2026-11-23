@@ -247,9 +247,19 @@ sets to kept folders, so a miss builds only what changed instead of everything.
   that decide by file times (Cargo among them) then rebuild only what changed.
 - **A lock.** A run holds its slot's lock from the sync to the end of the command; a second
   run of the same slot waits.
-- **A budget.** After each check the cache root is held to a size budget (`--cache-budget`,
-  20 GiB by default) by removing whole slots, least recently used first, never one in use.
-  Each removal is listed in the step record's `output.evicted` with its size and last use.
+- **Three rules, each predictable from the record.** A slot is never one in use when
+  removed, and each removal or reset is in the step record's `output.cache`:
+  - *Unused.* After each check, a slot unused for 7 days is removed, however small the
+    folder is (`evicted`, reason `unused`). Slots a toolchain change or a renamed check left
+    behind go on a known schedule.
+  - *A limit per slot.* A slot holding more than its limit (`--cache-slot-limit`, 8 GiB by
+    default) is emptied when next opened, and the run builds from empty (`reset`, with the
+    bytes removed). Build tools such as Cargo never clean their own folders, so a slot in
+    daily use would otherwise grow without end.
+  - *A budget.* After each check the whole folder is held to a budget by removing slots,
+    least recently used first (`evicted`, reason `budget`). `--cache-budget` sets it; by
+    default it is the smaller of 20 GiB and a quarter of the free space on the cache's
+    volume, so a full disk shrinks it. The budget in force is recorded (`budget`).
 - **Never a key field.** A cache can only make a result faster, never change it: the key
   is the same with or without one, and a command that gives a different answer from a
   warm slot is a broken command, not a different check.
@@ -446,7 +456,7 @@ it is itself recorded.
 | Evidence | step records, verdicts | Kept. A verdict that a lock or a pin depends on is never removed. Optional pruning by age. |
 | Logs | `logs/*.log` | Kept for N days or within a size budget. |
 | Scratch | a check's scratch folder | Removed on a pass. On a failure, kept until that check's next run or a time limit, within a size budget. |
-| Caches | a check's kept target folder and source tree (see Kept trees and caches), a Cargo registry | An explicit cache with a size budget and least-recently-used eviction. Never part of a key, so it cannot change a result. |
+| Caches | a check's kept target folder and source tree (see Kept trees and caches), a Cargo registry | An explicit cache: slots unused for 7 days removed, a slot over its limit emptied, and the whole held to a budget relative to free space. Never part of a key, so it cannot change a result. |
 | Nix store | shells, inputs, runners, locks | provable never deletes store paths. It holds GC roots, with an expiry, only for what it needs (each loaded development shell, each check's shell and last passing inputs and programs, current locks), and leaves collection to Nix. |
 
 - **Budgets.** Enforced at the end of every run and by `provable gc`. Each removal is a step
@@ -458,7 +468,8 @@ it is itself recorded.
   the worktree releases them. Lifetimes then follow something that ends, rather than a
   timer someone has to tune.
 
-Today two classes are built. Check caches have their budget (see Kept trees and caches).
+Today two classes are built. Check caches have their three rules (see Kept trees and
+caches).
 Nix store roots are folders under `<cache>/roots/`, each with a `used` time:
 - `provable shell-env` holds the shell it prints as a Nix profile, one per flake and shell
   attribute; a newer shell replaces the older generation.

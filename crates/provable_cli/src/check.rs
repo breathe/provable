@@ -318,7 +318,15 @@ fn one(
     };
     let (process, supervised) = launch(spec, &prepared, &log_path, limits, interrupted);
     if let Some(kept) = &prepared.kept {
-        let mut used = json!({ "slot": kept.slot.dir.display().to_string(), "synced": kept.synced });
+        let mut used = json!({
+            "slot": kept.slot.dir.display().to_string(),
+            "synced": kept.synced,
+            "budget": cache.budget(),
+            "slot_limit": cache.slot_limit,
+        });
+        if let Some(bytes) = kept.slot.reset {
+            used["reset"] = json!({ "bytes": bytes, "why": "the slot held more than its limit" });
+        }
         match evict(cache, &kept.slot.dir) {
             Ok(evicted) if evicted.is_empty() => {}
             Ok(evicted) => used["evicted"] = json!(evicted),

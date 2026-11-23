@@ -186,7 +186,8 @@ fn collect(store: &Path, cache: &Path) -> Vec<String> {
 fn no_cache() -> CacheConfig {
     CacheConfig {
         root: PathBuf::from("/nonexistent/provable-cache"),
-        budget: 0,
+        budget: Some(0),
+        slot_limit: crate::cache::DEFAULT_SLOT_LIMIT,
     }
 }
 
@@ -737,7 +738,8 @@ fn real_nix_runs_a_check_in_its_shell_and_refuses_a_shell_hook() {
         only: vec![],
         cache: CacheConfig {
             root: cache.path().into(),
-            budget: 1 << 30,
+            budget: Some(1 << 30),
+            slot_limit: crate::cache::DEFAULT_SLOT_LIMIT,
         },
         interrupted: Default::default(),
     };
@@ -897,7 +899,8 @@ fn a_cached_check_keeps_its_tree_and_folder_and_the_budget_evicts_old_slots() {
         only: vec![],
         cache: CacheConfig {
             root: cache_root.path().into(),
-            budget: 1 << 30,
+            budget: Some(1 << 30),
+            slot_limit: crate::cache::DEFAULT_SLOT_LIMIT,
         },
         interrupted: Default::default(),
     };
@@ -943,7 +946,7 @@ fn a_cached_check_keeps_its_tree_and_folder_and_the_budget_evicts_old_slots() {
     // Over budget: another check's run evicts the older slot, not a busy one, not its own.
     let busy = Slot::open(&options.cache, "busy", None).unwrap();
     fs::write(busy.dir.join("cache/big"), vec![0u8; 4096]).unwrap();
-    options.cache.budget = 1;
+    options.cache.budget = Some(1);
     *nix.specs.borrow_mut() = vec![cached("other", &src1)];
     let third = check(&nix, &options).unwrap();
     let evicted = third.outcomes[0].record.output["cache"]["evicted"].as_array().unwrap();
@@ -1190,7 +1193,8 @@ fn a_pass_holds_its_inputs_and_unused_roots_expire() {
         only: vec![],
         cache: CacheConfig {
             root: cache.path().into(),
-            budget: 1 << 30,
+            budget: Some(1 << 30),
+            slot_limit: crate::cache::DEFAULT_SLOT_LIMIT,
         },
         interrupted: Default::default(),
     };
@@ -1858,7 +1862,8 @@ fn checks_naming_one_cache_slot_share_its_folders() {
         only: vec![],
         cache: CacheConfig {
             root: cache_root.path().into(),
-            budget: 1 << 30,
+            budget: Some(1 << 30),
+            slot_limit: crate::cache::DEFAULT_SLOT_LIMIT,
         },
         interrupted: Default::default(),
     };
@@ -1888,4 +1893,78 @@ fn checks_naming_one_cache_slot_share_its_folders() {
         .map(|o| o.record.cause.as_ref().unwrap().code.as_str())
         .collect();
     assert_eq!(codes, ["cache_refused", "cache_refused"]);
+}
+
+/// The cache folder is kept predictable: a slot unused for a week is removed whatever the
+/// folder's size; a slot over its limit is emptied before its next run; each is recorded.
+/// With no budget given, the budget is at most 20 GiB and a quarter of the free space.
+#[test]
+fn unused_slots_expire_and_a_slot_over_its_limit_is_emptied() {
+    let store = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let cache_root = tempfile::tempdir().unwrap();
+    let inputs = |n: u32| {
+        let dir = store.path().join(format!("src{n}"));
+        fs::create_dir(&dir).unwrap();
+        fs::write(dir.join("a.txt"), n.to_string()).unwrap();
+        dir
+    };
+    // Passes only in an empty kept folder, then fills it.
+    let fill = script(
+        store.path(),
+        "fill",
+        r#"test ! -e "$OUT/artifact" && printf '%0100d' 0 > "$OUT/artifact""#,
+    );
+    let cached = |src: &Path| Spec {
+        cache: vec!["OUT".into()],
+        ..spec("unit", &fill, src)
+    };
+    let nix = FakeNix::new(store.path(), vec![cached(&inputs(1))]);
+    let mut options = Options {
+        flake: PathBuf::from("."),
+        state: state.path().into(),
+        only: vec![],
+        cache: CacheConfig {
+            root: cache_root.path().into(),
+            budget: None,
+            slot_limit: crate::cache::DEFAULT_SLOT_LIMIT,
+        },
+        interrupted: Default::default(),
+    };
+
+    // A slot nobody has used for eight days goes, though the folder is far under budget.
+    let old = cache_root.path().join("old-no_shell");
+    fs::create_dir_all(old.join("cache")).unwrap();
+    fs::write(old.join("lock"), "").unwrap();
+    fs::write(old.join("used"), "long ago").unwrap();
+    let eight_days = std::time::Duration::from_secs(8 * 24 * 60 * 60);
+    File::options()
+        .write(true)
+        .open(old.join("used"))
+        .unwrap()
+        .set_modified(std::time::SystemTime::now() - eight_days)
+        .unwrap();
+    let first = check(&nix, &options).unwrap();
+    assert_eq!(states(&first), [("unit".into(), State::Succeeded)], "{first:#?}");
+    let cache = &first.outcomes[0].record.output["cache"];
+    assert_eq!(cache["evicted"][0]["reason"], "unused", "{cache}");
+    assert_eq!(cache["evicted"][0]["slot"], old.display().to_string().as_str());
+    assert!(!old.exists());
+    let budget = cache["budget"].as_u64().unwrap();
+    assert!(budget > 0 && budget <= crate::cache::DEFAULT_BUDGET, "{budget}");
+
+    // Within its limit the slot is kept, so the second run finds the artifact and fails.
+    *nix.specs.borrow_mut() = vec![cached(&inputs(2))];
+    let kept = check(&nix, &options).unwrap();
+    assert_eq!(states(&kept), [("unit".into(), State::Failed)]);
+    assert!(kept.outcomes[0].record.output["cache"].get("reset").is_none());
+
+    // Over its limit it is emptied first, recorded, and the run starts clean.
+    options.cache.slot_limit = 50;
+    *nix.specs.borrow_mut() = vec![cached(&inputs(3))];
+    let reset = check(&nix, &options).unwrap();
+    assert_eq!(states(&reset), [("unit".into(), State::Succeeded)], "{reset:#?}");
+    let cache = &reset.outcomes[0].record.output["cache"];
+    assert!(cache["reset"]["bytes"].as_u64().unwrap() >= 100, "{cache}");
+    assert_eq!(cache["slot_limit"], 50);
 }

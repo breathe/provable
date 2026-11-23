@@ -1,7 +1,7 @@
 //! `provable`: the command.
 //!
 //! ```text
-//! provable check [--flake DIR] [--state DIR] [--cache DIR] [--cache-budget SIZE] [CHECK ...]
+//! provable check [--flake DIR] [--state DIR] [--cache DIR] [--cache-budget SIZE] [--cache-slot-limit SIZE] [CHECK ...]
 //! provable run [--flake DIR] [--cache DIR] CHECK [-- COMMAND ...]
 //! provable shell-env [--flake DIR] [--cache DIR] [SHELL]
 //! provable build [--flake DIR] [--state DIR] [--signing-key FILE] [ENTRY ...]
@@ -15,7 +15,7 @@
 //! refused, 2 when it could not be judged.
 
 use provable_cli::build::{BuildOptions, LockOutcome, build};
-use provable_cli::cache::{CacheConfig, DEFAULT_BUDGET};
+use provable_cli::cache::{CacheConfig, DEFAULT_SLOT_LIMIT};
 use provable_cli::check::{Options, Report, check};
 use provable_cli::gate::{GateOptions, gate};
 use provable_cli::nix::{Nix, NixCli};
@@ -23,7 +23,7 @@ use provable_cli::run::{RunOptions, SHELL_VARIABLE, prepare_run, shell_env, stal
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: provable check [--flake DIR] [--state DIR] [--cache DIR] [--cache-budget SIZE] [CHECK ...]
+const USAGE: &str = "usage: provable check [--flake DIR] [--state DIR] [--cache DIR] [--cache-budget SIZE] [--cache-slot-limit SIZE] [CHECK ...]
        provable run [--flake DIR] [--cache DIR] CHECK [-- COMMAND ...]
        provable shell-env [--flake DIR] [--cache DIR] [SHELL]
        provable build [--flake DIR] [--state DIR] [--signing-key FILE] [ENTRY ...]
@@ -50,7 +50,8 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
         Some(other) => return Err(format!("unknown command {other:?}\n{USAGE}")),
     };
     let (mut flake, mut state, mut words, mut rest) = (PathBuf::from("."), None, vec![], vec![]);
-    let (mut cache_root, mut budget, mut signing_key, mut rev) = (None, DEFAULT_BUDGET, None, None);
+    let (mut cache_root, mut budget, mut signing_key, mut rev) = (None, None, None, None);
+    let mut slot_limit = DEFAULT_SLOT_LIMIT;
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--flake" => flake = args.next().ok_or("--flake needs a directory")?.into(),
@@ -65,7 +66,10 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
                 cache_root = Some(PathBuf::from(args.next().ok_or("--cache needs a directory")?))
             }
             "--cache-budget" if command == "check" => {
-                budget = size(&args.next().ok_or("--cache-budget needs a size")?)?
+                budget = Some(size(&args.next().ok_or("--cache-budget needs a size")?)?)
+            }
+            "--cache-slot-limit" if command == "check" => {
+                slot_limit = size(&args.next().ok_or("--cache-slot-limit needs a size")?)?
             }
             "--" if command == "run" => {
                 rest = args.by_ref().collect();
@@ -79,7 +83,11 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
         }
     }
     let cache = match cache_root.or_else(CacheConfig::default_root) {
-        Some(root) => CacheConfig { root, budget },
+        Some(root) => CacheConfig {
+            root,
+            budget,
+            slot_limit,
+        },
         None => return Err("no cache folder: set HOME or XDG_CACHE_HOME, or pass --cache".into()),
     };
     match command.as_str() {

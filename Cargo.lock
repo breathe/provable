@@ -136,6 +136,7 @@ dependencies = [
  "provable-steps",
  "provable-supervise",
  "provable-verdict",
+ "rustix",
  "serde",
  "serde_json",
  "sha2",

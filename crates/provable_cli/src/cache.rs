@@ -4,24 +4,57 @@
 //! check's name and its shell's store path. The slot holds one kept folder per variable and
 //! a kept source tree, which [`sync_tree`] brings to the current inputs by writing only what
 //! differs, so tools that compare file times rebuild only what changed. A slot is locked
-//! while in use; [`evict`] holds the root to a size budget, least recently used first.
+//! while in use.
+//!
+//! Three rules keep the cache folder predictable, each recorded where it acts:
+//! - a slot unused for [`SLOT_TTL`] is removed ([`evict`], reason `unused`);
+//! - a slot larger than its limit is emptied when next opened, so one long-lived build folder
+//!   cannot grow without end ([`Slot::open`], `reset`);
+//! - the whole folder is held to a budget, least recently used slots first ([`evict`],
+//!   reason `budget`). By default the budget is the smaller of [`DEFAULT_BUDGET`] and a
+//!   quarter of the volume's free space.
 
 use serde::Serialize;
 use std::fs::{self, File};
 use std::io;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
-/// Where slots are kept and how much they may hold in all.
+/// Where slots are kept, how much they may hold in all, and how much one may hold.
 #[derive(Debug, Clone)]
 pub struct CacheConfig {
     pub root: PathBuf,
-    pub budget: u64,
+    /// The most the folder may hold; [`default_budget`] when unset.
+    pub budget: Option<u64>,
+    /// The most one slot may hold before it is emptied when next opened.
+    pub slot_limit: u64,
 }
 
-/// 20 GiB.
+/// The most the default budget is: 20 GiB.
 pub const DEFAULT_BUDGET: u64 = 20 << 30;
+/// 8 GiB.
+pub const DEFAULT_SLOT_LIMIT: u64 = 8 << 30;
+/// A slot unused this long is removed: 7 days.
+pub const SLOT_TTL: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+
+/// The budget when none is given: the smaller of [`DEFAULT_BUDGET`] and a quarter of the free
+/// space on the volume holding `root` (or its nearest existing parent).
+pub fn default_budget(root: &Path) -> u64 {
+    let free = root
+        .ancestors()
+        .find_map(|dir| rustix::fs::statvfs(dir).ok())
+        .map(|s| s.f_bavail.saturating_mul(s.f_frsize))
+        .unwrap_or(0);
+    DEFAULT_BUDGET.min(free / 4)
+}
+
+impl CacheConfig {
+    /// The budget in force: the one given, or [`default_budget`].
+    pub fn budget(&self) -> u64 {
+        self.budget.unwrap_or_else(|| default_budget(&self.root))
+    }
+}
 
 impl CacheConfig {
     /// `$XDG_CACHE_HOME/provable`, else `$HOME/.cache/provable`, with the default budget.
@@ -43,12 +76,15 @@ const CACHES: &str = "cache";
 #[derive(Debug)]
 pub struct Slot {
     pub dir: PathBuf,
+    /// The bytes removed on opening, when the slot was over its limit.
+    pub reset: Option<u64>,
     _lock: File,
 }
 
 impl Slot {
     /// The slot of `check` in `shell` (a store path, or none), created if missing. Waits for
-    /// another holder to let it go, then marks it used now.
+    /// another holder to let it go, empties it if it holds more than the limit, then marks
+    /// it used now.
     pub fn open(config: &CacheConfig, check: &str, shell: Option<&str>) -> io::Result<Slot> {
         // The store path's hash part names the shell; a shell-less check has its own slot.
         let shell = shell
@@ -64,8 +100,25 @@ impl Slot {
             .write(true)
             .open(dir.join(LOCK))?;
         lock.lock()?;
+        let held = size(&dir.join(CACHES)) + size(&dir.join(TREE));
+        let reset = if held > config.slot_limit {
+            for folder in [CACHES, TREE] {
+                match fs::remove_dir_all(dir.join(folder)) {
+                    Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+                    _ => {}
+                }
+            }
+            fs::create_dir_all(dir.join(CACHES))?;
+            Some(held)
+        } else {
+            None
+        };
         fs::write(dir.join(USED), provable_steps::timestamp(SystemTime::now()))?;
-        Ok(Slot { dir, _lock: lock })
+        Ok(Slot {
+            dir,
+            reset,
+            _lock: lock,
+        })
     }
 
     pub fn tree(&self) -> PathBuf {
@@ -174,12 +227,14 @@ fn sync(from: &Path, to: &Path, synced: &mut Synced) -> io::Result<()> {
     Ok(())
 }
 
-/// A slot removed to hold the cache root to its budget.
+/// A slot removed: unused for [`SLOT_TTL`], or to hold the cache root to its budget.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Eviction {
     pub slot: String,
     pub bytes: u64,
     pub last_used: String,
+    /// `unused` or `budget`.
+    pub reason: &'static str,
 }
 
 fn size(path: &Path) -> u64 {
@@ -195,9 +250,12 @@ fn size(path: &Path) -> u64 {
     }
 }
 
-/// Remove whole slots under `config.root`, least recently used first, until what it holds
-/// fits the budget. A slot another run holds is never removed, and nor is `keep`.
+/// Remove whole slots under `config.root`: first those unused for [`SLOT_TTL`], then the least
+/// recently used until what it holds fits the budget. A slot another run holds is never
+/// removed, and nor is `keep`.
 pub fn evict(config: &CacheConfig, keep: &Path) -> io::Result<Vec<Eviction>> {
+    let budget = config.budget();
+    let now = SystemTime::now();
     let mut slots = vec![];
     let mut total = 0;
     for entry in fs::read_dir(&config.root)? {
@@ -208,28 +266,38 @@ pub fn evict(config: &CacheConfig, keep: &Path) -> io::Result<Vec<Eviction>> {
         let bytes = size(&dir);
         total += bytes;
         let last_used = fs::read_to_string(dir.join(USED)).unwrap_or_default();
-        slots.push((last_used, dir, bytes));
+        let unused = fs::metadata(dir.join(USED))
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|modified| now.duration_since(modified).ok())
+            .is_some_and(|age| age > SLOT_TTL);
+        slots.push((last_used, dir, bytes, unused));
     }
     slots.sort();
     let mut evicted = vec![];
-    for (last_used, dir, bytes) in slots {
-        if total <= config.budget {
-            break;
+    // Unused for too long first, whatever the size; then oldest first while over budget.
+    for pass in ["unused", "budget"] {
+        for (last_used, dir, bytes, unused) in &slots {
+            let wanted = match pass {
+                "unused" => *unused,
+                _ => total > budget,
+            };
+            if !wanted || dir == keep || !dir.exists() {
+                continue;
+            }
+            let lock = File::options().write(true).open(dir.join(LOCK))?;
+            if lock.try_lock().is_err() {
+                continue;
+            }
+            fs::remove_dir_all(dir)?;
+            total -= bytes;
+            evicted.push(Eviction {
+                slot: dir.display().to_string(),
+                bytes: *bytes,
+                last_used: last_used.clone(),
+                reason: pass,
+            });
         }
-        if dir == keep {
-            continue;
-        }
-        let lock = File::options().write(true).open(dir.join(LOCK))?;
-        if lock.try_lock().is_err() {
-            continue;
-        }
-        fs::remove_dir_all(&dir)?;
-        total -= bytes;
-        evicted.push(Eviction {
-            slot: dir.display().to_string(),
-            bytes,
-            last_used,
-        });
     }
     Ok(evicted)
 }

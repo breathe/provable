@@ -8,7 +8,7 @@ project declares is in its flake, and what one run does is in its flags.
 
 ## Commands and options
 
-### `provable check [--flake DIR] [--state DIR] [--cache DIR] [--cache-budget SIZE] [CHECK ...]`
+### `provable check [--flake DIR] [--state DIR] [--cache DIR] [--cache-budget SIZE] [--cache-slot-limit SIZE] [CHECK ...]`
 
 Runs the flake's checks in name order, one recorded step each, reusing stored passes.
 
@@ -17,7 +17,8 @@ Runs the flake's checks in name order, one recorded step each, reusing stored pa
 | `--flake DIR` | `.` | The flake whose `provable.checks.<system>` to run. |
 | `--state DIR` | `<flake>/.provable` | Where verdicts, step records and logs are kept. |
 | `--cache DIR` | `$XDG_CACHE_HOME/provable`, else `$HOME/.cache/provable` | Where checks that declare `cache` keep their slots, and where garbage-collection roots are kept (`roots/`, outside the budget). |
-| `--cache-budget SIZE` | `20G` | The most the cache folder may hold after a check; bytes, or a number with `K`, `M`, `G` or `T` (powers of 1024). |
+| `--cache-budget SIZE` | the smaller of `20G` and a quarter of the free space on the cache's volume | The most the cache folder may hold after a check, least recently used slots removed first; bytes, or a number with `K`, `M`, `G` or `T` (powers of 1024). |
+| `--cache-slot-limit SIZE` | `8G` | The most one slot may hold; a slot over it is emptied before its next run. A size as for `--cache-budget`. |
 | `CHECK ...` | all | Only these checks. An unknown name is refused. |
 
 Exit status: 0 when every check `Succeeded` or was `Reused`, 1 when any did not, 2 when the
@@ -157,7 +158,7 @@ not starting with `.`:
 | `<state>/admissions/<target>/<commit>/<run>.json` | `gate` | The gate's answer (`provable.admission.v1`): the commit, the reference evaluated, whether it was admitted, and each requirement with its evidence or why it is not met. One per judgement, never overwritten. |
 | `<state>/locks/<commit>/<system>.json` | `build`, `gate` | The lock (`provable.lock.v1`): for one commit and system, each entry's derivation and output paths, the source's store path and the binary cache. Created once; the same lock again is confirmed. |
 | `<state>/.gitignore` | `check`, `build`, `gate` | `*`, so the state folder is never source. |
-| `<cache>/<slot>-<shell hash>/` | `check`, `run` | A slot: `lock`, `used` (last use), `tree/` (the kept inputs) and `cache/<VARIABLE>/`. Removed whole by the budget. |
+| `<cache>/<slot>-<shell hash>/` | `check`, `run` | A slot: `lock`, `used` (last use), `tree/` (the kept inputs) and `cache/<VARIABLE>/`. Removed whole when unused for 7 days or by the budget; its `tree/` and `cache/` emptied when it holds more than its limit. Each is recorded in the step's `output.cache`. |
 | `<cache>/roots/shell-<hash>/` | `shell-env` | Holds a development shell's environment from Nix's garbage collection: `shell` (a Nix profile) and its one generation `shell-<n>-link`, which Nix registers as a root. `<hash>` names the flake's absolute path and the shell attribute. `used` is its last use. |
 | `<cache>/roots/check-<check>-<hash>/` | `check`, `run` | Holds a check's shell the same way (`shell`), and after a pass its inputs and programs (`pass-<run>`, `pass-<run>-1`, …); the previous pass's links are removed. `<hash>` names the flake's absolute path. |
 | `<cache>/roots/*/used` | `check`, `shell-env`, `run` | The root's last use. `check` removes a root folder whose `used` is older than 30 days, naming it in that step's `output.roots.expired`. Nix may then collect what it held. |
