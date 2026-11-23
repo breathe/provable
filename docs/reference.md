@@ -39,6 +39,27 @@ holds the shell's environment by a garbage-collection root under `--cache` (as f
 `check`); when the root cannot be made it warns on standard error and prints anyway. Exit
 status: 0, or 2 when the shell cannot be evaluated or has a `shellHook`.
 
+### `provable build [--flake DIR] [--state DIR] [--signing-key FILE] [ENTRY ...]`
+
+Builds the flake's `provable.builds.<system>` entries in name order, one recorded step
+each, from one snapshot of its source, and pushes them to its `provable.binaryCache`.
+
+| Option | Default | Meaning |
+|---|---|---|
+| `--flake DIR` | `.` | The flake whose entries to build. |
+| `--state DIR` | `<flake>/.provable` | Where step records and locks are kept. |
+| `--signing-key FILE` | none | A Nix secret key (`nix key generate-secret`) that signs what is pushed. Without it an entry the cache lacks fails with `no_signing_key`; one it holds is still `Reused`. |
+| `ENTRY ...` | all | Only these entries. An unknown name is refused; no lock is written. |
+
+An entry whose derivation changes when the source is given another revision and time is
+`Failed` with `reads_revision`, and not built. An entry whose outputs the cache holds, every
+path of their closure signed by a declared key, is `Reused` with nothing built. Otherwise it
+is built, pushed (`push_failed`), and read back (`read_back_failed`); `Succeeded` means the
+cache holds it, signed. When every entry succeeded and the source is exactly a commit, the
+lock is written, or confirmed if the same one is there; a different one for that commit is
+refused. Exit status: 0 when every entry `Succeeded` or was `Reused` and no lock was
+refused, 1 otherwise, 2 when the entries could not be evaluated or the options are wrong.
+
 `-h` and `--help` print the usage of every command.
 
 ## Environment variables
@@ -76,6 +97,8 @@ A check's command gets these and nothing else; with no shell there is no `PATH`.
 
 ## Flake attributes
 
+### Checks
+
 `provable.checks.<system>.<name>`, where `<name>` is ASCII letters, digits, `.`, `_` and `-`,
 not starting with `.`:
 
@@ -87,6 +110,14 @@ not starting with `.`:
 | `cache` | no | Upper-case variable names provable sets to kept folders; with any, the working directory is a kept copy of the inputs. Not `HOME`, `TMPDIR` or `PATH`. | no |
 | `timeout` | no | Seconds the command may run before its processes are stopped: its process group and, on macOS, every process followed from it. | no |
 
+### Builds
+
+| Attribute | Required | Meaning |
+|---|---|---|
+| `provable.builds.<system>.<name>` | no | A derivation `provable build` builds, pushes and locks; `<name>` as for a check. It must not read the flake's revision or time (`self.rev`, `self.dirtyRev`, `self.shortRev`, `self.lastModified`, `self.revCount`, …): an entry that does is refused. |
+| `provable.binaryCache.url` | for `build` | The Nix store URL entries are pushed to and read back from, for example `file:///srv/nix-cache`. |
+| `provable.binaryCache.publicKeys` | for `build` | Public keys (`name:base64`); every path read back must be signed by one of them. |
+
 ## Files
 
 | Path | Written by | Meaning |
@@ -94,7 +125,9 @@ not starting with `.`:
 | `<state>/verdicts/<key>.json` | `check` | A pass, created once under its key (`provable.pass.v2`). |
 | `<state>/runs/<run>/steps/NN_<check>.json` | `check` | One step record per check, reached or not (`provable.step.v1`). |
 | `<state>/runs/<run>/logs/<check>.log` | `check` | The command's standard output and error. |
-| `<state>/.gitignore` | `check` | `*`, so the state folder is never source. |
+| `<state>/runs/<run>/steps/NN_<entry>.json` | `build` | One step record per build entry (`provable.step.v1`, kind `build`, keyed by its derivation). |
+| `<state>/locks/<commit>/<system>.json` | `build` | The lock (`provable.lock.v1`): for one commit and system, each entry's derivation and output paths, the source's store path and the binary cache. Created once; the same lock again is confirmed. |
+| `<state>/.gitignore` | `check`, `build` | `*`, so the state folder is never source. |
 | `<cache>/<check>-<shell hash>/` | `check`, `run` | A slot: `lock`, `used` (last use), `tree/` (the kept inputs) and `cache/<VARIABLE>/`. Removed whole by the budget. |
 | `<cache>/roots/shell-<hash>/` | `shell-env` | Holds a development shell's environment from Nix's garbage collection: `shell` (a Nix profile) and its one generation `shell-<n>-link`, which Nix registers as a root. `<hash>` names the flake's absolute path and the shell attribute. `used` is its last use. |
 | `<cache>/roots/check-<check>-<hash>/` | `check`, `run` | Holds a check's shell the same way (`shell`), and after a pass its inputs and programs (`pass-<run>`, `pass-<run>-1`, …); the previous pass's links are removed. `<hash>` names the flake's absolute path. |

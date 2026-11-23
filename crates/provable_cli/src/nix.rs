@@ -3,6 +3,7 @@
 //! [`NixCli`] runs the `nix` command; tests supply their own.
 
 use serde::Deserialize;
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::process::Command;
 
@@ -35,6 +36,42 @@ pub struct ShellRef {
     pub drv: String,
 }
 
+/// The binary cache a flake publishes to: `provable.binaryCache`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct BinaryCache {
+    /// A Nix store URL, for example `file:///srv/cache`.
+    pub url: String,
+    /// The public keys a path pushed there must be signed by, one of them at least.
+    #[serde(rename = "publicKeys")]
+    pub public_keys: Vec<String>,
+}
+
+/// One declared build entry, `provable.builds.<system>.<name>`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Entry {
+    pub name: String,
+    pub drv: String,
+    /// Each output's store path, by output name.
+    pub outputs: BTreeMap<String, String>,
+    /// The derivation the same entry has when the flake is given another revision and time.
+    /// Different from `drv` when the entry reads them.
+    #[serde(default)]
+    pub drv_without_revision: String,
+}
+
+/// What `provable.builds` evaluates to, from one snapshot of the flake's source.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Builds {
+    /// The source's store path: the snapshot.
+    pub source: String,
+    /// The commit, when the snapshot is exactly a commit's tree.
+    pub revision: Option<String>,
+    /// `<commit>-dirty`, when the snapshot holds changes not yet committed.
+    pub dirty_revision: Option<String>,
+    pub binary_cache: Option<BinaryCache>,
+    pub entries: Vec<Entry>,
+}
+
 pub trait Nix {
     /// The store directory, for example `/nix/store`.
     fn store(&self) -> &str;
@@ -52,6 +89,19 @@ pub trait Nix {
     /// Make `link` a garbage-collection root for `paths` (store paths, or `<drv>^<outputs>`,
     /// built if missing). With several, the links are `link`, `link-1`, `link-2`, ….
     fn add_root(&self, link: &Path, paths: &[String]) -> Result<(), String>;
+    /// The build entries `flake` declares for `system`, evaluated twice from one snapshot:
+    /// as Nix resolves the flake, and as that same source with another revision and time.
+    fn builds(&self, flake: &Path, system: &str) -> Result<Builds, String>;
+    /// Build `installables`, held by links starting at `link` while they are used.
+    fn build(&self, installables: &[String], link: &Path) -> Result<(), String>;
+    /// Which of `paths` the binary cache at `url` does not hold.
+    fn cache_missing(&self, url: &str, paths: &[String]) -> Result<Vec<String>, String>;
+    /// Copy `paths` and their closures to the binary cache at `url`, signing what it writes
+    /// with the secret key in `key`.
+    fn push(&self, url: &str, key: &Path, paths: &[String]) -> Result<(), String>;
+    /// Read `paths` back from the binary cache at `url`: every path of their closures is
+    /// there, signed by one of `public_keys`.
+    fn read_back(&self, url: &str, public_keys: &[String], paths: &[String]) -> Result<(), String>;
 }
 
 /// The `nix` command on the PATH.
@@ -85,6 +135,32 @@ checks: builtins.attrValues (builtins.mapAttrs (name: check:
   }) checks)
 "#;
 
+/// Applied to a flake reference and a system: the binary cache and each build entry's
+/// derivation and outputs. Run on the snapshot twice: given its own revision and time, and
+/// given another.
+const BUILDS: &str = r#"
+ref: system:
+let
+  f = builtins.getFlake ref;
+  plain = builtins.unsafeDiscardStringContext;
+  entry = name: drv: {
+    inherit name;
+    drv = plain drv.drvPath;
+    outputs = builtins.listToAttrs (map (o: { name = o; value = plain drv.${o}.outPath; })
+      (drv.outputs or [ "out" ]));
+  };
+in {
+  source = plain f.sourceInfo.outPath;
+  revision = f.rev or null;
+  dirty_revision = f.dirtyRev or null;
+  binary_cache = f.provable.binaryCache or null;
+  entries = builtins.attrValues (builtins.mapAttrs entry ((f.provable or { }).builds.${system} or { }));
+}
+"#;
+
+/// The revision, count and time given to the second evaluation: no real commit has them.
+const OTHER_REVISION: &str = "lastModified=1&rev=0000000000000000000000000000000000000001&revCount=1";
+
 const SHELL_PATHS: &str = r#"
 shell: {
   path = builtins.unsafeDiscardStringContext shell.outPath;
@@ -104,6 +180,13 @@ fn run(command: &mut Command) -> Result<String, String> {
             String::from_utf8_lossy(&output.stderr).trim()
         ))
     }
+}
+
+/// `text` as a Nix string literal. A JSON string is one, once `${` is escaped; control
+/// characters, which JSON writes as `\u` escapes Nix does not read, are refused.
+fn nix_string(text: &str) -> String {
+    assert!(!text.chars().any(char::is_control), "{text:?} has a control character");
+    serde_json::to_string(text).expect("a string").replace("${", "\\${")
 }
 
 fn nix() -> Command {
@@ -160,5 +243,111 @@ impl Nix for NixCli {
 
     fn add_root(&self, link: &Path, paths: &[String]) -> Result<(), String> {
         run(nix().args(["build", "--out-link"]).arg(link).args(paths)).map(|_| ())
+    }
+
+    fn builds(&self, flake: &Path, system: &str) -> Result<Builds, String> {
+        let flake = flake.canonicalize().map_err(|e| format!("{}: {e}", flake.display()))?;
+        // The reference Nix resolves the directory to: git+file, with `dir` for a flake in a
+        // subfolder, so only tracked files are read and the revision is known.
+        let metadata = run(nix().args(["flake", "metadata", "--json"]).arg(&flake))?;
+        let metadata: serde_json::Value =
+            serde_json::from_str(&metadata).map_err(|e| format!("the metadata of {}: {e}", flake.display()))?;
+        let reference = metadata["resolvedUrl"]
+            .as_str()
+            .ok_or(format!("the metadata of {} has no resolvedUrl", flake.display()))?;
+        // The snapshot: the source copied to the store once, with its revision. Nix may read
+        // a Git source in place without copying it, and both evaluations read this copy.
+        let prefetched = run(nix()
+            .args(["flake", "prefetch", "--json", "--option", "flake-registry", ""])
+            .arg(reference))?;
+        let prefetched: serde_json::Value =
+            serde_json::from_str(&prefetched).map_err(|e| format!("prefetching {reference}: {e}"))?;
+        let source = prefetched["storePath"]
+            .as_str()
+            .ok_or(format!("prefetching {reference} gave no storePath"))?
+            .to_owned();
+        let locked = &prefetched["locked"];
+        let text = |field: &str| locked[field].as_str().map(str::to_owned);
+        let dir = reference
+            .split_once('?')
+            .and_then(|(_, query)| query.split('&').find_map(|p| p.strip_prefix("dir=")))
+            .map(|dir| format!("dir={dir}"));
+        // The snapshot as the source's own revision and time describe it.
+        let own: Vec<String> = dir
+            .iter()
+            .cloned()
+            .chain(locked["lastModified"].as_u64().map(|t| format!("lastModified={t}")))
+            .chain(text("rev").map(|r| format!("rev={r}")))
+            .chain(locked["revCount"].as_u64().map(|n| format!("revCount={n}")))
+            .collect();
+        let other: Vec<String> = dir.into_iter().chain([OTHER_REVISION.to_owned()]).collect();
+        let evaluate = |query: &[String]| -> Result<Builds, String> {
+            let reference = format!("path:{source}?{}", query.join("&"));
+            let expression = format!("({BUILDS}) {} {}", nix_string(&reference), nix_string(system));
+            let json = run(nix().args(["eval", "--json", "--impure", "--expr", &expression]))?;
+            serde_json::from_str(&json).map_err(|e| format!("the builds of {reference} evaluated to: {e}"))
+        };
+        let mut builds = evaluate(&own)?;
+        builds.source = source.clone();
+        builds.revision = text("rev");
+        builds.dirty_revision = text("dirtyRev");
+        // A separate process: within one, Nix gives the second flake the first one's
+        // revision information.
+        let other = evaluate(&other)?;
+        for entry in &mut builds.entries {
+            entry.drv_without_revision = other
+                .entries
+                .iter()
+                .find(|e| e.name == entry.name)
+                .map(|e| e.drv.clone())
+                .unwrap_or_default();
+        }
+        Ok(builds)
+    }
+
+    fn build(&self, installables: &[String], link: &Path) -> Result<(), String> {
+        run(nix().args(["build", "--out-link"]).arg(link).args(installables)).map(|_| ())
+    }
+
+    fn cache_missing(&self, url: &str, paths: &[String]) -> Result<Vec<String>, String> {
+        if paths.is_empty() {
+            return Ok(vec![]);
+        }
+        // Substitution off: asking the cache must never fetch from another.
+        let json = run(nix()
+            .args([
+                "path-info",
+                "--json",
+                "--json-format",
+                "1",
+                "--option",
+                "substitute",
+                "false",
+            ])
+            .args(["--store", url])
+            .args(paths))?;
+        let found: BTreeMap<String, serde_json::Value> =
+            serde_json::from_str(&json).map_err(|e| format!("{url}: path-info: {e}"))?;
+        Ok(paths
+            .iter()
+            .filter(|p| found.get(*p).is_none_or(|v| v.is_null()))
+            .cloned()
+            .collect())
+    }
+
+    fn push(&self, url: &str, key: &Path, paths: &[String]) -> Result<(), String> {
+        let key = key.canonicalize().map_err(|e| format!("{}: {e}", key.display()))?;
+        let separator = if url.contains('?') { '&' } else { '?' };
+        let to = format!("{url}{separator}secret-key={}", key.display());
+        run(nix().args(["copy", "--to", &to]).args(paths)).map(|_| ())
+    }
+
+    fn read_back(&self, url: &str, public_keys: &[String], paths: &[String]) -> Result<(), String> {
+        run(nix()
+            .args(["store", "verify", "--recursive", "--no-contents", "--sigs-needed", "1"])
+            .args(["--option", "substitute", "false", "--store", url])
+            .args(["--trusted-public-keys", &public_keys.join(" ")])
+            .args(paths))
+        .map(|_| ())
     }
 }

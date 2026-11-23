@@ -9,7 +9,8 @@ Provable builds, tests and deploys with Nix: every result carries its evidence.
   qualified before it.
 - Every credential is named, minted through one declared route, and audited at each use.
 
-Early work: today there are `provable check`, `provable run` and `provable shell-env`.
+Early work: today there are `provable check`, `provable run`, `provable shell-env` and
+`provable build`.
 [docs/reference.md](docs/reference.md) lists every option, environment variable, flake
 attribute and file. [docs/design.md](docs/design.md) is the target,
 and its crate table says what exists.
@@ -90,6 +91,20 @@ rule, for loading the shell without `nix develop`. It first holds the shell by a
 garbage-collection root, so a collection cannot take a session's tools; `provable check`
 likewise holds each check's shell and last passing inputs. Roots unused for 30 days are let
 go.
+
+## provable build
+
+A flake declares what may be built and pushed, and where:
+
+```nix
+provable.binaryCache = { url = "file:///srv/nix-cache"; publicKeys = [ "cache-1:…" ]; };
+provable.builds.${system}.app = self.packages.${system}.app;
+```
+
+`provable build --signing-key FILE` builds each entry the cache lacks, pushes it signed and
+reads it back; an entry the cache already holds is `Reused` with nothing built. An entry
+that reads the flake's revision or time is refused, so a commit that changes nothing
+rebuilds nothing. At a clean commit it writes a lock: each entry's exact store paths.
 
 ## Development
 

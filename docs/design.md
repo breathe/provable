@@ -38,9 +38,9 @@ only once it exists and is tested.
 | `provable-trust` | Authority catalogue, `acquire`, routes, audit. | Planned |
 | `provable-broker` | The credential broker daemon (separate small binary, own system user). | Planned |
 | `provable-verdict` | Keys, the verdict store, targets, the gate, explain. | Keys, passes, explain |
-| `provable-build` | Catalogue entries built at a commit, pushed to a binary cache and read back; build records; locks. | Planned |
+| `provable-build` | Catalogue entries built at a commit, pushed to a binary cache and read back; build records; locks. | First slice, in `provable-cli` (`provable build`): entries, revision check, local cache, read-back, lock |
 | `provable-promote` | `land`, `check`, `deploy`, `qualify`, `publish`; switching through a plugin. | Planned |
-| `provable-cli` | The one `provable` binary. | `check`, `run`, `shell-env` |
+| `provable-cli` | The one `provable` binary. | `check`, `run`, `shell-env`, `build` |
 
 Later, designed for now so they need no record changes:
 - `provable-graph`: steps as a dependency graph with a parallelism bound. Until it has a
@@ -271,7 +271,16 @@ command's status.
 
 ## Builds
 
-The plan for `provable-build`. None of it is built yet.
+The plan for `provable-build`. The first slice is built, as `provable build` (see
+[docs/reference.md](reference.md)): declared entries, the revision check, a local binary
+cache with read-back, and the lock per commit and system. Not yet built: the gate, the
+per-deployment stamp, roots for locks, recording which machine built a path, and caches
+that need credentials.
+
+`provable build` takes its snapshot by copying the source to the store once (`nix flake
+prefetch` of the reference Nix resolves the directory to, so only tracked files), and both
+evaluations read that copy. Nix may read a Git source in place without copying it, and the
+second evaluation needs a real store path.
 
 ### One model: a snapshot, keyed by content
 

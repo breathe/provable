@@ -19,6 +19,14 @@ struct FakeNix {
     realised: RefCell<Vec<String>>,
     dev_envs: RefCell<std::collections::BTreeMap<String, String>>,
     shells: RefCell<std::collections::BTreeMap<String, ShellRef>>,
+    /// What `builds` evaluates to.
+    builds: RefCell<Option<crate::nix::Builds>>,
+    /// The fake binary cache: the paths it holds, and whether their signatures verify.
+    cached: RefCell<std::collections::BTreeSet<String>>,
+    signatures_verify: std::cell::Cell<bool>,
+    /// What was built and pushed, in order.
+    built: RefCell<Vec<String>>,
+    pushed: RefCell<Vec<String>>,
 }
 
 impl FakeNix {
@@ -29,6 +37,11 @@ impl FakeNix {
             realised: RefCell::new(vec![]),
             dev_envs: Default::default(),
             shells: Default::default(),
+            builds: Default::default(),
+            cached: Default::default(),
+            signatures_verify: std::cell::Cell::new(true),
+            built: Default::default(),
+            pushed: Default::default(),
         }
     }
 }
@@ -76,6 +89,33 @@ impl Nix for FakeNix {
             std::os::unix::fs::symlink(&generation, profile).map_err(|e| e.to_string())?;
         }
         Ok(json)
+    }
+    fn builds(&self, _: &Path, _: &str) -> Result<crate::nix::Builds, String> {
+        self.builds.borrow().clone().ok_or("no builds".into())
+    }
+    fn build(&self, installables: &[String], _: &Path) -> Result<(), String> {
+        self.built.borrow_mut().extend(installables.iter().cloned());
+        Ok(())
+    }
+    fn cache_missing(&self, _: &str, paths: &[String]) -> Result<Vec<String>, String> {
+        let cached = self.cached.borrow();
+        Ok(paths.iter().filter(|p| !cached.contains(*p)).cloned().collect())
+    }
+    fn push(&self, _: &str, key: &Path, paths: &[String]) -> Result<(), String> {
+        if !key.exists() {
+            return Err(format!("{}: no such file", key.display()));
+        }
+        self.pushed.borrow_mut().extend(paths.iter().cloned());
+        self.cached.borrow_mut().extend(paths.iter().cloned());
+        Ok(())
+    }
+    fn read_back(&self, _: &str, _: &[String], paths: &[String]) -> Result<(), String> {
+        let cached = self.cached.borrow();
+        match paths.iter().find(|p| !cached.contains(*p)) {
+            Some(missing) => Err(format!("path '{missing}' is not valid")),
+            None if !self.signatures_verify.get() => Err("path is untrusted".into()),
+            None => Ok(()),
+        }
     }
     fn add_root(&self, link: &Path, paths: &[String]) -> Result<(), String> {
         for (i, path) in paths.iter().enumerate() {
@@ -1048,7 +1088,7 @@ fn the_reference_names_every_option_variable_and_attribute() {
     .map(|w| w.trim_start_matches("check.").to_owned())
     .collect();
     assert_eq!(attributes.len(), 5, "{attributes:?}");
-    let table = &reference[reference.find("## Flake attributes").unwrap()..reference.find("## Files").unwrap()];
+    let table = &reference[reference.find("### Checks").unwrap()..reference.find("### Builds").unwrap()];
     let rows: std::collections::BTreeSet<String> = table
         .lines()
         .filter_map(|l| l.strip_prefix("| `"))
@@ -1059,6 +1099,26 @@ fn the_reference_names_every_option_variable_and_attribute() {
         attributes, rows,
         "check attributes read by the evaluation against docs/reference.md"
     );
+
+    // The build attributes the evaluation reads are the rows of the Builds table.
+    let builds = &nix[nix.find("const BUILDS").unwrap()..];
+    let builds = &builds[..builds.find("\"#;").unwrap()];
+    let table = &reference[reference.find("### Builds").unwrap()..reference.find("## Files").unwrap()];
+    let rows: Vec<&str> = table
+        .lines()
+        .filter_map(|l| l.strip_prefix("| `"))
+        .filter_map(|l| l.split('`').next())
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            "provable.builds.<system>.<name>",
+            "provable.binaryCache.url",
+            "provable.binaryCache.publicKeys"
+        ]
+    );
+    assert!(builds.contains(".builds.${system}") && builds.contains("provable.binaryCache"));
+    assert!(nix.contains("pub url: String") && nix.contains("rename = \"publicKeys\""));
 }
 
 /// A pass holds its inputs and programs by a root, a newer pass replaces it, a failure leaves
@@ -1156,4 +1216,330 @@ fn a_pass_holds_its_inputs_and_unused_roots_expire() {
         "{removed:?}"
     );
     assert!(store.path().join("src2/a.txt").exists());
+}
+
+/// A build entry in the fake store: its derivation, one output, and the same derivation
+/// with another revision unless `reads_revision`.
+fn entry(name: &str, reads_revision: bool) -> crate::nix::Entry {
+    crate::nix::Entry {
+        name: name.into(),
+        drv: format!("/nix/store/{name}.drv"),
+        outputs: [("out".to_owned(), format!("/nix/store/{name}"))].into(),
+        drv_without_revision: if reads_revision {
+            format!("/nix/store/{name}-other.drv")
+        } else {
+            format!("/nix/store/{name}.drv")
+        },
+    }
+}
+
+fn builds(revision: Option<&str>, entries: Vec<crate::nix::Entry>) -> crate::nix::Builds {
+    crate::nix::Builds {
+        source: "/nix/store/source".into(),
+        revision: revision.map(str::to_owned),
+        dirty_revision: match revision {
+            Some(_) => None,
+            None => Some("abc-dirty".into()),
+        },
+        binary_cache: Some(crate::nix::BinaryCache {
+            url: "file:///cache".into(),
+            public_keys: vec!["test-1:key".into()],
+        }),
+        entries,
+    }
+}
+
+/// Entries absent from the cache are built, pushed and read back; present ones are reused
+/// with nothing built; a lock is written at a commit and confirmed by the same build again.
+#[test]
+fn a_build_pushes_what_the_cache_lacks_and_locks_a_commit() {
+    use crate::build::{BuildOptions, LockOutcome, build};
+    let state = tempfile::tempdir().unwrap();
+    let key = state.path().join("signing.key");
+    fs::write(&key, "test-1:secret").unwrap();
+    let nix = FakeNix::new(Path::new("/nix/store"), vec![]);
+    *nix.builds.borrow_mut() = Some(builds(Some("c0ffee"), vec![entry("app", false), entry("tool", false)]));
+    nix.cached.borrow_mut().insert("/nix/store/tool".into());
+    let options = BuildOptions {
+        flake: PathBuf::from("."),
+        state: state.path().into(),
+        only: vec![],
+        signing_key: Some(key.clone()),
+    };
+
+    let first = build(&nix, &options).unwrap();
+    assert_eq!(
+        states(&first.report),
+        [("app".into(), State::Succeeded), ("tool".into(), State::Reused)]
+    );
+    assert_eq!(*nix.built.borrow(), ["/nix/store/app.drv^*"]);
+    assert_eq!(*nix.pushed.borrow(), ["/nix/store/app"]);
+    let app = &first.report.outcomes[0].record;
+    assert_eq!(app.kind, provable_steps::Kind::Build);
+    assert_eq!(app.output["read_back"], "verified");
+    assert_eq!(app.output["pushed"], true);
+    let LockOutcome::Written(name) = &first.lock else {
+        panic!("{:?}", first.lock)
+    };
+    assert_eq!(name.as_str(), "locks/c0ffee/test-system.json");
+    let lock: serde_json::Value = serde_json::from_slice(&fs::read(state.path().join(name.as_str())).unwrap()).unwrap();
+    assert_eq!(lock["schema"], "provable.lock.v1");
+    assert_eq!(lock["entries"]["app"]["outputs"]["out"], "/nix/store/app");
+
+    // Everything is in the cache now: nothing is built, and the same lock is confirmed.
+    let second = build(&nix, &options).unwrap();
+    assert!(states(&second.report).iter().all(|(_, s)| *s == State::Reused));
+    assert_eq!(nix.built.borrow().len(), 1);
+    assert!(matches!(second.lock, LockOutcome::Confirmed(_)), "{:?}", second.lock);
+
+    // The same commit evaluating to other paths is refused, not overwritten.
+    *nix.builds.borrow_mut() = Some(builds(Some("c0ffee"), vec![entry("app2", false)]));
+    nix.cached.borrow_mut().insert("/nix/store/app2".into());
+    let third = build(&nix, &options).unwrap();
+    assert!(matches!(third.lock, LockOutcome::Conflict(_)), "{:?}", third.lock);
+}
+
+/// An entry that reads the revision is refused and not built; a snapshot with uncommitted
+/// changes builds but locks nothing; without a signing key only what the cache holds passes;
+/// a cache whose signatures do not verify has its paths pushed again and, if they still do
+/// not verify, fails the read-back.
+#[test]
+fn a_build_refuses_revision_readers_and_locks_only_a_whole_commit() {
+    use crate::build::{BuildOptions, LockOutcome, build};
+    let state = tempfile::tempdir().unwrap();
+    let key = state.path().join("signing.key");
+    fs::write(&key, "test-1:secret").unwrap();
+    let nix = FakeNix::new(Path::new("/nix/store"), vec![]);
+    let mut options = BuildOptions {
+        flake: PathBuf::from("."),
+        state: state.path().into(),
+        only: vec![],
+        signing_key: Some(key.clone()),
+    };
+
+    *nix.builds.borrow_mut() = Some(builds(
+        Some("c0ffee"),
+        vec![entry("app", false), entry("stamped", true)],
+    ));
+    let report = build(&nix, &options).unwrap();
+    assert_eq!(
+        states(&report.report),
+        [("app".into(), State::Succeeded), ("stamped".into(), State::Failed)]
+    );
+    let stamped = report.report.outcomes[1].record.cause.as_ref().unwrap();
+    assert_eq!(stamped.code, "reads_revision");
+    assert!(!nix.built.borrow().iter().any(|i| i.contains("stamped")));
+    assert_eq!(report.lock, LockOutcome::Incomplete);
+
+    // Asking for some entries only locks nothing either.
+    options.only = vec!["app".into()];
+    assert_eq!(build(&nix, &options).unwrap().lock, LockOutcome::Incomplete);
+    options.only = vec!["nope".into()];
+    assert!(build(&nix, &options).is_err());
+    options.only = vec![];
+
+    // Uncommitted changes: built and pushed, no lock.
+    *nix.builds.borrow_mut() = Some(builds(None, vec![entry("app", false), entry("lib", false)]));
+    let dirty = build(&nix, &options).unwrap();
+    assert!(dirty.report.all_passed());
+    assert_eq!(
+        dirty.lock,
+        LockOutcome::NotACommit {
+            dirty_revision: Some("abc-dirty".into())
+        }
+    );
+
+    // No signing key: what the cache holds is reused, what it lacks fails.
+    options.signing_key = None;
+    *nix.builds.borrow_mut() = Some(builds(Some("c0ffee"), vec![entry("app", false), entry("new", false)]));
+    let keyless = build(&nix, &options).unwrap();
+    assert_eq!(
+        states(&keyless.report),
+        [("app".into(), State::Reused), ("new".into(), State::Failed)]
+    );
+    assert_eq!(
+        keyless.report.outcomes[1].record.cause.as_ref().unwrap().code,
+        "no_signing_key"
+    );
+
+    // Signatures that do not verify: pushed again, then the read-back fails.
+    options.signing_key = Some(key);
+    nix.signatures_verify.set(false);
+    *nix.builds.borrow_mut() = Some(builds(Some("c0ffee"), vec![entry("app", false)]));
+    let pushes = nix.pushed.borrow().len();
+    let unverified = build(&nix, &options).unwrap();
+    let app = &unverified.report.outcomes[0].record;
+    assert_eq!(app.cause.as_ref().unwrap().code, "read_back_failed", "{app:#?}");
+    assert!(app.output.contains_key("read_back_before_push"));
+    assert_eq!(nix.pushed.borrow().len(), pushes + 1);
+
+    // A flake that declares no binary cache is refused before anything runs.
+    let mut no_cache = builds(Some("c0ffee"), vec![entry("app", false)]);
+    no_cache.binary_cache = None;
+    *nix.builds.borrow_mut() = Some(no_cache);
+    assert!(build(&nix, &options).unwrap_err().contains("binaryCache"));
+}
+
+/// Run `program` with `args` in `dir`; its standard output, or a panic with its error.
+fn run_in(dir: &Path, program: &str, args: &[&str]) -> String {
+    let output = std::process::Command::new(program)
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{program} {args:?}: {output:?}");
+    String::from_utf8(output.stdout).unwrap()
+}
+
+/// Real Nix: a fixture flake in a Git repository declares build entries and a local binary
+/// cache. An entry reading the revision is refused; at a clean commit the rest is built,
+/// pushed with a generated key, read back and locked; again, it is all reused and the lock
+/// confirmed; uncommitted changes lock nothing; and a public key that did not sign the
+/// cache's paths fails the read-back.
+#[test]
+fn real_nix_builds_pushes_reads_back_and_locks_a_commit() {
+    use crate::build::{BuildOptions, LockOutcome, build};
+    let repo = tempfile::tempdir().unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let key = state.path().join("signing.key");
+    let secret = run_in(repo.path(), "nix", &["key", "generate-secret", "--key-name", "test-1"]);
+    fs::write(&key, &secret).unwrap();
+    let public = {
+        let mut child = std::process::Command::new("nix")
+            .args(["key", "convert-secret-to-public"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        std::io::Write::write_all(&mut child.stdin.take().unwrap(), secret.as_bytes()).unwrap();
+        String::from_utf8(child.wait_with_output().unwrap().stdout)
+            .unwrap()
+            .trim()
+            .to_owned()
+    };
+    let system = NixCli.system().unwrap();
+    let flake = |stamped: bool, public: &str| {
+        let stamped = if stamped {
+            r#"stamped = entry "stamped" (self.shortRev or self.dirtyShortRev or "none");"#
+        } else {
+            ""
+        };
+        // Nix's built-in builder needs no nixpkgs and runs in any build sandbox; its output
+        // refers to the manifest, so the read-back covers a closure of two paths.
+        format!(
+            r#"{{
+  outputs = {{ self }}:
+    let
+      entry = name: text: derivation {{
+        inherit name;
+        system = {system:?};
+        builder = "builtin:buildenv";
+        derivations = [ ];
+        manifest = builtins.toFile "manifest" text;
+      }};
+    in {{
+      provable.binaryCache = {{ url = "file://{cache}"; publicKeys = [ "{public}" ]; }};
+      provable.builds.{system:?} = {{
+        greeting = entry "greeting" "hello from a build entry";
+        {stamped}
+      }};
+    }};
+}}
+"#,
+            cache = cache.path().display()
+        )
+    };
+    let git = |args: &[&str]| run_in(repo.path(), "git", args);
+    git(&["init", "-q"]);
+    let commit = |message: &str| {
+        git(&["add", "-A"]);
+        git(&[
+            "-c",
+            "user.name=test",
+            "-c",
+            "user.email=test@example.invalid",
+            "commit",
+            "-qm",
+            message,
+        ]);
+        git(&["rev-parse", "HEAD"]).trim().to_owned()
+    };
+    fs::write(repo.path().join("flake.nix"), flake(true, &public)).unwrap();
+    git(&["add", "flake.nix"]);
+    run_in(repo.path(), "nix", &["flake", "lock"]);
+    commit("with a stamped entry");
+    let options = BuildOptions {
+        flake: repo.path().into(),
+        state: state.path().into(),
+        only: vec![],
+        signing_key: Some(key.clone()),
+    };
+
+    let first = build(&NixCli, &options).unwrap();
+    assert_eq!(
+        states(&first.report),
+        [("greeting".into(), State::Succeeded), ("stamped".into(), State::Failed)],
+        "{first:#?}"
+    );
+    assert_eq!(
+        first.report.outcomes[1].record.cause.as_ref().unwrap().code,
+        "reads_revision"
+    );
+    assert_eq!(first.lock, LockOutcome::Incomplete);
+    let greeting = first.report.outcomes[0].record.output["outputs"]["out"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let hash = greeting.trim_start_matches("/nix/store/").split('-').next().unwrap();
+    let narinfo = fs::read_to_string(cache.path().join(format!("{hash}.narinfo"))).unwrap();
+    assert!(narinfo.contains("Sig: test-1:"), "{narinfo}");
+
+    // Without the stamped entry, at a clean commit: reused from the cache, and locked.
+    fs::write(repo.path().join("flake.nix"), flake(false, &public)).unwrap();
+    let head = commit("without it");
+    let second = build(&NixCli, &options).unwrap();
+    assert_eq!(
+        states(&second.report),
+        [("greeting".into(), State::Reused)],
+        "{second:#?}"
+    );
+    let LockOutcome::Written(name) = &second.lock else {
+        panic!("{:?}", second.lock)
+    };
+    assert_eq!(name.as_str(), format!("locks/{head}/{system}.json"));
+    let lock: serde_json::Value = serde_json::from_slice(&fs::read(state.path().join(name.as_str())).unwrap()).unwrap();
+    assert_eq!(lock["entries"]["greeting"]["outputs"]["out"], greeting.as_str());
+    let third = build(&NixCli, &options).unwrap();
+    assert!(matches!(third.lock, LockOutcome::Confirmed(_)), "{:?}", third.lock);
+
+    // Uncommitted changes: built (here, reused) but not locked.
+    fs::write(repo.path().join("notes.txt"), "draft\n").unwrap();
+    git(&["add", "notes.txt"]);
+    let dirty = build(&NixCli, &options).unwrap();
+    assert!(dirty.report.all_passed(), "{dirty:#?}");
+    assert!(matches!(dirty.lock, LockOutcome::NotACommit { .. }), "{:?}", dirty.lock);
+
+    // A public key that signed nothing there: the read-back fails, even after pushing again.
+    let other = run_in(repo.path(), "nix", &["key", "generate-secret", "--key-name", "other-1"]);
+    let other_key = state.path().join("other.key");
+    fs::write(&other_key, &other).unwrap();
+    let other_public = {
+        let mut child = std::process::Command::new("nix")
+            .args(["key", "convert-secret-to-public"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        std::io::Write::write_all(&mut child.stdin.take().unwrap(), other.as_bytes()).unwrap();
+        String::from_utf8(child.wait_with_output().unwrap().stdout)
+            .unwrap()
+            .trim()
+            .to_owned()
+    };
+    fs::write(repo.path().join("flake.nix"), flake(false, &other_public)).unwrap();
+    commit("trusts another key");
+    let untrusted = build(&NixCli, &options).unwrap();
+    let record = &untrusted.report.outcomes[0].record;
+    assert_eq!(record.cause.as_ref().unwrap().code, "read_back_failed", "{record:#?}");
 }

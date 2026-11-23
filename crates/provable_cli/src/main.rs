@@ -4,12 +4,15 @@
 //! provable check [--flake DIR] [--state DIR] [--cache DIR] [--cache-budget SIZE] [CHECK ...]
 //! provable run [--flake DIR] [--cache DIR] CHECK [-- COMMAND ...]
 //! provable shell-env [--flake DIR] [--cache DIR] [SHELL]
+//! provable build [--flake DIR] [--state DIR] [--signing-key FILE] [ENTRY ...]
 //! ```
 //!
 //! `check` exits 0 when every check Succeeded or was Reused, 1 when any did not, 2 when the
 //! checks could not be run at all, 130 when it was interrupted. `run` exits with the command's status, or 2 when it could
-//! not start. `shell-env` exits 0, or 2 when the shell cannot be used.
+//! not start. `shell-env` exits 0, or 2 when the shell cannot be used. `build` exits as
+//! `check` does, for its entries.
 
+use provable_cli::build::{BuildOptions, LockOutcome, build};
 use provable_cli::cache::{CacheConfig, DEFAULT_BUDGET};
 use provable_cli::check::{Options, Report, check};
 use provable_cli::nix::{Nix, NixCli};
@@ -20,10 +23,12 @@ use std::process::ExitCode;
 const USAGE: &str = "usage: provable check [--flake DIR] [--state DIR] [--cache DIR] [--cache-budget SIZE] [CHECK ...]
        provable run [--flake DIR] [--cache DIR] CHECK [-- COMMAND ...]
        provable shell-env [--flake DIR] [--cache DIR] [SHELL]
+       provable build [--flake DIR] [--state DIR] [--signing-key FILE] [ENTRY ...]
        provable --help";
 
 enum Request {
     Check(Options),
+    Build(BuildOptions),
     Run(RunOptions),
     ShellEnv {
         flake: PathBuf,
@@ -34,20 +39,25 @@ enum Request {
 
 fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
     let command = match args.next() {
-        Some(c) if matches!(c.as_str(), "check" | "run" | "shell-env") => c,
+        Some(c) if matches!(c.as_str(), "check" | "build" | "run" | "shell-env") => c,
         Some(c) if c == "-h" || c == "--help" => return Err(USAGE.into()),
         None => return Err(USAGE.into()),
         Some(other) => return Err(format!("unknown command {other:?}\n{USAGE}")),
     };
     let (mut flake, mut state, mut words, mut rest) = (PathBuf::from("."), None, vec![], vec![]);
-    let (mut cache_root, mut budget) = (None, DEFAULT_BUDGET);
+    let (mut cache_root, mut budget, mut signing_key) = (None, DEFAULT_BUDGET, None);
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--flake" => flake = args.next().ok_or("--flake needs a directory")?.into(),
-            "--state" if command == "check" => {
+            "--state" if command == "check" || command == "build" => {
                 state = Some(PathBuf::from(args.next().ok_or("--state needs a directory")?))
             }
-            "--cache" => cache_root = Some(PathBuf::from(args.next().ok_or("--cache needs a directory")?)),
+            "--signing-key" if command == "build" => {
+                signing_key = Some(PathBuf::from(args.next().ok_or("--signing-key needs a file")?))
+            }
+            "--cache" if command != "build" => {
+                cache_root = Some(PathBuf::from(args.next().ok_or("--cache needs a directory")?))
+            }
             "--cache-budget" if command == "check" => {
                 budget = size(&args.next().ok_or("--cache-budget needs a size")?)?
             }
@@ -75,6 +85,15 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
                 only: words,
                 cache,
                 interrupted: Default::default(),
+            }))
+        }
+        "build" => {
+            let state = state.unwrap_or_else(|| flake.join(".provable"));
+            Ok(Request::Build(BuildOptions {
+                flake,
+                state,
+                only: words,
+                signing_key,
             }))
         }
         "run" => match <[String; 1]>::try_from(words) {
@@ -113,9 +132,9 @@ fn size(text: &str) -> Result<u64, String> {
         ))
 }
 
-fn print(report: &Report) {
+fn print(report: &Report, command: &str, what: &str) {
     println!(
-        "provable check: {} checks on {}, run {}",
+        "provable {command}: {} {what} on {}, run {}",
         report.outcomes.len(),
         report.system,
         report.run
@@ -174,7 +193,7 @@ fn main() -> ExitCode {
             };
             match check(&NixCli, &options) {
                 Ok(report) => {
-                    print(&report);
+                    print(&report, "check", "checks");
                     if report.interrupted {
                         ExitCode::from(130)
                     } else if report.all_passed() {
@@ -189,6 +208,35 @@ fn main() -> ExitCode {
                 }
             }
         }
+        Request::Build(options) => match build(&NixCli, &options) {
+            Ok(built) => {
+                print(&built.report, "build", "entries");
+                match &built.lock {
+                    LockOutcome::Written(name) => {
+                        println!("lock: {} (written)", options.state.join(name.as_str()).display())
+                    }
+                    LockOutcome::Confirmed(name) => {
+                        println!("lock: {} (already there)", options.state.join(name.as_str()).display())
+                    }
+                    LockOutcome::NotACommit { dirty_revision } => println!(
+                        "lock: none, the source has changes not committed ({})",
+                        dirty_revision.as_deref().unwrap_or("not a git repository")
+                    ),
+                    LockOutcome::Incomplete => println!("lock: none, not every entry was built and read back"),
+                    LockOutcome::Conflict(why) => println!("lock: refused, {why}"),
+                }
+                let lock_ok = !matches!(built.lock, LockOutcome::Conflict(_));
+                if built.report.all_passed() && lock_ok {
+                    ExitCode::SUCCESS
+                } else {
+                    ExitCode::from(1)
+                }
+            }
+            Err(message) => {
+                eprintln!("provable build: {message}");
+                ExitCode::from(2)
+            }
+        },
         Request::Run(options) => {
             warn_if_stale(&NixCli);
             let prepared = match prepare_run(&NixCli, &options) {

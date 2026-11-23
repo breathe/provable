@@ -64,13 +64,18 @@ impl Report {
     }
 }
 
-fn run_id(now: SystemTime) -> String {
+pub(crate) fn run_id(now: SystemTime) -> String {
     // 2026-11-23T10:15:00.123Z -> 20261123T101500123Z, unique with the process id.
     let compact: String = timestamp(now).chars().filter(|c| c.is_ascii_alphanumeric()).collect();
     format!("{compact}-{}", std::process::id())
 }
 
-fn cause(code: &str, summary: impl Into<String>, details: serde_json::Value, see: Vec<String>) -> Option<Cause> {
+pub(crate) fn cause(
+    code: &str,
+    summary: impl Into<String>,
+    details: serde_json::Value,
+    see: Vec<String>,
+) -> Option<Cause> {
     Some(Cause {
         code: code.into(),
         summary: summary.into(),
