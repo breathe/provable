@@ -49,7 +49,9 @@ pub fn prepare_run(nix: &dyn Nix, options: &RunOptions) -> Result<Prepared, Stri
     let scratch = std::env::temp_dir()
         .join(format!("provable-run-{stamp}-{}", std::process::id()))
         .join(&spec.name);
-    prepare(nix, spec, command, &scratch, &options.cache).map_err(|refused| {
+    let flake = options.flake.canonicalize().unwrap_or_else(|_| options.flake.clone());
+    let root = crate::roots::check_root(&options.cache.root, &flake, &spec.name);
+    prepare(nix, spec, command, &scratch, &options.cache, &root).map_err(|refused| {
         let details = match refused.details {
             serde_json::Value::Object(map) if !map.is_empty() => format!(" {}", serde_json::Value::Object(map)),
             _ => String::new(),
@@ -75,18 +77,28 @@ pub fn default_shell(system: &str) -> String {
 
 /// `export` lines for the shell at `attribute` of `flake` (the default shell when `None`),
 /// ending with `PROVABLE_SHELL`, which lets a later command see the session's shell is stale.
-pub fn shell_env(nix: &dyn Nix, flake: &Path, attribute: Option<&str>) -> Result<String, String> {
+/// The shell's whole environment is first held by a root under `cache`, so a garbage
+/// collection cannot take the tools from a session using it; the second value says why it
+/// was not, if it was not.
+pub fn shell_env(
+    nix: &dyn Nix,
+    flake: &Path,
+    attribute: Option<&str>,
+    cache: &Path,
+) -> Result<(String, Option<String>), String> {
     let attribute = match attribute {
         Some(attribute) => attribute.to_owned(),
         None => default_shell(&nix.system()?),
     };
     let flake = flake.canonicalize().map_err(|e| format!("{}: {e}", flake.display()))?;
     let shell = nix.shell(&flake, &attribute)?;
-    let env = ShellEnv::from_dev_env(&nix.dev_env(&shell)?).map_err(|e| e.to_string())?;
+    let root = crate::roots::shell_root(cache, &flake, &attribute);
+    let (json, unrooted) = crate::roots::rooted_dev_env(nix, &shell, &root);
+    let env = ShellEnv::from_dev_env(&json?).map_err(|e| e.to_string())?;
     let mut lines = env.exports();
     let loaded = format!("{} {}#{attribute}", shell.path, flake.display());
     lines.push_str(&format!("export {SHELL_VARIABLE}={}\n", quote(&loaded)));
-    Ok(lines)
+    Ok((lines, unrooted))
 }
 
 /// A warning when the shell `loaded` names (the value of `PROVABLE_SHELL`) is not what its

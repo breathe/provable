@@ -4,6 +4,7 @@
 pub mod cache;
 pub mod check;
 pub mod nix;
+pub mod roots;
 pub mod run;
 pub mod shell;
 

@@ -174,12 +174,14 @@ one, in exactly the check's environment and a fresh copy of its inputs, with the
 attached. It records nothing, keeps the scratch folder and prints its path. This is how a
 person reproduces a check that fails as a check and passes for them.
 
-`provable shell-env [--flake DIR] [SHELL]` prints a development shell's variables as
+`provable shell-env [--flake DIR] [--cache DIR] [SHELL]` prints a development shell's variables as
 `export` lines, by the same rule, with `PATH` put before the caller's: an agent's session
 loads the shell this way, without `nix develop`. `SHELL` is an attribute of the flake,
 `devShells.<system>.default` by default. It also exports `PROVABLE_SHELL` (the shell's
 store path, then the flake and attribute); `provable check` and `provable run` evaluate that
-attribute again and warn when the session's shell is out of date.
+attribute again and warn when the session's shell is out of date. Before printing, it holds
+the shell's whole environment by a garbage-collection root (see Resources and cleanup), so
+a collection cannot take the tools from a session that loaded them.
 
 [docs/reference.md](reference.md) catalogues every option, environment variable, flake
 attribute and file. provable sets and reads as few variables as it can and has no
@@ -322,7 +324,7 @@ it is itself recorded.
 | Logs | `logs/*.log` | Kept for N days or within a size budget. |
 | Scratch | a check's scratch folder | Removed on a pass. On a failure, kept until that check's next run or a time limit, within a size budget. |
 | Caches | a check's kept target folder and source tree (see Kept trees and caches), a Cargo registry | An explicit cache with a size budget and least-recently-used eviction. Never part of a key, so it cannot change a result. |
-| Nix store | inputs, runners, locks | provable never deletes store paths. It holds GC roots, with an expiry, only for what it needs (each check's last passing inputs, current locks), and leaves collection to Nix. |
+| Nix store | shells, inputs, runners, locks | provable never deletes store paths. It holds GC roots, with an expiry, only for what it needs (each loaded development shell, each check's shell and last passing inputs and programs, current locks), and leaves collection to Nix. |
 
 - **Budgets.** Enforced at the end of every run and by `provable gc`. Each removal is a step
   record naming what was removed and which rule removed it, so a missing directory can be
@@ -333,10 +335,20 @@ it is itself recorded.
   the worktree releases them. Lifetimes then follow something that ends, rather than a
   timer someone has to tune.
 
-Today none of this is built: a passing check's scratch folder is removed, a failed one's is
-kept with no limit, `.provable/` grows without bound, and nothing is GC-rooted, so Nix's
-collection can take an earlier pass's inputs and explain then reports them as collected.
-Check caches have their budget (see Kept trees and caches); nothing else does.
+Today two classes are built. Check caches have their budget (see Kept trees and caches).
+Nix store roots are folders under `<cache>/roots/`, each with a `used` time:
+- `provable shell-env` holds the shell it prints as a Nix profile, one per flake and shell
+  attribute; a newer shell replaces the older generation.
+- A check holds its shell the same way, and on a pass its inputs and the programs it ran,
+  replacing the previous pass's; a failure leaves the last pass held. A reused check marks
+  its root used.
+- Each check removes root folders unused for 30 days and names them in its step record
+  (`output.roots.expired`). A root that cannot be made is recorded, and never changes a
+  check's result or keeps `shell-env` from printing.
+
+Locks are not yet rooted, as there are none. The rest is not built: a failed check's scratch
+folder is kept with no limit, `.provable/` grows without bound, and there is no `provable gc`
+or free-space floor.
 
 ## Practice
 

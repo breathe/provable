@@ -16,7 +16,7 @@ Runs the flake's checks in name order, one recorded step each, reusing stored pa
 |---|---|---|
 | `--flake DIR` | `.` | The flake whose `provable.checks.<system>` to run. |
 | `--state DIR` | `<flake>/.provable` | Where verdicts, step records and logs are kept. |
-| `--cache DIR` | `$XDG_CACHE_HOME/provable`, else `$HOME/.cache/provable` | Where checks that declare `cache` keep their slots. |
+| `--cache DIR` | `$XDG_CACHE_HOME/provable`, else `$HOME/.cache/provable` | Where checks that declare `cache` keep their slots, and where garbage-collection roots are kept (`roots/`, outside the budget). |
 | `--cache-budget SIZE` | `20G` | The most the cache folder may hold after a check; bytes, or a number with `K`, `M`, `G` or `T` (powers of 1024). |
 | `CHECK ...` | all | Only these checks. An unknown name is refused. |
 
@@ -30,12 +30,14 @@ directory, with the terminal attached. Records nothing; keeps the scratch folder
 its path. `--flake` and `--cache` are as for `check`. Exit status: the command's (128 plus
 the signal when a signal ended it), or 2 when it could not start.
 
-### `provable shell-env [--flake DIR] [SHELL]`
+### `provable shell-env [--flake DIR] [--cache DIR] [SHELL]`
 
 Prints a development shell's variables as POSIX `export` lines, by the rule a check's
 environment uses, with `PATH` put before the caller's, and then `PROVABLE_SHELL`. `SHELL` is
-an attribute path in the flake, `devShells.<system>.default` by default. Exit status: 0, or 2
-when the shell cannot be evaluated or has a `shellHook`.
+an attribute path in the flake, `devShells.<system>.default` by default. Before printing, it
+holds the shell's environment by a garbage-collection root under `--cache` (as for
+`check`); when the root cannot be made it warns on standard error and prints anyway. Exit
+status: 0, or 2 when the shell cannot be evaluated or has a `shellHook`.
 
 `-h` and `--help` print the usage of every command.
 
@@ -94,6 +96,9 @@ not starting with `.`:
 | `<state>/runs/<run>/logs/<check>.log` | `check` | The command's standard output and error. |
 | `<state>/.gitignore` | `check` | `*`, so the state folder is never source. |
 | `<cache>/<check>-<shell hash>/` | `check`, `run` | A slot: `lock`, `used` (last use), `tree/` (the kept inputs) and `cache/<VARIABLE>/`. Removed whole by the budget. |
+| `<cache>/roots/shell-<hash>/` | `shell-env` | Holds a development shell's environment from Nix's garbage collection: `shell` (a Nix profile) and its one generation `shell-<n>-link`, which Nix registers as a root. `<hash>` names the flake's absolute path and the shell attribute. `used` is its last use. |
+| `<cache>/roots/check-<check>-<hash>/` | `check`, `run` | Holds a check's shell the same way (`shell`), and after a pass its inputs and programs (`pass-<run>`, `pass-<run>-1`, …); the previous pass's links are removed. `<hash>` names the flake's absolute path. |
+| `<cache>/roots/*/used` | `check`, `shell-env`, `run` | The root's last use. `check` removes a root folder whose `used` is older than 30 days, naming it in that step's `output.roots.expired`. Nix may then collect what it held. |
 | `$TMPDIR/provable-<run>/<check>/` | `check` | Scratch: the check's `HOME`, `tmp/` and, without a cache, `inputs/`. Removed on a pass, kept on a failure. |
 | `$TMPDIR/provable-run-<time>-<pid>/<check>/` | `run` | Scratch, always kept. |
 

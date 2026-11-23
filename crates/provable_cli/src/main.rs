@@ -3,7 +3,7 @@
 //! ```text
 //! provable check [--flake DIR] [--state DIR] [--cache DIR] [--cache-budget SIZE] [CHECK ...]
 //! provable run [--flake DIR] [--cache DIR] CHECK [-- COMMAND ...]
-//! provable shell-env [--flake DIR] [SHELL]
+//! provable shell-env [--flake DIR] [--cache DIR] [SHELL]
 //! ```
 //!
 //! `check` exits 0 when every check Succeeded or was Reused, 1 when any did not, 2 when the
@@ -19,13 +19,17 @@ use std::process::ExitCode;
 
 const USAGE: &str = "usage: provable check [--flake DIR] [--state DIR] [--cache DIR] [--cache-budget SIZE] [CHECK ...]
        provable run [--flake DIR] [--cache DIR] CHECK [-- COMMAND ...]
-       provable shell-env [--flake DIR] [SHELL]
+       provable shell-env [--flake DIR] [--cache DIR] [SHELL]
        provable --help";
 
 enum Request {
     Check(Options),
     Run(RunOptions),
-    ShellEnv { flake: PathBuf, attribute: Option<String> },
+    ShellEnv {
+        flake: PathBuf,
+        attribute: Option<String>,
+        cache: PathBuf,
+    },
 }
 
 fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
@@ -43,9 +47,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
             "--state" if command == "check" => {
                 state = Some(PathBuf::from(args.next().ok_or("--state needs a directory")?))
             }
-            "--cache" if command != "shell-env" => {
-                cache_root = Some(PathBuf::from(args.next().ok_or("--cache needs a directory")?))
-            }
+            "--cache" => cache_root = Some(PathBuf::from(args.next().ok_or("--cache needs a directory")?)),
             "--cache-budget" if command == "check" => {
                 budget = size(&args.next().ok_or("--cache-budget needs a size")?)?
             }
@@ -88,6 +90,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
         _ => Ok(Request::ShellEnv {
             flake,
             attribute: words.pop(),
+            cache: cache.root,
         }),
     }
 }
@@ -215,8 +218,15 @@ fn main() -> ExitCode {
                 }
             }
         }
-        Request::ShellEnv { flake, attribute } => match shell_env(&NixCli, &flake, attribute.as_deref()) {
-            Ok(lines) => {
+        Request::ShellEnv {
+            flake,
+            attribute,
+            cache,
+        } => match shell_env(&NixCli, &flake, attribute.as_deref(), &cache) {
+            Ok((lines, unrooted)) => {
+                if let Some(why) = unrooted {
+                    eprintln!("provable shell-env: warning: the shell is not held from garbage collection: {why}");
+                }
                 print!("{lines}");
                 ExitCode::SUCCESS
             }

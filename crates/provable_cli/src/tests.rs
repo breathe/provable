@@ -11,7 +11,8 @@ use std::path::{Path, PathBuf};
 
 /// A store that is a temporary directory and checks declared by the test. Realising records
 /// what it was asked for and builds nothing. A shell's variables are the JSON the test sets
-/// for its derivation, as `nix print-dev-env --json` would print them.
+/// for its derivation, as `nix print-dev-env --json` would print them. Roots are links, made
+/// as Nix makes them, and [`collect`] plays Nix's garbage collector over them.
 struct FakeNix {
     store: String,
     specs: RefCell<Vec<Spec>>,
@@ -53,13 +54,70 @@ impl Nix for FakeNix {
             .cloned()
             .ok_or(format!("no shell {attribute}"))
     }
-    fn dev_env(&self, shell: &ShellRef) -> Result<String, String> {
-        self.dev_envs
+    fn dev_env(&self, shell: &ShellRef, profile: Option<&Path>) -> Result<String, String> {
+        let json = self
+            .dev_envs
             .borrow()
             .get(&shell.drv)
             .cloned()
-            .ok_or(format!("no derivation {}", shell.drv))
+            .ok_or(format!("no derivation {}", shell.drv))?;
+        if let Some(profile) = profile {
+            // As Nix does: the environment is a store path, the profile's next generation is
+            // a link to it beside the profile, and the profile links to that generation.
+            let env = Path::new(&self.store).join(format!("env-{}", shell.drv));
+            fs::write(&env, &json).map_err(|e| e.to_string())?;
+            let name = profile.file_name().unwrap().to_str().unwrap();
+            let generation = (1..)
+                .map(|n| format!("{name}-{n}-link"))
+                .find(|g| fs::symlink_metadata(profile.with_file_name(g)).is_err())
+                .unwrap();
+            std::os::unix::fs::symlink(&env, profile.with_file_name(&generation)).map_err(|e| e.to_string())?;
+            let _ = fs::remove_file(profile);
+            std::os::unix::fs::symlink(&generation, profile).map_err(|e| e.to_string())?;
+        }
+        Ok(json)
     }
+    fn add_root(&self, link: &Path, paths: &[String]) -> Result<(), String> {
+        for (i, path) in paths.iter().enumerate() {
+            let name = match i {
+                0 => link.to_path_buf(),
+                i => PathBuf::from(format!("{}-{i}", link.display())),
+            };
+            let target = path.split('^').next().unwrap();
+            let _ = fs::remove_file(&name);
+            std::os::unix::fs::symlink(target, &name).map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
+}
+
+/// Nix's garbage collection over a fake store: remove each entry of `store` that no link
+/// under `<cache>/roots` leads to. Returns the names removed.
+fn collect(store: &Path, cache: &Path) -> Vec<String> {
+    let mut held = std::collections::BTreeSet::new();
+    if let Ok(roots) = fs::read_dir(cache.join("roots")) {
+        for root in roots.flatten() {
+            for link in fs::read_dir(root.path()).unwrap().flatten() {
+                if let Ok(target) = fs::canonicalize(link.path()) {
+                    held.insert(target);
+                }
+            }
+        }
+    }
+    let mut removed = vec![];
+    for entry in fs::read_dir(store).unwrap().flatten() {
+        let path = fs::canonicalize(entry.path()).unwrap();
+        if !held.contains(&path) {
+            if path.is_dir() {
+                fs::remove_dir_all(&path).unwrap();
+            } else {
+                fs::remove_file(&path).unwrap();
+            }
+            removed.push(entry.file_name().to_str().unwrap().to_owned());
+        }
+    }
+    removed.sort();
+    removed
 }
 
 /// For checks that declare no cache, which never touch it.
@@ -480,7 +538,9 @@ fn shell_env_exports_the_shell_and_run_reproduces_a_check() {
         .borrow_mut()
         .insert("devShells.test-system.default".into(), shell.clone());
 
-    let lines = shell_env(&nix, flake.path(), None).unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    let (lines, unrooted) = shell_env(&nix, flake.path(), None, cache.path()).unwrap();
+    assert_eq!(unrooted, None);
     let flake_path = flake.path().canonicalize().unwrap();
     assert_eq!(
         lines,
@@ -518,6 +578,51 @@ fn shell_env_exports_the_shell_and_run_reproduces_a_check() {
     assert!(prepared.directory.join("a.txt").is_file());
     options.check = "nope".into();
     assert!(prepare_run(&nix, &options).unwrap_err().contains("no check named"));
+
+    // The shell's environment is held by a root: a collection takes what nothing holds and
+    // leaves the environment.
+    let root = crate::roots::shell_root(cache.path(), &flake_path, "devShells.test-system.default");
+    let profile = root.join(crate::roots::SHELL_PROFILE);
+    let env = store.path().join("env-shell.drv");
+    assert_eq!(fs::canonicalize(&profile).unwrap(), env.canonicalize().unwrap());
+    fs::write(store.path().join("unheld"), "").unwrap();
+    let mut removed = collect(store.path(), cache.path());
+    removed.retain(|name| name == "unheld" || name == "env-shell.drv");
+    assert_eq!(removed, ["unheld"]);
+
+    // A new shell replaces the root: one generation is left, and the old shell may go.
+    let newer = ShellRef {
+        path: store.path().join("shell2").to_str().unwrap().into(),
+        drv: "shell2.drv".into(),
+    };
+    let json = nix.dev_envs.borrow()["shell.drv"].clone();
+    nix.dev_envs.borrow_mut().insert("shell2.drv".into(), json);
+    nix.shells
+        .borrow_mut()
+        .insert("devShells.test-system.default".into(), newer.clone());
+    let (lines, _) = shell_env(&nix, flake.path(), None, cache.path()).unwrap();
+    assert!(
+        lines.contains(&format!("export PROVABLE_SHELL='{} ", newer.path)),
+        "{lines}"
+    );
+    let warning = stale_shell(&nix, Some(&format!("{} {from}", shell.path))).unwrap();
+    assert!(warning.contains(&newer.path), "{warning}");
+    let generations: Vec<_> = fs::read_dir(&root)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .filter(|name| name.ends_with("-link"))
+        .collect();
+    assert_eq!(generations, ["shell-2-link"]);
+    assert!(collect(store.path(), cache.path()).contains(&"env-shell.drv".to_owned()));
+    assert!(store.path().join("env-shell2.drv").exists());
+    nix.shells
+        .borrow_mut()
+        .insert("devShells.test-system.default".into(), shell.clone());
+
+    // A cache folder that cannot be written leaves the shell unheld but still printed.
+    let (lines, unrooted) = shell_env(&nix, flake.path(), None, Path::new("/nonexistent/cache")).unwrap();
+    assert!(lines.contains("GREETING"), "{lines}");
+    assert!(unrooted.is_some());
 }
 
 /// Real Nix with a shell: a fixture flake on the development shell's own nixpkgs declares a
@@ -558,11 +663,15 @@ fn real_nix_runs_a_check_in_its_shell_and_refuses_a_shell_hook() {
         ),
     )
     .unwrap();
+    let cache = tempfile::tempdir().unwrap();
     let options = Options {
         flake: flake.path().into(),
         state: state.path().into(),
         only: vec![],
-        cache: no_cache(),
+        cache: CacheConfig {
+            root: cache.path().into(),
+            budget: 1 << 30,
+        },
         interrupted: Default::default(),
     };
 
@@ -578,16 +687,41 @@ fn real_nix_runs_a_check_in_its_shell_and_refuses_a_shell_hook() {
     let hooked = first.outcomes[1].record.cause.as_ref().unwrap();
     assert_eq!(hooked.code, "shell_hook_refused", "{hooked:#?}");
 
+    // Nix itself names the check's shell environment and its passing inputs as held.
+    let flake_dir = flake.path().canonicalize().unwrap();
+    let root = crate::roots::check_root(cache.path(), &flake_dir, "answer");
+    let env = fs::canonicalize(root.join(crate::roots::SHELL_PROFILE)).unwrap();
+    assert!(gc_roots(&env).contains(&root.display().to_string()), "{env:?}");
+    let pass = root.join(answer.output["roots"]["pass"].as_str().unwrap());
+    let inputs = fs::canonicalize(&pass).unwrap();
+    assert!(inputs.starts_with("/nix/store"), "{inputs:?}");
+    assert!(gc_roots(&inputs).contains(&pass.display().to_string()), "{inputs:?}");
+
     let second = check(&NixCli, &options).unwrap();
     assert_eq!(states(&second)[0], ("answer".into(), State::Reused));
 
-    let lines = shell_env(&NixCli, flake.path(), None).unwrap();
+    let (lines, unrooted) = shell_env(&NixCli, flake.path(), None, cache.path()).unwrap();
+    assert_eq!(unrooted, None);
+    let root = crate::roots::shell_root(cache.path(), &flake_dir, &format!("devShells.{system}.default"));
+    let env = fs::canonicalize(root.join(crate::roots::SHELL_PROFILE)).unwrap();
+    assert!(gc_roots(&env).contains(&root.display().to_string()), "{env:?}");
     assert!(lines.contains("export ANSWER='42'\n"), "{lines}");
     assert!(lines.contains(&format!(
         "export PROVABLE_SHELL='{} ",
         answer.output["shell"].as_str().unwrap()
     )));
     assert!(!lines.contains("export HOME="), "{lines}");
+}
+
+/// The garbage-collection roots Nix reports for `path`.
+fn gc_roots(path: &Path) -> String {
+    let output = std::process::Command::new("nix-store")
+        .args(["--query", "--roots"])
+        .arg(path)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    String::from_utf8(output.stdout).unwrap()
 }
 
 fn mtime(path: &Path) -> std::time::SystemTime {
@@ -921,4 +1055,101 @@ fn the_reference_names_every_option_variable_and_attribute() {
         attributes, rows,
         "check attributes read by the evaluation against docs/reference.md"
     );
+}
+
+/// A pass holds its inputs and programs by a root, a newer pass replaces it, a failure leaves
+/// the last pass held, a reuse keeps the root in use, and roots unused past the TTL go, named
+/// in the step that removed them.
+#[test]
+fn a_pass_holds_its_inputs_and_unused_roots_expire() {
+    let store = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    let inputs = |n: u32| {
+        let dir = store.path().join(format!("src{n}"));
+        fs::create_dir(&dir).unwrap();
+        fs::write(dir.join("a.txt"), n.to_string()).unwrap();
+        dir
+    };
+    let pass = script(store.path(), "pass", "exit 0");
+    let fail = script(store.path(), "fail", "exit 1");
+    let nix = FakeNix::new(store.path(), vec![spec("unit", &pass, &inputs(1))]);
+    let options = Options {
+        flake: PathBuf::from("."),
+        state: state.path().into(),
+        only: vec![],
+        cache: CacheConfig {
+            root: cache.path().into(),
+            budget: 1 << 30,
+        },
+        interrupted: Default::default(),
+    };
+    let root = crate::roots::check_root(cache.path(), &PathBuf::from(".").canonicalize().unwrap(), "unit");
+    let held = |report: &crate::check::Report| report.outcomes[0].record.output["roots"].clone();
+    let links = || {
+        let mut names: Vec<_> = fs::read_dir(&root)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .filter(|n| n.starts_with("pass-"))
+            .collect();
+        names.sort();
+        names
+    };
+    let target = |link: &str| fs::read_link(root.join(link)).unwrap();
+
+    let first = check(&nix, &options).unwrap();
+    let link = format!("pass-{}", first.run);
+    assert_eq!(held(&first)["pass"], link.as_str(), "{first:#?}");
+    assert_eq!(links(), [link.clone(), format!("{link}-1")]);
+    assert_eq!(target(&link), store.path().join("src1"));
+    assert_eq!(target(&format!("{link}-1")), PathBuf::from(format!("{pass}.drv")));
+
+    // New inputs pass: the newer pass is held and the older let go.
+    *nix.specs.borrow_mut() = vec![spec("unit", &pass, &inputs(2))];
+    let second = check(&nix, &options).unwrap();
+    let link = format!("pass-{}", second.run);
+    assert_eq!(links(), [link.clone(), format!("{link}-1")]);
+    assert_eq!(target(&link), store.path().join("src2"));
+
+    // A failure holds nothing new: the last pass stays held.
+    *nix.specs.borrow_mut() = vec![spec("unit", &fail, &inputs(3))];
+    let failed = check(&nix, &options).unwrap();
+    assert_eq!(states(&failed), [("unit".into(), State::Failed)]);
+    assert_eq!(held(&failed).get("pass"), None);
+    assert_eq!(target(&link), store.path().join("src2"));
+
+    // A root unused past the TTL is removed and named; one in use is kept even when its
+    // last use was long ago, because using it marks it now.
+    let long_ago = std::time::SystemTime::now() - crate::roots::TTL - std::time::Duration::from_secs(60);
+    let stale = cache.path().join("roots/check-gone-0000");
+    fs::create_dir_all(&stale).unwrap();
+    let age = |dir: &Path| {
+        File::options()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(dir.join("used"))
+            .unwrap()
+            .set_modified(long_ago)
+            .unwrap()
+    };
+    age(&stale);
+    age(&root);
+    fs::create_dir_all(cache.path().join("roots/not_ours")).unwrap();
+    *nix.specs.borrow_mut() = vec![spec("unit", &pass, &store.path().join("src2"))];
+    let reused = check(&nix, &options).unwrap();
+    assert_eq!(states(&reused), [("unit".into(), State::Reused)]);
+    let expired = held(&reused)["expired"].clone();
+    assert_eq!(expired.as_array().unwrap().len(), 1, "{expired}");
+    assert_eq!(expired[0]["root"], stale.display().to_string().as_str());
+    assert!(!stale.exists());
+    assert!(root.exists() && cache.path().join("roots/not_ours").exists());
+
+    // What a collection leaves: the held pass's inputs, and not the older ones.
+    let removed = collect(store.path(), cache.path());
+    assert!(
+        removed.contains(&"src1".to_owned()) && removed.contains(&"src3".to_owned()),
+        "{removed:?}"
+    );
+    assert!(store.path().join("src2/a.txt").exists());
 }

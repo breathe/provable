@@ -10,6 +10,7 @@
 
 use crate::cache::{CacheConfig, Slot, evict, sync_tree};
 use crate::nix::{Nix, Spec};
+use crate::roots::{self, TTL, check_root, expire, mark_used};
 use crate::shell::{ShellEnv, ShellError};
 use provable_records::{DirectoryStore, Name, Store};
 use provable_steps::{ActsAs, Cause, Kind, Process, State, StepRecord, timestamp};
@@ -93,6 +94,8 @@ fn tail(path: &Path, lines: usize) -> Vec<String> {
 pub fn check(nix: &dyn Nix, options: &Options) -> Result<Report, String> {
     let system = nix.system()?;
     let mut specs = nix.checks(&options.flake, &system)?;
+    // Roots are named by the flake's absolute path, so a relative --flake names the same ones.
+    let flake_dir = options.flake.canonicalize().unwrap_or_else(|_| options.flake.clone());
     if !options.only.is_empty() {
         let unknown: Vec<_> = options
             .only
@@ -143,6 +146,7 @@ pub fn check(nix: &dyn Nix, options: &Options) -> Result<Report, String> {
             &store,
             &options.cache,
             &options.interrupted,
+            &check_root(&options.cache.root, &flake_dir, &spec.name),
             &run,
             &run_dir,
             &system,
@@ -176,6 +180,7 @@ fn one(
     store: &DirectoryStore,
     cache: &CacheConfig,
     interrupted: &AtomicBool,
+    root: &Path,
     run: &str,
     run_dir: &Path,
     system: &str,
@@ -215,6 +220,18 @@ fn one(
             cause("interrupted", summary, json!({}), vec![]),
         );
     }
+    // The check's root folder is used now, reused or not, so what it holds outlives it by
+    // the TTL; roots unused for that long are let go.
+    let mut held = json!({ "root": root.display().to_string() });
+    if let Err(error) = mark_used(root) {
+        held["error"] = error.to_string().into();
+    }
+    match expire(&cache.root, SystemTime::now(), TTL) {
+        Ok(expired) if expired.is_empty() => {}
+        Ok(expired) => held["expired"] = json!(expired),
+        Err(error) => held["expire_error"] = error.to_string().into(),
+    }
+    record.output.insert("roots".into(), held);
     let key_inputs = KeyInputs {
         check: spec.name.clone(),
         system: system.into(),
@@ -275,7 +292,7 @@ fn one(
     // Scratch space outside any source tree, so nothing the check runs finds the user's
     // repository by walking up from it. Kept when the check fails, removed when it passes.
     let scratch = std::env::temp_dir().join(format!("provable-{run}")).join(&spec.name);
-    let prepared = match prepare(nix, spec, &spec.command, &scratch, cache) {
+    let prepared = match prepare(nix, spec, &spec.command, &scratch, cache, root) {
         Ok(prepared) => prepared,
         Err(refused) => {
             return finish(
@@ -285,6 +302,9 @@ fn one(
             );
         }
     };
+    if let Some(error) = &prepared.root_error {
+        record.output.get_mut("roots").expect("set above")["shell_error"] = error.clone().into();
+    }
     let log_relative = format!("logs/{}.log", spec.name);
     let log_path = run_dir.join(&log_relative);
     let limits = Limits {
@@ -358,6 +378,17 @@ fn one(
             step_record: record_name.to_string(),
             at: timestamp(SystemTime::now()),
         };
+        // The pass's inputs and programs are held, so explain can still compare against them
+        // after a garbage collection; the previous pass's are let go.
+        let link = format!("pass-{run}");
+        let paths: Vec<String> = std::iter::once(spec.inputs.clone())
+            .chain(spec.realise.iter().cloned())
+            .collect();
+        let roots_output = record.output.get_mut("roots").expect("set above");
+        match roots::hold(nix, root, "pass-", &link, &paths) {
+            Ok(()) => roots_output["pass"] = link.into(),
+            Err(error) => roots_output["pass_error"] = error.into(),
+        }
         if let Err(error) = record_pass(store, &pass) {
             let summary = format!("{} passed but its pass was not stored: {error}", spec.name);
             return finish(
@@ -399,6 +430,8 @@ pub struct Prepared {
     pub directory: PathBuf,
     /// The slot, locked until this is dropped, and what syncing its tree did.
     pub kept: Option<Kept>,
+    /// Why the shell's environment could not be held by a root, if it could not.
+    pub root_error: Option<String>,
 }
 
 #[derive(Debug)]
@@ -426,6 +459,7 @@ pub fn prepare(
     command: &[String],
     scratch: &Path,
     cache: &CacheConfig,
+    root: &Path,
 ) -> Result<Prepared, Refused> {
     let name = &spec.name;
     let refused = |code, summary: String, details| Refused { code, summary, details };
@@ -452,10 +486,13 @@ pub fn prepare(
         )
     })?;
 
+    let mut root_error = None;
     let shell = match &spec.shell {
         None => None,
         Some(shell) => {
-            let json = nix.dev_env(shell).map_err(|error| {
+            let (json, unrooted) = roots::rooted_dev_env(nix, shell, root);
+            root_error = unrooted;
+            let json = json.map_err(|error| {
                 refused(
                     "shell_unreadable",
                     format!("the shell of {name} could not be read"),
@@ -560,6 +597,7 @@ pub fn prepare(
         scratch: scratch.to_path_buf(),
         directory,
         kept,
+        root_error,
     })
 }
 

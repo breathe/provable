@@ -1,6 +1,6 @@
 //! What provable asks of Nix: the current system, a flake's declared checks, the realisation
-//! of what a check needs, and a development shell's variables. [`NixCli`] runs the `nix`
-//! command; tests supply their own.
+//! of what a check needs, a development shell's variables, and garbage-collection roots.
+//! [`NixCli`] runs the `nix` command; tests supply their own.
 
 use serde::Deserialize;
 use std::path::Path;
@@ -45,8 +45,13 @@ pub trait Nix {
     fn realise(&self, installables: &[String]) -> Result<(), String>;
     /// The shell at `attribute` of `flake`.
     fn shell(&self, flake: &Path, attribute: &str) -> Result<ShellRef, String>;
-    /// What `nix print-dev-env --json` prints for `shell`, building what it needs.
-    fn dev_env(&self, shell: &ShellRef) -> Result<String, String>;
+    /// What `nix print-dev-env --json` prints for `shell`, building what it needs. With
+    /// `profile`, that environment is also made the profile's newest generation, which holds
+    /// it from garbage collection.
+    fn dev_env(&self, shell: &ShellRef, profile: Option<&Path>) -> Result<String, String>;
+    /// Make `link` a garbage-collection root for `paths` (store paths, or `<drv>^<outputs>`,
+    /// built if missing). With several, the links are `link`, `link-1`, `link-2`, ….
+    fn add_root(&self, link: &Path, paths: &[String]) -> Result<(), String>;
 }
 
 /// The `nix` command on the PATH.
@@ -144,7 +149,16 @@ impl Nix for NixCli {
         serde_json::from_str(&json).map_err(|e| format!("the shell {installable} evaluated to: {e}"))
     }
 
-    fn dev_env(&self, shell: &ShellRef) -> Result<String, String> {
-        run(nix().args(["print-dev-env", "--json", &format!("{}^*", shell.drv)]))
+    fn dev_env(&self, shell: &ShellRef, profile: Option<&Path>) -> Result<String, String> {
+        let mut command = nix();
+        command.args(["print-dev-env", "--json"]);
+        if let Some(profile) = profile {
+            command.arg("--profile").arg(profile);
+        }
+        run(command.arg(format!("{}^*", shell.drv)))
+    }
+
+    fn add_root(&self, link: &Path, paths: &[String]) -> Result<(), String> {
+        run(nix().args(["build", "--out-link"]).arg(link).args(paths)).map(|_| ())
     }
 }
