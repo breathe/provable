@@ -34,7 +34,7 @@ only once it exists and is tested.
 |---|---|---|
 | `provable-records` | Create-only record stores: a local directory now; S3, GCS and Azure Blob through the same interface. | Directory store |
 | `provable-steps` | A sequence declared as a plain Rust function over typed steps; one record per declared step, reached or not; reuse of stored passes. The replacement for shell scripts. | Step record |
-| `provable-supervise` | Children as process groups (cgroup v2 on Linux, kqueue on macOS); a whole tree stopped and proven gone; every process journalled into its step. | Process groups: timeout, interrupt, strays |
+| `provable-supervise` | Children as process groups (cgroup v2 on Linux, kqueue on macOS); a whole tree stopped and proven gone; every process journalled into its step. | Process groups: timeout, interrupt, strays; macOS follows processes out of the group (best effort) |
 | `provable-trust` | Authority catalogue, `acquire`, routes, audit. | Planned |
 | `provable-broker` | The credential broker daemon (separate small binary, own system user). | Planned |
 | `provable-verdict` | Keys, the verdict store, targets, the gate, explain. | Keys, passes, explain |
@@ -191,23 +191,44 @@ flags.
 ### Stopping a check
 
 `provable-supervise` runs a check's command as the leader of its own process group and
-ends every run by stopping that group and proving it gone.
+ends every run by stopping that group, and on macOS every process followed from it, and
+proving them gone.
 
 - **Timeout.** A check may declare `timeout = <seconds>;`. Past it the group is stopped and
   the step is `Failed` with `timed_out`. A timeout is not a key field.
 - **Interrupt.** `SIGINT`, `SIGTERM` or `SIGHUP` to provable stops the running check's group:
   that step is `Failed` with `interrupted`, every later check gets a `NotStarted` record with
   the same cause, and `provable check` exits 130.
-- **Stopping.** `SIGTERM` to the group, a grace period (5 s), then `SIGKILL`. Gone means
-  the system reports no process left in the group. A group not proven gone makes the step
+- **Following (macOS).** A process can leave the group: `setsid` (a daemon's double
+  fork), `setpgid`, or job control, as `cargo nextest` gives each test a group of its own.
+  On macOS provable follows every process descending from the command with kqueue: when one
+  forks it lists that process's children and watches each, and each newly watched process
+  has its own children listed. Those still running outside the group when the run ends are
+  stopped with it.
+- **Stopping.** `SIGTERM` to the group and to each followed process outside it, a grace
+  period (5 s), then `SIGKILL`. Gone means the system reports no process left in the group
+  and every followed process has exited. Anything not proven gone makes the step
   `Uncertain` with `not_stopped`, whatever the command's exit.
-- **Strays.** A command that exits and leaves processes in its group (a background job) has
-  them stopped the same way. The step keeps its outcome, and `output.supervision` says so.
-- **Journal.** `output.supervision` records the group, why it was stopped, the signals sent
-  and whether it is gone.
-- **Not yet covered.** A process that leaves the group (`setsid`, a double fork into its
-  own group) escapes. Linux cgroup v2 and macOS kqueue process tracking, which follow such
-  processes, are the next slice; until then the group is the unit.
+- **Strays.** A command that exits and leaves processes behind (a background job, a daemon)
+  has them stopped the same way. The step keeps its outcome, and `output.supervision` says
+  so.
+- **Journal.** `output.supervision` records the group, `containment` (`followed` on macOS,
+  `group` elsewhere), why it was stopped, the processes stopped outside the group (`outside`:
+  each pid and name), the signals sent and whether everything is gone.
+- **What following cannot prove.** kqueue reports that a process forked, not which child it
+  made (`NOTE_TRACK`, which did, is gone since macOS 10.5). A process that forks and exits
+  before provable watches it leaves its child to `launchd`, unseen, and nothing can then
+  tie that child to the check. In tests, a deliberate double-forking daemon was caught every
+  time (90 runs under parallel load, and 150 in an earlier prototype), but `gone` means
+  "everything seen is gone", not a proof that nothing escaped.
+- **Linux.** Processes are not yet followed out of the group: `containment` is `group`.
+  cgroup v2, which holds every descendant whatever it calls and can prove the set empty, is
+  the planned way, once there is a Linux machine to test it on.
+- **`nix build`.** A build runs under the Nix daemon as a build user, not under provable:
+  the daemon contains it, and stops it when the `nix` client provable supervises is stopped.
+- **Not in the key.** Containment is evidence in the record, not a key field. A pass on
+  macOS is keyed by its system and never counts for Linux; a gate may later require a given
+  containment.
 
 ### Kept trees and caches
 

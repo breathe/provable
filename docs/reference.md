@@ -85,7 +85,7 @@ not starting with `.`:
 | `inputs` | yes | A store path holding everything the check reads; its copy is the working directory. | yes |
 | `shell` | no | A development shell whose variables the command runs with. Refused if it has a `shellHook`. | yes, its store path |
 | `cache` | no | Upper-case variable names provable sets to kept folders; with any, the working directory is a kept copy of the inputs. Not `HOME`, `TMPDIR` or `PATH`. | no |
-| `timeout` | no | Seconds the command may run before its process group is stopped. | no |
+| `timeout` | no | Seconds the command may run before its processes are stopped: its process group and, on macOS, every process followed from it. | no |
 
 ## Files
 

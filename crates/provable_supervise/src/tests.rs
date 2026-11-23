@@ -116,3 +116,59 @@ fn a_program_that_cannot_start_is_an_error() {
     let never = AtomicBool::new(false);
     assert!(run(Command::new("/nonexistent/program"), Limits::default(), &never).is_err());
 }
+
+/// A job started with job control (`set -m`) is put in a process group of its own, as
+/// `cargo nextest` does with each test: it is followed out of the group and stopped.
+#[test]
+fn a_job_in_its_own_group_is_followed_and_stopped() {
+    let dir = tempfile::tempdir().unwrap();
+    let pid_file = dir.path().join("pid");
+    let script = format!("set -m; sleep 100 & echo $! > {pid_file:?}; sleep 100");
+    let never = AtomicBool::new(false);
+    let ended = run(sh(&script), limits(Some(500), 1000), &never).unwrap();
+    let job = pid_in(&pid_file);
+    assert_eq!(ended.reason, Reason::TimedOut);
+    assert_eq!(ended.containment, Containment::Followed);
+    // Job control gives the foreground `sleep` a group of its own too.
+    let found = ended.outside.iter().find(|o| o.pid == job);
+    assert!(found.is_some_and(|o| !o.name.is_empty()), "{ended:?}");
+    assert!(ended.gone, "{ended:?}");
+    assert!(!exists(job), "the job {job} in its own group is gone");
+}
+
+/// A daemon that leaves by the usual double fork and `setsid`, its starter exiting once the
+/// daemon is up, is followed, stopped and named as a stray.
+#[test]
+fn a_daemon_that_calls_setsid_is_followed_and_stopped() {
+    let dir = tempfile::tempdir().unwrap();
+    let pid_file = dir.path().join("pid");
+    let script = format!(
+        r#"/usr/bin/perl -MPOSIX -e 'fork and exit; POSIX::setsid(); fork and exit; open F, ">", $ARGV[0]; print F $$; close F; sleep 100' {pid_file:?}; while [ ! -s {pid_file:?} ]; do :; done; exit 0"#
+    );
+    let never = AtomicBool::new(false);
+    let ended = run(sh(&script), limits(None, 1000), &never).unwrap();
+    let daemon = pid_in(&pid_file);
+    assert_eq!(ended.reason, Reason::Exited);
+    assert!(ended.strays, "{ended:?}");
+    assert!(ended.outside.iter().any(|o| o.pid == daemon), "{ended:?}");
+    assert!(ended.gone, "{ended:?}");
+    assert!(!exists(daemon), "the daemon {daemon} is gone");
+}
+
+/// A process outside the group that ignores `SIGTERM` gets `SIGKILL`, like the group.
+#[test]
+fn a_process_outside_the_group_that_ignores_term_is_killed() {
+    let dir = tempfile::tempdir().unwrap();
+    let pid_file = dir.path().join("pid");
+    // The leader exits only once the job's trap is in place.
+    let script = format!(
+        r#"set -m; /bin/sh -c "trap '' TERM; echo \$\$ > {pid_file:?}; exec sleep 100" & while [ ! -s {pid_file:?} ]; do :; done; exit 0"#
+    );
+    let never = AtomicBool::new(false);
+    let ended = run(sh(&script), limits(None, 300), &never).unwrap();
+    let job = pid_in(&pid_file);
+    assert!(ended.strays, "{ended:?}");
+    assert_eq!(ended.signals, ["TERM", "KILL"], "{ended:?}");
+    assert!(ended.gone, "{ended:?}");
+    assert!(!exists(job));
+}

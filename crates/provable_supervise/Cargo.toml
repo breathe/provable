@@ -8,12 +8,14 @@ publish.workspace = true
 repository.workspace = true
 
 [dependencies]
-rustix = { version = "1", features = ["process"] }
+rustix = { version = "1", features = ["event", "process"] }
 serde.workspace = true
 signal-hook = "0.3"
 
-[lints]
-workspace = true
+# The workspace forbids unsafe code. This crate denies it, except in `follow_macos`, whose
+# two system calls (kevent, proc_listchildpids) have no safe wrapper that fits.
+[lints.rust]
+unsafe_code = "deny"
 
 [dev-dependencies]
 tempfile.workspace = true

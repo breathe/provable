@@ -67,7 +67,9 @@ writing only the files that changed. A cache is never part of the key.
 A check may declare `timeout = 600;` (seconds). Its command runs as its own process
 group, and every run ends by stopping that group, background jobs included: past the
 timeout (`timed_out`), on Ctrl-C (`interrupted`, later checks `NotStarted`, exit 130), or
-after the command exits.
+after the command exits. On macOS, processes that leave the group (a daemon's `setsid`, a
+test runner's own groups) are followed and stopped with it, as a best effort: see
+[docs/design.md](docs/design.md), Stopping a check.
 
 Records are under `.provable/`. As with any flake, a file Git does not track is not part of
 it. See [examples/hello](examples/hello).
