@@ -1,6 +1,12 @@
 [workspace]
 resolver = "3"
-members = ["crates/provable_records", "crates/provable_steps", "crates/provable_verdict", "crates/provable_cli"]
+members = [
+    "crates/provable_records",
+    "crates/provable_steps",
+    "crates/provable_supervise",
+    "crates/provable_verdict",
+    "crates/provable_cli",
+]
 
 [workspace.package]
 version = "0.0.0"
@@ -12,6 +18,7 @@ repository = "https://github.com/OWNER/provable"
 [workspace.dependencies]
 provable-records = { path = "crates/provable_records" }
 provable-steps = { path = "crates/provable_steps" }
+provable-supervise = { path = "crates/provable_supervise" }
 provable-verdict = { path = "crates/provable_verdict" }
 sha2 = "0.10"
 serde = { version = "1", features = ["derive"] }

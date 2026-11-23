@@ -13,15 +13,18 @@ use crate::nix::{Nix, Spec};
 use crate::shell::{ShellEnv, ShellError};
 use provable_records::{DirectoryStore, Name, Store};
 use provable_steps::{ActsAs, Cause, Kind, Process, State, StepRecord, timestamp};
+use provable_supervise::{Limits, Reason, Supervision};
 use provable_verdict::{KeyInputs, Pass, Reuse, explain, find_pass, pass_name, record_pass};
 use serde_json::json;
 use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::Write as _;
-use std::os::unix::process::{CommandExt, ExitStatusExt};
+use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::{Instant, SystemTime};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant, SystemTime};
 
 pub struct Options {
     pub flake: PathBuf,
@@ -31,6 +34,8 @@ pub struct Options {
     pub only: Vec<String>,
     /// Where checks that declare caches keep them.
     pub cache: CacheConfig,
+    /// Raised to stop the running check and start no other.
+    pub interrupted: Arc<AtomicBool>,
 }
 
 /// What one check came to.
@@ -48,6 +53,8 @@ pub struct Report {
     pub run_dir: PathBuf,
     pub system: String,
     pub outcomes: Vec<Outcome>,
+    /// Whether the run was interrupted.
+    pub interrupted: bool,
 }
 
 impl Report {
@@ -135,6 +142,7 @@ pub fn check(nix: &dyn Nix, options: &Options) -> Result<Report, String> {
             nix,
             &store,
             &options.cache,
+            &options.interrupted,
             &run,
             &run_dir,
             &system,
@@ -158,6 +166,7 @@ pub fn check(nix: &dyn Nix, options: &Options) -> Result<Report, String> {
         run_dir,
         system,
         outcomes,
+        interrupted: options.interrupted.load(Ordering::SeqCst),
     })
 }
 
@@ -166,6 +175,7 @@ fn one(
     nix: &dyn Nix,
     store: &DirectoryStore,
     cache: &CacheConfig,
+    interrupted: &AtomicBool,
     run: &str,
     run_dir: &Path,
     system: &str,
@@ -197,6 +207,14 @@ fn one(
         record
     };
 
+    if interrupted.load(Ordering::SeqCst) {
+        let summary = format!("{} did not start: the run was interrupted", spec.name);
+        return finish(
+            record,
+            State::NotStarted,
+            cause("interrupted", summary, json!({}), vec![]),
+        );
+    }
     let key_inputs = KeyInputs {
         check: spec.name.clone(),
         system: system.into(),
@@ -269,7 +287,11 @@ fn one(
     };
     let log_relative = format!("logs/{}.log", spec.name);
     let log_path = run_dir.join(&log_relative);
-    let (process, launch_error) = launch(spec, &prepared, &log_path);
+    let limits = Limits {
+        timeout: spec.timeout.map(Duration::from_secs),
+        ..Limits::default()
+    };
+    let (process, supervised) = launch(spec, &prepared, &log_path, limits, interrupted);
     if let Some(kept) = &prepared.kept {
         let mut used = json!({ "slot": kept.slot.dir.display().to_string(), "synced": kept.synced });
         match evict(cache, &kept.slot.dir) {
@@ -283,13 +305,48 @@ fn one(
     let exit_code = process.exit_code;
     let signal = process.signal;
     record.processes.push(process);
-    if let Some(error) = launch_error {
-        let summary = format!("{} could not be started: {error}", spec.name);
-        return finish(
-            record,
-            State::Failed,
-            cause("launch_failed", summary, json!({}), vec![]),
+    let supervision = match supervised {
+        Ok(supervision) => supervision,
+        Err(error) => {
+            let summary = format!("{} could not be started: {error}", spec.name);
+            return finish(
+                record,
+                State::Failed,
+                cause("launch_failed", summary, json!({}), vec![]),
+            );
+        }
+    };
+    record.output.insert(
+        "supervision".into(),
+        serde_json::to_value(&supervision).expect("plain data"),
+    );
+    let stopped = |code: &str, why: String| {
+        let summary = format!("{} {why}; see {log_relative}", spec.name);
+        let details = json!({
+            "group": supervision.group,
+            "signals": supervision.signals,
+            "timeout": spec.timeout,
+            "log_tail": tail(&log_path, 20),
+            "scratch": scratch.display().to_string(),
+        });
+        cause(code, summary, details, vec![log_relative.clone()])
+    };
+    if !supervision.gone {
+        let why = format!(
+            "left processes in group {} that could not be stopped",
+            supervision.group
         );
+        return finish(record, State::Uncertain, stopped("not_stopped", why));
+    }
+    match supervision.reason {
+        Reason::Exited => {}
+        Reason::TimedOut => {
+            let why = format!("ran past its timeout of {}s and was stopped", spec.timeout.unwrap_or(0));
+            return finish(record, State::Failed, stopped("timed_out", why));
+        }
+        Reason::Interrupted => {
+            return finish(record, State::Failed, stopped("interrupted", "was interrupted".into()));
+        }
     }
     if exit_code == Some(0) {
         // Scratch only; what is worth keeping is in the log and the record.
@@ -530,7 +587,13 @@ fn copy_writable(from: &Path, to: &Path) -> std::io::Result<()> {
 }
 
 /// Run the check's command and record its process. The error, if any, is why it never ran.
-fn launch(spec: &Spec, prepared: &Prepared, log_path: &Path) -> (Process, Option<String>) {
+fn launch(
+    spec: &Spec,
+    prepared: &Prepared,
+    log_path: &Path,
+    limits: Limits,
+    interrupted: &AtomicBool,
+) -> (Process, Result<Supervision, String>) {
     let mut process = Process {
         program: prepared.program.clone(),
         arguments: prepared.arguments.clone(),
@@ -541,29 +604,28 @@ fn launch(spec: &Spec, prepared: &Prepared, log_path: &Path) -> (Process, Option
         signal: None,
         logs: vec![log_path.display().to_string()],
     };
-    let result = (|| -> std::io::Result<std::process::ExitStatus> {
+    let result = (|| -> std::io::Result<Supervision> {
         fs::create_dir_all(log_path.parent().expect("logs/<name>.log"))?;
         let mut log = File::create(log_path)?;
         writeln!(log, "# provable check {}: {:?}", spec.name, spec.command)?;
-        let mut child = Command::new(&prepared.program)
+        let mut command = Command::new(&prepared.program);
+        command
             .args(&prepared.arguments)
             .current_dir(&prepared.directory)
             .env_clear()
             .envs(&prepared.environment)
             .stdin(Stdio::null())
             .stdout(log.try_clone()?)
-            .stderr(log)
-            .process_group(0)
-            .spawn()?;
-        child.wait()
+            .stderr(log);
+        provable_supervise::run(command, limits, interrupted)
     })();
     process.ended = Some(timestamp(SystemTime::now()));
     match result {
-        Ok(status) => {
-            process.exit_code = status.code();
-            process.signal = status.signal();
-            (process, None)
+        Ok(supervision) => {
+            process.exit_code = supervision.status.and_then(|s| s.code());
+            process.signal = supervision.status.and_then(|s| s.signal());
+            (process, Ok(supervision))
         }
-        Err(error) => (process, Some(error.to_string())),
+        Err(error) => (process, Err(error.to_string())),
     }
 }

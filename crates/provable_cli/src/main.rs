@@ -7,7 +7,7 @@
 //! ```
 //!
 //! `check` exits 0 when every check Succeeded or was Reused, 1 when any did not, 2 when the
-//! checks could not be run at all. `run` exits with the command's status, or 2 when it could
+//! checks could not be run at all, 130 when it was interrupted. `run` exits with the command's status, or 2 when it could
 //! not start. `shell-env` exits 0, or 2 when the shell cannot be used.
 
 use provable_cli::cache::{CacheConfig, DEFAULT_BUDGET};
@@ -71,6 +71,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
                 state,
                 only: words,
                 cache,
+                interrupted: Default::default(),
             }))
         }
         "run" => match <[String; 1]>::try_from(words) {
@@ -157,12 +158,23 @@ fn main() -> ExitCode {
         }
     };
     match request {
-        Request::Check(options) => {
+        Request::Check(mut options) => {
             warn_if_stale(&NixCli);
+            // From here an interrupt stops the running check's processes and ends the run
+            // with records, rather than ending provable where it stands.
+            options.interrupted = match provable_supervise::interrupt_flag() {
+                Ok(flag) => flag,
+                Err(error) => {
+                    eprintln!("provable check: interrupts cannot be caught: {error}");
+                    return ExitCode::from(2);
+                }
+            };
             match check(&NixCli, &options) {
                 Ok(report) => {
                     print(&report);
-                    if report.all_passed() {
+                    if report.interrupted {
+                        ExitCode::from(130)
+                    } else if report.all_passed() {
                         ExitCode::SUCCESS
                     } else {
                         ExitCode::from(1)

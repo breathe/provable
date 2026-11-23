@@ -34,7 +34,7 @@ only once it exists and is tested.
 |---|---|---|
 | `provable-records` | Create-only record stores: a local directory now; S3, GCS and Azure Blob through the same interface. | Directory store |
 | `provable-steps` | A sequence declared as a plain Rust function over typed steps; one record per declared step, reached or not; reuse of stored passes. The replacement for shell scripts. | Step record |
-| `provable-supervise` | Children as process groups (cgroup v2 on Linux, kqueue on macOS); a whole tree stopped and proven gone; every process journalled into its step. | Planned |
+| `provable-supervise` | Children as process groups (cgroup v2 on Linux, kqueue on macOS); a whole tree stopped and proven gone; every process journalled into its step. | Process groups: timeout, interrupt, strays |
 | `provable-trust` | Authority catalogue, `acquire`, routes, audit. | Planned |
 | `provable-broker` | The credential broker daemon (separate small binary, own system user). | Planned |
 | `provable-verdict` | Keys, the verdict store, targets, the gate, explain. | Keys, passes, explain |
@@ -182,6 +182,27 @@ loads the shell this way, without `nix develop`. `SHELL` is an attribute of the 
 store path) and `PROVABLE_SHELL_FROM` (the flake and attribute); `provable check` and
 `provable run` evaluate that attribute again and warn when the session's shell is out of
 date.
+
+### Stopping a check
+
+`provable-supervise` runs a check's command as the leader of its own process group and
+ends every run by stopping that group and proving it gone.
+
+- **Timeout.** A check may declare `timeout = <seconds>;`. Past it the group is stopped and
+  the step is `Failed` with `timed_out`. A timeout is not a key field.
+- **Interrupt.** `SIGINT`, `SIGTERM` or `SIGHUP` to provable stops the running check's group:
+  that step is `Failed` with `interrupted`, every later check gets a `NotStarted` record with
+  the same cause, and `provable check` exits 130.
+- **Stopping.** `SIGTERM` to the group, a grace period (5 s), then `SIGKILL`. Gone means
+  the system reports no process left in the group. A group not proven gone makes the step
+  `Uncertain` with `not_stopped`, whatever the command's exit.
+- **Strays.** A command that exits and leaves processes in its group (a background job) has
+  them stopped the same way. The step keeps its outcome, and `output.supervision` says so.
+- **Journal.** `output.supervision` records the group, why it was stopped, the signals sent
+  and whether it is gone.
+- **Not yet covered.** A process that leaves the group (`setsid`, a double fork into its
+  own group) escapes. Linux cgroup v2 and macOS kqueue process tracking, which follow such
+  processes, are the next slice; until then the group is the unit.
 
 ### Kept trees and caches
 

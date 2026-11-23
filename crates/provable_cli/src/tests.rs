@@ -85,6 +85,7 @@ fn spec(name: &str, program: &str, inputs: &Path) -> Spec {
         realise: vec![format!("{program}.drv^out")],
         shell: None,
         cache: vec![],
+        timeout: None,
     }
 }
 
@@ -117,6 +118,7 @@ fn a_pass_is_reused_a_failure_runs_again_and_a_changed_input_is_named() {
         state: state.path().into(),
         only: vec![],
         cache: no_cache(),
+        interrupted: Default::default(),
     };
     // The parent's environment is not passed to a check: the test runner sets this one here,
     // and the passing check requires it to be absent.
@@ -194,6 +196,7 @@ fn a_check_outside_the_store_fails_unkeyed_and_an_unknown_name_is_refused() {
                 realise: vec![],
                 shell: None,
                 cache: vec![],
+                timeout: None,
             },
             Spec {
                 name: "unit".into(),
@@ -202,6 +205,7 @@ fn a_check_outside_the_store_fails_unkeyed_and_an_unknown_name_is_refused() {
                 realise: vec![],
                 shell: None,
                 cache: vec![],
+                timeout: None,
             },
         ],
     );
@@ -210,6 +214,7 @@ fn a_check_outside_the_store_fails_unkeyed_and_an_unknown_name_is_refused() {
         state: state.path().into(),
         only: vec![],
         cache: no_cache(),
+        interrupted: Default::default(),
     };
     // A store path is required of the program, and a bare name needs a shell to be found on.
     let report = check(&nix, &options).unwrap();
@@ -262,6 +267,7 @@ fn real_nix_evaluates_runs_and_reuses_a_flake_check() {
         state: state.path().into(),
         only: vec![],
         cache: no_cache(),
+        interrupted: Default::default(),
     };
 
     let first = check(&NixCli, &options).unwrap();
@@ -294,6 +300,7 @@ fn a_check_gets_absolute_paths_from_a_relative_state_directory() {
         state: PathBuf::from("state"),
         only: vec![],
         cache: no_cache(),
+        interrupted: Default::default(),
     };
     let report = check(&nix, &options).unwrap();
     assert_eq!(states(&report), [("moves".into(), State::Succeeded)], "{report:#?}");
@@ -361,6 +368,7 @@ test "$1" = arg && test "$GREETING" = hi && test -z "$LOCAL_ONLY$buildInputs$TZ$
         realise: vec![],
         shell: Some(shell),
         cache: vec![],
+        timeout: None,
     };
     let nix = FakeNix::new(store.path(), vec![checked("greets", "tool", shell("1"))]);
     nix.dev_envs
@@ -377,6 +385,7 @@ test "$1" = arg && test "$GREETING" = hi && test -z "$LOCAL_ONLY$buildInputs$TZ$
         state: state.path().into(),
         only: vec![],
         cache: no_cache(),
+        interrupted: Default::default(),
     };
 
     let first = check(&nix, &options).unwrap();
@@ -457,6 +466,7 @@ fn shell_env_exports_the_shell_and_run_reproduces_a_check() {
             realise: vec![],
             shell: Some(shell.clone()),
             cache: vec![],
+            timeout: None,
         }],
     );
     nix.dev_envs.borrow_mut().insert(
@@ -553,6 +563,7 @@ fn real_nix_runs_a_check_in_its_shell_and_refuses_a_shell_hook() {
         state: state.path().into(),
         only: vec![],
         cache: no_cache(),
+        interrupted: Default::default(),
     };
 
     let first = check(&NixCli, &options).unwrap();
@@ -687,6 +698,7 @@ fn a_cached_check_keeps_its_tree_and_folder_and_the_budget_evicts_old_slots() {
             root: cache_root.path().into(),
             budget: 1 << 30,
         },
+        interrupted: Default::default(),
     };
 
     let first = check(&nix, &options).unwrap();
@@ -746,4 +758,95 @@ fn a_cached_check_keeps_its_tree_and_folder_and_the_budget_evicts_old_slots() {
     }];
     let refused = check(&nix, &options).unwrap();
     assert_eq!(refused.outcomes[0].record.cause.as_ref().unwrap().code, "cache_refused");
+}
+
+/// A check past its timeout, and one that is interrupted, have their process groups
+/// stopped, background jobs included; after an interrupt, later checks are recorded as not
+/// started; a check that exits leaving a background job passes, with the stray named.
+#[test]
+fn checks_are_supervised_timeout_interrupt_and_strays() {
+    let store = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let src = store.path().join("src");
+    fs::create_dir(&src).unwrap();
+    let pids = store.path().join("pids");
+    fs::create_dir(&pids).unwrap();
+    // Each leaves a background sleep and records its pid, then waits or exits.
+    let hang = script(
+        store.path(),
+        "hang",
+        &format!(r#"sleep 100 & echo $! > {:?}/"$(basename "$HOME")"; sleep 100"#, pids),
+    );
+    let leave = script(
+        store.path(),
+        "leave",
+        &format!(r#"sleep 100 & echo $! > {:?}/"$(basename "$HOME")"; exit 0"#, pids),
+    );
+    let timed = |name: &str, program: &str, timeout: Option<u64>| Spec {
+        timeout,
+        ..spec(name, program, &src)
+    };
+    let nix = FakeNix::new(
+        store.path(),
+        vec![timed("a_slow", &hang, Some(1)), timed("b_strays", &leave, None)],
+    );
+    let options = Options {
+        flake: PathBuf::from("."),
+        state: state.path().into(),
+        only: vec![],
+        cache: no_cache(),
+        interrupted: Default::default(),
+    };
+    let gone = |name: &str| {
+        let pid: i32 = fs::read_to_string(pids.join(name)).unwrap().trim().parse().unwrap();
+        let started = std::time::Instant::now();
+        while started.elapsed() < std::time::Duration::from_secs(2) {
+            if std::process::Command::new("/bin/kill")
+                .args(["-0", &pid.to_string()])
+                .stderr(std::process::Stdio::null())
+                .status()
+                .is_ok_and(|s| !s.success())
+            {
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        false
+    };
+
+    let first = check(&nix, &options).unwrap();
+    assert_eq!(
+        states(&first),
+        [("a_slow".into(), State::Failed), ("b_strays".into(), State::Succeeded)],
+        "{first:#?}"
+    );
+    let slow = &first.outcomes[0].record;
+    assert_eq!(slow.cause.as_ref().unwrap().code, "timed_out");
+    assert_eq!(slow.output["supervision"]["reason"], "timed_out");
+    assert_eq!(slow.output["supervision"]["gone"], true);
+    assert!(gone("a_slow"), "the timed-out check's background job is stopped");
+    let strays = &first.outcomes[1].record;
+    assert_eq!(strays.output["supervision"]["strays"], true);
+    assert!(gone("b_strays"), "a passing check's stray is stopped");
+    assert!(!first.interrupted);
+
+    // An interrupt while the first check runs: it fails, the next is not started.
+    *nix.specs.borrow_mut() = vec![timed("a_slow", &hang, None), timed("b_strays", &leave, None)];
+    let raise = std::sync::Arc::clone(&options.interrupted);
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        raise.store(true, std::sync::atomic::Ordering::SeqCst);
+    });
+    let second = check(&nix, &options).unwrap();
+    assert!(second.interrupted);
+    let codes: Vec<_> = second
+        .outcomes
+        .iter()
+        .map(|o| (o.record.state, o.record.cause.as_ref().unwrap().code.as_str()))
+        .collect();
+    assert_eq!(
+        codes,
+        [(State::Failed, "interrupted"), (State::NotStarted, "interrupted")]
+    );
+    assert!(gone("a_slow"));
 }

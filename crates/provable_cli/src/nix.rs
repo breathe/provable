@@ -22,6 +22,9 @@ pub struct Spec {
     /// is the check's kept source tree.
     #[serde(default)]
     pub cache: Vec<String>,
+    /// Seconds the command may run before its process group is stopped.
+    #[serde(default)]
+    pub timeout: Option<u64>,
 }
 
 /// A development shell: its output path, which keys it, and its derivation, which
@@ -73,6 +76,7 @@ checks: builtins.attrValues (builtins.mapAttrs (name: check:
       drv = builtins.unsafeDiscardStringContext check.shell.drvPath;
     } else null;
     cache = check.cache or [ ];
+    timeout = check.timeout or null;
   }) checks)
 "#;
 
