@@ -61,6 +61,12 @@
           tests = nextest [ "--no-fail-fast" ];
         });
 
+      # What may be built and pushed: the provable command. A binary cache's folder and keys
+      # belong to a machine, so they are given to `provable build` and `gate` as flags.
+      provable.builds = forSystems (pkgs: {
+        provable = self.packages.${pkgs.stdenv.hostPlatform.system}.provable;
+      });
+
       # What a commit of provable must meet before it lands: both checks, on the Mac where
       # they run today. Linux joins once a pass made on a Linux runner can be read here.
       provable.targets.main.checks.aarch64-darwin = [
