@@ -137,3 +137,10 @@ nix develop --command cargo run --bin provable -- check
 ```
 
 For the tests without a record: `nix develop --command cargo nextest run`.
+
+Before a commit lands, the gate judges it against the target `main` (both checks, on the
+Mac for now), from the passes alone:
+
+```bash
+nix develop --command cargo run --bin provable -- gate main
+```

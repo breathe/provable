@@ -21,7 +21,8 @@
   the hosts Nix and Cargo fetch from are allowed. Commands should not need the sandbox turned off; if one does, say why.
 - `provable check` runs provable's own checks, `compile` then `tests`, and reuses their
   passes until something they read changes. `cargo nextest run` is the same tests,
-  unrecorded.
+  unrecorded. `provable gate main` then judges a commit from those passes, running
+  nothing: check, commit, then gate the commit.
 - Tests check behaviour with real code in one process: scripted fakes for remote services,
   real Nix where Nix is the subject. No skip flags or fallbacks.
 - No cloud CLI or SDK: remote services are reached through the few HTTP endpoints each

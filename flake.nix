@@ -61,6 +61,13 @@
           tests = nextest [ "--no-fail-fast" ];
         });
 
+      # What a commit of provable must meet before it lands: both checks, on the Mac where
+      # they run today. Linux joins once a pass made on a Linux runner can be read here.
+      provable.targets.main.checks.aarch64-darwin = [
+        "compile"
+        "tests"
+      ];
+
       packages = forSystems (pkgs: rec {
         provable = pkgs.rustPlatform.buildRustPackage {
           pname = "provable";
