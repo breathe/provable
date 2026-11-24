@@ -15,9 +15,9 @@ only once it exists and is tested.
 | **Step** | One unit of work: a name, a kind (build, test, change, read), whom it acts as, and an optional reuse key. Ends in exactly one state. |
 | **State** | `Succeeded`, `Failed`, `Reused`, `Blocked`, `NotStarted`, `Uncertain`. A state that is not a success has a cause holding the original error. |
 | **Run** | Steps run in order or as a graph, sharing one evidence directory. |
-| **Key** | The digest of what a check depends on: the check, its command, the shell it runs in, one store path holding everything it reads. |
+| **Key** | The digest of what a check depends on: the check, its command, the shell it runs in, one store path holding everything it reads, and the runner contract. |
 | **Verdict** | A check's outcome, stored create-only under its key. A stored pass stands in for running the check (`Reused`). |
-| **Explain** | Why a key missed: the nearest earlier pass of the same check, which key field differs, and which files changed (from records alone once Explain from records is built). |
+| **Explain** | Why a key missed: the nearest earlier pass of the same check, which key field differs, and which files changed since which commit, from records alone. |
 | **Target** | What a promotion changes (main, a deployment, a release channel) and the checks it requires. |
 | **Gate** | Reads the verdicts a target requires, without running anything, and admits or refuses. |
 | **Lock** | For one commit, a record per deployment of the exact store paths it runs. A deploy reads the lock and builds nothing. |
@@ -173,12 +173,13 @@ step each:
 - The command runs in a writable copy of the inputs, inside a fresh scratch folder under
   the system temporary directory, never in a source tree. Its environment is the shell's
   variables (none without a shell), its cache variables, `HOME` (the scratch folder) and
-  `TMPDIR` (inside it), and nothing else; with no shell there is no `PATH`. Its output goes to `logs/<name>.log`. Exit 0 stores a pass; anything else is
-  `Failed` with `check_failed`, the exit code and the end of the log.
+  `TMPDIR` (inside it), and nothing else; with no shell there is no `PATH`. Its output goes
+  to `logs/<name>.log`. Exit 0 stores a pass; anything else is `Failed` with
+  `check_failed`, the exit code and the end of the log.
 - The step record times each part of the step in the order it ran (`output.phases`: the
   key lookup, building what it runs, the inputs' manifest, explain, reading the shell, the
-  inputs, the command, eviction) and names the run's evaluation, so a slow step says where its time went.
-  Measured on provable with one file changed: evaluation 0.7 s, every phase but the
+  inputs, the command, eviction) and names the run's evaluation, so a slow step says where
+  its time went. Measured on provable with one file changed: evaluation 0.7 s, every phase but the
   command 0.3 s or less.
 - State lives in `<flake>/.provable` (ignored by Git): `verdicts/<key>.json` and
   `runs/<run>/steps/NN_<name>.json` and `logs/`. A failed check's scratch folder is kept
