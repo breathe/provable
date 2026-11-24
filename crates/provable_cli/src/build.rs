@@ -8,7 +8,7 @@
 //! another) is refused, so a commit that changes nothing rebuilds nothing.
 
 use crate::check::{Outcome, Report, cause, run_id};
-use crate::nix::{BinaryCache, Builds, Entry, Nix};
+use crate::nix::{BinaryCache, Builds, CacheOverride, Entry, Nix};
 use provable_records::{Created, DirectoryStore, Name, Schema, Store};
 use provable_steps::{ActsAs, Kind, State, StepRecord, timestamp};
 use serde::Serialize;
@@ -27,6 +27,8 @@ pub struct BuildOptions {
     /// The secret key that signs what is pushed. Without it nothing can be pushed, and only
     /// entries the cache already holds succeed.
     pub signing_key: Option<PathBuf>,
+    /// The binary cache for this run, over the flake's.
+    pub cache: CacheOverride,
 }
 
 /// For one commit and system, the exact store paths of every declared entry.
@@ -80,10 +82,7 @@ pub fn build(nix: &dyn Nix, options: &BuildOptions) -> Result<BuildReport, Strin
         binary_cache,
         mut entries,
     } = nix.builds(&nix.resolve(&options.flake)?.reference, &system)?;
-    let cache = binary_cache.ok_or("the flake declares no provable.binaryCache to push to")?;
-    if cache.public_keys.is_empty() {
-        return Err("provable.binaryCache declares no publicKeys to read back with".into());
-    }
+    let cache = options.cache.apply(binary_cache)?;
     if !options.only.is_empty() {
         let unknown: Vec<_> = options
             .only

@@ -50,6 +50,37 @@ pub struct BinaryCache {
     pub public_keys: Vec<String>,
 }
 
+/// A binary cache given for one run, over the one the flake declares: a cache's folder and
+/// keys belong to a machine, not to the project.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CacheOverride {
+    pub url: Option<String>,
+    /// When any are given, these and not the flake's.
+    pub public_keys: Vec<String>,
+}
+
+impl CacheOverride {
+    /// The cache in force: the flake's `declared`, with what was given put over it.
+    pub fn apply(&self, declared: Option<BinaryCache>) -> Result<BinaryCache, String> {
+        let url = self
+            .url
+            .clone()
+            .or_else(|| declared.as_ref().map(|c| c.url.clone()))
+            .ok_or("no binary cache: the flake declares no provable.binaryCache and no --binary-cache was given")?;
+        let public_keys = if self.public_keys.is_empty() {
+            declared.map(|c| c.public_keys).unwrap_or_default()
+        } else {
+            self.public_keys.clone()
+        };
+        if public_keys.is_empty() {
+            return Err(format!(
+                "no public key to read {url} back with: give --public-key, or declare provable.binaryCache.publicKeys"
+            ));
+        }
+        Ok(BinaryCache { url, public_keys })
+    }
+}
+
 /// One declared build entry, `provable.builds.<system>.<name>`.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct Entry {

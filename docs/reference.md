@@ -40,7 +40,7 @@ holds the shell's environment by a garbage-collection root under `--cache` (as f
 `check`); when the root cannot be made it warns on standard error and prints anyway. Exit
 status: 0, or 2 when the shell cannot be evaluated or has a `shellHook`.
 
-### `provable build [--flake DIR] [--state DIR] [--signing-key FILE] [ENTRY ...]`
+### `provable build [--flake DIR] [--state DIR] [--binary-cache URL] [--public-key KEY ...] [--signing-key FILE] [ENTRY ...]`
 
 Builds the flake's `provable.builds.<system>` entries in name order, one recorded step
 each, from one snapshot of its source, and pushes them to its `provable.binaryCache`.
@@ -49,6 +49,8 @@ each, from one snapshot of its source, and pushes them to its `provable.binaryCa
 |---|---|---|
 | `--flake DIR` | `.` | The flake whose entries to build. |
 | `--state DIR` | `<flake>/.provable` | Where step records and locks are kept. |
+| `--binary-cache URL` | `provable.binaryCache.url` | The binary cache for this run, over the flake's: a cache's folder belongs to a machine. Required when the flake declares none. |
+| `--public-key KEY` | `provable.binaryCache.publicKeys` | A public key (`name:base64`) to read back with; repeatable. Given, these replace the flake's. Required when no key is declared. |
 | `--signing-key FILE` | none | A Nix secret key (`nix key generate-secret`) that signs what is pushed. Without it an entry the cache lacks fails with `no_signing_key`; one it holds is still `Reused`. |
 | `ENTRY ...` | all | Only these entries. An unknown name is refused; no lock is written. |
 
@@ -61,7 +63,7 @@ lock is written, or confirmed if the same one is there; a different one for that
 refused. Exit status: 0 when every entry `Succeeded` or was `Reused` and no lock was
 refused, 1 otherwise, 2 when the entries could not be evaluated or the options are wrong.
 
-### `provable gate [--flake DIR] [--state DIR] [--rev COMMIT] TARGET`
+### `provable gate [--flake DIR] [--state DIR] [--rev COMMIT] [--binary-cache URL] [--public-key KEY ...] TARGET`
 
 Judges whether a commit meets a target, from evidence alone: it evaluates the flake at the
 commit and runs and builds nothing.
@@ -71,6 +73,7 @@ commit and runs and builds nothing.
 | `--flake DIR` | `.` | The flake, in a Git repository. |
 | `--state DIR` | `<flake>/.provable` | Where passes are read and admissions and locks written. |
 | `--rev COMMIT` | the repository's HEAD | The commit to judge. |
+| `--binary-cache URL`, `--public-key KEY` | as declared | As for `build`: the cache the required builds are looked for in, and the keys they must be signed by. |
 | `TARGET` | | A name in `provable.targets`. |
 
 A required check is met by a pass under the key it has at the commit, whenever and from
@@ -137,8 +140,8 @@ not starting with `.`:
 | Attribute | Required | Meaning |
 |---|---|---|
 | `provable.builds.<system>.<name>` | no | A derivation `provable build` builds, pushes and locks; `<name>` as for a check. It must not read the flake's revision or time (`self.rev`, `self.dirtyRev`, `self.shortRev`, `self.lastModified`, `self.revCount`, …): an entry that does is refused. |
-| `provable.binaryCache.url` | for `build` | The Nix store URL entries are pushed to and read back from, for example `file:///path/to/nix-cache` (an absolute path to a writable folder; on macOS not under `/`, which is read-only). |
-| `provable.binaryCache.publicKeys` | for `build` | Public keys (`name:base64`); every path read back must be signed by one of them. |
+| `provable.binaryCache.url` | for `build`, unless `--binary-cache` is given | The Nix store URL entries are pushed to and read back from, for example `file:///path/to/nix-cache` (an absolute path to a writable folder; on macOS not under `/`, which is read-only). |
+| `provable.binaryCache.publicKeys` | for `build`, unless `--public-key` is given | Public keys (`name:base64`); every path read back must be signed by one of them. |
 
 ### Targets
 

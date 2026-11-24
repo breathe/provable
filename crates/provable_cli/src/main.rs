@@ -4,8 +4,8 @@
 //! provable check [--flake DIR] [--state DIR] [--cache DIR] [--cache-budget SIZE] [--cache-slot-limit SIZE] [CHECK ...]
 //! provable run [--flake DIR] [--cache DIR] CHECK [-- COMMAND ...]
 //! provable shell-env [--flake DIR] [--cache DIR] [SHELL]
-//! provable build [--flake DIR] [--state DIR] [--signing-key FILE] [ENTRY ...]
-//! provable gate [--flake DIR] [--state DIR] [--rev COMMIT] TARGET
+//! provable build [--flake DIR] [--state DIR] [--binary-cache URL] [--public-key KEY ...] [--signing-key FILE] [ENTRY ...]
+//! provable gate [--flake DIR] [--state DIR] [--rev COMMIT] [--binary-cache URL] [--public-key KEY ...] TARGET
 //! ```
 //!
 //! `check` exits 0 when every check Succeeded or was Reused, 1 when any did not, 2 when the
@@ -18,7 +18,7 @@ use provable_cli::build::{BuildOptions, LockOutcome, build};
 use provable_cli::cache::{CacheConfig, DEFAULT_SLOT_LIMIT};
 use provable_cli::check::{Options, Report, check};
 use provable_cli::gate::{GateOptions, gate};
-use provable_cli::nix::{Nix, NixCli};
+use provable_cli::nix::{CacheOverride, Nix, NixCli};
 use provable_cli::run::{RunOptions, SHELL_VARIABLE, prepare_run, shell_env, stale_shell, start};
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -26,8 +26,8 @@ use std::process::ExitCode;
 const USAGE: &str = "usage: provable check [--flake DIR] [--state DIR] [--cache DIR] [--cache-budget SIZE] [--cache-slot-limit SIZE] [CHECK ...]
        provable run [--flake DIR] [--cache DIR] CHECK [-- COMMAND ...]
        provable shell-env [--flake DIR] [--cache DIR] [SHELL]
-       provable build [--flake DIR] [--state DIR] [--signing-key FILE] [ENTRY ...]
-       provable gate [--flake DIR] [--state DIR] [--rev COMMIT] TARGET
+       provable build [--flake DIR] [--state DIR] [--binary-cache URL] [--public-key KEY ...] [--signing-key FILE] [ENTRY ...]
+       provable gate [--flake DIR] [--state DIR] [--rev COMMIT] [--binary-cache URL] [--public-key KEY ...] TARGET
        provable --help";
 
 enum Request {
@@ -52,6 +52,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
     let (mut flake, mut state, mut words, mut rest) = (PathBuf::from("."), None, vec![], vec![]);
     let (mut cache_root, mut budget, mut signing_key, mut rev) = (None, None, None, None);
     let mut slot_limit = DEFAULT_SLOT_LIMIT;
+    let mut binary_cache = CacheOverride::default();
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--flake" => flake = args.next().ok_or("--flake needs a directory")?.into(),
@@ -61,6 +62,12 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
             "--signing-key" if command == "build" => {
                 signing_key = Some(PathBuf::from(args.next().ok_or("--signing-key needs a file")?))
             }
+            "--binary-cache" if command == "build" || command == "gate" => {
+                binary_cache.url = Some(args.next().ok_or("--binary-cache needs a Nix store URL")?)
+            }
+            "--public-key" if command == "build" || command == "gate" => binary_cache
+                .public_keys
+                .push(args.next().ok_or("--public-key needs a key, name:base64")?),
             "--rev" if command == "gate" => rev = Some(args.next().ok_or("--rev needs a commit")?),
             "--cache" if matches!(command.as_str(), "check" | "run" | "shell-env") => {
                 cache_root = Some(PathBuf::from(args.next().ok_or("--cache needs a directory")?))
@@ -108,6 +115,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
                 state,
                 only: words,
                 signing_key,
+                cache: binary_cache,
             }))
         }
         "gate" => match <[String; 1]>::try_from(words) {
@@ -116,6 +124,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
                 flake,
                 target,
                 commit: rev,
+                cache: binary_cache,
             })),
             Err(_) => Err(format!("provable gate takes one target\n{USAGE}")),
         },

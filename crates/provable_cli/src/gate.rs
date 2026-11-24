@@ -11,7 +11,7 @@
 
 use crate::build::{LockOutcome, write_lock};
 use crate::check::run_id;
-use crate::nix::{Nix, at_commit};
+use crate::nix::{CacheOverride, Nix, at_commit};
 use provable_records::{DirectoryStore, Name, Schema};
 use provable_steps::timestamp;
 use provable_verdict::{KeyInputs, explain, find_pass, pass_name};
@@ -27,6 +27,8 @@ pub struct GateOptions {
     pub target: String,
     /// The commit to admit; the repository's HEAD when unset.
     pub commit: Option<String>,
+    /// The binary cache for this judgement, over the flake's.
+    pub cache: CacheOverride,
 }
 
 /// One thing a target requires, and whether the commit meets it.
@@ -171,18 +173,21 @@ pub fn gate(nix: &dyn Nix, options: &GateOptions) -> Result<GateReport, String> 
     let mut locks = vec![];
     for (system, names) in &target.builds {
         let builds = nix.builds(&at, system)?;
-        let Some(cache) = &builds.binary_cache else {
-            for name in names {
-                requirements.push(Requirement {
-                    kind: "build",
-                    system: system.clone(),
-                    name: name.clone(),
-                    met: false,
-                    evidence: None,
-                    why: Some("the flake declares no provable.binaryCache".into()),
-                });
+        let cache = match options.cache.apply(builds.binary_cache.clone()) {
+            Ok(cache) => cache,
+            Err(why) => {
+                for name in names {
+                    requirements.push(Requirement {
+                        kind: "build",
+                        system: system.clone(),
+                        name: name.clone(),
+                        met: false,
+                        evidence: None,
+                        why: Some(why.clone()),
+                    });
+                }
+                continue;
             }
-            continue;
         };
         // Every declared entry is looked at, so the lock can be written when all are held.
         let mut held = std::collections::BTreeMap::new();

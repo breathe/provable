@@ -106,6 +106,9 @@ reads it back; an entry the cache already holds is `Reused` with nothing built. 
 that reads the flake's revision or time is refused, so a commit that changes nothing
 rebuilds nothing. At a clean commit it writes a lock: each entry's exact store paths.
 
+A cache's folder and keys belong to your machine, so they can be given for the run instead:
+`--binary-cache URL` and `--public-key KEY` stand over what the flake declares.
+
 A `file://` cache needs an absolute path to a folder you can write. On macOS that is not
 under `/` (the system volume is read-only and has no `/srv`): use a folder in your home or
 on another volume.

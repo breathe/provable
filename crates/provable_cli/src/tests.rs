@@ -1315,6 +1315,7 @@ fn a_build_pushes_what_the_cache_lacks_and_locks_a_commit() {
         state: state.path().into(),
         only: vec![],
         signing_key: Some(key.clone()),
+        cache: Default::default(),
     };
 
     let first = build(&nix, &options).unwrap();
@@ -1365,6 +1366,7 @@ fn a_build_refuses_revision_readers_and_locks_only_a_whole_commit() {
         state: state.path().into(),
         only: vec![],
         signing_key: Some(key.clone()),
+        cache: Default::default(),
     };
 
     *nix.builds.borrow_mut() = Some(builds(
@@ -1524,6 +1526,7 @@ fn real_nix_builds_pushes_reads_back_and_locks_a_commit() {
         state: state.path().into(),
         only: vec![],
         signing_key: Some(key.clone()),
+        cache: Default::default(),
     };
 
     let first = build(&NixCli, &options).unwrap();
@@ -1620,6 +1623,7 @@ fn the_gate_admits_a_commit_on_evidence_alone() {
         state: state.path().into(),
         target: "main".into(),
         commit: None,
+        cache: Default::default(),
     };
     let why = |report: &crate::gate::GateReport, name: &str| {
         let r = report.admission.requirements.iter().find(|r| r.name == name).unwrap();
@@ -1789,6 +1793,7 @@ fn real_nix_gate_admits_a_commit_from_work_done_before_it() {
             state: state.path().into(),
             only: vec![],
             signing_key: Some(key),
+            cache: Default::default(),
         },
     )
     .unwrap();
@@ -1802,6 +1807,7 @@ fn real_nix_gate_admits_a_commit_from_work_done_before_it() {
         state: state.path().into(),
         target: "main".into(),
         commit: None,
+        cache: Default::default(),
     };
     let admitted = gate(&NixCli, &options).unwrap();
     assert_eq!(admitted.admission.commit, head);
@@ -1970,4 +1976,84 @@ fn unused_slots_expire_and_a_slot_over_its_limit_is_emptied() {
     let cache = &reset.outcomes[0].record.output["cache"];
     assert!(cache["reset"]["bytes"].as_u64().unwrap() >= 100, "{cache}");
     assert_eq!(cache["slot_limit"], 50);
+}
+
+/// A binary cache and its keys belong to a machine: given for a run, they stand over what the
+/// flake declares, or stand in when it declares none. A cache with no key to read it back
+/// with is refused.
+#[test]
+fn a_binary_cache_given_for_a_run_stands_over_the_flakes() {
+    use crate::build::{BuildOptions, build};
+    use crate::gate::{GateOptions, gate};
+    use crate::nix::{BinaryCache, CacheOverride};
+    let declared = BinaryCache {
+        url: "file:///declared".into(),
+        public_keys: vec!["declared-1:k".into()],
+    };
+    let given = |url: Option<&str>, keys: &[&str]| CacheOverride {
+        url: url.map(str::to_owned),
+        public_keys: keys.iter().map(|k| k.to_string()).collect(),
+    };
+    assert_eq!(given(None, &[]).apply(Some(declared.clone())).unwrap(), declared);
+    let mine = given(Some("file:///mine"), &[]).apply(Some(declared.clone())).unwrap();
+    assert_eq!(
+        (mine.url.as_str(), mine.public_keys.clone()),
+        ("file:///mine", vec!["declared-1:k".to_owned()])
+    );
+    let keyed = given(Some("file:///mine"), &["mine-1:k"])
+        .apply(Some(declared))
+        .unwrap();
+    assert_eq!(keyed.public_keys, ["mine-1:k"]);
+    assert!(
+        given(Some("file:///mine"), &[])
+            .apply(None)
+            .unwrap_err()
+            .contains("--public-key")
+    );
+    assert!(given(None, &[]).apply(None).unwrap_err().contains("--binary-cache"));
+
+    // A flake that declares no cache builds and gates with one given for the run.
+    let state = tempfile::tempdir().unwrap();
+    let key = state.path().join("signing.key");
+    fs::write(&key, "mine-1:secret").unwrap();
+    let nix = FakeNix::new(Path::new("/nix/store"), vec![]);
+    let mut undeclared = builds(Some("c0ffee"), vec![entry("app", false)]);
+    undeclared.binary_cache = None;
+    *nix.builds.borrow_mut() = Some(undeclared);
+    *nix.head.borrow_mut() = Some("c0ffee".into());
+    let target = crate::nix::Target {
+        checks: Default::default(),
+        builds: [("test-system".to_owned(), vec!["app".to_owned()])].into(),
+    };
+    nix.targets.borrow_mut().insert("main".into(), target);
+    let mut options = BuildOptions {
+        flake: PathBuf::from("."),
+        state: state.path().into(),
+        only: vec![],
+        signing_key: Some(key),
+        cache: Default::default(),
+    };
+    assert!(build(&nix, &options).unwrap_err().contains("--binary-cache"));
+    options.cache = given(Some("file:///mine"), &["mine-1:k"]);
+    let built = build(&nix, &options).unwrap();
+    assert!(built.report.all_passed(), "{built:#?}");
+    assert_eq!(built.report.outcomes[0].record.output["binary_cache"], "file:///mine");
+    let mut judged = GateOptions {
+        flake: PathBuf::from("."),
+        state: state.path().into(),
+        target: "main".into(),
+        commit: None,
+        cache: Default::default(),
+    };
+    let refused = gate(&nix, &judged).unwrap();
+    assert!(!refused.admission.admitted);
+    assert!(
+        refused.admission.requirements[0]
+            .why
+            .as_deref()
+            .unwrap()
+            .contains("--binary-cache")
+    );
+    judged.cache = given(Some("file:///mine"), &["mine-1:k"]);
+    assert!(gate(&nix, &judged).unwrap().admission.admitted);
 }
