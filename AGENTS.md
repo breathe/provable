@@ -25,6 +25,10 @@
   `provable` command in this machine's binary cache, running nothing: check, commit, build,
   then gate the commit. `build` and `gate` find this machine's binary cache in
   `PROVABLE_BINARY_CACHE`; the README says how to make it.
+- Design for time to explain: how long it takes to go from "it failed" to "I can say why"
+  from what provable recorded. docs/time_to_explain.md holds the cases and strategies. When a
+  failure takes more than a minute to explain, or is explained at once for a reason worth
+  repeating, add a case with its measured time, and cite or write the strategy it supports.
 - Tests check behaviour with real code in one process: scripted fakes for remote services,
   real Nix where Nix is the subject. No skip flags or fallbacks.
 - No cloud CLI or SDK: remote services are reached through the few HTTP endpoints each

@@ -1,0 +1,66 @@
+# Time to explain
+
+How long it takes to go from "it failed" to "I can say why", using only what provable recorded.
+provable exists so that every result can be explained from its evidence, so this time is a
+measure of the tool itself, not only of whoever reads its output. This page collects real
+cases and the strategies they support, and the code is written to them.
+
+## How to add a case
+
+Add a case whenever a failure, real or drilled, took more than a minute to explain, or was
+explained at once because of something worth repeating. One row: what failed, how long it
+took to explain (measured, not guessed), what made it slow or fast, and what changed. Then
+cite a strategy, or, when two cases point the same way, write a new one. A strategy with no
+case behind it does not belong here. When the system enforces a strategy, so that it can no
+longer be got wrong, say how and keep it as a record of why.
+
+## Cases
+
+| # | Date | What failed | Time to explain | Why that long | What changed |
+|---|---|---|---|---|---|
+| 1 | 2026-11-23 | The first Linux run of `provable check`: `compile` failed in 2.5 s | about 2 minutes | The step's cause gave the log's last lines (`linking with cc failed`), but the reason, `NIX_BUILD_TOP: unbound variable` in the compiler wrapper, was only in the full log, which the run kept as an artifact | A shell's checks get `NIX_BUILD_TOP` (S2, S6) |
+| 2 | 2026-11-23 | The second Linux run: `impure path … used in link` | about 3 minutes | The log named the variable's effect, not the variable; finding `NIX_ENFORCE_PURITY` meant knowing what `nix develop` drops, then checking it against the `nix` binary | provable drops what `nix develop` drops (S5, S6) |
+| 3 | 2026-11-24 | `provable gate main` on provable itself: "no target named main … the flake declares []" | about 2 minutes | The refusal printed what it saw (`[]`) at which commit, which was enough to suspect the lookup, not the flake; `<flake>#provable` had found the package named `provable` | Targets are read from the attribute itself; the fixture has such a package (S3, S6) |
+| 4 | 2026-11-24 | A build test on Linux: "record runs/…/steps/01_app.json already exists with other bytes" | under a minute | The message named the record and the create-only rule, which pointed straight at two runs sharing an id | Run ids are unique within a process (S2) |
+| 5 | 2026-11-24 | Two escape tests on Linux: "8105 left the group and is not followed, so it still runs" | under a minute | The assertion stated the expectation it checked, so the false premise (the shell's job control had not moved the job) was plain | The tests leave the group themselves (S2) |
+| 6 | 2026-11-23 | macOS process following saw no events | about 5 minutes | Nothing recorded how many events arrived; a temporary print showed 0 events and registrations that succeeded, which pointed at the buffer (an empty `Vec` offers no room) | (S4) |
+| 7 | 2026-11-23 | The second build evaluation failed: "opening file …-source: No such file or directory" | about 10 minutes | Nix reads a Git source in place without copying it to the store; the error named a path but not that it was never made, and four probes were needed | The source is prefetched once; Nix behaviour is probed in isolation before code relies on it (S4, S6) |
+| 8 | 2026-11-24 | `provable gate main` refused a commit made after the last check | seconds | The refusal named the check, said it had no pass at that commit, and listed the file that changed since its last pass | (S3) |
+
+## Strategies
+
+**S1. Every declared step leaves a record, whatever happened.** Passed, failed, reused, not
+started, uncertain. A check after an interrupt is still listed, as `NotStarted`. A step that
+did nothing says so and is not reported as passed.
+
+**S2. A failure records its cause, not only its place.** The failing command's last lines, the
+record that already existed, the expectation an assertion checked. If explaining it needs
+the full log, the record is incomplete; and the log is kept where it can be read after the
+machine is gone (the CI run's artifact). (Cases 1, 4, 5.)
+
+**S3. A refusal says what is wrong, what it saw, and what to do.** The gate says which
+requirement is not met and why, at which commit, and which files changed; an option error
+names the flag or variable that would supply what is missing. (Cases 3, 8.)
+
+**S4. Say whether a claim was measured or read, and measure before building on it.** An
+explanation from reading code is a guess until it is measured. Count what arrives (events,
+paths, bytes) rather than assume it; probe the tool's behaviour in isolation before code
+depends on it. (Cases 6, 7.)
+
+**S5. Do what the reference tool does, and say so.** Where provable stands in for a step a
+person would run by hand (`nix develop`, `nix build`), it follows that tool's behaviour,
+names where it differs, and why. (Case 2.)
+
+**S6. The tests answer as the real thing does, and every real surprise is fed back into
+them.** A fake that answers differently from Nix hides the failure until it is real. When
+reality surprises, add the case to the fixture (a package named `provable`, a shell carrying
+`NIX_ENFORCE_PURITY`), and run on every platform the tool claims. (Cases 1, 2, 3, 7.)
+
+## Open questions
+
+- Which strategies a test can enforce rather than a reader remember: for example, that every
+  refusal names what would supply what is missing (S3), or that a failed step's cause holds
+  more than a log path (S2).
+- Case 1 was slower than it needed to be because the cause was past the log lines the record
+  keeps. Whether the record should keep the error lines a tool marks as such (`error:`,
+  `note:`) rather than only the last lines is not settled.

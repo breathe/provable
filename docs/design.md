@@ -504,6 +504,8 @@ or free-space floor.
 
 ## Practice
 
+- Time to explain, from what provable recorded alone, is a measure of the tool: the cases
+  and strategies are in [docs/time_to_explain.md](time_to_explain.md).
 - Tests check behaviour against real code in one process, with scripted fakes for remote
   services. No skip flags or fallbacks.
 - Rust, built with plain Cargo in the Nix development shell; `cargo nextest run`.
