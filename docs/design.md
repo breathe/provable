@@ -120,8 +120,10 @@ Any project declares its own: provable's flake provides `lib`, Nix helpers for t
 shapes (`lib.cargo`, a Cargo workspace's `compile` and `tests`) and `lib.check`, which
 refuses an attribute provable does not know. A project takes provable as a flake input, so
 the version of the tool that judges it is pinned like everything else. provable's own flake
-uses the same helpers. Planned: a template (`nix flake init`), more shapes, and a published
-flake reference.
+uses the same helpers. A template, `templates.cargo` (`nix flake init -t`), starts a Cargo
+project that is checked and gated from its first commit; its checks run in a toolchain shell
+without provable, so a new provable does not change their keys. Planned: more shapes, and a
+published flake reference.
 
 ## Checks
 

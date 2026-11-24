@@ -1,0 +1,34 @@
+{
+  "sandbox": {
+    "filesystem": {
+      "allowWrite": ["~/.cache/nix", "~/.cache/provable", "~/.cargo/registry", "~/.cargo/git"]
+    },
+    "network": {
+      "allowUnixSockets": [
+        "/nix/var/nix/daemon-socket/socket",
+        "/var/run/nix-daemon.socket",
+        "/private/var/run/nix-daemon.socket"
+      ],
+      "allowedDomains": [
+        "cache.nixos.org",
+        "github.com",
+        "api.github.com",
+        "codeload.github.com",
+        "index.crates.io",
+        "static.crates.io"
+      ]
+    }
+  },
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "cd \"$CLAUDE_PROJECT_DIR\" && nix --extra-experimental-features 'nix-command flakes' run --inputs-from . provable#provable -- shell-env >> \"$CLAUDE_ENV_FILE\" || echo 'provable: the development shell could not be loaded; commands run without it' >&2"
+          }
+        ]
+      }
+    ]
+  }
+}

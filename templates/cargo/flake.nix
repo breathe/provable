@@ -1,0 +1,64 @@
+{
+  description = "A Cargo workspace checked, built and gated by provable";
+
+  inputs = {
+    nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+    provable.url = "github:OWNER/provable";
+    provable.inputs.nixpkgs.follows = "nixpkgs";
+  };
+
+  outputs =
+    {
+      self,
+      nixpkgs,
+      provable,
+    }:
+    let
+      systems = [
+        "x86_64-linux"
+        "aarch64-linux"
+        "aarch64-darwin"
+      ];
+      # The systems a commit must have passed on before it lands: keep those you check on.
+      mainSystems = systems;
+      forSystems = f: nixpkgs.lib.genAttrs systems (system: f nixpkgs.legacyPackages.${system});
+      system = pkgs: pkgs.stdenv.hostPlatform.system;
+      # What the checks run with. provable is not in it, so a new provable does not make
+      # every check run again.
+      toolchain =
+        pkgs:
+        pkgs.mkShell {
+          packages = [
+            pkgs.cargo
+            pkgs.rustc
+            pkgs.cargo-nextest
+          ];
+        };
+    in
+    {
+      devShells = forSystems (pkgs: {
+        checks = toolchain pkgs;
+        # The toolchain, and provable to run the checks.
+        default = pkgs.mkShell {
+          inputsFrom = [ (toolchain pkgs) ];
+          packages = [ provable.packages.${system pkgs}.provable ];
+        };
+      });
+
+      # `compile` and `tests`, sharing one kept target folder. Narrow `src` to what the crates
+      # read (nixpkgs' lib.fileset), so editing a README does not run the tests again.
+      provable.checks = forSystems (
+        pkgs:
+        provable.lib.cargo {
+          inherit pkgs;
+          src = ./.;
+          shell = self.devShells.${system pkgs}.checks;
+        }
+      );
+
+      provable.targets.main.checks = nixpkgs.lib.genAttrs mainSystems (_: [
+        "compile"
+        "tests"
+      ]);
+    };
+}

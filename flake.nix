@@ -22,15 +22,23 @@
           ./Cargo.lock
           ./rustfmt.toml
           ./crates
-          # The tests hold this catalogue to the code, and run the Nix helpers.
+          # The tests hold this catalogue to the code, and run the Nix helpers and templates.
           ./docs/reference.md
           ./nix
+          ./templates
         ];
       };
     in
     {
       # Helpers for declaring checks, for any project: `provable.lib`.
       lib = import ./nix/lib.nix { lib = nixpkgs.lib; };
+
+      # A new project that provable checks from its first commit: `nix flake init -t`.
+      templates.cargo = {
+        path = ./templates/cargo;
+        description = "A Cargo workspace checked, built and gated by provable";
+      };
+      templates.default = self.templates.cargo;
 
       # The workspace compiled, then its tests run, in the development shell: two checks, each
       # with its own time and result, sharing one kept target folder.

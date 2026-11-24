@@ -175,7 +175,9 @@ session hook runs `provable shell-env` and whose sandbox allows `~/.cache/nix`,
 
 ## Nix helpers
 
-provable's flake provides `lib`, helpers for declaring checks in any flake (`nix/lib.nix`).
+provable's flake provides `templates.cargo` (also `templates.default`), a new Cargo project
+checked and gated from its first commit (`nix flake init -t <provable>#cargo`), and `lib`,
+helpers for declaring checks in any flake (`nix/lib.nix`).
 A project takes provable as a flake input and uses `provable.lib`.
 
 | Helper | Gives |

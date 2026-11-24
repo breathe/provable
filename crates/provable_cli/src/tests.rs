@@ -2229,3 +2229,125 @@ fn real_nix_another_project_declares_its_checks_with_provables_lib() {
         "{error}"
     );
 }
+
+/// Copy the directory `from` into `to`, which exists, dotfiles included.
+fn copy_tree(from: &Path, to: &Path) {
+    for entry in fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let target = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            fs::create_dir(&target).unwrap();
+            copy_tree(&entry.path(), &target);
+        } else {
+            fs::copy(entry.path(), &target).unwrap();
+        }
+    }
+}
+
+/// Real Nix: a project made from provable's cargo template is checked, committed and admitted
+/// by the gate from its first commit. Its `provable` input is a local stand-in for a published
+/// provable: the real Nix helpers and a placeholder package, which the checks never build.
+#[test]
+fn real_nix_a_project_from_the_template_is_checked_and_admitted() {
+    let nixpkgs = std::env::var("PROVABLE_TEST_NIXPKGS")
+        .expect("PROVABLE_TEST_NIXPKGS names a nixpkgs source; the development shell sets it");
+    let repository = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
+        .unwrap();
+    let system = NixCli.system().unwrap();
+
+    let stand_in = tempfile::tempdir().unwrap();
+    fs::create_dir(stand_in.path().join("nix")).unwrap();
+    fs::copy(repository.join("nix/lib.nix"), stand_in.path().join("nix/lib.nix")).unwrap();
+    fs::write(
+        stand_in.path().join("flake.nix"),
+        format!(
+            r#"{{
+  inputs.nixpkgs.url = "path:{nixpkgs}";
+  outputs = {{ self, nixpkgs }}: {{
+    lib = import ./nix/lib.nix {{ lib = nixpkgs.lib; }};
+    packages.{system:?}.provable = builtins.derivation {{
+      name = "provable-stand-in"; system = {system:?}; builder = "builtin:buildenv";
+      derivations = [ ]; manifest = builtins.toFile "manifest" "";
+    }};
+  }};
+}}
+"#
+        ),
+    )
+    .unwrap();
+    run_in(stand_in.path(), "nix", &["flake", "lock"]);
+
+    let project = tempfile::tempdir().unwrap();
+    copy_tree(&repository.join("templates/cargo"), project.path());
+    let flake = fs::read_to_string(project.path().join("flake.nix")).unwrap();
+    let flake = flake
+        .replace(
+            r#"provable.url = "github:OWNER/provable";"#,
+            &format!(r#"provable.url = "path:{}";"#, stand_in.path().display()),
+        )
+        .replace("mainSystems = systems;", &format!("mainSystems = [ {system:?} ];"));
+    fs::write(project.path().join("flake.nix"), flake).unwrap();
+    let hook = fs::read_to_string(project.path().join(".claude/settings.json")).unwrap();
+    assert!(hook.contains("provable#provable -- shell-env"), "{hook}");
+
+    let git = |args: &[&str]| run_in(project.path(), "git", args);
+    git(&["init", "-q"]);
+    git(&["add", "-A"]);
+    run_in(
+        project.path(),
+        "nix",
+        &[
+            "flake",
+            "lock",
+            "--override-input",
+            "nixpkgs",
+            &format!("path:{nixpkgs}"),
+        ],
+    );
+    let state = tempfile::tempdir().unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    let checked = check(
+        &NixCli,
+        &Options {
+            flake: project.path().into(),
+            state: state.path().into(),
+            only: vec![],
+            cache: CacheConfig {
+                root: cache.path().into(),
+                budget: None,
+                slot_limit: crate::cache::DEFAULT_SLOT_LIMIT,
+            },
+            interrupted: Default::default(),
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        states(&checked),
+        [("compile".into(), State::Succeeded), ("tests".into(), State::Succeeded)],
+        "{checked:#?}"
+    );
+    git(&["add", "-A"]);
+    git(&[
+        "-c",
+        "user.name=test",
+        "-c",
+        "user.email=test@example.invalid",
+        "commit",
+        "-qm",
+        "from the template",
+    ]);
+    let gated = crate::gate::gate(
+        &NixCli,
+        &crate::gate::GateOptions {
+            flake: project.path().into(),
+            state: state.path().into(),
+            target: "main".into(),
+            commit: None,
+            cache: Default::default(),
+        },
+    )
+    .unwrap();
+    assert!(gated.admission.admitted, "{:#?}", gated.admission);
+}

@@ -18,8 +18,20 @@ and its crate table says what exists.
 ## In your project
 
 provable judges any flake: the one in the current folder, or `--flake DIR`. A project
-declares its checks in its own `flake.nix`, and its records go to its own `.provable/`. The
-helpers in provable's `lib` declare common shapes; for a Cargo workspace:
+declares its checks in its own `flake.nix`, and its records go to its own `.provable/`.
+
+A new Cargo project starts from the template, checked and gated from its first commit:
+
+```bash
+nix flake init -t /path/to/provable#cargo
+```
+
+It writes the flake below, a crate with one test, `.gitignore`, `AGENTS.md`, and a
+`.claude/settings.json` whose session hook loads the development shell. The checks run in a
+toolchain shell without provable in it, so a new provable does not run every check again;
+`mainSystems` names the systems a commit must have passed on.
+
+The helpers in provable's `lib` declare common shapes; for a Cargo workspace:
 
 ```nix
 {
