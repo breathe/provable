@@ -12,6 +12,7 @@ fn inputs(check: &str, command: &[&str], inputs: &str) -> KeyInputs {
         command: command.iter().map(|s| s.to_string()).collect(),
         inputs: inputs.into(),
         shell: None,
+        runner: 1,
     }
 }
 
@@ -22,6 +23,9 @@ fn pass(key_inputs: KeyInputs, store: &str, at: &str) -> Pass {
         run: "r".into(),
         step_record: "runs/r/steps/01_unit.json".into(),
         at: at.into(),
+        inputs_manifest: format!("manifests/{}.json", "0".repeat(64)),
+        source: None,
+        provable: "/nix/store/eee-provable/bin/provable".into(),
     }
 }
 
@@ -33,21 +37,22 @@ fn the_key_moves_with_each_bound_field_and_only_store_paths_are_keyed() {
     assert_eq!(base.key(STORE).unwrap(), key, "the same inputs give the same key");
 
     let mut moved = vec![];
-    for change in 0..5 {
+    for change in 0..6 {
         let mut other = base.clone();
         match change {
             0 => other.check = "lint".into(),
             1 => other.system = "aarch64-darwin".into(),
             2 => other.command.push("--slow".into()),
             3 => other.inputs = "/nix/store/ccc-src".into(),
-            _ => other.shell = Some("/nix/store/ddd-shell".into()),
+            4 => other.shell = Some("/nix/store/ddd-shell".into()),
+            _ => other.runner = 2,
         }
         moved.push(other.key(STORE).unwrap());
     }
     moved.push(key);
     moved.sort();
     moved.dedup();
-    assert_eq!(moved.len(), 6, "each field moves the key");
+    assert_eq!(moved.len(), 7, "each field moves the key");
 
     // A bare program name is keyed only with a shell, and the shell must be in the store.
     let mut bare = inputs("unit", &["cargo", "test"], "/nix/store/bbb-src");
@@ -101,7 +106,7 @@ fn write(root: &Path, files: &[(&str, &str)]) {
 }
 
 #[test]
-fn a_miss_names_the_fields_that_moved_and_the_files_that_changed() {
+fn a_miss_names_the_fields_that_moved_and_the_files_that_changed_from_records_alone() {
     // The "store" is a temporary directory, so input trees are real directories in it.
     let store_dir = tempfile::tempdir().unwrap();
     let store_root = store_dir.path().to_str().unwrap();
@@ -110,79 +115,129 @@ fn a_miss_names_the_fields_that_moved_and_the_files_that_changed() {
 
     let old_src = store_dir.path().join("old-src");
     let new_src = store_dir.path().join("new-src");
-    write(&old_src, &[("a.rs", "a"), ("b.rs", "b"), ("dir/c.rs", "c")]);
-    write(&new_src, &[("a.rs", "a"), ("b.rs", "B"), ("dir/d.rs", "d")]);
+    write(
+        &old_src,
+        &[("a.rs", "a"), ("b.rs", "b"), ("dir/c.rs", "c"), ("x.sh", "x")],
+    );
+    write(
+        &new_src,
+        &[("a.rs", "a"), ("b.rs", "B"), ("dir/d.rs", "d"), ("x.sh", "x")],
+    );
+    // A changed executable bit is a changed file.
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(new_src.join("x.sh"), fs::Permissions::from_mode(0o755)).unwrap();
     let program = format!("{store_root}/run/bin/t");
+    let old_manifest = Manifest::of(&old_src).unwrap();
+    let new_manifest = Manifest::of(&new_src).unwrap();
+    let source = |revision: &str, dirty| Source {
+        revision: revision.into(),
+        dirty,
+    };
 
     let now = inputs("unit", &[&program], new_src.to_str().unwrap());
-    assert_eq!(explain(&records, &now).unwrap(), Reuse::FirstRun);
+    assert_eq!(explain(&records, &now, &new_manifest).unwrap(), Reuse::FirstRun);
 
-    // Two earlier passes; the newer one is compared with.
-    let older = pass(
-        inputs("unit", &[&program, "--old"], old_src.to_str().unwrap()),
-        store_root,
-        "2026-01-01T00:00:00.000Z",
+    // Two earlier passes; the newer one is compared with. Both trees share one manifest
+    // record, stored once.
+    let manifest_name = record_manifest(&records, &old_manifest).unwrap();
+    assert_eq!(record_manifest(&records, &old_manifest).unwrap(), manifest_name);
+    let with = |mut p: Pass, s: Option<Source>| {
+        p.inputs_manifest = manifest_name.to_string();
+        p.source = s;
+        p
+    };
+    let older = with(
+        pass(
+            inputs("unit", &[&program, "--old"], old_src.to_str().unwrap()),
+            store_root,
+            "2026-01-01T00:00:00.000Z",
+        ),
+        None,
     );
-    let newer = pass(
-        inputs("unit", &[&program], old_src.to_str().unwrap()),
-        store_root,
-        "2026-01-02T00:00:00.000Z",
+    let earlier_source = source("1111111111111111111111111111111111111111", true);
+    let newer = with(
+        pass(
+            inputs("unit", &[&program], old_src.to_str().unwrap()),
+            store_root,
+            "2026-01-02T00:00:00.000Z",
+        ),
+        Some(earlier_source.clone()),
     );
-    let other_check = pass(
-        inputs("lint", &[&program], new_src.to_str().unwrap()),
-        store_root,
-        "2026-01-03T00:00:00.000Z",
+    let other_check = with(
+        pass(
+            inputs("lint", &[&program], new_src.to_str().unwrap()),
+            store_root,
+            "2026-01-03T00:00:00.000Z",
+        ),
+        None,
     );
     for p in [&older, &newer, &other_check] {
         record_pass(&records, p).unwrap();
     }
 
-    let reuse = explain(&records, &now).unwrap();
+    // The earlier tree is gone (collected, or the pass came from another machine): the
+    // files are still named, from the manifests.
+    fs::remove_dir_all(&old_src).unwrap();
+    let reuse = explain(&records, &now, &new_manifest).unwrap();
     assert_eq!(
         reuse,
         Reuse::Miss {
             compared_with: pass_name(&newer.key).to_string(),
             changed: vec!["inputs"],
-            files: Some(FileChanges::Compared {
+            files: Some(FileChanges {
                 added: vec!["dir/d.rs".into()],
                 removed: vec!["dir/c.rs".into()],
-                changed: vec!["b.rs".into()],
+                changed: vec!["b.rs".into(), "x.sh".into()],
                 omitted: 0,
             }),
+            earlier_source: Some(earlier_source),
         }
     );
     assert_eq!(
         reuse.summary(),
-        "ran: inputs changed (3 files: +dir/d.rs -dir/c.rs ~b.rs)"
+        "ran: inputs changed since 111111111111 with uncommitted changes \
+         (4 files: +dir/d.rs -dir/c.rs ~b.rs ~x.sh)"
     );
 
-    // A changed command and system are named; collected earlier inputs are said to be gone.
-    fs::remove_dir_all(&old_src).unwrap();
+    // A changed command, system and runner are named.
     let mut moved = now.clone();
     moved.system = "aarch64-darwin".into();
     moved.command.push("--new".into());
-    let Reuse::Miss { changed, files, .. } = explain(&records, &moved).unwrap() else {
+    moved.runner = 2;
+    let Reuse::Miss { changed, .. } = explain(&records, &moved, &new_manifest).unwrap() else {
         panic!("a miss")
     };
-    assert_eq!(changed, ["system", "command", "inputs"]);
-    assert!(matches!(files, Some(FileChanges::EarlierCollected { .. })));
+    assert_eq!(changed, ["system", "command", "inputs", "runner"]);
 
     // A changed shell is named, and a pass an earlier provable wrote (an older schema) is
     // neither an error nor compared with.
     let mut shelled = inputs("unit", &[&program], old_src.to_str().unwrap());
     shelled.shell = Some(format!("{store_root}/shell"));
-    let Reuse::Miss { changed, .. } = explain(&records, &shelled).unwrap() else {
+    let Reuse::Miss { changed, .. } = explain(&records, &shelled, &old_manifest).unwrap() else {
         panic!("a miss")
     };
     assert_eq!(changed, ["shell"]);
     let old_schema = String::from_utf8(provable_records::encode(&older).unwrap())
         .unwrap()
-        .replace("provable.pass.v2", "provable.pass.v1");
+        .replace("provable.pass.v3", "provable.pass.v2");
     records
         .create(
             &provable_records::Name::new(format!("verdicts/{}.json", "0".repeat(64))).unwrap(),
             old_schema.as_bytes(),
         )
         .unwrap();
-    assert!(matches!(explain(&records, &shelled).unwrap(), Reuse::Miss { .. }));
+    assert!(matches!(
+        explain(&records, &shelled, &old_manifest).unwrap(),
+        Reuse::Miss { .. }
+    ));
+
+    // A pass naming a manifest that is not stored is an error, not a quieter explanation.
+    let lost = pass(
+        inputs("gone", &[&program], old_src.to_str().unwrap()),
+        store_root,
+        "2026-01-04T00:00:00.000Z",
+    );
+    record_pass(&records, &lost).unwrap();
+    let gone = inputs("gone", &[&program], new_src.to_str().unwrap());
+    assert!(explain(&records, &gone, &new_manifest).is_err());
 }

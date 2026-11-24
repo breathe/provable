@@ -15,7 +15,9 @@ use crate::shell::{ShellEnv, ShellError};
 use provable_records::{DirectoryStore, Name, Store};
 use provable_steps::{ActsAs, Cause, Kind, Process, State, StepRecord, timestamp};
 use provable_supervise::{Limits, Reason, Supervision};
-use provable_verdict::{KeyInputs, Pass, Reuse, explain, find_pass, pass_name, record_pass};
+use provable_verdict::{
+    KeyInputs, Manifest, Pass, Reuse, Source, explain, find_pass, pass_name, record_manifest, record_pass,
+};
 use serde::Serialize;
 use serde_json::json;
 use std::collections::BTreeMap;
@@ -27,6 +29,11 @@ use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime};
+
+/// The runner contract, part of every check's key. Raise it when something a check can
+/// observe changes: its environment, its working directory, how its program is found. A
+/// pass made under another contract is then not reused.
+pub const RUNNER: u32 = 1;
 
 pub struct Options {
     pub flake: PathBuf,
@@ -145,6 +152,18 @@ pub fn check(nix: &dyn Nix, options: &Options) -> Result<Report, String> {
     let evaluation = Instant::now();
     let system = nix.system()?;
     let mut specs = nix.checks(&options.flake, &system)?;
+    // The commit the flake is at, read just after the evaluation: evidence for explain, never
+    // part of a key.
+    let resolved = nix.resolve(&options.flake)?;
+    let source = resolved.head.map(|revision| Source {
+        revision,
+        dirty: resolved.dirty,
+    });
+    let provable = std::env::current_exe()
+        .and_then(|path| path.canonicalize())
+        .map_err(|e| format!("provable's own executable cannot be named: {e}"))?
+        .display()
+        .to_string();
     let evaluated = evaluation.elapsed().as_secs_f64();
     // Roots are named by the flake's absolute path, so a relative --flake names the same ones.
     let flake_dir = options.flake.canonicalize().unwrap_or_else(|_| options.flake.clone());
@@ -203,6 +222,8 @@ pub fn check(nix: &dyn Nix, options: &Options) -> Result<Report, String> {
             &run,
             &run_dir,
             &system,
+            source.as_ref(),
+            &provable,
             position,
             spec,
             &record_name,
@@ -244,6 +265,8 @@ fn one(
     run: &str,
     run_dir: &Path,
     system: &str,
+    source: Option<&Source>,
+    provable: &str,
     position: u32,
     spec: &Spec,
     record_name: &Name,
@@ -293,12 +316,18 @@ fn one(
         Err(error) => held["expire_error"] = error.to_string().into(),
     }
     record.output.insert("roots".into(), held);
+    if let Some(source) = source {
+        record
+            .output
+            .insert("source".into(), serde_json::to_value(source).expect("plain data"));
+    }
     let key_inputs = KeyInputs {
         check: spec.name.clone(),
         system: system.into(),
         command: spec.command.clone(),
         inputs: spec.inputs.clone(),
         shell: spec.shell.as_ref().map(|s| s.path.clone()),
+        runner: RUNNER,
     };
     let looked_up = Instant::now();
     let key = match key_inputs.key(nix.store()) {
@@ -314,22 +343,8 @@ fn one(
     };
     record.key = Some(key.to_string());
 
-    let reuse = match find_pass(store, &key) {
-        Ok(Some(found)) => Reuse::Hit {
-            pass: pass_name(&key).to_string(),
-            run: found.run,
-        },
-        Ok(None) => match explain(store, &key_inputs) {
-            Ok(reuse) => reuse,
-            Err(error) => {
-                let summary = format!("the stored passes of {} cannot be read: {error}", spec.name);
-                return finish(
-                    record,
-                    State::Failed,
-                    cause("verdicts_unreadable", summary, json!({}), vec![]),
-                );
-            }
-        },
+    let found = match find_pass(store, &key) {
+        Ok(found) => found,
         Err(error) => {
             let summary = format!("the pass stored under {key} cannot be read: {error}");
             return finish(
@@ -343,14 +358,57 @@ fn one(
         phase: "key",
         seconds: looked_up.elapsed().as_secs_f64(),
     });
-    record
-        .output
-        .insert("reuse".into(), serde_json::to_value(&reuse).expect("plain data"));
-    record.output.insert("reuse_summary".into(), reuse.summary().into());
-    if let Reuse::Hit { pass, .. } = &reuse {
-        record.reused_from = Some(pass.clone());
+    let said = |record: &mut StepRecord, reuse: &Reuse| {
+        record
+            .output
+            .insert("reuse".into(), serde_json::to_value(reuse).expect("plain data"));
+        record.output.insert("reuse_summary".into(), reuse.summary().into());
+    };
+    if let Some(found) = found {
+        let pass = pass_name(&key).to_string();
+        said(
+            &mut record,
+            &Reuse::Hit {
+                pass: pass.clone(),
+                run: found.run,
+            },
+        );
+        record.reused_from = Some(pass);
         return finish(record, State::Reused, None);
     }
+
+    // The check will run. Its inputs are built first, since they may be a derivation's
+    // output; their manifest is what explain compares now and what the pass will record.
+    if let Err(refused) = realise(nix, spec, phases) {
+        return finish(
+            record,
+            State::Failed,
+            cause(refused.code, refused.summary, refused.details, vec![]),
+        );
+    }
+    let manifest = match phases.time("manifest", || Manifest::of(Path::new(&spec.inputs))) {
+        Ok(manifest) => manifest,
+        Err(error) => {
+            let summary = format!("the inputs of {} cannot be read: {error}", spec.name);
+            return finish(
+                record,
+                State::Failed,
+                cause("inputs_unreadable", summary, json!({ "inputs": spec.inputs }), vec![]),
+            );
+        }
+    };
+    let reuse = match phases.time("explain", || explain(store, &key_inputs, &manifest)) {
+        Ok(reuse) => reuse,
+        Err(error) => {
+            let summary = format!("the stored passes of {} cannot be read: {error}", spec.name);
+            return finish(
+                record,
+                State::Failed,
+                cause("verdicts_unreadable", summary, json!({}), vec![]),
+            );
+        }
+    };
+    said(&mut record, &reuse);
 
     if let Some(shell) = &spec.shell {
         record.output.insert("shell".into(), shell.path.clone().into());
@@ -442,25 +500,24 @@ fn one(
     if exit_code == Some(0) {
         // Scratch only; what is worth keeping is in the log and the record.
         let _ = fs::remove_dir_all(&scratch);
-        let pass = Pass {
-            key,
-            key_inputs,
-            run: run.into(),
-            step_record: record_name.to_string(),
-            at: timestamp(SystemTime::now()),
-        };
-        // The pass's inputs and programs are held, so explain can still compare against them
-        // after a garbage collection; the previous pass's are let go.
-        let link = format!("pass-{run}");
-        let paths: Vec<String> = std::iter::once(spec.inputs.clone())
-            .chain(spec.realise.iter().cloned())
-            .collect();
-        let roots_output = record.output.get_mut("roots").expect("set above");
-        match phases.time("hold", || roots::hold(nix, root, "pass-", &link, &paths)) {
-            Ok(()) => roots_output["pass"] = link.into(),
-            Err(error) => roots_output["pass_error"] = error.into(),
-        }
-        if let Err(error) = record_pass(store, &pass) {
+        // The manifest is stored before the pass that names it, so a pass never names a
+        // manifest that is not there.
+        let stored = record_manifest(store, &manifest).and_then(|inputs_manifest| {
+            record_pass(
+                store,
+                &Pass {
+                    key,
+                    key_inputs,
+                    run: run.into(),
+                    step_record: record_name.to_string(),
+                    at: timestamp(SystemTime::now()),
+                    inputs_manifest: inputs_manifest.to_string(),
+                    source: source.cloned(),
+                    provable: provable.into(),
+                },
+            )
+        });
+        if let Err(error) = stored {
             let summary = format!("{} passed but its pass was not stored: {error}", spec.name);
             return finish(
                 record,
@@ -520,8 +577,19 @@ pub struct Refused {
     pub details: serde_json::Value,
 }
 
-/// Build what `spec` runs, take its shell's variables, find `command`'s program and copy the
-/// inputs into `scratch`, which must not exist yet.
+/// Build or substitute what `spec` names: its inputs and the programs of its command.
+pub fn realise(nix: &dyn Nix, spec: &Spec, phases: &mut Phases) -> Result<(), Refused> {
+    phases
+        .time("realise", || nix.realise(&spec.realise))
+        .map_err(|error| Refused {
+            code: "realise_failed",
+            summary: format!("what {} runs could not be built", spec.name),
+            details: json!({ "error": error, "realise": spec.realise }),
+        })
+}
+
+/// Take `spec`'s shell's variables, find `command`'s program and copy the inputs into
+/// `scratch`, which must not exist yet. What the spec names is already built ([`realise`]).
 pub fn prepare(
     nix: &dyn Nix,
     spec: &Spec,
@@ -560,14 +628,6 @@ pub fn prepare(
             json!({ "cache_slot": slot, "cache": spec.cache }),
         ));
     }
-    phases.time("realise", || nix.realise(&spec.realise)).map_err(|error| {
-        refused(
-            "realise_failed",
-            format!("what {name} runs could not be built"),
-            json!({ "error": error, "realise": spec.realise }),
-        )
-    })?;
-
     let shell = match &spec.shell {
         None => None,
         Some(shell) => {

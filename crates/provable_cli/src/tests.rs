@@ -101,6 +101,7 @@ impl Nix for FakeNix {
         Ok(crate::nix::Resolved {
             reference: "git+file:///flake".into(),
             head: self.head.borrow().clone(),
+            dirty: false,
         })
     }
     fn checks_at(&self, reference: &str, _: &str) -> Result<Vec<Spec>, String> {
@@ -269,6 +270,8 @@ fn a_pass_is_reused_a_failure_runs_again_and_a_changed_input_is_named() {
     // The parent's environment is not passed to a check: the test runner sets this one here,
     // and the passing check requires it to be absent.
     assert!(std::env::var("CARGO_MANIFEST_DIR").is_ok());
+    let commit = "1".repeat(40);
+    *nix.head.borrow_mut() = Some(commit.clone());
 
     let first = check(&nix, &options).unwrap();
     assert_eq!(
@@ -299,6 +302,30 @@ fn a_pass_is_reused_a_failure_runs_again_and_a_changed_input_is_named() {
     assert_eq!(names.len(), 2);
     let stored: provable_steps::StepRecord = provable_records::read(&records, &names[1]).unwrap().unwrap();
     assert_eq!(stored, first.outcomes[1].record);
+    // The step names the commit it ran from. Its pass names that commit, the provable that
+    // ran it and the manifest of its inputs, which is stored.
+    assert_eq!(
+        stored.output["source"],
+        serde_json::json!({ "revision": commit, "dirty": false })
+    );
+    let stored_pass: serde_json::Value = serde_json::from_slice(
+        &fs::read(
+            state
+                .path()
+                .join(format!("verdicts/{}.json", stored.key.as_ref().unwrap())),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(stored_pass["schema"], "provable.pass.v3");
+    assert_eq!(stored_pass["key_inputs"]["runner"], crate::check::RUNNER);
+    assert_eq!(stored_pass["source"], stored.output["source"]);
+    assert!(
+        Path::new(stored_pass["provable"].as_str().unwrap()).is_file(),
+        "{stored_pass}"
+    );
+    let manifest = provable_verdict::read_manifest(&records, stored_pass["inputs_manifest"].as_str().unwrap()).unwrap();
+    assert_eq!(manifest.entries.keys().collect::<Vec<_>>(), [".", "a.txt"]);
 
     // Again: the pass is reused without running or realising; the failure runs again.
     nix.realised.borrow_mut().clear();
@@ -324,7 +351,11 @@ fn a_pass_is_reused_a_failure_runs_again_and_a_changed_input_is_named() {
     assert_eq!(states(&third), [("unit".into(), State::Succeeded)]);
     assert_eq!(
         third.outcomes[0].record.output["reuse_summary"],
-        "ran: inputs changed (1 file: ~a.txt)"
+        "ran: inputs changed since 111111111111 (1 file: ~a.txt)"
+    );
+    assert_eq!(
+        phase_names(&third.outcomes[0].record),
+        ["key", "realise", "manifest", "explain", "copy", "command"]
     );
 }
 
@@ -827,20 +858,20 @@ fn real_nix_runs_a_check_in_its_shell_and_refuses_a_shell_hook() {
     assert_eq!(hooked.code, "shell_hook_refused", "{hooked:#?}");
     assert_eq!(
         phase_names(answer),
-        ["key", "realise", "shell", "copy", "command", "hold"]
+        ["key", "realise", "manifest", "explain", "shell", "copy", "command"]
     );
     // A refused step is timed as far as it got.
-    assert_eq!(phase_names(&first.outcomes[1].record), ["key", "realise", "shell"]);
+    assert_eq!(
+        phase_names(&first.outcomes[1].record),
+        ["key", "realise", "manifest", "explain", "shell"]
+    );
 
-    // Nix itself names the check's shell environment and its passing inputs as held.
+    // Nix itself names the check's shell environment as held; a pass holds nothing.
     let flake_dir = flake.path().canonicalize().unwrap();
     let root = crate::roots::check_root(cache.path(), &flake_dir, "answer");
     let env = fs::canonicalize(root.join(crate::roots::SHELL_PROFILE)).unwrap();
     assert!(gc_roots(&env).contains(&root.display().to_string()), "{env:?}");
-    let pass = root.join(answer.output["roots"]["pass"].as_str().unwrap());
-    let inputs = fs::canonicalize(&pass).unwrap();
-    assert!(inputs.starts_with("/nix/store"), "{inputs:?}");
-    assert!(gc_roots(&inputs).contains(&pass.display().to_string()), "{inputs:?}");
+    assert_eq!(answer.output["roots"].get("pass"), None);
 
     let second = check(&NixCli, &options).unwrap();
     assert_eq!(states(&second)[0], ("answer".into(), State::Reused));
@@ -990,7 +1021,9 @@ fn a_cached_check_keeps_its_tree_and_folder_and_the_budget_evicts_old_slots() {
     // Each part of the step is timed, in the order it ran, and the run's evaluation is named.
     assert_eq!(
         phase_names(record),
-        ["key", "realise", "slot", "sync", "command", "evict", "hold"]
+        [
+            "key", "realise", "manifest", "explain", "slot", "sync", "command", "evict"
+        ]
     );
     assert!(record.output["evaluation_seconds"].as_f64().unwrap() >= 0.0);
     assert!(first.evaluated.is_some());
@@ -1255,11 +1288,11 @@ fn the_reference_names_every_option_variable_and_attribute() {
     assert!(nix.contains(".provable or {{ }}).targets or {{ }}"));
 }
 
-/// A pass holds its inputs and programs by a root, a newer pass replaces it, a failure leaves
-/// the last pass held, a reuse keeps the root in use, and roots unused past the TTL go, named
-/// in the step that removed them.
+/// A pass holds nothing in the Nix store: its inputs may be collected, and a later miss still
+/// names the files that changed, from the pass's manifest. A reuse keeps the check's root
+/// folder in use, and roots unused past the TTL go, named in the step that removed them.
 #[test]
-fn a_pass_holds_its_inputs_and_unused_roots_expire() {
+fn a_pass_holds_no_store_paths_and_unused_roots_expire() {
     let store = tempfile::tempdir().unwrap();
     let state = tempfile::tempdir().unwrap();
     let cache = tempfile::tempdir().unwrap();
@@ -1270,7 +1303,6 @@ fn a_pass_holds_its_inputs_and_unused_roots_expire() {
         dir
     };
     let pass = script(store.path(), "pass", "exit 0");
-    let fail = script(store.path(), "fail", "exit 1");
     let nix = FakeNix::new(store.path(), vec![spec("unit", &pass, &inputs(1))]);
     let options = Options {
         flake: PathBuf::from("."),
@@ -1285,37 +1317,15 @@ fn a_pass_holds_its_inputs_and_unused_roots_expire() {
     };
     let root = crate::roots::check_root(cache.path(), &PathBuf::from(".").canonicalize().unwrap(), "unit");
     let held = |report: &crate::check::Report| report.outcomes[0].record.output["roots"].clone();
-    let links = || {
-        let mut names: Vec<_> = fs::read_dir(&root)
-            .unwrap()
-            .map(|e| e.unwrap().file_name().into_string().unwrap())
-            .filter(|n| n.starts_with("pass-"))
-            .collect();
-        names.sort();
-        names
-    };
-    let target = |link: &str| fs::read_link(root.join(link)).unwrap();
 
     let first = check(&nix, &options).unwrap();
-    let link = format!("pass-{}", first.run);
-    assert_eq!(held(&first)["pass"], link.as_str(), "{first:#?}");
-    assert_eq!(links(), [link.clone(), format!("{link}-1")]);
-    assert_eq!(target(&link), store.path().join("src1"));
-    assert_eq!(target(&format!("{link}-1")), PathBuf::from(format!("{pass}.drv")));
-
-    // New inputs pass: the newer pass is held and the older let go.
-    *nix.specs.borrow_mut() = vec![spec("unit", &pass, &inputs(2))];
-    let second = check(&nix, &options).unwrap();
-    let link = format!("pass-{}", second.run);
-    assert_eq!(links(), [link.clone(), format!("{link}-1")]);
-    assert_eq!(target(&link), store.path().join("src2"));
-
-    // A failure holds nothing new: the last pass stays held.
-    *nix.specs.borrow_mut() = vec![spec("unit", &fail, &inputs(3))];
-    let failed = check(&nix, &options).unwrap();
-    assert_eq!(states(&failed), [("unit".into(), State::Failed)]);
-    assert_eq!(held(&failed).get("pass"), None);
-    assert_eq!(target(&link), store.path().join("src2"));
+    assert_eq!(states(&first), [("unit".into(), State::Succeeded)], "{first:#?}");
+    assert_eq!(held(&first)["root"], root.display().to_string().as_str());
+    let links: Vec<_> = fs::read_dir(&root)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    assert_eq!(links, ["used"], "a pass holds no store path");
 
     // A root unused past the TTL is removed and named; one in use is kept even when its
     // last use was long ago, because using it marks it now.
@@ -1335,7 +1345,6 @@ fn a_pass_holds_its_inputs_and_unused_roots_expire() {
     age(&stale);
     age(&root);
     fs::create_dir_all(cache.path().join("roots/not_ours")).unwrap();
-    *nix.specs.borrow_mut() = vec![spec("unit", &pass, &store.path().join("src2"))];
     let reused = check(&nix, &options).unwrap();
     assert_eq!(states(&reused), [("unit".into(), State::Reused)]);
     let expired = held(&reused)["expired"].clone();
@@ -1344,13 +1353,18 @@ fn a_pass_holds_its_inputs_and_unused_roots_expire() {
     assert!(!stale.exists());
     assert!(root.exists() && cache.path().join("roots/not_ours").exists());
 
-    // What a collection leaves: the held pass's inputs, and not the older ones.
+    // A collection takes the passing inputs. New inputs then miss, and the files that
+    // changed are still named, from the earlier pass's manifest.
     let removed = collect(store.path(), cache.path());
-    assert!(
-        removed.contains(&"src1".to_owned()) && removed.contains(&"src3".to_owned()),
-        "{removed:?}"
+    assert!(removed.contains(&"src1".to_owned()), "{removed:?}");
+    let pass = script(store.path(), "pass", "exit 0");
+    *nix.specs.borrow_mut() = vec![spec("unit", &pass, &inputs(2))];
+    let after = check(&nix, &options).unwrap();
+    assert_eq!(states(&after), [("unit".into(), State::Succeeded)], "{after:#?}");
+    assert_eq!(
+        after.outcomes[0].record.output["reuse_summary"],
+        "ran: inputs changed (1 file: ~a.txt)"
     );
-    assert!(store.path().join("src2/a.txt").exists());
 }
 
 /// A build entry in the fake store: its derivation, one output, and the same derivation

@@ -7,15 +7,18 @@
 //! reads, through Nix, rather than through a list of files someone keeps. A bare program
 //! name is allowed only with a shell, whose `PATH` (bound by the shell's path) resolves it.
 //!
-//! When a check passes, a [`Pass`] is created under its key (`verdicts/<key>.json`). A later
-//! run with the same key reuses the pass instead of running the check. When the key misses,
-//! [`explain`] compares it with the newest pass of the same check and names what moved it:
-//! the system, the command, the inputs or the shell, and, for the inputs, the files that
-//! changed.
+//! When a check passes, a [`Pass`] is created under its key (`verdicts/<key>.json`), naming
+//! the [`Manifest`] of its inputs, the source revision it was run from and the provable that
+//! ran it. A later run with the same key reuses the pass instead of running the check. When
+//! the key misses, [`explain`] compares it with the newest pass of the same check and names
+//! what moved it: the system, the command, the inputs, the shell or the runner, and, for the
+//! inputs, the files that changed, from the two manifests alone.
 
 mod explain;
+mod manifest;
 
-pub use explain::{FileChanges, Reuse, explain};
+pub use explain::{FILE_LIMIT, FileChanges, Reuse, explain};
+pub use manifest::{Entry, Manifest, read_manifest, record_manifest};
 
 use provable_records::{Created, Name, Schema, Store};
 use serde::{Deserialize, Serialize};
@@ -34,10 +37,14 @@ pub struct KeyInputs {
     pub inputs: String,
     /// The store path of the development shell the check runs in, if any.
     pub shell: Option<String>,
+    /// The runner contract: a number provable raises when something a check can observe
+    /// changes (its environment, its working directory, how its program is found), so a
+    /// pass made under an older contract is not reused.
+    pub runner: u32,
 }
 
 impl Schema for KeyInputs {
-    const SCHEMA: &'static str = "provable.key.v2";
+    const SCHEMA: &'static str = "provable.key.v3";
 }
 
 /// A check's key: the SHA-256 of its [`KeyInputs`]' canonical record, in lower-case hex.
@@ -119,10 +126,25 @@ pub struct Pass {
     pub step_record: String,
     /// When the check passed, as `provable_steps::timestamp` writes it.
     pub at: String,
+    /// The name of the inputs' [`Manifest`] in the store.
+    pub inputs_manifest: String,
+    /// The commit the flake was evaluated from, when its source is a Git repository.
+    pub source: Option<Source>,
+    /// The provable that ran the check: its executable's path, as evidence. The key holds
+    /// the runner contract, not this.
+    pub provable: String,
 }
 
 impl Schema for Pass {
-    const SCHEMA: &'static str = "provable.pass.v2";
+    const SCHEMA: &'static str = "provable.pass.v3";
+}
+
+/// The commit a flake was evaluated from.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Source {
+    pub revision: String,
+    /// Whether the tree differed from that commit: its contents are then in no commit.
+    pub dirty: bool,
 }
 
 /// Whether `error` is a record of an earlier pass schema, which an earlier provable wrote.
@@ -134,7 +156,7 @@ fn earlier_pass_schema(error: &provable_records::Error) -> bool {
             .trim_matches('"')
             .strip_prefix("provable.pass.v")
             .and_then(|v| v.parse::<u32>().ok())
-            .is_some_and(|v| v < 2),
+            .is_some_and(|v| v < 3),
         _ => false,
     }
 }

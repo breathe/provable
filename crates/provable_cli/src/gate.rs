@@ -14,10 +14,10 @@ use crate::check::run_id;
 use crate::nix::{CacheOverride, Nix, at_commit};
 use provable_records::{DirectoryStore, Name, Schema};
 use provable_steps::timestamp;
-use provable_verdict::{KeyInputs, Reuse, explain, find_pass, pass_name};
+use provable_verdict::{KeyInputs, Manifest, Reuse, explain, find_pass, pass_name};
 use serde::Serialize;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 pub struct GateOptions {
@@ -144,6 +144,7 @@ pub fn gate(nix: &dyn Nix, options: &GateOptions) -> Result<GateReport, String> 
                 command: spec.command.clone(),
                 inputs: spec.inputs.clone(),
                 shell: spec.shell.as_ref().map(|s| s.path.clone()),
+                runner: crate::check::RUNNER,
             };
             let key = match key_inputs.key(nix.store()) {
                 Ok(key) => key,
@@ -159,14 +160,22 @@ pub fn gate(nix: &dyn Nix, options: &GateOptions) -> Result<GateReport, String> 
                     requirement.evidence = Some(format!("{} (run {})", pass_name(&key), pass.run));
                 }
                 Ok(None) => {
-                    requirement.why = Some(match explain(&store, &key_inputs) {
+                    // The gate builds nothing, so inputs that are a derivation's output may
+                    // not be in the store to compare.
+                    let explained = Manifest::of(Path::new(&spec.inputs))
+                        .map_err(|error| format!("its inputs {} cannot be read: {error}", spec.inputs))
+                        .and_then(|manifest| {
+                            explain(&store, &key_inputs, &manifest)
+                                .map_err(|error| format!("earlier passes unreadable: {error}"))
+                        });
+                    requirement.why = Some(match explained {
                         Ok(Reuse::FirstRun) => "no pass: it has never passed".into(),
                         Ok(reuse) => {
                             let summary = reuse.summary();
                             let since = summary.strip_prefix("ran: ").unwrap_or(&summary);
                             format!("no pass as it is at this commit; since its last pass, {since}")
                         }
-                        Err(error) => format!("no pass under its key {key}; earlier passes unreadable: {error}"),
+                        Err(error) => format!("no pass under its key {key}; {error}"),
                     });
                 }
                 Err(error) => requirement.why = Some(format!("its pass cannot be read: {error}")),

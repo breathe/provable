@@ -52,13 +52,15 @@ pub fn prepare_run(nix: &dyn Nix, options: &RunOptions) -> Result<Prepared, Stri
     let flake = options.flake.canonicalize().unwrap_or_else(|_| options.flake.clone());
     let root = crate::roots::check_root(&options.cache.root, &flake, &spec.name);
     let mut phases = crate::check::Phases::default();
-    prepare(nix, spec, command, &scratch, &options.cache, &root, &mut phases).map_err(|refused| {
-        let details = match refused.details {
-            serde_json::Value::Object(map) if !map.is_empty() => format!(" {}", serde_json::Value::Object(map)),
-            _ => String::new(),
-        };
-        format!("{} ({}){details}", refused.summary, refused.code)
-    })
+    crate::check::realise(nix, spec, &mut phases)
+        .and_then(|()| prepare(nix, spec, command, &scratch, &options.cache, &root, &mut phases))
+        .map_err(|refused| {
+            let details = match refused.details {
+                serde_json::Value::Object(map) if !map.is_empty() => format!(" {}", serde_json::Value::Object(map)),
+                _ => String::new(),
+            };
+            format!("{} ({}){details}", refused.summary, refused.code)
+        })
 }
 
 /// Start `prepared` with the terminal attached and wait for it.

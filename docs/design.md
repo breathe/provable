@@ -165,18 +165,19 @@ provable.checks.${system}.tests = {
 `provable check [--flake DIR] [--state DIR] [CHECK ...]` runs the checks in name order, one
 step each:
 - The key binds the check's name, the system, every word of the command, the inputs' store
-  path and the shell's. A pass under the key is `Reused` without building or running
-  anything.
+  path, the shell's and the runner contract (see Which provable ran a check). A pass under
+  the key is `Reused` without building or running anything.
 - Otherwise the step record's `output.reuse` says why it ran: no earlier pass, or which key
-  fields differ from the newest pass of the same check and, for the inputs, which files.
+  fields differ from the newest pass of the same check and, for the inputs, which files and
+  since which commit (see Explain from records).
 - The command runs in a writable copy of the inputs, inside a fresh scratch folder under
   the system temporary directory, never in a source tree. Its environment is the shell's
   variables (none without a shell), its cache variables, `HOME` (the scratch folder) and
   `TMPDIR` (inside it), and nothing else; with no shell there is no `PATH`. Its output goes to `logs/<name>.log`. Exit 0 stores a pass; anything else is
   `Failed` with `check_failed`, the exit code and the end of the log.
 - The step record times each part of the step in the order it ran (`output.phases`: the
-  key lookup, building what it runs, reading the shell, the inputs, the command, eviction,
-  holding roots) and names the run's evaluation, so a slow step says where its time went.
+  key lookup, building what it runs, the inputs' manifest, explain, reading the shell, the
+  inputs, the command, eviction) and names the run's evaluation, so a slow step says where its time went.
   Measured on provable with one file changed: evaluation 0.7 s, every phase but the
   command 0.3 s or less.
 - State lives in `<flake>/.provable` (ignored by Git): `verdicts/<key>.json` and
@@ -343,37 +344,40 @@ time T":
 Reading again on a schedule is the read run periodically: an unmoved head costs one
 request and reused passes.
 
-### Explain from records (not built yet)
+### Explain from records
 
-Explain today lists changed files by walking the earlier pass's inputs in the Nix store, so
-it works only while that store path exists: a pass root that could not be made, a root
-expired after 30 days, or a pass imported from another machine leaves it able to say only
-that the inputs changed. Explain should work from records alone:
+Explain works from records alone, never from the earlier pass's inputs in the Nix store:
+those may be collected, or the pass may come from another machine. The first two points
+are built; the rest are not.
 
-- *A manifest per pass.* A pass records its inputs' manifest (each file's path, SHA-256 and
-  executable bit, as explain already computes them), stored once under its own hash, so
-  passes of the same tree share it. Explain compares the earlier manifest with the current
-  tree's. Pass roots, which exist only so explain can read the old tree, are then
-  removed.
+- *A manifest per pass.* A pass names its inputs' manifest (each path, and for a file its
+  SHA-256 and executable bit, for a link its target), stored once under its own hash
+  (`manifests/<sha256>.json`), so passes of the same tree share it. Explain compares the
+  earlier manifest with the current tree's. A pass holds no store path: nothing has to
+  outlive it for explain to work. A pass that names a manifest that is not stored is an
+  error (`verdicts_unreadable`), not a quieter explanation.
 - *The revision.* A pass records the source's commit and whether the tree differed from
-  it. Explain then gives both revisions and the changed files, so a person or an agent
-  goes straight to `git diff <earlier> -- <files>`. When the earlier tree had uncommitted
-  changes, its contents are in no commit, and explain says so: the files are named, their
-  earlier contents are not available.
-- *Units, not only files.* Where the producer's outputs say which package holds which
-  files (Cargo's metadata, from the archive), explain maps changed files to packages, and
-  a family member to the reason it ran: "`provable-cli` ran again: its binary changed,
+  it; the step record names the commit it ran from (`output.source`), and a miss names the
+  earlier pass's. Explain then gives both revisions and the changed files, so a person or
+  an agent goes straight to `git diff <earlier> -- <files>`. When the earlier tree had
+  uncommitted changes, its contents are in no commit, and explain says so: the files are
+  named, their earlier contents are not available. The commit is evidence, never part of a
+  key.
+- *Units, not only files.* (Not built yet.) Where the producer's outputs say which package
+  holds which files (Cargo's metadata, from the archive), explain maps changed files to
+  packages, and a family member to the reason it ran: "`provable-cli` ran again: its binary changed,
   because `crates/provable_records/src/lib.rs` changed in package `provable-records`, on
   which it depends."
-- *The shell.* A pass records its shell's packages, so "shell changed" names what changed
-  ("rustc 1.90 → 1.91").
-- The same manifest is the record of every other kind of content: a fetched source, a
-  dataset pinned into the store, a dataset by reference (at the evidence level of its
+- *The shell.* (Not built yet.) A pass records its shell's packages, so "shell changed"
+  names what changed ("rustc 1.90 → 1.91").
+- (Not built yet.) The same manifest is the record of every other kind of content: a
+  fetched source, a dataset pinned into the store, a dataset by reference (at the evidence level of its
   listing), a read's observation, a check's outputs. Explain compares manifests whatever
   their origin.
 
-These change the pass record, so they are one schema version with the key changes above
-(consumed outputs, the runner version).
+The manifest, the revision and the runner contract are one schema version (`provable.key.v3`,
+`provable.pass.v3`); a pass of an earlier schema is neither reused nor compared with.
+Consumed outputs in the key will be the next.
 
 ### Checks keyed by what they consume (not built yet)
 
@@ -569,19 +573,20 @@ Pin what should change with the code (fixtures, models, datasets, schemas), into
 by default and by reference when the store cannot hold it; observe only what is live
 (deployments, services the project does not control).
 
-### Which provable ran a check (not built yet)
+### Which provable ran a check
 
 A project pins provable as a flake input and runs that pinned, prebuilt command; its own
-code never rebuilds provable. Today neither the key nor the pass names which provable ran
-the check, so after `nix flake update provable` a pass made by the old one is reused even
-if the new one runs checks differently (a changed environment rule, for example).
+code never rebuilds provable. After `nix flake update provable`, the new one may run
+checks differently (a changed environment rule, for example), so a pass says which
+provable made it and the key says under which rules.
 
-- Every pass records provable's store path, as evidence.
-- The key gains a runner contract version: a number provable bumps only when something a
+- Every pass records the path of the provable executable that ran it (its store path,
+  when installed from one), as evidence.
+- The key holds a runner contract version: a number provable raises only when something a
   check can observe changes (its environment, its working directory, how its command is
   found). Keying on the binary itself would void every pass on every rebuild of provable;
   keying on the contract follows the rule that a key holds what can change the result.
-- Both are a new key and pass schema, made with the consumed-outputs key above.
+  Explain names `runner` when it differs.
 
 ## Builds
 
@@ -765,7 +770,7 @@ it is itself recorded.
 | Logs | `logs/*.log` | Kept for N days or within a size budget. |
 | Scratch | a check's scratch folder | Removed on a pass. On a failure, kept until that check's next run or a time limit, within a size budget. |
 | Caches | a check's kept target folder and source tree (see Kept trees and caches), a Cargo registry | An explicit cache: slots unused for 7 days removed, a slot over its limit emptied, and the whole held to a budget relative to free space. Never part of a key, so it cannot change a result. |
-| Nix store | shells, inputs, runners, locks | provable never deletes store paths. It holds GC roots, with an expiry, only for what it needs (each loaded development shell, each check's shell and last passing inputs and programs, current locks), and leaves collection to Nix. |
+| Nix store | shells, inputs, runners, locks | provable never deletes store paths. It holds GC roots, with an expiry, only for what it needs (each loaded development shell, each check's shell, current locks), and leaves collection to Nix. |
 
 - **Budgets.** Enforced at the end of every run and by `provable gc`. Each removal is a step
   record naming what was removed and which rule removed it, so a missing directory can be
@@ -781,18 +786,15 @@ caches).
 Nix store roots are folders under `<cache>/roots/`, each with a `used` time:
 - `provable shell-env` holds the shell it prints as a Nix profile, one per flake and shell
   attribute; a newer shell replaces the older generation.
-- A check holds its shell the same way, and on a pass its inputs and the programs it ran,
-  replacing the previous pass's; a failure leaves the last pass held. A reused check marks
-  its root used.
+- A check holds its shell the same way. A pass holds nothing: explain reads its manifest,
+  not its inputs. A reused check marks its root used.
 - Each check removes root folders unused for 30 days and names them in its step record
   (`output.roots.expired`).
 - A shell is never used without its root: when the root cannot be made, the check fails
   with `shell_unrooted`, naming the root folder, and `shell-env` prints nothing and exits
   2. A shell read unrooted would work until a collection took its tools, which is a
-  failure that shows up later and somewhere else. A pass whose inputs cannot be held, or
-  an expiry that fails, is recorded (`output.roots.pass_error`, `expire_error`) and does
-  not change the result: the check did pass, and only explain's view of it may later be
-  collected.
+  failure that shows up later and somewhere else. An expiry that fails is recorded
+  (`output.roots.expire_error`) and does not change the result.
 
 - `provable build` holds the newest lock's outputs, one root folder per flake and system;
   a later commit's lock replaces the earlier one's links.

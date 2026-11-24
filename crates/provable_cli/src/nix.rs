@@ -216,6 +216,8 @@ pub struct Resolved {
     pub reference: String,
     /// The commit its repository's HEAD is at, for a Git repository.
     pub head: Option<String>,
+    /// Whether the working tree differs from that commit.
+    pub dirty: bool,
 }
 
 /// What a target requires, by system: `provable.targets.<name>`.
@@ -462,12 +464,15 @@ impl Nix for NixCli {
             .as_str()
             .ok_or(format!("the metadata of {} has no resolvedUrl", flake.display()))?
             .to_owned();
-        let head = metadata["revision"].as_str().map(str::to_owned).or_else(|| {
+        // Nix gives `revision` for a clean tree and `dirtyRevision` (`<commit>-dirty`) otherwise.
+        let clean = metadata["revision"].as_str().map(str::to_owned);
+        let dirty = clean.is_none() && metadata["dirtyRevision"].is_string();
+        let head = clean.or_else(|| {
             metadata["dirtyRevision"]
                 .as_str()
                 .map(|r| r.trim_end_matches("-dirty").to_owned())
         });
-        Ok(Resolved { reference, head })
+        Ok(Resolved { reference, head, dirty })
     }
 
     fn checks_at(&self, reference: &str, system: &str) -> Result<Vec<Spec>, String> {
