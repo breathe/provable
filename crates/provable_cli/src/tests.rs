@@ -2477,3 +2477,13 @@ fn the_newest_locks_outputs_are_held() {
     *nix.builds.borrow_mut() = Some(builds(Some("cafe"), vec![entry("app4", false)]));
     assert!(build(&nix, &options).unwrap().held.is_none());
 }
+
+/// Run ids are unique within a process, however fast runs follow each other.
+#[test]
+fn run_ids_are_unique_within_a_process() {
+    let now = std::time::SystemTime::now();
+    let ids: Vec<String> = (0..20).map(|_| crate::check::run_id(now)).collect();
+    let unique: std::collections::BTreeSet<&String> = ids.iter().collect();
+    assert_eq!(unique.len(), ids.len(), "{ids:?}");
+    assert!(ids.windows(2).all(|w| w[0] < w[1]), "{ids:?}");
+}

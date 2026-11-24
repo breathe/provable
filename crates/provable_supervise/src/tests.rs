@@ -117,13 +117,16 @@ fn a_program_that_cannot_start_is_an_error() {
     assert!(run(Command::new("/nonexistent/program"), Limits::default(), &never).is_err());
 }
 
-/// A job started with job control (`set -m`) is put in a process group of its own, as
-/// `cargo nextest` does with each test: it is followed out of the group and stopped.
+/// A process that moves itself into a process group of its own (`setpgid`), as `cargo nextest`
+/// does with each test, is followed out of the group and stopped. (Not the shell's `set -m`:
+/// some shells without a terminal leave background jobs in the group.)
 #[test]
 fn a_job_in_its_own_group_is_followed_and_stopped() {
     let dir = tempfile::tempdir().unwrap();
     let pid_file = dir.path().join("pid");
-    let script = format!("set -m; sleep 100 & echo $! > {pid_file:?}; sleep 100");
+    let script = format!(
+        r#"/usr/bin/perl -MPOSIX -e 'setpgid(0, 0); exec @ARGV' sleep 100 & echo $! > {pid_file:?}; sleep 100"#
+    );
     let never = AtomicBool::new(false);
     let ended = run(sh(&script), limits(Some(500), 1000), &never).unwrap();
     let job = pid_in(&pid_file);
@@ -131,7 +134,6 @@ fn a_job_in_its_own_group_is_followed_and_stopped() {
     assert!(ended.gone, "{ended:?}");
     if cfg!(target_os = "macos") {
         assert_eq!(ended.containment, Containment::Followed);
-        // Job control gives the foreground `sleep` a group of its own too.
         let found = ended.outside.iter().find(|o| o.pid == job);
         assert!(found.is_some_and(|o| !o.name.is_empty()), "{ended:?}");
         assert!(!exists(job), "the job {job} in its own group is gone");
@@ -183,9 +185,9 @@ fn a_daemon_that_calls_setsid_is_followed_and_stopped() {
 fn a_process_outside_the_group_that_ignores_term_is_killed() {
     let dir = tempfile::tempdir().unwrap();
     let pid_file = dir.path().join("pid");
-    // The leader exits only once the job's trap is in place.
+    // It ignores TERM and leaves the group before it says so; only then does the leader exit.
     let script = format!(
-        r#"set -m; /bin/sh -c "trap '' TERM; echo \$\$ > {pid_file:?}; exec sleep 100" & while [ ! -s {pid_file:?} ]; do :; done; exit 0"#
+        r#"/usr/bin/perl -MPOSIX -e '$SIG{{TERM}} = "IGNORE"; setpgid(0, 0); open F, ">", $ARGV[0]; print F $$; close F; exec "sleep", "100"' {pid_file:?} & while [ ! -s {pid_file:?} ]; do :; done; exit 0"#
     );
     let never = AtomicBool::new(false);
     let ended = run(sh(&script), limits(None, 300), &never).unwrap();
