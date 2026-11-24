@@ -290,6 +290,76 @@ Exit status of `provable check`: 0 when every check `Succeeded` or was `Reused`,
 otherwise, 2 when the checks could not be evaluated. `provable run` exits with the
 command's status.
 
+### Checks keyed by what they consume (not built yet)
+
+One rule decides when any check runs again: **a check's key is the content of what it
+consumes, and what it consumes is either source or another check's outputs.** Nothing else
+selects work: no list of files per check written by hand, no tests chosen from a diff, no
+matching by name. Each of those is either unsound (it reuses a pass whose inputs changed)
+or shaped differently in every project.
+
+Today the rule holds, but its unit is too coarse. `lib.cargo` gives `compile` and `tests`
+the whole workspace as inputs, so any file reruns every test; and the inputs are a fileset
+written by hand, which includes `docs/reference.md`, `nix` and `templates` only because
+some tests read them at run time.
+
+**The design.**
+- *Outputs.* A check may declare `outputs`: a folder its command fills. After a pass,
+  provable adds the folder to the Nix store; the store path is content-addressed, so the
+  same bytes give the same path. The pass records it.
+- *Consuming.* A check's `inputs` may name another check's outputs. The consumer runs after
+  the producer, and the producer's output store path is part of its inputs, so the key
+  rule is unchanged: one store path holding everything the check reads. Identical outputs
+  from a changed source reuse the consumer's pass (an early cutoff).
+- *Families.* A producer's outputs may hold a manifest of items; a consuming check then
+  stands for one step per item, named `<check>.<item>`, each keyed by its own item and
+  data. A target that requires the check requires every member at that commit.
+- *Data.* What an item reads at run time beyond its own bytes is declared once, next to the
+  code that reads it, and becomes part of that item's inputs. The item runs in a copy
+  holding only its bytes and its data, so a declaration that is too narrow fails, it does
+  not pass falsely.
+- *Explain* follows the chain: a member ran again because its item changed, because the
+  producer's inputs changed, in these files.
+- *The gate* still runs nothing: the producer's pass at the commit lists its outputs, from
+  which the members' keys follow, and their passes are read like any other.
+
+**For Cargo**, `lib.cargo` would make `compile` the producer and `tests` the family:
+- `compile` runs `cargo nextest archive` and outputs the archive of test binaries with its
+  list of binaries.
+- `tests.<binary>` runs one binary from the archive (`cargo nextest run --archive-file …
+  --workspace-remap <copy>`), keyed by that binary and its package's data.
+- A package declares its run-time data in its `Cargo.toml`
+  (`[package.metadata.provable] data = [ "../../nix", … ]`), which `lib.cargo` reads at
+  evaluation, so the data list sits beside the tests that read it.
+- An archive can also be tested on another machine of the same system, which is how a
+  compile on one machine and tests on another would share work.
+
+**Measured.** Rust test binaries are not stable under edits that change no behaviour: a
+comment added to `provable_records`, at its top or at its end, changed every test binary
+that depends on it, and left `provable_supervise`'s, which does not, byte for byte the
+same. So the cutoff falls along the crate graph, derived from the build rather than
+declared: an edit reruns the binaries whose crates depend on what changed, and an edit to
+data reruns only the binaries that declare it.
+
+**What it does not do.** When the crate under test changes, its tests run again, and that
+is correct. In provable, `provable_cli` depends on every other crate and holds the
+real-Nix tests that take 11 to 14 s, so for most code edits the loop is bounded by how fast
+those tests are, not by reuse. Making them faster is separate work.
+
+**Open questions.**
+- *A path compiled in.* `env!("CARGO_MANIFEST_DIR")` bakes the compile's tree into a
+  binary, and that tree is the kept one, which holds the whole workspace: a test reading
+  through it escapes its declared data. Tests should read the variable at run time, which
+  `--workspace-remap` is meant to set to the copy (to measure); whether provable can
+  also deny reads of the kept tree (Landlock on Linux, a sandbox profile on macOS) is not
+  settled.
+- *The record.* Naming consumed outputs in the key, so explain can say which, is a new
+  key schema; the same change lets a check name a derivation input such as crane's
+  `cargoArtifacts` (see Per-crate builds).
+- *Granularity.* A binary per family member is the unit Cargo gives without declaration;
+  a test inside a binary is finer, but its inputs are no different from its binary's, so
+  it would add steps without adding reuse.
+
 ## Builds
 
 The plan for `provable-build`. Built (see [docs/reference.md](reference.md)): `provable
