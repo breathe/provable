@@ -313,11 +313,21 @@ impl Nix for NixCli {
     }
 
     fn targets(&self, reference: &str) -> Result<BTreeMap<String, Target>, String> {
-        let attribute = format!("{reference}#provable");
-        let json = run(nix().args(["eval", "--json", "--option", "flake-registry", ""]).args([
-            &attribute,
-            "--apply",
-            "p: p.targets or { }",
+        // The attribute itself, by getFlake: `<flake>#provable` would find a package named
+        // provable first.
+        let expression = format!(
+            "((builtins.getFlake {}).provable or {{ }}).targets or {{ }}",
+            nix_string(reference)
+        );
+        let json = run(nix().args([
+            "eval",
+            "--json",
+            "--impure",
+            "--option",
+            "flake-registry",
+            "",
+            "--expr",
+            &expression,
         ]))?;
         serde_json::from_str(&json).map_err(|e| format!("the targets of {reference} evaluated to: {e}"))
     }

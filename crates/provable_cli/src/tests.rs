@@ -1167,7 +1167,7 @@ fn the_reference_names_every_option_variable_and_attribute() {
     let target = &nix[nix.find("pub struct Target").unwrap()..];
     let target = &target[..target.find('}').unwrap()];
     assert!(target.contains("pub checks:") && target.contains("pub builds:"));
-    assert!(nix.contains("p.targets or { }"));
+    assert!(nix.contains(".provable or {{ }}).targets or {{ }}"));
 }
 
 /// A pass holds its inputs and programs by a root, a newer pass replaces it, a failure leaves
@@ -1740,6 +1740,9 @@ fn real_nix_gate_admits_a_commit_from_work_done_before_it() {
       checks.{system:?} = [ "answer" ];
       builds.{system:?} = [ "greeting" ];
     }};
+    # A package named provable, as provable's own flake has: <flake>#provable finds it
+    # first, so the targets must be read from the attribute itself.
+    packages.{system:?}.provable = builtins.toFile "not-the-attribute" "";
   }};
 }}
 "#,
