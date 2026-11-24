@@ -115,9 +115,18 @@ impl Nix for FakeNix {
         self.evaluated_at.borrow_mut().push(reference.to_owned());
         self.builds.borrow().clone().ok_or("no builds".into())
     }
-    fn build(&self, installables: &[String], _: &Path) -> Result<(), String> {
+    fn build(&self, installables: &[String], _: &Path) -> Result<crate::nix::BuildLog, String> {
         self.built.borrow_mut().extend(installables.iter().cloned());
-        Ok(())
+        Ok(crate::nix::BuildLog {
+            built: installables
+                .iter()
+                .map(|i| crate::nix::Built {
+                    drv: i.trim_end_matches("^*").to_owned(),
+                    machine: None,
+                })
+                .collect(),
+            substituted: vec![],
+        })
     }
     fn cache_missing(&self, _: &str, paths: &[String]) -> Result<Vec<String>, String> {
         let cached = self.cached.borrow();
@@ -475,7 +484,8 @@ fn a_check_runs_in_its_shell_and_a_shell_hook_is_refused() {
         "tool",
         &format!(
             r#"echo ran >> {ran:?}
-test "$1" = arg && test "$GREETING" = hi && test -z "$LOCAL_ONLY$buildInputs$TZ$NIX_BUILD_TOP" \
+test "$1" = arg && test "$GREETING" = hi && test -z "$LOCAL_ONLY$buildInputs$TZ" \
+  && test "$NIX_BUILD_TOP" = "$TMPDIR" \
   && test "$HOME" -ef .. && test "$PATH" = {bin:?} && echo two > a.txt && echo ok"#
         ),
     );
@@ -618,7 +628,9 @@ fn shell_env_exports_the_shell_and_run_reproduces_a_check() {
     assert_eq!(
         lines,
         format!(
-            "export GREETING='it'\\''s'\nexport PATH='{}':\"$PATH\"\nexport PROVABLE_SHELL='{} {}#devShells.test-system.default'\n",
+            "export GREETING='it'\\''s'\nexport PATH='{}':\"$PATH\"\n\
+             export NIX_BUILD_TOP=\"${{NIX_BUILD_TOP:-${{TMPDIR:-/tmp}}}}\"\n\
+             export PROVABLE_SHELL='{} {}#devShells.test-system.default'\n",
             bin.display(),
             shell.path,
             flake_path.display()
@@ -1500,13 +1512,14 @@ fn real_nix_builds_pushes_reads_back_and_locks_a_commit() {
     in {{
       provable.binaryCache = {{ url = "file://{cache}"; publicKeys = [ "{public}" ]; }};
       provable.builds.{system:?} = {{
-        greeting = entry "greeting" "hello from a build entry";
+        greeting = entry "greeting" "hello from a build entry {nonce}";
         {stamped}
       }};
     }};
 }}
 "#,
-            cache = cache.path().display()
+            cache = cache.path().display(),
+            nonce = cache.path().file_name().unwrap().to_str().unwrap()
         )
     };
     let git = |args: &[&str]| run_in(repo.path(), "git", args);
@@ -1551,6 +1564,17 @@ fn real_nix_builds_pushes_reads_back_and_locks_a_commit() {
         .as_str()
         .unwrap()
         .to_owned();
+    // Nix's log says what it built and where: here, the entry, on this machine.
+    let built = &first.report.outcomes[0].record.output["built"];
+    let drv = first.report.outcomes[0].record.output["drv"].as_str().unwrap();
+    assert!(
+        built
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|b| b["drv"] == drv && b["machine"].is_null()),
+        "{built}"
+    );
     let hash = greeting.trim_start_matches("/nix/store/").split('-').next().unwrap();
     let narinfo = fs::read_to_string(cache.path().join(format!("{hash}.narinfo"))).unwrap();
     assert!(narinfo.contains("Sig: test-1:"), "{narinfo}");
@@ -2350,4 +2374,44 @@ fn real_nix_a_project_from_the_template_is_checked_and_admitted() {
     )
     .unwrap();
     assert!(gated.admission.admitted, "{:#?}", gated.admission);
+}
+
+/// Nix's machine-readable build log gives what was built and on which machine, what was
+/// fetched and from where, and the error messages; other lines are kept as messages.
+#[test]
+fn nix_build_logs_name_the_machine_that_built() {
+    let stderr = concat!(
+        r#"@nix {"action":"start","id":1,"level":3,"parent":0,"text":"building","type":105,"fields":["/nix/store/a-x.drv","",1,1]}"#,
+        "\n",
+        r#"@nix {"action":"start","id":2,"level":3,"parent":0,"text":"building","type":105,"fields":["/nix/store/b-y.drv","ssh-ng://builder",1,1]}"#,
+        "\n",
+        r#"@nix {"action":"start","id":3,"level":4,"parent":0,"text":"copying","type":108,"fields":["/nix/store/c-z","https://cache.example"]}"#,
+        "\n",
+        r#"@nix {"action":"msg","level":0,"msg":"error: builder failed"}"#,
+        "\n",
+        r#"@nix {"action":"msg","level":3,"msg":"chatter"}"#,
+        "\nwarning: plain text\n"
+    );
+    let (log, messages) = crate::nix::parse_build_log(stderr);
+    assert_eq!(
+        log.built,
+        [
+            crate::nix::Built {
+                drv: "/nix/store/a-x.drv".into(),
+                machine: None
+            },
+            crate::nix::Built {
+                drv: "/nix/store/b-y.drv".into(),
+                machine: Some("ssh-ng://builder".into())
+            },
+        ]
+    );
+    assert_eq!(
+        log.substituted,
+        [crate::nix::Substituted {
+            path: "/nix/store/c-z".into(),
+            from: "https://cache.example".into()
+        }]
+    );
+    assert_eq!(messages, ["error: builder failed", "warning: plain text"]);
 }

@@ -127,6 +127,62 @@ impl CacheOverride {
     }
 }
 
+/// What a build did, from Nix's machine-readable log: each derivation built and the machine
+/// that built it (`None`: this one), and each path fetched instead and where from.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
+pub struct BuildLog {
+    pub built: Vec<Built>,
+    pub substituted: Vec<Substituted>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct Built {
+    pub drv: String,
+    /// The builder machine Nix sent it to; `None` when this machine built it.
+    pub machine: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct Substituted {
+    pub path: String,
+    pub from: String,
+}
+
+/// Nix's `--log-format internal-json` on standard error: the builds (activity 105, fields
+/// [drv, machine, …]) and substitutions (activity 108, fields [path, store]) it started, and
+/// the messages, which are the error when it fails.
+pub fn parse_build_log(stderr: &str) -> (BuildLog, Vec<String>) {
+    let mut log = BuildLog::default();
+    let mut messages = vec![];
+    for line in stderr.lines() {
+        let Some(event) = line
+            .strip_prefix("@nix ")
+            .and_then(|json| serde_json::from_str::<serde_json::Value>(json).ok())
+        else {
+            if !line.trim().is_empty() {
+                messages.push(line.to_owned());
+            }
+            continue;
+        };
+        let field = |i: usize| event["fields"][i].as_str().unwrap_or_default().to_owned();
+        match (event["action"].as_str(), event["type"].as_u64()) {
+            (Some("start"), Some(105)) => log.built.push(Built {
+                drv: field(0),
+                machine: Some(field(1)).filter(|m| !m.is_empty()),
+            }),
+            (Some("start"), Some(108)) => log.substituted.push(Substituted {
+                path: field(0),
+                from: field(1),
+            }),
+            (Some("msg"), _) if event["level"].as_u64().is_some_and(|l| l <= 1) => {
+                messages.push(event["msg"].as_str().unwrap_or_default().to_owned());
+            }
+            _ => {}
+        }
+    }
+    (log, messages)
+}
+
 /// One declared build entry, `provable.builds.<system>.<name>`.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct Entry {
@@ -206,7 +262,7 @@ pub trait Nix {
     /// from one snapshot of its source: with its own revision and time, and with another.
     fn builds(&self, reference: &str, system: &str) -> Result<Builds, String>;
     /// Build `installables`, held by links starting at `link` while they are used.
-    fn build(&self, installables: &[String], link: &Path) -> Result<(), String>;
+    fn build(&self, installables: &[String], link: &Path) -> Result<BuildLog, String>;
     /// Which of `paths` the binary cache at `url` does not hold.
     fn cache_missing(&self, url: &str, paths: &[String]) -> Result<Vec<String>, String>;
     /// Copy `paths` and their closures to the binary cache at `url`, signing what it writes
@@ -462,8 +518,24 @@ impl Nix for NixCli {
         Ok(builds)
     }
 
-    fn build(&self, installables: &[String], link: &Path) -> Result<(), String> {
-        run(nix().args(["build", "--out-link"]).arg(link).args(installables)).map(|_| ())
+    fn build(&self, installables: &[String], link: &Path) -> Result<BuildLog, String> {
+        let mut command = nix();
+        command
+            .args(["build", "--log-format", "internal-json", "--out-link"])
+            .arg(link)
+            .args(installables);
+        let shown = format!("{command:?}");
+        let output = command.output().map_err(|e| format!("{shown}: {e}"))?;
+        let (log, messages) = parse_build_log(&String::from_utf8_lossy(&output.stderr));
+        if output.status.success() {
+            Ok(log)
+        } else {
+            Err(format!(
+                "{shown} exited with {}: {}",
+                output.status,
+                messages.join("\n")
+            ))
+        }
     }
 
     fn cache_missing(&self, url: &str, paths: &[String]) -> Result<Vec<String>, String> {

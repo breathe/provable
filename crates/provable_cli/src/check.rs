@@ -454,7 +454,7 @@ pub struct Kept {
 }
 
 /// What a check may not name as a cache: what provable itself sets.
-const RESERVED: &[&str] = &["HOME", "TMPDIR", "PATH"];
+const RESERVED: &[&str] = &["HOME", "TMPDIR", "PATH", "NIX_BUILD_TOP"];
 
 /// Why a check could not be prepared: a cause code, a summary and details.
 #[derive(Debug)]
@@ -615,6 +615,11 @@ pub fn prepare(
     };
     environment.insert("HOME".into(), scratch.display().to_string());
     environment.insert("TMPDIR".into(), tmp.display().to_string());
+    // A shell's compiler wrappers expect the build folder `nix develop` provides (Linux's
+    // gcc wrapper fails without it): the check's own temporary folder.
+    if spec.shell.is_some() {
+        environment.insert("NIX_BUILD_TOP".into(), tmp.display().to_string());
+    }
     Ok(Prepared {
         program,
         arguments: arguments.to_vec(),

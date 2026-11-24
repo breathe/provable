@@ -14,7 +14,7 @@ use crate::check::run_id;
 use crate::nix::{CacheOverride, Nix, at_commit};
 use provable_records::{DirectoryStore, Name, Schema};
 use provable_steps::timestamp;
-use provable_verdict::{KeyInputs, explain, find_pass, pass_name};
+use provable_verdict::{KeyInputs, Reuse, explain, find_pass, pass_name};
 use serde::Serialize;
 use std::fs;
 use std::path::PathBuf;
@@ -160,7 +160,12 @@ pub fn gate(nix: &dyn Nix, options: &GateOptions) -> Result<GateReport, String> 
                 }
                 Ok(None) => {
                     requirement.why = Some(match explain(&store, &key_inputs) {
-                        Ok(reuse) => format!("no pass under its key; {}", reuse.summary()),
+                        Ok(Reuse::FirstRun) => "no pass: it has never passed".into(),
+                        Ok(reuse) => {
+                            let summary = reuse.summary();
+                            let since = summary.strip_prefix("ran: ").unwrap_or(&summary);
+                            format!("no pass as it is at this commit; since its last pass, {since}")
+                        }
                         Err(error) => format!("no pass under its key {key}; earlier passes unreadable: {error}"),
                     });
                 }

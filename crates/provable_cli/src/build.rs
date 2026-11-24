@@ -282,13 +282,20 @@ fn one(
         );
     };
     let installables = vec![format!("{}^*", entry.drv)];
-    if let Err(error) = nix.build(&installables, &links.join(name)) {
-        let summary = format!("{name} could not be built");
-        return finish(
-            record,
-            State::Failed,
-            cause("build_failed", summary, json!({ "error": error }), vec![]),
-        );
+    match nix.build(&installables, &links.join(name)) {
+        // Which machine built each derivation, and what was fetched instead.
+        Ok(log) => {
+            record.output.insert("built".into(), json!(log.built));
+            record.output.insert("substituted".into(), json!(log.substituted));
+        }
+        Err(error) => {
+            let summary = format!("{name} could not be built");
+            return finish(
+                record,
+                State::Failed,
+                cause("build_failed", summary, json!({ "error": error }), vec![]),
+            );
+        }
     }
     if let Err(error) = nix.push(&cache.url, key, &outputs) {
         let summary = format!("{name} could not be pushed to {}", cache.url);

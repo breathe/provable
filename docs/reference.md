@@ -34,7 +34,8 @@ the signal when a signal ended it), or 2 when it could not start.
 ### `provable shell-env [--flake DIR] [--cache DIR] [SHELL]`
 
 Prints a development shell's variables as POSIX `export` lines, by the rule a check's
-environment uses, with `PATH` put before the caller's, and then `PROVABLE_SHELL`. `SHELL` is
+environment uses, with `PATH` put before the caller's, then `NIX_BUILD_TOP` (the session's own,
+else its `TMPDIR`, else `/tmp`, as compiler wrappers expect), and then `PROVABLE_SHELL`. `SHELL` is
 an attribute path in the flake, `devShells.<system>.default` by default. Before printing, it
 holds the shell's environment by a garbage-collection root under `--cache` (as for
 `check`); when the root cannot be made it warns on standard error and prints anyway. Exit
@@ -111,6 +112,7 @@ A check's command gets these and nothing else; with no shell there is no `PATH`.
 |---|---|
 | `HOME` | The check's scratch folder, so no file in the caller's home reaches it. |
 | `TMPDIR` | `tmp` inside the scratch folder. |
+| `NIX_BUILD_TOP` | With `shell`: the same folder as `TMPDIR`. A shell's compiler wrappers expect the build folder `nix develop` gives (Linux's gcc wrapper fails without it). |
 | the shell's variables | With `shell`: what `nix print-dev-env` reports as exported, upper case, and not one of `HOME`, `USER`, `LOGNAME`, `SHELL`, `TERM`, `PWD`, `OLDPWD`, `SHLVL`, `TZ`, `TMPDIR`, `TMP`, `TEMP`, `TEMPDIR`, `NIX_BUILD_TOP`, `NIX_LOG_FD`, `SOURCE_DATE_EPOCH`, `CONFIG_SHELL`. |
 | each `cache` variable | With `cache`: the kept folder for that name. |
 
@@ -158,7 +160,7 @@ not starting with `.`:
 | `<state>/verdicts/<key>.json` | `check` | A pass, created once under its key (`provable.pass.v2`). |
 | `<state>/runs/<run>/steps/NN_<check>.json` | `check` | One step record per check, reached or not (`provable.step.v1`). |
 | `<state>/runs/<run>/logs/<check>.log` | `check` | The command's standard output and error. |
-| `<state>/runs/<run>/steps/NN_<entry>.json` | `build` | One step record per build entry (`provable.step.v1`, kind `build`, keyed by its derivation). |
+| `<state>/runs/<run>/steps/NN_<entry>.json` | `build` | One step record per build entry (`provable.step.v1`, kind `build`, keyed by its derivation). When it builds, `output.built` lists each derivation Nix built and the machine that built it (`null`: this one), and `output.substituted` each path fetched instead and from where, read from Nix's machine-readable log. |
 | `<state>/admissions/<target>/<commit>/<run>.json` | `gate` | The gate's answer (`provable.admission.v1`): the commit, the reference evaluated, whether it was admitted, and each requirement with its evidence or why it is not met. One per judgement, never overwritten. |
 | `<state>/locks/<commit>/<system>.json` | `build`, `gate` | The lock (`provable.lock.v1`): for one commit and system, each entry's derivation and output paths, the source's store path and the binary cache. Created once; the same lock again is confirmed. |
 | `<state>/.gitignore` | `check`, `build`, `gate` | `*`, so the state folder is never source. |

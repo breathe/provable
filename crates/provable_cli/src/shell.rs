@@ -114,9 +114,12 @@ impl ShellEnv {
             })
     }
 
-    /// `export` lines for a POSIX shell, with `PATH` put before the caller's.
+    /// `export` lines for a POSIX shell, with `PATH` put before the caller's, and the build
+    /// folder the shell's compiler wrappers expect, as `nix develop` gives it: the session's
+    /// own if it has one, else its temporary folder.
     pub fn exports(&self) -> String {
-        self.variables
+        let mut lines: String = self
+            .variables
             .iter()
             .map(|(name, value)| {
                 if name == "PATH" {
@@ -125,7 +128,9 @@ impl ShellEnv {
                     format!("export {name}={}\n", quote(value))
                 }
             })
-            .collect()
+            .collect();
+        lines.push_str("export NIX_BUILD_TOP=\"${NIX_BUILD_TOP:-${TMPDIR:-/tmp}}\"\n");
+        lines
     }
 }
 
