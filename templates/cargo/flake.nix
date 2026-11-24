@@ -3,7 +3,7 @@
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
-    provable.url = "github:OWNER/provable";
+    provable.url = "github:breathe/provable";
     provable.inputs.nixpkgs.follows = "nixpkgs";
   };
 

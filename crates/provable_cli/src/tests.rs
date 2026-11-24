@@ -2284,7 +2284,7 @@ fn real_nix_a_project_from_the_template_is_checked_and_admitted() {
     let flake = fs::read_to_string(project.path().join("flake.nix")).unwrap();
     let flake = flake
         .replace(
-            r#"provable.url = "github:OWNER/provable";"#,
+            r#"provable.url = "github:breathe/provable";"#,
             &format!(r#"provable.url = "path:{}";"#, stand_in.path().display()),
         )
         .replace("mainSystems = systems;", &format!("mainSystems = [ {system:?} ];"));

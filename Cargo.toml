@@ -13,7 +13,8 @@ version = "0.0.0"
 edition = "2024"
 rust-version = "1.89"
 publish = false
-repository = "https://github.com/OWNER/provable"
+repository = "https://github.com/breathe/provable"
+license = "MIT OR Apache-2.0"
 
 [workspace.dependencies]
 provable-records = { path = "crates/provable_records" }

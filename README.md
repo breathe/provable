@@ -23,7 +23,7 @@ declares its checks in its own `flake.nix`, and its records go to its own `.prov
 A new Cargo project starts from the template, checked and gated from its first commit:
 
 ```bash
-nix flake init -t /path/to/provable#cargo
+nix flake init -t github:breathe/provable#cargo
 ```
 
 It writes the flake below, a crate with one test, `.gitignore`, `AGENTS.md`, and a
@@ -36,7 +36,7 @@ The helpers in provable's `lib` declare common shapes; for a Cargo workspace:
 ```nix
 {
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
-  inputs.provable.url = "path:/path/to/provable";   # pinned, like any input
+  inputs.provable.url = "github:breathe/provable";   # pinned, like any input
   outputs = { self, nixpkgs, provable }:
     let
       system = "aarch64-darwin";
@@ -209,3 +209,8 @@ nix develop --command cargo run --bin provable -- check
 nix develop --command cargo run --bin provable -- build
 nix develop --command cargo run --bin provable -- gate main
 ```
+
+## License
+
+provable is licensed under either of the [Apache License, Version 2.0](LICENSE-APACHE) or
+the [MIT license](LICENSE-MIT), at your option.
