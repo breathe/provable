@@ -195,7 +195,8 @@ loads the shell this way, without `nix develop`. `SHELL` is an attribute of the 
 store path, then the flake and attribute); `provable check` and `provable run` evaluate that
 attribute again and warn when the session's shell is out of date. Before printing, it holds
 the shell's whole environment by a garbage-collection root (see Resources and cleanup), so
-a collection cannot take the tools from a session that loaded them.
+a collection cannot take the tools from a session that loaded them; a root that cannot be
+made is an error, not a warning.
 
 [docs/reference.md](reference.md) catalogues every option, environment variable, flake
 attribute and file. provable sets and reads as few variables as it can and has no
@@ -705,8 +706,14 @@ Nix store roots are folders under `<cache>/roots/`, each with a `used` time:
   replacing the previous pass's; a failure leaves the last pass held. A reused check marks
   its root used.
 - Each check removes root folders unused for 30 days and names them in its step record
-  (`output.roots.expired`). A root that cannot be made is recorded, and never changes a
-  check's result or keeps `shell-env` from printing.
+  (`output.roots.expired`).
+- A shell is never used without its root: when the root cannot be made, the check fails
+  with `shell_unrooted`, naming the root folder, and `shell-env` prints nothing and exits
+  2. A shell read unrooted would work until a collection took its tools, which is a
+  failure that shows up later and somewhere else. A pass whose inputs cannot be held, or
+  an expiry that fails, is recorded (`output.roots.pass_error`, `expire_error`) and does
+  not change the result: the check did pass, and only explain's view of it may later be
+  collected.
 
 - `provable build` holds the newest lock's outputs, one root folder per flake and system;
   a later commit's lock replaces the earlier one's links.

@@ -368,9 +368,6 @@ fn one(
             );
         }
     };
-    if let Some(error) = &prepared.root_error {
-        record.output.get_mut("roots").expect("set above")["shell_error"] = error.clone().into();
-    }
     let log_relative = format!("logs/{}.log", spec.name);
     let log_path = run_dir.join(&log_relative);
     let limits = Limits {
@@ -504,8 +501,6 @@ pub struct Prepared {
     pub directory: PathBuf,
     /// The slot, locked until this is dropped, and what syncing its tree did.
     pub kept: Option<Kept>,
-    /// Why the shell's environment could not be held by a root, if it could not.
-    pub root_error: Option<String>,
 }
 
 #[derive(Debug)]
@@ -573,19 +568,26 @@ pub fn prepare(
         )
     })?;
 
-    let mut root_error = None;
     let shell = match &spec.shell {
         None => None,
         Some(shell) => {
-            let (json, unrooted) = phases.time("shell", || roots::rooted_dev_env(nix, shell, root));
-            root_error = unrooted;
-            let json = json.map_err(|error| {
-                refused(
-                    "shell_unreadable",
-                    format!("the shell of {name} could not be read"),
-                    json!({ "error": error, "shell": shell.path }),
-                )
-            })?;
+            let json = phases
+                .time("shell", || roots::rooted_dev_env(nix, shell, root))
+                .map_err(|error| match error {
+                    roots::DevEnvError::Unrooted(error) => refused(
+                        "shell_unrooted",
+                        format!(
+                            "the shell of {name} could not be held from garbage collection under {}",
+                            root.display()
+                        ),
+                        json!({ "error": error, "shell": shell.path, "root": root.display().to_string() }),
+                    ),
+                    roots::DevEnvError::Unreadable(error) => refused(
+                        "shell_unreadable",
+                        format!("the shell of {name} could not be read"),
+                        json!({ "error": error, "shell": shell.path }),
+                    ),
+                })?;
             match ShellEnv::from_dev_env(&json) {
                 Ok(env) => Some(env),
                 Err(error @ ShellError::Hook(_)) => {
@@ -694,7 +696,6 @@ pub fn prepare(
         scratch: scratch.to_path_buf(),
         directory,
         kept,
-        root_error,
     })
 }
 

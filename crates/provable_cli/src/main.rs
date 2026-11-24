@@ -376,10 +376,7 @@ fn main() -> ExitCode {
             attribute,
             cache,
         } => match shell_env(&NixCli, &flake, attribute.as_deref(), &cache) {
-            Ok((lines, unrooted)) => {
-                if let Some(why) = unrooted {
-                    eprintln!("provable shell-env: warning: the shell is not held from garbage collection: {why}");
-                }
+            Ok(lines) => {
                 print!("{lines}");
                 ExitCode::SUCCESS
             }

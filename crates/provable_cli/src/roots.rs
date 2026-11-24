@@ -136,22 +136,25 @@ pub fn expire(cache: &Path, now: SystemTime, ttl: Duration) -> io::Result<Vec<Ex
     Ok(expired)
 }
 
+/// Why a shell could not be read with its environment held.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DevEnvError {
+    /// The root folder or its profile could not be made or kept: nothing would hold the
+    /// shell from garbage collection, so it is not used.
+    Unrooted(String),
+    /// Nix could not give the shell's environment.
+    Unreadable(String),
+}
+
 /// What `nix print-dev-env --json` prints for `shell`, with its whole environment held by
-/// the profile [`SHELL_PROFILE`] in the root folder `dir`. A root that cannot be made does
-/// not keep the shell from being read: the second value says why it was not made.
-pub fn rooted_dev_env(nix: &dyn Nix, shell: &ShellRef, dir: &Path) -> (Result<String, String>, Option<String>) {
-    if let Err(error) = mark_used(dir) {
-        let why = format!("{}: {error}", dir.display());
-        return (nix.dev_env(shell, None), Some(why));
-    }
+/// the profile [`SHELL_PROFILE`] in the root folder `dir`. There is no unrooted reading: a
+/// shell that cannot be held is an error, never a shell used without its root.
+pub fn rooted_dev_env(nix: &dyn Nix, shell: &ShellRef, dir: &Path) -> Result<String, DevEnvError> {
+    mark_used(dir).map_err(|error| DevEnvError::Unrooted(format!("{}: {error}", dir.display())))?;
     let profile = dir.join(SHELL_PROFILE);
-    match nix.dev_env(shell, Some(&profile)) {
-        Ok(json) => {
-            let pruned = prune_profile(&profile).err();
-            (Ok(json), pruned.map(|e| format!("{}: {e}", profile.display())))
-        }
-        Err(error) => (nix.dev_env(shell, None), Some(error)),
-    }
+    let json = nix.dev_env(shell, Some(&profile)).map_err(DevEnvError::Unreadable)?;
+    prune_profile(&profile).map_err(|error| DevEnvError::Unrooted(format!("{}: {error}", profile.display())))?;
+    Ok(json)
 }
 
 /// Hold `paths` (store paths, or `<drv>^<outputs>`) by links named `name` in the root folder

@@ -38,8 +38,9 @@ environment uses, with `PATH` put before the caller's, then `NIX_BUILD_TOP` (the
 else its `TMPDIR`, else `/tmp`, as compiler wrappers expect), and then `PROVABLE_SHELL`. `SHELL` is
 an attribute path in the flake, `devShells.<system>.default` by default. Before printing, it
 holds the shell's environment by a garbage-collection root under `--cache` (as for
-`check`); when the root cannot be made it warns on standard error and prints anyway. Exit
-status: 0, or 2 when the shell cannot be evaluated or has a `shellHook`.
+`check`); when the root cannot be made it prints nothing and fails, naming the root folder. Exit
+status: 0, or 2 when the shell cannot be evaluated, has a `shellHook`, or cannot be held by its
+root.
 
 ### `provable build [--flake DIR] [--state DIR] [--binary-cache URL] [--public-key KEY ...] [--signing-key FILE] [ENTRY ...]`
 

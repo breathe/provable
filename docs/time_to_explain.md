@@ -27,6 +27,7 @@ longer be got wrong, say how and keep it as a record of why.
 | 7 | 2026-11-23 | The second build evaluation failed: "opening file …-source: No such file or directory" | about 10 minutes | Nix reads a Git source in place without copying it to the store; the error named a path but not that it was never made, and four probes were needed | The source is prefetched once; Nix behaviour is probed in isolation before code relies on it (S4, S6) |
 | 8 | 2026-11-24 | `provable gate main` refused a commit made after the last check | seconds | The refusal named the check, said it had no pass at that commit, and listed the file that changed since its last pass | (S3) |
 | 9 | 2026-11-24 | `provable check` after the tests' fixtures took nixpkgs as a locked GitHub revision: three real-Nix tests failed, "Could not resolve host: github.com" | about a minute | The screen showed only `error: test run failed`; the log showed Nix fetching nixpkgs. Under plain `cargo nextest` the change had measured 10.6 s down to 3.6 s, because Nix found the revision in the caller's fetcher cache; a check runs with its own `HOME`, which has none | Reverted; the faster fixture depended on the caller's state, which a check excludes (S2, S4) |
+| 10 | 2026-11-24 | After an unmade shell root became a failure, two fake shell tests failed: "the shell of unit could not be held from garbage collection under /nonexistent/provable-cache/roots/…" | under a minute | The cause named the folder; the tests' shared cache helper pointed at a folder that cannot exist, so every fake shell test had read its shell unrooted for as long as the fallback existed, and nothing said so | Shell tests get a writable cache folder; an unmade root fails the step (S7) |
 
 ## Strategies
 
@@ -58,6 +59,12 @@ names where it differs, and why. (Case 2.)
 them.** A fake that answers differently from Nix hides the failure until it is real. When
 reality surprises, add the case to the fixture (a package named `provable`, a shell carrying
 `NIX_ENFORCE_PURITY`), and run on every platform the tool claims. (Cases 1, 2, 3, 7.)
+
+**S7. No silent degraded path.** When something a step relies on is missing (a root, a
+cache, a network the tool reaches for), the step fails and names it, rather than carrying
+on in a weaker mode. A degraded path works until it does not, and then fails later and
+elsewhere, or not at all: a warning nobody reads and a test fixture nobody fixes. (Cases
+9, 10.)
 
 ## Open questions
 

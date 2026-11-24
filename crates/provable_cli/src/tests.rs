@@ -483,6 +483,8 @@ fn dev_env(variables: &[(&str, &str)], hook: &str) -> String {
 fn a_check_runs_in_its_shell_and_a_shell_hook_is_refused() {
     let store = tempfile::tempdir().unwrap();
     let state = tempfile::tempdir().unwrap();
+    // A shell is held by a root in the cache folder, so the folder must be writable.
+    let cache_root = tempfile::tempdir().unwrap();
     let src = store.path().join("src");
     fs::create_dir(&src).unwrap();
     fs::write(src.join("a.txt"), "one").unwrap();
@@ -535,7 +537,10 @@ test "$1" = arg && test "$GREETING" = hi && test -z "$LOCAL_ONLY$buildInputs$TZ$
         flake: PathBuf::from("."),
         state: state.path().into(),
         only: vec![],
-        cache: no_cache(),
+        cache: CacheConfig {
+            root: cache_root.path().into(),
+            ..no_cache()
+        },
         interrupted: Default::default(),
     };
 
@@ -582,6 +587,25 @@ test "$1" = arg && test "$GREETING" = hi && test -z "$LOCAL_ONLY$buildInputs$TZ$
     assert_eq!(
         third.outcomes[0].record.cause.as_ref().unwrap().details["shell_hook"],
         "echo hello"
+    );
+    assert!(!ran.exists(), "nothing ran");
+
+    // A shell that cannot be held from garbage collection fails the step, naming where its
+    // root would have been; it is never used without its root.
+    *nix.specs.borrow_mut() = vec![checked("unheld", "tool", shell("1"))];
+    let unwritable = Options {
+        cache: no_cache(),
+        ..options
+    };
+    let fourth = check(&nix, &unwritable).unwrap();
+    assert_eq!(states(&fourth), [("unheld".into(), State::Failed)]);
+    let cause = fourth.outcomes[0].record.cause.as_ref().unwrap();
+    assert_eq!(cause.code, "shell_unrooted", "{cause:#?}");
+    assert!(
+        cause
+            .summary
+            .contains("/nonexistent/provable-cache/roots/check-unheld-"),
+        "{cause:#?}"
     );
     assert!(!ran.exists(), "nothing ran");
 }
@@ -633,8 +657,7 @@ fn shell_env_exports_the_shell_and_run_reproduces_a_check() {
         .insert("devShells.test-system.default".into(), shell.clone());
 
     let cache = tempfile::tempdir().unwrap();
-    let (lines, unrooted) = shell_env(&nix, flake.path(), None, cache.path()).unwrap();
-    assert_eq!(unrooted, None);
+    let lines = shell_env(&nix, flake.path(), None, cache.path()).unwrap();
     let flake_path = flake.path().canonicalize().unwrap();
     assert_eq!(
         lines,
@@ -658,11 +681,17 @@ fn shell_env_exports_the_shell_and_run_reproduces_a_check() {
     assert_eq!(stale_shell(&nix, Some("no-attribute")), None);
 
     // The check's own command, then another one, each in a kept scratch folder.
+    let run_cache = tempfile::tempdir().unwrap();
     let mut options = RunOptions {
         flake: flake.path().into(),
         check: "unit".into(),
         command: vec![],
-        cache: no_cache(),
+        // Its own folder: run holds the check's shell, which would keep the shell the session
+        // moves away from below.
+        cache: CacheConfig {
+            root: run_cache.path().into(),
+            ..no_cache()
+        },
     };
     let prepared = prepare_run(&nix, &options).unwrap();
     assert!(start(&prepared).unwrap().success());
@@ -696,7 +725,7 @@ fn shell_env_exports_the_shell_and_run_reproduces_a_check() {
     nix.shells
         .borrow_mut()
         .insert("devShells.test-system.default".into(), newer.clone());
-    let (lines, _) = shell_env(&nix, flake.path(), None, cache.path()).unwrap();
+    let lines = shell_env(&nix, flake.path(), None, cache.path()).unwrap();
     assert!(
         lines.contains(&format!("export PROVABLE_SHELL='{} ", newer.path)),
         "{lines}"
@@ -715,10 +744,13 @@ fn shell_env_exports_the_shell_and_run_reproduces_a_check() {
         .borrow_mut()
         .insert("devShells.test-system.default".into(), shell.clone());
 
-    // A cache folder that cannot be written leaves the shell unheld but still printed.
-    let (lines, unrooted) = shell_env(&nix, flake.path(), None, Path::new("/nonexistent/cache")).unwrap();
-    assert!(lines.contains("GREETING"), "{lines}");
-    assert!(unrooted.is_some());
+    // A cache folder that cannot be written is an error that names it: no shell is printed
+    // without its root.
+    let error = shell_env(&nix, flake.path(), None, Path::new("/nonexistent/cache")).unwrap_err();
+    assert!(
+        error.contains("could not be held from garbage collection under /nonexistent/cache"),
+        "{error}"
+    );
 }
 
 /// Real Nix with a shell: a fixture flake on the development shell's own nixpkgs declares a
@@ -804,8 +836,7 @@ fn real_nix_runs_a_check_in_its_shell_and_refuses_a_shell_hook() {
     assert_eq!(states(&second)[0], ("answer".into(), State::Reused));
     assert_eq!(phase_names(&second.outcomes[0].record), ["key"]);
 
-    let (lines, unrooted) = shell_env(&NixCli, flake.path(), None, cache.path()).unwrap();
-    assert_eq!(unrooted, None);
+    let lines = shell_env(&NixCli, flake.path(), None, cache.path()).unwrap();
     let root = crate::roots::shell_root(cache.path(), &flake_dir, &format!("devShells.{system}.default"));
     let env = fs::canonicalize(root.join(crate::roots::SHELL_PROFILE)).unwrap();
     assert!(gc_roots(&env).contains(&root.display().to_string()), "{env:?}");

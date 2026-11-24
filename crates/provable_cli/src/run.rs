@@ -79,14 +79,9 @@ pub fn default_shell(system: &str) -> String {
 /// `export` lines for the shell at `attribute` of `flake` (the default shell when `None`),
 /// ending with `PROVABLE_SHELL`, which lets a later command see the session's shell is stale.
 /// The shell's whole environment is first held by a root under `cache`, so a garbage
-/// collection cannot take the tools from a session using it; the second value says why it
-/// was not, if it was not.
-pub fn shell_env(
-    nix: &dyn Nix,
-    flake: &Path,
-    attribute: Option<&str>,
-    cache: &Path,
-) -> Result<(String, Option<String>), String> {
+/// collection cannot take the tools from a session using it. A shell that cannot be held is
+/// an error.
+pub fn shell_env(nix: &dyn Nix, flake: &Path, attribute: Option<&str>, cache: &Path) -> Result<String, String> {
     let attribute = match attribute {
         Some(attribute) => attribute.to_owned(),
         None => default_shell(&nix.system()?),
@@ -94,12 +89,18 @@ pub fn shell_env(
     let flake = flake.canonicalize().map_err(|e| format!("{}: {e}", flake.display()))?;
     let shell = nix.shell(&flake, &attribute)?;
     let root = crate::roots::shell_root(cache, &flake, &attribute);
-    let (json, unrooted) = crate::roots::rooted_dev_env(nix, &shell, &root);
-    let env = ShellEnv::from_dev_env(&json?).map_err(|e| e.to_string())?;
+    let json = crate::roots::rooted_dev_env(nix, &shell, &root).map_err(|error| match error {
+        crate::roots::DevEnvError::Unrooted(error) => format!(
+            "the shell could not be held from garbage collection under {}: {error}",
+            root.display()
+        ),
+        crate::roots::DevEnvError::Unreadable(error) => error,
+    })?;
+    let env = ShellEnv::from_dev_env(&json).map_err(|e| e.to_string())?;
     let mut lines = env.exports();
     let loaded = format!("{} {}#{attribute}", shell.path, flake.display());
     lines.push_str(&format!("export {SHELL_VARIABLE}={}\n", quote(&loaded)));
-    Ok((lines, unrooted))
+    Ok(lines)
 }
 
 /// A warning when the shell `loaded` names (the value of `PROVABLE_SHELL`) is not what its
