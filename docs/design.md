@@ -364,11 +364,18 @@ those tests are, not by reuse. Making them faster is separate work.
 
 A check may verify something the repository does not hold: a model, a dataset, a schema in
 a registry, what a deployment serves. The key rule covers it without a special case, in one
-of two shapes, chosen by whether the asset belongs to a commit or is live state. Nix
-evaluation is pure, so the flake can always declare how an asset is reached, but it can
-hold the asset's value only when the value is pinned.
+of three shapes. The first question is whether the commit fixes the asset's content
+(pinned) or not (observed); a pinned asset is then either copied into the store or left
+where it is. Nix evaluation is pure, so the flake can always declare how an asset is
+reached, but it can hold the asset's value only when the value is pinned.
 
-**Pinned: the asset belongs to the commit.** The flake holds its hash and Nix fetches it
+| Shape | Content fixed by the commit | In the key as | Reused while |
+|---|---|---|---|
+| Pinned into the store | Yes | Its store path | The pin and its recipe are unchanged |
+| Pinned by reference | Yes | The declared hash | The hash is unchanged |
+| Observed | No | What a read saw | What is seen is unchanged |
+
+**Pinned into the store: the default.** The flake holds the asset's hash and Nix fetches it
 like any source; the fetched path is part of the check's inputs, so it is part of the key.
 
 ```nix
@@ -384,8 +391,46 @@ provable.checks.${system}.model = {
 - A new version is a commit that changes the hash, so the gate's verdict on a commit covers
   its assets. A command could refresh the pins as `nix flake update` refreshes
   `flake.lock`: read the asset, write its hash, leave the commit to the person.
+- An asset declared as a package (`packages.<system>.dataset`, or a derivation that cleans
+  or converts a pinned download) is the same shape: whether it reaches a check through its
+  inputs, its shell or its command, the check gets a store path. Declare it inline when
+  only one check uses it, and as a package when others do: it is then built once, shared
+  through the binary cache, and may be listed in `provable.builds` to be locked and held.
 - This needs no new mechanism (a check's inputs may be any derivation), but no test covers
   a fetched asset yet.
+
+**Pinned by reference: the store cannot hold it** (not built yet). An asset too large for
+the store (a 200 GB dataset) or not allowed into a binary cache stays where it is. The
+flake names it and its hash; the content never passes through Nix:
+
+```nix
+provable.checks.${system}.train = {
+  shell = self.devShells.${system}.default;
+  inputs = source;
+  references.corpus = {
+    url = "https://data.example/corpus-2026-10.tar";
+    hash = "sha256-…";
+    authority = "data-reader";   # a named credential, if it needs one (see Trust)
+  };
+  command = [ "train" "--smoke" ];
+};
+```
+
+- Each reference's name, location and hash are key fields, so a new version is a commit
+  that changes the hash, and the gate treats the asset as pinned.
+- The check reads the asset in place and must read exactly the named content. provable
+  cannot see what a command read, so it offers the means and records whether they were
+  used: it gives the command each reference (location, hash) and a reader that streams
+  the content and fails the check when the bytes do not match the hash. A check that
+  reads by its own route says so, and its record says the hash was not verified by
+  provable.
+- Nothing holds it: provable cannot root it or copy it to a cache. Whether that version
+  stays available rests on the storage (an immutable or versioned object), and the
+  record names the location so a missing asset is explained as missing, not as a
+  failed check.
+- *Open:* verifying means reading every byte. A digest the storage itself keeps (an
+  object's checksum or version id) would be cheaper but makes the storage the witness; if
+  allowed, the record says which kind of evidence stood behind the read.
 
 **Observed: the asset is live state** (not built yet). The flake declares how to look, not
 what will be found:
@@ -414,8 +459,9 @@ provable.checks.${system}.manifest = {
   observation and its time, and a target may require one no older than a stated age. This
   is what qualify needs: proving a deployment means looking at it.
 
-Pin what should change with the code (fixtures, models, datasets, schemas); observe only
-what is live (deployments, services the project does not control).
+Pin what should change with the code (fixtures, models, datasets, schemas), into the store
+by default and by reference when the store cannot hold it; observe only what is live
+(deployments, services the project does not control).
 
 ### Which provable ran a check (not built yet)
 
