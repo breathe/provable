@@ -169,6 +169,10 @@ not starting with `.`:
 | `$TMPDIR/provable-<run>/<check>/` | `check` | Scratch: the check's `HOME`, `tmp/` and, without a cache, `inputs/`. Removed on a pass, kept on a failure. |
 | `$TMPDIR/provable-run-<time>-<pid>/<check>/` | `run` | Scratch, always kept. |
 
+provable's own repository also holds `.github/workflows/check.yml`, which runs `provable
+check` on Linux on every push and keeps `.provable/` as the run's artifact; provable does not
+read it.
+
 Files a repository may hold for agents, not read by provable: `.claude/settings.json`, whose
 session hook runs `provable shell-env` and whose sandbox allows `~/.cache/nix`,
 `~/.cache/provable` and Cargo's download caches (`~/.cargo/registry`, `~/.cargo/git`).

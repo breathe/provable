@@ -128,12 +128,31 @@ fn a_job_in_its_own_group_is_followed_and_stopped() {
     let ended = run(sh(&script), limits(Some(500), 1000), &never).unwrap();
     let job = pid_in(&pid_file);
     assert_eq!(ended.reason, Reason::TimedOut);
-    assert_eq!(ended.containment, Containment::Followed);
-    // Job control gives the foreground `sleep` a group of its own too.
-    let found = ended.outside.iter().find(|o| o.pid == job);
-    assert!(found.is_some_and(|o| !o.name.is_empty()), "{ended:?}");
     assert!(ended.gone, "{ended:?}");
-    assert!(!exists(job), "the job {job} in its own group is gone");
+    if cfg!(target_os = "macos") {
+        assert_eq!(ended.containment, Containment::Followed);
+        // Job control gives the foreground `sleep` a group of its own too.
+        let found = ended.outside.iter().find(|o| o.pid == job);
+        assert!(found.is_some_and(|o| !o.name.is_empty()), "{ended:?}");
+        assert!(!exists(job), "the job {job} in its own group is gone");
+    } else {
+        unfollowed(&ended, job);
+    }
+}
+
+/// Where processes are not followed out of the group (everywhere but macOS until cgroup v2):
+/// the run says the group alone held it, names nothing outside, and the escaped process is
+/// still running, so the test stops it.
+fn unfollowed(ended: &Supervision, escaped: i32) {
+    assert_eq!(ended.containment, Containment::Group, "{ended:?}");
+    assert!(ended.outside.is_empty(), "{ended:?}");
+    let pid = Pid::from_raw(escaped).unwrap();
+    assert!(
+        rustix::process::test_kill_process(pid).is_ok(),
+        "{escaped} left the group and is not followed, so it still runs"
+    );
+    rustix::process::kill_process(pid, rustix::process::Signal::KILL).unwrap();
+    assert!(!exists(escaped));
 }
 
 /// A daemon that leaves by the usual double fork and `setsid`, its starter exiting once the
@@ -149,10 +168,14 @@ fn a_daemon_that_calls_setsid_is_followed_and_stopped() {
     let ended = run(sh(&script), limits(None, 1000), &never).unwrap();
     let daemon = pid_in(&pid_file);
     assert_eq!(ended.reason, Reason::Exited);
-    assert!(ended.strays, "{ended:?}");
-    assert!(ended.outside.iter().any(|o| o.pid == daemon), "{ended:?}");
     assert!(ended.gone, "{ended:?}");
-    assert!(!exists(daemon), "the daemon {daemon} is gone");
+    if cfg!(target_os = "macos") {
+        assert!(ended.strays, "{ended:?}");
+        assert!(ended.outside.iter().any(|o| o.pid == daemon), "{ended:?}");
+        assert!(!exists(daemon), "the daemon {daemon} is gone");
+    } else {
+        unfollowed(&ended, daemon);
+    }
 }
 
 /// A process outside the group that ignores `SIGTERM` gets `SIGKILL`, like the group.
@@ -167,8 +190,12 @@ fn a_process_outside_the_group_that_ignores_term_is_killed() {
     let never = AtomicBool::new(false);
     let ended = run(sh(&script), limits(None, 300), &never).unwrap();
     let job = pid_in(&pid_file);
-    assert!(ended.strays, "{ended:?}");
-    assert_eq!(ended.signals, ["TERM", "KILL"], "{ended:?}");
     assert!(ended.gone, "{ended:?}");
-    assert!(!exists(job));
+    if cfg!(target_os = "macos") {
+        assert!(ended.strays, "{ended:?}");
+        assert_eq!(ended.signals, ["TERM", "KILL"], "{ended:?}");
+        assert!(!exists(job));
+    } else {
+        unfollowed(&ended, job);
+    }
 }
