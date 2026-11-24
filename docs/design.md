@@ -324,13 +324,18 @@ some tests read them at run time.
   which the members' keys follow, and their passes are read like any other.
 
 **For Cargo**, `lib.cargo` would make `compile` the producer and `tests` the family:
-- `compile` runs `cargo nextest archive` and outputs the archive of test binaries with its
-  list of binaries.
-- `tests.<binary>` runs one binary from the archive (`cargo nextest run --archive-file …
-  --workspace-remap <copy>`), keyed by that binary and its package's data.
+- `compile` runs `cargo nextest archive` and outputs the test binaries unpacked, one file
+  each, with nextest's list of them (`binaries-metadata.json`: each binary's id, such as
+  `provable-records` or `b::data`, its kind and its package). The list is the family's
+  members; nobody declares them.
+- `tests.<binary>` runs one binary (`cargo nextest run --archive-file …
+  --workspace-remap <copy> -E 'binary_id(<binary>)'`), keyed by that binary's bytes and
+  its package's data.
 - A package declares its run-time data in its `Cargo.toml`
   (`[package.metadata.provable] data = [ "../../nix", … ]`), which `lib.cargo` reads at
-  evaluation, so the data list sits beside the tests that read it.
+  evaluation, so the data list sits beside the tests that read it. The copy a binary runs
+  in holds the workspace's root `Cargo.toml` (nextest requires it) and that data, at their
+  places in the workspace.
 - An archive can also be tested on another machine of the same system, which is how a
   compile on one machine and tests on another would share work.
 
@@ -341,18 +346,30 @@ same. So the cutoff falls along the crate graph, derived from the build rather t
 declared: an edit reruns the binaries whose crates depend on what changed, and an edit to
 data reruns only the binaries that declare it.
 
+**Probed** (nextest on macOS, a two-crate workspace and provable itself):
+- The archive file is not stable: the same binaries archived two seconds apart gave
+  different bytes (the archive holds times). So the key is each binary's bytes, never the
+  archive's, and the producer's outputs are the unpacked files.
+- One binary runs alone from the archive, with neither the workspace nor the target
+  folder present: provable's `provable-records` binary extracted and ran its 5 tests in
+  0.17 s. Archiving provable's six binaries from a built target took 1.75 s (5 MiB).
+- `--workspace-remap` sets `CARGO_MANIFEST_DIR` at run time, and the working directory,
+  to the package's folder in the copy, so a test that reads the variable at run time
+  reads the copy's data.
+- `env!("CARGO_MANIFEST_DIR")` keeps the compile's path: with the compile's tree present a
+  test read the original file through it, and with it gone it read nothing.
+
 **What it does not do.** When the crate under test changes, its tests run again, and that
 is correct. In provable, `provable_cli` depends on every other crate and holds the
 real-Nix tests that take 11 to 14 s, so for most code edits the loop is bounded by how fast
 those tests are, not by reuse. Making them faster is separate work.
 
 **Open questions.**
-- *A path compiled in.* `env!("CARGO_MANIFEST_DIR")` bakes the compile's tree into a
-  binary, and that tree is the kept one, which holds the whole workspace: a test reading
-  through it escapes its declared data. Tests should read the variable at run time, which
-  `--workspace-remap` is meant to set to the copy (to measure); whether provable can
-  also deny reads of the kept tree (Landlock on Linux, a sandbox profile on macOS) is not
-  settled.
+- *A path compiled in.* A test that reads through `env!("CARGO_MANIFEST_DIR")` reaches the
+  kept tree, which holds the whole workspace, and so escapes its declared data (probed
+  above). Tests read the variable at run time instead; provable's own tests do not yet.
+  Whether provable can also deny reads of the kept tree (Landlock on Linux, a sandbox
+  profile on macOS), so that an escape fails rather than passes, is not settled.
 - *The record.* Naming consumed outputs in the key, so explain can say which, is a new
   key schema; the same change lets a check name a derivation input such as crane's
   `cargoArtifacts` (see Per-crate builds).
