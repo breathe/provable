@@ -67,12 +67,16 @@
         provable = self.packages.${pkgs.stdenv.hostPlatform.system}.provable;
       });
 
-      # What a commit of provable must meet before it lands: both checks, on the Mac where
-      # they run today. Linux joins once a pass made on a Linux runner can be read here.
-      provable.targets.main.checks.aarch64-darwin = [
-        "compile"
-        "tests"
-      ];
+      # What a commit of provable must meet before it lands, on the Mac where it runs today:
+      # both checks passed, and the provable command in the binary cache given to the gate.
+      # Linux joins once a pass made on a Linux runner can be read here.
+      provable.targets.main = {
+        checks.aarch64-darwin = [
+          "compile"
+          "tests"
+        ];
+        builds.aarch64-darwin = [ "provable" ];
+      };
 
       packages = forSystems (pkgs: rec {
         provable = pkgs.rustPlatform.buildRustPackage {

@@ -141,9 +141,20 @@ nix develop --command cargo run --bin provable -- check
 
 For the tests without a record: `nix develop --command cargo nextest run`.
 
-Before a commit lands, the gate judges it against the target `main` (both checks, on the
-Mac for now), from the passes alone:
+Before a commit lands, the gate judges it against the target `main`, on the Mac for now:
+both checks passed, and the `provable` command in a binary cache. The cache and its key are
+your machine's, made once:
 
 ```bash
-nix develop --command cargo run --bin provable -- gate main
+mkdir -p ~/.cache/provable/binary-cache ~/.cache/provable/keys && chmod 700 ~/.cache/provable/keys
+(umask 077; nix key generate-secret --key-name provable-local-1 > ~/.cache/provable/keys/provable-local-1.sec)
+nix key convert-secret-to-public < ~/.cache/provable/keys/provable-local-1.sec > ~/.cache/provable/keys/provable-local-1.pub
+```
+
+Then check, commit, build and push, and judge the commit, running nothing:
+
+```bash
+nix develop --command cargo run --bin provable -- check
+nix develop --command cargo run --bin provable -- build --binary-cache "file://$HOME/.cache/provable/binary-cache" --public-key "$(cat ~/.cache/provable/keys/provable-local-1.pub)" --signing-key ~/.cache/provable/keys/provable-local-1.sec
+nix develop --command cargo run --bin provable -- gate main --binary-cache "file://$HOME/.cache/provable/binary-cache" --public-key "$(cat ~/.cache/provable/keys/provable-local-1.pub)"
 ```
