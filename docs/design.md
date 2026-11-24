@@ -17,7 +17,7 @@ only once it exists and is tested.
 | **Run** | Steps run in order or as a graph, sharing one evidence directory. |
 | **Key** | The digest of what a check depends on: the check, its command, the shell it runs in, one store path holding everything it reads. |
 | **Verdict** | A check's outcome, stored create-only under its key. A stored pass stands in for running the check (`Reused`). |
-| **Explain** | Why a key missed: the nearest earlier pass of the same check, which key field differs, and which files changed. |
+| **Explain** | Why a key missed: the nearest earlier pass of the same check, which key field differs, and which files changed (from records alone once Explain from records is built). |
 | **Target** | What a promotion changes (main, a deployment, a release channel) and the checks it requires. |
 | **Gate** | Reads the verdicts a target requires, without running anything, and admits or refuses. |
 | **Lock** | For one commit, a record per deployment of the exact store paths it runs. A deploy reads the lock and builds nothing. |
@@ -287,14 +287,90 @@ sets to kept folders, so a miss builds only what changed instead of everything.
   environment is the shell's, so `~/.cargo/config.toml`, `~/.gitconfig`, `RUSTFLAGS`,
   `CARGO_HOME`, an inherited `PATH` and the rest never affect a check.
 - **What stays impure in every mode.** The key covers what a check is given, not what it
-  reaches for. A check still sees the network, the filesystem by absolute path (`/usr`,
-  `/etc`, `/bin/sh`), the Nix daemon and its settings, the kernel, the CPU and its count,
-  and the clock. A check that reads anything else must take it as an input. An interactive
-  shell adds the caller's own `HOME`, `PATH` tail and variables.
+  reaches for. A check still sees the network (until No network unless declared is
+  built), the filesystem by absolute path (`/usr`, `/etc`, `/bin/sh`), the Nix daemon and
+  its settings, the kernel, the CPU and its count, and the clock. A check that reads
+  anything else must take it as an input. An interactive shell adds the caller's own
+  `HOME`, `PATH` tail and variables.
 
 Exit status of `provable check`: 0 when every check `Succeeded` or was `Reused`, 1
 otherwise, 2 when the checks could not be evaluated. `provable run` exits with the
 command's status.
+
+### No network unless declared (not built yet)
+
+A check fetches nothing. Everything from outside (a GitHub revision, a dataset, a crate)
+enters through a step made for it before the check runs: a Nix fetch for what is pinned,
+a read for what is observed (see Assets outside the repository). A check then gets store
+paths, and its network is cut:
+
+- On Linux the command runs in its own network namespace; on macOS under a sandbox profile
+  that denies network. The Nix daemon's socket stays reachable, so tests of real Nix still
+  build.
+- A check that must reach a network declares it (`network = [ "api.example" ]`). Its
+  record says so, and the gate can refuse such passes for a target. It is the exception,
+  named, never the default.
+- Why: a check that fetches does so through a tool's own cache, which belongs to whoever
+  runs it, with the network as its unstated fallback. It is fast where the cache is warm
+  and slow, failing or different elsewhere (time-to-explain case 9). With no network, a
+  check that reaches for one fails at once, naming the host.
+
+### The lock file and inputs that move (not built yet)
+
+provable never writes a project's `flake.lock`. It evaluates with `--no-write-lock-file`
+and `--no-update-lock-file`, so an input missing from the lock fails with a message that
+says to lock it, rather than being locked silently by whoever ran the check. A check run
+does not change the source it checks.
+
+An input that follows a moving branch (an upstream's main) is read again on purpose, in
+one of two ways, both starting from a read that records "branch B was at revision R at
+time T":
+
+- *Adopted: an update that becomes a commit.* The update writes R into `flake.lock` and
+  makes a commit or pull request ("nixpkgs: R1 → R2"), which is checked and gated like any
+  edit. Main only ever runs a revision that was checked, and every result names its
+  revision through its commit.
+- *Watched: an observed input.* provable evaluates with the input overridden to exactly R
+  (`--override-input`), changing nothing in the repository. The input's store path is in
+  the key, so a head that did not move reuses every pass, and one that moved runs what
+  depends on it, explain naming the observation that changed. These passes stand on a
+  commit and an observation, so a target counts them only when it says so (a canary
+  target: does main still work against upstream's main).
+
+Reading again on a schedule is the read run periodically: an unmoved head costs one
+request and reused passes.
+
+### Explain from records (not built yet)
+
+Explain today lists changed files by walking the earlier pass's inputs in the Nix store, so
+it works only while that store path exists: a pass root that could not be made, a root
+expired after 30 days, or a pass imported from another machine leaves it able to say only
+that the inputs changed. Explain should work from records alone:
+
+- *A manifest per pass.* A pass records its inputs' manifest (each file's path, SHA-256 and
+  executable bit, as explain already computes them), stored once under its own hash, so
+  passes of the same tree share it. Explain compares the earlier manifest with the current
+  tree's. Pass roots, which exist only so explain can read the old tree, are then
+  removed.
+- *The revision.* A pass records the source's commit and whether the tree differed from
+  it. Explain then gives both revisions and the changed files, so a person or an agent
+  goes straight to `git diff <earlier> -- <files>`. When the earlier tree had uncommitted
+  changes, its contents are in no commit, and explain says so: the files are named, their
+  earlier contents are not available.
+- *Units, not only files.* Where the producer's outputs say which package holds which
+  files (Cargo's metadata, from the archive), explain maps changed files to packages, and
+  a family member to the reason it ran: "`provable-cli` ran again: its binary changed,
+  because `crates/provable_records/src/lib.rs` changed in package `provable-records`, on
+  which it depends."
+- *The shell.* A pass records its shell's packages, so "shell changed" names what changed
+  ("rustc 1.90 → 1.91").
+- The same manifest is the record of every other kind of content: a fetched source, a
+  dataset pinned into the store, a dataset by reference (at the evidence level of its
+  listing), a read's observation, a check's outputs. Explain compares manifests whatever
+  their origin.
+
+These change the pass record, so they are one schema version with the key changes above
+(consumed outputs, the runner version).
 
 ### Checks keyed by what they consume (not built yet)
 
