@@ -22,44 +22,27 @@
           ./Cargo.lock
           ./rustfmt.toml
           ./crates
-          # The tests hold this catalogue to the code.
+          # The tests hold this catalogue to the code, and run the Nix helpers.
           ./docs/reference.md
+          ./nix
         ];
       };
-
-      # The crates Cargo.lock names, fetched by Nix, so the tests run offline.
-      vendor = pkgs: pkgs.rustPlatform.importCargoLock { lockFile = ./Cargo.lock; };
     in
     {
-      # The workspace compiled, then its tests run, in the development shell in a kept copy of
-      # the source with a kept target folder, so a change rebuilds only the crates it touches.
-      # Two checks, so each has its own time and result; they share one cache slot, so
-      # `tests` finds what `compile` built (checks run in name order).
-      provable.checks = forSystems (pkgs:
-        let
-          nextest = extra: {
-            shell = self.devShells.${pkgs.stdenv.hostPlatform.system}.default;
-            inputs = source;
-            cache = [ "CARGO_TARGET_DIR" ];
-            cacheSlot = "workspace";
-            # nextest runs cargo again itself, so the source replacement is given to nextest,
-            # which passes it on, rather than to the outer cargo.
-            command = [
-              "cargo"
-              "nextest"
-              "run"
-              "--config"
-              ''source.crates-io.replace-with="vendored"''
-              "--config"
-              ''source.vendored.directory="${vendor pkgs}"''
-              "--workspace"
-              "--offline"
-            ] ++ extra;
-          };
-        in {
-          compile = nextest [ "--no-run" ];
-          tests = nextest [ "--no-fail-fast" ];
-        });
+      # Helpers for declaring checks, for any project: `provable.lib`.
+      lib = import ./nix/lib.nix { lib = nixpkgs.lib; };
+
+      # The workspace compiled, then its tests run, in the development shell: two checks, each
+      # with its own time and result, sharing one kept target folder.
+      provable.checks = forSystems (
+        pkgs:
+        self.lib.cargo {
+          inherit pkgs;
+          src = source;
+          shell = self.devShells.${pkgs.stdenv.hostPlatform.system}.default;
+          cargoLock = ./Cargo.lock;
+        }
+      );
 
       # What may be built and pushed: the provable command. A binary cache's folder and keys
       # belong to a machine, so they are given to `provable build` and `gate` as flags.

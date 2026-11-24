@@ -1101,7 +1101,9 @@ fn the_reference_names_every_option_variable_and_attribute() {
 
     let options = words(usage, "--", option);
     assert!(options.len() >= 4, "{options:?}");
-    let documented = words(reference, "--", option);
+    // Options are documented under Commands and options; elsewhere `--` may be another tool's.
+    let commands = &reference[..reference.find("## Environment variables").unwrap()];
+    let documented = words(commands, "--", option);
     assert_eq!(options, documented, "options in USAGE against docs/reference.md");
 
     // Every variable the code names is documented; every documented one is named somewhere,
@@ -2128,4 +2130,102 @@ fn a_binary_cache_given_for_a_run_stands_over_the_flakes() {
     assert!(signed.report.all_passed(), "{signed:#?}");
     assert_eq!(signed.report.outcomes[0].record.output["binary_cache"], "file:///mine");
     assert!(nix.pushed.borrow().contains(&"/nix/store/fresh".to_owned()));
+}
+
+/// Real Nix, provable used by another project: a tiny Rust crate's flake takes provable's
+/// Nix helpers as an input and declares its checks with `lib.cargo`; provable compiles and
+/// tests it, the tests finding what the compile built. `lib.check` refuses a misspelt
+/// attribute that provable itself would read past.
+#[test]
+fn real_nix_another_project_declares_its_checks_with_provables_lib() {
+    let nixpkgs = std::env::var("PROVABLE_TEST_NIXPKGS")
+        .expect("PROVABLE_TEST_NIXPKGS names a nixpkgs source; the development shell sets it");
+    let helpers = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../nix")
+        .canonicalize()
+        .unwrap();
+    let project = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    let krate = project.path().join("crate");
+    fs::create_dir_all(krate.join("src")).unwrap();
+    fs::write(
+        krate.join("Cargo.toml"),
+        "[package]\nname = \"sample\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    )
+    .unwrap();
+    fs::write(
+        krate.join("Cargo.lock"),
+        "version = 4\n\n[[package]]\nname = \"sample\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    fs::write(
+        krate.join("src/lib.rs"),
+        "pub fn answer() -> u32 { 42 }\n\n#[test]\nfn it_answers() { assert_eq!(answer(), 42); }\n",
+    )
+    .unwrap();
+    let system = NixCli.system().unwrap();
+    fs::write(
+        project.path().join("flake.nix"),
+        format!(
+            r#"{{
+  inputs.nixpkgs.url = "path:{nixpkgs}";
+  inputs.provable = {{ url = "path:{helpers}"; flake = false; }};
+  outputs = {{ self, nixpkgs, provable }}:
+    let
+      pkgs = nixpkgs.legacyPackages.{system:?};
+      plib = import "${{provable}}/lib.nix" {{ lib = nixpkgs.lib; }};
+      shell = pkgs.mkShell {{ packages = [ pkgs.cargo pkgs.rustc pkgs.cargo-nextest ]; }};
+    in {{
+      provable.checks.{system:?} = plib.cargo {{ inherit pkgs shell; src = ./crate; }};
+      misspelt = plib.check {{ command = [ "true" ]; inputs = ./crate; timout = 5; }};
+    }};
+}}
+"#,
+            helpers = helpers.display()
+        ),
+    )
+    .unwrap();
+    run_in(project.path(), "nix", &["flake", "lock"]);
+
+    let options = Options {
+        flake: project.path().into(),
+        state: state.path().into(),
+        only: vec![],
+        cache: CacheConfig {
+            root: cache.path().into(),
+            budget: None,
+            slot_limit: crate::cache::DEFAULT_SLOT_LIMIT,
+        },
+        interrupted: Default::default(),
+    };
+    let report = check(&NixCli, &options).unwrap();
+    assert_eq!(
+        states(&report),
+        [("compile".into(), State::Succeeded), ("tests".into(), State::Succeeded)],
+        "{report:#?}"
+    );
+    // One slot, shared: the tests found the compile's build.
+    let slots: Vec<_> = fs::read_dir(cache.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .filter(|n| n.starts_with("workspace-"))
+        .collect();
+    assert_eq!(slots.len(), 1, "{slots:?}");
+    let log = fs::read_to_string(report.run_dir.join("logs/tests.log")).unwrap();
+    assert!(log.contains("it_answers"), "{log}");
+
+    let misspelt = std::process::Command::new("nix")
+        .args([
+            "eval",
+            "--raw",
+            &format!("{}#misspelt.command", project.path().display()),
+        ])
+        .output()
+        .unwrap();
+    let error = String::from_utf8_lossy(&misspelt.stderr);
+    assert!(
+        !misspelt.status.success() && error.contains("unknown attribute timout"),
+        "{error}"
+    );
 }

@@ -172,3 +172,13 @@ not starting with `.`:
 Files a repository may hold for agents, not read by provable: `.claude/settings.json`, whose
 session hook runs `provable shell-env` and whose sandbox allows `~/.cache/nix`,
 `~/.cache/provable` and Cargo's download caches (`~/.cargo/registry`, `~/.cargo/git`).
+
+## Nix helpers
+
+provable's flake provides `lib`, helpers for declaring checks in any flake (`nix/lib.nix`).
+A project takes provable as a flake input and uses `provable.lib`.
+
+| Helper | Gives |
+|---|---|
+| `lib.check { command; inputs; … }` | The same check, its attributes checked: one provable does not know (a misspelling such as `timout`) is an evaluation error, as is a missing `command` or `inputs`. |
+| `lib.cargo { pkgs; src; shell; cargoLock ? src + "/Cargo.lock"; outputHashes ? { }; slot ? "workspace"; timeout ? null; }` | Two checks for a Cargo workspace, `compile` (`cargo nextest run --no-run`) and `tests` (`cargo nextest run --no-fail-fast`), run offline in `shell` (which provides cargo, cargo-nextest and a linker) on the crates `cargoLock` names, vendored by Nix (`outputHashes` for git dependencies). They share the kept slot `slot`, with `CARGO_TARGET_DIR` kept. |

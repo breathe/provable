@@ -216,7 +216,15 @@ pub fn gate(nix: &dyn Nix, options: &GateOptions) -> Result<GateReport, String> 
                     None,
                     Some(format!("no build entry {name:?} is declared for {system} at {commit}")),
                 ),
-                Some(Ok(())) => (true, Some(format!("{} holds it, signed", cache.url)), None),
+                Some(Ok(())) => (
+                    true,
+                    Some(format!(
+                        "{} holds it, signed by one of {}",
+                        cache.url,
+                        cache.public_keys.join(", ")
+                    )),
+                    None,
+                ),
                 Some(Err(why)) => (false, None, Some(why.clone())),
             };
             requirements.push(Requirement {

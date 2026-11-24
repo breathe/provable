@@ -15,6 +15,37 @@ Early work: today there are `provable check`, `provable run`, `provable shell-en
 attribute and file. [docs/design.md](docs/design.md) is the target,
 and its crate table says what exists.
 
+## In your project
+
+provable judges any flake: the one in the current folder, or `--flake DIR`. A project
+declares its checks in its own `flake.nix`, and its records go to its own `.provable/`. The
+helpers in provable's `lib` declare common shapes; for a Cargo workspace:
+
+```nix
+{
+  inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+  inputs.provable.url = "path:/path/to/provable";   # pinned, like any input
+  outputs = { self, nixpkgs, provable }:
+    let
+      system = "aarch64-darwin";
+      pkgs = nixpkgs.legacyPackages.${system};
+    in {
+      devShells.${system}.default = pkgs.mkShell {
+        packages = [ pkgs.cargo pkgs.rustc pkgs.cargo-nextest provable.packages.${system}.provable ];
+      };
+      provable.checks.${system} = provable.lib.cargo {
+        inherit pkgs;
+        src = ./.;
+        shell = self.devShells.${system}.default;
+      };
+      provable.targets.main.checks.${system} = [ "compile" "tests" ];
+    };
+}
+```
+
+Then `provable check` and `provable gate main` in that project. `provable.lib.check { … }`
+declares any other check, and refuses an attribute provable does not know.
+
 ## provable check
 
 Declare checks in your flake. The command and the inputs are copied to the store, so a
