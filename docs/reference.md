@@ -8,6 +8,11 @@ project declares is in its flake, and what one run does is in its flags.
 
 ## Commands and options
 
+Every command that evaluates a flake does so without changing its `flake.lock` (Nix's
+`no-update-lock-file` flag): a missing lock, or one that does not lock every input, is an
+error that says to run `nix flake lock`, and the command exits 2. provable never writes the
+lock.
+
 ### `provable check [--flake DIR] [--state DIR] [--cache DIR] [--cache-budget SIZE] [--cache-slot-limit SIZE] [CHECK ...]`
 
 Runs the flake's checks in name order, one recorded step each, reusing stored passes.

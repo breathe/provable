@@ -367,6 +367,31 @@ fn nix() -> Command {
     command
 }
 
+/// The flag that keeps Nix from writing or changing a flake's lock: provable never writes a
+/// project's `flake.lock`, and a missing or incomplete one is an error, not locked by
+/// whoever happened to run provable. Only this flag: with `--no-write-lock-file` as well,
+/// Nix (2.35) locks the missing inputs in memory, fetching a branch's newest revision, and
+/// only warns.
+const LOCKED: [&str; 1] = ["--no-update-lock-file"];
+
+/// What Nix says when a flake's lock is missing inputs or out of date.
+const NEEDS_LOCK: &str = "requires lock file changes";
+
+/// [`run`] on a command that evaluates `flake`, naming what to do when its lock is not
+/// complete.
+fn run_locked(command: &mut Command, flake: &str) -> Result<String, String> {
+    run(command.args(LOCKED)).map_err(|error| {
+        if error.contains(NEEDS_LOCK) {
+            format!(
+                "{flake}: its flake.lock is missing or does not lock every input, and provable does not \
+                 write it; run `nix flake lock` and commit flake.lock ({error})"
+            )
+        } else {
+            error
+        }
+    })
+}
+
 impl Nix for NixCli {
     fn store(&self) -> &str {
         "/nix/store"
@@ -383,7 +408,10 @@ impl Nix for NixCli {
     fn checks(&self, flake: &Path, system: &str) -> Result<Vec<Spec>, String> {
         let flake = flake.canonicalize().map_err(|e| format!("{}: {e}", flake.display()))?;
         let attribute = format!("{}#provable.checks.{system}", flake.display());
-        let json = run(nix().args(["eval", "--json", &attribute, "--apply", APPLY]))?;
+        let json = run_locked(
+            nix().args(["eval", "--json", &attribute, "--apply", APPLY]),
+            &flake.display().to_string(),
+        )?;
         let mut specs: Vec<Spec> =
             serde_json::from_str(&json).map_err(|e| format!("the checks {attribute} evaluated to: {e}"))?;
         specs.sort_by(|a, b| a.name.cmp(&b.name));
@@ -400,7 +428,10 @@ impl Nix for NixCli {
     fn shell(&self, flake: &Path, attribute: &str) -> Result<ShellRef, String> {
         let flake = flake.canonicalize().map_err(|e| format!("{}: {e}", flake.display()))?;
         let installable = format!("{}#{attribute}", flake.display());
-        let json = run(nix().args(["eval", "--json", &installable, "--apply", SHELL_PATHS]))?;
+        let json = run_locked(
+            nix().args(["eval", "--json", &installable, "--apply", SHELL_PATHS]),
+            &flake.display().to_string(),
+        )?;
         serde_json::from_str(&json).map_err(|e| format!("the shell {installable} evaluated to: {e}"))
     }
 
@@ -421,7 +452,10 @@ impl Nix for NixCli {
         let flake = flake.canonicalize().map_err(|e| format!("{}: {e}", flake.display()))?;
         // The reference Nix resolves the directory to: git+file, with `dir` for a flake in a
         // subfolder, so only tracked files are read and the revision is known.
-        let metadata = run(nix().args(["flake", "metadata", "--json"]).arg(&flake))?;
+        let metadata = run_locked(
+            nix().args(["flake", "metadata", "--json"]).arg(&flake),
+            &flake.display().to_string(),
+        )?;
         let metadata: serde_json::Value =
             serde_json::from_str(&metadata).map_err(|e| format!("the metadata of {}: {e}", flake.display()))?;
         let reference = metadata["resolvedUrl"]
@@ -438,9 +472,12 @@ impl Nix for NixCli {
 
     fn checks_at(&self, reference: &str, system: &str) -> Result<Vec<Spec>, String> {
         let attribute = format!("{reference}#provable.checks.{system}");
-        let json = run(nix()
-            .args(["eval", "--json", "--option", "flake-registry", ""])
-            .args([&attribute, "--apply", APPLY]))?;
+        let json = run_locked(
+            nix()
+                .args(["eval", "--json", "--option", "flake-registry", ""])
+                .args([&attribute, "--apply", APPLY]),
+            reference,
+        )?;
         let mut specs: Vec<Spec> =
             serde_json::from_str(&json).map_err(|e| format!("the checks {attribute} evaluated to: {e}"))?;
         specs.sort_by(|a, b| a.name.cmp(&b.name));

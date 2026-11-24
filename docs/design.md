@@ -315,14 +315,17 @@ paths, and its network is cut:
   and slow, failing or different elsewhere (time-to-explain case 9). With no network, a
   check that reaches for one fails at once, naming the host.
 
-### The lock file and inputs that move (not built yet)
+### The lock file and inputs that move
 
-provable never writes a project's `flake.lock`. It evaluates with `--no-write-lock-file`
-and `--no-update-lock-file`, so an input missing from the lock fails with a message that
-says to lock it, rather than being locked silently by whoever ran the check. A check run
-does not change the source it checks.
+provable never writes a project's `flake.lock`. It evaluates with `--no-update-lock-file`,
+so a missing lock, or one that does not lock every input, fails with a message that says
+to run `nix flake lock`, rather than being locked by whoever ran the check. A check run
+does not change the source it checks. Only that flag: probed with Nix 2.35, adding
+`--no-write-lock-file` turns the refusal into a warning, and Nix then locks the missing
+inputs in memory, fetching a branch's newest revision.
 
-An input that follows a moving branch (an upstream's main) is read again on purpose, in
+*Not built yet:* an input that follows a moving branch (an upstream's main) is read again
+on purpose, in
 one of two ways, both starting from a read that records "branch B was at revision R at
 time T":
 

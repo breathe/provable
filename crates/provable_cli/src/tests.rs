@@ -804,6 +804,16 @@ fn real_nix_runs_a_check_in_its_shell_and_refuses_a_shell_hook() {
         interrupted: Default::default(),
     };
 
+    // An input the flake does not lock is refused, and provable writes no flake.lock: the
+    // project locks it.
+    let unlocked = check(&NixCli, &options).unwrap_err();
+    assert!(
+        unlocked.contains("does not lock every input") && unlocked.contains("run `nix flake lock`"),
+        "{unlocked}"
+    );
+    assert!(!flake.path().join("flake.lock").exists());
+    run_in(flake.path(), "nix", &["flake", "lock"]);
+
     let first = check(&NixCli, &options).unwrap();
     assert_eq!(
         states(&first),
