@@ -484,7 +484,7 @@ fn a_check_runs_in_its_shell_and_a_shell_hook_is_refused() {
         "tool",
         &format!(
             r#"echo ran >> {ran:?}
-test "$1" = arg && test "$GREETING" = hi && test -z "$LOCAL_ONLY$buildInputs$TZ" \
+test "$1" = arg && test "$GREETING" = hi && test -z "$LOCAL_ONLY$buildInputs$TZ$NIX_ENFORCE_PURITY" \
   && test "$NIX_BUILD_TOP" = "$TMPDIR" \
   && test "$HOME" -ef .. && test "$PATH" = {bin:?} && echo two > a.txt && echo ok"#
         ),
@@ -499,6 +499,7 @@ test "$1" = arg && test "$GREETING" = hi && test -z "$LOCAL_ONLY$buildInputs$TZ"
         ("HOME", "/homeless-shelter"),
         ("TZ", "UTC"),
         ("NIX_BUILD_TOP", "/build"),
+        ("NIX_ENFORCE_PURITY", "1"),
     ];
     let checked = |name: &str, program: &str, shell: ShellRef| Spec {
         name: name.into(),

@@ -113,7 +113,7 @@ A check's command gets these and nothing else; with no shell there is no `PATH`.
 | `HOME` | The check's scratch folder, so no file in the caller's home reaches it. |
 | `TMPDIR` | `tmp` inside the scratch folder. |
 | `NIX_BUILD_TOP` | With `shell`: the same folder as `TMPDIR`. A shell's compiler wrappers expect the build folder `nix develop` gives (Linux's gcc wrapper fails without it). |
-| the shell's variables | With `shell`: what `nix print-dev-env` reports as exported, upper case, and not one of `HOME`, `USER`, `LOGNAME`, `SHELL`, `TERM`, `PWD`, `OLDPWD`, `SHLVL`, `TZ`, `TMPDIR`, `TMP`, `TEMP`, `TEMPDIR`, `NIX_BUILD_TOP`, `NIX_LOG_FD`, `SOURCE_DATE_EPOCH`, `CONFIG_SHELL`. |
+| the shell's variables | With `shell`: what `nix print-dev-env` reports as exported, upper case, and not one of `HOME`, `USER`, `LOGNAME`, `SHELL`, `TERM`, `PWD`, `OLDPWD`, `SHLVL`, `TZ`, `TMPDIR`, `TMP`, `TEMP`, `TEMPDIR`, `NIX_BUILD_TOP`, `NIX_ENFORCE_PURITY`, `NIX_REMOTE`, `NIX_LOG_FD`, `BASHOPTS`, `SHELLOPTS`, `PPID`, `UID`, `SOURCE_DATE_EPOCH`, `CONFIG_SHELL`: those `nix develop` ignores, and the caller's own. |
 | each `cache` variable | With `cache`: the kept folder for that name. |
 
 ### provable's own development

@@ -11,7 +11,9 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 /// Variables that belong to the caller or to the build that captured the shell, never to the
-/// shell itself.
+/// shell itself: those `nix develop` ignores too, and the caller's own. Among them
+/// `NIX_ENFORCE_PURITY`, which makes Linux's compiler wrappers refuse any path outside the
+/// store and the build folder, so a build in a kept target folder could not link.
 const CALLERS: &[&str] = &[
     "HOME",
     "USER",
@@ -27,7 +29,13 @@ const CALLERS: &[&str] = &[
     "TEMP",
     "TEMPDIR",
     "NIX_BUILD_TOP",
+    "NIX_ENFORCE_PURITY",
+    "NIX_REMOTE",
     "NIX_LOG_FD",
+    "BASHOPTS",
+    "SHELLOPTS",
+    "PPID",
+    "UID",
     "SOURCE_DATE_EPOCH",
     "CONFIG_SHELL",
 ];
