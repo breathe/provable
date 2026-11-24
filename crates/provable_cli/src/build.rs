@@ -82,7 +82,9 @@ pub fn build(nix: &dyn Nix, options: &BuildOptions) -> Result<BuildReport, Strin
         binary_cache,
         mut entries,
     } = nix.builds(&nix.resolve(&options.flake)?.reference, &system)?;
-    let cache = options.cache.apply(binary_cache)?;
+    let applied = options.cache.apply(binary_cache, nix)?;
+    let cache = applied.cache;
+    let signing_key = options.signing_key.clone().or(applied.signing_key);
     if !options.only.is_empty() {
         let unknown: Vec<_> = options
             .only
@@ -128,15 +130,7 @@ pub fn build(nix: &dyn Nix, options: &BuildOptions) -> Result<BuildReport, Strin
         let position = index as u32 + 1;
         let record_name = Name::new(format!("runs/{run}/steps/{position:02}_{}.json", entry.name))
             .map_err(|e| format!("build entry {:?}: {e}", entry.name))?;
-        let record = one(
-            nix,
-            &cache,
-            options.signing_key.as_deref(),
-            &links,
-            &run,
-            position,
-            entry,
-        );
+        let record = one(nix, &cache, signing_key.as_deref(), &links, &run, position, entry);
         let bytes = record.encode().map_err(|e| format!("build {}: {e}", entry.name))?;
         store
             .create(&record_name, &bytes)

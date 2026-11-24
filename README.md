@@ -106,8 +106,9 @@ reads it back; an entry the cache already holds is `Reused` with nothing built. 
 that reads the flake's revision or time is refused, so a commit that changes nothing
 rebuilds nothing. At a clean commit it writes a lock: each entry's exact store paths.
 
-A cache's folder and keys belong to your machine, so they can be given for the run instead:
-`--binary-cache URL` and `--public-key KEY` stand over what the flake declares.
+A cache's folder and keys belong to your machine, so they can be given instead of declared:
+`PROVABLE_BINARY_CACHE` names this machine's cache, and `--binary-cache URL` and
+`--public-key KEY` one run's; each stands over what the flake declares.
 
 A `file://` cache needs an absolute path to a folder you can write. On macOS that is not
 under `/` (the system volume is read-only and has no `/srv`): use a folder in your home or
@@ -151,10 +152,17 @@ mkdir -p ~/.cache/provable/binary-cache ~/.cache/provable/keys && chmod 700 ~/.c
 nix key convert-secret-to-public < ~/.cache/provable/keys/provable-local-1.sec > ~/.cache/provable/keys/provable-local-1.pub
 ```
 
+and named once, in your shell's profile, as this machine's binary cache (the URL carries the
+signing key, as Nix store URLs can; its public key is derived from it):
+
+```bash
+export PROVABLE_BINARY_CACHE="file://$HOME/.cache/provable/binary-cache?secret-key=$HOME/.cache/provable/keys/provable-local-1.sec"
+```
+
 Then check, commit, build and push, and judge the commit, running nothing:
 
 ```bash
 nix develop --command cargo run --bin provable -- check
-nix develop --command cargo run --bin provable -- build --binary-cache "file://$HOME/.cache/provable/binary-cache" --public-key "$(cat ~/.cache/provable/keys/provable-local-1.pub)" --signing-key ~/.cache/provable/keys/provable-local-1.sec
-nix develop --command cargo run --bin provable -- gate main --binary-cache "file://$HOME/.cache/provable/binary-cache" --public-key "$(cat ~/.cache/provable/keys/provable-local-1.pub)"
+nix develop --command cargo run --bin provable -- build
+nix develop --command cargo run --bin provable -- gate main
 ```

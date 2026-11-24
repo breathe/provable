@@ -4,7 +4,7 @@
 
 use serde::Deserialize;
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 /// One declared check, evaluated: its command and inputs as store-path strings, and the
@@ -59,25 +59,71 @@ pub struct CacheOverride {
     pub public_keys: Vec<String>,
 }
 
+/// The cache in force for a run, and the key to sign what it pushes, when the URL names one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Applied {
+    pub cache: BinaryCache,
+    pub signing_key: Option<PathBuf>,
+}
+
+/// `url` without its `secret-key` parameter, and that key's path. Nix store URLs carry the key
+/// a store signs with this way; provable records the URL without it.
+pub fn split_cache_url(url: &str) -> (String, Option<PathBuf>) {
+    let Some((base, query)) = url.split_once('?') else {
+        return (url.to_owned(), None);
+    };
+    let mut key = None;
+    let kept: Vec<&str> = query
+        .split('&')
+        .filter(|parameter| match parameter.strip_prefix("secret-key=") {
+            Some(path) => {
+                key = Some(PathBuf::from(path));
+                false
+            }
+            None => !parameter.is_empty(),
+        })
+        .collect();
+    let url = if kept.is_empty() {
+        base.to_owned()
+    } else {
+        format!("{base}?{}", kept.join("&"))
+    };
+    (url, key)
+}
+
 impl CacheOverride {
-    /// The cache in force: the flake's `declared`, with what was given put over it.
-    pub fn apply(&self, declared: Option<BinaryCache>) -> Result<BinaryCache, String> {
-        let url = self
+    /// The cache in force: the flake's `declared`, with what was given put over it. A URL
+    /// naming a `secret-key` gives the signing key, and its public key is one to read back
+    /// with unless public keys were given.
+    pub fn apply(&self, declared: Option<BinaryCache>, nix: &dyn Nix) -> Result<Applied, String> {
+        let raw = self
             .url
             .clone()
             .or_else(|| declared.as_ref().map(|c| c.url.clone()))
-            .ok_or("no binary cache: the flake declares no provable.binaryCache and no --binary-cache was given")?;
+            .ok_or("no binary cache: the flake declares no provable.binaryCache, and neither --binary-cache nor PROVABLE_BINARY_CACHE gives one")?;
+        let (url, signing_key) = split_cache_url(&raw);
         let public_keys = if self.public_keys.is_empty() {
-            declared.map(|c| c.public_keys).unwrap_or_default()
+            let mut keys = declared.map(|c| c.public_keys).unwrap_or_default();
+            if let Some(secret) = &signing_key {
+                let public = nix.public_key(secret)?;
+                if !keys.contains(&public) {
+                    keys.push(public);
+                }
+            }
+            keys
         } else {
             self.public_keys.clone()
         };
         if public_keys.is_empty() {
             return Err(format!(
-                "no public key to read {url} back with: give --public-key, or declare provable.binaryCache.publicKeys"
+                "no public key to read {url} back with: give --public-key, a secret-key in the cache URL, \
+                 or declare provable.binaryCache.publicKeys"
             ));
         }
-        Ok(BinaryCache { url, public_keys })
+        Ok(Applied {
+            cache: BinaryCache { url, public_keys },
+            signing_key,
+        })
     }
 }
 
@@ -169,6 +215,8 @@ pub trait Nix {
     /// Read `paths` back from the binary cache at `url`: every path of their closures is
     /// there, signed by one of `public_keys`.
     fn read_back(&self, url: &str, public_keys: &[String], paths: &[String]) -> Result<(), String>;
+    /// The public key of the secret key in `secret`, as `name:base64`.
+    fn public_key(&self, secret: &Path) -> Result<String, String>;
 }
 
 /// The `nix` command on the PATH.
@@ -449,6 +497,12 @@ impl Nix for NixCli {
         let separator = if url.contains('?') { '&' } else { '?' };
         let to = format!("{url}{separator}secret-key={}", key.display());
         run(nix().args(["copy", "--to", &to]).args(paths)).map(|_| ())
+    }
+
+    fn public_key(&self, secret: &Path) -> Result<String, String> {
+        let file = std::fs::File::open(secret).map_err(|e| format!("{}: {e}", secret.display()))?;
+        let public = run(nix().args(["key", "convert-secret-to-public"]).stdin(file))?;
+        Ok(public.trim().to_owned())
     }
 
     fn read_back(&self, url: &str, public_keys: &[String], paths: &[String]) -> Result<(), String> {

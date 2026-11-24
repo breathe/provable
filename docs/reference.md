@@ -49,9 +49,9 @@ each, from one snapshot of its source, and pushes them to its `provable.binaryCa
 |---|---|---|
 | `--flake DIR` | `.` | The flake whose entries to build. |
 | `--state DIR` | `<flake>/.provable` | Where step records and locks are kept. |
-| `--binary-cache URL` | `provable.binaryCache.url` | The binary cache for this run, over the flake's: a cache's folder belongs to a machine. Required when the flake declares none. |
-| `--public-key KEY` | `provable.binaryCache.publicKeys` | A public key (`name:base64`) to read back with; repeatable. Given, these replace the flake's. Required when no key is declared. |
-| `--signing-key FILE` | none | A Nix secret key (`nix key generate-secret`) that signs what is pushed. Without it an entry the cache lacks fails with `no_signing_key`; one it holds is still `Reused`. |
+| `--binary-cache URL` | `PROVABLE_BINARY_CACHE`, else `provable.binaryCache.url` | The binary cache for this run, over the flake's: a cache's folder belongs to a machine. A `secret-key=FILE` parameter gives the signing key, whose public key is then one to read back with. Required when nothing else names a cache. |
+| `--public-key KEY` | `provable.binaryCache.publicKeys`, and the URL's key's public key | A public key (`name:base64`) to read back with; repeatable. Given, these replace the others. |
+| `--signing-key FILE` | the URL's `secret-key` | A Nix secret key (`nix key generate-secret`) that signs what is pushed. Without it an entry the cache lacks fails with `no_signing_key`; one it holds is still `Reused`. |
 | `ENTRY ...` | all | Only these entries. An unknown name is refused; no lock is written. |
 
 An entry whose derivation changes when the source is given another revision and time is
@@ -97,6 +97,7 @@ environment.
 | Variable | Meaning |
 |---|---|
 | `PROVABLE_SHELL` | The shell this session loaded, as `provable shell-env` wrote it: `<store path> <flake directory>#<attribute>`. `check` and `run` warn when that attribute now evaluates to another path. Unset or malformed: no warning. |
+| `PROVABLE_BINARY_CACHE` | This machine's binary cache for `build` and `gate` when `--binary-cache` is not given: a Nix store URL, over the flake's `provable.binaryCache.url`. It may carry the signing key as Nix store URLs do, `file:///path/to/cache?secret-key=/path/to/key.sec`: that key signs what `build` pushes, and its public key (derived by Nix) is one to read back with. The key's path is never recorded. Unset or empty: none. |
 | `XDG_CACHE_HOME` | The cache folder's parent, when set and not empty. |
 | `HOME` | The cache folder's parent (`$HOME/.cache`) when `XDG_CACHE_HOME` is not set. |
 | `TMPDIR` | Where scratch folders are made (`provable-<run>/<check>`, `provable-run-<time>-<pid>/<check>`). `/tmp` when unset. |

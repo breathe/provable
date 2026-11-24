@@ -173,8 +173,8 @@ pub fn gate(nix: &dyn Nix, options: &GateOptions) -> Result<GateReport, String> 
     let mut locks = vec![];
     for (system, names) in &target.builds {
         let builds = nix.builds(&at, system)?;
-        let cache = match options.cache.apply(builds.binary_cache.clone()) {
-            Ok(cache) => cache,
+        let cache = match options.cache.apply(builds.binary_cache.clone(), nix) {
+            Ok(applied) => applied.cache,
             Err(why) => {
                 for name in names {
                     requirements.push(Requirement {

@@ -23,7 +23,8 @@
   passes until something they read changes. `cargo nextest run` is the same tests,
   unrecorded. `provable gate main` then judges a commit from those passes and the built
   `provable` command in this machine's binary cache, running nothing: check, commit, build,
-  then gate the commit. The README gives the cache and key flags.
+  then gate the commit. `build` and `gate` find this machine's binary cache in
+  `PROVABLE_BINARY_CACHE`; the README says how to make it.
 - Tests check behaviour with real code in one process: scripted fakes for remote services,
   real Nix where Nix is the subject. No skip flags or fallbacks.
 - No cloud CLI or SDK: remote services are reached through the few HTTP endpoints each

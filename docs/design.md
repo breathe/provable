@@ -362,9 +362,10 @@ deployments.
 The first cache needs no credentials: a local folder (`file://`), which is also what the
 tests use, signed with a key the tests make. A cache's folder and keys belong to a machine,
 not to the project, so `build` and `gate` take them as flags (`--binary-cache`,
-`--public-key`, `--signing-key`) over what the flake declares. A per-machine default may
-later come from Nix's own settings (`secret-key-files`, `trusted-public-keys`) and at most
-one variable for the URL; provable keeps no configuration file. A cache that needs credentials (an object
+`--public-key`, `--signing-key`) over what the flake declares, and a machine names its
+default in one variable, `PROVABLE_BINARY_CACHE`: a Nix store URL, which may carry its
+signing key as Nix store URLs do (`?secret-key=FILE`), the public key derived from it.
+provable keeps no configuration file, and changes nothing in Nix's own settings. A cache that needs credentials (an object
 store reached over its HTTP endpoints) waits for `provable-trust`, which does not depend on
 `provable-build`; `provable-build` depends on it for authenticated pushes. Where a signing
 key lives, and whether each machine signs what it built with its own key, is decided with

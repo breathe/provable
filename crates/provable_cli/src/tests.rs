@@ -131,6 +131,11 @@ impl Nix for FakeNix {
         self.cached.borrow_mut().extend(paths.iter().cloned());
         Ok(())
     }
+    fn public_key(&self, secret: &Path) -> Result<String, String> {
+        // A fake key pair: name:secret has the public key name:public.
+        let secret = fs::read_to_string(secret).map_err(|e| e.to_string())?;
+        Ok(secret.trim().replace(":secret", ":public"))
+    }
     fn read_back(&self, _: &str, _: &[String], paths: &[String]) -> Result<(), String> {
         let cached = self.cached.borrow();
         match paths.iter().find(|p| !cached.contains(*p)) {
@@ -1595,6 +1600,27 @@ fn real_nix_builds_pushes_reads_back_and_locks_a_commit() {
     let untrusted = build(&NixCli, &options).unwrap();
     let record = &untrusted.report.outcomes[0].record;
     assert_eq!(record.cause.as_ref().unwrap().code, "read_back_failed", "{record:#?}");
+
+    // The cache URL carrying the original key: its public key, derived by Nix, is read back
+    // with, so the cache's paths verify again, with no other key or flag given.
+    let carried = BuildOptions {
+        signing_key: None,
+        cache: crate::nix::CacheOverride {
+            url: Some(format!(
+                "file://{}?secret-key={}",
+                cache.path().display(),
+                key.display()
+            )),
+            public_keys: vec![],
+        },
+        ..options
+    };
+    let verified = build(&NixCli, &carried).unwrap();
+    assert_eq!(
+        states(&verified.report),
+        [("greeting".into(), State::Reused)],
+        "{verified:#?}"
+    );
 }
 
 /// The gate evaluates at the commit, runs nothing, and admits only on evidence: a pass under
@@ -1986,6 +2012,7 @@ fn a_binary_cache_given_for_a_run_stands_over_the_flakes() {
     use crate::build::{BuildOptions, build};
     use crate::gate::{GateOptions, gate};
     use crate::nix::{BinaryCache, CacheOverride};
+    let nix = FakeNix::new(Path::new("/nix/store"), vec![]);
     let declared = BinaryCache {
         url: "file:///declared".into(),
         public_keys: vec!["declared-1:k".into()],
@@ -1994,23 +2021,55 @@ fn a_binary_cache_given_for_a_run_stands_over_the_flakes() {
         url: url.map(str::to_owned),
         public_keys: keys.iter().map(|k| k.to_string()).collect(),
     };
-    assert_eq!(given(None, &[]).apply(Some(declared.clone())).unwrap(), declared);
-    let mine = given(Some("file:///mine"), &[]).apply(Some(declared.clone())).unwrap();
+    assert_eq!(
+        given(None, &[]).apply(Some(declared.clone()), &nix).unwrap().cache,
+        declared
+    );
+    let mine = given(Some("file:///mine"), &[])
+        .apply(Some(declared.clone()), &nix)
+        .unwrap()
+        .cache;
     assert_eq!(
         (mine.url.as_str(), mine.public_keys.clone()),
         ("file:///mine", vec!["declared-1:k".to_owned()])
     );
     let keyed = given(Some("file:///mine"), &["mine-1:k"])
-        .apply(Some(declared))
-        .unwrap();
+        .apply(Some(declared), &nix)
+        .unwrap()
+        .cache;
     assert_eq!(keyed.public_keys, ["mine-1:k"]);
     assert!(
         given(Some("file:///mine"), &[])
-            .apply(None)
+            .apply(None, &nix)
             .unwrap_err()
             .contains("--public-key")
     );
-    assert!(given(None, &[]).apply(None).unwrap_err().contains("--binary-cache"));
+    assert!(
+        given(None, &[])
+            .apply(None, &nix)
+            .unwrap_err()
+            .contains("--binary-cache")
+    );
+
+    // A cache URL may carry its signing key, as Nix store URLs do: the key signs, its public
+    // key reads back, and the URL is recorded without it.
+    assert_eq!(
+        crate::nix::split_cache_url("file:///c?compression=zstd&secret-key=/k/one.sec"),
+        (
+            "file:///c?compression=zstd".to_owned(),
+            Some(PathBuf::from("/k/one.sec"))
+        )
+    );
+    assert_eq!(crate::nix::split_cache_url("file:///c"), ("file:///c".to_owned(), None));
+    let keys = tempfile::tempdir().unwrap();
+    let secret = keys.path().join("one.sec");
+    fs::write(&secret, "one-1:secret").unwrap();
+    let carried = given(Some(&format!("file:///mine?secret-key={}", secret.display())), &[])
+        .apply(None, &nix)
+        .unwrap();
+    assert_eq!(carried.cache.url, "file:///mine");
+    assert_eq!(carried.cache.public_keys, ["one-1:public"]);
+    assert_eq!(carried.signing_key.as_deref(), Some(secret.as_path()));
 
     // A flake that declares no cache builds and gates with one given for the run.
     let state = tempfile::tempdir().unwrap();
@@ -2056,4 +2115,17 @@ fn a_binary_cache_given_for_a_run_stands_over_the_flakes() {
     );
     judged.cache = given(Some("file:///mine"), &["mine-1:k"]);
     assert!(gate(&nix, &judged).unwrap().admission.admitted);
+
+    // One URL alone, carrying the key: a build signs with it and records the URL without it.
+    *nix.builds.borrow_mut() = Some({
+        let mut b = builds(Some("c0ffee"), vec![entry("fresh", false)]);
+        b.binary_cache = None;
+        b
+    });
+    options.signing_key = None;
+    options.cache = given(Some(&format!("file:///mine?secret-key={}", secret.display())), &[]);
+    let signed = build(&nix, &options).unwrap();
+    assert!(signed.report.all_passed(), "{signed:#?}");
+    assert_eq!(signed.report.outcomes[0].record.output["binary_cache"], "file:///mine");
+    assert!(nix.pushed.borrow().contains(&"/nix/store/fresh".to_owned()));
 }

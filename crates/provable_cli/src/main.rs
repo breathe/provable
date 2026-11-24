@@ -21,6 +21,9 @@ use provable_cli::gate::{GateOptions, gate};
 use provable_cli::nix::{CacheOverride, Nix, NixCli};
 use provable_cli::run::{RunOptions, SHELL_VARIABLE, prepare_run, shell_env, stale_shell, start};
 use std::path::PathBuf;
+
+/// The variable naming this machine's binary cache for `build` and `gate`.
+const BINARY_CACHE_VARIABLE: &str = "PROVABLE_BINARY_CACHE";
 use std::process::ExitCode;
 
 const USAGE: &str = "usage: provable check [--flake DIR] [--state DIR] [--cache DIR] [--cache-budget SIZE] [--cache-slot-limit SIZE] [CHECK ...]
@@ -88,6 +91,11 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
             flag if flag.starts_with('-') => return Err(format!("unknown option {flag:?}\n{USAGE}")),
             word => words.push(word.to_owned()),
         }
+    }
+    // A machine's binary cache, when no flag names one: a Nix store URL, which may carry the
+    // signing key as `secret-key=FILE`.
+    if binary_cache.url.is_none() && (command == "build" || command == "gate") {
+        binary_cache.url = std::env::var(BINARY_CACHE_VARIABLE).ok().filter(|url| !url.is_empty());
     }
     let cache = match cache_root.or_else(CacheConfig::default_root) {
         Some(root) => CacheConfig {
