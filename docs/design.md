@@ -360,6 +360,77 @@ those tests are, not by reuse. Making them faster is separate work.
   a test inside a binary is finer, but its inputs are no different from its binary's, so
   it would add steps without adding reuse.
 
+### Assets outside the repository
+
+A check may verify something the repository does not hold: a model, a dataset, a schema in
+a registry, what a deployment serves. The key rule covers it without a special case, in one
+of two shapes, chosen by whether the asset belongs to a commit or is live state. Nix
+evaluation is pure, so the flake can always declare how an asset is reached, but it can
+hold the asset's value only when the value is pinned.
+
+**Pinned: the asset belongs to the commit.** The flake holds its hash and Nix fetches it
+like any source; the fetched path is part of the check's inputs, so it is part of the key.
+
+```nix
+provable.checks.${system}.model = {
+  shell = self.devShells.${system}.default;
+  inputs = pkgs.fetchurl { url = "https://assets.example/model-v3.bin"; hash = "sha256-…"; };
+  command = [ "validate-model" ];
+};
+```
+
+- An asset that changes at its source fails the fetch on its hash; it never passes against
+  content the commit did not name.
+- A new version is a commit that changes the hash, so the gate's verdict on a commit covers
+  its assets. A command could refresh the pins as `nix flake update` refreshes
+  `flake.lock`: read the asset, write its hash, leave the commit to the person.
+- This needs no new mechanism (a check's inputs may be any derivation), but no test covers
+  a fetched asset yet.
+
+**Observed: the asset is live state** (not built yet). The flake declares how to look, not
+what will be found:
+
+```nix
+provable.reads.${system}.served = {
+  command = [ "fetch-manifest" "https://app.example/manifest.json" ];
+  authority = "app-reader";   # a named credential, if it needs one (see Trust)
+  outputs = "out";
+};
+provable.checks.${system}.manifest = {
+  inputs = { read = "served"; };   # the read's outputs
+  command = [ "check-manifest" ];
+};
+```
+
+- A read is a step of kind `read`. It runs every time, since its work is to look now, and
+  is never `Reused`. Its outputs are added to the store and its record says what was seen
+  and when.
+- A check consuming a read is keyed by what was seen, as in Checks keyed by what they
+  consume: an unchanged resource reuses the check's pass, a changed one runs it again and
+  explain names the read.
+- A resource that cannot be observed as content (no digest, too large to fetch) leaves
+  its checks unkeyable: each runs fresh, and the record says why.
+- A pass now stands on an observation, not only on a commit. The gate names the
+  observation and its time, and a target may require one no older than a stated age. This
+  is what qualify needs: proving a deployment means looking at it.
+
+Pin what should change with the code (fixtures, models, datasets, schemas); observe only
+what is live (deployments, services the project does not control).
+
+### Which provable ran a check (not built yet)
+
+A project pins provable as a flake input and runs that pinned, prebuilt command; its own
+code never rebuilds provable. Today neither the key nor the pass names which provable ran
+the check, so after `nix flake update provable` a pass made by the old one is reused even
+if the new one runs checks differently (a changed environment rule, for example).
+
+- Every pass records provable's store path, as evidence.
+- The key gains a runner contract version: a number provable bumps only when something a
+  check can observe changes (its environment, its working directory, how its command is
+  found). Keying on the binary itself would void every pass on every rebuild of provable;
+  keying on the contract follows the rule that a key holds what can change the result.
+- Both are a new key and pass schema, made with the consumed-outputs key above.
+
 ## Builds
 
 The plan for `provable-build`. Built (see [docs/reference.md](reference.md)): `provable
