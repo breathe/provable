@@ -124,6 +124,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
                 only: words,
                 signing_key,
                 cache: binary_cache,
+                roots: Some(cache.root.clone()),
             }))
         }
         "gate" => match <[String; 1]>::try_from(words) {
@@ -264,6 +265,11 @@ fn main() -> ExitCode {
                     ),
                     LockOutcome::Incomplete => println!("lock: none, not every entry was built and read back"),
                     LockOutcome::Conflict(why) => println!("lock: refused, {why}"),
+                }
+                match &built.held {
+                    Some(Ok(dir)) => println!("held: the lock's outputs, by {}", dir.display()),
+                    Some(Err(why)) => println!("held: no, the lock's outputs could not be held: {why}"),
+                    None => {}
                 }
                 let lock_ok = !matches!(built.lock, LockOutcome::Conflict(_));
                 if built.report.all_passed() && lock_ok {

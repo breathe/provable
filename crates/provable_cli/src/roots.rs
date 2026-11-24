@@ -47,6 +47,13 @@ pub fn check_root(cache: &Path, flake: &Path, check: &str) -> PathBuf {
         .join(format!("check-{check}-{}", digest(&flake.display().to_string())))
 }
 
+/// The root folder of the newest lock of `flake` on `system`: its entries' outputs.
+pub fn lock_root(cache: &Path, flake: &Path, system: &str) -> PathBuf {
+    cache
+        .join(ROOTS)
+        .join(format!("lock-{system}-{}", digest(&flake.display().to_string())))
+}
+
 /// Create `dir` if missing and mark it used now.
 pub fn mark_used(dir: &Path) -> io::Result<()> {
     fs::create_dir_all(dir)?;

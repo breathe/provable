@@ -295,9 +295,10 @@ command's status.
 The plan for `provable-build`. Built (see [docs/reference.md](reference.md)): `provable
 build` (declared entries, the revision check, a local binary cache with read-back, the lock
 per commit and system) and `provable gate` (targets, judged at a commit from passes and the
-cache, with an admission record and the lock). Not yet built: the per-deployment stamp,
-roots for locks, recording which machine built a path, caches that need credentials, and
-reading passes made on other machines (the gate reads this machine's state folder).
+cache, with an admission record and the lock). A build records which machine built each
+derivation, from Nix's machine-readable log, and holds the newest lock's outputs from
+garbage collection. Not yet built: the per-deployment stamp, caches that need credentials,
+and reading passes made on other machines (the gate reads this machine's state folder).
 
 `provable build` takes its snapshot by copying the source to the store once (`nix flake
 prefetch` of the reference Nix resolves the directory to, so only tracked files), and both
@@ -494,7 +495,10 @@ Nix store roots are folders under `<cache>/roots/`, each with a `used` time:
   (`output.roots.expired`). A root that cannot be made is recorded, and never changes a
   check's result or keeps `shell-env` from printing.
 
-Locks are not yet rooted, as there are none. The rest is not built: a failed check's scratch
+- `provable build` holds the newest lock's outputs, one root folder per flake and system;
+  a later commit's lock replaces the earlier one's links.
+
+The rest is not built: a failed check's scratch
 folder is kept with no limit, `.provable/` grows without bound, and there is no `provable gc`
 or free-space floor.
 

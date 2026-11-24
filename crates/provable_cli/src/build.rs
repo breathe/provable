@@ -29,6 +29,9 @@ pub struct BuildOptions {
     pub signing_key: Option<PathBuf>,
     /// The binary cache for this run, over the flake's.
     pub cache: CacheOverride,
+    /// The cache folder whose `roots/` hold the newest lock's outputs from garbage
+    /// collection; none held when unset.
+    pub roots: Option<PathBuf>,
 }
 
 /// For one commit and system, the exact store paths of every declared entry.
@@ -71,6 +74,8 @@ pub enum LockOutcome {
 pub struct BuildReport {
     pub report: Report,
     pub lock: LockOutcome,
+    /// The root folder holding the lock's outputs, or why they could not be held.
+    pub held: Option<Result<PathBuf, String>>,
 }
 
 pub fn build(nix: &dyn Nix, options: &BuildOptions) -> Result<BuildReport, String> {
@@ -151,12 +156,24 @@ pub fn build(nix: &dyn Nix, options: &BuildOptions) -> Result<BuildReport, Strin
         outcomes,
         interrupted: false,
     };
+    let revision_for_roots = revision.clone();
     let lock = match revision {
         None => LockOutcome::NotACommit { dirty_revision },
         Some(_) if !report.all_passed() || !options.only.is_empty() => LockOutcome::Incomplete,
         Some(commit) => write_lock(&store, &commit, &system, &source, &cache.url, &entries)?,
     };
-    Ok(BuildReport { report, lock })
+    // The newest lock's outputs are held, replacing the previous lock's, so a garbage
+    // collection leaves what the lock names.
+    let held = match (&lock, &options.roots, &revision_for_roots) {
+        (LockOutcome::Written(_) | LockOutcome::Confirmed(_), Some(cache_root), Some(commit)) => {
+            let flake = options.flake.canonicalize().unwrap_or_else(|_| options.flake.clone());
+            let dir = crate::roots::lock_root(cache_root, &flake, &system);
+            let outputs: Vec<String> = entries.iter().flat_map(|e| e.outputs.values().cloned()).collect();
+            Some(crate::roots::hold(nix, &dir, "lock-", &format!("lock-{commit}"), &outputs).map(|()| dir))
+        }
+        _ => None,
+    };
+    Ok(BuildReport { report, lock, held })
 }
 
 /// Write the lock of `entries` for `commit` and `system`, or confirm the same one; another

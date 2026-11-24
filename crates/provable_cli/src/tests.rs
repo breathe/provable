@@ -1335,6 +1335,7 @@ fn a_build_pushes_what_the_cache_lacks_and_locks_a_commit() {
         only: vec![],
         signing_key: Some(key.clone()),
         cache: Default::default(),
+        roots: None,
     };
 
     let first = build(&nix, &options).unwrap();
@@ -1386,6 +1387,7 @@ fn a_build_refuses_revision_readers_and_locks_only_a_whole_commit() {
         only: vec![],
         signing_key: Some(key.clone()),
         cache: Default::default(),
+        roots: None,
     };
 
     *nix.builds.borrow_mut() = Some(builds(
@@ -1547,6 +1549,7 @@ fn real_nix_builds_pushes_reads_back_and_locks_a_commit() {
         only: vec![],
         signing_key: Some(key.clone()),
         cache: Default::default(),
+        roots: None,
     };
 
     let first = build(&NixCli, &options).unwrap();
@@ -1846,6 +1849,7 @@ fn real_nix_gate_admits_a_commit_from_work_done_before_it() {
             only: vec![],
             signing_key: Some(key),
             cache: Default::default(),
+            roots: None,
         },
     )
     .unwrap();
@@ -2117,6 +2121,7 @@ fn a_binary_cache_given_for_a_run_stands_over_the_flakes() {
         only: vec![],
         signing_key: Some(key),
         cache: Default::default(),
+        roots: None,
     };
     assert!(build(&nix, &options).unwrap_err().contains("--binary-cache"));
     options.cache = given(Some("file:///mine"), &["mine-1:k"]);
@@ -2414,4 +2419,60 @@ fn nix_build_logs_name_the_machine_that_built() {
         }]
     );
     assert_eq!(messages, ["error: builder failed", "warning: plain text"]);
+}
+
+/// The newest lock's outputs are held from garbage collection, one root folder per flake and
+/// system: a later commit's lock replaces the earlier one's links; no lock, no hold.
+#[test]
+fn the_newest_locks_outputs_are_held() {
+    use crate::build::{BuildOptions, build};
+    let state = tempfile::tempdir().unwrap();
+    let cache_root = tempfile::tempdir().unwrap();
+    let key = state.path().join("signing.key");
+    fs::write(&key, "test-1:secret").unwrap();
+    let nix = FakeNix::new(Path::new("/nix/store"), vec![]);
+    let mut options = BuildOptions {
+        flake: PathBuf::from("."),
+        state: state.path().into(),
+        only: vec![],
+        signing_key: Some(key),
+        cache: Default::default(),
+        roots: Some(cache_root.path().into()),
+    };
+    let dir = crate::roots::lock_root(
+        cache_root.path(),
+        &PathBuf::from(".").canonicalize().unwrap(),
+        "test-system",
+    );
+    let links = || {
+        let mut names: Vec<_> = fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .filter(|n| n.starts_with("lock-"))
+            .collect();
+        names.sort();
+        names
+    };
+
+    *nix.builds.borrow_mut() = Some(builds(Some("c0ffee"), vec![entry("app", false), entry("lib", false)]));
+    let first = build(&nix, &options).unwrap();
+    assert_eq!(first.held.as_ref().unwrap().as_ref().unwrap(), &dir);
+    assert_eq!(links(), ["lock-c0ffee", "lock-c0ffee-1"]);
+    assert_eq!(
+        fs::read_link(dir.join("lock-c0ffee")).unwrap(),
+        PathBuf::from("/nix/store/app")
+    );
+
+    *nix.builds.borrow_mut() = Some(builds(Some("beef"), vec![entry("app2", false)]));
+    let second = build(&nix, &options).unwrap();
+    assert!(second.held.unwrap().is_ok());
+    assert_eq!(links(), ["lock-beef"]);
+
+    // Uncommitted work writes no lock, so holds nothing new.
+    *nix.builds.borrow_mut() = Some(builds(None, vec![entry("app3", false)]));
+    assert!(build(&nix, &options).unwrap().held.is_none());
+    assert_eq!(links(), ["lock-beef"]);
+    options.roots = None;
+    *nix.builds.borrow_mut() = Some(builds(Some("cafe"), vec![entry("app4", false)]));
+    assert!(build(&nix, &options).unwrap().held.is_none());
 }
