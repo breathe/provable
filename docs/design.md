@@ -689,6 +689,64 @@ The rest is not built: a failed check's scratch
 folder is kept with no limit, `.provable/` grows without bound, and there is no `provable gc`
 or free-space floor.
 
+## Direction: one task model for CI and production (not built yet)
+
+Where the pieces above are meant to lead: CI assembled from Nix-defined tasks with
+structured concurrency, and a production task system built from the same tasks, so that
+test and production differ only in what can be listed and recorded.
+
+**Evidence levels.** Every input of a step is recorded with what vouches for its content,
+and a target may require a minimum per input:
+
+| Level | Who vouches | Cost |
+|---|---|---|
+| Verified | provable read every byte and the hash matched (a store path is always this) | a full read |
+| Vouched | the storage's own checksum or version id | one metadata request |
+| Declared | nobody: the flake says what it should be | none |
+
+An input that cannot be verified, or takes too long to, is then a recorded choice rather
+than a gap: main may accept a vouched corpus where a release requires a verified one.
+
+**A task and its bindings.** A task is what a check is today, generalized: a command, an
+environment (a Nix closure), named input slots, outputs, an authority, and supervision
+(timeout, stop, strays). It leaves a record. A binding fills the slots: CI binds fixtures
+(pinned into the store); production binds the real data (pinned by reference, or
+observed). A lock already fixes the store paths a deployment runs, so production runs the
+closure the checks passed against, not a rebuild of it.
+
+**Every difference between test and production is a field.** They may differ only in:
+the inputs bound (with content ids and evidence levels), the machine, the authority, and
+where effects go (a writable scratch place in CI, the real system in production; writes
+are declared outputs, never side channels). A production run's record has the same
+schema as a check's, so explain compares a failed production run with the nearest passing
+run of the same task: the same closure (the lock says so), which binding differs, which
+machine, which authority. Time to explain then covers production, not only CI.
+
+**Shape.** A slot may declare the shape it expects (a schema). A check holds the fixtures to
+it and a read holds production data to it, so test data drifting from production data is
+a recorded failure rather than a surprise.
+
+**Structured concurrency.** Tasks form a tree under custody: a parent ends only when its
+children are settled, stopping goes down the tree (provable-supervise's process groups,
+grace and kill), and an outcome that cannot be known is `Uncertain`, never retried
+blindly. Content-addressed outputs make running a finished task again safe, since its
+result is found again; effects on outside systems are where it is not, which is why they
+are declared and stepped.
+
+**Order**, each step useful alone:
+1. Checks that consume other checks' outputs (Checks keyed by what they consume).
+2. Evidence levels on inputs, with pinned by reference.
+3. Tasks with named slots and bindings; `provable run` with a production binding on one
+   real dataset is the first production use.
+4. Effects as declared outputs.
+5. A scheduler, last, once one real workload has run on the steps before it.
+
+**Prior art to learn from.** Dagster's software-defined assets with swappable IO managers
+(the same asset bound to test or production storage) and Temporal's durable execution.
+provable's own part is Nix closures as the identity of what ran and evidence on every
+result; it does not remove production's hard problems (durable scheduling across
+restarts, backpressure, partial failure of effects), which step 5 has to meet.
+
 ## Practice
 
 - Time to explain, from what provable recorded alone, is a measure of the tool: the cases
