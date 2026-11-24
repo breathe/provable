@@ -26,6 +26,7 @@ longer be got wrong, say how and keep it as a record of why.
 | 6 | 2026-11-23 | macOS process following saw no events | about 5 minutes | Nothing recorded how many events arrived; a temporary print showed 0 events and registrations that succeeded, which pointed at the buffer (an empty `Vec` offers no room) | (S4) |
 | 7 | 2026-11-23 | The second build evaluation failed: "opening file …-source: No such file or directory" | about 10 minutes | Nix reads a Git source in place without copying it to the store; the error named a path but not that it was never made, and four probes were needed | The source is prefetched once; Nix behaviour is probed in isolation before code relies on it (S4, S6) |
 | 8 | 2026-11-24 | `provable gate main` refused a commit made after the last check | seconds | The refusal named the check, said it had no pass at that commit, and listed the file that changed since its last pass | (S3) |
+| 9 | 2026-11-24 | `provable check` after the tests' fixtures took nixpkgs as a locked GitHub revision: three real-Nix tests failed, "Could not resolve host: github.com" | about a minute | The screen showed only `error: test run failed`; the log showed Nix fetching nixpkgs. Under plain `cargo nextest` the change had measured 10.6 s down to 3.6 s, because Nix found the revision in the caller's fetcher cache; a check runs with its own `HOME`, which has none | Reverted; the faster fixture depended on the caller's state, which a check excludes (S2, S4) |
 
 ## Strategies
 
@@ -36,7 +37,7 @@ did nothing says so and is not reported as passed.
 **S2. A failure records its cause, not only its place.** The failing command's last lines, the
 record that already existed, the expectation an assertion checked. If explaining it needs
 the full log, the record is incomplete; and the log is kept where it can be read after the
-machine is gone (the CI run's artifact). (Cases 1, 4, 5.)
+machine is gone (the CI run's artifact). (Cases 1, 4, 5, 9.)
 
 **S3. A refusal says what is wrong, what it saw, and what to do.** The gate says which
 requirement is not met and why, at which commit, and which files changed; an option error
@@ -45,7 +46,9 @@ names the flag or variable that would supply what is missing. (Cases 3, 8.)
 **S4. Say whether a claim was measured or read, and measure before building on it.** An
 explanation from reading code is a guess until it is measured. Count what arrives (events,
 paths, bytes) rather than assume it; probe the tool's behaviour in isolation before code
-depends on it. (Cases 6, 7.)
+depends on it; and measure where the claim will hold (under `provable check`, not only
+under the bare tool), since the caller's caches and settings are not the check's. (Cases 6,
+7, 9.)
 
 **S5. Do what the reference tool does, and say so.** Where provable stands in for a step a
 person would run by hand (`nix develop`, `nix build`), it follows that tool's behaviour,

@@ -16,6 +16,7 @@ use provable_records::{DirectoryStore, Name, Store};
 use provable_steps::{ActsAs, Cause, Kind, Process, State, StepRecord, timestamp};
 use provable_supervise::{Limits, Reason, Supervision};
 use provable_verdict::{KeyInputs, Pass, Reuse, explain, find_pass, pass_name, record_pass};
+use serde::Serialize;
 use serde_json::json;
 use std::collections::BTreeMap;
 use std::fs::{self, File};
@@ -48,6 +49,34 @@ pub struct Outcome {
     pub seconds: f64,
 }
 
+/// How long each part of a step took, in the order they ran: so a slow step says where its
+/// time went (time-to-explain strategy S4) rather than leaving it to be guessed.
+#[derive(Debug, Default, Clone, Serialize)]
+pub struct Phases(Vec<Phase>);
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Phase {
+    pub phase: &'static str,
+    pub seconds: f64,
+}
+
+impl Phases {
+    /// Run `f`, recording how long it took as `phase`.
+    pub fn time<T>(&mut self, phase: &'static str, f: impl FnOnce() -> T) -> T {
+        let started = Instant::now();
+        let value = f();
+        self.0.push(Phase {
+            phase,
+            seconds: started.elapsed().as_secs_f64(),
+        });
+        value
+    }
+
+    pub fn names(&self) -> Vec<&'static str> {
+        self.0.iter().map(|p| p.phase).collect()
+    }
+}
+
 #[derive(Debug)]
 pub struct Report {
     pub run: String,
@@ -56,6 +85,8 @@ pub struct Report {
     pub outcomes: Vec<Outcome>,
     /// Whether the run was interrupted.
     pub interrupted: bool,
+    /// How long evaluating the flake took, before any step, when the command measured it.
+    pub evaluated: Option<f64>,
 }
 
 impl Report {
@@ -111,8 +142,10 @@ fn tail(path: &Path, lines: usize) -> Vec<String> {
 }
 
 pub fn check(nix: &dyn Nix, options: &Options) -> Result<Report, String> {
+    let evaluation = Instant::now();
     let system = nix.system()?;
     let mut specs = nix.checks(&options.flake, &system)?;
+    let evaluated = evaluation.elapsed().as_secs_f64();
     // Roots are named by the flake's absolute path, so a relative --flake names the same ones.
     let flake_dir = options.flake.canonicalize().unwrap_or_else(|_| options.flake.clone());
     if !options.only.is_empty() {
@@ -160,7 +193,8 @@ pub fn check(nix: &dyn Nix, options: &Options) -> Result<Report, String> {
         let position = index as u32 + 1;
         let record_name = Name::new(format!("runs/{run}/steps/{position:02}_{}.json", spec.name))
             .map_err(|e| format!("check {:?}: {e}", spec.name))?;
-        let record = one(
+        let mut phases = Phases::default();
+        let mut record = one(
             nix,
             &store,
             &options.cache,
@@ -172,7 +206,13 @@ pub fn check(nix: &dyn Nix, options: &Options) -> Result<Report, String> {
             position,
             spec,
             &record_name,
+            &mut phases,
         );
+        record
+            .output
+            .insert("phases".into(), serde_json::to_value(&phases).expect("plain data"));
+        // Once for the run, before any step; each step names it so a record read alone shows it.
+        record.output.insert("evaluation_seconds".into(), evaluated.into());
         let bytes = record.encode().map_err(|e| format!("check {}: {e}", spec.name))?;
         store
             .create(&record_name, &bytes)
@@ -190,6 +230,7 @@ pub fn check(nix: &dyn Nix, options: &Options) -> Result<Report, String> {
         system,
         outcomes,
         interrupted: options.interrupted.load(Ordering::SeqCst),
+        evaluated: Some(evaluated),
     })
 }
 
@@ -206,6 +247,7 @@ fn one(
     position: u32,
     spec: &Spec,
     record_name: &Name,
+    phases: &mut Phases,
 ) -> StepRecord {
     let mut record = StepRecord {
         run: run.into(),
@@ -258,6 +300,7 @@ fn one(
         inputs: spec.inputs.clone(),
         shell: spec.shell.as_ref().map(|s| s.path.clone()),
     };
+    let looked_up = Instant::now();
     let key = match key_inputs.key(nix.store()) {
         Ok(key) => key,
         Err(error) => {
@@ -296,6 +339,10 @@ fn one(
             );
         }
     };
+    phases.0.push(Phase {
+        phase: "key",
+        seconds: looked_up.elapsed().as_secs_f64(),
+    });
     record
         .output
         .insert("reuse".into(), serde_json::to_value(&reuse).expect("plain data"));
@@ -311,7 +358,7 @@ fn one(
     // Scratch space outside any source tree, so nothing the check runs finds the user's
     // repository by walking up from it. Kept when the check fails, removed when it passes.
     let scratch = std::env::temp_dir().join(format!("provable-{run}")).join(&spec.name);
-    let prepared = match prepare(nix, spec, &spec.command, &scratch, cache, root) {
+    let prepared = match prepare(nix, spec, &spec.command, &scratch, cache, root, phases) {
         Ok(prepared) => prepared,
         Err(refused) => {
             return finish(
@@ -330,7 +377,7 @@ fn one(
         timeout: spec.timeout.map(Duration::from_secs),
         ..Limits::default()
     };
-    let (process, supervised) = launch(spec, &prepared, &log_path, limits, interrupted);
+    let (process, supervised) = phases.time("command", || launch(spec, &prepared, &log_path, limits, interrupted));
     if let Some(kept) = &prepared.kept {
         let mut used = json!({
             "slot": kept.slot.dir.display().to_string(),
@@ -341,7 +388,7 @@ fn one(
         if let Some(bytes) = kept.slot.reset {
             used["reset"] = json!({ "bytes": bytes, "why": "the slot held more than its limit" });
         }
-        match evict(cache, &kept.slot.dir) {
+        match phases.time("evict", || evict(cache, &kept.slot.dir)) {
             Ok(evicted) if evicted.is_empty() => {}
             Ok(evicted) => used["evicted"] = json!(evicted),
             Err(error) => used["evict_error"] = error.to_string().into(),
@@ -412,7 +459,7 @@ fn one(
             .chain(spec.realise.iter().cloned())
             .collect();
         let roots_output = record.output.get_mut("roots").expect("set above");
-        match roots::hold(nix, root, "pass-", &link, &paths) {
+        match phases.time("hold", || roots::hold(nix, root, "pass-", &link, &paths)) {
             Ok(()) => roots_output["pass"] = link.into(),
             Err(error) => roots_output["pass_error"] = error.into(),
         }
@@ -487,6 +534,7 @@ pub fn prepare(
     scratch: &Path,
     cache: &CacheConfig,
     root: &Path,
+    phases: &mut Phases,
 ) -> Result<Prepared, Refused> {
     let name = &spec.name;
     let refused = |code, summary: String, details| Refused { code, summary, details };
@@ -517,7 +565,7 @@ pub fn prepare(
             json!({ "cache_slot": slot, "cache": spec.cache }),
         ));
     }
-    nix.realise(&spec.realise).map_err(|error| {
+    phases.time("realise", || nix.realise(&spec.realise)).map_err(|error| {
         refused(
             "realise_failed",
             format!("what {name} runs could not be built"),
@@ -529,7 +577,7 @@ pub fn prepare(
     let shell = match &spec.shell {
         None => None,
         Some(shell) => {
-            let (json, unrooted) = roots::rooted_dev_env(nix, shell, root);
+            let (json, unrooted) = phases.time("shell", || roots::rooted_dev_env(nix, shell, root));
             root_error = unrooted;
             let json = json.map_err(|error| {
                 refused(
@@ -594,25 +642,30 @@ pub fn prepare(
     let mut environment = shell.map(|s| s.variables).unwrap_or_default();
     let (directory, kept) = if spec.cache.is_empty() {
         let directory = scratch.join("inputs");
-        copy_writable(Path::new(&spec.inputs), &directory).map_err(|error| {
-            refused(
-                "scratch_failed",
-                format!(
-                    "{name}: the inputs could not be copied to {}: {error}",
-                    directory.display()
-                ),
-                json!({ "scratch": scratch.display().to_string() }),
-            )
-        })?;
+        phases
+            .time("copy", || copy_writable(Path::new(&spec.inputs), &directory))
+            .map_err(|error| {
+                refused(
+                    "scratch_failed",
+                    format!(
+                        "{name}: the inputs could not be copied to {}: {error}",
+                        directory.display()
+                    ),
+                    json!({ "scratch": scratch.display().to_string() }),
+                )
+            })?;
         (directory, None)
     } else {
         let shell_path = spec.shell.as_ref().map(|s| s.path.as_str());
         let kept = (|| -> std::io::Result<(PathBuf, Kept)> {
-            let slot = Slot::open(cache, spec.cache_slot.as_deref().unwrap_or(name), shell_path)?;
+            // Opening waits for the slot's lock, so a wait shows here.
+            let slot = phases.time("slot", || {
+                Slot::open(cache, spec.cache_slot.as_deref().unwrap_or(name), shell_path)
+            })?;
             for variable in &spec.cache {
                 environment.insert(variable.clone(), slot.cache(variable)?.display().to_string());
             }
-            let synced = sync_tree(Path::new(&spec.inputs), &slot.tree())?;
+            let synced = phases.time("sync", || sync_tree(Path::new(&spec.inputs), &slot.tree()))?;
             Ok((slot.tree(), Kept { slot, synced }))
         })()
         .map_err(|error| {

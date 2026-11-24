@@ -225,6 +225,16 @@ fn spec(name: &str, program: &str, inputs: &Path) -> Spec {
     }
 }
 
+/// The phases a step record names, in order.
+fn phase_names(record: &provable_steps::StepRecord) -> Vec<String> {
+    record.output["phases"]
+        .as_array()
+        .expect("a step names its phases")
+        .iter()
+        .map(|p| p["phase"].as_str().unwrap().to_owned())
+        .collect()
+}
+
 fn states(report: &crate::check::Report) -> Vec<(String, State)> {
     report
         .outcomes
@@ -773,6 +783,12 @@ fn real_nix_runs_a_check_in_its_shell_and_refuses_a_shell_hook() {
     assert!(answer.output["shell"].as_str().unwrap().starts_with("/nix/store/"));
     let hooked = first.outcomes[1].record.cause.as_ref().unwrap();
     assert_eq!(hooked.code, "shell_hook_refused", "{hooked:#?}");
+    assert_eq!(
+        phase_names(answer),
+        ["key", "realise", "shell", "copy", "command", "hold"]
+    );
+    // A refused step is timed as far as it got.
+    assert_eq!(phase_names(&first.outcomes[1].record), ["key", "realise", "shell"]);
 
     // Nix itself names the check's shell environment and its passing inputs as held.
     let flake_dir = flake.path().canonicalize().unwrap();
@@ -786,6 +802,7 @@ fn real_nix_runs_a_check_in_its_shell_and_refuses_a_shell_hook() {
 
     let second = check(&NixCli, &options).unwrap();
     assert_eq!(states(&second)[0], ("answer".into(), State::Reused));
+    assert_eq!(phase_names(&second.outcomes[0].record), ["key"]);
 
     let (lines, unrooted) = shell_env(&NixCli, flake.path(), None, cache.path()).unwrap();
     assert_eq!(unrooted, None);
@@ -929,6 +946,13 @@ fn a_cached_check_keeps_its_tree_and_folder_and_the_budget_evicts_old_slots() {
     let slot = PathBuf::from(record.output["cache"]["slot"].as_str().unwrap());
     assert_eq!(slot, cache_root.path().join("unit-no_shell"));
     assert_eq!(PathBuf::from(&record.processes[0].directory), slot.join("tree"));
+    // Each part of the step is timed, in the order it ran, and the run's evaluation is named.
+    assert_eq!(
+        phase_names(record),
+        ["key", "realise", "slot", "sync", "command", "evict", "hold"]
+    );
+    assert!(record.output["evaluation_seconds"].as_f64().unwrap() >= 0.0);
+    assert!(first.evaluated.is_some());
     let a_time = mtime(&slot.join("tree/a.txt"));
 
     // New inputs miss; the kept folder carries over, the unchanged file keeps its time.

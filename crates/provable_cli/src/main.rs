@@ -174,8 +174,12 @@ fn size(text: &str) -> Result<u64, String> {
 }
 
 fn print(report: &Report, command: &str, what: &str) {
+    let evaluated = report
+        .evaluated
+        .map(|seconds| format!(", evaluated in {seconds:.1}s"))
+        .unwrap_or_default();
     println!(
-        "provable {command}: {} {what} on {}, run {}",
+        "provable {command}: {} {what} on {}, run {}{evaluated}",
         report.outcomes.len(),
         report.system,
         report.run

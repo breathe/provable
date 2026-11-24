@@ -174,6 +174,11 @@ step each:
   variables (none without a shell), its cache variables, `HOME` (the scratch folder) and
   `TMPDIR` (inside it), and nothing else; with no shell there is no `PATH`. Its output goes to `logs/<name>.log`. Exit 0 stores a pass; anything else is
   `Failed` with `check_failed`, the exit code and the end of the log.
+- The step record times each part of the step in the order it ran (`output.phases`: the
+  key lookup, building what it runs, reading the shell, the inputs, the command, eviction,
+  holding roots) and names the run's evaluation, so a slow step says where its time went.
+  Measured on provable with one file changed: evaluation 0.7 s, every phase but the
+  command 0.3 s or less.
 - State lives in `<flake>/.provable` (ignored by Git): `verdicts/<key>.json` and
   `runs/<run>/steps/NN_<name>.json` and `logs/`. A failed check's scratch folder is kept
   and named in its cause; a passing one's is removed.
@@ -362,7 +367,11 @@ data reruns only the binaries that declare it.
 **What it does not do.** When the crate under test changes, its tests run again, and that
 is correct. In provable, `provable_cli` depends on every other crate and holds the
 real-Nix tests that take 11 to 14 s, so for most code edits the loop is bounded by how fast
-those tests are, not by reuse. Making them faster is separate work.
+those tests are, not by reuse. Making them faster is separate work. Measured: their checks
+take under a second; each evaluation of a fixture flake that locks nixpkgs as a store
+path (`path:/nix/store/…`) takes about 2.3 s against 0.33 s unlocked, because Nix hashes
+all of nixpkgs to check the lock. A locked GitHub revision is as fast, but only from the
+caller's fetcher cache, which a check's own `HOME` does not have, so it is not a fix.
 
 **Open questions.**
 - *A path compiled in.* A test that reads through `env!("CARGO_MANIFEST_DIR")` reaches the

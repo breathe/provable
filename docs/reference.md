@@ -158,7 +158,7 @@ not starting with `.`:
 | Path | Written by | Meaning |
 |---|---|---|
 | `<state>/verdicts/<key>.json` | `check` | A pass, created once under its key (`provable.pass.v2`). |
-| `<state>/runs/<run>/steps/NN_<check>.json` | `check` | One step record per check, reached or not (`provable.step.v1`). |
+| `<state>/runs/<run>/steps/NN_<check>.json` | `check` | One step record per check, reached or not (`provable.step.v1`). `output.phases` lists, in order, how long each part of the step took (`key`, `realise`, `shell`, `copy` or `slot` and `sync`, `command`, `evict`, `hold`), as far as the step got; `output.evaluation_seconds` is the run's evaluation of the flake, before any step. |
 | `<state>/runs/<run>/logs/<check>.log` | `check` | The command's standard output and error. |
 | `<state>/runs/<run>/steps/NN_<entry>.json` | `build` | One step record per build entry (`provable.step.v1`, kind `build`, keyed by its derivation). When it builds, `output.built` lists each derivation Nix built and the machine that built it (`null`: this one), and `output.substituted` each path fetched instead and from where, read from Nix's machine-readable log. |
 | `<state>/admissions/<target>/<commit>/<run>.json` | `gate` | The gate's answer (`provable.admission.v1`): the commit, the reference evaluated, whether it was admitted, and each requirement with its evidence or why it is not met. One per judgement, never overwritten. |

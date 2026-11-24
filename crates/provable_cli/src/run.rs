@@ -51,7 +51,8 @@ pub fn prepare_run(nix: &dyn Nix, options: &RunOptions) -> Result<Prepared, Stri
         .join(&spec.name);
     let flake = options.flake.canonicalize().unwrap_or_else(|_| options.flake.clone());
     let root = crate::roots::check_root(&options.cache.root, &flake, &spec.name);
-    prepare(nix, spec, command, &scratch, &options.cache, &root).map_err(|refused| {
+    let mut phases = crate::check::Phases::default();
+    prepare(nix, spec, command, &scratch, &options.cache, &root, &mut phases).map_err(|refused| {
         let details = match refused.details {
             serde_json::Value::Object(map) if !map.is_empty() => format!(" {}", serde_json::Value::Object(map)),
             _ => String::new(),
