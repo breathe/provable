@@ -87,7 +87,7 @@ pub fn prepare_run(nix: &dyn Nix, options: &RunOptions) -> Result<Prepared, Stri
         if fs::symlink_metadata(&outputs.path).is_err() {
             return Err(format!(
                 "{variable}, the outputs of {}, is no longer in the store ({}); run `provable check {}` first",
-                outputs.check, outputs.path, declared.name
+                outputs.check, outputs.path, outputs.check
             ));
         }
     }
@@ -96,7 +96,7 @@ pub fn prepare_run(nix: &dyn Nix, options: &RunOptions) -> Result<Prepared, Stri
     {
         return Err(format!(
             "{}, item {} of the outputs of {}, is no longer in the store ({}); run `provable check {}` first",
-            member.item.variable, member.item.name, member.item.check, member.from, declared.name
+            member.item.variable, member.item.name, member.item.check, member.from, member.item.check
         ));
     }
     let mut phases = crate::check::Phases::default();

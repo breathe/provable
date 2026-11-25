@@ -32,6 +32,9 @@ struct FakeNix {
     /// What was built and pushed, in order.
     built: RefCell<Vec<String>>,
     pushed: RefCell<Vec<String>>,
+    /// Every link made a root, and each path deleted, in order.
+    links: RefCell<Vec<PathBuf>>,
+    deleted: RefCell<Vec<String>>,
 }
 
 impl FakeNix {
@@ -51,6 +54,8 @@ impl FakeNix {
             signatures_verify: std::cell::Cell::new(true),
             built: Default::default(),
             pushed: Default::default(),
+            links: Default::default(),
+            deleted: Default::default(),
         }
     }
 }
@@ -175,8 +180,23 @@ impl Nix for FakeNix {
             }
             let _ = fs::remove_file(&name);
             std::os::unix::fs::symlink(target, &name).map_err(|e| e.to_string())?;
+            self.links.borrow_mut().push(name);
         }
         Ok(())
+    }
+    fn delete(&self, path: &str) -> Result<bool, String> {
+        // As Nix does: a path a root still links to is kept, and a path already gone is fine.
+        let rooted = |link: &PathBuf| fs::read_link(link).is_ok_and(|target| target == Path::new(path));
+        if self.links.borrow().iter().any(rooted) {
+            return Ok(false);
+        }
+        match fs::symlink_metadata(path) {
+            Ok(meta) if meta.is_dir() => fs::remove_dir_all(path).map_err(|e| e.to_string())?,
+            Ok(_) => fs::remove_file(path).map_err(|e| e.to_string())?,
+            Err(_) => {}
+        }
+        self.deleted.borrow_mut().push(path.to_owned());
+        Ok(true)
     }
     fn add_to_store(&self, name: &str, folder: &Path) -> Result<String, String> {
         // As Nix does: the path is named by the content, so the same bytes give the same one.
@@ -2710,9 +2730,10 @@ fn aged(dir: &Path, age: std::time::Duration) {
 
 /// A check that declares `outputs` fills an empty folder; a pass adds it to the store by its
 /// content, holds it by a root of its own and names it. A hit holds the outputs again. They
-/// are released after 7 days unused, and once collected the check runs to make them.
+/// are released and deleted after 7 days unused, or as soon as the check makes others, and
+/// are made again only when asked for.
 #[test]
-fn a_passs_outputs_are_stored_held_and_released_after_seven_days_unused() {
+fn a_checks_latest_outputs_are_held_and_the_ones_it_lets_go_are_deleted() {
     let store = tempfile::tempdir().unwrap();
     let state = tempfile::tempdir().unwrap();
     let cache = tempfile::tempdir().unwrap();
@@ -2773,7 +2794,8 @@ fn a_passs_outputs_are_stored_held_and_released_after_seven_days_unused() {
     assert_eq!(fs::read_to_string(made.join("copy.txt")).unwrap(), "one\n");
     assert!(phase_names(&first.outcomes[0].record).contains(&"outputs".to_owned()));
     let key = first.outcomes[0].record.key.clone().unwrap();
-    let root = crate::roots::outputs_root(cache.path(), "same", &key);
+    let flake = PathBuf::from(".").canonicalize().unwrap();
+    let root = crate::roots::outputs_root(cache.path(), &flake, "same");
     assert_eq!(outputs(&first, 0)["root"], root.display().to_string().as_str());
     assert_eq!(fs::read_link(root.join("outputs")).unwrap(), made);
     let stored_pass = |key: &str| -> serde_json::Value {
@@ -2813,34 +2835,47 @@ fn a_passs_outputs_are_stored_held_and_released_after_seven_days_unused() {
         .unwrap();
     assert!(since_use < std::time::Duration::from_secs(60), "{since_use:?}");
 
-    // Unused for more than 7 days, the outputs are released, named by the step that let
-    // them go; a check's own root, unused as long, is not. While no collection has taken
-    // them, a hit holds them again.
+    // Unused for more than 7 days, the outputs are released and deleted from the store,
+    // named by the step that let them go; a check's own root, unused as long, is not. The
+    // passes stand without them: nothing consumes these outputs, so nothing makes them again.
     let week = crate::roots::OUTPUTS_TTL + std::time::Duration::from_secs(60);
-    let check_root = crate::roots::check_root(cache.path(), &PathBuf::from(".").canonicalize().unwrap(), "stamp");
-    aged(&root, week);
-    aged(&check_root, week);
-    let released = check(&nix, &options).unwrap();
-    assert_eq!(states(&released)[0], ("same".into(), State::Reused));
-    let expired = released.outcomes[0].record.output["roots"]["expired"].clone();
-    assert_eq!(expired.as_array().unwrap().len(), 1, "{expired}");
-    assert_eq!(expired[0]["root"], root.display().to_string().as_str());
-    assert_eq!(expired[0]["unused_days"], 7);
-    assert!(check_root.exists());
-    assert_eq!(fs::read_link(root.join("outputs")).unwrap(), made);
-
-    // Released and collected: the pass is still there, but what it made is not, so the
-    // check runs and says why. The same bytes give the same path, held again.
-    let stamp_key = first.outcomes[1].record.key.clone().unwrap();
-    let stamp_root = crate::roots::outputs_root(cache.path(), "stamp", &stamp_key);
+    let check_root = crate::roots::check_root(cache.path(), &flake, "stamp");
+    let stamp_root = crate::roots::outputs_root(cache.path(), &flake, "stamp");
     aged(&root, week);
     aged(&stamp_root, week);
-    let expired = crate::roots::expire(cache.path(), std::time::SystemTime::now()).unwrap();
-    assert_eq!(expired.len(), 2, "{expired:?}");
-    let removed = collect(store.path(), cache.path());
-    assert!(!made.exists() && !stamped.exists(), "{removed:?}");
-    *nix.specs.borrow_mut() = sources();
-    let remade = check(&nix, &options).unwrap();
+    aged(&check_root, week);
+    let released = check(&nix, &options).unwrap();
+    assert_eq!(
+        states(&released),
+        [("same".into(), State::Reused), ("stamp".into(), State::Reused)],
+        "{released:#?}"
+    );
+    let expired = released.outcomes[0].record.output["roots"]["expired"].clone();
+    assert_eq!(expired.as_array().unwrap().len(), 2, "{expired}");
+    assert_eq!(expired[0]["root"], root.display().to_string().as_str());
+    assert_eq!(expired[0]["unused_days"], 7);
+    assert_eq!(
+        expired[0]["released"],
+        serde_json::json!({ "path": made.to_str().unwrap(), "deleted": true })
+    );
+    assert!(check_root.exists() && !root.exists());
+    assert!(!made.exists() && !stamped.exists());
+    assert_eq!(
+        outputs(&released, 0),
+        serde_json::json!({ "path": made.to_str().unwrap(), "manifest": pass["outputs"]["manifest"], "held": false })
+    );
+
+    // Named on the command line, a check makes the outputs of its pass again, and says why.
+    // The same bytes give the same path, held again.
+    let stamp_key = first.outcomes[1].record.key.clone().unwrap();
+    let named = Options {
+        only: vec!["same".into(), "stamp".into()],
+        cache: options.cache.clone(),
+        flake: options.flake.clone(),
+        state: options.state.clone(),
+        interrupted: Default::default(),
+    };
+    let remade = check(&nix, &named).unwrap();
     assert_eq!(
         states(&remade),
         [("same".into(), State::Succeeded), ("stamp".into(), State::Succeeded)],
@@ -2852,7 +2887,7 @@ fn a_passs_outputs_are_stored_held_and_released_after_seven_days_unused() {
     assert_eq!(
         same.output["reuse_summary"],
         format!(
-            "ran: the outputs of its pass are no longer in the store ({})",
+            "ran: the outputs of its pass are needed and are no longer in the store ({})",
             made.display()
         )
         .as_str()
@@ -2875,6 +2910,34 @@ fn a_passs_outputs_are_stored_held_and_released_after_seven_days_unused() {
     );
     assert_eq!(stored_pass(&stamp_key)["outputs"]["path"], stamped.to_str().unwrap());
     assert_eq!(fs::read_link(stamp_root.join("outputs")).unwrap(), path(&remade, 1));
+
+    // A check holds its latest outputs only: when it makes others, the ones it held are
+    // let go and deleted at once, named by the step.
+    let other = store.path().join("src2");
+    fs::create_dir(&other).unwrap();
+    fs::write(other.join("a.txt"), "two\n").unwrap();
+    let mut moved = sources();
+    moved[0].inputs = other.to_str().unwrap().into();
+    *nix.specs.borrow_mut() = moved;
+    let replaced = check(&nix, &options).unwrap();
+    assert_eq!(states(&replaced)[0], ("same".into(), State::Succeeded));
+    let latest = path(&replaced, 0);
+    assert_ne!(latest, made);
+    assert_eq!(
+        outputs(&replaced, 0)["released"],
+        serde_json::json!({ "path": made.to_str().unwrap(), "deleted": true })
+    );
+    assert!(!made.exists() && latest.exists());
+    assert_eq!(fs::read_link(root.join("outputs")).unwrap(), latest);
+    assert!(nix.deleted.borrow().contains(&made.to_str().unwrap().to_owned()));
+
+    // Back at the earlier source, whose pass names outputs that are gone: the pass stands,
+    // and the outputs held stay the latest made.
+    *nix.specs.borrow_mut() = sources();
+    let back = check(&nix, &options).unwrap();
+    assert_eq!(states(&back)[0], ("same".into(), State::Reused));
+    assert_eq!(outputs(&back, 0)["held"], false);
+    assert!(latest.exists());
 }
 
 /// Outputs that cannot be stored and held make no pass, and say why: a folder the command
@@ -3005,7 +3068,8 @@ fn outputs_that_cannot_be_stored_and_held_make_no_pass() {
 }
 
 /// Real Nix: a flake check's outputs are added to the store by content, held by a root Nix
-/// reports, reused, and made again, at the same path, once released and collected.
+/// reports and reused; outputs the check lets go are deleted from the store, and made again,
+/// at the same path, when the check is named.
 #[test]
 fn real_nix_stores_holds_and_remakes_a_checks_outputs() {
     let flake = tempfile::tempdir().unwrap();
@@ -3062,19 +3126,47 @@ fn real_nix_stores_holds_and_remakes_a_checks_outputs() {
     assert_eq!(states(&second), [("answer".into(), State::Reused)], "{second:#?}");
     assert_eq!(second.outcomes[0].record.output["outputs"]["path"], made["path"]);
 
-    // Released, then collected: Nix deletes the path once nothing holds it.
-    fs::remove_dir_all(&root).unwrap();
-    let deleted = std::process::Command::new("nix")
-        .args(["--extra-experimental-features", "nix-command", "store", "delete"])
-        .arg(&path)
-        .output()
-        .unwrap();
-    assert!(deleted.status.success() && !path.exists(), "{deleted:?}");
+    // Nix refuses to delete outputs a root holds.
+    assert_eq!(NixCli.delete(path.to_str().unwrap()), Ok(false));
+    assert!(path.exists());
+
+    // Other outputs: the root holds them, and the earlier ones are deleted from the store.
+    fs::write(flake.path().join("src/value.txt"), format!("{value} again\n")).unwrap();
     let third = check(&NixCli, &options).unwrap();
     assert_eq!(states(&third), [("answer".into(), State::Succeeded)], "{third:#?}");
-    let record = &third.outcomes[0].record;
+    let latest = third.outcomes[0].record.output["outputs"].clone();
+    assert_ne!(latest["path"], made["path"]);
+    assert_eq!(
+        latest["released"],
+        serde_json::json!({ "path": made["path"], "deleted": true })
+    );
+    assert!(!path.exists());
+
+    // Back at the earlier source: its pass stands though its outputs are gone, and the
+    // latest outputs stay held.
+    fs::write(flake.path().join("src/value.txt"), format!("{value}\n")).unwrap();
+    let fourth = check(&NixCli, &options).unwrap();
+    assert_eq!(states(&fourth), [("answer".into(), State::Reused)], "{fourth:#?}");
+    assert_eq!(
+        fourth.outcomes[0].record.output["outputs"],
+        serde_json::json!({ "path": made["path"], "manifest": made["manifest"], "held": false })
+    );
+    assert!(Path::new(latest["path"].as_str().unwrap()).exists());
+
+    // Named, it makes them again, at the same path.
+    let named = Options {
+        only: vec!["answer".into()],
+        flake: options.flake.clone(),
+        state: options.state.clone(),
+        cache: options.cache.clone(),
+        interrupted: Default::default(),
+    };
+    let fifth = check(&NixCli, &named).unwrap();
+    assert_eq!(states(&fifth), [("answer".into(), State::Succeeded)], "{fifth:#?}");
+    let record = &fifth.outcomes[0].record;
     assert_eq!(record.output["reuse"]["outcome"], "outputs_gone");
     assert_eq!(record.output["outputs"]["path"], made["path"]);
+    assert_eq!(record.output["outputs"]["released"]["path"], latest["path"]);
     assert!(record.output["outputs"].get("differs_from_pass").is_none() && path.join("empty").exists());
     // Let go of what this test made.
     fs::remove_dir_all(&root).unwrap();
@@ -3766,4 +3858,137 @@ fn a_family_is_one_step_for_each_item_and_each_runs_again_only_when_its_item_dif
     };
     let error = declared(vec![producing_family, from_family, grown[1].clone()]);
     assert!(error.contains("which is a family"), "{error}");
+}
+
+/// A pass whose outputs the store no longer has stands as it is, and the checks that
+/// consume those outputs are keyed by what the pass names. The producer makes them again
+/// only when a check that reads them is to run.
+#[test]
+fn outputs_that_are_gone_are_made_again_only_when_a_check_that_reads_them_runs() {
+    let store = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    let source = |name: &str, a: &str| {
+        let src = store.path().join(name);
+        let _ = fs::create_dir(&src);
+        fs::write(src.join("a.txt"), a).unwrap();
+        src
+    };
+    let data = |name: &str| {
+        let dir = store.path().join(name);
+        let _ = fs::create_dir(&dir);
+        dir
+    };
+    let compile = script(
+        store.path(),
+        "compile",
+        r#"read line < a.txt && echo "$line" > "$OUT/copy""#,
+    );
+    let link = script(
+        store.path(),
+        "link",
+        r#"read line < "$OBJECTS/copy" && echo "linked $line""#,
+    );
+    let test = script(store.path(), "test", r#"read line < "$BINARY" && echo "tested $line""#);
+    let specs = |src: &Path, link_data: &str| {
+        vec![
+            Spec {
+                consumes: [("OBJECTS".to_owned(), "z_compile".to_owned())].into(),
+                ..spec("a_link", &link, &data(link_data))
+            },
+            Spec {
+                each: [("BINARY".to_owned(), "z_compile".to_owned())].into(),
+                ..spec("b_tests", &test, &data("data"))
+            },
+            Spec {
+                outputs: Some("OUT".into()),
+                ..spec("z_compile", &compile, src)
+            },
+        ]
+    };
+    let one = source("src1", "one\n");
+    let nix = FakeNix::new(store.path(), specs(&one, "data"));
+    let options = Options {
+        flake: PathBuf::from("."),
+        state: state.path().into(),
+        only: vec![],
+        cache: CacheConfig {
+            root: cache.path().into(),
+            budget: Some(1 << 30),
+            slot_limit: crate::cache::DEFAULT_SLOT_LIMIT,
+        },
+        interrupted: Default::default(),
+    };
+    let all = |compile: State, link: State, test: State| {
+        vec![
+            ("z_compile".to_owned(), compile),
+            ("a_link".to_owned(), link),
+            ("b_tests.copy".to_owned(), test),
+        ]
+    };
+    let first = check(&nix, &options).unwrap();
+    assert_eq!(
+        states(&first),
+        all(State::Succeeded, State::Succeeded, State::Succeeded),
+        "{first:#?}"
+    );
+    let made = first.outcomes[0].record.output["outputs"]["path"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // Other outputs replace the first, which are deleted.
+    *nix.specs.borrow_mut() = specs(&source("src2", "two\n"), "data");
+    let second = check(&nix, &options).unwrap();
+    assert_eq!(
+        states(&second),
+        all(State::Succeeded, State::Succeeded, State::Succeeded)
+    );
+    assert!(!Path::new(&made).exists());
+
+    // Back at the first source: every pass stands, the consumers keyed by the outputs the
+    // producer's pass names, and nothing runs to make them.
+    *nix.specs.borrow_mut() = specs(&one, "data");
+    let realised = nix.realised.borrow().len();
+    let back = check(&nix, &options).unwrap();
+    assert_eq!(
+        states(&back),
+        all(State::Reused, State::Reused, State::Reused),
+        "{back:#?}"
+    );
+    assert_eq!(back.outcomes[0].record.output["outputs"]["held"], false);
+    assert_eq!(
+        back.outcomes[1].record.output["consumes"]["OBJECTS"]["path"],
+        made.as_str()
+    );
+    assert_eq!(nix.realised.borrow().len(), realised);
+    assert!(!Path::new(&made).exists());
+
+    // `provable run` needs the bytes, and says which check makes them.
+    let error = prepare_run(
+        &nix,
+        &RunOptions {
+            flake: PathBuf::from("."),
+            check: "a_link".into(),
+            command: vec![],
+            state: state.path().into(),
+            cache: options.cache.clone(),
+        },
+    )
+    .unwrap_err();
+    assert!(error.contains("run `provable check z_compile` first"), "{error}");
+
+    // A consumer that is to run needs them: the producer makes them first, and says why;
+    // the member, whose pass stands, does not run.
+    *nix.specs.borrow_mut() = specs(&one, "other-data");
+    let needed = check(&nix, &options).unwrap();
+    assert_eq!(
+        states(&needed),
+        all(State::Succeeded, State::Succeeded, State::Reused),
+        "{needed:#?}"
+    );
+    let producer = &needed.outcomes[0].record;
+    assert_eq!(producer.output["reuse"]["outcome"], "outputs_gone");
+    assert_eq!(producer.output["outputs"]["path"], made.as_str());
+    assert!(Path::new(&made).exists());
 }

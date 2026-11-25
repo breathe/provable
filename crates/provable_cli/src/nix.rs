@@ -269,6 +269,9 @@ pub trait Nix {
     /// Copy the folder `folder` into the store under `name`, addressed by its content: the
     /// same name and bytes give the same store path, which is returned. Nothing holds it.
     fn add_to_store(&self, name: &str, folder: &Path) -> Result<String, String>;
+    /// Delete the store path `path` now. `true` when the store no longer has it, `false`
+    /// when Nix kept it because a root or another path still needs it.
+    fn delete(&self, path: &str) -> Result<bool, String>;
     /// The variables `flake` declares as tool homes: `provable.homes`.
     fn homes(&self, flake: &Path) -> Result<Vec<String>, String>;
     /// The flake directory as Nix resolves it, and its repository's HEAD.
@@ -473,6 +476,14 @@ impl Nix for NixCli {
     fn add_to_store(&self, name: &str, folder: &Path) -> Result<String, String> {
         let path = run(nix().args(["store", "add", "--name", name]).arg(folder))?;
         Ok(path.trim().to_owned())
+    }
+
+    fn delete(&self, path: &str) -> Result<bool, String> {
+        match run(nix().args(["store", "delete", path])) {
+            Ok(_) => Ok(true),
+            Err(error) if error.contains("Cannot delete path") => Ok(false),
+            Err(error) => Err(error),
+        }
     }
 
     fn homes(&self, flake: &Path) -> Result<Vec<String>, String> {

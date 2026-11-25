@@ -10,8 +10,10 @@
 //!
 //! A check that declares `outputs` is given an empty folder to fill. When it passes, the
 //! folder is added to the Nix store, held by a root of its own, and named in the pass. A
-//! later hit holds those outputs again; when the store no longer has them, the check runs
-//! to make them.
+//! later hit holds those outputs again. A check's root holds its latest outputs only: the
+//! ones it held before are deleted from the store. When the store no longer has a pass's
+//! outputs, the check runs to make them only if they are needed: a check that consumes
+//! them may run, or the check was named on the command line.
 //!
 //! A check that declares `consumes` reads other checks' outputs: it runs after them, each
 //! variable set to the store path of the outputs it names, and those paths are part of its
@@ -24,7 +26,7 @@
 
 use crate::cache::{CacheConfig, Slot, evict, sync_tree};
 use crate::nix::{Nix, Spec};
-use crate::roots::{self, OutputsError, check_root, expire, hold_outputs, mark_used, outputs_root};
+use crate::roots::{self, OutputsError, Released, check_root, expire, hold_outputs, mark_used, outputs_root};
 use crate::shell::{ShellEnv, ShellError};
 use provable_records::{DirectoryStore, Name, Store};
 use provable_steps::{ActsAs, Cause, Kind, Process, State, StepRecord, timestamp};
@@ -35,7 +37,7 @@ use provable_verdict::{
 };
 use serde::Serialize;
 use serde_json::json;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io::Write as _;
 use std::os::unix::process::ExitStatusExt;
@@ -186,6 +188,8 @@ pub fn check(nix: &dyn Nix, options: &Options) -> Result<Report, String> {
     let declared = specs.clone();
     // The members named of each family that is not named whole.
     let mut chosen: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    // The checks named whole: naming one asks for its outputs.
+    let mut asked: Vec<String> = vec![];
     if !options.only.is_empty() {
         let unknown: Vec<_> = options.only.iter().filter(|n| named(&specs, n).is_none()).collect();
         if !unknown.is_empty() {
@@ -205,6 +209,7 @@ pub fn check(nix: &dyn Nix, options: &Options) -> Result<Report, String> {
             }
         }
         chosen.retain(|family, _| !whole.contains(family));
+        asked = whole;
         // A named check needs the outputs it consumes, so the checks that make them run
         // (or are reused) with it.
         let mut next = 0;
@@ -247,6 +252,8 @@ pub fn check(nix: &dyn Nix, options: &Options) -> Result<Report, String> {
     let run = run_id(SystemTime::now());
     let run_dir = state.join("runs").join(&run);
 
+    // The checks to run although they have a pass, since its outputs are gone and needed.
+    let demanded = demanded(&store, nix.store(), &specs, &system, &asked);
     // What each check that passed in this run made, for the checks that consume it.
     let mut made: BTreeMap<String, Made> = BTreeMap::new();
     let mut outcomes = Vec::new();
@@ -338,6 +345,8 @@ pub fn check(nix: &dyn Nix, options: &Options) -> Result<Report, String> {
                 &options.cache,
                 &options.interrupted,
                 &check_root(&options.cache.root, &flake_dir, &family.name),
+                &outputs_root(&options.cache.root, &flake_dir, &spec.name),
+                demanded.contains(&spec.name),
                 &run,
                 &run_dir,
                 &system,
@@ -399,6 +408,8 @@ fn one(
     cache: &CacheConfig,
     interrupted: &AtomicBool,
     root: &Path,
+    outputs_root: &Path,
+    demanded: bool,
     run: &str,
     run_dir: &Path,
     system: &str,
@@ -487,7 +498,7 @@ fn one(
     if let Err(error) = mark_used(root) {
         held["error"] = error.to_string().into();
     }
-    match expire(&cache.root, SystemTime::now()) {
+    match expire(nix, &cache.root, SystemTime::now()) {
         Ok(expired) if expired.is_empty() => {}
         Ok(expired) => held["expired"] = json!(expired),
         Err(error) => held["expire_error"] = error.to_string().into(),
@@ -534,24 +545,27 @@ fn one(
             .insert("reuse".into(), serde_json::to_value(reuse).expect("plain data"));
         record.output.insert("reuse_summary".into(), reuse.summary().into());
     };
-    // A stored pass whose outputs the store no longer has: the check runs to make them.
+    // A stored pass whose outputs the store no longer has, and that are needed: the check
+    // runs to make them.
     let mut remake: Option<(String, Outputs)> = None;
     if let Some(found) = found {
         let pass = pass_name(&key).to_string();
-        // A pass with outputs stands in for the check only with its outputs held, since
-        // they are what the check would have made.
+        // A pass's outputs are held when the store has them, since they are what the check
+        // would have made.
         let gone = match &found.outputs {
             None => false,
             Some(outputs) => {
-                let root = outputs_root(&cache.root, &spec.name, key.as_str());
-                match phases.time("outputs", || hold_outputs(nix, &root, &outputs.path)) {
-                    Ok(()) => {
-                        record.output.insert("outputs".into(), outputs_held(outputs, &root));
+                let root = outputs_root;
+                match phases.time("outputs", || hold_outputs(nix, root, &outputs.path)) {
+                    Ok(released) => {
+                        record
+                            .output
+                            .insert("outputs".into(), outputs_held(outputs, root, released));
                         false
                     }
                     Err(OutputsError::Gone) => true,
                     Err(OutputsError::Unrooted(error)) => {
-                        let refused = outputs_unrooted(&spec.name, &outputs.path, &root, error);
+                        let refused = outputs_unrooted(&spec.name, &outputs.path, root, error);
                         return finish(
                             record,
                             State::Failed,
@@ -562,8 +576,14 @@ fn one(
             }
         };
         match found.outputs {
-            Some(outputs) if gone => remake = Some((pass, outputs)),
-            _ => {
+            Some(outputs) if gone && demanded => remake = Some((pass, outputs)),
+            outputs => {
+                // Gone and not needed: the pass stands, and names what it made. A check that
+                // consumes them is keyed by that name, and its own pass needs no bytes.
+                if let Some(outputs) = outputs.filter(|_| gone) {
+                    let named = json!({ "path": outputs.path, "manifest": outputs.manifest, "held": false });
+                    record.output.insert("outputs".into(), named);
+                }
                 said(
                     &mut record,
                     &Reuse::Hit {
@@ -617,6 +637,19 @@ fn one(
     };
     said(&mut record, &reuse);
 
+    // What it reads must be there: a producer whose pass stood without its outputs was not
+    // expected to be needed.
+    if let Some((variable, gone)) = consumed
+        .iter()
+        .find(|(_, consumed)| fs::symlink_metadata(&consumed.path).is_err())
+    {
+        let summary = format!(
+            "{}: {variable}, the outputs of {}, is no longer in the store; run `provable check {}` to make them",
+            spec.name, gone.check, gone.check
+        );
+        let details = json!({ "variable": variable, "check": gone.check, "outputs": gone.path });
+        return finish(record, State::Failed, cause("consumed_gone", summary, details, vec![]));
+    }
     if let Some(shell) = &spec.shell {
         record.output.insert("shell".into(), shell.path.clone().into());
     }
@@ -720,10 +753,10 @@ fn one(
         let outputs = match &prepared.outputs {
             None => None,
             Some(folder) => {
-                let root = outputs_root(&cache.root, &spec.name, key.as_str());
-                match phases.time("outputs", || store_outputs(nix, store, &spec.name, folder, &root)) {
-                    Ok(outputs) => {
-                        let mut held = outputs_held(&outputs, &root);
+                let root = outputs_root;
+                match phases.time("outputs", || store_outputs(nix, store, &spec.name, folder, root)) {
+                    Ok((outputs, released)) => {
+                        let mut held = outputs_held(&outputs, root, released);
                         // The pass under this key is kept as it is, so the record says when
                         // the outputs made now are not the ones it names.
                         if let Some((pass, earlier)) = &remake
@@ -810,14 +843,68 @@ pub fn key_inputs(spec: &Spec, system: &str, consumes: BTreeMap<String, Consumed
     }
 }
 
-/// What a step record says of outputs it holds: their store path, their manifest and the
-/// root folder that keeps them from collection.
-fn outputs_held(outputs: &Outputs, root: &Path) -> serde_json::Value {
-    json!({
+/// What a step record says of outputs it holds: their store path, their manifest, the root
+/// folder that keeps them from collection, and the outputs that root let go for them.
+fn outputs_held(outputs: &Outputs, root: &Path, released: Option<Released>) -> serde_json::Value {
+    let mut held = json!({
         "path": outputs.path,
         "manifest": outputs.manifest,
         "root": root.display().to_string(),
-    })
+    });
+    if let Some(released) = released {
+        held["released"] = serde_json::to_value(released).expect("plain data");
+    }
+    held
+}
+
+/// The checks that have a pass whose outputs the store no longer has and that must make
+/// them again: one named on the command line (`asked`), and one whose outputs a check that
+/// may run consumes. Read from records and the store, before anything runs. A check may
+/// run when it or a member of it has no pass, when a check it consumes from may run (its
+/// outputs are then not known yet), or when it is itself to make its outputs again.
+/// `specs` are in an [`order`].
+fn demanded(store: &dyn Store, nix_store: &str, specs: &[Spec], system: &str, asked: &[String]) -> BTreeSet<String> {
+    let (mut may_run, mut gone) = (BTreeSet::new(), BTreeSet::new());
+    for spec in specs {
+        let stands = || -> Option<bool> {
+            let consumed = consumed_from_passes(store, nix_store, specs, system, spec).ok()?;
+            if spec.each.is_empty() {
+                let key = key_inputs(spec, system, consumed, None).key(nix_store).ok()?;
+                let outputs = find_pass(store, &key).ok()??.outputs;
+                return Some(outputs.is_some_and(|outputs| fs::symlink_metadata(outputs.path).is_err()));
+            }
+            // Nothing consumes a member's outputs, so none is ever needed again.
+            for member in members_from_passes(store, nix_store, specs, system, spec).ok()? {
+                let unit = member_spec(spec, &member);
+                let key = key_inputs(&unit, system, consumed.clone(), Some(member.item))
+                    .key(nix_store)
+                    .ok()?;
+                find_pass(store, &key).ok()??;
+            }
+            Some(false)
+        };
+        match stands() {
+            _ if producers(spec).any(|producer| may_run.contains(producer)) => may_run.insert(&spec.name),
+            None => may_run.insert(&spec.name),
+            Some(true) => gone.insert(&spec.name),
+            Some(false) => false,
+        };
+    }
+    let mut demanded: BTreeSet<String> = asked.iter().filter(|name| gone.contains(name)).cloned().collect();
+    loop {
+        let before = demanded.len();
+        for spec in specs {
+            let runs = may_run.contains(&spec.name)
+                || demanded.contains(&spec.name)
+                || producers(spec).any(|producer| demanded.contains(producer));
+            if runs {
+                demanded.extend(producers(spec).filter(|producer| gone.contains(producer)).cloned());
+            }
+        }
+        if demanded.len() == before {
+            return demanded;
+        }
+    }
 }
 
 fn outputs_unrooted(name: &str, path: &str, root: &Path, error: String) -> Refused {
@@ -840,7 +927,7 @@ fn store_outputs(
     name: &str,
     folder: &Path,
     root: &Path,
-) -> Result<Outputs, Refused> {
+) -> Result<(Outputs, Option<Released>), Refused> {
     let shown = folder.display().to_string();
     if !fs::symlink_metadata(folder).is_ok_and(|meta| meta.is_dir()) {
         return Err(Refused {
@@ -856,7 +943,7 @@ fn store_outputs(
             summary: format!("{name} passed but its outputs could not be added to the Nix store"),
             details: json!({ "error": error, "outputs": shown }),
         })?;
-    hold_outputs(nix, root, &path).map_err(|error| {
+    let released = hold_outputs(nix, root, &path).map_err(|error| {
         let error = match error {
             OutputsError::Gone => "the store no longer has them".into(),
             OutputsError::Unrooted(error) => error,
@@ -871,10 +958,11 @@ fn store_outputs(
             summary: format!("{name} passed but the manifest of its outputs could not be stored: {error}"),
             details: json!({ "outputs": path }),
         })?;
-    Ok(Outputs {
+    let outputs = Outputs {
         path,
         manifest: manifest.to_string(),
-    })
+    };
+    Ok((outputs, released))
 }
 
 /// How outputs made now differ from the ones `pass` names: the earlier store path, and the

@@ -11,8 +11,8 @@ pub enum Reuse {
     Hit { pass: String, run: String },
     /// The check has no stored pass at all.
     FirstRun,
-    /// A pass under this key is stored, but the store no longer has the outputs it made:
-    /// they were released and collected, and only the check can make them again.
+    /// A pass under this key is stored, but the store no longer has the outputs it made,
+    /// and they are needed: a check that consumes them may run, or the check was asked for.
     OutputsGone {
         pass: String,
         /// The store path the pass names.
@@ -121,7 +121,7 @@ impl Reuse {
             Reuse::Hit { run, .. } => format!("reused the pass from run {run}"),
             Reuse::FirstRun => "ran: no earlier pass".into(),
             Reuse::OutputsGone { outputs, .. } => {
-                format!("ran: the outputs of its pass are no longer in the store ({outputs})")
+                format!("ran: the outputs of its pass are needed and are no longer in the store ({outputs})")
             }
             Reuse::Miss {
                 changed,

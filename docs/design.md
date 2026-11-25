@@ -441,16 +441,29 @@ some tests read them at run time.
   `outputs_unreadable`) and there is no pass: a pass never names outputs nothing holds.
 - A hit holds the pass's outputs again and names them in its step record, so every step
   of a check with outputs says which outputs stand, made or reused.
-- Outputs are released after 7 days unused (see Resources and cleanup); a use is the
-  pass or a hit. Once Nix has collected them the pass still stands as evidence, and the
-  gate still reads it, but the next `provable check` runs the command to make them
-  again, and says so (`ran: the outputs of its pass are no longer in the store`).
+- A check holds its latest outputs only, in one root per check and flake. When it makes
+  or reuses other outputs, the ones it held are let go and deleted from the store at
+  once, and the step names them (`output.outputs.released`). So a check that builds
+  keeps one set of outputs, not one for every edit. Outputs unused for 7 days are let go
+  and deleted the same way (see Resources and cleanup). Outputs another flake's root
+  still holds are kept by Nix, and the step says they were not deleted.
+- A pass whose outputs the store no longer has still stands, for `provable check` as for
+  the gate: its step is `Reused` and names the outputs without holding them
+  (`"held": false`). A check that consumes them is keyed by what the pass names, so its
+  own pass is found without the bytes. The producer runs to make them again only when
+  they are needed: a check that consumes them may run (it has no pass, or a check it
+  consumes from may run, or it is itself to make outputs again), or the producer is named
+  on the command line. It then says so (`ran: the outputs of its pass are needed and are
+  no longer in the store`). This is decided from records before any step runs. A
+  consumer that runs and finds outputs missing all the same fails (`consumed_gone`).
 - The pass under a key is created once. When outputs made again have another store path,
   the step holds what it made and records how they differ from the pass's, file by file
   from the two manifests (`output.outputs.differs_from_pass`); the pass is kept.
 - `provable run` gives the command the same empty folder and adds nothing to the store.
 
-Measured on Nix 2.35: `nix store add` gave one path for the same folder added twice with
+Measured on Nix 2.35: `nix store delete` refused a path a root held, naming the root;
+deleted it 0.27 s after the root was removed (20 MiB); and succeeded on a path already
+gone. `nix store add` gave one path for the same folder added twice with
 different file times; a link made by `nix build --out-link` on that path is reported by
 `nix-store --query --roots`; and once the path is deleted, rooting it fails ("there is no
 substituter that can build it"), which is how a hit learns the outputs are gone.
@@ -563,12 +576,18 @@ caller's fetcher cache, which a check's own `HOME` does not have, so it is not a
   a test inside a binary is finer, but its inputs are no different from its binary's, so
   it would add steps without adding reuse.
 - *Outputs that are not reproducible.* A pass names the outputs of its first run. After
-  they are collected, a producer that does not make the same bytes again never has the
-  pass's outputs in the store, so it runs on every `provable check`. A consumer is keyed
-  by the outputs made now, which exist; the gate derives the pass's, so it finds no pass
-  for that consumer. Whether to refuse such a producer, or to record the remade outputs so
-  the gate can follow them, is not settled.
-- *Size.* Held outputs count toward no budget; only the 7 days bound them.
+  they are deleted, a producer that does not make the same bytes again never has the
+  pass's outputs in the store. While its consumers have passes nothing runs. A consumer
+  that then changes is keyed by the outputs made now, so it passes under a key the gate,
+  which derives the pass's outputs, does not find; and the next `provable check` makes
+  the outputs and runs that consumer again. Whether to refuse such a producer, or to
+  record the remade outputs so the gate can follow them, is not settled.
+- *Size.* A check holds one set of outputs, and a family member one each. They count
+  toward no budget, so switching between two branches makes the outputs again whenever a
+  consumer has to run; keeping the most recently used sets within the cache budget would
+  avoid that.
+- *Two runs at once.* A run in the same flake that makes new outputs deletes the earlier
+  ones while another run may be reading them. Nothing guards against it yet.
 - *Item names.* An item's name is a step's name, so `b::data`, a binary id nextest gives,
   cannot be one as it is; `lib.cargo` would have to rename such binaries.
 - *A member that is gone.* When an item leaves the outputs, its member has no step and
@@ -892,10 +911,11 @@ Nix store roots are folders under `<cache>/roots/`, each with a `used` time:
   attribute; a newer shell replaces the older generation.
 - A check holds its shell the same way. A pass holds none of its inputs: explain reads
   its manifest. A reused check marks its root used.
-- A pass holds its outputs, when its check declares any, in a root folder of its own,
-  named by the check and the key. A hit marks it used, or makes it again while the store
-  still has the outputs.
-- Each check removes root folders unused for their time to live, 7 days for a pass's
+- A check that declares outputs holds the latest ones in a root folder of its own, named
+  by the check and the flake. Outputs that root lets go, for newer ones or unused, are
+  deleted from the store by provable: they are the one kind of store path only provable
+  added, and a build can leave a large set with every edit.
+- Each check removes root folders unused for their time to live, 7 days for a check's
   outputs and 30 days for the rest, and names them in its step record
   (`output.roots.expired`, each with the days it outlasted). Outputs get the shorter time
   because they can be large and the check that made them can make them again.
