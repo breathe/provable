@@ -5,6 +5,7 @@
 use crate::check::{Prepared, prepare};
 use crate::nix::{Nix, ShellRef};
 use crate::shell::{ShellEnv, quote};
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::SystemTime;
@@ -73,13 +74,18 @@ pub fn start(prepared: &Prepared) -> std::io::Result<std::process::ExitStatus> {
         .status()
 }
 
+/// The folder, in a shell's root, that holds its tool homes.
+pub const HOMES: &str = "homes";
+
 /// The default shell attribute on `system`.
 pub fn default_shell(system: &str) -> String {
     format!("devShells.{system}.default")
 }
 
 /// `export` lines for the shell at `attribute` of `flake` (the default shell when `None`),
-/// ending with `PROVABLE_SHELL`, which lets a later command see the session's shell is stale.
+/// then each tool home the flake declares (`provable.homes`) set to a folder of the session's
+/// own, ending with `PROVABLE_SHELL`, which lets a later command see the session's shell is
+/// stale.
 /// The shell's whole environment is first held by a root under `cache`, so a garbage
 /// collection cannot take the tools from a session using it. A shell that cannot be held is
 /// an error.
@@ -100,6 +106,19 @@ pub fn shell_env(nix: &dyn Nix, flake: &Path, attribute: Option<&str>, cache: &P
     })?;
     let env = ShellEnv::from_dev_env(&json).map_err(|e| e.to_string())?;
     let mut lines = env.exports();
+    // Tool homes: each declared variable names a folder of the session's own, beside the
+    // shell's root, so a tool reads nothing from the caller's home through it.
+    for variable in nix.homes(&flake)? {
+        if !crate::check::settable(&variable) || env.variables.contains_key(&variable) {
+            return Err(format!(
+                "provable.homes: {variable:?} cannot be a tool home; a home is an upper-case variable that \
+                 neither provable nor the shell sets"
+            ));
+        }
+        let home = root.join(HOMES).join(&variable);
+        fs::create_dir_all(&home).map_err(|e| format!("{}: {e}", home.display()))?;
+        lines.push_str(&format!("export {variable}={}\n", quote(&home.display().to_string())));
+    }
     let loaded = format!("{} {}#{attribute}", shell.path, flake.display());
     lines.push_str(&format!("export {SHELL_VARIABLE}={}\n", quote(&loaded)));
     Ok(lines)

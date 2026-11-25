@@ -24,6 +24,7 @@ struct FakeNix {
     /// The targets, the repository's HEAD, and each reference evaluated, in order.
     targets: RefCell<std::collections::BTreeMap<String, crate::nix::Target>>,
     head: RefCell<Option<String>>,
+    homes: RefCell<Vec<String>>,
     evaluated_at: RefCell<Vec<String>>,
     /// The fake binary cache: the paths it holds, and whether their signatures verify.
     cached: RefCell<std::collections::BTreeSet<String>>,
@@ -44,6 +45,7 @@ impl FakeNix {
             builds: Default::default(),
             targets: Default::default(),
             head: Default::default(),
+            homes: Default::default(),
             evaluated_at: Default::default(),
             cached: Default::default(),
             signatures_verify: std::cell::Cell::new(true),
@@ -96,6 +98,9 @@ impl Nix for FakeNix {
             std::os::unix::fs::symlink(&generation, profile).map_err(|e| e.to_string())?;
         }
         Ok(json)
+    }
+    fn homes(&self, _: &Path) -> Result<Vec<String>, String> {
+        Ok(self.homes.borrow().clone())
     }
     fn resolve(&self, _: &Path) -> Result<crate::nix::Resolved, String> {
         Ok(crate::nix::Resolved {
@@ -711,6 +716,27 @@ fn shell_env_exports_the_shell_and_run_reproduces_a_check() {
     assert_eq!(stale_shell(&nix, None), None);
     assert_eq!(stale_shell(&nix, Some("no-attribute")), None);
 
+    // A declared tool home is set to a folder of the session's own, in the shell's root. One
+    // provable or the shell already sets is refused.
+    *nix.homes.borrow_mut() = vec!["CARGO_HOME".into()];
+    let lines = shell_env(&nix, flake.path(), None, cache.path()).unwrap();
+    let home =
+        crate::roots::shell_root(cache.path(), &flake_path, "devShells.test-system.default").join("homes/CARGO_HOME");
+    assert!(
+        lines.contains(&format!(
+            "export CARGO_HOME='{}'\nexport PROVABLE_SHELL=",
+            home.display()
+        )),
+        "{lines}"
+    );
+    assert!(home.is_dir());
+    for refused in ["HOME", "GREETING", "lower"] {
+        *nix.homes.borrow_mut() = vec![refused.into()];
+        let error = shell_env(&nix, flake.path(), None, cache.path()).unwrap_err();
+        assert!(error.contains("provable.homes") && error.contains(refused), "{error}");
+    }
+    nix.homes.borrow_mut().clear();
+
     // The check's own command, then another one, each in a kept scratch folder.
     let run_cache = tempfile::tempdir().unwrap();
     let mut options = RunOptions {
@@ -812,6 +838,7 @@ fn real_nix_runs_a_check_in_its_shell_and_refuses_a_shell_hook() {
       }};
     in {{
       devShells.{system:?}.default = shell;
+      provable.homes = [ "TOOL_HOME" ];
       provable.checks.{system:?} = {{
         answer = check shell;
         hooked = check (shell.overrideAttrs {{ shellHook = "export ANSWER=42"; }});
@@ -887,6 +914,8 @@ fn real_nix_runs_a_check_in_its_shell_and_refuses_a_shell_hook() {
         answer.output["shell"].as_str().unwrap()
     )));
     assert!(!lines.contains("export HOME="), "{lines}");
+    // The flake's declared tool home, as real Nix evaluates it.
+    assert!(lines.contains("/homes/TOOL_HOME'\n"), "{lines}");
 }
 
 /// The garbage-collection roots Nix reports for `path`.
@@ -1269,7 +1298,7 @@ fn the_reference_names_every_option_variable_and_attribute() {
     assert!(nix.contains("pub url: String") && nix.contains("rename = \"publicKeys\""));
 
     // A target's attributes are the fields of nix::Target, read from provable.targets.
-    let table = &reference[reference.find("### Targets").unwrap()..reference.find("## Files").unwrap()];
+    let table = &reference[reference.find("### Targets").unwrap()..reference.find("### Sessions").unwrap()];
     let rows: Vec<&str> = table
         .lines()
         .filter_map(|l| l.strip_prefix("| `"))
@@ -1286,6 +1315,16 @@ fn the_reference_names_every_option_variable_and_attribute() {
     let target = &target[..target.find('}').unwrap()];
     assert!(target.contains("pub checks:") && target.contains("pub builds:"));
     assert!(nix.contains(".provable or {{ }}).targets or {{ }}"));
+
+    // A session's one attribute is read from provable.homes.
+    let table = &reference[reference.find("### Sessions").unwrap()..reference.find("## Files").unwrap()];
+    let rows: Vec<&str> = table
+        .lines()
+        .filter_map(|l| l.strip_prefix("| `"))
+        .filter_map(|l| l.split('`').next())
+        .collect();
+    assert_eq!(rows, ["provable.homes"]);
+    assert!(nix.contains(".provable or {{ }}).homes or [ ]"));
 }
 
 /// A pass holds nothing in the Nix store: its inputs may be collected, and a later miss still

@@ -66,6 +66,10 @@
         }
       );
 
+      # In a session loaded with `provable shell-env`, Cargo keeps its home in a folder of the
+      # session's own: nothing in the caller's ~/.cargo (its bin, its config) reaches it.
+      provable.homes = [ "CARGO_HOME" ];
+
       # What may be built and pushed: the provable command. A binary cache's folder and keys
       # belong to a machine, so they are given to `provable build` and `gate` as flags.
       provable.builds = forSystems (pkgs: {

@@ -12,15 +12,16 @@
   `SessionStart` hook in `.claude/settings.json` writes the shell's exported variables
   (`nix run .#provable -- shell-env`) to `CLAUDE_ENV_FILE`, which runs before every Bash
   command, so `cargo` and `nix` are the flake's. It keeps the caller's `HOME`, `TMPDIR` and
-  time zone.
+  time zone, and sets `CARGO_HOME` (the flake's `provable.homes`) to a folder under
+  `~/.cache/provable`, so nothing in `~/.cargo` reaches a session.
   After changing `flake.nix` or `flake.lock`, run `/clear` or start a new session to load
   the new shell. Elsewhere, use `nix develop --command <command>`.
-- `.claude/settings.json` also lets sandboxed commands use Nix and Cargo: `~/.cache/nix`,
-  `~/.cache/provable` and Cargo's download caches (`~/.cargo/registry`, `~/.cargo/git`)
-  are writable, the rest of `~/.cargo` is not, the Nix daemon's socket is reachable, and
-  the hosts Nix and Cargo fetch from are allowed. Commands should not need the sandbox turned off; if one does, say why.
-- `provable check` runs provable's own checks (`clippy`, `compile`, `fmt`, `tests`) and reuses their
-  passes until something they read changes. `cargo nextest run` is the same tests,
+- `.claude/settings.json` also lets sandboxed commands use Nix and Cargo: `~/.cache/nix`
+  and `~/.cache/provable` (which holds the session's `CARGO_HOME`) are writable, `~/.cargo`
+  is not, the Nix daemon's socket is reachable, and the hosts Nix and Cargo fetch from are
+  allowed. Commands should not need the sandbox turned off; if one does, say why.
+- `provable check` runs provable's own checks (`clippy`, `compile`, `fmt`, `tests`) and
+  reuses their passes until something they read changes. `cargo nextest run` is the same tests,
   unrecorded. `provable gate main` then judges a commit from those passes and the built
   `provable` command in this machine's binary cache, running nothing: check, commit, build,
   then gate the commit. `build` and `gate` find this machine's binary cache in

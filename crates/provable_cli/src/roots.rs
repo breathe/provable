@@ -1,5 +1,5 @@
 //! Nix garbage-collection roots for what provable needs to keep: a development shell's whole
-//! environment, and a check's shell and last passing inputs. provable never deletes store
+//! environment, a check's shell, and the newest lock's outputs. provable never deletes store
 //! paths. It holds roots, and leaves collection to Nix.
 //!
 //! Each root is a folder under `<cache>/roots/`: `used` (its last use), and the links Nix
@@ -39,8 +39,7 @@ pub fn shell_root(cache: &Path, flake: &Path, attribute: &str) -> PathBuf {
         .join(format!("shell-{}", digest(&format!("{}#{attribute}", flake.display()))))
 }
 
-/// The root folder of `check` of `flake`: its shell, and the inputs and programs of its last
-/// pass.
+/// The root folder of `check` of `flake`: its shell.
 pub fn check_root(cache: &Path, flake: &Path, check: &str) -> PathBuf {
     cache
         .join(ROOTS)

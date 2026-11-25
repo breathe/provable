@@ -40,7 +40,8 @@ the signal when a signal ended it), or 2 when it could not start.
 
 Prints a development shell's variables as POSIX `export` lines, by the rule a check's
 environment uses, with `PATH` put before the caller's, then `NIX_BUILD_TOP` (the session's own,
-else its `TMPDIR`, else `/tmp`, as compiler wrappers expect), and then `PROVABLE_SHELL`. `SHELL` is
+else its `TMPDIR`, else `/tmp`, as compiler wrappers expect), then each tool home the flake
+declares (`provable.homes`) set to a folder of the session's own, and then `PROVABLE_SHELL`. `SHELL` is
 an attribute path in the flake, `devShells.<system>.default` by default. Before printing, it
 holds the shell's environment by a garbage-collection root under `--cache` (as for
 `check`); when the root cannot be made it prints nothing and fails, naming the root folder. Exit
@@ -159,6 +160,12 @@ not starting with `.`:
 | `provable.targets.<name>.checks.<system>` | no | Check names that must have passed at the commit, on that system. |
 | `provable.targets.<name>.builds.<system>` | no | Build entries the binary cache must hold for the commit, on that system. |
 
+### Sessions
+
+| Attribute | Required | Meaning |
+|---|---|---|
+| `provable.homes` | no | Upper-case variable names that are tool homes, for example `[ "CARGO_HOME" ]`. `provable shell-env` sets each to a folder of its own in the shell's root, so in a session the tool reads nothing from the caller's home through it (a stale `~/.cargo/bin`, a `~/.cargo/config.toml`). Not a variable provable or the shell sets: that is refused. A check needs none: its `HOME` is its scratch folder. |
+
 ## Files
 
 | Path | Written by | Meaning |
@@ -172,7 +179,7 @@ not starting with `.`:
 | `<state>/locks/<commit>/<system>.json` | `build`, `gate` | The lock (`provable.lock.v1`): for one commit and system, each entry's derivation and output paths, the source's store path and the binary cache. Created once; the same lock again is confirmed. |
 | `<state>/.gitignore` | `check`, `build`, `gate` | `*`, so the state folder is never source. |
 | `<cache>/<slot>-<shell hash>/` | `check`, `run` | A slot: `lock`, `used` (last use), `tree/` (the kept inputs) and `cache/<VARIABLE>/`. Removed whole when unused for 7 days or by the budget; its `tree/` and `cache/` emptied when it holds more than its limit. Each is recorded in the step's `output.cache`. |
-| `<cache>/roots/shell-<hash>/` | `shell-env` | Holds a development shell's environment from Nix's garbage collection: `shell` (a Nix profile) and its one generation `shell-<n>-link`, which Nix registers as a root. `<hash>` names the flake's absolute path and the shell attribute. `used` is its last use. |
+| `<cache>/roots/shell-<hash>/` | `shell-env` | Holds a development shell's environment from Nix's garbage collection: `shell` (a Nix profile) and its one generation `shell-<n>-link`, which Nix registers as a root, and `homes/<VARIABLE>/`, the session's tool homes (`provable.homes`). `<hash>` names the flake's absolute path and the shell attribute. `used` is its last use. |
 | `<cache>/roots/check-<check>-<hash>/` | `check`, `run` | Holds a check's shell the same way (`shell`). `<hash>` names the flake's absolute path. |
 | `<cache>/roots/lock-<system>-<hash>/` | `build` | Holds the newest lock's outputs (`lock-<commit>`, `lock-<commit>-1`, …); a later commit's lock replaces them. `<hash>` names the flake's absolute path. |
 | `<cache>/roots/*/used` | `check`, `shell-env`, `run` | The root's last use. `check` removes a root folder whose `used` is older than 30 days, naming it in that step's `output.roots.expired`. Nix may then collect what it held. |
@@ -184,8 +191,8 @@ check` on Linux on every push and keeps `.provable/` as the run's artifact; prov
 read it.
 
 Files a repository may hold for agents, not read by provable: `.claude/settings.json`, whose
-session hook runs `provable shell-env` and whose sandbox allows `~/.cache/nix`,
-`~/.cache/provable` and Cargo's download caches (`~/.cargo/registry`, `~/.cargo/git`).
+session hook runs `provable shell-env` and whose sandbox allows `~/.cache/nix` and
+`~/.cache/provable`, which holds the session's tool homes.
 
 ## Nix helpers
 

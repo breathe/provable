@@ -58,6 +58,10 @@
         }
       );
 
+      # In a session loaded with `provable shell-env`, Cargo's home is a folder of the session's
+      # own, so nothing in ~/.cargo reaches it.
+      provable.homes = [ "CARGO_HOME" ];
+
       provable.targets.main.checks = nixpkgs.lib.genAttrs mainSystems (_: [
         "fmt"
         "clippy"

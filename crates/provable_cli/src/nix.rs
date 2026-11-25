@@ -254,6 +254,8 @@ pub trait Nix {
     /// Make `link` a garbage-collection root for `paths` (store paths, or `<drv>^<outputs>`,
     /// built if missing). With several, the links are `link`, `link-1`, `link-2`, ….
     fn add_root(&self, link: &Path, paths: &[String]) -> Result<(), String>;
+    /// The variables `flake` declares as tool homes: `provable.homes`.
+    fn homes(&self, flake: &Path) -> Result<Vec<String>, String>;
     /// The flake directory as Nix resolves it, and its repository's HEAD.
     fn resolve(&self, flake: &Path) -> Result<Resolved, String>;
     /// The checks the flake at `reference` declares for `system`, sorted by name.
@@ -448,6 +450,29 @@ impl Nix for NixCli {
 
     fn add_root(&self, link: &Path, paths: &[String]) -> Result<(), String> {
         run(nix().args(["build", "--out-link"]).arg(link).args(paths)).map(|_| ())
+    }
+
+    fn homes(&self, flake: &Path) -> Result<Vec<String>, String> {
+        // By getFlake, as for targets: `<flake>#provable` would find a package named provable.
+        let reference = self.resolve(flake)?.reference;
+        let expression = format!(
+            "((builtins.getFlake {}).provable or {{ }}).homes or [ ]",
+            nix_string(&reference)
+        );
+        let json = run_locked(
+            nix().args([
+                "eval",
+                "--json",
+                "--impure",
+                "--option",
+                "flake-registry",
+                "",
+                "--expr",
+                &expression,
+            ]),
+            &flake.display().to_string(),
+        )?;
+        serde_json::from_str(&json).map_err(|e| format!("the homes of {} evaluated to: {e}", flake.display()))
     }
 
     fn resolve(&self, flake: &Path) -> Result<Resolved, String> {

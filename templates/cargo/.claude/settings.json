@@ -1,7 +1,7 @@
 {
   "sandbox": {
     "filesystem": {
-      "allowWrite": ["~/.cache/nix", "~/.cache/provable", "~/.cargo/registry", "~/.cargo/git"]
+      "allowWrite": ["~/.cache/nix", "~/.cache/provable"]
     },
     "network": {
       "allowUnixSockets": [

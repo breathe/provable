@@ -200,6 +200,14 @@ the shell's whole environment by a garbage-collection root (see Resources and cl
 a collection cannot take the tools from a session that loaded them; a root that cannot be
 made is an error, not a warning.
 
+A session keeps the caller's `HOME`, which a person or an agent needs, so a tool that keeps
+its own home under it would read whatever is there: Cargo runs a `cargo-clippy` found in
+`~/.cargo/bin` before the shell's, and reads `~/.cargo/config.toml`. A flake names such
+variables once, `provable.homes = [ "CARGO_HOME" ];`, and `shell-env` sets each to a folder
+of its own in the shell's root, so the session's tool sees nothing of the caller's. `nix
+develop` cannot do this (it is Nix's command, and a shell hook is refused), so it stays
+the unprotected convenience. Not built yet: these folders count toward no budget.
+
 [docs/reference.md](reference.md) catalogues every option, environment variable, flake
 attribute and file. provable sets and reads as few variables as it can and has no
 configuration file: a project declares in its flake, a run says what it does in its

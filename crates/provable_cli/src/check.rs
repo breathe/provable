@@ -569,6 +569,16 @@ pub struct Kept {
 /// What a check may not name as a cache: what provable itself sets.
 const RESERVED: &[&str] = &["HOME", "TMPDIR", "PATH", "NIX_BUILD_TOP"];
 
+/// Whether provable may set `variable` to a folder it keeps: an upper-case name that is not
+/// one provable itself sets.
+pub fn settable(variable: &str) -> bool {
+    variable.starts_with(|c: char| c.is_ascii_uppercase() || c == '_')
+        && variable
+            .chars()
+            .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
+        && !RESERVED.contains(&variable)
+}
+
 /// Why a check could not be prepared: a cause code, a summary and details.
 #[derive(Debug)]
 pub struct Refused {
@@ -602,11 +612,7 @@ pub fn prepare(
     let name = &spec.name;
     let refused = |code, summary: String, details| Refused { code, summary, details };
     for variable in &spec.cache {
-        let valid = variable.starts_with(|c: char| c.is_ascii_uppercase() || c == '_')
-            && variable
-                .chars()
-                .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_');
-        if !valid || RESERVED.contains(&variable.as_str()) {
+        if !settable(variable) {
             return Err(refused(
                 "cache_refused",
                 format!(
