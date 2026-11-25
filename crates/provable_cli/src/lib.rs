@@ -8,6 +8,7 @@ pub mod gate;
 pub mod nix;
 pub mod roots;
 pub mod run;
+pub mod scratch;
 pub mod shell;
 
 #[cfg(test)]

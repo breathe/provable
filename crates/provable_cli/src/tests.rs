@@ -3992,3 +3992,157 @@ fn outputs_that_are_gone_are_made_again_only_when_a_check_that_reads_them_runs()
     assert_eq!(producer.output["outputs"]["path"], made.as_str());
     assert!(Path::new(&made).exists());
 }
+
+/// Nothing large accrues with each run: a failed check keeps one scratch folder, its latest
+/// failure's, which its next step removes; a pass leaves none, nor its run's folder; a
+/// scratch folder whose check never runs again goes after 7 days; and `provable run` keeps
+/// one per check.
+#[test]
+fn a_check_keeps_one_scratch_folder_and_a_pass_keeps_none() {
+    let store = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    let src = store.path().join("src");
+    fs::create_dir(&src).unwrap();
+    fs::write(src.join("a.txt"), "one").unwrap();
+    let failing = script(store.path(), "failing", "exit 1");
+    let passing = script(store.path(), "passing", "exit 0");
+    let nix = FakeNix::new(store.path(), vec![spec("unit", &failing, &src)]);
+    let options = Options {
+        flake: PathBuf::from("."),
+        state: state.path().into(),
+        only: vec![],
+        cache: CacheConfig {
+            root: cache.path().into(),
+            budget: Some(1 << 30),
+            slot_limit: crate::cache::DEFAULT_SLOT_LIMIT,
+        },
+        interrupted: Default::default(),
+    };
+    let scratch = |report: &crate::check::Report| report.outcomes[0].record.output["scratch"].clone();
+    let kept = |report: &crate::check::Report| PathBuf::from(scratch(report)["kept"].as_str().expect("a kept folder"));
+
+    let first = check(&nix, &options).unwrap();
+    assert_eq!(states(&first), [("unit".into(), State::Failed)]);
+    let one = kept(&first);
+    assert!(one.join("inputs/a.txt").exists());
+    assert_eq!(
+        first.outcomes[0].record.cause.as_ref().unwrap().details["scratch"],
+        one.to_str().unwrap()
+    );
+
+    // The next failure keeps its own and removes the earlier one, with its run's folder.
+    let second = check(&nix, &options).unwrap();
+    let two = kept(&second);
+    assert_eq!(scratch(&second)["removed"], one.to_str().unwrap());
+    assert!(!one.parent().unwrap().exists() && two.exists());
+
+    // A pass removes it and keeps none: its run's folder is gone too.
+    *nix.specs.borrow_mut() = vec![spec("unit", &passing, &src)];
+    let third = check(&nix, &options).unwrap();
+    assert_eq!(states(&third), [("unit".into(), State::Succeeded)]);
+    assert_eq!(scratch(&third), serde_json::json!({ "removed": two.to_str().unwrap() }));
+    assert!(!two.parent().unwrap().exists());
+    let run_folder = std::env::temp_dir().join(format!("provable-{}", third.run));
+    assert!(!run_folder.exists());
+    assert!(fs::read_dir(cache.path().join("scratch")).unwrap().next().is_none());
+
+    // A check that fails and never runs again: another check's step removes its scratch
+    // folder once it is 7 days old.
+    *nix.specs.borrow_mut() = vec![spec("gone", &failing, &src)];
+    let left = kept(&check(&nix, &options).unwrap());
+    let named = crate::scratch::kept(cache.path(), &PathBuf::from(".").canonicalize().unwrap(), "gone");
+    assert_eq!(fs::read_to_string(&named).unwrap(), left.to_str().unwrap());
+    File::options()
+        .write(true)
+        .open(&named)
+        .unwrap()
+        .set_modified(std::time::SystemTime::now() - crate::scratch::TTL - std::time::Duration::from_secs(60))
+        .unwrap();
+    *nix.specs.borrow_mut() = vec![spec("unit", &passing, &src)];
+    let later = check(&nix, &options).unwrap();
+    assert_eq!(
+        scratch(&later)["expired"],
+        serde_json::json!([{ "scratch": left.to_str().unwrap(), "unused_days": 7 }])
+    );
+    assert!(!left.exists() && !named.exists());
+
+    // `provable run` keeps the scratch folder of its last run of a check, and no more.
+    let run = || {
+        prepare_run(
+            &nix,
+            &RunOptions {
+                flake: PathBuf::from("."),
+                check: "unit".into(),
+                command: vec![],
+                state: state.path().into(),
+                cache: options.cache.clone(),
+            },
+        )
+        .unwrap()
+    };
+    let earlier = run().scratch;
+    let latest = run().scratch;
+    assert!(!earlier.exists() && latest.exists());
+    fs::remove_dir_all(latest.parent().unwrap()).unwrap();
+}
+
+/// The outputs checks hold count toward the cache budget: when it is passed, the least
+/// recently used outputs of other checks are let go and deleted, never the ones just made,
+/// and their passes stand.
+#[test]
+fn outputs_count_toward_the_cache_budget_and_the_least_recently_used_go_first() {
+    let store = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    let src = store.path().join("src");
+    fs::create_dir(&src).unwrap();
+    fs::write(src.join("a.txt"), "one").unwrap();
+    let make = script(store.path(), "make", r#"echo "0123456789 $0" > "$OUT/made""#);
+    let producing = |name: &str| Spec {
+        outputs: Some("OUT".into()),
+        ..spec(name, &make, &src)
+    };
+    let nix = FakeNix::new(store.path(), vec![producing("a"), producing("b"), producing("c")]);
+    // Room for two of the three outputs, which are the same size.
+    let size = 11 + make.len() as u64 + 1;
+    let options = Options {
+        flake: PathBuf::from("."),
+        state: state.path().into(),
+        only: vec![],
+        cache: CacheConfig {
+            root: cache.path().into(),
+            budget: Some(2 * size),
+            slot_limit: crate::cache::DEFAULT_SLOT_LIMIT,
+        },
+        interrupted: Default::default(),
+    };
+    let report = check(&nix, &options).unwrap();
+    assert!(report.all_passed(), "{report:#?}");
+    let outputs = |index: usize| report.outcomes[index].record.output["outputs"].clone();
+    let path = |index: usize| PathBuf::from(outputs(index)["path"].as_str().unwrap());
+    assert_eq!(crate::roots::outputs_bytes(cache.path()), 2 * size);
+    // The third pushed the first out; the second and third are held.
+    let evicted = outputs(2)["evicted"].clone();
+    assert_eq!(evicted.as_array().unwrap().len(), 1, "{evicted}");
+    assert_eq!(evicted[0]["root"], outputs(0)["root"]);
+    assert_eq!(evicted[0]["bytes"], size);
+    assert_eq!(
+        evicted[0]["released"],
+        serde_json::json!({ "path": path(0).to_str().unwrap(), "deleted": true })
+    );
+    assert!(!path(0).exists() && path(1).exists() && path(2).exists());
+    assert!(outputs(0).get("evicted").is_none() && outputs(1).get("evicted").is_none());
+
+    // The pass whose outputs went stands.
+    let again = check(&nix, &options).unwrap();
+    assert_eq!(
+        states(&again),
+        [
+            ("a".into(), State::Reused),
+            ("b".into(), State::Reused),
+            ("c".into(), State::Reused)
+        ]
+    );
+    assert_eq!(again.outcomes[0].record.output["outputs"]["held"], false);
+}

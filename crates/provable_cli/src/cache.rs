@@ -10,9 +10,11 @@
 //! - a slot unused for [`SLOT_TTL`] is removed ([`evict`], reason `unused`);
 //! - a slot larger than its limit is emptied when next opened, so one long-lived build folder
 //!   cannot grow without end ([`Slot::open`], `reset`);
-//! - the whole folder is held to a budget, least recently used slots first ([`evict`],
-//!   reason `budget`). By default the budget is the smaller of [`DEFAULT_BUDGET`] and a
-//!   quarter of the volume's free space.
+//! - the slots, with the outputs checks hold in the Nix store, are held to a budget: the
+//!   least recently used outputs go first, since a warm slot makes them again quickly
+//!   (`roots::evict_outputs`), then the least recently used slots ([`evict`], reason
+//!   `budget`). By default the budget is the smaller of [`DEFAULT_BUDGET`] and a quarter of
+//!   the volume's free space.
 
 use serde::Serialize;
 use std::fs::{self, File};
@@ -237,7 +239,20 @@ pub struct Eviction {
     pub reason: &'static str,
 }
 
-fn size(path: &Path) -> u64 {
+/// The bytes every slot under `config.root` holds, counted toward the budget.
+pub fn held(config: &CacheConfig) -> u64 {
+    let Ok(entries) = fs::read_dir(&config.root) else {
+        return 0;
+    };
+    entries
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|dir| dir.join(LOCK).exists())
+        .map(|dir| size(&dir))
+        .sum()
+}
+
+pub(crate) fn size(path: &Path) -> u64 {
     let Ok(meta) = fs::symlink_metadata(path) else {
         return 0;
     };
@@ -252,12 +267,13 @@ fn size(path: &Path) -> u64 {
 
 /// Remove whole slots under `config.root`: first those unused for [`SLOT_TTL`], then the least
 /// recently used until what it holds fits the budget. A slot another run holds is never
-/// removed, and nor is `keep`.
-pub fn evict(config: &CacheConfig, keep: &Path) -> io::Result<Vec<Eviction>> {
+/// removed, and nor is `keep`. `beside` is what else counts toward the budget: the outputs
+/// checks hold in the Nix store.
+pub fn evict(config: &CacheConfig, keep: &Path, beside: u64) -> io::Result<Vec<Eviction>> {
     let budget = config.budget();
     let now = SystemTime::now();
     let mut slots = vec![];
-    let mut total = 0;
+    let mut total = beside;
     for entry in fs::read_dir(&config.root)? {
         let dir = entry?.path();
         if !dir.join(LOCK).exists() {

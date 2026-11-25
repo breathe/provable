@@ -27,6 +27,7 @@
 use crate::cache::{CacheConfig, Slot, evict, sync_tree};
 use crate::nix::{Nix, Spec};
 use crate::roots::{self, OutputsError, Released, check_root, expire, hold_outputs, mark_used, outputs_root};
+use crate::scratch;
 use crate::shell::{ShellEnv, ShellError};
 use provable_records::{DirectoryStore, Name, Store};
 use provable_steps::{ActsAs, Cause, Kind, Process, State, StepRecord, timestamp};
@@ -339,6 +340,23 @@ pub fn check(nix: &dyn Nix, options: &Options) -> Result<Report, String> {
             let record_name = Name::new(format!("runs/{run}/steps/{position:02}_{}.json", spec.name))
                 .map_err(|e| format!("check {:?}: {e}", spec.name))?;
             let mut phases = Phases::default();
+            // The scratch folder an earlier failure of this check kept is of no use once the
+            // check is looked at again; and one whose check has not run for its time to
+            // live goes too. So a check keeps at most one, its latest failure's.
+            let kept = scratch::kept(&options.cache.root, &flake_dir, &spec.name);
+            let mut scratched = serde_json::Map::new();
+            if !options.interrupted.load(Ordering::SeqCst) {
+                match scratch::forget(&kept) {
+                    Ok(None) => {}
+                    Ok(Some(removed)) => drop(scratched.insert("removed".into(), removed.into())),
+                    Err(error) => drop(scratched.insert("remove_error".into(), error.to_string().into())),
+                }
+                match scratch::expire(&options.cache.root, SystemTime::now()) {
+                    Ok(expired) if expired.is_empty() => {}
+                    Ok(expired) => drop(scratched.insert("expired".into(), json!(expired))),
+                    Err(error) => drop(scratched.insert("expire_error".into(), error.to_string().into())),
+                }
+            }
             let mut record = one(
                 nix,
                 &store,
@@ -373,6 +391,20 @@ pub fn check(nix: &dyn Nix, options: &Options) -> Result<Report, String> {
                         step: record_name.to_string(),
                     },
                 );
+            }
+            // What the step left of its scratch folder is kept, and named so that it can be
+            // removed later; a run's folder with nothing left in it goes now.
+            let folder = scratch_folder(&run, &spec.name);
+            if folder.exists() {
+                scratched.insert("kept".into(), folder.display().to_string().into());
+                if let Err(error) = scratch::remember(&kept, &folder) {
+                    scratched.insert("unnamed".into(), error.to_string().into());
+                }
+            } else if let Some(run_folder) = folder.parent() {
+                let _ = fs::remove_dir(run_folder);
+            }
+            if !scratched.is_empty() {
+                record.output.insert("scratch".into(), scratched.into());
             }
             record
                 .output
@@ -655,7 +687,7 @@ fn one(
     }
     // Scratch space outside any source tree, so nothing the check runs finds the user's
     // repository by walking up from it. Kept when the check fails, removed when it passes.
-    let scratch = std::env::temp_dir().join(format!("provable-{run}")).join(&spec.name);
+    let scratch = scratch_folder(run, &spec.name);
     let prepared = match prepare(
         nix,
         spec,
@@ -693,7 +725,9 @@ fn one(
         if let Some(bytes) = kept.slot.reset {
             used["reset"] = json!({ "bytes": bytes, "why": "the slot held more than its limit" });
         }
-        match phases.time("evict", || evict(cache, &kept.slot.dir)) {
+        match phases.time("evict", || {
+            evict(cache, &kept.slot.dir, roots::outputs_bytes(&cache.root))
+        }) {
             Ok(evicted) if evicted.is_empty() => {}
             Ok(evicted) => used["evicted"] = json!(evicted),
             Err(error) => used["evict_error"] = error.to_string().into(),
@@ -757,6 +791,15 @@ fn one(
                 match phases.time("outputs", || store_outputs(nix, store, &spec.name, folder, root)) {
                     Ok((outputs, released)) => {
                         let mut held = outputs_held(&outputs, root, released);
+                        // Outputs count toward the cache budget with the slots, and go
+                        // first: other checks' least recently used, never these.
+                        let over = (crate::cache::held(cache) + roots::outputs_bytes(&cache.root))
+                            .saturating_sub(cache.budget());
+                        match roots::evict_outputs(nix, &cache.root, root, over) {
+                            Ok(evicted) if evicted.is_empty() => {}
+                            Ok(evicted) => held["evicted"] = json!(evicted),
+                            Err(error) => held["evict_error"] = error.to_string().into(),
+                        }
                         // The pass under this key is kept as it is, so the record says when
                         // the outputs made now are not the ones it names.
                         if let Some((pass, earlier)) = &remake
@@ -825,6 +868,13 @@ fn one(
         State::Failed,
         cause("check_failed", summary, details, vec![log_relative]),
     )
+}
+
+/// The scratch folder of the step `name` of `run`, under the system's temporary folder.
+fn scratch_folder(run: &str, name: &str) -> PathBuf {
+    std::env::temp_dir()
+        .join(format!("{}{run}", scratch::RUN_PREFIX))
+        .join(name)
 }
 
 /// What `spec`'s key binds on `system`, given the outputs it consumes and, for a member of a

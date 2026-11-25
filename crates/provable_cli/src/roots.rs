@@ -30,11 +30,13 @@ const USED: &str = "used";
 const OUTPUTS_PREFIX: &str = "outputs-";
 /// The link, in such a folder, that Nix registers as the root.
 const OUTPUTS_LINK: &str = "outputs";
+/// The file, in such a folder, that holds the size of those outputs in bytes.
+const BYTES: &str = "bytes";
 /// The profile a shell root holds, as `nix print-dev-env --profile` makes it.
 pub const SHELL_PROFILE: &str = "shell";
 
 /// A short, stable name for `text`: the first 16 hex digits of its SHA-256.
-fn digest(text: &str) -> String {
+pub(crate) fn digest(text: &str) -> String {
     Sha256::digest(text.as_bytes())
         .iter()
         .take(8)
@@ -259,7 +261,73 @@ pub fn hold_outputs(nix: &dyn Nix, dir: &Path, path: &str) -> Result<Option<Rele
             OutputsError::Gone
         }
     })?;
+    // Their size, counted toward the cache budget without reading the store again.
+    fs::write(dir.join(BYTES), crate::cache::size(Path::new(path)).to_string())
+        .map_err(|error| OutputsError::Unrooted(format!("{}: {error}", dir.display())))?;
     Ok(earlier
         .filter(|earlier| earlier != Path::new(path))
         .map(|earlier| release(nix, &earlier)))
+}
+
+/// The root folders under `cache` that hold a check's outputs, least recently used first:
+/// each one's last use, its folder and the bytes it holds.
+fn held_outputs(cache: &Path) -> Vec<(String, PathBuf, u64)> {
+    let Ok(entries) = fs::read_dir(cache.join(ROOTS)) else {
+        return vec![];
+    };
+    let mut held: Vec<_> = entries
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|root| {
+            root.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.starts_with(OUTPUTS_PREFIX))
+        })
+        .filter_map(|root| {
+            let bytes = fs::read_to_string(root.join(BYTES)).ok()?.trim().parse().ok()?;
+            Some((fs::read_to_string(root.join(USED)).unwrap_or_default(), root, bytes))
+        })
+        .collect();
+    held.sort();
+    held
+}
+
+/// The bytes of all the outputs held under `cache`, which count toward the cache budget.
+pub fn outputs_bytes(cache: &Path) -> u64 {
+    held_outputs(cache).iter().map(|(_, _, bytes)| bytes).sum()
+}
+
+/// Outputs let go to hold the cache to its budget.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct EvictedOutputs {
+    pub root: String,
+    pub last_used: String,
+    pub bytes: u64,
+    pub released: Released,
+}
+
+/// Let go of the least recently used outputs under `cache`, and delete them from the
+/// store, until `over` bytes are freed or none but `keep`'s are left.
+pub fn evict_outputs(nix: &dyn Nix, cache: &Path, keep: &Path, over: u64) -> io::Result<Vec<EvictedOutputs>> {
+    let (mut freed, mut evicted) = (0, vec![]);
+    for (last_used, root, bytes) in held_outputs(cache) {
+        if freed >= over {
+            break;
+        }
+        if root == keep {
+            continue;
+        }
+        let Ok(path) = fs::read_link(root.join(OUTPUTS_LINK)) else {
+            continue;
+        };
+        fs::remove_dir_all(&root)?;
+        freed += bytes;
+        evicted.push(EvictedOutputs {
+            root: root.display().to_string(),
+            last_used,
+            bytes,
+            released: release(nix, &path),
+        });
+    }
+    Ok(evicted)
 }

@@ -582,10 +582,10 @@ caller's fetcher cache, which a check's own `HOME` does not have, so it is not a
   which derives the pass's outputs, does not find; and the next `provable check` makes
   the outputs and runs that consumer again. Whether to refuse such a producer, or to
   record the remade outputs so the gate can follow them, is not settled.
-- *Size.* A check holds one set of outputs, and a family member one each. They count
-  toward no budget, so switching between two branches makes the outputs again whenever a
-  consumer has to run; keeping the most recently used sets within the cache budget would
-  avoid that.
+- *Size.* A check holds one set of outputs, and a family member one each, counted toward
+  the cache budget with the slots (see Resources and cleanup). Switching between two
+  branches makes the outputs again whenever a consumer has to run, which a warm build
+  folder makes quick; keeping more than the latest set was left out for that reason.
 - *Two runs at once.* A run in the same flake that makes new outputs deletes the earlier
   ones while another run may be reading them. Nothing guards against it yet.
 - *Item names.* An item's name is a step's name, so `b::data`, a binary id nextest gives,
@@ -891,10 +891,10 @@ it is itself recorded.
 |---|---|---|
 | Evidence | step records, verdicts | Kept. A verdict that a lock or a pin depends on is never removed. Optional pruning by age. |
 | Logs | `logs/*.log` | Kept for N days or within a size budget. |
-| Scratch | a check's scratch folder | Removed on a pass. On a failure, kept until that check's next run or a time limit, within a size budget. |
+| Scratch | a check's scratch folder | Removed on a pass, with its run's folder. On a failure, kept until that check's next step, or 7 days when it never runs again: one per check. `provable run` keeps one per check the same way. |
 | Caches | a check's kept target folder and source tree (see Kept trees and caches), a Cargo registry | An explicit cache: slots unused for 7 days removed, a slot over its limit emptied, and the whole held to a budget relative to free space. Never part of a key, so it cannot change a result. |
 | Nix store | shells, inputs, runners, locks | provable holds GC roots, with an expiry, only for what it needs (each loaded development shell, each check's shell, current locks), and leaves collection to Nix. |
-| Outputs | what a check's command left in its outputs folder | One set per check: the latest. The ones before are deleted from the store at once, and the latest after 7 days unused. They are the one kind of store path provable deletes, since only provable added them. |
+| Outputs | what a check's command left in its outputs folder | One set per check: the latest. The ones before are deleted from the store at once, and the latest after 7 days unused. They are the one kind of store path provable deletes, since only provable added them. They count toward the cache budget with the slots, and go before a slot does. |
 
 - **Budgets.** Enforced at the end of every run and by `provable gc`. Each removal is a step
   record naming what was removed and which rule removed it, so a missing directory can be
@@ -905,8 +905,17 @@ it is itself recorded.
   the worktree releases them. Lifetimes then follow something that ends, rather than a
   timer someone has to tune.
 
-Today two classes are built. Check caches have their three rules (see Kept trees and
-caches).
+The rule behind the table: keep what is expensive to make again, and drop what is cheap.
+A kept build folder is expensive, so several may stay, the least recently used going
+first when the budget is passed. A check's outputs are made again quickly from a warm
+build folder, so one set is kept and they go before any slot. A scratch folder is worth
+nothing once its check is looked at again.
+
+Today four classes are built: caches, Nix store roots, outputs and scratch. Check caches
+have their three rules (see Kept trees and caches). A failed check's scratch folder is
+named in `<cache>/scratch/`, removed by that check's next step whatever it comes to, and
+by any check's step once 7 days old; the step records what it removed and what it kept
+(`output.scratch`).
 Nix store roots are folders under `<cache>/roots/`, each with a `used` time:
 - `provable shell-env` holds the shell it prints as a Nix profile, one per flake and shell
   attribute; a newer shell replaces the older generation.
@@ -929,9 +938,10 @@ Nix store roots are folders under `<cache>/roots/`, each with a `used` time:
 - `provable build` holds the newest lock's outputs, one root folder per flake and system;
   a later commit's lock replaces the earlier one's links.
 
-The rest is not built: a failed check's scratch
-folder is kept with no limit, `.provable/` grows without bound, and there is no `provable gc`
-or free-space floor.
+The rest is not built: `.provable/` grows without bound (records and logs, which are
+small), a scratch folder counts toward no size budget, and there is no `provable gc` or
+free-space floor. What provable does not own it does not remove: Nix copies a flake's
+source into the store when it changes, and those copies go when Nix collects garbage.
 
 ## Direction: one task model for CI and production (not built yet)
 

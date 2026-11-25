@@ -371,14 +371,17 @@ fn main() -> ExitCode {
                 }
             };
             eprintln!(
-                "provable run: {} in {} (scratch {}, kept)",
+                "provable run: {} in {} (scratch {}, kept until its next run)",
                 options.check,
                 prepared.directory.display(),
                 prepared.scratch.display()
             );
             match start(&prepared) {
                 Ok(status) => {
-                    eprintln!("provable run: {status}; scratch kept at {}", prepared.scratch.display());
+                    eprintln!(
+                        "provable run: {status}; scratch kept until its next run at {}",
+                        prepared.scratch.display()
+                    );
                     // A signal has no exit code; 128 + its number is what a shell reports.
                     use std::os::unix::process::ExitStatusExt;
                     let code = status.code().or(status.signal().map(|s| 128 + s)).unwrap_or(1);

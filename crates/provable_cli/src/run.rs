@@ -80,6 +80,12 @@ pub fn prepare_run(nix: &dyn Nix, options: &RunOptions) -> Result<Prepared, Stri
         .join(format!("provable-run-{stamp}-{}", std::process::id()))
         .join(&spec.name);
     let flake = options.flake.canonicalize().unwrap_or_else(|_| options.flake.clone());
+    // The scratch folder is kept for looking at, one per check: the one the last run of
+    // this check kept goes now.
+    let kept = crate::scratch::kept_by_run(&options.cache.root, &flake, &spec.name);
+    crate::scratch::forget(&kept)
+        .and_then(|_| crate::scratch::remember(&kept, &scratch))
+        .map_err(|error| format!("{}: {error}", kept.display()))?;
     let root = crate::roots::check_root(&options.cache.root, &flake, &declared.name);
     let consumed =
         crate::check::consumed_from_passes(&records, nix.store(), &specs, &system, declared).map_err(first)?;
