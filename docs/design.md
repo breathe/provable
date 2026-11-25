@@ -893,7 +893,8 @@ it is itself recorded.
 | Logs | `logs/*.log` | Kept for N days or within a size budget. |
 | Scratch | a check's scratch folder | Removed on a pass. On a failure, kept until that check's next run or a time limit, within a size budget. |
 | Caches | a check's kept target folder and source tree (see Kept trees and caches), a Cargo registry | An explicit cache: slots unused for 7 days removed, a slot over its limit emptied, and the whole held to a budget relative to free space. Never part of a key, so it cannot change a result. |
-| Nix store | shells, inputs, runners, locks, outputs | provable never deletes store paths. It holds GC roots, with an expiry, only for what it needs (each loaded development shell, each check's shell, each pass's outputs, current locks), and leaves collection to Nix. |
+| Nix store | shells, inputs, runners, locks | provable holds GC roots, with an expiry, only for what it needs (each loaded development shell, each check's shell, current locks), and leaves collection to Nix. |
+| Outputs | what a check's command left in its outputs folder | One set per check: the latest. The ones before are deleted from the store at once, and the latest after 7 days unused. They are the one kind of store path provable deletes, since only provable added them. |
 
 - **Budgets.** Enforced at the end of every run and by `provable gc`. Each removal is a step
   record naming what was removed and which rule removed it, so a missing directory can be

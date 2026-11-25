@@ -30,6 +30,11 @@
   from what provable recorded. docs/time_to_explain.md holds the cases and strategies. When a
   failure takes more than a minute to explain, or is explained at once for a reason worth
   repeating, add a case with its measured time, and cite or write the strategy it supports.
+- Normal use must not grow disk use excessively. Small records may accumulate. Anything
+  large (a build folder, a check's outputs, a copy of inputs) has one owner, a bound, and a
+  rule for when it is deleted, so that no large thing accrues per commit or per run.
+  docs/design.md, Resources and cleanup, says which rule covers what; a change that keeps
+  something large adds its rule there.
 - Tests check behaviour with real code in one process: scripted fakes for remote services,
   real Nix where Nix is the subject. No skip flags or fallbacks.
 - No cloud CLI or SDK: remote services are reached through the few HTTP endpoints each
