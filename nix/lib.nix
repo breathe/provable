@@ -9,6 +9,7 @@ let
     "shell"
     "cache"
     "cacheSlot"
+    "outputs"
     "timeout"
   ];
   list = lib.concatStringsSep ", ";

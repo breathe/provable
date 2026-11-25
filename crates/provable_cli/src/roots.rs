@@ -1,11 +1,12 @@
 //! Nix garbage-collection roots for what provable needs to keep: a development shell's whole
-//! environment, a check's shell, and the newest lock's outputs. provable never deletes store
-//! paths. It holds roots, and leaves collection to Nix.
+//! environment, a check's shell, a pass's outputs, and the newest lock's outputs. provable
+//! never deletes store paths. It holds roots, and leaves collection to Nix.
 //!
 //! Each root is a folder under `<cache>/roots/`: `used` (its last use), and the links Nix
 //! registers as indirect roots. A shell root is a Nix profile, `shell`, whose older
 //! generations are removed when a newer one is made. [`expire`] removes root folders unused
-//! for [`TTL`], so Nix may collect what they held.
+//! for their time to live ([`TTL`]; [`OUTPUTS_TTL`] for a pass's outputs), so Nix may collect
+//! what they held.
 
 use crate::nix::{Nix, ShellRef};
 use serde::Serialize;
@@ -17,9 +18,16 @@ use std::time::{Duration, SystemTime};
 
 /// How long a root is kept after its last use: 30 days.
 pub const TTL: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+/// How long a pass's outputs are kept after their last use: 7 days. Shorter than [`TTL`]: they
+/// can be large, and the check that made them can make them again.
+pub const OUTPUTS_TTL: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
 const ROOTS: &str = "roots";
 const USED: &str = "used";
+/// What starts the name of a root folder that holds a pass's outputs.
+const OUTPUTS_PREFIX: &str = "outputs-";
+/// The link, in such a folder, that Nix registers as the root.
+const OUTPUTS_LINK: &str = "outputs";
 /// The profile a shell root holds, as `nix print-dev-env --profile` makes it.
 pub const SHELL_PROFILE: &str = "shell";
 
@@ -44,6 +52,22 @@ pub fn check_root(cache: &Path, flake: &Path, check: &str) -> PathBuf {
     cache
         .join(ROOTS)
         .join(format!("check-{check}-{}", digest(&flake.display().to_string())))
+}
+
+/// The root folder of the outputs of the pass of `check` under `key`: one per pass, whatever
+/// flake made it, since a key names the same content everywhere.
+pub fn outputs_root(cache: &Path, check: &str, key: &str) -> PathBuf {
+    let key: String = key.chars().take(16).collect();
+    cache.join(ROOTS).join(format!("{OUTPUTS_PREFIX}{check}-{key}"))
+}
+
+/// How long the root folder named `folder` is kept after its last use.
+fn ttl(folder: &str) -> Duration {
+    if folder.starts_with(OUTPUTS_PREFIX) {
+        OUTPUTS_TTL
+    } else {
+        TTL
+    }
 }
 
 /// The root folder of the newest lock of `flake` on `system`: its entries' outputs.
@@ -101,16 +125,19 @@ pub fn remove_links_except(dir: &Path, prefix: &str, keep: &str) -> io::Result<(
     Ok(())
 }
 
-/// A root folder removed because it was not used for [`TTL`].
+/// A root folder removed because it was not used for its time to live.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Expired {
     pub root: String,
     pub last_used: String,
+    /// The time to live it outlasted, in days.
+    pub unused_days: u64,
 }
 
-/// Remove root folders under `cache` last used before `now - ttl`. A folder with no `used`
-/// file is left alone: it is not one of provable's.
-pub fn expire(cache: &Path, now: SystemTime, ttl: Duration) -> io::Result<Vec<Expired>> {
+/// Remove root folders under `cache` unused at `now` for their time to live: [`OUTPUTS_TTL`]
+/// for a pass's outputs, [`TTL`] for the rest. A folder with no `used` file is left alone: it
+/// is not one of provable's.
+pub fn expire(cache: &Path, now: SystemTime) -> io::Result<Vec<Expired>> {
     let dir = cache.join(ROOTS);
     let entries = match fs::read_dir(&dir) {
         Ok(entries) => entries,
@@ -123,12 +150,14 @@ pub fn expire(cache: &Path, now: SystemTime, ttl: Duration) -> io::Result<Vec<Ex
         let Ok(modified) = fs::metadata(root.join(USED)).and_then(|m| m.modified()) else {
             continue;
         };
+        let ttl = ttl(root.file_name().and_then(|n| n.to_str()).unwrap_or_default());
         if now.duration_since(modified).is_ok_and(|age| age > ttl) {
             let last_used = fs::read_to_string(root.join(USED)).unwrap_or_default();
             fs::remove_dir_all(&root)?;
             expired.push(Expired {
                 root: root.display().to_string(),
                 last_used,
+                unused_days: ttl.as_secs() / (24 * 60 * 60),
             });
         }
     }
@@ -162,4 +191,32 @@ pub fn hold(nix: &dyn Nix, dir: &Path, prefix: &str, name: &str, paths: &[String
     mark_used(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     nix.add_root(&dir.join(name), paths)?;
     remove_links_except(dir, prefix, name).map_err(|e| format!("{}: {e}", dir.display()))
+}
+
+/// Why a pass's outputs are not held.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OutputsError {
+    /// The store no longer has them: they were released and collected. Only the check can
+    /// make them again.
+    Gone,
+    /// They are in the store, and the root that would keep them there could not be made.
+    Unrooted(String),
+}
+
+/// Hold `path`, the outputs of a pass, by the link `outputs` in the root folder `dir`, and
+/// mark the folder used now. A link already there to the same path is the root Nix
+/// registered when it was made, so Nix is not asked again.
+pub fn hold_outputs(nix: &dyn Nix, dir: &Path, path: &str) -> Result<(), OutputsError> {
+    let link = dir.join(OUTPUTS_LINK);
+    let in_store = || fs::symlink_metadata(path).is_ok();
+    if fs::read_link(&link).is_ok_and(|target| target == Path::new(path)) && in_store() {
+        return mark_used(dir).map_err(|error| OutputsError::Unrooted(format!("{}: {error}", dir.display())));
+    }
+    hold(nix, dir, OUTPUTS_LINK, OUTPUTS_LINK, &[path.to_owned()]).map_err(|error| {
+        if in_store() {
+            OutputsError::Unrooted(error)
+        } else {
+            OutputsError::Gone
+        }
+    })
 }

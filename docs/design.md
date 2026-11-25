@@ -15,7 +15,7 @@ only once it exists and is tested.
 | **Step** | One unit of work: a name, a kind (build, test, change, read), whom it acts as, and an optional reuse key. Ends in exactly one state. |
 | **State** | `Succeeded`, `Failed`, `Reused`, `Blocked`, `NotStarted`, `Uncertain`. A state that is not a success has a cause holding the original error. |
 | **Run** | Steps run in order or as a graph, sharing one evidence directory. |
-| **Key** | The digest of what a check depends on: the check, its command, the shell it runs in, one store path holding everything it reads, and the runner contract. |
+| **Key** | The digest of what a check depends on: the check, its command, the shell it runs in, one store path holding everything it reads, the variable naming its outputs if it declares any, and the runner contract. |
 | **Verdict** | A check's outcome, stored create-only under its key. A stored pass stands in for running the check (`Reused`). |
 | **Explain** | Why a key missed: the nearest earlier pass of the same check, which key field differs, and which files changed since which commit, from records alone. |
 | **Target** | What a promotion changes (main, a deployment, a release channel) and the checks it requires. |
@@ -165,7 +165,8 @@ provable.checks.${system}.tests = {
 `provable check [--flake DIR] [--state DIR] [CHECK ...]` runs the checks in name order, one
 step each:
 - The key binds the check's name, the system, every word of the command, the inputs' store
-  path, the shell's and the runner contract (see Which provable ran a check). A pass under
+  path, the shell's, the variable naming its outputs and the runner contract (see Which
+  provable ran a check). A pass under
   the key is `Reused` without building or running anything.
 - Otherwise the step record's `output.reuse` says why it ran: no earlier pass, or which key
   fields differ from the newest pass of the same check and, for the inputs, which files and
@@ -369,8 +370,8 @@ are built; the rest are not.
 - *A manifest per pass.* A pass names its inputs' manifest (each path, and for a file its
   SHA-256 and executable bit, for a link its target), stored once under its own hash
   (`manifests/<sha256>.json`), so passes of the same tree share it. Explain compares the
-  earlier manifest with the current tree's. A pass holds no store path: nothing has to
-  outlive it for explain to work. A pass that names a manifest that is not stored is an
+  earlier manifest with the current tree's. A pass holds no store path for explain:
+  nothing has to outlive it for explain to work. A pass that names a manifest that is not stored is an
   error (`verdicts_unreadable`), not a quieter explanation.
 - *The revision.* A pass records the source's commit and whether the tree differed from
   it; the step record names the commit it ran from (`output.source`), and a miss names the
@@ -388,14 +389,15 @@ are built; the rest are not.
   names what changed ("rustc 1.90 → 1.91").
 - (Not built yet.) The same manifest is the record of every other kind of content: a
   fetched source, a dataset pinned into the store, a dataset by reference (at the evidence level of its
-  listing), a read's observation, a check's outputs. Explain compares manifests whatever
-  their origin.
+  listing), a read's observation. Explain compares manifests whatever their origin. A
+  check's outputs already have one, named in the pass: it is compared when outputs made
+  again differ from the pass's.
 
-The manifest, the revision and the runner contract are one schema version (`provable.key.v3`,
-`provable.pass.v3`); a pass of an earlier schema is neither reused nor compared with.
+A check's declared outputs are the newest schema version (`provable.key.v4`,
+`provable.pass.v4`); a pass of an earlier schema is neither reused nor compared with.
 Consumed outputs in the key will be the next.
 
-### Checks keyed by what they consume (not built yet)
+### Checks keyed by what they consume (outputs built; the rest not yet)
 
 One rule decides when any check runs again: **a check's key is the content of what it
 consumes, and what it consumes is either source or another check's outputs.** Nothing else
@@ -409,9 +411,9 @@ written by hand, which includes `docs/reference.md`, `nix` and `templates` only 
 some tests read them at run time.
 
 **The design.**
-- *Outputs.* A check may declare `outputs`: a folder its command fills. After a pass,
-  provable adds the folder to the Nix store; the store path is content-addressed, so the
-  same bytes give the same path. The pass records it.
+- *Outputs.* (Built.) A check may declare `outputs`: a folder its command fills. After a
+  pass, provable adds the folder to the Nix store; the store path is content-addressed, so
+  the same bytes give the same path. The pass records it.
 - *Consuming.* A check's `inputs` may name another check's outputs. The consumer runs after
   the producer, and the producer's output store path is part of its inputs, so the key
   rule is unchanged: one store path holding everything the check reads. Identical outputs
@@ -427,6 +429,32 @@ some tests read them at run time.
   producer's inputs changed, in these files.
 - *The gate* still runs nothing: the producer's pass at the commit lists its outputs, from
   which the members' keys follow, and their passes are read like any other.
+
+**Outputs, as built.** The first slice, and the only one built:
+- A check declares `outputs = "OUT";`, an upper-case variable. provable sets it to a new,
+  empty folder in the scratch folder, outside the working directory, so nothing of the
+  inputs or of an earlier run is in it. The variable is a key field: the command can see
+  it, and a pass under the key has outputs.
+- When the command passes, the folder is added to the store as `<check>-outputs` (`nix
+  store add`), held by a root of its own, and its manifest stored; then the pass is
+  written, naming the store path and the manifest. Each of those that fails is the
+  step's cause (`outputs_missing`, `outputs_not_stored`, `outputs_unrooted`,
+  `outputs_unreadable`) and there is no pass: a pass never names outputs nothing holds.
+- A hit holds the pass's outputs again and names them in its step record, so every step
+  of a check with outputs says which outputs stand, made or reused.
+- Outputs are released after 7 days unused (see Resources and cleanup); a use is the
+  pass or a hit. Once Nix has collected them the pass still stands as evidence, and the
+  gate still reads it, but the next `provable check` runs the command to make them
+  again, and says so (`ran: the outputs of its pass are no longer in the store`).
+- The pass under a key is created once. When outputs made again have another store path,
+  the step holds what it made and records how they differ from the pass's, file by file
+  from the two manifests (`output.outputs.differs_from_pass`); the pass is kept.
+- `provable run` gives the command the same empty folder and adds nothing to the store.
+
+Measured on Nix 2.35: `nix store add` gave one path for the same folder added twice with
+different file times; a link made by `nix build --out-link` on that path is reported by
+`nix-store --query --roots`; and once the path is deleted, rooting it fails ("there is no
+substituter that can build it"), which is how a hit learns the outputs are gone.
 
 **For Cargo**, `lib.cargo` would make `compile` the producer and `tests` the family:
 - `compile` runs `cargo nextest archive` and outputs the test binaries unpacked, one file
@@ -485,6 +513,12 @@ caller's fetcher cache, which a check's own `HOME` does not have, so it is not a
 - *Granularity.* A binary per family member is the unit Cargo gives without declaration;
   a test inside a binary is finer, but its inputs are no different from its binary's, so
   it would add steps without adding reuse.
+- *Outputs that are not reproducible.* A pass names the outputs of its first run. After
+  they are collected, a producer that does not make the same bytes again never has the
+  pass's outputs in the store, so it runs on every `provable check`. Consuming has to
+  settle which outputs a consumer is keyed by then: the pass's, which the gate can derive,
+  or the ones made now, which exist.
+- *Size.* Held outputs count toward no budget; only the 7 days bound them.
 
 ### Assets outside the repository
 
@@ -786,7 +820,7 @@ it is itself recorded.
 | Logs | `logs/*.log` | Kept for N days or within a size budget. |
 | Scratch | a check's scratch folder | Removed on a pass. On a failure, kept until that check's next run or a time limit, within a size budget. |
 | Caches | a check's kept target folder and source tree (see Kept trees and caches), a Cargo registry | An explicit cache: slots unused for 7 days removed, a slot over its limit emptied, and the whole held to a budget relative to free space. Never part of a key, so it cannot change a result. |
-| Nix store | shells, inputs, runners, locks | provable never deletes store paths. It holds GC roots, with an expiry, only for what it needs (each loaded development shell, each check's shell, current locks), and leaves collection to Nix. |
+| Nix store | shells, inputs, runners, locks, outputs | provable never deletes store paths. It holds GC roots, with an expiry, only for what it needs (each loaded development shell, each check's shell, each pass's outputs, current locks), and leaves collection to Nix. |
 
 - **Budgets.** Enforced at the end of every run and by `provable gc`. Each removal is a step
   record naming what was removed and which rule removed it, so a missing directory can be
@@ -802,10 +836,15 @@ caches).
 Nix store roots are folders under `<cache>/roots/`, each with a `used` time:
 - `provable shell-env` holds the shell it prints as a Nix profile, one per flake and shell
   attribute; a newer shell replaces the older generation.
-- A check holds its shell the same way. A pass holds nothing: explain reads its manifest,
-  not its inputs. A reused check marks its root used.
-- Each check removes root folders unused for 30 days and names them in its step record
-  (`output.roots.expired`).
+- A check holds its shell the same way. A pass holds none of its inputs: explain reads
+  its manifest. A reused check marks its root used.
+- A pass holds its outputs, when its check declares any, in a root folder of its own,
+  named by the check and the key. A hit marks it used, or makes it again while the store
+  still has the outputs.
+- Each check removes root folders unused for their time to live, 7 days for a pass's
+  outputs and 30 days for the rest, and names them in its step record
+  (`output.roots.expired`, each with the days it outlasted). Outputs get the shorter time
+  because they can be large and the check that made them can make them again.
 - A shell is never used without its root: when the root cannot be made, the check fails
   with `shell_unrooted`, naming the root folder, and `shell-env` prints nothing and exits
   2. A shell read unrooted would work until a collection took its tools, which is a

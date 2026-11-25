@@ -7,16 +7,22 @@
 //! it). Its
 //! standard output and error go to one log file under the run's records. The scratch folder
 //! is removed when the check passes and kept, named in its cause, when it fails.
+//!
+//! A check that declares `outputs` is given an empty folder to fill. When it passes, the
+//! folder is added to the Nix store, held by a root of its own, and named in the pass. A
+//! later hit holds those outputs again; when the store no longer has them, the check runs
+//! to make them.
 
 use crate::cache::{CacheConfig, Slot, evict, sync_tree};
 use crate::nix::{Nix, Spec};
-use crate::roots::{self, TTL, check_root, expire, mark_used};
+use crate::roots::{self, OutputsError, check_root, expire, hold_outputs, mark_used, outputs_root};
 use crate::shell::{ShellEnv, ShellError};
 use provable_records::{DirectoryStore, Name, Store};
 use provable_steps::{ActsAs, Cause, Kind, Process, State, StepRecord, timestamp};
 use provable_supervise::{Limits, Reason, Supervision};
 use provable_verdict::{
-    KeyInputs, Manifest, Pass, Reuse, Source, explain, find_pass, pass_name, record_manifest, record_pass,
+    KeyInputs, Manifest, Outputs, Pass, Reuse, Source, compare, explain, find_pass, pass_name, read_manifest,
+    record_manifest, record_pass,
 };
 use serde::Serialize;
 use serde_json::json;
@@ -305,12 +311,12 @@ fn one(
         );
     }
     // The check's root folder is used now, reused or not, so what it holds outlives it by
-    // the TTL; roots unused for that long are let go.
+    // its time to live; roots unused for theirs are let go.
     let mut held = json!({ "root": root.display().to_string() });
     if let Err(error) = mark_used(root) {
         held["error"] = error.to_string().into();
     }
-    match expire(&cache.root, SystemTime::now(), TTL) {
+    match expire(&cache.root, SystemTime::now()) {
         Ok(expired) if expired.is_empty() => {}
         Ok(expired) => held["expired"] = json!(expired),
         Err(error) => held["expire_error"] = error.to_string().into(),
@@ -321,14 +327,7 @@ fn one(
             .output
             .insert("source".into(), serde_json::to_value(source).expect("plain data"));
     }
-    let key_inputs = KeyInputs {
-        check: spec.name.clone(),
-        system: system.into(),
-        command: spec.command.clone(),
-        inputs: spec.inputs.clone(),
-        shell: spec.shell.as_ref().map(|s| s.path.clone()),
-        runner: RUNNER,
-    };
+    let key_inputs = key_inputs(spec, system);
     let looked_up = Instant::now();
     let key = match key_inputs.key(nix.store()) {
         Ok(key) => key,
@@ -364,17 +363,47 @@ fn one(
             .insert("reuse".into(), serde_json::to_value(reuse).expect("plain data"));
         record.output.insert("reuse_summary".into(), reuse.summary().into());
     };
+    // A stored pass whose outputs the store no longer has: the check runs to make them.
+    let mut remake: Option<(String, Outputs)> = None;
     if let Some(found) = found {
         let pass = pass_name(&key).to_string();
-        said(
-            &mut record,
-            &Reuse::Hit {
-                pass: pass.clone(),
-                run: found.run,
-            },
-        );
-        record.reused_from = Some(pass);
-        return finish(record, State::Reused, None);
+        // A pass with outputs stands in for the check only with its outputs held, since
+        // they are what the check would have made.
+        let gone = match &found.outputs {
+            None => false,
+            Some(outputs) => {
+                let root = outputs_root(&cache.root, &spec.name, key.as_str());
+                match phases.time("outputs", || hold_outputs(nix, &root, &outputs.path)) {
+                    Ok(()) => {
+                        record.output.insert("outputs".into(), outputs_held(outputs, &root));
+                        false
+                    }
+                    Err(OutputsError::Gone) => true,
+                    Err(OutputsError::Unrooted(error)) => {
+                        let refused = outputs_unrooted(&spec.name, &outputs.path, &root, error);
+                        return finish(
+                            record,
+                            State::Failed,
+                            cause(refused.code, refused.summary, refused.details, vec![]),
+                        );
+                    }
+                }
+            }
+        };
+        match found.outputs {
+            Some(outputs) if gone => remake = Some((pass, outputs)),
+            _ => {
+                said(
+                    &mut record,
+                    &Reuse::Hit {
+                        pass: pass.clone(),
+                        run: found.run,
+                    },
+                );
+                record.reused_from = Some(pass);
+                return finish(record, State::Reused, None);
+            }
+        }
     }
 
     // The check will run. Its inputs are built first, since they may be a derivation's
@@ -397,16 +426,23 @@ fn one(
             );
         }
     };
-    let reuse = match phases.time("explain", || explain(store, &key_inputs, &manifest)) {
-        Ok(reuse) => reuse,
-        Err(error) => {
-            let summary = format!("the stored passes of {} cannot be read: {error}", spec.name);
-            return finish(
-                record,
-                State::Failed,
-                cause("verdicts_unreadable", summary, json!({}), vec![]),
-            );
-        }
+    let reuse = match &remake {
+        // Nothing the key binds changed, so there is nothing to compare.
+        Some((pass, outputs)) => Reuse::OutputsGone {
+            pass: pass.clone(),
+            outputs: outputs.path.clone(),
+        },
+        None => match phases.time("explain", || explain(store, &key_inputs, &manifest)) {
+            Ok(reuse) => reuse,
+            Err(error) => {
+                let summary = format!("the stored passes of {} cannot be read: {error}", spec.name);
+                return finish(
+                    record,
+                    State::Failed,
+                    cause("verdicts_unreadable", summary, json!({}), vec![]),
+                );
+            }
+        },
     };
     said(&mut record, &reuse);
 
@@ -498,7 +534,37 @@ fn one(
         }
     }
     if exit_code == Some(0) {
-        // Scratch only; what is worth keeping is in the log and the record.
+        // What the command left in its outputs folder goes to the store, held, before the
+        // scratch folder that holds it is removed and before the pass that names it.
+        let outputs = match &prepared.outputs {
+            None => None,
+            Some(folder) => {
+                let root = outputs_root(&cache.root, &spec.name, key.as_str());
+                match phases.time("outputs", || store_outputs(nix, store, &spec.name, folder, &root)) {
+                    Ok(outputs) => {
+                        let mut held = outputs_held(&outputs, &root);
+                        // The pass under this key is kept as it is, so the record says when
+                        // the outputs made now are not the ones it names.
+                        if let Some((pass, earlier)) = &remake
+                            && earlier.path != outputs.path
+                        {
+                            held["differs_from_pass"] = differs(store, pass, earlier, &outputs);
+                        }
+                        record.output.insert("outputs".into(), held);
+                        Some(outputs)
+                    }
+                    Err(mut refused) => {
+                        refused.details["scratch"] = scratch.display().to_string().into();
+                        return finish(
+                            record,
+                            State::Failed,
+                            cause(refused.code, refused.summary, refused.details, vec![]),
+                        );
+                    }
+                }
+            }
+        };
+        // Scratch only; what is worth keeping is in the log, the record and the store.
         let _ = fs::remove_dir_all(&scratch);
         // The manifest is stored before the pass that names it, so a pass never names a
         // manifest that is not there.
@@ -512,6 +578,7 @@ fn one(
                     step_record: record_name.to_string(),
                     at: timestamp(SystemTime::now()),
                     inputs_manifest: inputs_manifest.to_string(),
+                    outputs,
                     source: source.cloned(),
                     provable: provable.into(),
                 },
@@ -546,6 +613,99 @@ fn one(
     )
 }
 
+/// What `spec`'s key binds on `system`.
+pub fn key_inputs(spec: &Spec, system: &str) -> KeyInputs {
+    KeyInputs {
+        check: spec.name.clone(),
+        system: system.into(),
+        command: spec.command.clone(),
+        inputs: spec.inputs.clone(),
+        shell: spec.shell.as_ref().map(|s| s.path.clone()),
+        outputs: spec.outputs.clone(),
+        runner: RUNNER,
+    }
+}
+
+/// What a step record says of outputs it holds: their store path, their manifest and the
+/// root folder that keeps them from collection.
+fn outputs_held(outputs: &Outputs, root: &Path) -> serde_json::Value {
+    json!({
+        "path": outputs.path,
+        "manifest": outputs.manifest,
+        "root": root.display().to_string(),
+    })
+}
+
+fn outputs_unrooted(name: &str, path: &str, root: &Path, error: String) -> Refused {
+    Refused {
+        code: "outputs_unrooted",
+        summary: format!(
+            "the outputs of {name} could not be held from garbage collection under {}",
+            root.display()
+        ),
+        details: json!({ "error": error, "outputs": path, "root": root.display().to_string() }),
+    }
+}
+
+/// Add `folder`, which a passing check's command filled, to the Nix store, hold it by
+/// `root`, and store its manifest. Nothing here is skipped when it fails: outputs that are
+/// not in the store, held and described make no pass.
+fn store_outputs(
+    nix: &dyn Nix,
+    store: &DirectoryStore,
+    name: &str,
+    folder: &Path,
+    root: &Path,
+) -> Result<Outputs, Refused> {
+    let shown = folder.display().to_string();
+    if !fs::symlink_metadata(folder).is_ok_and(|meta| meta.is_dir()) {
+        return Err(Refused {
+            code: "outputs_missing",
+            summary: format!("{name} passed but left no folder at {shown}, where its outputs go"),
+            details: json!({ "outputs": shown }),
+        });
+    }
+    let path = nix
+        .add_to_store(&format!("{name}-outputs"), folder)
+        .map_err(|error| Refused {
+            code: "outputs_not_stored",
+            summary: format!("{name} passed but its outputs could not be added to the Nix store"),
+            details: json!({ "error": error, "outputs": shown }),
+        })?;
+    hold_outputs(nix, root, &path).map_err(|error| {
+        let error = match error {
+            OutputsError::Gone => "the store no longer has them".into(),
+            OutputsError::Unrooted(error) => error,
+        };
+        outputs_unrooted(name, &path, root, error)
+    })?;
+    let manifest = Manifest::of(Path::new(&path))
+        .map_err(|error| error.to_string())
+        .and_then(|manifest| record_manifest(store, &manifest).map_err(|error| error.to_string()))
+        .map_err(|error| Refused {
+            code: "outputs_unreadable",
+            summary: format!("{name} passed but the manifest of its outputs could not be stored: {error}"),
+            details: json!({ "outputs": path }),
+        })?;
+    Ok(Outputs {
+        path,
+        manifest: manifest.to_string(),
+    })
+}
+
+/// How outputs made now differ from the ones `pass` names: the earlier store path, and the
+/// files that differ, from the two manifests.
+fn differs(store: &DirectoryStore, pass: &str, earlier: &Outputs, now: &Outputs) -> serde_json::Value {
+    let mut differs = json!({ "pass": pass, "path": earlier.path });
+    let files = read_manifest(store, &earlier.manifest)
+        .and_then(|old| read_manifest(store, &now.manifest).map(|new| compare(&old, &new)));
+    match files {
+        Ok(files) => differs["files"] = serde_json::to_value(files).expect("plain data"),
+        Err(error) => differs["files_error"] = error.to_string().into(),
+    }
+    differs
+}
+
 /// What a check runs: its program found, its environment, its scratch folder, and its
 /// working directory: a writable copy of its inputs in the scratch folder, or the kept tree
 /// of its slot when it declares caches.
@@ -558,6 +718,8 @@ pub struct Prepared {
     pub directory: PathBuf,
     /// The slot, locked until this is dropped, and what syncing its tree did.
     pub kept: Option<Kept>,
+    /// The empty folder the command fills, for a check that declares `outputs`.
+    pub outputs: Option<PathBuf>,
 }
 
 #[derive(Debug)]
@@ -632,6 +794,18 @@ pub fn prepare(
                  '.', '_' and '-') and needs a cache"
             ),
             json!({ "cache_slot": slot, "cache": spec.cache }),
+        ));
+    }
+    if let Some(variable) = &spec.outputs
+        && (!settable(variable) || spec.cache.contains(variable))
+    {
+        return Err(refused(
+            "outputs_refused",
+            format!(
+                "{name}: {variable:?} cannot name its outputs; outputs is one upper-case variable that \
+                 provable does not set and that is not one of its caches"
+            ),
+            json!({ "outputs": variable, "cache": spec.cache }),
         ));
     }
     let shell = match &spec.shell {
@@ -748,6 +922,26 @@ pub fn prepare(
         })?;
         (kept.0, Some(kept.1))
     };
+    // Always a new, empty folder, outside the working directory: nothing of an earlier run
+    // or of the inputs is in it, so what the pass records is what this command made.
+    let outputs = match &spec.outputs {
+        None => None,
+        Some(variable) => {
+            let folder = scratch.join("outputs");
+            fs::create_dir(&folder).map_err(|error| {
+                refused(
+                    "scratch_failed",
+                    format!(
+                        "{name}: the outputs folder {} could not be made: {error}",
+                        folder.display()
+                    ),
+                    json!({ "scratch": scratch.display().to_string() }),
+                )
+            })?;
+            environment.insert(variable.clone(), folder.display().to_string());
+            Some(folder)
+        }
+    };
     environment.insert("HOME".into(), scratch.display().to_string());
     environment.insert("TMPDIR".into(), tmp.display().to_string());
     // A shell's compiler wrappers expect the build folder `nix develop` provides (Linux's
@@ -762,6 +956,7 @@ pub fn prepare(
         scratch: scratch.to_path_buf(),
         directory,
         kept,
+        outputs,
     })
 }
 

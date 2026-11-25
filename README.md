@@ -133,7 +133,8 @@ provable run tests -- cargo test -p some-crate
 `provable shell-env` prints the development shell's variables as `export` lines by the same
 rule, for loading the shell without `nix develop`. It first holds the shell by a Nix
 garbage-collection root, so a collection cannot take a session's tools; `provable check`
-likewise holds each check's shell. Roots unused for 30 days are let go. A flake may name tool
+likewise holds each check's shell, and the outputs of each pass that declares any. Roots unused
+for 30 days are let go, a pass's outputs after 7. A flake may name tool
 homes (`provable.homes = [ "CARGO_HOME" ];`): `shell-env` points each at a folder of its
 own, so a session's Cargo reads nothing from `~/.cargo`. `provable shell` starts your own
 shell, or a command, with the same variables. `nix develop` does none of this.

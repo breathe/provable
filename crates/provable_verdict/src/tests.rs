@@ -12,6 +12,7 @@ fn inputs(check: &str, command: &[&str], inputs: &str) -> KeyInputs {
         command: command.iter().map(|s| s.to_string()).collect(),
         inputs: inputs.into(),
         shell: None,
+        outputs: None,
         runner: 1,
     }
 }
@@ -24,6 +25,7 @@ fn pass(key_inputs: KeyInputs, store: &str, at: &str) -> Pass {
         step_record: "runs/r/steps/01_unit.json".into(),
         at: at.into(),
         inputs_manifest: format!("manifests/{}.json", "0".repeat(64)),
+        outputs: None,
         source: None,
         provable: "/nix/store/eee-provable/bin/provable".into(),
     }
@@ -37,7 +39,7 @@ fn the_key_moves_with_each_bound_field_and_only_store_paths_are_keyed() {
     assert_eq!(base.key(STORE).unwrap(), key, "the same inputs give the same key");
 
     let mut moved = vec![];
-    for change in 0..6 {
+    for change in 0..7 {
         let mut other = base.clone();
         match change {
             0 => other.check = "lint".into(),
@@ -45,6 +47,7 @@ fn the_key_moves_with_each_bound_field_and_only_store_paths_are_keyed() {
             2 => other.command.push("--slow".into()),
             3 => other.inputs = "/nix/store/ccc-src".into(),
             4 => other.shell = Some("/nix/store/ddd-shell".into()),
+            5 => other.outputs = Some("OUT".into()),
             _ => other.runner = 2,
         }
         moved.push(other.key(STORE).unwrap());
@@ -52,7 +55,7 @@ fn the_key_moves_with_each_bound_field_and_only_store_paths_are_keyed() {
     moved.push(key);
     moved.sort();
     moved.dedup();
-    assert_eq!(moved.len(), 7, "each field moves the key");
+    assert_eq!(moved.len(), 8, "each field moves the key");
 
     // A bare program name is keyed only with a shell, and the shell must be in the store.
     let mut bare = inputs("unit", &["cargo", "test"], "/nix/store/bbb-src");
@@ -217,9 +220,16 @@ fn a_miss_names_the_fields_that_moved_and_the_files_that_changed_from_records_al
         panic!("a miss")
     };
     assert_eq!(changed, ["shell"]);
+    // Declaring outputs is a key field of its own.
+    let mut producing = inputs("unit", &[&program], old_src.to_str().unwrap());
+    producing.outputs = Some("OUT".into());
+    let Reuse::Miss { changed, .. } = explain(&records, &producing, &old_manifest).unwrap() else {
+        panic!("a miss")
+    };
+    assert_eq!(changed, ["outputs"]);
     let old_schema = String::from_utf8(provable_records::encode(&older).unwrap())
         .unwrap()
-        .replace("provable.pass.v3", "provable.pass.v2");
+        .replace("provable.pass.v4", "provable.pass.v3");
     records
         .create(
             &provable_records::Name::new(format!("verdicts/{}.json", "0".repeat(64))).unwrap(),

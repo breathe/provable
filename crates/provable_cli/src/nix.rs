@@ -30,6 +30,10 @@ pub struct Spec {
     /// same one, so one can build what another then tests. The check's name when unset.
     #[serde(default)]
     pub cache_slot: Option<String>,
+    /// The variable provable sets to an empty folder the command fills: the check's outputs,
+    /// added to the store when it passes.
+    #[serde(default)]
+    pub outputs: Option<String>,
 }
 
 /// A development shell: its output path, which keys it, and its derivation, which
@@ -254,6 +258,9 @@ pub trait Nix {
     /// Make `link` a garbage-collection root for `paths` (store paths, or `<drv>^<outputs>`,
     /// built if missing). With several, the links are `link`, `link-1`, `link-2`, ….
     fn add_root(&self, link: &Path, paths: &[String]) -> Result<(), String>;
+    /// Copy the folder `folder` into the store under `name`, addressed by its content: the
+    /// same name and bytes give the same store path, which is returned. Nothing holds it.
+    fn add_to_store(&self, name: &str, folder: &Path) -> Result<String, String>;
     /// The variables `flake` declares as tool homes: `provable.homes`.
     fn homes(&self, flake: &Path) -> Result<Vec<String>, String>;
     /// The flake directory as Nix resolves it, and its repository's HEAD.
@@ -308,6 +315,7 @@ checks: builtins.attrValues (builtins.mapAttrs (name: check:
     cache = check.cache or [ ];
     timeout = check.timeout or null;
     cache_slot = check.cacheSlot or null;
+    outputs = check.outputs or null;
   }) checks)
 "#;
 
@@ -450,6 +458,11 @@ impl Nix for NixCli {
 
     fn add_root(&self, link: &Path, paths: &[String]) -> Result<(), String> {
         run(nix().args(["build", "--out-link"]).arg(link).args(paths)).map(|_| ())
+    }
+
+    fn add_to_store(&self, name: &str, folder: &Path) -> Result<String, String> {
+        let path = run(nix().args(["store", "add", "--name", name]).arg(folder))?;
+        Ok(path.trim().to_owned())
     }
 
     fn homes(&self, flake: &Path) -> Result<Vec<String>, String> {

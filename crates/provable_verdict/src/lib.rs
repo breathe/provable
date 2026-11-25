@@ -2,22 +2,24 @@
 //!
 //! A check is a command and the inputs it reads, optionally run in a development shell. Its
 //! [`KeyInputs`] bind the check's name, the system it runs on, every word of its command, the
-//! store path of its inputs and the store path of its shell. Every one of those that names a
+//! store path of its inputs, the store path of its shell and the variable naming the folder
+//! of its outputs. Every one of those that names a
 //! file names a store path, so the key covers the bytes of everything the check runs and
 //! reads, through Nix, rather than through a list of files someone keeps. A bare program
 //! name is allowed only with a shell, whose `PATH` (bound by the shell's path) resolves it.
 //!
 //! When a check passes, a [`Pass`] is created under its key (`verdicts/<key>.json`), naming
-//! the [`Manifest`] of its inputs, the source revision it was run from and the provable that
-//! ran it. A later run with the same key reuses the pass instead of running the check. When
-//! the key misses, [`explain`] compares it with the newest pass of the same check and names
-//! what moved it: the system, the command, the inputs, the shell or the runner, and, for the
-//! inputs, the files that changed, from the two manifests alone.
+//! the [`Manifest`] of its inputs, the outputs it made (their store path and manifest), the
+//! source revision it was run from and the provable that ran it. A later run with the same
+//! key reuses the pass instead of running the check. When the key misses, [`explain`]
+//! compares it with the newest pass of the same check and names
+//! what moved it: the system, the command, the inputs, the shell, the outputs or the runner, and,
+//! for the inputs, the files that changed, from the two manifests alone.
 
 mod explain;
 mod manifest;
 
-pub use explain::{FILE_LIMIT, FileChanges, Reuse, explain};
+pub use explain::{FILE_LIMIT, FileChanges, Reuse, compare, explain};
 pub use manifest::{Entry, Manifest, read_manifest, record_manifest};
 
 use provable_records::{Created, Name, Schema, Store};
@@ -37,6 +39,9 @@ pub struct KeyInputs {
     pub inputs: String,
     /// The store path of the development shell the check runs in, if any.
     pub shell: Option<String>,
+    /// The variable the check declares as its outputs, if any: provable sets it to a folder
+    /// the command fills, so the command can see it, and a pass under the key has outputs.
+    pub outputs: Option<String>,
     /// The runner contract: a number provable raises when something a check can observe
     /// changes (its environment, its working directory, how its program is found), so a
     /// pass made under an older contract is not reused.
@@ -44,7 +49,7 @@ pub struct KeyInputs {
 }
 
 impl Schema for KeyInputs {
-    const SCHEMA: &'static str = "provable.key.v3";
+    const SCHEMA: &'static str = "provable.key.v4";
 }
 
 /// A check's key: the SHA-256 of its [`KeyInputs`]' canonical record, in lower-case hex.
@@ -128,6 +133,8 @@ pub struct Pass {
     pub at: String,
     /// The name of the inputs' [`Manifest`] in the store.
     pub inputs_manifest: String,
+    /// What the command left in its outputs folder, for a check that declares one.
+    pub outputs: Option<Outputs>,
     /// The commit the flake was evaluated from, when its source is a Git repository.
     pub source: Option<Source>,
     /// The provable that ran the check: its executable's path, as evidence. The key holds
@@ -136,7 +143,17 @@ pub struct Pass {
 }
 
 impl Schema for Pass {
-    const SCHEMA: &'static str = "provable.pass.v3";
+    const SCHEMA: &'static str = "provable.pass.v4";
+}
+
+/// A pass's outputs: the folder its command filled, added to the Nix store.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Outputs {
+    /// The store path, content-addressed: the same bytes give the same path. The pass does
+    /// not keep it in the store; whoever needs it holds it.
+    pub path: String,
+    /// The name of the outputs' [`Manifest`] among the records.
+    pub manifest: String,
 }
 
 /// The commit a flake was evaluated from.
@@ -156,7 +173,7 @@ fn earlier_pass_schema(error: &provable_records::Error) -> bool {
             .trim_matches('"')
             .strip_prefix("provable.pass.v")
             .and_then(|v| v.parse::<u32>().ok())
-            .is_some_and(|v| v < 3),
+            .is_some_and(|v| v < 4),
         _ => false,
     }
 }

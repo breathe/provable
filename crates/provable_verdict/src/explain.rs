@@ -11,11 +11,19 @@ pub enum Reuse {
     Hit { pass: String, run: String },
     /// The check has no stored pass at all.
     FirstRun,
+    /// A pass under this key is stored, but the store no longer has the outputs it made:
+    /// they were released and collected, and only the check can make them again.
+    OutputsGone {
+        pass: String,
+        /// The store path the pass names.
+        outputs: String,
+    },
     /// No pass under this key; the newest pass of the same check had another.
     Miss {
         /// The stored pass compared with.
         compared_with: String,
-        /// The key fields that differ: `system`, `command`, `inputs`, `shell`, `runner`.
+        /// The key fields that differ: `system`, `command`, `inputs`, `shell`, `outputs`,
+        /// `runner`.
         changed: Vec<&'static str>,
         /// For `inputs`, the files that differ, from the two passes' manifests.
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -58,6 +66,9 @@ impl Reuse {
         match self {
             Reuse::Hit { run, .. } => format!("reused the pass from run {run}"),
             Reuse::FirstRun => "ran: no earlier pass".into(),
+            Reuse::OutputsGone { outputs, .. } => {
+                format!("ran: the outputs of its pass are no longer in the store ({outputs})")
+            }
             Reuse::Miss {
                 changed,
                 files,
@@ -118,6 +129,9 @@ pub fn explain(store: &dyn Store, inputs: &KeyInputs, manifest: &Manifest) -> Re
     if old.shell != inputs.shell {
         changed.push("shell");
     }
+    if old.outputs != inputs.outputs {
+        changed.push("outputs");
+    }
     if old.runner != inputs.runner {
         changed.push("runner");
     }
@@ -129,7 +143,8 @@ pub fn explain(store: &dyn Store, inputs: &KeyInputs, manifest: &Manifest) -> Re
     })
 }
 
-fn compare(old: &Manifest, new: &Manifest) -> FileChanges {
+/// The files that differ between two trees, from their manifests.
+pub fn compare(old: &Manifest, new: &Manifest) -> FileChanges {
     let (old, new) = (&old.entries, &new.entries);
     let (mut added, mut removed, mut changed, mut omitted) = (vec![], vec![], vec![], 0);
     // One limit shared by the three lists.

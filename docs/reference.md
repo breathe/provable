@@ -33,7 +33,8 @@ checks could not be evaluated or the options are wrong, 130 when interrupted.
 
 Runs the check's command, or `COMMAND`, in exactly the check's environment and working
 directory, with the terminal attached. Records nothing; keeps the scratch folder and prints
-its path. `--flake` and `--cache` are as for `check`. Exit status: the command's (128 plus
+its path. A check that declares `outputs` gets its empty folder there; nothing is added to
+the store. `--flake` and `--cache` are as for `check`. Exit status: the command's (128 plus
 the signal when a signal ended it), or 2 when it could not start.
 
 ### `provable shell-env [--flake DIR] [--cache DIR] [SHELL]`
@@ -131,6 +132,7 @@ A check's command gets these and nothing else; with no shell there is no `PATH`.
 | `NIX_BUILD_TOP` | With `shell`: the same folder as `TMPDIR`. A shell's compiler wrappers expect the build folder `nix develop` gives (Linux's gcc wrapper fails without it). |
 | the shell's variables | With `shell`: what `nix print-dev-env` reports as exported, upper case, and not one of `HOME`, `USER`, `LOGNAME`, `SHELL`, `TERM`, `PWD`, `OLDPWD`, `SHLVL`, `TZ`, `TMPDIR`, `TMP`, `TEMP`, `TEMPDIR`, `NIX_BUILD_TOP`, `NIX_ENFORCE_PURITY`, `NIX_REMOTE`, `NIX_LOG_FD`, `BASHOPTS`, `SHELLOPTS`, `PPID`, `UID`, `SOURCE_DATE_EPOCH`, `CONFIG_SHELL`: those `nix develop` ignores, and the caller's own. |
 | each `cache` variable | With `cache`: the kept folder for that name. |
+| the `outputs` variable | With `outputs`: a new, empty folder in the scratch folder, for what the check makes. |
 
 ### provable's own development
 
@@ -153,6 +155,7 @@ not starting with `.`:
 | `cache` | no | Upper-case variable names provable sets to kept folders; with any, the working directory is a kept copy of the inputs. Not `HOME`, `TMPDIR` or `PATH`. | no |
 | `timeout` | no | Seconds the command may run before its processes are stopped: its process group and, on macOS, every process followed from it. | no |
 | `cacheSlot` | no | The slot whose kept tree and folders the check uses, the check's name by default. Checks naming the same slot share it, so one can build what the next uses (checks run in name order). Needs `cache`; a name as for a check. | no |
+| `outputs` | no | One upper-case variable name, for example `"OUT"`, that provable sets to a new, empty folder the command fills (`outputs/` in the scratch folder). When the command passes, the folder is added to the Nix store under `<name>-outputs`, addressed by its content, held by a garbage-collection root, and named in the pass. A folder the command removed, or outputs that cannot be stored and held, fail the check with no pass. Not a variable provable sets, nor one of the check's `cache` variables. | yes, the variable's name |
 
 ### Builds
 
@@ -179,9 +182,9 @@ not starting with `.`:
 
 | Path | Written by | Meaning |
 |---|---|---|
-| `<state>/verdicts/<key>.json` | `check` | A pass, created once under its key (`provable.pass.v3`): its key's fields (`provable.key.v3`), its run and step record, its inputs' manifest, the commit it ran from and whether the tree differed from it, and the provable executable that ran it. |
-| `<state>/manifests/<sha256>.json` | `check` | The manifest of a pass's inputs (`provable.manifest.v1`): each path, and for a file its SHA-256 and executable bit, for a link its target. Named by the hash of its record, so passes of the same tree share one. |
-| `<state>/runs/<run>/steps/NN_<check>.json` | `check` | One step record per check, reached or not (`provable.step.v1`). `output.phases` lists, in order, how long each part of the step took (`key`, `realise`, `manifest`, `explain`, `shell`, `copy` or `slot` and `sync`, `command`, `evict`), as far as the step got; `output.source` is the commit the flake was at and whether its tree differed from it, when it is in a Git repository; `output.evaluation_seconds` is the run's evaluation of the flake, before any step. |
+| `<state>/verdicts/<key>.json` | `check` | A pass, created once under its key (`provable.pass.v4`): its key's fields (`provable.key.v4`), its run and step record, its inputs' manifest, its outputs if it declares any (their store path and their manifest), the commit it ran from and whether the tree differed from it, and the provable executable that ran it. |
+| `<state>/manifests/<sha256>.json` | `check` | The manifest of a pass's inputs, or of its outputs (`provable.manifest.v1`): each path, and for a file its SHA-256 and executable bit, for a link its target. Named by the hash of its record, so passes of the same tree share one. |
+| `<state>/runs/<run>/steps/NN_<check>.json` | `check` | One step record per check, reached or not (`provable.step.v1`). `output.phases` lists, in order, how long each part of the step took (`key`, `realise`, `manifest`, `explain`, `shell`, `copy` or `slot` and `sync`, `command`, `evict`, `outputs`), as far as the step got; `output.outputs` names the outputs the step holds, made or reused (`path`, `manifest`, `root`), and, when a pass's collected outputs were made again and came out different, `differs_from_pass` (the pass, the path it names and the files that differ); `output.source` is the commit the flake was at and whether its tree differed from it, when it is in a Git repository; `output.evaluation_seconds` is the run's evaluation of the flake, before any step. |
 | `<state>/runs/<run>/logs/<check>.log` | `check` | The command's standard output and error. |
 | `<state>/runs/<run>/steps/NN_<entry>.json` | `build` | One step record per build entry (`provable.step.v1`, kind `build`, keyed by its derivation). When it builds, `output.built` lists each derivation Nix built and the machine that built it (`null`: this one), and `output.substituted` each path fetched instead and from where, read from Nix's machine-readable log. |
 | `<state>/admissions/<target>/<commit>/<run>.json` | `gate` | The gate's answer (`provable.admission.v1`): the commit, the reference evaluated, whether it was admitted, and each requirement with its evidence or why it is not met. One per judgement, never overwritten. |
@@ -190,9 +193,10 @@ not starting with `.`:
 | `<cache>/<slot>-<shell hash>/` | `check`, `run` | A slot: `lock`, `used` (last use), `tree/` (the kept inputs) and `cache/<VARIABLE>/`. Removed whole when unused for 7 days or by the budget; its `tree/` and `cache/` emptied when it holds more than its limit. Each is recorded in the step's `output.cache`. |
 | `<cache>/roots/shell-<hash>/` | `shell-env` | Holds a development shell's environment from Nix's garbage collection: `shell` (a Nix profile) and its one generation `shell-<n>-link`, which Nix registers as a root, and `homes/<VARIABLE>/`, the session's tool homes (`provable.homes`). `<hash>` names the flake's absolute path and the shell attribute. `used` is its last use. |
 | `<cache>/roots/check-<check>-<hash>/` | `check`, `run` | Holds a check's shell the same way (`shell`). `<hash>` names the flake's absolute path. |
+| `<cache>/roots/outputs-<check>-<key>/` | `check` | Holds one pass's outputs (`outputs`, a link Nix registers as a root). `<key>` is the first 16 digits of the pass's key, so the same pass has the same folder whatever flake made it. Made when the check passes; a later hit marks it used, or makes it again while the store still has the outputs. When the store no longer has them, the check runs again (`output.reuse.outcome` is `outputs_gone`). |
 | `<cache>/roots/lock-<system>-<hash>/` | `build` | Holds the newest lock's outputs (`lock-<commit>`, `lock-<commit>-1`, …); a later commit's lock replaces them. `<hash>` names the flake's absolute path. |
-| `<cache>/roots/*/used` | `check`, `shell-env`, `run` | The root's last use. `check` removes a root folder whose `used` is older than 30 days, naming it in that step's `output.roots.expired`. Nix may then collect what it held. |
-| `$TMPDIR/provable-<run>/<check>/` | `check` | Scratch: the check's `HOME`, `tmp/` and, without a cache, `inputs/`. Removed on a pass, kept on a failure. |
+| `<cache>/roots/*/used` | `check`, `shell-env`, `run` | The root's last use. `check` removes a root folder whose `used` is older than its time to live, 7 days for a pass's outputs and 30 days for the rest, naming it in that step's `output.roots.expired` (`root`, `last_used`, `unused_days`). Nix may then collect what it held. |
+| `$TMPDIR/provable-<run>/<check>/` | `check` | Scratch: the check's `HOME`, `tmp/`, without a cache `inputs/`, and with `outputs` the folder `outputs/`. Removed on a pass, kept on a failure. |
 | `$TMPDIR/provable-run-<time>-<pid>/<check>/` | `run` | Scratch, always kept. |
 
 provable's own repository also holds `.github/workflows/check.yml`, which runs `provable

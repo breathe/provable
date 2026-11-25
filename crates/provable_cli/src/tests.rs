@@ -166,10 +166,33 @@ impl Nix for FakeNix {
                 i => PathBuf::from(format!("{}-{i}", link.display())),
             };
             let target = path.split('^').next().unwrap();
+            // As Nix does: a store path that is neither in the store nor in a binary cache, and
+            // has no derivation to build it from, cannot be rooted.
+            if !path.contains('^') && fs::symlink_metadata(target).is_err() && !self.cached.borrow().contains(path) {
+                return Err(format!(
+                    "path '{target}' is required, but there is no substituter that can build it"
+                ));
+            }
             let _ = fs::remove_file(&name);
             std::os::unix::fs::symlink(target, &name).map_err(|e| e.to_string())?;
         }
         Ok(())
+    }
+    fn add_to_store(&self, name: &str, folder: &Path) -> Result<String, String> {
+        // As Nix does: the path is named by the content, so the same bytes give the same one.
+        use sha2::Digest as _;
+        let manifest = provable_verdict::Manifest::of(folder).map_err(|e| e.to_string())?;
+        let digest: String = sha2::Sha256::digest(serde_json::to_vec(&manifest).unwrap())
+            .iter()
+            .take(8)
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        let path = Path::new(&self.store).join(format!("{digest}-{name}"));
+        if !path.exists() {
+            fs::create_dir(&path).map_err(|e| e.to_string())?;
+            copy_tree(folder, &path);
+        }
+        Ok(path.to_str().unwrap().into())
     }
 }
 
@@ -228,6 +251,7 @@ fn spec(name: &str, program: &str, inputs: &Path) -> Spec {
         cache: vec![],
         timeout: None,
         cache_slot: None,
+        outputs: None,
     }
 }
 
@@ -322,7 +346,7 @@ fn a_pass_is_reused_a_failure_runs_again_and_a_changed_input_is_named() {
         .unwrap(),
     )
     .unwrap();
-    assert_eq!(stored_pass["schema"], "provable.pass.v3");
+    assert_eq!(stored_pass["schema"], "provable.pass.v4");
     assert_eq!(stored_pass["key_inputs"]["runner"], crate::check::RUNNER);
     assert_eq!(stored_pass["source"], stored.output["source"]);
     assert!(
@@ -380,6 +404,7 @@ fn a_check_outside_the_store_fails_unkeyed_and_an_unknown_name_is_refused() {
                 cache: vec![],
                 timeout: None,
                 cache_slot: None,
+                outputs: None,
             },
             Spec {
                 name: "unit".into(),
@@ -390,6 +415,7 @@ fn a_check_outside_the_store_fails_unkeyed_and_an_unknown_name_is_refused() {
                 cache: vec![],
                 timeout: None,
                 cache_slot: None,
+                outputs: None,
             },
         ],
     );
@@ -558,6 +584,7 @@ test "$1" = arg && test "$GREETING" = hi && test -z "$LOCAL_ONLY$buildInputs$TZ$
         cache: vec![],
         timeout: None,
         cache_slot: None,
+        outputs: None,
     };
     let nix = FakeNix::new(store.path(), vec![checked("greets", "tool", shell("1"))]);
     nix.dev_envs
@@ -679,6 +706,7 @@ fn shell_env_exports_the_shell_and_run_reproduces_a_check() {
             cache: vec![],
             timeout: None,
             cache_slot: None,
+            outputs: None,
         }],
     );
     nix.dev_envs.borrow_mut().insert(
@@ -1290,7 +1318,7 @@ fn the_reference_names_every_option_variable_and_attribute() {
     .into_iter()
     .map(|w| w.trim_start_matches("check.").to_owned())
     .collect();
-    assert_eq!(attributes.len(), 6, "{attributes:?}");
+    assert_eq!(attributes.len(), 7, "{attributes:?}");
     let table = &reference[reference.find("### Checks").unwrap()..reference.find("### Builds").unwrap()];
     let rows: std::collections::BTreeSet<String> = table
         .lines()
@@ -2057,6 +2085,7 @@ fn checks_naming_one_cache_slot_share_its_folders() {
     let shared = |name: &str, program: &str, slot: Option<&str>| Spec {
         cache: vec!["OUT".into()],
         cache_slot: slot.map(str::to_owned),
+        outputs: None,
         ..spec(name, program, &src)
     };
     let nix = FakeNix::new(
@@ -2642,4 +2671,385 @@ fn run_ids_are_unique_within_a_process() {
     let unique: std::collections::BTreeSet<&String> = ids.iter().collect();
     assert_eq!(unique.len(), ids.len(), "{ids:?}");
     assert!(ids.windows(2).all(|w| w[0] < w[1]), "{ids:?}");
+}
+
+/// Set the last use of the root folder `dir` to `age` ago.
+fn aged(dir: &Path, age: std::time::Duration) {
+    File::options()
+        .write(true)
+        .open(dir.join("used"))
+        .unwrap()
+        .set_modified(std::time::SystemTime::now() - age)
+        .unwrap();
+}
+
+/// A check that declares `outputs` fills an empty folder; a pass adds it to the store by its
+/// content, holds it by a root of its own and names it. A hit holds the outputs again. They
+/// are released after 7 days unused, and once collected the check runs to make them.
+#[test]
+fn a_passs_outputs_are_stored_held_and_released_after_seven_days_unused() {
+    let store = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    let src = store.path().join("src");
+    // Everything a collection takes and the next run needs is made again, the same.
+    let sources = || {
+        let _ = fs::create_dir(&src);
+        fs::write(src.join("a.txt"), "one\n").unwrap();
+        // `same` makes the same outputs every time; `stamp` names its scratch folder in
+        // them, which no two runs share.
+        let same = script(
+            store.path(),
+            "same",
+            r#"test -d "$OUT" && test "$OUT" = "$HOME/outputs" && read line < a.txt && echo "$line" > "$OUT/copy.txt""#,
+        );
+        let stamp = script(
+            store.path(),
+            "stamp",
+            r#"echo fixed > "$OUT/fixed.txt" && echo "$HOME" > "$OUT/where.txt""#,
+        );
+        let producing = |name: &str, program: &str| Spec {
+            outputs: Some("OUT".into()),
+            ..spec(name, program, &src)
+        };
+        vec![producing("same", &same), producing("stamp", &stamp)]
+    };
+    let nix = FakeNix::new(store.path(), sources());
+    let options = Options {
+        flake: PathBuf::from("."),
+        state: state.path().into(),
+        only: vec![],
+        cache: CacheConfig {
+            root: cache.path().into(),
+            budget: Some(1 << 30),
+            slot_limit: crate::cache::DEFAULT_SLOT_LIMIT,
+        },
+        interrupted: Default::default(),
+    };
+    let outputs = |report: &crate::check::Report, index: usize| report.outcomes[index].record.output["outputs"].clone();
+    let path = |report: &crate::check::Report, index: usize| {
+        PathBuf::from(
+            outputs(report, index)["path"]
+                .as_str()
+                .expect("the step names its outputs"),
+        )
+    };
+
+    // A pass: the folder is in the store under the check's name, held, and named by the
+    // step and by the pass, with its manifest.
+    let first = check(&nix, &options).unwrap();
+    assert_eq!(
+        states(&first),
+        [("same".into(), State::Succeeded), ("stamp".into(), State::Succeeded)],
+        "{first:#?}"
+    );
+    let made = path(&first, 0);
+    assert!(made.starts_with(store.path()) && made.to_str().unwrap().ends_with("-same-outputs"));
+    assert_eq!(fs::read_to_string(made.join("copy.txt")).unwrap(), "one\n");
+    assert!(phase_names(&first.outcomes[0].record).contains(&"outputs".to_owned()));
+    let key = first.outcomes[0].record.key.clone().unwrap();
+    let root = crate::roots::outputs_root(cache.path(), "same", &key);
+    assert_eq!(outputs(&first, 0)["root"], root.display().to_string().as_str());
+    assert_eq!(fs::read_link(root.join("outputs")).unwrap(), made);
+    let stored_pass = |key: &str| -> serde_json::Value {
+        serde_json::from_slice(&fs::read(state.path().join(format!("verdicts/{key}.json"))).unwrap()).unwrap()
+    };
+    let pass = stored_pass(&key);
+    assert_eq!(pass["schema"], "provable.pass.v4");
+    assert_eq!(pass["key_inputs"]["outputs"], "OUT");
+    assert_eq!(pass["outputs"]["path"], made.to_str().unwrap());
+    let manifest = fs::read_to_string(state.path().join(pass["outputs"]["manifest"].as_str().unwrap())).unwrap();
+    assert!(manifest.contains("copy.txt"), "{manifest}");
+    assert_eq!(pass["outputs"]["manifest"], outputs(&first, 0)["manifest"]);
+    // The scratch folder, which held the outputs folder, is gone: the store has them.
+    let scratch = PathBuf::from(&first.outcomes[0].record.processes[0].directory);
+    assert!(!scratch.parent().unwrap().exists());
+
+    // A collection leaves held outputs alone. A hit names the same outputs and marks them
+    // used, without running anything.
+    let stamped = path(&first, 1);
+    let removed = collect(store.path(), cache.path());
+    assert!(made.exists() && stamped.exists(), "{removed:?}");
+    assert!(removed.contains(&"src".to_owned()), "{removed:?}");
+    *nix.specs.borrow_mut() = sources();
+    aged(&root, std::time::Duration::from_secs(6 * 24 * 60 * 60));
+    let reused = check(&nix, &options).unwrap();
+    assert_eq!(
+        states(&reused),
+        [("same".into(), State::Reused), ("stamp".into(), State::Reused)],
+        "{reused:#?}"
+    );
+    assert_eq!(path(&reused, 0), made);
+    let since_use = fs::metadata(root.join("used"))
+        .unwrap()
+        .modified()
+        .unwrap()
+        .elapsed()
+        .unwrap();
+    assert!(since_use < std::time::Duration::from_secs(60), "{since_use:?}");
+
+    // Unused for more than 7 days, the outputs are released, named by the step that let
+    // them go; a check's own root, unused as long, is not. While no collection has taken
+    // them, a hit holds them again.
+    let week = crate::roots::OUTPUTS_TTL + std::time::Duration::from_secs(60);
+    let check_root = crate::roots::check_root(cache.path(), &PathBuf::from(".").canonicalize().unwrap(), "stamp");
+    aged(&root, week);
+    aged(&check_root, week);
+    let released = check(&nix, &options).unwrap();
+    assert_eq!(states(&released)[0], ("same".into(), State::Reused));
+    let expired = released.outcomes[0].record.output["roots"]["expired"].clone();
+    assert_eq!(expired.as_array().unwrap().len(), 1, "{expired}");
+    assert_eq!(expired[0]["root"], root.display().to_string().as_str());
+    assert_eq!(expired[0]["unused_days"], 7);
+    assert!(check_root.exists());
+    assert_eq!(fs::read_link(root.join("outputs")).unwrap(), made);
+
+    // Released and collected: the pass is still there, but what it made is not, so the
+    // check runs and says why. The same bytes give the same path, held again.
+    let stamp_key = first.outcomes[1].record.key.clone().unwrap();
+    let stamp_root = crate::roots::outputs_root(cache.path(), "stamp", &stamp_key);
+    aged(&root, week);
+    aged(&stamp_root, week);
+    let expired = crate::roots::expire(cache.path(), std::time::SystemTime::now()).unwrap();
+    assert_eq!(expired.len(), 2, "{expired:?}");
+    let removed = collect(store.path(), cache.path());
+    assert!(!made.exists() && !stamped.exists(), "{removed:?}");
+    *nix.specs.borrow_mut() = sources();
+    let remade = check(&nix, &options).unwrap();
+    assert_eq!(
+        states(&remade),
+        [("same".into(), State::Succeeded), ("stamp".into(), State::Succeeded)],
+        "{remade:#?}"
+    );
+    let same = &remade.outcomes[0].record;
+    assert_eq!(same.key.as_deref(), Some(key.as_str()));
+    assert_eq!(same.output["reuse"]["outcome"], "outputs_gone");
+    assert_eq!(
+        same.output["reuse_summary"],
+        format!(
+            "ran: the outputs of its pass are no longer in the store ({})",
+            made.display()
+        )
+        .as_str()
+    );
+    assert_eq!(path(&remade, 0), made);
+    assert!(made.join("copy.txt").exists() && same.output["outputs"].get("differs_from_pass").is_none());
+    assert_eq!(fs::read_link(root.join("outputs")).unwrap(), made);
+
+    // Outputs that are not the same when made again: the step holds what it made and says
+    // how it differs from what the pass names, file by file. The pass is kept as it was.
+    let differs = outputs(&remade, 1)["differs_from_pass"].clone();
+    assert_ne!(path(&remade, 1), stamped);
+    assert!(path(&remade, 1).join("where.txt").exists());
+    assert_eq!(differs["path"], stamped.to_str().unwrap());
+    assert_eq!(differs["pass"], format!("verdicts/{stamp_key}.json").as_str());
+    assert_eq!(
+        differs["files"]["changed"],
+        serde_json::json!(["where.txt"]),
+        "{differs}"
+    );
+    assert_eq!(stored_pass(&stamp_key)["outputs"]["path"], stamped.to_str().unwrap());
+    assert_eq!(fs::read_link(stamp_root.join("outputs")).unwrap(), path(&remade, 1));
+}
+
+/// Outputs that cannot be stored and held make no pass, and say why: a folder the command
+/// removed, a root that cannot be made, a variable provable sets itself or keeps as a cache.
+/// A failed check adds nothing to the store. `provable run` gives the same empty folder.
+#[test]
+fn outputs_that_cannot_be_stored_and_held_make_no_pass() {
+    let store = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    let src = store.path().join("src");
+    fs::create_dir(&src).unwrap();
+    let producing = |name: &str, body: &str, variable: &str| Spec {
+        outputs: Some(variable.into()),
+        ..spec(name, &script(store.path(), name, body), &src)
+    };
+    let specs = vec![
+        producing("a_removed", r#"rmdir "$OUT""#, "OUT"),
+        producing("b_failed", r#"echo half > "$OUT/half.txt"; exit 1"#, "OUT"),
+        producing("c_home", "exit 0", "HOME"),
+        Spec {
+            cache: vec!["KEPT".into()],
+            ..producing("d_cache", "exit 0", "KEPT")
+        },
+        producing("e_good", r#"echo ok > "$OUT/ok.txt""#, "OUT"),
+    ];
+    let nix = FakeNix::new(store.path(), specs);
+    let mut options = Options {
+        flake: PathBuf::from("."),
+        state: state.path().into(),
+        only: vec![],
+        cache: CacheConfig {
+            root: cache.path().into(),
+            budget: Some(1 << 30),
+            slot_limit: crate::cache::DEFAULT_SLOT_LIMIT,
+        },
+        interrupted: Default::default(),
+    };
+    let in_store = || {
+        let mut names: Vec<_> = fs::read_dir(store.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .filter(|n| n.ends_with("-outputs"))
+            .collect();
+        names.sort();
+        names
+    };
+
+    let report = check(&nix, &options).unwrap();
+    let causes: Vec<_> = report
+        .outcomes
+        .iter()
+        .map(|o| o.record.cause.as_ref().map(|c| c.code.as_str()))
+        .collect();
+    assert_eq!(
+        causes,
+        [
+            Some("outputs_missing"),
+            Some("check_failed"),
+            Some("outputs_refused"),
+            Some("outputs_refused"),
+            None
+        ],
+        "{report:#?}"
+    );
+    // The command passed, so only the cause says what is wrong and where to look.
+    let removed = report.outcomes[0].record.cause.as_ref().unwrap();
+    assert!(removed.summary.contains("left no folder at"), "{removed:?}");
+    assert!(Path::new(removed.details["scratch"].as_str().unwrap()).is_dir());
+    assert!(
+        !state
+            .path()
+            .join(format!(
+                "verdicts/{}.json",
+                report.outcomes[0].record.key.as_ref().unwrap()
+            ))
+            .exists()
+    );
+    // Only the passing check's outputs reached the store.
+    assert_eq!(in_store().len(), 1, "{:?}", in_store());
+    assert!(in_store()[0].ends_with("-e_good-outputs"));
+
+    // A root that cannot be made: the check ran and passed, and still has no pass.
+    options.cache.root = PathBuf::from("/nonexistent/provable-cache");
+    options.only = vec!["e_good".into()];
+    options.state = tempfile::tempdir().unwrap().keep();
+    let unrooted = check(&nix, &options).unwrap();
+    let record = &unrooted.outcomes[0].record;
+    let cause = record.cause.as_ref().unwrap();
+    assert_eq!((record.state, cause.code.as_str()), (State::Failed, "outputs_unrooted"));
+    assert!(
+        cause.summary.contains(
+            "could not be held from garbage collection under /nonexistent/provable-cache/roots/outputs-e_good-"
+        ),
+        "{cause:?}"
+    );
+    assert!(
+        !options
+            .state
+            .join(format!("verdicts/{}.json", record.key.as_ref().unwrap()))
+            .exists()
+    );
+
+    // `provable run` sets the same variable to an empty folder in the scratch it keeps.
+    let prepared = prepare_run(
+        &nix,
+        &RunOptions {
+            flake: PathBuf::from("."),
+            check: "e_good".into(),
+            command: vec![],
+            cache: CacheConfig {
+                root: cache.path().into(),
+                budget: Some(1 << 30),
+                slot_limit: crate::cache::DEFAULT_SLOT_LIMIT,
+            },
+        },
+    )
+    .unwrap();
+    let folder = prepared.outputs.clone().unwrap();
+    assert_eq!(prepared.environment["OUT"], folder.to_str().unwrap());
+    assert_eq!(folder, prepared.scratch.join("outputs"));
+    assert_eq!(fs::read_dir(&folder).unwrap().count(), 0);
+    assert!(start(&prepared).unwrap().success());
+    assert!(folder.join("ok.txt").exists());
+    assert_eq!(in_store().len(), 1, "run adds nothing to the store");
+    fs::remove_dir_all(prepared.scratch.parent().unwrap()).unwrap();
+}
+
+/// Real Nix: a flake check's outputs are added to the store by content, held by a root Nix
+/// reports, reused, and made again, at the same path, once released and collected.
+#[test]
+fn real_nix_stores_holds_and_remakes_a_checks_outputs() {
+    let flake = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    fs::create_dir(flake.path().join("src")).unwrap();
+    // Unique to this run, so the outputs are in no store before it.
+    let value = format!("{:?} {}", std::time::SystemTime::now(), std::process::id());
+    fs::write(flake.path().join("src/value.txt"), format!("{value}\n")).unwrap();
+    script(
+        flake.path(),
+        "check.sh",
+        r#"read value < value.txt; echo "$value" > "$OUT/value.txt"; : > "$OUT/empty""#,
+    );
+    let system = NixCli.system().unwrap();
+    fs::write(
+        flake.path().join("flake.nix"),
+        format!(
+            r#"{{
+  outputs = {{ self }}: {{
+    provable.checks.{system:?}.answer = {{ command = [ ./check.sh ]; inputs = ./src; outputs = "OUT"; }};
+  }};
+}}
+"#
+        ),
+    )
+    .unwrap();
+    let options = Options {
+        flake: flake.path().into(),
+        state: state.path().into(),
+        only: vec![],
+        cache: CacheConfig {
+            root: cache.path().into(),
+            budget: Some(1 << 30),
+            slot_limit: crate::cache::DEFAULT_SLOT_LIMIT,
+        },
+        interrupted: Default::default(),
+    };
+
+    let first = check(&NixCli, &options).unwrap();
+    assert_eq!(states(&first), [("answer".into(), State::Succeeded)], "{first:#?}");
+    let made = first.outcomes[0].record.output["outputs"].clone();
+    let path = PathBuf::from(made["path"].as_str().unwrap());
+    assert!(path.starts_with("/nix/store") && path.to_str().unwrap().ends_with("-answer-outputs"));
+    assert_eq!(
+        fs::read_to_string(path.join("value.txt")).unwrap(),
+        format!("{value}\n")
+    );
+    let root = PathBuf::from(made["root"].as_str().unwrap());
+    let link = format!("{}/outputs -> ", root.file_name().unwrap().to_str().unwrap());
+    assert!(gc_roots(&path).contains(&link), "{}", gc_roots(&path));
+
+    let second = check(&NixCli, &options).unwrap();
+    assert_eq!(states(&second), [("answer".into(), State::Reused)], "{second:#?}");
+    assert_eq!(second.outcomes[0].record.output["outputs"]["path"], made["path"]);
+
+    // Released, then collected: Nix deletes the path once nothing holds it.
+    fs::remove_dir_all(&root).unwrap();
+    let deleted = std::process::Command::new("nix")
+        .args(["--extra-experimental-features", "nix-command", "store", "delete"])
+        .arg(&path)
+        .output()
+        .unwrap();
+    assert!(deleted.status.success() && !path.exists(), "{deleted:?}");
+    let third = check(&NixCli, &options).unwrap();
+    assert_eq!(states(&third), [("answer".into(), State::Succeeded)], "{third:#?}");
+    let record = &third.outcomes[0].record;
+    assert_eq!(record.output["reuse"]["outcome"], "outputs_gone");
+    assert_eq!(record.output["outputs"]["path"], made["path"]);
+    assert!(record.output["outputs"].get("differs_from_pass").is_none() && path.join("empty").exists());
+    // Let go of what this test made.
+    fs::remove_dir_all(&root).unwrap();
 }

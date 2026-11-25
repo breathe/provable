@@ -14,7 +14,7 @@ use crate::check::run_id;
 use crate::nix::{CacheOverride, Nix, at_commit};
 use provable_records::{DirectoryStore, Name, Schema};
 use provable_steps::timestamp;
-use provable_verdict::{KeyInputs, Manifest, Reuse, explain, find_pass, pass_name};
+use provable_verdict::{Manifest, Reuse, explain, find_pass, pass_name};
 use serde::Serialize;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -138,14 +138,7 @@ pub fn gate(nix: &dyn Nix, options: &GateOptions) -> Result<GateReport, String> 
                 requirements.push(requirement);
                 continue;
             };
-            let key_inputs = KeyInputs {
-                check: spec.name.clone(),
-                system: system.clone(),
-                command: spec.command.clone(),
-                inputs: spec.inputs.clone(),
-                shell: spec.shell.as_ref().map(|s| s.path.clone()),
-                runner: crate::check::RUNNER,
-            };
+            let key_inputs = crate::check::key_inputs(spec, system);
             let key = match key_inputs.key(nix.store()) {
                 Ok(key) => key,
                 Err(error) => {
