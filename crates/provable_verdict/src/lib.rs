@@ -50,6 +50,9 @@ pub struct KeyInputs {
     /// addressed by content, so the key moves when what is consumed does, and not when a
     /// producer ran again and made the same.
     pub consumes: BTreeMap<String, Consumed>,
+    /// The variables of `consumes` given as a writable copy and not as the store path, in
+    /// order: the command can tell, since it can write there.
+    pub copies: Vec<String>,
     /// For a member of a family, the one item of a producer's outputs it stands for.
     pub item: Option<Item>,
     /// The variable the check declares for what it generates, if any: provable sets it to a
@@ -66,7 +69,7 @@ pub struct KeyInputs {
 }
 
 impl Schema for KeyInputs {
-    const SCHEMA: &'static str = "provable.key.v7";
+    const SCHEMA: &'static str = "provable.key.v8";
 }
 
 /// A check's key: the SHA-256 of its [`KeyInputs`]' canonical record, in lower-case hex.
@@ -195,7 +198,7 @@ pub struct Pass {
 }
 
 impl Schema for Pass {
-    const SCHEMA: &'static str = "provable.pass.v7";
+    const SCHEMA: &'static str = "provable.pass.v8";
 }
 
 /// A pass's outputs: the folder its command filled, added to the Nix store.
@@ -225,7 +228,7 @@ fn earlier_pass_schema(error: &provable_records::Error) -> bool {
             .trim_matches('"')
             .strip_prefix("provable.pass.v")
             .and_then(|v| v.parse::<u32>().ok())
-            .is_some_and(|v| v < 7),
+            .is_some_and(|v| v < 8),
         _ => false,
     }
 }

@@ -356,9 +356,10 @@ accept whatever was recorded. A committed pin costs one command when the machine
 and keeps "this commit was proven with this toolchain" a statement about the commit.
 
 Not built: facts recorded as evidence without being pinned (a system build number that
-changes with every update); a writable copy of what a check `consumes`; outputs taken
-from a path inside a kept folder; variables in a command's words. Until the last three, a
-host project still needs a short script per check for its own work. A pin is true of one
+changes with every update). Left out on purpose: outputs taken from a path inside a kept
+folder, which is the project's own choice of what its product is, and variables in a
+command's words, which would make them a small language. So a check whose command needs
+one of provable's folders as an argument is a short script. A pin is true of one
 machine at a time: a second machine with another toolchain fails until the pin is updated.
 
 ### No network unless declared (not built yet)
@@ -439,8 +440,8 @@ are built; the rest are not.
   check's outputs already have one, named in the pass: it is compared when outputs made
   again differ from the pass's.
 
-A family member's item in the key is the newest schema version (`provable.key.v7`,
-`provable.pass.v7`); a pass of an earlier schema is neither reused nor compared with.
+A family member's item in the key is the newest schema version (`provable.key.v8`,
+`provable.pass.v8`); a pass of an earlier schema is neither reused nor compared with.
 
 ### Checks keyed by what they consume (outputs, consuming and families built; the rest not yet)
 
@@ -530,6 +531,8 @@ substituter that can build it"), which is how a hit learns the outputs are gone.
   manifest. A miss on them names the variable, the producer and the files that differ
   between the two outputs, from the manifests (`output.reuse.consumed`); why the
   producer made other outputs is in the producer's own step.
+- A consumer that writes beside what it reads lists the variable in `copies`, and is given
+  a writable copy in its scratch folder; whether it takes one is a key field.
 - The gate and `provable run` run nothing: they compute the producer's key at the commit,
   read its pass, and take the outputs the pass names. A producer with no pass leaves the
   consumer's key unknown, and the gate says so.

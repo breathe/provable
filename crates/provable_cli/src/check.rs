@@ -1040,6 +1040,12 @@ pub fn key_inputs(spec: &Spec, system: &str, consumes: BTreeMap<String, Consumed
         shell: spec.shell.as_ref().map(|s| s.path.clone()),
         outputs: spec.outputs.clone(),
         consumes,
+        copies: {
+            let mut copies = spec.copies.clone();
+            copies.sort();
+            copies.dedup();
+            copies
+        },
         item,
         generates: spec.generates.clone(),
         host: spec.host,
@@ -1325,6 +1331,13 @@ pub fn prepare(
             json!({ "each": spec.each, "consumes": spec.consumes, "cache": spec.cache, "outputs": spec.outputs }),
         ));
     }
+    if let Some(variable) = spec.copies.iter().find(|variable| !consumed.contains_key(*variable)) {
+        return Err(refused(
+            "consumes_refused",
+            format!("{name}: {variable:?} is in `copies` and is not a variable of its `consumes`"),
+            json!({ "copies": spec.copies, "consumes": spec.consumes }),
+        ));
+    }
     if let Some(variable) = &spec.generates
         && (!settable(variable)
             || spec.cache.contains(variable)
@@ -1512,9 +1525,32 @@ pub fn prepare(
             Some(folder)
         }
     };
-    // In the store, so read-only: a consumer cannot change what another consumer reads.
+    // In the store, so read-only: a consumer cannot change what another consumer reads. A
+    // command that writes beside what it reads asks for a copy of its own, in `copies`.
     for (variable, consumed) in consumed {
-        environment.insert(variable.clone(), consumed.path.clone());
+        if !spec.copies.contains(variable) {
+            environment.insert(variable.clone(), consumed.path.clone());
+            continue;
+        }
+        let folder = scratch.join("consumed");
+        let copy = folder.join(variable);
+        phases
+            .time("copy_consumed", || {
+                fs::create_dir_all(&folder)?;
+                copy_writable(Path::new(&consumed.path), &copy)
+            })
+            .map_err(|error| {
+                refused(
+                    "scratch_failed",
+                    format!(
+                        "{name}: {variable}, the outputs of {}, could not be copied to {}: {error}",
+                        consumed.check,
+                        copy.display()
+                    ),
+                    json!({ "from": consumed.path, "scratch": scratch.display().to_string() }),
+                )
+            })?;
+        environment.insert(variable.clone(), copy.display().to_string());
     }
     // A copy holding the item and nothing else of the outputs it came from, so the member
     // reads what its key binds and no other item.

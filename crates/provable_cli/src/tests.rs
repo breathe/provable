@@ -274,6 +274,7 @@ fn spec(name: &str, program: &str, inputs: &Path) -> Spec {
         outputs: None,
         consumes: Default::default(),
         each: Default::default(),
+        copies: vec![],
         needs: vec![],
         always: false,
         generates: None,
@@ -372,7 +373,7 @@ fn a_pass_is_reused_a_failure_runs_again_and_a_changed_input_is_named() {
         .unwrap(),
     )
     .unwrap();
-    assert_eq!(stored_pass["schema"], "provable.pass.v7");
+    assert_eq!(stored_pass["schema"], "provable.pass.v8");
     assert_eq!(stored_pass["key_inputs"]["runner"], crate::check::RUNNER);
     assert_eq!(stored_pass["source"], stored.output["source"]);
     assert!(
@@ -433,6 +434,7 @@ fn a_check_outside_the_store_fails_unkeyed_and_an_unknown_name_is_refused() {
                 outputs: None,
                 consumes: Default::default(),
                 each: Default::default(),
+                copies: vec![],
                 needs: vec![],
                 always: false,
                 generates: None,
@@ -450,6 +452,7 @@ fn a_check_outside_the_store_fails_unkeyed_and_an_unknown_name_is_refused() {
                 outputs: None,
                 consumes: Default::default(),
                 each: Default::default(),
+                copies: vec![],
                 needs: vec![],
                 always: false,
                 generates: None,
@@ -625,6 +628,7 @@ test "$1" = arg && test "$GREETING" = hi && test -z "$LOCAL_ONLY$buildInputs$TZ$
         outputs: None,
         consumes: Default::default(),
         each: Default::default(),
+        copies: vec![],
         needs: vec![],
         always: false,
         generates: None,
@@ -753,6 +757,7 @@ fn shell_env_exports_the_shell_and_run_reproduces_a_check() {
             outputs: None,
             consumes: Default::default(),
             each: Default::default(),
+            copies: vec![],
             needs: vec![],
             always: false,
             generates: None,
@@ -1369,7 +1374,7 @@ fn the_reference_names_every_option_variable_and_attribute() {
     .into_iter()
     .map(|w| w.trim_start_matches("check.").to_owned())
     .collect();
-    assert_eq!(attributes.len(), 13, "{attributes:?}");
+    assert_eq!(attributes.len(), 14, "{attributes:?}");
     // provable.lib.check accepts exactly those.
     let lib = include_str!("../../../nix/lib.nix");
     let known = &lib[lib.find("known = [").unwrap()..];
@@ -2822,7 +2827,7 @@ fn a_checks_latest_outputs_are_held_and_the_ones_it_lets_go_are_deleted() {
         serde_json::from_slice(&fs::read(state.path().join(format!("verdicts/{key}.json"))).unwrap()).unwrap()
     };
     let pass = stored_pass(&key);
-    assert_eq!(pass["schema"], "provable.pass.v7");
+    assert_eq!(pass["schema"], "provable.pass.v8");
     assert_eq!(pass["key_inputs"]["outputs"], "OUT");
     assert_eq!(pass["outputs"]["path"], made.to_str().unwrap());
     let manifest = fs::read_to_string(state.path().join(pass["outputs"]["manifest"].as_str().unwrap())).unwrap();
@@ -3269,7 +3274,7 @@ fn a_check_consumes_another_checks_outputs_and_runs_again_only_when_they_differ(
     let key = first.outcomes[1].record.key.clone().unwrap();
     let pass: serde_json::Value =
         serde_json::from_slice(&fs::read(state.path().join(format!("verdicts/{key}.json"))).unwrap()).unwrap();
-    assert_eq!(pass["schema"], "provable.pass.v7");
+    assert_eq!(pass["schema"], "provable.pass.v8");
     assert_eq!(pass["key_inputs"]["consumes"]["OBJECTS"]["path"], made["path"]);
 
     let second = check(&nix, &options).unwrap();
@@ -3631,7 +3636,7 @@ fn a_family_is_one_step_for_each_item_and_each_runs_again_only_when_its_item_dif
     let key_a = member.record.key.clone().unwrap();
     let pass: serde_json::Value =
         serde_json::from_slice(&fs::read(state.path().join(format!("verdicts/{key_a}.json"))).unwrap()).unwrap();
-    assert_eq!(pass["schema"], "provable.pass.v7");
+    assert_eq!(pass["schema"], "provable.pass.v8");
     assert_eq!(pass["key_inputs"]["check"], "a_tests.a");
     assert_eq!(pass["key_inputs"]["item"]["manifest"], item["manifest"]);
 
@@ -4247,7 +4252,7 @@ fn generated_content_must_be_what_is_committed_and_update_writes_it() {
     let key = pin.key.clone().unwrap();
     let pass: serde_json::Value =
         serde_json::from_slice(&fs::read(state.path().join(format!("verdicts/{key}.json"))).unwrap()).unwrap();
-    assert_eq!(pass["schema"], "provable.pass.v7");
+    assert_eq!(pass["schema"], "provable.pass.v8");
     assert_eq!(pass["key_inputs"]["generates"], "GENERATED");
 
     // It runs every time, pass or no pass, and says so; the other check is reused.
@@ -4404,4 +4409,80 @@ fn a_host_check_runs_a_program_of_the_machine_with_the_callers_home() {
     }];
     let cause = check(&nix, &options).unwrap().outcomes[0].record.cause.clone().unwrap();
     assert_eq!(cause.code, "host_refused");
+}
+
+/// A consumer that writes beside what it reads names the variable in `copies`: it is given
+/// a writable copy in its scratch folder, and the outputs in the store are left as they were.
+#[test]
+fn a_consumer_may_take_a_writable_copy_of_what_it_consumes() {
+    let store = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    let src = store.path().join("src");
+    fs::create_dir(&src).unwrap();
+    fs::write(src.join("a.txt"), "one\n").unwrap();
+    let compile = script(
+        store.path(),
+        "compile",
+        r#"read line < a.txt && echo "$line" > "$OUT/copy""#,
+    );
+    // Writes beside what it reads, which the store would refuse.
+    let test = script(
+        store.path(),
+        "test",
+        r#"read line < "$BUILD/copy" && echo "result $line" > "$BUILD/result" && echo "at $BUILD""#,
+    );
+    let specs = |copies: &[&str]| {
+        vec![
+            Spec {
+                consumes: [("BUILD".to_owned(), "z_compile".to_owned())].into(),
+                copies: copies.iter().map(|c| c.to_string()).collect(),
+                ..spec("a_test", &test, &src)
+            },
+            Spec {
+                outputs: Some("OUT".into()),
+                ..spec("z_compile", &compile, &src)
+            },
+        ]
+    };
+    let nix = FakeNix::new(store.path(), specs(&["BUILD"]));
+    let options = Options {
+        flake: PathBuf::from("."),
+        state: state.path().into(),
+        only: vec![],
+        cache: CacheConfig {
+            root: cache.path().into(),
+            budget: Some(1 << 30),
+            slot_limit: crate::cache::DEFAULT_SLOT_LIMIT,
+        },
+        interrupted: Default::default(),
+    };
+    let report = check(&nix, &options).unwrap();
+    assert!(report.all_passed(), "{report:#?}");
+    let consumer = &report.outcomes[1].record;
+    let made = PathBuf::from(report.outcomes[0].record.output["outputs"]["path"].as_str().unwrap());
+    // The record names the outputs consumed; the command was given a copy, and wrote to it.
+    assert_eq!(consumer.output["consumes"]["BUILD"]["path"], made.to_str().unwrap());
+    let log = fs::read_to_string(report.run_dir.join("logs/a_test.log")).unwrap();
+    assert!(
+        log.contains("/consumed/BUILD") && !log.contains(made.to_str().unwrap()),
+        "{log}"
+    );
+    assert!(phase_names(consumer).contains(&"copy_consumed".to_owned()));
+    assert!(!made.join("result").exists());
+    let key = consumer.key.clone().unwrap();
+    let pass: serde_json::Value =
+        serde_json::from_slice(&fs::read(state.path().join(format!("verdicts/{key}.json"))).unwrap()).unwrap();
+    assert_eq!(pass["key_inputs"]["copies"], serde_json::json!(["BUILD"]));
+
+    // Taking a copy or not is a key field, and a variable it does not consume is refused.
+    *nix.specs.borrow_mut() = specs(&[]);
+    let plain = check(&nix, &options).unwrap();
+    assert_eq!(
+        plain.outcomes[1].record.output["reuse"]["changed"],
+        serde_json::json!(["copies"])
+    );
+    *nix.specs.borrow_mut() = specs(&["OTHER"]);
+    let cause = check(&nix, &options).unwrap().outcomes[1].record.cause.clone().unwrap();
+    assert_eq!(cause.code, "consumes_refused");
 }

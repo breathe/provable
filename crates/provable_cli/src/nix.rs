@@ -42,6 +42,10 @@ pub struct Spec {
     /// check it names. The check is then one step for each item at the top of those outputs.
     #[serde(default)]
     pub each: BTreeMap<String, String>,
+    /// The variables of `consumes` given as a writable copy in the scratch folder, for a
+    /// command that writes beside what it reads.
+    #[serde(default)]
+    pub copies: Vec<String>,
     /// Checks that must have passed in this run before this one starts. Not part of its
     /// key: what it reads of theirs, it reads through its inputs or `consumes`.
     #[serde(default)]
@@ -346,6 +350,7 @@ checks: builtins.attrValues (builtins.mapAttrs (name: check:
     outputs = check.outputs or null;
     consumes = check.consumes or { };
     each = check.each or { };
+    copies = check.copies or [ ];
     needs = check.needs or [ ];
     always = check.always or false;
     generates = check.generates or null;

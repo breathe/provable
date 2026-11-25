@@ -26,7 +26,7 @@ pub enum Reuse {
         /// The stored pass compared with.
         compared_with: String,
         /// The key fields that differ: `system`, `command`, `inputs`, `shell`, `outputs`,
-        /// `consumes`, `item`, `generates`, `host`, `runner`.
+        /// `consumes`, `copies`, `item`, `generates`, `host`, `runner`.
         changed: Vec<&'static str>,
         /// For `inputs`, the files that differ, from the two passes' manifests.
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -238,6 +238,9 @@ pub fn explain(store: &dyn Store, inputs: &KeyInputs, manifest: &Manifest) -> Re
             })
         }
     };
+    if old.copies != inputs.copies {
+        changed.push("copies");
+    }
     if old.generates != inputs.generates {
         changed.push("generates");
     }

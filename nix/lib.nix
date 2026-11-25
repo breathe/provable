@@ -12,6 +12,7 @@ let
     "outputs"
     "consumes"
     "each"
+    "copies"
     "needs"
     "always"
     "generates"
