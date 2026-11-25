@@ -23,11 +23,14 @@ pub enum Reuse {
         /// The stored pass compared with.
         compared_with: String,
         /// The key fields that differ: `system`, `command`, `inputs`, `shell`, `outputs`,
-        /// `runner`.
+        /// `consumes`, `runner`.
         changed: Vec<&'static str>,
         /// For `inputs`, the files that differ, from the two passes' manifests.
         #[serde(skip_serializing_if = "Option::is_none")]
         files: Option<FileChanges>,
+        /// For `consumes`, each consumed outputs that differ, and their files.
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        consumed: Vec<ConsumedChange>,
         /// The commit the earlier pass was run from, when its flake is a Git repository: with
         /// the step record's own `source`, `git diff <earlier> -- <files>` shows the change.
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -44,6 +47,41 @@ pub struct FileChanges {
     pub changed: Vec<String>,
     /// How many paths were left out of the lists above, past the limit.
     pub omitted: usize,
+}
+
+/// Consumed outputs that differ between the earlier pass and now.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ConsumedChange {
+    /// The variable the check reads them by.
+    pub variable: String,
+    /// The check that made them: now, or in the earlier pass when the check no longer
+    /// consumes them.
+    pub check: String,
+    /// Their store path in the earlier pass; `None` when it did not consume them.
+    pub earlier: Option<String>,
+    /// Their store path now; `None` when the check no longer consumes them.
+    pub now: Option<String>,
+    /// The files that differ, from the two manifests, when both are consumed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub files: Option<FileChanges>,
+}
+
+impl FileChanges {
+    /// For a person: how many files differ and the first five, `(2 files: +a ~b)`.
+    fn listed(&self) -> String {
+        let paths: Vec<String> = self
+            .added
+            .iter()
+            .map(|p| format!("+{p}"))
+            .chain(self.removed.iter().map(|p| format!("-{p}")))
+            .chain(self.changed.iter().map(|p| format!("~{p}")))
+            .take(5)
+            .collect();
+        let total = self.added.len() + self.removed.len() + self.changed.len() + self.omitted;
+        let files = if total == 1 { "file" } else { "files" };
+        let more = if total > paths.len() { " ..." } else { "" };
+        format!("({total} {files}: {}{more})", paths.join(" "))
+    }
 }
 
 /// The most paths [`FileChanges`] lists in all.
@@ -72,6 +110,7 @@ impl Reuse {
             Reuse::Miss {
                 changed,
                 files,
+                consumed,
                 earlier_source,
                 ..
             } => {
@@ -79,24 +118,17 @@ impl Reuse {
                 if let Some(earlier) = earlier_source {
                     line.push_str(&format!(" since {}", short(earlier)));
                 }
-                if let Some(FileChanges {
-                    added,
-                    removed,
-                    changed,
-                    omitted,
-                }) = files
-                {
-                    let paths: Vec<String> = added
-                        .iter()
-                        .map(|p| format!("+{p}"))
-                        .chain(removed.iter().map(|p| format!("-{p}")))
-                        .chain(changed.iter().map(|p| format!("~{p}")))
-                        .take(5)
-                        .collect();
-                    let total = added.len() + removed.len() + changed.len() + omitted;
-                    let files = if total == 1 { "file" } else { "files" };
-                    line.push_str(&format!(" ({total} {files}: {}", paths.join(" ")));
-                    line.push_str(if total > paths.len() { " ...)" } else { ")" });
+                if let Some(files) = files {
+                    line.push_str(&format!(" {}", files.listed()));
+                }
+                for change in consumed {
+                    line.push_str(&format!("; {}, the outputs of {}", change.variable, change.check));
+                    match (&change.earlier, &change.now, &change.files) {
+                        (None, _, _) => line.push_str(", is newly consumed"),
+                        (_, None, _) => line.push_str(", is no longer consumed"),
+                        (_, _, Some(files)) => line.push_str(&format!(" {}", files.listed())),
+                        _ => {}
+                    }
                 }
                 line
             }
@@ -132,6 +164,32 @@ pub fn explain(store: &dyn Store, inputs: &KeyInputs, manifest: &Manifest) -> Re
     if old.outputs != inputs.outputs {
         changed.push("outputs");
     }
+    let mut consumed = vec![];
+    if old.consumes != inputs.consumes {
+        changed.push("consumes");
+        let variables: std::collections::BTreeSet<&String> =
+            old.consumes.keys().chain(inputs.consumes.keys()).collect();
+        for variable in variables {
+            let (earlier, now) = (old.consumes.get(variable), inputs.consumes.get(variable));
+            if earlier == now {
+                continue;
+            }
+            let files = match (earlier, now) {
+                (Some(earlier), Some(now)) if earlier.path != now.path => Some(compare(
+                    &read_manifest(store, &earlier.manifest)?,
+                    &read_manifest(store, &now.manifest)?,
+                )),
+                _ => None,
+            };
+            consumed.push(ConsumedChange {
+                variable: variable.clone(),
+                check: now.or(earlier).map(|c| c.check.clone()).unwrap_or_default(),
+                earlier: earlier.map(|c| c.path.clone()),
+                now: now.map(|c| c.path.clone()),
+                files,
+            });
+        }
+    }
     if old.runner != inputs.runner {
         changed.push("runner");
     }
@@ -139,6 +197,7 @@ pub fn explain(store: &dyn Store, inputs: &KeyInputs, manifest: &Manifest) -> Re
         compared_with: crate::pass_name(&earlier.key).to_string(),
         changed,
         files,
+        consumed,
         earlier_source: earlier.source.clone(),
     })
 }

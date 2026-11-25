@@ -11,6 +11,7 @@
 
 use crate::build::{LockOutcome, write_lock};
 use crate::check::run_id;
+use crate::check::{consumed_from_passes, order};
 use crate::nix::{CacheOverride, Nix, at_commit};
 use provable_records::{DirectoryStore, Name, Schema};
 use provable_steps::timestamp;
@@ -124,6 +125,8 @@ pub fn gate(nix: &dyn Nix, options: &GateOptions) -> Result<GateReport, String> 
     let mut requirements = vec![];
     for (system, names) in &target.checks {
         let specs = nix.checks_at(&at, system)?;
+        // What each check consumes must be well formed before any key can be known.
+        let ordered = order(&specs);
         for name in names {
             let mut requirement = Requirement {
                 kind: "check",
@@ -138,7 +141,20 @@ pub fn gate(nix: &dyn Nix, options: &GateOptions) -> Result<GateReport, String> 
                 requirements.push(requirement);
                 continue;
             };
-            let key_inputs = crate::check::key_inputs(spec, system);
+            // A consumer's key holds its producers' outputs, which their passes name: nothing
+            // runs to learn them.
+            let consumed = ordered
+                .clone()
+                .and_then(|_| consumed_from_passes(&store, nix.store(), &specs, system, spec));
+            let consumed = match consumed {
+                Ok(consumed) => consumed,
+                Err(why) => {
+                    requirement.why = Some(format!("its key cannot be known: {why}"));
+                    requirements.push(requirement);
+                    continue;
+                }
+            };
+            let key_inputs = crate::check::key_inputs(spec, system, consumed);
             let key = match key_inputs.key(nix.store()) {
                 Ok(key) => key,
                 Err(error) => {

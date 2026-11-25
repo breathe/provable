@@ -34,6 +34,10 @@ pub struct Spec {
     /// added to the store when it passes.
     #[serde(default)]
     pub outputs: Option<String>,
+    /// The outputs of other checks the check reads: each variable provable sets to the store
+    /// path of the outputs of the check it names. The check runs after those checks.
+    #[serde(default)]
+    pub consumes: BTreeMap<String, String>,
 }
 
 /// A development shell: its output path, which keys it, and its derivation, which
@@ -316,6 +320,7 @@ checks: builtins.attrValues (builtins.mapAttrs (name: check:
     timeout = check.timeout or null;
     cache_slot = check.cacheSlot or null;
     outputs = check.outputs or null;
+    consumes = check.consumes or { };
   }) checks)
 "#;
 

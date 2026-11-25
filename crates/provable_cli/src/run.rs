@@ -21,6 +21,8 @@ pub struct RunOptions {
     /// The command to run instead of the check's own; the check's when empty.
     pub command: Vec<String>,
     pub cache: crate::cache::CacheConfig,
+    /// Where the passes of the checks it consumes from are read.
+    pub state: PathBuf,
 }
 
 /// The check `options.check` prepared in a fresh scratch folder, which is kept: its program,
@@ -52,9 +54,34 @@ pub fn prepare_run(nix: &dyn Nix, options: &RunOptions) -> Result<Prepared, Stri
         .join(&spec.name);
     let flake = options.flake.canonicalize().unwrap_or_else(|_| options.flake.clone());
     let root = crate::roots::check_root(&options.cache.root, &flake, &spec.name);
+    // What it consumes comes from its producers' passes: run makes no outputs and no pass,
+    // and holds nothing.
+    crate::check::order(&specs)?;
+    let records = provable_records::DirectoryStore::new(&options.state);
+    let consumed = crate::check::consumed_from_passes(&records, nix.store(), &specs, &system, spec)
+        .map_err(|why| format!("{why}; run `provable check {}` first", spec.name))?;
+    for (variable, outputs) in &consumed {
+        if fs::symlink_metadata(&outputs.path).is_err() {
+            return Err(format!(
+                "{variable}, the outputs of {}, is no longer in the store ({}); run `provable check {}` first",
+                outputs.check, outputs.path, spec.name
+            ));
+        }
+    }
     let mut phases = crate::check::Phases::default();
     crate::check::realise(nix, spec, &mut phases)
-        .and_then(|()| prepare(nix, spec, command, &scratch, &options.cache, &root, &mut phases))
+        .and_then(|()| {
+            prepare(
+                nix,
+                spec,
+                command,
+                &consumed,
+                &scratch,
+                &options.cache,
+                &root,
+                &mut phases,
+            )
+        })
         .map_err(|refused| {
             let details = match refused.details {
                 serde_json::Value::Object(map) if !map.is_empty() => format!(" {}", serde_json::Value::Object(map)),

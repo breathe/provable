@@ -12,6 +12,11 @@
 //! folder is added to the Nix store, held by a root of its own, and named in the pass. A
 //! later hit holds those outputs again; when the store no longer has them, the check runs
 //! to make them.
+//!
+//! A check that declares `consumes` reads other checks' outputs: it runs after them, each
+//! variable set to the store path of the outputs it names, and those paths are part of its
+//! key. A producer that ran again and made the same outputs leaves the consumer's pass
+//! standing.
 
 use crate::cache::{CacheConfig, Slot, evict, sync_tree};
 use crate::nix::{Nix, Spec};
@@ -21,7 +26,7 @@ use provable_records::{DirectoryStore, Name, Store};
 use provable_steps::{ActsAs, Cause, Kind, Process, State, StepRecord, timestamp};
 use provable_supervise::{Limits, Reason, Supervision};
 use provable_verdict::{
-    KeyInputs, Manifest, Outputs, Pass, Reuse, Source, compare, explain, find_pass, pass_name, read_manifest,
+    Consumed, KeyInputs, Manifest, Outputs, Pass, Reuse, Source, compare, explain, find_pass, pass_name, read_manifest,
     record_manifest, record_pass,
 };
 use serde::Serialize;
@@ -183,8 +188,26 @@ pub fn check(nix: &dyn Nix, options: &Options) -> Result<Report, String> {
             let known: Vec<_> = specs.iter().map(|s| s.name.as_str()).collect();
             return Err(format!("no check named {unknown:?}; the flake declares {known:?}"));
         }
-        specs.retain(|s| options.only.contains(&s.name));
+        // A named check needs the outputs it consumes, so the checks that make them run
+        // (or are reused) with it.
+        let mut wanted: Vec<String> = options.only.clone();
+        let mut next = 0;
+        while let Some(name) = wanted.get(next).cloned() {
+            for producer in specs
+                .iter()
+                .filter(|s| s.name == name)
+                .flat_map(|s| s.consumes.values())
+            {
+                if !wanted.contains(producer) {
+                    wanted.push(producer.clone());
+                }
+            }
+            next += 1;
+        }
+        specs.retain(|s| wanted.contains(&s.name));
     }
+    // Every check after the checks whose outputs it consumes.
+    let specs: Vec<Spec> = order(&specs)?.into_iter().map(|index| specs[index].clone()).collect();
     // A check's name is one record-name segment, so it names files and never a path.
     for spec in &specs {
         if spec.name.contains('/') || Name::new(&spec.name).is_err() || spec.command.is_empty() {
@@ -212,10 +235,21 @@ pub fn check(nix: &dyn Nix, options: &Options) -> Result<Report, String> {
     let run = run_id(SystemTime::now());
     let run_dir = state.join("runs").join(&run);
 
+    // What each check that passed in this run made, for the checks that consume it.
+    let mut made: BTreeMap<String, Made> = BTreeMap::new();
     let mut outcomes = Vec::new();
     for (index, spec) in specs.iter().enumerate() {
         let started = Instant::now();
         let position = index as u32 + 1;
+        // The outputs this check consumes, or the first producer that has none to give.
+        let consumed: Result<Vec<(String, Made)>, String> = spec
+            .consumes
+            .iter()
+            .map(|(variable, producer)| match made.get(producer) {
+                Some(made) => Ok((variable.clone(), made.clone())),
+                None => Err(producer.clone()),
+            })
+            .collect();
         let record_name = Name::new(format!("runs/{run}/steps/{position:02}_{}.json", spec.name))
             .map_err(|e| format!("check {:?}: {e}", spec.name))?;
         let mut phases = Phases::default();
@@ -232,9 +266,26 @@ pub fn check(nix: &dyn Nix, options: &Options) -> Result<Report, String> {
             &provable,
             position,
             spec,
+            consumed,
             &record_name,
             &mut phases,
         );
+        if record.state.is_success()
+            && let Some(outputs) = record.output.get("outputs")
+            && let (Some(path), Some(manifest)) = (outputs["path"].as_str(), outputs["manifest"].as_str())
+        {
+            made.insert(
+                spec.name.clone(),
+                Made {
+                    consumed: Consumed {
+                        check: spec.name.clone(),
+                        path: path.into(),
+                        manifest: manifest.into(),
+                    },
+                    step: record_name.to_string(),
+                },
+            );
+        }
         record
             .output
             .insert("phases".into(), serde_json::to_value(&phases).expect("plain data"));
@@ -275,6 +326,7 @@ fn one(
     provable: &str,
     position: u32,
     spec: &Spec,
+    consumed: Result<Vec<(String, Made)>, String>,
     record_name: &Name,
     phases: &mut Phases,
 ) -> StepRecord {
@@ -310,6 +362,36 @@ fn one(
             cause("interrupted", summary, json!({}), vec![]),
         );
     }
+    // A check runs only on outputs its producers made or held in this run.
+    let consumed = match consumed {
+        Ok(consumed) => consumed,
+        Err(producer) => {
+            let summary = format!(
+                "{} did not start: {producer}, whose outputs it consumes, did not pass",
+                spec.name
+            );
+            return finish(
+                record,
+                State::NotStarted,
+                cause("producer_not_passed", summary, json!({ "producer": producer }), vec![]),
+            );
+        }
+    };
+    if !consumed.is_empty() {
+        let named: BTreeMap<&String, serde_json::Value> = consumed
+            .iter()
+            .map(|(variable, made)| {
+                let Consumed { check, path, manifest } = &made.consumed;
+                let named = json!({ "check": check, "path": path, "manifest": manifest, "step": made.step });
+                (variable, named)
+            })
+            .collect();
+        record.output.insert("consumes".into(), json!(named));
+    }
+    let consumed: BTreeMap<String, Consumed> = consumed
+        .into_iter()
+        .map(|(variable, made)| (variable, made.consumed))
+        .collect();
     // The check's root folder is used now, reused or not, so what it holds outlives it by
     // its time to live; roots unused for theirs are let go.
     let mut held = json!({ "root": root.display().to_string() });
@@ -327,7 +409,7 @@ fn one(
             .output
             .insert("source".into(), serde_json::to_value(source).expect("plain data"));
     }
-    let key_inputs = key_inputs(spec, system);
+    let key_inputs = key_inputs(spec, system, consumed.clone());
     let looked_up = Instant::now();
     let key = match key_inputs.key(nix.store()) {
         Ok(key) => key,
@@ -452,7 +534,7 @@ fn one(
     // Scratch space outside any source tree, so nothing the check runs finds the user's
     // repository by walking up from it. Kept when the check fails, removed when it passes.
     let scratch = std::env::temp_dir().join(format!("provable-{run}")).join(&spec.name);
-    let prepared = match prepare(nix, spec, &spec.command, &scratch, cache, root, phases) {
+    let prepared = match prepare(nix, spec, &spec.command, &consumed, &scratch, cache, root, phases) {
         Ok(prepared) => prepared,
         Err(refused) => {
             return finish(
@@ -613,8 +695,8 @@ fn one(
     )
 }
 
-/// What `spec`'s key binds on `system`.
-pub fn key_inputs(spec: &Spec, system: &str) -> KeyInputs {
+/// What `spec`'s key binds on `system`, given the outputs it consumes.
+pub fn key_inputs(spec: &Spec, system: &str, consumes: BTreeMap<String, Consumed>) -> KeyInputs {
     KeyInputs {
         check: spec.name.clone(),
         system: system.into(),
@@ -622,6 +704,7 @@ pub fn key_inputs(spec: &Spec, system: &str) -> KeyInputs {
         inputs: spec.inputs.clone(),
         shell: spec.shell.as_ref().map(|s| s.path.clone()),
         outputs: spec.outputs.clone(),
+        consumes,
         runner: RUNNER,
     }
 }
@@ -762,10 +845,13 @@ pub fn realise(nix: &dyn Nix, spec: &Spec, phases: &mut Phases) -> Result<(), Re
 
 /// Take `spec`'s shell's variables, find `command`'s program and copy the inputs into
 /// `scratch`, which must not exist yet. What the spec names is already built ([`realise`]).
+/// Each variable of `consumed` is set to the store path of those outputs.
+#[allow(clippy::too_many_arguments)]
 pub fn prepare(
     nix: &dyn Nix,
     spec: &Spec,
     command: &[String],
+    consumed: &BTreeMap<String, Consumed>,
     scratch: &Path,
     cache: &CacheConfig,
     root: &Path,
@@ -807,6 +893,18 @@ pub fn prepare(
             ),
             json!({ "outputs": variable, "cache": spec.cache }),
         ));
+    }
+    for variable in consumed.keys() {
+        if !settable(variable) || spec.cache.contains(variable) || spec.outputs.as_ref() == Some(variable) {
+            return Err(refused(
+                "consumes_refused",
+                format!(
+                    "{name}: {variable:?} cannot name outputs it consumes; each is an upper-case variable that \
+                     provable does not set and that is neither one of its caches nor its outputs"
+                ),
+                json!({ "consumes": spec.consumes, "cache": spec.cache, "outputs": spec.outputs }),
+            ));
+        }
     }
     let shell = match &spec.shell {
         None => None,
@@ -942,6 +1040,10 @@ pub fn prepare(
             Some(folder)
         }
     };
+    // In the store, so read-only: a consumer cannot change what another consumer reads.
+    for (variable, consumed) in consumed {
+        environment.insert(variable.clone(), consumed.path.clone());
+    }
     environment.insert("HOME".into(), scratch.display().to_string());
     environment.insert("TMPDIR".into(), tmp.display().to_string());
     // A shell's compiler wrappers expect the build folder `nix develop` provides (Linux's
@@ -1023,4 +1125,101 @@ fn launch(
         }
         Err(error) => (process, Err(error.to_string())),
     }
+}
+
+/// What a check that passed made, as the checks that consume it take it.
+#[derive(Debug, Clone)]
+struct Made {
+    consumed: Consumed,
+    /// The step record that passed or reused it, so a consumer's record leads to it.
+    step: String,
+}
+
+/// The order `specs` run in: every check after the checks whose outputs it consumes, and by
+/// name otherwise. An error names a check that consumes from no declared check, from a
+/// check that declares no outputs, or from itself through any number of others.
+pub fn order(specs: &[Spec]) -> Result<Vec<usize>, String> {
+    for spec in specs {
+        for producer in spec.consumes.values() {
+            match specs.iter().find(|s| &s.name == producer) {
+                None => {
+                    let known: Vec<_> = specs.iter().map(|s| s.name.as_str()).collect();
+                    return Err(format!(
+                        "check {:?} consumes the outputs of {producer:?}, which is not declared; the flake \
+                         declares {known:?}",
+                        spec.name
+                    ));
+                }
+                Some(found) if found.outputs.is_none() => {
+                    return Err(format!(
+                        "check {:?} consumes the outputs of {producer:?}, which declares no outputs",
+                        spec.name
+                    ));
+                }
+                Some(_) => {}
+            }
+        }
+    }
+    let mut placed: Vec<usize> = vec![];
+    while placed.len() < specs.len() {
+        let ready = (0..specs.len()).find(|index| {
+            !placed.contains(index)
+                && specs[*index]
+                    .consumes
+                    .values()
+                    .all(|producer| placed.iter().any(|p| &specs[*p].name == producer))
+        });
+        match ready {
+            Some(index) => placed.push(index),
+            None => {
+                let stuck: Vec<_> = (0..specs.len())
+                    .filter(|index| !placed.contains(index))
+                    .map(|index| specs[index].name.as_str())
+                    .collect();
+                return Err(format!(
+                    "checks {stuck:?} consume each other's outputs in a circle, so none can run first"
+                ));
+            }
+        }
+    }
+    Ok(placed)
+}
+
+/// The outputs `spec` consumes, read from its producers' stored passes: each producer's key
+/// as the flake now gives it, the pass under that key, and the outputs that pass names.
+/// Nothing runs. The error says which producer has no such pass. `specs` must be in an
+/// [`order`], so no check consumes its own outputs.
+pub fn consumed_from_passes(
+    store: &dyn Store,
+    nix_store: &str,
+    specs: &[Spec],
+    system: &str,
+    spec: &Spec,
+) -> Result<BTreeMap<String, Consumed>, String> {
+    let mut consumed = BTreeMap::new();
+    for (variable, producer) in &spec.consumes {
+        let whose = format!("{producer}, whose outputs {} consumes,", spec.name);
+        let declared = specs
+            .iter()
+            .find(|s| &s.name == producer)
+            .ok_or(format!("{whose} is not declared"))?;
+        let theirs = consumed_from_passes(store, nix_store, specs, system, declared)?;
+        let key = key_inputs(declared, system, theirs)
+            .key(nix_store)
+            .map_err(|error| format!("{whose} cannot be keyed: {error}"))?;
+        let outputs = find_pass(store, &key)
+            .map_err(|error| format!("the pass of {whose} cannot be read: {error}"))?
+            .ok_or(format!("{whose} has no pass as it is now"))?
+            .outputs
+            .ok_or(format!("{whose} has a pass that names no outputs"))?;
+        consumed.insert(
+            variable.clone(),
+            Consumed {
+                check: producer.clone(),
+                path: outputs.path,
+                manifest: outputs.manifest,
+            },
+        );
+    }
+    Ok(consumed)
 }

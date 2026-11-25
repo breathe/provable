@@ -2,8 +2,8 @@
 //!
 //! A check is a command and the inputs it reads, optionally run in a development shell. Its
 //! [`KeyInputs`] bind the check's name, the system it runs on, every word of its command, the
-//! store path of its inputs, the store path of its shell and the variable naming the folder
-//! of its outputs. Every one of those that names a
+//! store path of its inputs, the store path of its shell, the variable naming the folder
+//! of its outputs and the outputs of other checks that it consumes. Every one of those that names a
 //! file names a store path, so the key covers the bytes of everything the check runs and
 //! reads, through Nix, rather than through a list of files someone keeps. A bare program
 //! name is allowed only with a shell, whose `PATH` (bound by the shell's path) resolves it.
@@ -13,18 +13,20 @@
 //! source revision it was run from and the provable that ran it. A later run with the same
 //! key reuses the pass instead of running the check. When the key misses, [`explain`]
 //! compares it with the newest pass of the same check and names
-//! what moved it: the system, the command, the inputs, the shell, the outputs or the runner, and,
-//! for the inputs, the files that changed, from the two manifests alone.
+//! what moved it: the system, the command, the inputs, the shell, the outputs, what it consumes
+//! or the runner, and, for the inputs and for what it consumes, the files that changed, from
+//! the manifests alone.
 
 mod explain;
 mod manifest;
 
-pub use explain::{FILE_LIMIT, FileChanges, Reuse, compare, explain};
+pub use explain::{ConsumedChange, FILE_LIMIT, FileChanges, Reuse, compare, explain};
 pub use manifest::{Entry, Manifest, read_manifest, record_manifest};
 
 use provable_records::{Created, Name, Schema, Store};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
 use std::fmt;
 
 /// Everything a check's key binds.
@@ -42,6 +44,11 @@ pub struct KeyInputs {
     /// The variable the check declares as its outputs, if any: provable sets it to a folder
     /// the command fills, so the command can see it, and a pass under the key has outputs.
     pub outputs: Option<String>,
+    /// The outputs of other checks that the check consumes, by the variable provable sets to
+    /// each: the producer, the store path of its outputs and their manifest. Outputs are
+    /// addressed by content, so the key moves when what is consumed does, and not when a
+    /// producer ran again and made the same.
+    pub consumes: BTreeMap<String, Consumed>,
     /// The runner contract: a number provable raises when something a check can observe
     /// changes (its environment, its working directory, how its program is found), so a
     /// pass made under an older contract is not reused.
@@ -49,7 +56,7 @@ pub struct KeyInputs {
 }
 
 impl Schema for KeyInputs {
-    const SCHEMA: &'static str = "provable.key.v4";
+    const SCHEMA: &'static str = "provable.key.v5";
 }
 
 /// A check's key: the SHA-256 of its [`KeyInputs`]' canonical record, in lower-case hex.
@@ -115,10 +122,29 @@ impl KeyInputs {
                 self.inputs
             )));
         }
+        for (variable, consumed) in &self.consumes {
+            if !in_store(&consumed.path, store) {
+                return Err(Unkeyable(format!(
+                    "{variable}, the outputs of {}, is {:?}, not in the store {store}",
+                    consumed.check, consumed.path
+                )));
+            }
+        }
         let bytes = provable_records::encode(self).map_err(|e| Unkeyable(e.to_string()))?;
         let digest = Sha256::digest(&bytes);
         Ok(Key(digest.iter().map(|b| format!("{b:02x}")).collect()))
     }
+}
+
+/// Another check's outputs, as a check that consumes them binds them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Consumed {
+    /// The check that made them.
+    pub check: String,
+    /// Their store path.
+    pub path: String,
+    /// The name of their [`Manifest`] among the records.
+    pub manifest: String,
 }
 
 /// A check that passed under its key.
@@ -143,7 +169,7 @@ pub struct Pass {
 }
 
 impl Schema for Pass {
-    const SCHEMA: &'static str = "provable.pass.v4";
+    const SCHEMA: &'static str = "provable.pass.v5";
 }
 
 /// A pass's outputs: the folder its command filled, added to the Nix store.
@@ -173,7 +199,7 @@ fn earlier_pass_schema(error: &provable_records::Error) -> bool {
             .trim_matches('"')
             .strip_prefix("provable.pass.v")
             .and_then(|v| v.parse::<u32>().ok())
-            .is_some_and(|v| v < 4),
+            .is_some_and(|v| v < 5),
         _ => false,
     }
 }

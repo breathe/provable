@@ -252,6 +252,7 @@ fn spec(name: &str, program: &str, inputs: &Path) -> Spec {
         timeout: None,
         cache_slot: None,
         outputs: None,
+        consumes: Default::default(),
     }
 }
 
@@ -346,7 +347,7 @@ fn a_pass_is_reused_a_failure_runs_again_and_a_changed_input_is_named() {
         .unwrap(),
     )
     .unwrap();
-    assert_eq!(stored_pass["schema"], "provable.pass.v4");
+    assert_eq!(stored_pass["schema"], "provable.pass.v5");
     assert_eq!(stored_pass["key_inputs"]["runner"], crate::check::RUNNER);
     assert_eq!(stored_pass["source"], stored.output["source"]);
     assert!(
@@ -405,6 +406,7 @@ fn a_check_outside_the_store_fails_unkeyed_and_an_unknown_name_is_refused() {
                 timeout: None,
                 cache_slot: None,
                 outputs: None,
+                consumes: Default::default(),
             },
             Spec {
                 name: "unit".into(),
@@ -416,6 +418,7 @@ fn a_check_outside_the_store_fails_unkeyed_and_an_unknown_name_is_refused() {
                 timeout: None,
                 cache_slot: None,
                 outputs: None,
+                consumes: Default::default(),
             },
         ],
     );
@@ -585,6 +588,7 @@ test "$1" = arg && test "$GREETING" = hi && test -z "$LOCAL_ONLY$buildInputs$TZ$
         timeout: None,
         cache_slot: None,
         outputs: None,
+        consumes: Default::default(),
     };
     let nix = FakeNix::new(store.path(), vec![checked("greets", "tool", shell("1"))]);
     nix.dev_envs
@@ -707,6 +711,7 @@ fn shell_env_exports_the_shell_and_run_reproduces_a_check() {
             timeout: None,
             cache_slot: None,
             outputs: None,
+            consumes: Default::default(),
         }],
     );
     nix.dev_envs.borrow_mut().insert(
@@ -797,6 +802,7 @@ fn shell_env_exports_the_shell_and_run_reproduces_a_check() {
         flake: flake.path().into(),
         check: "unit".into(),
         command: vec![],
+        state: run_cache.path().join("state"),
         // Its own folder: run holds the check's shell, which would keep the shell the session
         // moves away from below.
         cache: CacheConfig {
@@ -1318,7 +1324,20 @@ fn the_reference_names_every_option_variable_and_attribute() {
     .into_iter()
     .map(|w| w.trim_start_matches("check.").to_owned())
     .collect();
-    assert_eq!(attributes.len(), 7, "{attributes:?}");
+    assert_eq!(attributes.len(), 8, "{attributes:?}");
+    // provable.lib.check accepts exactly those.
+    let lib = include_str!("../../../nix/lib.nix");
+    let known = &lib[lib.find("known = [").unwrap()..];
+    let known: std::collections::BTreeSet<String> = known[..known.find("];").unwrap()]
+        .split('"')
+        .skip(1)
+        .step_by(2)
+        .map(str::to_owned)
+        .collect();
+    assert_eq!(
+        attributes, known,
+        "check attributes read by the evaluation against nix/lib.nix"
+    );
     let table = &reference[reference.find("### Checks").unwrap()..reference.find("### Builds").unwrap()];
     let rows: std::collections::BTreeSet<String> = table
         .lines()
@@ -2086,6 +2105,7 @@ fn checks_naming_one_cache_slot_share_its_folders() {
         cache: vec!["OUT".into()],
         cache_slot: slot.map(str::to_owned),
         outputs: None,
+        consumes: Default::default(),
         ..spec(name, program, &src)
     };
     let nix = FakeNix::new(
@@ -2755,7 +2775,7 @@ fn a_passs_outputs_are_stored_held_and_released_after_seven_days_unused() {
         serde_json::from_slice(&fs::read(state.path().join(format!("verdicts/{key}.json"))).unwrap()).unwrap()
     };
     let pass = stored_pass(&key);
-    assert_eq!(pass["schema"], "provable.pass.v4");
+    assert_eq!(pass["schema"], "provable.pass.v5");
     assert_eq!(pass["key_inputs"]["outputs"], "OUT");
     assert_eq!(pass["outputs"]["path"], made.to_str().unwrap());
     let manifest = fs::read_to_string(state.path().join(pass["outputs"]["manifest"].as_str().unwrap())).unwrap();
@@ -2960,6 +2980,7 @@ fn outputs_that_cannot_be_stored_and_held_make_no_pass() {
             flake: PathBuf::from("."),
             check: "e_good".into(),
             command: vec![],
+            state: state.path().into(),
             cache: CacheConfig {
                 root: cache.path().into(),
                 budget: Some(1 << 30),
@@ -3052,4 +3073,326 @@ fn real_nix_stores_holds_and_remakes_a_checks_outputs() {
     assert!(record.output["outputs"].get("differs_from_pass").is_none() && path.join("empty").exists());
     // Let go of what this test made.
     fs::remove_dir_all(&root).unwrap();
+}
+
+/// A check that declares `consumes` runs after the checks it names, with each variable set
+/// to the store path of that check's outputs, which its key binds. So a producer that ran
+/// again and made the same outputs leaves the consumer's pass standing, and outputs that
+/// differ run it, naming the files. The gate and `provable run` read the producer's pass.
+#[test]
+fn a_check_consumes_another_checks_outputs_and_runs_again_only_when_they_differ() {
+    use crate::gate::{GateOptions, gate};
+    let store = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    let source = |name: &str, a: &str, note: &str| {
+        let src = store.path().join(name);
+        fs::create_dir(&src).unwrap();
+        fs::write(src.join("a.txt"), a).unwrap();
+        fs::write(src.join("note.txt"), note).unwrap();
+        src
+    };
+    let data = store.path().join("data");
+    fs::create_dir(&data).unwrap();
+    // The producer's outputs hold a.txt alone, so note.txt changes its key and not what it makes.
+    let compile = script(
+        store.path(),
+        "compile",
+        r#"read line < a.txt && echo "$line" > "$OUT/copy.txt""#,
+    );
+    let link = script(
+        store.path(),
+        "link",
+        r#"read line < "$OBJECTS/copy.txt" && echo "linked $line""#,
+    );
+    // Named so that the consumer sorts first: it still runs second.
+    let producer = |src: &Path| Spec {
+        outputs: Some("OUT".into()),
+        ..spec("z_compile", &compile, src)
+    };
+    let consumer = || Spec {
+        consumes: [("OBJECTS".to_owned(), "z_compile".to_owned())].into(),
+        ..spec("a_link", &link, &data)
+    };
+    let nix = FakeNix::new(store.path(), vec![consumer(), producer(&source("src1", "one\n", "x"))]);
+    let mut options = Options {
+        flake: PathBuf::from("."),
+        state: state.path().into(),
+        only: vec![],
+        cache: CacheConfig {
+            root: cache.path().into(),
+            budget: Some(1 << 30),
+            slot_limit: crate::cache::DEFAULT_SLOT_LIMIT,
+        },
+        interrupted: Default::default(),
+    };
+    let log = |report: &crate::check::Report, name: &str| {
+        fs::read_to_string(report.run_dir.join(format!("logs/{name}.log"))).unwrap()
+    };
+
+    // The producer first, then the consumer on what it made.
+    let first = check(&nix, &options).unwrap();
+    assert_eq!(
+        states(&first),
+        [
+            ("z_compile".into(), State::Succeeded),
+            ("a_link".into(), State::Succeeded)
+        ],
+        "{first:#?}"
+    );
+    assert!(log(&first, "a_link").contains("linked one"));
+    let made = first.outcomes[0].record.output["outputs"].clone();
+    let consumed = &first.outcomes[1].record.output["consumes"]["OBJECTS"];
+    assert_eq!(consumed["check"], "z_compile");
+    assert_eq!(
+        (&consumed["path"], &consumed["manifest"]),
+        (&made["path"], &made["manifest"])
+    );
+    assert_eq!(consumed["step"], first.outcomes[0].record_name.as_str());
+    let key = first.outcomes[1].record.key.clone().unwrap();
+    let pass: serde_json::Value =
+        serde_json::from_slice(&fs::read(state.path().join(format!("verdicts/{key}.json"))).unwrap()).unwrap();
+    assert_eq!(pass["schema"], "provable.pass.v5");
+    assert_eq!(pass["key_inputs"]["consumes"]["OBJECTS"]["path"], made["path"]);
+
+    let second = check(&nix, &options).unwrap();
+    assert_eq!(
+        states(&second),
+        [("z_compile".into(), State::Reused), ("a_link".into(), State::Reused)]
+    );
+
+    // The producer's inputs change and its outputs do not: it runs, the consumer does not.
+    *nix.specs.borrow_mut() = vec![consumer(), producer(&source("src2", "one\n", "y"))];
+    let third = check(&nix, &options).unwrap();
+    assert_eq!(
+        states(&third),
+        [("z_compile".into(), State::Succeeded), ("a_link".into(), State::Reused)],
+        "{third:#?}"
+    );
+    assert_eq!(third.outcomes[0].record.output["outputs"]["path"], made["path"]);
+    assert_eq!(third.outcomes[1].record.key.as_deref(), Some(key.as_str()));
+
+    // The outputs differ: the consumer runs, and says which outputs and which files.
+    let changed = vec![consumer(), producer(&source("src3", "two\n", "y"))];
+    *nix.specs.borrow_mut() = changed.clone();
+    let fourth = check(&nix, &options).unwrap();
+    assert_eq!(
+        states(&fourth),
+        [
+            ("z_compile".into(), State::Succeeded),
+            ("a_link".into(), State::Succeeded)
+        ],
+        "{fourth:#?}"
+    );
+    assert!(log(&fourth, "a_link").contains("linked two"));
+    let record = &fourth.outcomes[1].record;
+    assert_eq!(record.output["reuse"]["changed"], serde_json::json!(["consumes"]));
+    let change = &record.output["reuse"]["consumed"][0];
+    assert_eq!(change["earlier"], made["path"]);
+    assert_eq!(change["now"], fourth.outcomes[0].record.output["outputs"]["path"]);
+    assert_eq!(change["files"]["changed"], serde_json::json!(["copy.txt"]));
+    assert_eq!(
+        record.output["reuse_summary"],
+        "ran: consumes changed; OBJECTS, the outputs of z_compile (1 file: ~copy.txt)"
+    );
+
+    // Naming the consumer alone brings its producer with it.
+    options.only = vec!["a_link".into()];
+    let named = check(&nix, &options).unwrap();
+    assert_eq!(
+        states(&named),
+        [("z_compile".into(), State::Reused), ("a_link".into(), State::Reused)]
+    );
+    options.only = vec![];
+
+    // The gate runs nothing: the consumer's key follows from the producer's pass.
+    *nix.head.borrow_mut() = Some("c0ffee".into());
+    let target = crate::nix::Target {
+        checks: [("test-system".to_owned(), vec!["a_link".to_owned()])].into(),
+        builds: Default::default(),
+    };
+    nix.targets.borrow_mut().insert("main".into(), target);
+    let gate_options = GateOptions {
+        flake: PathBuf::from("."),
+        state: state.path().into(),
+        target: "main".into(),
+        commit: None,
+        cache: Default::default(),
+    };
+    let realised = nix.realised.borrow().len();
+    let admitted = gate(&nix, &gate_options).unwrap();
+    assert!(admitted.admission.admitted, "{:#?}", admitted.admission);
+    assert_eq!(nix.realised.borrow().len(), realised, "the gate runs nothing");
+    // And `provable run` gives the consumer the same outputs.
+    let run = |nix: &FakeNix| {
+        prepare_run(
+            nix,
+            &RunOptions {
+                flake: PathBuf::from("."),
+                check: "a_link".into(),
+                command: vec![],
+                state: state.path().into(),
+                cache: options.cache.clone(),
+            },
+        )
+    };
+    let prepared = run(&nix).unwrap();
+    assert_eq!(
+        prepared.environment["OBJECTS"],
+        fourth.outcomes[0].record.output["outputs"]["path"].as_str().unwrap()
+    );
+    fs::remove_dir_all(&prepared.scratch).unwrap();
+
+    // A producer with no pass as it is now: the gate says so, and run says what to do.
+    let failing = script(store.path(), "failing", "exit 1");
+    let unmade = Spec {
+        outputs: Some("OUT".into()),
+        ..spec("z_compile", &failing, &source("src4", "three\n", "y"))
+    };
+    *nix.specs.borrow_mut() = vec![consumer(), unmade];
+    let refused = gate(&nix, &gate_options).unwrap();
+    let requirement = &refused.admission.requirements[0];
+    let why = requirement.why.clone().unwrap();
+    assert!(
+        !requirement.met && why.contains("z_compile, whose outputs a_link consumes, has no pass"),
+        "{why}"
+    );
+    let error = run(&nix).unwrap_err();
+    assert!(
+        error.contains("has no pass") && error.contains("run `provable check a_link` first"),
+        "{error}"
+    );
+
+    // A producer that fails: the consumer does not start, and says whose outputs it lacks.
+    let failed = check(&nix, &options).unwrap();
+    assert_eq!(
+        states(&failed),
+        [
+            ("z_compile".into(), State::Failed),
+            ("a_link".into(), State::NotStarted)
+        ]
+    );
+    let cause = failed.outcomes[1].record.cause.as_ref().unwrap();
+    assert_eq!(cause.code, "producer_not_passed");
+    assert_eq!(cause.details["producer"], "z_compile");
+    assert!(!failed.all_passed());
+
+    // Declarations that cannot be ordered are refused before anything runs.
+    let declared = |specs: Vec<Spec>| {
+        *nix.specs.borrow_mut() = specs;
+        check(&nix, &options).unwrap_err()
+    };
+    let error = declared(vec![consumer()]);
+    assert!(error.contains("\"z_compile\", which is not declared"), "{error}");
+    let error = declared(vec![consumer(), spec("z_compile", &compile, &data)]);
+    assert!(error.contains("declares no outputs"), "{error}");
+    let circular = Spec {
+        consumes: [("LINKED".to_owned(), "a_link".to_owned())].into(),
+        ..producer(&data)
+    };
+    let error = declared(vec![
+        Spec {
+            outputs: Some("OUT".into()),
+            ..consumer()
+        },
+        circular,
+    ]);
+    assert!(error.contains("in a circle"), "{error}");
+
+    // A variable provable sets itself, or the check's own outputs, cannot name what it consumes.
+    for (variable, outputs) in [("HOME", None), ("OUT", Some("OUT")), ("objects", None)] {
+        *nix.specs.borrow_mut() = vec![
+            Spec {
+                consumes: [(variable.to_owned(), "z_compile".to_owned())].into(),
+                outputs: outputs.map(str::to_owned),
+                ..spec("a_link", &link, &data)
+            },
+            changed[1].clone(),
+        ];
+        let report = check(&nix, &options).unwrap();
+        let cause = report.outcomes[1].record.cause.as_ref().expect(variable);
+        assert_eq!(cause.code, "consumes_refused", "{variable}");
+    }
+}
+
+/// Real Nix: a flake's check consumes another's outputs by their store path, and a change
+/// the producer's outputs do not carry reruns the producer and not the consumer.
+#[test]
+fn real_nix_a_check_consumes_outputs_and_is_reused_when_they_are_the_same() {
+    let flake = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    fs::create_dir(flake.path().join("src")).unwrap();
+    fs::create_dir(flake.path().join("data")).unwrap();
+    // Unique to this run, so the outputs are in no store before it.
+    let value = format!("{:?} {}", std::time::SystemTime::now(), std::process::id());
+    fs::write(flake.path().join("src/value.txt"), format!("{value}\n")).unwrap();
+    fs::write(flake.path().join("src/note.txt"), "first\n").unwrap();
+    fs::write(flake.path().join("data/expected.txt"), format!("{value}\n")).unwrap();
+    script(
+        flake.path(),
+        "compile.sh",
+        r#"read value < value.txt; echo "$value" > "$OUT/value.txt""#,
+    );
+    // The outputs are in the store, so they cannot be written; the consumer reads them
+    // beside its own inputs.
+    script(
+        flake.path(),
+        "link.sh",
+        r#"case "$OBJECTS" in /nix/store/*-compile-outputs) ;; *) exit 3 ;; esac
+if touch "$OBJECTS/written" 2>/dev/null; then exit 4; fi
+read made < "$OBJECTS/value.txt"; read expected < expected.txt; test "$made" = "$expected""#,
+    );
+    let system = NixCli.system().unwrap();
+    fs::write(
+        flake.path().join("flake.nix"),
+        format!(
+            r#"{{
+  outputs = {{ self }}: {{
+    provable.checks.{system:?} = {{
+      compile = {{ command = [ ./compile.sh ]; inputs = ./src; outputs = "OUT"; }};
+      link = {{ command = [ ./link.sh ]; inputs = ./data; consumes = {{ OBJECTS = "compile"; }}; }};
+    }};
+  }};
+}}
+"#
+        ),
+    )
+    .unwrap();
+    let options = Options {
+        flake: flake.path().into(),
+        state: state.path().into(),
+        only: vec![],
+        cache: CacheConfig {
+            root: cache.path().into(),
+            budget: Some(1 << 30),
+            slot_limit: crate::cache::DEFAULT_SLOT_LIMIT,
+        },
+        interrupted: Default::default(),
+    };
+
+    let first = check(&NixCli, &options).unwrap();
+    assert_eq!(
+        states(&first),
+        [("compile".into(), State::Succeeded), ("link".into(), State::Succeeded)],
+        "{first:#?}"
+    );
+    let made = first.outcomes[0].record.output["outputs"]["path"].clone();
+    assert_eq!(first.outcomes[1].record.output["consumes"]["OBJECTS"]["path"], made);
+
+    // A file the outputs do not carry: the producer runs and makes the same store path.
+    fs::write(flake.path().join("src/note.txt"), "second\n").unwrap();
+    let second = check(&NixCli, &options).unwrap();
+    assert_eq!(
+        states(&second),
+        [("compile".into(), State::Succeeded), ("link".into(), State::Reused)],
+        "{second:#?}"
+    );
+    assert_eq!(second.outcomes[0].record.output["outputs"]["path"], made);
+    assert_eq!(
+        second.outcomes[0].record.output["reuse"]["files"]["changed"],
+        serde_json::json!(["note.txt"])
+    );
+    // Let go of what this test made.
+    fs::remove_dir_all(first.outcomes[0].record.output["outputs"]["root"].as_str().unwrap()).unwrap();
 }

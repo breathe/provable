@@ -71,7 +71,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--flake" => flake = args.next().ok_or("--flake needs a directory")?.into(),
-            "--state" if matches!(command.as_str(), "check" | "build" | "gate") => {
+            "--state" if matches!(command.as_str(), "check" | "build" | "gate" | "run") => {
                 state = Some(PathBuf::from(args.next().ok_or("--state needs a directory")?))
             }
             "--signing-key" if command == "build" => {
@@ -151,6 +151,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
         },
         "run" => match <[String; 1]>::try_from(words) {
             Ok([check]) => Ok(Request::Run(RunOptions {
+                state: state.unwrap_or_else(|| flake.join(".provable")),
                 flake,
                 check,
                 command: rest,

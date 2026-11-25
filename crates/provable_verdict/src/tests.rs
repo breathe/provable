@@ -13,6 +13,7 @@ fn inputs(check: &str, command: &[&str], inputs: &str) -> KeyInputs {
         inputs: inputs.into(),
         shell: None,
         outputs: None,
+        consumes: Default::default(),
         runner: 1,
     }
 }
@@ -193,6 +194,7 @@ fn a_miss_names_the_fields_that_moved_and_the_files_that_changed_from_records_al
                 changed: vec!["b.rs".into(), "x.sh".into()],
                 omitted: 0,
             }),
+            consumed: vec![],
             earlier_source: Some(earlier_source),
         }
     );
@@ -227,9 +229,60 @@ fn a_miss_names_the_fields_that_moved_and_the_files_that_changed_from_records_al
         panic!("a miss")
     };
     assert_eq!(changed, ["outputs"]);
+
+    // What a check consumes is a key field: the variable, the producer and its outputs. When
+    // the outputs differ, their files are named from the two manifests.
+    let consuming = |outputs: &str, manifest: &Manifest| {
+        let mut key_inputs = inputs("link", &[&program], new_src.to_str().unwrap());
+        key_inputs.consumes.insert(
+            "OBJECTS".into(),
+            Consumed {
+                check: "compile".into(),
+                path: format!("{store_root}/{outputs}"),
+                manifest: record_manifest(&records, manifest).unwrap().to_string(),
+            },
+        );
+        key_inputs
+    };
+    let before = consuming("old-compile-outputs", &old_manifest);
+    let after = consuming("new-compile-outputs", &new_manifest);
+    assert_ne!(before.key(store_root).unwrap(), after.key(store_root).unwrap());
+    record_pass(&records, &pass(before.clone(), store_root, "2026-01-05T00:00:00.000Z")).unwrap();
+    let reuse = explain(&records, &after, &new_manifest).unwrap();
+    let Reuse::Miss { changed, consumed, .. } = &reuse else {
+        panic!("a miss")
+    };
+    assert_eq!(changed, &["consumes"]);
+    assert_eq!(
+        consumed,
+        &[ConsumedChange {
+            variable: "OBJECTS".into(),
+            check: "compile".into(),
+            earlier: Some(format!("{store_root}/old-compile-outputs")),
+            now: Some(format!("{store_root}/new-compile-outputs")),
+            files: Some(FileChanges {
+                added: vec!["dir/d.rs".into()],
+                removed: vec!["dir/c.rs".into()],
+                changed: vec!["b.rs".into(), "x.sh".into()],
+                omitted: 0,
+            }),
+        }]
+    );
+    assert_eq!(
+        reuse.summary(),
+        "ran: consumes changed; OBJECTS, the outputs of compile (4 files: +dir/d.rs -dir/c.rs ~b.rs ~x.sh)"
+    );
+    let plain = inputs("link", &[&program], new_src.to_str().unwrap());
+    assert_eq!(
+        explain(&records, &plain, &new_manifest).unwrap().summary(),
+        "ran: consumes changed; OBJECTS, the outputs of compile, is no longer consumed"
+    );
+    let mut outside = before.clone();
+    outside.consumes.get_mut("OBJECTS").unwrap().path = "/home/me/outputs".into();
+    assert!(outside.key(store_root).unwrap_err().0.contains("OBJECTS"));
     let old_schema = String::from_utf8(provable_records::encode(&older).unwrap())
         .unwrap()
-        .replace("provable.pass.v4", "provable.pass.v3");
+        .replace("provable.pass.v5", "provable.pass.v4");
     records
         .create(
             &provable_records::Name::new(format!("verdicts/{}.json", "0".repeat(64))).unwrap(),

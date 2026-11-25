@@ -15,7 +15,7 @@ only once it exists and is tested.
 | **Step** | One unit of work: a name, a kind (build, test, change, read), whom it acts as, and an optional reuse key. Ends in exactly one state. |
 | **State** | `Succeeded`, `Failed`, `Reused`, `Blocked`, `NotStarted`, `Uncertain`. A state that is not a success has a cause holding the original error. |
 | **Run** | Steps run in order or as a graph, sharing one evidence directory. |
-| **Key** | The digest of what a check depends on: the check, its command, the shell it runs in, one store path holding everything it reads, the variable naming its outputs if it declares any, and the runner contract. |
+| **Key** | The digest of what a check depends on: the check, its command, the shell it runs in, one store path holding everything it reads, the variable naming its outputs if it declares any, the outputs of other checks it consumes, and the runner contract. |
 | **Verdict** | A check's outcome, stored create-only under its key. A stored pass stands in for running the check (`Reused`). |
 | **Explain** | Why a key missed: the nearest earlier pass of the same check, which key field differs, and which files changed since which commit, from records alone. |
 | **Target** | What a promotion changes (main, a deployment, a release channel) and the checks it requires. |
@@ -162,10 +162,10 @@ provable.checks.${system}.tests = {
 - The shell's store path is a key field, `shell`, so a toolchain change runs the check
   again and explain names `shell`.
 
-`provable check [--flake DIR] [--state DIR] [CHECK ...]` runs the checks in name order, one
-step each:
+`provable check [--flake DIR] [--state DIR] [CHECK ...]` runs the checks in name order, each after
+the checks whose outputs it consumes, one step each:
 - The key binds the check's name, the system, every word of the command, the inputs' store
-  path, the shell's, the variable naming its outputs and the runner contract (see Which
+  path, the shell's, the variable naming its outputs, the outputs it consumes and the runner contract (see Which
   provable ran a check). A pass under
   the key is `Reused` without building or running anything.
 - Otherwise the step record's `output.reuse` says why it ran: no earlier pass, or which key
@@ -393,11 +393,10 @@ are built; the rest are not.
   check's outputs already have one, named in the pass: it is compared when outputs made
   again differ from the pass's.
 
-A check's declared outputs are the newest schema version (`provable.key.v4`,
-`provable.pass.v4`); a pass of an earlier schema is neither reused nor compared with.
-Consumed outputs in the key will be the next.
+Consumed outputs in the key are the newest schema version (`provable.key.v5`,
+`provable.pass.v5`); a pass of an earlier schema is neither reused nor compared with.
 
-### Checks keyed by what they consume (outputs built; the rest not yet)
+### Checks keyed by what they consume (outputs and consuming built; the rest not yet)
 
 One rule decides when any check runs again: **a check's key is the content of what it
 consumes, and what it consumes is either source or another check's outputs.** Nothing else
@@ -414,10 +413,10 @@ some tests read them at run time.
 - *Outputs.* (Built.) A check may declare `outputs`: a folder its command fills. After a
   pass, provable adds the folder to the Nix store; the store path is content-addressed, so
   the same bytes give the same path. The pass records it.
-- *Consuming.* A check's `inputs` may name another check's outputs. The consumer runs after
-  the producer, and the producer's output store path is part of its inputs, so the key
-  rule is unchanged: one store path holding everything the check reads. Identical outputs
-  from a changed source reuse the consumer's pass (an early cutoff).
+- *Consuming.* (Built.) A check may name another check's outputs. The consumer runs after
+  the producer, and the producer's output store path is part of its key, so the key rule
+  is unchanged: store paths holding everything the check reads. Identical outputs from a
+  changed source reuse the consumer's pass (an early cutoff).
 - *Families.* A producer's outputs may hold a manifest of items; a consuming check then
   stands for one step per item, named `<check>.<item>`, each keyed by its own item and
   data. A target that requires the check requires every member at that commit.
@@ -430,7 +429,7 @@ some tests read them at run time.
 - *The gate* still runs nothing: the producer's pass at the commit lists its outputs, from
   which the members' keys follow, and their passes are read like any other.
 
-**Outputs, as built.** The first slice, and the only one built:
+**Outputs, as built.** The first slice:
 - A check declares `outputs = "OUT";`, an upper-case variable. provable sets it to a new,
   empty folder in the scratch folder, outside the working directory, so nothing of the
   inputs or of an earlier run is in it. The variable is a key field: the command can see
@@ -455,6 +454,30 @@ Measured on Nix 2.35: `nix store add` gave one path for the same folder added tw
 different file times; a link made by `nix build --out-link` on that path is reported by
 `nix-store --query --roots`; and once the path is deleted, rooting it fails ("there is no
 substituter that can build it"), which is how a hit learns the outputs are gone.
+
+**Consuming, as built.** The second slice:
+- A check declares `consumes = { OBJECTS = "compile"; };`: each upper-case variable is set
+  to the store path of the named check's outputs. They stay in the store, read-only, beside
+  the check's own `inputs`; nothing is copied or joined. So the key binds two kinds of
+  store path, the inputs and each consumed outputs, where the design above said one.
+- Checks run in name order, each after the checks it consumes from. Naming a check on the
+  command line brings those checks with it. A check that consumes from an undeclared
+  check, from one without `outputs`, or from itself through others is refused before
+  anything runs.
+- The consumer takes the outputs its producer's step holds in the same run, made or
+  reused, and its record names that step (`output.consumes`). When the producer did not
+  pass, the consumer does not start (`producer_not_passed`).
+- The key holds, for each variable, the producer's name and its outputs' store path and
+  manifest. A miss on them names the variable, the producer and the files that differ
+  between the two outputs, from the manifests (`output.reuse.consumed`); why the
+  producer made other outputs is in the producer's own step.
+- The gate and `provable run` run nothing: they compute the producer's key at the commit,
+  read its pass, and take the outputs the pass names. A producer with no pass leaves the
+  consumer's key unknown, and the gate says so.
+
+Measured on Nix 2.35: a consumer cannot write to the outputs it is given (`touch` fails),
+and a file changed in the producer's source that its outputs do not carry gave the same
+outputs store path, so the consumer's pass was reused.
 
 **For Cargo**, `lib.cargo` would make `compile` the producer and `tests` the family:
 - `compile` runs `cargo nextest archive` and outputs the test binaries unpacked, one file
@@ -507,17 +530,18 @@ caller's fetcher cache, which a check's own `HOME` does not have, so it is not a
   above). Tests read the variable at run time instead; provable's own tests do not yet.
   Whether provable can also deny reads of the kept tree (Landlock on Linux, a sandbox
   profile on macOS), so that an escape fails rather than passes, is not settled.
-- *The record.* Naming consumed outputs in the key, so explain can say which, is a new
-  key schema; the same change lets a check name a derivation input such as crane's
-  `cargoArtifacts` (see Per-crate builds).
+- *The record.* Consumed outputs are named in the key, so explain says which. Whether the
+  same field should let a check name a derivation input such as crane's `cargoArtifacts`
+  (see Per-crate builds) is not settled.
 - *Granularity.* A binary per family member is the unit Cargo gives without declaration;
   a test inside a binary is finer, but its inputs are no different from its binary's, so
   it would add steps without adding reuse.
 - *Outputs that are not reproducible.* A pass names the outputs of its first run. After
   they are collected, a producer that does not make the same bytes again never has the
-  pass's outputs in the store, so it runs on every `provable check`. Consuming has to
-  settle which outputs a consumer is keyed by then: the pass's, which the gate can derive,
-  or the ones made now, which exist.
+  pass's outputs in the store, so it runs on every `provable check`. A consumer is keyed
+  by the outputs made now, which exist; the gate derives the pass's, so it finds no pass
+  for that consumer. Whether to refuse such a producer, or to record the remade outputs so
+  the gate can follow them, is not settled.
 - *Size.* Held outputs count toward no budget; only the 7 days bound them.
 
 ### Assets outside the repository
