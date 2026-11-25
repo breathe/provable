@@ -23,7 +23,7 @@ pub enum Reuse {
         /// The stored pass compared with.
         compared_with: String,
         /// The key fields that differ: `system`, `command`, `inputs`, `shell`, `outputs`,
-        /// `consumes`, `runner`.
+        /// `consumes`, `item`, `runner`.
         changed: Vec<&'static str>,
         /// For `inputs`, the files that differ, from the two passes' manifests.
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -31,6 +31,9 @@ pub enum Reuse {
         /// For `consumes`, each consumed outputs that differ, and their files.
         #[serde(skip_serializing_if = "Vec::is_empty")]
         consumed: Vec<ConsumedChange>,
+        /// For `item`, a family member's item as it is now, and its files that differ.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        item: Option<Box<ItemChange>>,
         /// The commit the earlier pass was run from, when its flake is a Git repository: with
         /// the step record's own `source`, `git diff <earlier> -- <files>` shows the change.
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -62,6 +65,19 @@ pub struct ConsumedChange {
     /// Their store path now; `None` when the check no longer consumes them.
     pub now: Option<String>,
     /// The files that differ, from the two manifests, when both are consumed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub files: Option<FileChanges>,
+}
+
+/// A family member's item that differs between the earlier pass and now.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ItemChange {
+    /// The variable the member reads its item by.
+    pub variable: String,
+    /// The check whose outputs hold the item.
+    pub check: String,
+    pub name: String,
+    /// The files of the item that differ, from the two manifests, when its content does.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub files: Option<FileChanges>,
 }
@@ -111,6 +127,7 @@ impl Reuse {
                 changed,
                 files,
                 consumed,
+                item,
                 earlier_source,
                 ..
             } => {
@@ -128,6 +145,12 @@ impl Reuse {
                         (_, None, _) => line.push_str(", is no longer consumed"),
                         (_, _, Some(files)) => line.push_str(&format!(" {}", files.listed())),
                         _ => {}
+                    }
+                }
+                if let Some(item) = item {
+                    line.push_str(&format!("; {}, item {} of {}", item.variable, item.name, item.check));
+                    if let Some(files) = &item.files {
+                        line.push_str(&format!(" {}", files.listed()));
                     }
                 }
                 line
@@ -190,6 +213,27 @@ pub fn explain(store: &dyn Store, inputs: &KeyInputs, manifest: &Manifest) -> Re
             });
         }
     }
+    let item = match &inputs.item {
+        now if *now == old.item => None,
+        now => {
+            changed.push("item");
+            let files = match (&old.item, now) {
+                (Some(earlier), Some(now)) if earlier.manifest != now.manifest => Some(compare(
+                    &read_manifest(store, &earlier.manifest)?,
+                    &read_manifest(store, &now.manifest)?,
+                )),
+                _ => None,
+            };
+            now.as_ref().map(|now| {
+                Box::new(ItemChange {
+                    variable: now.variable.clone(),
+                    check: now.check.clone(),
+                    name: now.name.clone(),
+                    files,
+                })
+            })
+        }
+    };
     if old.runner != inputs.runner {
         changed.push("runner");
     }
@@ -198,6 +242,7 @@ pub fn explain(store: &dyn Store, inputs: &KeyInputs, manifest: &Manifest) -> Re
         changed,
         files,
         consumed,
+        item,
         earlier_source: earlier.source.clone(),
     })
 }

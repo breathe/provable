@@ -15,7 +15,7 @@ only once it exists and is tested.
 | **Step** | One unit of work: a name, a kind (build, test, change, read), whom it acts as, and an optional reuse key. Ends in exactly one state. |
 | **State** | `Succeeded`, `Failed`, `Reused`, `Blocked`, `NotStarted`, `Uncertain`. A state that is not a success has a cause holding the original error. |
 | **Run** | Steps run in order or as a graph, sharing one evidence directory. |
-| **Key** | The digest of what a check depends on: the check, its command, the shell it runs in, one store path holding everything it reads, the variable naming its outputs if it declares any, the outputs of other checks it consumes, and the runner contract. |
+| **Key** | The digest of what a check depends on: the check, its command, the shell it runs in, one store path holding everything it reads, the variable naming its outputs if it declares any, the outputs of other checks it consumes, for a member of a family its item, and the runner contract. |
 | **Verdict** | A check's outcome, stored create-only under its key. A stored pass stands in for running the check (`Reused`). |
 | **Explain** | Why a key missed: the nearest earlier pass of the same check, which key field differs, and which files changed since which commit, from records alone. |
 | **Target** | What a promotion changes (main, a deployment, a release channel) and the checks it requires. |
@@ -163,9 +163,9 @@ provable.checks.${system}.tests = {
   again and explain names `shell`.
 
 `provable check [--flake DIR] [--state DIR] [CHECK ...]` runs the checks in name order, each after
-the checks whose outputs it consumes, one step each:
+the checks whose outputs it consumes, one step each (a family: one for each item):
 - The key binds the check's name, the system, every word of the command, the inputs' store
-  path, the shell's, the variable naming its outputs, the outputs it consumes and the runner contract (see Which
+  path, the shell's, the variable naming its outputs, the outputs it consumes, a member's item and the runner contract (see Which
   provable ran a check). A pass under
   the key is `Reused` without building or running anything.
 - Otherwise the step record's `output.reuse` says why it ran: no earlier pass, or which key
@@ -393,10 +393,10 @@ are built; the rest are not.
   check's outputs already have one, named in the pass: it is compared when outputs made
   again differ from the pass's.
 
-Consumed outputs in the key are the newest schema version (`provable.key.v5`,
-`provable.pass.v5`); a pass of an earlier schema is neither reused nor compared with.
+A family member's item in the key is the newest schema version (`provable.key.v6`,
+`provable.pass.v6`); a pass of an earlier schema is neither reused nor compared with.
 
-### Checks keyed by what they consume (outputs and consuming built; the rest not yet)
+### Checks keyed by what they consume (outputs, consuming and families built; the rest not yet)
 
 One rule decides when any check runs again: **a check's key is the content of what it
 consumes, and what it consumes is either source or another check's outputs.** Nothing else
@@ -417,9 +417,9 @@ some tests read them at run time.
   the producer, and the producer's output store path is part of its key, so the key rule
   is unchanged: store paths holding everything the check reads. Identical outputs from a
   changed source reuse the consumer's pass (an early cutoff).
-- *Families.* A producer's outputs may hold a manifest of items; a consuming check then
-  stands for one step per item, named `<check>.<item>`, each keyed by its own item and
-  data. A target that requires the check requires every member at that commit.
+- *Families.* (Built, without data.) A producer's outputs hold items; a consuming check
+  then stands for one step per item, named `<check>.<item>`, each keyed by its own item
+  and data. A target that requires the check requires every member at that commit.
 - *Data.* What an item reads at run time beyond its own bytes is declared once, next to the
   code that reads it, and becomes part of that item's inputs. The item runs in a copy
   holding only its bytes and its data, so a declaration that is too narrow fails, it does
@@ -478,6 +478,32 @@ substituter that can build it"), which is how a hit learns the outputs are gone.
 Measured on Nix 2.35: a consumer cannot write to the outputs it is given (`touch` fails),
 and a file changed in the producer's source that its outputs do not carry gave the same
 outputs store path, so the consumer's pass was reused.
+
+**Families, as built.** The third slice:
+- A check declares `each = { BINARY = "compile"; };`, one variable and one producer. The
+  items are the entries at the top of the producer's outputs, read from the outputs'
+  manifest: nobody lists them, and there is no manifest file of items for a producer to
+  write, where the design above said there might be.
+- Each item is one step, `<check>.<item>`, with a record, a log and a pass of its own, in
+  name order after the producer. A member's key binds the item's own manifest (the hash of
+  its files, relative to the item) and never the store path of the outputs that hold it,
+  so a member whose item is the same keeps its pass when another item changed. This is
+  the one key field that is content by hash and not a store path.
+- The variable is set to a writable copy of the item, alone in a folder of the scratch
+  folder, so a member cannot read another member's item beside its own.
+- A miss on the item names it and the files in it that differ (`output.reuse.item`). An
+  item that is one file is listed as `.`.
+- A family never passes with no member: outputs that hold nothing, an item whose name
+  cannot name a step, or a member named as a declared check is, leave one failed step
+  under the family's own name. When the producer did not pass, the family is one step
+  that did not start.
+- `provable check <check>.<item>` runs one member and the producer; `provable run` takes
+  one member by that name.
+- The gate reads the producer's pass at the commit, lists the items from its outputs'
+  manifest, and requires each member's pass; the admission names each member.
+- Nothing may consume a family's outputs yet: each member would have its own.
+- Not built: per-item data, so every member still shares the family's `inputs`, and a
+  change to them reruns every member.
 
 **For Cargo**, `lib.cargo` would make `compile` the producer and `tests` the family:
 - `compile` runs `cargo nextest archive` and outputs the test binaries unpacked, one file
@@ -543,6 +569,10 @@ caller's fetcher cache, which a check's own `HOME` does not have, so it is not a
   for that consumer. Whether to refuse such a producer, or to record the remade outputs so
   the gate can follow them, is not settled.
 - *Size.* Held outputs count toward no budget; only the 7 days bound them.
+- *Item names.* An item's name is a step's name, so `b::data`, a binary id nextest gives,
+  cannot be one as it is; `lib.cargo` would have to rename such binaries.
+- *A member that is gone.* When an item leaves the outputs, its member has no step and
+  the gate no longer requires it. Its earlier passes stay as records.
 
 ### Assets outside the repository
 

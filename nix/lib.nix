@@ -11,6 +11,7 @@ let
     "cacheSlot"
     "outputs"
     "consumes"
+    "each"
     "timeout"
   ];
   list = lib.concatStringsSep ", ";

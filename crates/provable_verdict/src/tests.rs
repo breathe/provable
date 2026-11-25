@@ -14,6 +14,7 @@ fn inputs(check: &str, command: &[&str], inputs: &str) -> KeyInputs {
         shell: None,
         outputs: None,
         consumes: Default::default(),
+        item: None,
         runner: 1,
     }
 }
@@ -195,6 +196,7 @@ fn a_miss_names_the_fields_that_moved_and_the_files_that_changed_from_records_al
                 omitted: 0,
             }),
             consumed: vec![],
+            item: None,
             earlier_source: Some(earlier_source),
         }
     );
@@ -280,9 +282,43 @@ fn a_miss_names_the_fields_that_moved_and_the_files_that_changed_from_records_al
     let mut outside = before.clone();
     outside.consumes.get_mut("OBJECTS").unwrap().path = "/home/me/outputs".into();
     assert!(outside.key(store_root).unwrap_err().0.contains("OBJECTS"));
+    // A family member binds the content of its one item, by the item's own manifest: the same
+    // item in other outputs gives the same key, and a changed one names its files.
+    assert_eq!(old_manifest.top(), ["a.rs", "b.rs", "dir", "x.sh"]);
+    assert_eq!(
+        new_manifest.under("dir").unwrap(),
+        Manifest::of(&new_src.join("dir")).unwrap()
+    );
+    assert_eq!(new_manifest.under("absent"), None);
+    let member = |manifest: &Manifest| {
+        let mut key_inputs = inputs("tests.dir", &[&program], new_src.to_str().unwrap());
+        key_inputs.item = Some(Item {
+            variable: "BINARY".into(),
+            check: "compile".into(),
+            name: "dir".into(),
+            manifest: record_manifest(&records, &manifest.under("dir").unwrap())
+                .unwrap()
+                .to_string(),
+        });
+        key_inputs
+    };
+    let (before, after) = (member(&old_manifest), member(&new_manifest));
+    assert_ne!(before.key(store_root).unwrap(), after.key(store_root).unwrap());
+    record_pass(&records, &pass(before, store_root, "2026-01-06T00:00:00.000Z")).unwrap();
+    let reuse = explain(&records, &after, &new_manifest).unwrap();
+    let Reuse::Miss { changed, item, .. } = &reuse else {
+        panic!("a miss")
+    };
+    assert_eq!(changed, &["item"]);
+    assert_eq!(item.as_ref().unwrap().name, "dir");
+    assert_eq!(
+        reuse.summary(),
+        "ran: item changed; BINARY, item dir of compile (2 files: +d.rs -c.rs)"
+    );
+
     let old_schema = String::from_utf8(provable_records::encode(&older).unwrap())
         .unwrap()
-        .replace("provable.pass.v5", "provable.pass.v4");
+        .replace("provable.pass.v6", "provable.pass.v5");
     records
         .create(
             &provable_records::Name::new(format!("verdicts/{}.json", "0".repeat(64))).unwrap(),

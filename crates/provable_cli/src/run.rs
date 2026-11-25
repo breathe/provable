@@ -30,12 +30,39 @@ pub struct RunOptions {
 pub fn prepare_run(nix: &dyn Nix, options: &RunOptions) -> Result<Prepared, String> {
     let system = nix.system()?;
     let specs = nix.checks(&options.flake, &system)?;
-    let Some(spec) = specs.iter().find(|s| s.name == options.check) else {
+    let Some((declared, item)) = crate::check::named(&specs, &options.check) else {
         let known: Vec<_> = specs.iter().map(|s| s.name.as_str()).collect();
         return Err(format!(
             "no check named {:?}; the flake declares {known:?}",
             options.check
         ));
+    };
+    // What it consumes, and for a family its members, come from its producers' passes: run
+    // makes no outputs and no pass, and holds nothing.
+    crate::check::order(&specs)?;
+    let records = provable_records::DirectoryStore::new(&options.state);
+    let first = |why: String| format!("{why}; run `provable check {}` first", declared.name);
+    let member = if declared.each.is_empty() {
+        None
+    } else {
+        let members =
+            crate::check::members_from_passes(&records, nix.store(), &specs, &system, declared).map_err(first)?;
+        let found = members.iter().find(|member| Some(member.item.name.as_str()) == item);
+        let Some(found) = found else {
+            let names: Vec<String> = members
+                .iter()
+                .map(|member| format!("{}.{}", declared.name, member.item.name))
+                .collect();
+            return Err(format!(
+                "{} is a family, one check for each item; name one of {names:?}",
+                declared.name
+            ));
+        };
+        Some(found.clone())
+    };
+    let spec = &match &member {
+        Some(member) => crate::check::member_spec(declared, member),
+        None => declared.clone(),
     };
     let command = if options.command.is_empty() {
         &spec.command
@@ -53,20 +80,24 @@ pub fn prepare_run(nix: &dyn Nix, options: &RunOptions) -> Result<Prepared, Stri
         .join(format!("provable-run-{stamp}-{}", std::process::id()))
         .join(&spec.name);
     let flake = options.flake.canonicalize().unwrap_or_else(|_| options.flake.clone());
-    let root = crate::roots::check_root(&options.cache.root, &flake, &spec.name);
-    // What it consumes comes from its producers' passes: run makes no outputs and no pass,
-    // and holds nothing.
-    crate::check::order(&specs)?;
-    let records = provable_records::DirectoryStore::new(&options.state);
-    let consumed = crate::check::consumed_from_passes(&records, nix.store(), &specs, &system, spec)
-        .map_err(|why| format!("{why}; run `provable check {}` first", spec.name))?;
+    let root = crate::roots::check_root(&options.cache.root, &flake, &declared.name);
+    let consumed =
+        crate::check::consumed_from_passes(&records, nix.store(), &specs, &system, declared).map_err(first)?;
     for (variable, outputs) in &consumed {
         if fs::symlink_metadata(&outputs.path).is_err() {
             return Err(format!(
                 "{variable}, the outputs of {}, is no longer in the store ({}); run `provable check {}` first",
-                outputs.check, outputs.path, spec.name
+                outputs.check, outputs.path, declared.name
             ));
         }
+    }
+    if let Some(member) = &member
+        && fs::symlink_metadata(&member.from).is_err()
+    {
+        return Err(format!(
+            "{}, item {} of the outputs of {}, is no longer in the store ({}); run `provable check {}` first",
+            member.item.variable, member.item.name, member.item.check, member.from, declared.name
+        ));
     }
     let mut phases = crate::check::Phases::default();
     crate::check::realise(nix, spec, &mut phases)
@@ -76,6 +107,7 @@ pub fn prepare_run(nix: &dyn Nix, options: &RunOptions) -> Result<Prepared, Stri
                 spec,
                 command,
                 &consumed,
+                member.as_ref(),
                 &scratch,
                 &options.cache,
                 &root,

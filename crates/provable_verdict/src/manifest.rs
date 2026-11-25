@@ -43,6 +43,31 @@ impl Manifest {
         Ok(Manifest { entries })
     }
 
+    /// The names of the entries at the top of the tree, in order: none for a tree that is a
+    /// file or a link.
+    pub fn top(&self) -> Vec<String> {
+        self.entries
+            .keys()
+            .filter(|path| path.as_str() != "." && !path.contains('/'))
+            .cloned()
+            .collect()
+    }
+
+    /// The manifest of the entry `name` at the top of the tree, as [`Manifest::of`] gives it
+    /// for that entry alone; `None` when the tree has no such entry.
+    pub fn under(&self, name: &str) -> Option<Manifest> {
+        let prefix = format!("{name}/");
+        let entries: BTreeMap<String, Entry> = self
+            .entries
+            .iter()
+            .filter_map(|(path, entry)| {
+                let relative = if path == name { "." } else { path.strip_prefix(&prefix)? };
+                Some((relative.to_owned(), entry.clone()))
+            })
+            .collect();
+        (!entries.is_empty()).then_some(Manifest { entries })
+    }
+
     /// The name this manifest is stored at: `manifests/<sha256 of its record>.json`.
     pub fn name(&self) -> Result<Name, provable_records::Error> {
         let bytes = provable_records::encode(self)?;

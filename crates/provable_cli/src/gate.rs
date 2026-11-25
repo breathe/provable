@@ -11,7 +11,7 @@
 
 use crate::build::{LockOutcome, write_lock};
 use crate::check::run_id;
-use crate::check::{consumed_from_passes, order};
+use crate::check::{consumed_from_passes, member_spec, members_from_passes, named, order};
 use crate::nix::{CacheOverride, Nix, at_commit};
 use provable_records::{DirectoryStore, Name, Schema};
 use provable_steps::timestamp;
@@ -128,68 +128,87 @@ pub fn gate(nix: &dyn Nix, options: &GateOptions) -> Result<GateReport, String> 
         // What each check consumes must be well formed before any key can be known.
         let ordered = order(&specs);
         for name in names {
-            let mut requirement = Requirement {
+            let unmet = |name: &str| Requirement {
                 kind: "check",
                 system: system.clone(),
-                name: name.clone(),
+                name: name.to_owned(),
                 met: false,
                 evidence: None,
                 why: None,
             };
-            let Some(spec) = specs.iter().find(|s| &s.name == name) else {
+            let Some((declared, item)) = named(&specs, name) else {
+                let mut requirement = unmet(name);
                 requirement.why = Some(format!("no check {name:?} is declared for {system} at {commit}"));
                 requirements.push(requirement);
                 continue;
             };
-            // A consumer's key holds its producers' outputs, which their passes name: nothing
-            // runs to learn them.
-            let consumed = ordered
-                .clone()
-                .and_then(|_| consumed_from_passes(&store, nix.store(), &specs, system, spec));
-            let consumed = match consumed {
-                Ok(consumed) => consumed,
+            // A consumer's key holds its producers' outputs, which their passes name, and a
+            // family's members are the items of its producer's outputs, which that pass's
+            // manifest lists: nothing runs to learn either. A family is required member by
+            // member.
+            let known = ordered.clone().and_then(|_| {
+                let consumed = consumed_from_passes(&store, nix.store(), &specs, system, declared)?;
+                if declared.each.is_empty() {
+                    return Ok((consumed, vec![(declared.clone(), None)]));
+                }
+                let members: Vec<_> = members_from_passes(&store, nix.store(), &specs, system, declared)?
+                    .into_iter()
+                    .filter(|member| item.is_none_or(|item| member.item.name == item))
+                    .map(|member| (member_spec(declared, &member), Some(member.item)))
+                    .collect();
+                if members.is_empty() {
+                    return Err(format!("{} has no such item", declared.name));
+                }
+                Ok((consumed, members))
+            });
+            let (consumed, units) = match known {
+                Ok(known) => known,
                 Err(why) => {
+                    let mut requirement = unmet(name);
                     requirement.why = Some(format!("its key cannot be known: {why}"));
                     requirements.push(requirement);
                     continue;
                 }
             };
-            let key_inputs = crate::check::key_inputs(spec, system, consumed);
-            let key = match key_inputs.key(nix.store()) {
-                Ok(key) => key,
-                Err(error) => {
-                    requirement.why = Some(format!("it cannot be keyed: {error}"));
-                    requirements.push(requirement);
-                    continue;
-                }
-            };
-            match find_pass(&store, &key) {
-                Ok(Some(pass)) => {
-                    requirement.met = true;
-                    requirement.evidence = Some(format!("{} (run {})", pass_name(&key), pass.run));
-                }
-                Ok(None) => {
-                    // The gate builds nothing, so inputs that are a derivation's output may
-                    // not be in the store to compare.
-                    let explained = Manifest::of(Path::new(&spec.inputs))
-                        .map_err(|error| format!("its inputs {} cannot be read: {error}", spec.inputs))
-                        .and_then(|manifest| {
-                            explain(&store, &key_inputs, &manifest)
-                                .map_err(|error| format!("earlier passes unreadable: {error}"))
+            for (spec, item) in &units {
+                let mut requirement = unmet(&spec.name);
+                let key_inputs = crate::check::key_inputs(spec, system, consumed.clone(), item.clone());
+                let key = match key_inputs.key(nix.store()) {
+                    Ok(key) => key,
+                    Err(error) => {
+                        requirement.why = Some(format!("it cannot be keyed: {error}"));
+                        requirements.push(requirement);
+                        continue;
+                    }
+                };
+                match find_pass(&store, &key) {
+                    Ok(Some(pass)) => {
+                        requirement.met = true;
+                        requirement.evidence = Some(format!("{} (run {})", pass_name(&key), pass.run));
+                    }
+                    Ok(None) => {
+                        // The gate builds nothing, so inputs that are a derivation's output may
+                        // not be in the store to compare.
+                        let explained = Manifest::of(Path::new(&spec.inputs))
+                            .map_err(|error| format!("its inputs {} cannot be read: {error}", spec.inputs))
+                            .and_then(|manifest| {
+                                explain(&store, &key_inputs, &manifest)
+                                    .map_err(|error| format!("earlier passes unreadable: {error}"))
+                            });
+                        requirement.why = Some(match explained {
+                            Ok(Reuse::FirstRun) => "no pass: it has never passed".into(),
+                            Ok(reuse) => {
+                                let summary = reuse.summary();
+                                let since = summary.strip_prefix("ran: ").unwrap_or(&summary);
+                                format!("no pass as it is at this commit; since its last pass, {since}")
+                            }
+                            Err(error) => format!("no pass under its key {key}; {error}"),
                         });
-                    requirement.why = Some(match explained {
-                        Ok(Reuse::FirstRun) => "no pass: it has never passed".into(),
-                        Ok(reuse) => {
-                            let summary = reuse.summary();
-                            let since = summary.strip_prefix("ran: ").unwrap_or(&summary);
-                            format!("no pass as it is at this commit; since its last pass, {since}")
-                        }
-                        Err(error) => format!("no pass under its key {key}; {error}"),
-                    });
+                    }
+                    Err(error) => requirement.why = Some(format!("its pass cannot be read: {error}")),
                 }
-                Err(error) => requirement.why = Some(format!("its pass cannot be read: {error}")),
+                requirements.push(requirement);
             }
-            requirements.push(requirement);
         }
     }
 

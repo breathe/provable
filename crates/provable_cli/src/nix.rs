@@ -38,6 +38,10 @@ pub struct Spec {
     /// path of the outputs of the check it names. The check runs after those checks.
     #[serde(default)]
     pub consumes: BTreeMap<String, String>,
+    /// A family: the one variable provable sets to a copy of one item of the outputs of the
+    /// check it names. The check is then one step for each item at the top of those outputs.
+    #[serde(default)]
+    pub each: BTreeMap<String, String>,
 }
 
 /// A development shell: its output path, which keys it, and its derivation, which
@@ -321,6 +325,7 @@ checks: builtins.attrValues (builtins.mapAttrs (name: check:
     cache_slot = check.cacheSlot or null;
     outputs = check.outputs or null;
     consumes = check.consumes or { };
+    each = check.each or { };
   }) checks)
 "#;
 

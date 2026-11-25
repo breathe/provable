@@ -3,8 +3,9 @@
 //! A check is a command and the inputs it reads, optionally run in a development shell. Its
 //! [`KeyInputs`] bind the check's name, the system it runs on, every word of its command, the
 //! store path of its inputs, the store path of its shell, the variable naming the folder
-//! of its outputs and the outputs of other checks that it consumes. Every one of those that names a
-//! file names a store path, so the key covers the bytes of everything the check runs and
+//! of its outputs, the outputs of other checks that it consumes and, for a member of a
+//! family, the content of its one item. Every one of those that names a
+//! file names a store path, or for an item the hash of its manifest, so the key covers the bytes of everything the check runs and
 //! reads, through Nix, rather than through a list of files someone keeps. A bare program
 //! name is allowed only with a shell, whose `PATH` (bound by the shell's path) resolves it.
 //!
@@ -13,14 +14,14 @@
 //! source revision it was run from and the provable that ran it. A later run with the same
 //! key reuses the pass instead of running the check. When the key misses, [`explain`]
 //! compares it with the newest pass of the same check and names
-//! what moved it: the system, the command, the inputs, the shell, the outputs, what it consumes
-//! or the runner, and, for the inputs and for what it consumes, the files that changed, from
-//! the manifests alone.
+//! what moved it: the system, the command, the inputs, the shell, the outputs, what it consumes,
+//! its item or the runner, and, for the inputs, what it consumes and its item, the files that
+//! changed, from the manifests alone.
 
 mod explain;
 mod manifest;
 
-pub use explain::{ConsumedChange, FILE_LIMIT, FileChanges, Reuse, compare, explain};
+pub use explain::{ConsumedChange, FILE_LIMIT, FileChanges, ItemChange, Reuse, compare, explain};
 pub use manifest::{Entry, Manifest, read_manifest, record_manifest};
 
 use provable_records::{Created, Name, Schema, Store};
@@ -49,6 +50,8 @@ pub struct KeyInputs {
     /// addressed by content, so the key moves when what is consumed does, and not when a
     /// producer ran again and made the same.
     pub consumes: BTreeMap<String, Consumed>,
+    /// For a member of a family, the one item of a producer's outputs it stands for.
+    pub item: Option<Item>,
     /// The runner contract: a number provable raises when something a check can observe
     /// changes (its environment, its working directory, how its program is found), so a
     /// pass made under an older contract is not reused.
@@ -56,7 +59,7 @@ pub struct KeyInputs {
 }
 
 impl Schema for KeyInputs {
-    const SCHEMA: &'static str = "provable.key.v5";
+    const SCHEMA: &'static str = "provable.key.v6";
 }
 
 /// A check's key: the SHA-256 of its [`KeyInputs`]' canonical record, in lower-case hex.
@@ -147,6 +150,21 @@ pub struct Consumed {
     pub manifest: String,
 }
 
+/// One item of another check's outputs, as the family member that stands for it binds it:
+/// its content, never the store path of the outputs that hold it, so the member's key moves
+/// only when its own item does.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Item {
+    /// The variable provable sets to a copy of the item.
+    pub variable: String,
+    /// The check whose outputs hold it.
+    pub check: String,
+    /// Its name: one entry at the top of those outputs.
+    pub name: String,
+    /// The name of the item's own [`Manifest`] among the records, which is its content's hash.
+    pub manifest: String,
+}
+
 /// A check that passed under its key.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Pass {
@@ -169,7 +187,7 @@ pub struct Pass {
 }
 
 impl Schema for Pass {
-    const SCHEMA: &'static str = "provable.pass.v5";
+    const SCHEMA: &'static str = "provable.pass.v6";
 }
 
 /// A pass's outputs: the folder its command filled, added to the Nix store.
@@ -199,7 +217,7 @@ fn earlier_pass_schema(error: &provable_records::Error) -> bool {
             .trim_matches('"')
             .strip_prefix("provable.pass.v")
             .and_then(|v| v.parse::<u32>().ok())
-            .is_some_and(|v| v < 5),
+            .is_some_and(|v| v < 6),
         _ => false,
     }
 }

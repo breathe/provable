@@ -253,6 +253,7 @@ fn spec(name: &str, program: &str, inputs: &Path) -> Spec {
         cache_slot: None,
         outputs: None,
         consumes: Default::default(),
+        each: Default::default(),
     }
 }
 
@@ -347,7 +348,7 @@ fn a_pass_is_reused_a_failure_runs_again_and_a_changed_input_is_named() {
         .unwrap(),
     )
     .unwrap();
-    assert_eq!(stored_pass["schema"], "provable.pass.v5");
+    assert_eq!(stored_pass["schema"], "provable.pass.v6");
     assert_eq!(stored_pass["key_inputs"]["runner"], crate::check::RUNNER);
     assert_eq!(stored_pass["source"], stored.output["source"]);
     assert!(
@@ -407,6 +408,7 @@ fn a_check_outside_the_store_fails_unkeyed_and_an_unknown_name_is_refused() {
                 cache_slot: None,
                 outputs: None,
                 consumes: Default::default(),
+                each: Default::default(),
             },
             Spec {
                 name: "unit".into(),
@@ -419,6 +421,7 @@ fn a_check_outside_the_store_fails_unkeyed_and_an_unknown_name_is_refused() {
                 cache_slot: None,
                 outputs: None,
                 consumes: Default::default(),
+                each: Default::default(),
             },
         ],
     );
@@ -589,6 +592,7 @@ test "$1" = arg && test "$GREETING" = hi && test -z "$LOCAL_ONLY$buildInputs$TZ$
         cache_slot: None,
         outputs: None,
         consumes: Default::default(),
+        each: Default::default(),
     };
     let nix = FakeNix::new(store.path(), vec![checked("greets", "tool", shell("1"))]);
     nix.dev_envs
@@ -712,6 +716,7 @@ fn shell_env_exports_the_shell_and_run_reproduces_a_check() {
             cache_slot: None,
             outputs: None,
             consumes: Default::default(),
+            each: Default::default(),
         }],
     );
     nix.dev_envs.borrow_mut().insert(
@@ -1324,7 +1329,7 @@ fn the_reference_names_every_option_variable_and_attribute() {
     .into_iter()
     .map(|w| w.trim_start_matches("check.").to_owned())
     .collect();
-    assert_eq!(attributes.len(), 8, "{attributes:?}");
+    assert_eq!(attributes.len(), 9, "{attributes:?}");
     // provable.lib.check accepts exactly those.
     let lib = include_str!("../../../nix/lib.nix");
     let known = &lib[lib.find("known = [").unwrap()..];
@@ -2775,7 +2780,7 @@ fn a_passs_outputs_are_stored_held_and_released_after_seven_days_unused() {
         serde_json::from_slice(&fs::read(state.path().join(format!("verdicts/{key}.json"))).unwrap()).unwrap()
     };
     let pass = stored_pass(&key);
-    assert_eq!(pass["schema"], "provable.pass.v5");
+    assert_eq!(pass["schema"], "provable.pass.v6");
     assert_eq!(pass["key_inputs"]["outputs"], "OUT");
     assert_eq!(pass["outputs"]["path"], made.to_str().unwrap());
     let manifest = fs::read_to_string(state.path().join(pass["outputs"]["manifest"].as_str().unwrap())).unwrap();
@@ -3152,7 +3157,7 @@ fn a_check_consumes_another_checks_outputs_and_runs_again_only_when_they_differ(
     let key = first.outcomes[1].record.key.clone().unwrap();
     let pass: serde_json::Value =
         serde_json::from_slice(&fs::read(state.path().join(format!("verdicts/{key}.json"))).unwrap()).unwrap();
-    assert_eq!(pass["schema"], "provable.pass.v5");
+    assert_eq!(pass["schema"], "provable.pass.v6");
     assert_eq!(pass["key_inputs"]["consumes"]["OBJECTS"]["path"], made["path"]);
 
     let second = check(&nix, &options).unwrap();
@@ -3343,6 +3348,13 @@ fn real_nix_a_check_consumes_outputs_and_is_reused_when_they_are_the_same() {
 if touch "$OBJECTS/written" 2>/dev/null; then exit 4; fi
 read made < "$OBJECTS/value.txt"; read expected < expected.txt; test "$made" = "$expected""#,
     );
+    // A member is given a copy of its item, outside the store.
+    script(
+        flake.path(),
+        "each.sh",
+        r#"case "$ITEM" in /nix/store/*) exit 5 ;; */item/value.txt) ;; *) exit 6 ;; esac
+read made < "$ITEM"; read expected < expected.txt; test "$made" = "$expected""#,
+    );
     let system = NixCli.system().unwrap();
     fs::write(
         flake.path().join("flake.nix"),
@@ -3352,6 +3364,7 @@ read made < "$OBJECTS/value.txt"; read expected < expected.txt; test "$made" = "
     provable.checks.{system:?} = {{
       compile = {{ command = [ ./compile.sh ]; inputs = ./src; outputs = "OUT"; }};
       link = {{ command = [ ./link.sh ]; inputs = ./data; consumes = {{ OBJECTS = "compile"; }}; }};
+      tests = {{ command = [ ./each.sh ]; inputs = ./data; each = {{ ITEM = "compile"; }}; }};
     }};
   }};
 }}
@@ -3374,7 +3387,11 @@ read made < "$OBJECTS/value.txt"; read expected < expected.txt; test "$made" = "
     let first = check(&NixCli, &options).unwrap();
     assert_eq!(
         states(&first),
-        [("compile".into(), State::Succeeded), ("link".into(), State::Succeeded)],
+        [
+            ("compile".into(), State::Succeeded),
+            ("link".into(), State::Succeeded),
+            ("tests.value.txt".into(), State::Succeeded)
+        ],
         "{first:#?}"
     );
     let made = first.outcomes[0].record.output["outputs"]["path"].clone();
@@ -3385,7 +3402,11 @@ read made < "$OBJECTS/value.txt"; read expected < expected.txt; test "$made" = "
     let second = check(&NixCli, &options).unwrap();
     assert_eq!(
         states(&second),
-        [("compile".into(), State::Succeeded), ("link".into(), State::Reused)],
+        [
+            ("compile".into(), State::Succeeded),
+            ("link".into(), State::Reused),
+            ("tests.value.txt".into(), State::Reused)
+        ],
         "{second:#?}"
     );
     assert_eq!(second.outcomes[0].record.output["outputs"]["path"], made);
@@ -3395,4 +3416,354 @@ read made < "$OBJECTS/value.txt"; read expected < expected.txt; test "$made" = "
     );
     // Let go of what this test made.
     fs::remove_dir_all(first.outcomes[0].record.output["outputs"]["root"].as_str().unwrap()).unwrap();
+}
+
+/// A family: a check with `each` is one step for each item at the top of its producer's
+/// outputs, named `<check>.<item>` and keyed by that item alone, so an item that did not
+/// change keeps its pass when another did. The gate requires every member, from the
+/// producer's pass, and `provable run` takes one member by name.
+#[test]
+fn a_family_is_one_step_for_each_item_and_each_runs_again_only_when_its_item_differs() {
+    use crate::gate::{GateOptions, gate};
+    let store = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    let source = |name: &str, files: &[(&str, &str)]| {
+        let src = store.path().join(name);
+        fs::create_dir(&src).unwrap();
+        for (file, text) in files {
+            fs::write(src.join(file), text).unwrap();
+        }
+        src
+    };
+    let data = store.path().join("data");
+    fs::create_dir(&data).unwrap();
+    // Each .txt file becomes one item; note.md changes the producer's key and no item.
+    let compile = script(
+        store.path(),
+        "compile",
+        r#"for f in *.txt; do read line < "$f" && echo "$line" > "$OUT/${f%.txt}" || exit 1; done"#,
+    );
+    // A member reads its item, and says what else is in the folder that holds it.
+    let test = script(
+        store.path(),
+        "test",
+        r#"read line < "$BINARY" && echo "tested $line" && for f in "${BINARY%/*}"/*; do echo "sees ${f##*/}"; done"#,
+    );
+    // Named so that the family sorts first: it still runs second.
+    let producer = |src: &Path| Spec {
+        outputs: Some("OUT".into()),
+        ..spec("z_compile", &compile, src)
+    };
+    let family = || Spec {
+        each: [("BINARY".to_owned(), "z_compile".to_owned())].into(),
+        ..spec("a_tests", &test, &data)
+    };
+    let both = [("a.txt", "one\n"), ("b.txt", "two\n"), ("note.md", "x")];
+    let nix = FakeNix::new(store.path(), vec![family(), producer(&source("src1", &both))]);
+    let mut options = Options {
+        flake: PathBuf::from("."),
+        state: state.path().into(),
+        only: vec![],
+        cache: CacheConfig {
+            root: cache.path().into(),
+            budget: Some(1 << 30),
+            slot_limit: crate::cache::DEFAULT_SLOT_LIMIT,
+        },
+        interrupted: Default::default(),
+    };
+    let log = |report: &crate::check::Report, name: &str| {
+        fs::read_to_string(report.run_dir.join(format!("logs/{name}.log"))).unwrap()
+    };
+    let all = |compile: State, a: State, b: State| {
+        vec![
+            ("z_compile".to_owned(), compile),
+            ("a_tests.a".to_owned(), a),
+            ("a_tests.b".to_owned(), b),
+        ]
+    };
+
+    // The producer, then one step for each item it made, each on its own item alone.
+    let first = check(&nix, &options).unwrap();
+    assert_eq!(
+        states(&first),
+        all(State::Succeeded, State::Succeeded, State::Succeeded),
+        "{first:#?}"
+    );
+    let seen = log(&first, "a_tests.a");
+    assert!(
+        seen.contains("tested one") && seen.contains("sees a") && !seen.contains("sees b"),
+        "{seen}"
+    );
+    assert!(log(&first, "a_tests.b").contains("tested two"));
+    let member = &first.outcomes[1];
+    assert_eq!(
+        member.record_name.as_str(),
+        format!("runs/{}/steps/02_a_tests.a.json", first.run)
+    );
+    let item = &member.record.output["item"];
+    assert_eq!(
+        (&item["variable"], &item["check"], &item["name"]),
+        (&"BINARY".into(), &"z_compile".into(), &"a".into())
+    );
+    assert_eq!(item["step"], first.outcomes[0].record_name.as_str());
+    let key_a = member.record.key.clone().unwrap();
+    let pass: serde_json::Value =
+        serde_json::from_slice(&fs::read(state.path().join(format!("verdicts/{key_a}.json"))).unwrap()).unwrap();
+    assert_eq!(pass["schema"], "provable.pass.v6");
+    assert_eq!(pass["key_inputs"]["check"], "a_tests.a");
+    assert_eq!(pass["key_inputs"]["item"]["manifest"], item["manifest"]);
+
+    let second = check(&nix, &options).unwrap();
+    assert_eq!(states(&second), all(State::Reused, State::Reused, State::Reused));
+
+    // One item differs: the producer runs, that member runs and names the item, the other
+    // keeps its pass though the outputs that hold its item are other outputs.
+    let changed = [("a.txt", "one\n"), ("b.txt", "TWO\n"), ("note.md", "x")];
+    *nix.specs.borrow_mut() = vec![family(), producer(&source("src2", &changed))];
+    let third = check(&nix, &options).unwrap();
+    assert_eq!(
+        states(&third),
+        all(State::Succeeded, State::Reused, State::Succeeded),
+        "{third:#?}"
+    );
+    assert_ne!(
+        third.outcomes[0].record.output["outputs"]["path"],
+        first.outcomes[0].record.output["outputs"]["path"]
+    );
+    assert_eq!(third.outcomes[1].record.key.as_deref(), Some(key_a.as_str()));
+    let record = &third.outcomes[2].record;
+    assert_eq!(record.output["reuse"]["changed"], serde_json::json!(["item"]));
+    assert_eq!(record.output["reuse"]["item"]["name"], "b");
+    assert_eq!(
+        record.output["reuse_summary"],
+        "ran: item changed; BINARY, item b of z_compile (1 file: ~.)"
+    );
+    assert!(log(&third, "a_tests.b").contains("tested TWO"));
+
+    // A new item is a new member, and the others keep their passes.
+    let three = [
+        ("a.txt", "one\n"),
+        ("b.txt", "TWO\n"),
+        ("c.txt", "three\n"),
+        ("note.md", "x"),
+    ];
+    let grown = vec![family(), producer(&source("src3", &three))];
+    *nix.specs.borrow_mut() = grown.clone();
+    let fourth = check(&nix, &options).unwrap();
+    assert_eq!(
+        states(&fourth),
+        [
+            ("z_compile".to_owned(), State::Succeeded),
+            ("a_tests.a".to_owned(), State::Reused),
+            ("a_tests.b".to_owned(), State::Reused),
+            ("a_tests.c".to_owned(), State::Succeeded),
+        ],
+        "{fourth:#?}"
+    );
+    assert_eq!(
+        fourth.outcomes[3].record.output["reuse_summary"],
+        "ran: no earlier pass"
+    );
+
+    // One member by name brings the producer and no other member; the family's name is all
+    // of them; an item the outputs do not hold is one failed step that lists them.
+    options.only = vec!["a_tests.b".into()];
+    let one = check(&nix, &options).unwrap();
+    assert_eq!(
+        states(&one),
+        [
+            ("z_compile".to_owned(), State::Reused),
+            ("a_tests.b".to_owned(), State::Reused)
+        ]
+    );
+    options.only = vec!["a_tests.b".into(), "a_tests".into()];
+    assert_eq!(check(&nix, &options).unwrap().outcomes.len(), 4);
+    options.only = vec!["a_tests.d".into()];
+    let absent = check(&nix, &options).unwrap();
+    assert_eq!(
+        states(&absent),
+        [
+            ("z_compile".to_owned(), State::Reused),
+            ("a_tests".to_owned(), State::Failed)
+        ]
+    );
+    let cause = absent.outcomes[1].record.cause.as_ref().unwrap();
+    assert_eq!(cause.code, "no_such_item");
+    assert_eq!(cause.details["items"], serde_json::json!(["a", "b", "c"]));
+    options.only = vec![];
+
+    // The gate runs nothing: the members are the items the producer's pass lists, and the
+    // family is required member by member.
+    *nix.head.borrow_mut() = Some("c0ffee".into());
+    let target = crate::nix::Target {
+        checks: [("test-system".to_owned(), vec!["a_tests".to_owned()])].into(),
+        builds: Default::default(),
+    };
+    nix.targets.borrow_mut().insert("main".into(), target);
+    let gate_options = GateOptions {
+        flake: PathBuf::from("."),
+        state: state.path().into(),
+        target: "main".into(),
+        commit: None,
+        cache: Default::default(),
+    };
+    let realised = nix.realised.borrow().len();
+    let admitted = gate(&nix, &gate_options).unwrap();
+    assert!(admitted.admission.admitted, "{:#?}", admitted.admission);
+    let required: Vec<&str> = admitted
+        .admission
+        .requirements
+        .iter()
+        .map(|r| r.name.as_str())
+        .collect();
+    assert_eq!(required, ["a_tests.a", "a_tests.b", "a_tests.c"]);
+    assert_eq!(nix.realised.borrow().len(), realised, "the gate runs nothing");
+
+    // `provable run` takes one member, and gives it a copy of its item alone.
+    let run = |nix: &FakeNix, check: &str| {
+        prepare_run(
+            nix,
+            &RunOptions {
+                flake: PathBuf::from("."),
+                check: check.into(),
+                command: vec![],
+                state: state.path().into(),
+                cache: options.cache.clone(),
+            },
+        )
+    };
+    let error = run(&nix, "a_tests").unwrap_err();
+    assert!(
+        error.contains("name one of [\"a_tests.a\", \"a_tests.b\", \"a_tests.c\"]"),
+        "{error}"
+    );
+    let prepared = run(&nix, "a_tests.c").unwrap();
+    let item = Path::new(&prepared.environment["BINARY"]);
+    assert_eq!(fs::read_to_string(item).unwrap(), "three\n");
+    assert_eq!(item, prepared.scratch.join("item/c"));
+    fs::remove_dir_all(&prepared.scratch).unwrap();
+
+    // A member with no pass: the gate names that member, and the others stand.
+    let moved = [
+        ("a.txt", "ONE\n"),
+        ("b.txt", "TWO\n"),
+        ("c.txt", "three\n"),
+        ("note.md", "x"),
+    ];
+    let failing = script(store.path(), "failing", r#"read line < "$BINARY"; test "$line" != ONE"#);
+    let fails_on_a = || Spec {
+        each: [("BINARY".to_owned(), "z_compile".to_owned())].into(),
+        ..spec("a_tests", &failing, &data)
+    };
+    *nix.specs.borrow_mut() = vec![fails_on_a(), producer(&source("src4", &moved))];
+    let partly = check(&nix, &options).unwrap();
+    assert_eq!(
+        states(&partly)[1..],
+        [
+            ("a_tests.a".to_owned(), State::Failed),
+            ("a_tests.b".to_owned(), State::Succeeded),
+            ("a_tests.c".to_owned(), State::Succeeded),
+        ],
+        "{partly:#?}"
+    );
+    let refused = gate(&nix, &gate_options).unwrap();
+    let met: Vec<(&str, bool)> = refused
+        .admission
+        .requirements
+        .iter()
+        .map(|r| (r.name.as_str(), r.met))
+        .collect();
+    assert_eq!(met, [("a_tests.a", false), ("a_tests.b", true), ("a_tests.c", true)]);
+    assert!(!refused.admission.admitted);
+
+    // A producer with no pass as it is now: the members cannot be known, and the gate says so.
+    let broken = script(store.path(), "broken", "exit 1");
+    let unmade = Spec {
+        outputs: Some("OUT".into()),
+        ..spec("z_compile", &broken, &source("src5", &both))
+    };
+    *nix.specs.borrow_mut() = vec![family(), unmade];
+    let refused = gate(&nix, &gate_options).unwrap();
+    let requirement = &refused.admission.requirements[0];
+    let why = requirement.why.clone().unwrap();
+    assert_eq!(requirement.name, "a_tests");
+    assert!(
+        why.contains("z_compile, whose outputs a_tests consumes, has no pass"),
+        "{why}"
+    );
+    // And when it fails, the family is one step that did not start.
+    let failed = check(&nix, &options).unwrap();
+    assert_eq!(
+        states(&failed),
+        [
+            ("z_compile".to_owned(), State::Failed),
+            ("a_tests".to_owned(), State::NotStarted)
+        ]
+    );
+    assert_eq!(
+        failed.outcomes[1].record.cause.as_ref().unwrap().code,
+        "producer_not_passed"
+    );
+
+    // Outputs that hold nothing, an item that cannot name a step, and a member named as a
+    // declared check is: each is one failed step, never a family that passes with no member.
+    let nothing = script(store.path(), "nothing", ":");
+    let refusal = |specs: Vec<Spec>| {
+        *nix.specs.borrow_mut() = specs;
+        let report = check(&nix, &options).unwrap();
+        let outcome = report
+            .outcomes
+            .iter()
+            .find(|o| o.name == "a_tests")
+            .expect("the family's step");
+        assert_eq!(outcome.record.state, State::Failed);
+        outcome.record.cause.clone().unwrap().code
+    };
+    let empty = Spec {
+        outputs: Some("OUT".into()),
+        ..spec("z_compile", &nothing, &data)
+    };
+    assert_eq!(refusal(vec![family(), empty]), "no_items");
+    let spaced = producer(&source("src6", &[("x y.txt", "one\n")]));
+    assert_eq!(refusal(vec![family(), spaced]), "item_refused");
+    let taken = spec("a_tests.a", &nothing, &data);
+    assert_eq!(refusal(vec![family(), taken, grown[1].clone()]), "item_refused");
+
+    // A variable provable sets itself cannot name the item.
+    *nix.specs.borrow_mut() = vec![
+        Spec {
+            each: [("HOME".to_owned(), "z_compile".to_owned())].into(),
+            ..spec("a_tests", &test, &data)
+        },
+        grown[1].clone(),
+    ];
+    let report = check(&nix, &options).unwrap();
+    assert_eq!(report.outcomes[1].record.cause.as_ref().unwrap().code, "each_refused");
+
+    // Declarations refused before anything runs: two variables, and consuming from a family.
+    let declared = |specs: Vec<Spec>| {
+        *nix.specs.borrow_mut() = specs;
+        check(&nix, &options).unwrap_err()
+    };
+    let two = Spec {
+        each: [
+            ("A".to_owned(), "z_compile".to_owned()),
+            ("B".to_owned(), "z_compile".to_owned()),
+        ]
+        .into(),
+        ..family()
+    };
+    let error = declared(vec![two, grown[1].clone()]);
+    assert!(error.contains("names 2 variables in `each`"), "{error}");
+    let from_family = Spec {
+        consumes: [("TESTED".to_owned(), "a_tests".to_owned())].into(),
+        ..spec("b_report", &nothing, &data)
+    };
+    let producing_family = Spec {
+        outputs: Some("RESULT".into()),
+        ..family()
+    };
+    let error = declared(vec![producing_family, from_family, grown[1].clone()]);
+    assert!(error.contains("which is a family"), "{error}");
 }

@@ -15,8 +15,10 @@ lock.
 
 ### `provable check [--flake DIR] [--state DIR] [--cache DIR] [--cache-budget SIZE] [--cache-slot-limit SIZE] [CHECK ...]`
 
-Runs the flake's checks in name order, each after the checks whose outputs it `consumes`, one
-recorded step each, reusing stored passes.
+Runs the flake's checks in name order, each after the checks whose outputs it `consumes` or
+is made from (`each`), one recorded step each, reusing stored passes. A check that declares
+`each` is a family: one step for each item of its producer's outputs, named
+`<check>.<item>`.
 
 | Option | Default | Meaning |
 |---|---|---|
@@ -25,7 +27,7 @@ recorded step each, reusing stored passes.
 | `--cache DIR` | `$XDG_CACHE_HOME/provable`, else `$HOME/.cache/provable` | Where checks that declare `cache` keep their slots, and where garbage-collection roots are kept (`roots/`, outside the budget). |
 | `--cache-budget SIZE` | the smaller of `20G` and a quarter of the free space on the cache's volume | The most the cache folder may hold after a check, least recently used slots removed first; bytes, or a number with `K`, `M`, `G` or `T` (powers of 1024). |
 | `--cache-slot-limit SIZE` | `8G` | The most one slot may hold; a slot over it is emptied before its next run. A size as for `--cache-budget`. |
-| `CHECK ...` | all | Only these checks, and the checks whose outputs they consume. An unknown name is refused. |
+| `CHECK ...` | all | Only these checks, and the checks whose outputs they consume. A family's name is all its members; `<check>.<item>` is one member. An unknown name is refused; an item the producer's outputs do not hold is a failed step (`no_such_item`). |
 
 Exit status: 0 when every check `Succeeded` or was `Reused`, 1 when any did not, 2 when the
 checks could not be evaluated, or name outputs to consume that no check makes, or the options are wrong, 130 when interrupted.
@@ -35,7 +37,8 @@ checks could not be evaluated, or name outputs to consume that no check makes, o
 Runs the check's command, or `COMMAND`, in exactly the check's environment and working
 directory, with the terminal attached. Records nothing; keeps the scratch folder and prints
 its path. A check that declares `outputs` gets its empty folder there; nothing is added to
-the store. A check that declares `consumes` gets the outputs its producers' passes name, read
+the store. A family is run one member at a time, as `<check>.<item>`; its bare name is refused
+with the members' names. A check that declares `consumes` or `each` gets the outputs its producers' passes name, read
 from `--state`; when a producer has no pass as it is now, or the store no longer has its
 outputs, nothing starts and the error says to run `provable check` first. `--flake`, `--state`
 and `--cache` are as for `check`. Exit status: the command's (128 plus
@@ -138,6 +141,7 @@ A check's command gets these and nothing else; with no shell there is no `PATH`.
 | each `cache` variable | With `cache`: the kept folder for that name. |
 | the `outputs` variable | With `outputs`: a new, empty folder in the scratch folder, for what the check makes. |
 | each `consumes` variable | With `consumes`: the store path of the outputs of the check it names. Read-only. |
+| the `each` variable | With `each`: a writable copy of the member's item, alone in a folder of the scratch folder (`<scratch>/item/<item>`). |
 
 ### provable's own development
 
@@ -162,6 +166,7 @@ not starting with `.`:
 | `cacheSlot` | no | The slot whose kept tree and folders the check uses, the check's name by default. Checks naming the same slot share it, so one can build what the next uses (checks run in name order, a consumer after its producers). Needs `cache`; a name as for a check. | no |
 | `outputs` | no | One upper-case variable name, for example `"OUT"`, that provable sets to a new, empty folder the command fills (`outputs/` in the scratch folder). When the command passes, the folder is added to the Nix store under `<name>-outputs`, addressed by its content, held by a garbage-collection root, and named in the pass. A folder the command removed, or outputs that cannot be stored and held, fail the check with no pass. Not a variable provable sets, nor one of the check's `cache` variables. | yes, the variable's name |
 | `consumes` | no | Other checks' outputs the check reads: an attribute set from an upper-case variable name to a check's name, for example `{ OBJECTS = "compile"; }`. The check runs after each check it names, with the variable set to the store path of that check's outputs; when one of them did not pass, it does not start (`producer_not_passed`). Each named check must be declared, declare `outputs`, and not consume from this one in turn. A variable is not one provable sets, nor one of the check's `cache` variables, nor its `outputs` variable. | yes: each variable, the check it names, and the store path and manifest of those outputs |
+| `each` | no | Makes the check a family: an attribute set with one upper-case variable name and a check's name, for example `{ BINARY = "compile"; }`. The check is then one step for each entry (file, link or folder) at the top of that check's outputs, named `<check>.<item>`, in name order, with the variable set to a copy of that entry. The named check must be declared and declare `outputs`; nothing may consume a family's outputs. Outputs that hold nothing (`no_items`), an entry whose name cannot name a step, or a member named as a declared check is (`item_refused`), leave one failed step under the check's own name. A target that requires the check requires every member. The variable follows the rule for a `consumes` variable and is not one of them. | yes: the variable, the check it names, the item's name and the manifest of the item alone, so a member's key does not move when another item does |
 
 ### Builds
 
@@ -175,7 +180,7 @@ not starting with `.`:
 
 | Attribute | Required | Meaning |
 |---|---|---|
-| `provable.targets.<name>.checks.<system>` | no | Check names that must have passed at the commit, on that system. |
+| `provable.targets.<name>.checks.<system>` | no | Check names that must have passed at the commit, on that system. A family's name requires every member, listed from its producer's pass; `<check>.<item>` requires one. |
 | `provable.targets.<name>.builds.<system>` | no | Build entries the binary cache must hold for the commit, on that system. |
 
 ### Sessions
@@ -188,9 +193,9 @@ not starting with `.`:
 
 | Path | Written by | Meaning |
 |---|---|---|
-| `<state>/verdicts/<key>.json` | `check` | A pass, created once under its key (`provable.pass.v5`): its key's fields (`provable.key.v5`), its run and step record, its inputs' manifest, its outputs if it declares any (their store path and their manifest), the commit it ran from and whether the tree differed from it, and the provable executable that ran it. |
+| `<state>/verdicts/<key>.json` | `check` | A pass, created once under its key (`provable.pass.v6`): its key's fields (`provable.key.v6`), its run and step record, its inputs' manifest, its outputs if it declares any (their store path and their manifest), the commit it ran from and whether the tree differed from it, and the provable executable that ran it. |
 | `<state>/manifests/<sha256>.json` | `check` | The manifest of a pass's inputs, or of its outputs (`provable.manifest.v1`): each path, and for a file its SHA-256 and executable bit, for a link its target. Named by the hash of its record, so passes of the same tree share one. |
-| `<state>/runs/<run>/steps/NN_<check>.json` | `check` | One step record per check, reached or not (`provable.step.v1`). `output.phases` lists, in order, how long each part of the step took (`key`, `realise`, `manifest`, `explain`, `shell`, `copy` or `slot` and `sync`, `command`, `evict`, `outputs`), as far as the step got; `output.consumes` names, by variable, the outputs the step consumed (`check`, `path`, `manifest`, and `step`, the record of the step that made or reused them in this run); `output.reuse`, when the outputs a check consumes moved its key, lists them under `consumed` (`variable`, `check`, `earlier`, `now`, and the `files` that differ); `output.outputs` names the outputs the step holds, made or reused (`path`, `manifest`, `root`), and, when a pass's collected outputs were made again and came out different, `differs_from_pass` (the pass, the path it names and the files that differ); `output.source` is the commit the flake was at and whether its tree differed from it, when it is in a Git repository; `output.evaluation_seconds` is the run's evaluation of the flake, before any step. |
+| `<state>/runs/<run>/steps/NN_<check>.json` | `check` | One step record per check, or per member of a family (`NN_<check>.<item>.json`), reached or not (`provable.step.v1`). `output.item` names a member's item (`variable`, `check`, `name`, `manifest`, `from`, where it is in the producer's outputs, and `step`, the producer's step in this run), and `output.reuse.item` the item that moved its key, with the `files` that differ. `output.phases` lists, in order, how long each part of the step took (`key`, `realise`, `manifest`, `explain`, `shell`, `copy` or `slot` and `sync`, `item`, `command`, `evict`, `outputs`), as far as the step got; `output.consumes` names, by variable, the outputs the step consumed (`check`, `path`, `manifest`, and `step`, the record of the step that made or reused them in this run); `output.reuse`, when the outputs a check consumes moved its key, lists them under `consumed` (`variable`, `check`, `earlier`, `now`, and the `files` that differ); `output.outputs` names the outputs the step holds, made or reused (`path`, `manifest`, `root`), and, when a pass's collected outputs were made again and came out different, `differs_from_pass` (the pass, the path it names and the files that differ); `output.source` is the commit the flake was at and whether its tree differed from it, when it is in a Git repository; `output.evaluation_seconds` is the run's evaluation of the flake, before any step. |
 | `<state>/runs/<run>/logs/<check>.log` | `check` | The command's standard output and error. |
 | `<state>/runs/<run>/steps/NN_<entry>.json` | `build` | One step record per build entry (`provable.step.v1`, kind `build`, keyed by its derivation). When it builds, `output.built` lists each derivation Nix built and the machine that built it (`null`: this one), and `output.substituted` each path fetched instead and from where, read from Nix's machine-readable log. |
 | `<state>/admissions/<target>/<commit>/<run>.json` | `gate` | The gate's answer (`provable.admission.v1`): the commit, the reference evaluated, whether it was admitted, and each requirement with its evidence or why it is not met. One per judgement, never overwritten. |

@@ -17,6 +17,10 @@
 //! variable set to the store path of the outputs it names, and those paths are part of its
 //! key. A producer that ran again and made the same outputs leaves the consumer's pass
 //! standing.
+//!
+//! A check that declares `each` is a family: one step for each item at the top of its
+//! producer's outputs, named `<check>.<item>`, given a copy of that item alone and keyed by
+//! the item's own manifest, so a member runs again only when its item differs.
 
 use crate::cache::{CacheConfig, Slot, evict, sync_tree};
 use crate::nix::{Nix, Spec};
@@ -26,8 +30,8 @@ use provable_records::{DirectoryStore, Name, Store};
 use provable_steps::{ActsAs, Cause, Kind, Process, State, StepRecord, timestamp};
 use provable_supervise::{Limits, Reason, Supervision};
 use provable_verdict::{
-    Consumed, KeyInputs, Manifest, Outputs, Pass, Reuse, Source, compare, explain, find_pass, pass_name, read_manifest,
-    record_manifest, record_pass,
+    Consumed, Item, KeyInputs, Manifest, Outputs, Pass, Reuse, Source, compare, explain, find_pass, pass_name,
+    read_manifest, record_manifest, record_pass,
 };
 use serde::Serialize;
 use serde_json::json;
@@ -178,26 +182,34 @@ pub fn check(nix: &dyn Nix, options: &Options) -> Result<Report, String> {
     let evaluated = evaluation.elapsed().as_secs_f64();
     // Roots are named by the flake's absolute path, so a relative --flake names the same ones.
     let flake_dir = options.flake.canonicalize().unwrap_or_else(|_| options.flake.clone());
+    // Every declared check, for telling a family's member from a check of the same name.
+    let declared = specs.clone();
+    // The members named of each family that is not named whole.
+    let mut chosen: BTreeMap<String, Vec<String>> = BTreeMap::new();
     if !options.only.is_empty() {
-        let unknown: Vec<_> = options
-            .only
-            .iter()
-            .filter(|n| !specs.iter().any(|s| &&s.name == n))
-            .collect();
+        let unknown: Vec<_> = options.only.iter().filter(|n| named(&specs, n).is_none()).collect();
         if !unknown.is_empty() {
             let known: Vec<_> = specs.iter().map(|s| s.name.as_str()).collect();
             return Err(format!("no check named {unknown:?}; the flake declares {known:?}"));
         }
+        let mut wanted: Vec<String> = vec![];
+        let mut whole: Vec<String> = vec![];
+        for name in &options.only {
+            let (spec, item) = named(&specs, name).expect("known");
+            match item {
+                Some(item) => chosen.entry(spec.name.clone()).or_default().push(item.to_owned()),
+                None => whole.push(spec.name.clone()),
+            }
+            if !wanted.contains(&spec.name) {
+                wanted.push(spec.name.clone());
+            }
+        }
+        chosen.retain(|family, _| !whole.contains(family));
         // A named check needs the outputs it consumes, so the checks that make them run
         // (or are reused) with it.
-        let mut wanted: Vec<String> = options.only.clone();
         let mut next = 0;
         while let Some(name) = wanted.get(next).cloned() {
-            for producer in specs
-                .iter()
-                .filter(|s| s.name == name)
-                .flat_map(|s| s.consumes.values())
-            {
+            for producer in specs.iter().filter(|s| s.name == name).flat_map(producers) {
                 if !wanted.contains(producer) {
                     wanted.push(producer.clone());
                 }
@@ -238,69 +250,137 @@ pub fn check(nix: &dyn Nix, options: &Options) -> Result<Report, String> {
     // What each check that passed in this run made, for the checks that consume it.
     let mut made: BTreeMap<String, Made> = BTreeMap::new();
     let mut outcomes = Vec::new();
-    for (index, spec) in specs.iter().enumerate() {
-        let started = Instant::now();
-        let position = index as u32 + 1;
+    let mut position = 0;
+    for family in &specs {
+        let not_passed = |producer: &String| {
+            let summary = format!(
+                "{} did not start: {producer}, whose outputs it consumes, did not pass",
+                family.name
+            );
+            let details = json!({ "producer": producer });
+            (
+                State::NotStarted,
+                Refused {
+                    code: "producer_not_passed",
+                    summary,
+                    details,
+                },
+            )
+        };
         // The outputs this check consumes, or the first producer that has none to give.
-        let consumed: Result<Vec<(String, Made)>, String> = spec
+        let consumed: Result<Vec<(String, Made)>, (State, Refused)> = family
             .consumes
             .iter()
             .map(|(variable, producer)| match made.get(producer) {
                 Some(made) => Ok((variable.clone(), made.clone())),
-                None => Err(producer.clone()),
+                None => Err(not_passed(producer)),
             })
             .collect();
-        let record_name = Name::new(format!("runs/{run}/steps/{position:02}_{}.json", spec.name))
-            .map_err(|e| format!("check {:?}: {e}", spec.name))?;
-        let mut phases = Phases::default();
-        let mut record = one(
-            nix,
-            &store,
-            &options.cache,
-            &options.interrupted,
-            &check_root(&options.cache.root, &flake_dir, &spec.name),
-            &run,
-            &run_dir,
-            &system,
-            source.as_ref(),
-            &provable,
-            position,
-            spec,
-            consumed,
-            &record_name,
-            &mut phases,
-        );
-        if record.state.is_success()
-            && let Some(outputs) = record.output.get("outputs")
-            && let (Some(path), Some(manifest)) = (outputs["path"].as_str(), outputs["manifest"].as_str())
-        {
-            made.insert(
-                spec.name.clone(),
-                Made {
-                    consumed: Consumed {
-                        check: spec.name.clone(),
-                        path: path.into(),
-                        manifest: manifest.into(),
-                    },
-                    step: record_name.to_string(),
+        // The steps the check stands for: itself, or one for each item of the outputs its
+        // family is made from. A family whose items cannot be known is one step, which says why.
+        let alone = |given: Given| vec![(family.clone(), given)];
+        let steps: Vec<(Spec, Given)> = match (family.each.values().next(), consumed) {
+            (None, consumed) => alone(consumed.map(|consumed| (consumed, None))),
+            (Some(_), Err(refused)) => alone(Err(refused)),
+            (Some(producer), Ok(consumed)) => match made.get(producer) {
+                None => alone(Err(not_passed(producer))),
+                Some(produced) => match members(&store, &declared, family, &produced.consumed) {
+                    Err(refused) => alone(Err((State::Failed, refused))),
+                    Ok(mut found) => {
+                        let absent: Vec<&String> = chosen
+                            .get(&family.name)
+                            .into_iter()
+                            .flatten()
+                            .filter(|item| !found.iter().any(|m| &&m.item.name == item))
+                            .collect();
+                        if absent.is_empty() {
+                            if let Some(chosen) = chosen.get(&family.name) {
+                                found.retain(|m| chosen.contains(&m.item.name));
+                            }
+                            found
+                                .into_iter()
+                                .map(|mut member| {
+                                    member.step = Some(produced.step.clone());
+                                    (member_spec(family, &member), Ok((consumed.clone(), Some(member))))
+                                })
+                                .collect()
+                        } else {
+                            let items: Vec<&String> = found.iter().map(|m| &m.item.name).collect();
+                            let summary = format!(
+                                "{} has no item {absent:?}: the outputs of {producer} hold {items:?}",
+                                family.name
+                            );
+                            let details =
+                                json!({ "absent": absent, "items": items, "outputs": produced.consumed.path });
+                            alone(Err((
+                                State::Failed,
+                                Refused {
+                                    code: "no_such_item",
+                                    summary,
+                                    details,
+                                },
+                            )))
+                        }
+                    }
                 },
+            },
+        };
+        for (spec, given) in steps {
+            let spec = &spec;
+            let started = Instant::now();
+            position += 1;
+            let record_name = Name::new(format!("runs/{run}/steps/{position:02}_{}.json", spec.name))
+                .map_err(|e| format!("check {:?}: {e}", spec.name))?;
+            let mut phases = Phases::default();
+            let mut record = one(
+                nix,
+                &store,
+                &options.cache,
+                &options.interrupted,
+                &check_root(&options.cache.root, &flake_dir, &family.name),
+                &run,
+                &run_dir,
+                &system,
+                source.as_ref(),
+                &provable,
+                position,
+                spec,
+                given,
+                &record_name,
+                &mut phases,
             );
+            if record.state.is_success()
+                && let Some(outputs) = record.output.get("outputs")
+                && let (Some(path), Some(manifest)) = (outputs["path"].as_str(), outputs["manifest"].as_str())
+            {
+                made.insert(
+                    spec.name.clone(),
+                    Made {
+                        consumed: Consumed {
+                            check: spec.name.clone(),
+                            path: path.into(),
+                            manifest: manifest.into(),
+                        },
+                        step: record_name.to_string(),
+                    },
+                );
+            }
+            record
+                .output
+                .insert("phases".into(), serde_json::to_value(&phases).expect("plain data"));
+            // Once for the run, before any step; each step names it so a record read alone shows it.
+            record.output.insert("evaluation_seconds".into(), evaluated.into());
+            let bytes = record.encode().map_err(|e| format!("check {}: {e}", spec.name))?;
+            store
+                .create(&record_name, &bytes)
+                .map_err(|e| format!("check {}: {e}", spec.name))?;
+            outcomes.push(Outcome {
+                name: spec.name.clone(),
+                record,
+                record_name,
+                seconds: started.elapsed().as_secs_f64(),
+            });
         }
-        record
-            .output
-            .insert("phases".into(), serde_json::to_value(&phases).expect("plain data"));
-        // Once for the run, before any step; each step names it so a record read alone shows it.
-        record.output.insert("evaluation_seconds".into(), evaluated.into());
-        let bytes = record.encode().map_err(|e| format!("check {}: {e}", spec.name))?;
-        store
-            .create(&record_name, &bytes)
-            .map_err(|e| format!("check {}: {e}", spec.name))?;
-        outcomes.push(Outcome {
-            name: spec.name.clone(),
-            record,
-            record_name,
-            seconds: started.elapsed().as_secs_f64(),
-        });
     }
     Ok(Report {
         run,
@@ -326,7 +406,7 @@ fn one(
     provable: &str,
     position: u32,
     spec: &Spec,
-    consumed: Result<Vec<(String, Made)>, String>,
+    given: Given,
     record_name: &Name,
     phases: &mut Phases,
 ) -> StepRecord {
@@ -363,20 +443,29 @@ fn one(
         );
     }
     // A check runs only on outputs its producers made or held in this run.
-    let consumed = match consumed {
-        Ok(consumed) => consumed,
-        Err(producer) => {
-            let summary = format!(
-                "{} did not start: {producer}, whose outputs it consumes, did not pass",
-                spec.name
-            );
+    let (consumed, member) = match given {
+        Ok(given) => given,
+        Err((state, refused)) => {
             return finish(
                 record,
-                State::NotStarted,
-                cause("producer_not_passed", summary, json!({ "producer": producer }), vec![]),
+                state,
+                cause(refused.code, refused.summary, refused.details, vec![]),
             );
         }
     };
+    if let Some(member) = &member {
+        let Item {
+            variable,
+            check,
+            name,
+            manifest,
+        } = &member.item;
+        let named = json!({
+            "variable": variable, "check": check, "name": name, "manifest": manifest,
+            "from": member.from, "step": member.step,
+        });
+        record.output.insert("item".into(), named);
+    }
     if !consumed.is_empty() {
         let named: BTreeMap<&String, serde_json::Value> = consumed
             .iter()
@@ -409,7 +498,7 @@ fn one(
             .output
             .insert("source".into(), serde_json::to_value(source).expect("plain data"));
     }
-    let key_inputs = key_inputs(spec, system, consumed.clone());
+    let key_inputs = key_inputs(spec, system, consumed.clone(), member.as_ref().map(|m| m.item.clone()));
     let looked_up = Instant::now();
     let key = match key_inputs.key(nix.store()) {
         Ok(key) => key,
@@ -534,7 +623,17 @@ fn one(
     // Scratch space outside any source tree, so nothing the check runs finds the user's
     // repository by walking up from it. Kept when the check fails, removed when it passes.
     let scratch = std::env::temp_dir().join(format!("provable-{run}")).join(&spec.name);
-    let prepared = match prepare(nix, spec, &spec.command, &consumed, &scratch, cache, root, phases) {
+    let prepared = match prepare(
+        nix,
+        spec,
+        &spec.command,
+        &consumed,
+        member.as_ref(),
+        &scratch,
+        cache,
+        root,
+        phases,
+    ) {
         Ok(prepared) => prepared,
         Err(refused) => {
             return finish(
@@ -695,8 +794,9 @@ fn one(
     )
 }
 
-/// What `spec`'s key binds on `system`, given the outputs it consumes.
-pub fn key_inputs(spec: &Spec, system: &str, consumes: BTreeMap<String, Consumed>) -> KeyInputs {
+/// What `spec`'s key binds on `system`, given the outputs it consumes and, for a member of a
+/// family (whose `spec` has the member's name), its item.
+pub fn key_inputs(spec: &Spec, system: &str, consumes: BTreeMap<String, Consumed>, item: Option<Item>) -> KeyInputs {
     KeyInputs {
         check: spec.name.clone(),
         system: system.into(),
@@ -705,6 +805,7 @@ pub fn key_inputs(spec: &Spec, system: &str, consumes: BTreeMap<String, Consumed
         shell: spec.shell.as_ref().map(|s| s.path.clone()),
         outputs: spec.outputs.clone(),
         consumes,
+        item,
         runner: RUNNER,
     }
 }
@@ -845,13 +946,15 @@ pub fn realise(nix: &dyn Nix, spec: &Spec, phases: &mut Phases) -> Result<(), Re
 
 /// Take `spec`'s shell's variables, find `command`'s program and copy the inputs into
 /// `scratch`, which must not exist yet. What the spec names is already built ([`realise`]).
-/// Each variable of `consumed` is set to the store path of those outputs.
+/// Each variable of `consumed` is set to the store path of those outputs, and a member's
+/// variable to a copy of its item, alone in a folder of the scratch folder.
 #[allow(clippy::too_many_arguments)]
 pub fn prepare(
     nix: &dyn Nix,
     spec: &Spec,
     command: &[String],
     consumed: &BTreeMap<String, Consumed>,
+    member: Option<&Member>,
     scratch: &Path,
     cache: &CacheConfig,
     root: &Path,
@@ -905,6 +1008,21 @@ pub fn prepare(
                 json!({ "consumes": spec.consumes, "cache": spec.cache, "outputs": spec.outputs }),
             ));
         }
+    }
+    if let Some(variable) = member.map(|m| &m.item.variable)
+        && (!settable(variable)
+            || spec.cache.contains(variable)
+            || spec.outputs.as_ref() == Some(variable)
+            || consumed.contains_key(variable))
+    {
+        return Err(refused(
+            "each_refused",
+            format!(
+                "{name}: {variable:?} cannot name its item; it is an upper-case variable that provable does \
+                 not set and that is none of its caches, its outputs or the outputs it consumes"
+            ),
+            json!({ "each": spec.each, "consumes": spec.consumes, "cache": spec.cache, "outputs": spec.outputs }),
+        ));
     }
     let shell = match &spec.shell {
         None => None,
@@ -1044,6 +1162,25 @@ pub fn prepare(
     for (variable, consumed) in consumed {
         environment.insert(variable.clone(), consumed.path.clone());
     }
+    // A copy holding the item and nothing else of the outputs it came from, so the member
+    // reads what its key binds and no other item.
+    if let Some(member) = member {
+        let folder = scratch.join("item");
+        let item = folder.join(&member.item.name);
+        phases
+            .time("item", || {
+                fs::create_dir(&folder)?;
+                copy_writable(Path::new(&member.from), &item)
+            })
+            .map_err(|error| {
+                refused(
+                    "item_unreadable",
+                    format!("{name}: its item could not be copied from {}: {error}", member.from),
+                    json!({ "from": member.from, "scratch": scratch.display().to_string() }),
+                )
+            })?;
+        environment.insert(member.item.variable.clone(), item.display().to_string());
+    }
     environment.insert("HOME".into(), scratch.display().to_string());
     environment.insert("TMPDIR".into(), tmp.display().to_string());
     // A shell's compiler wrappers expect the build folder `nix develop` provides (Linux's
@@ -1135,12 +1272,126 @@ struct Made {
     step: String,
 }
 
+/// What a step is given: the outputs it consumes, by variable, and for a member of a family
+/// its item; or why it cannot run, and the state that leaves it in.
+type Given = Result<(Vec<(String, Made)>, Option<Member>), (State, Refused)>;
+
+/// One member of a family: an item of a producer's outputs, and where it is.
+#[derive(Debug, Clone)]
+pub struct Member {
+    pub item: Item,
+    /// The item in the store, inside the producer's outputs.
+    pub from: String,
+    /// The producer's step in this run, when a run found the member.
+    pub step: Option<String>,
+}
+
+/// The checks whose outputs `spec` reads, whole or by item.
+fn producers(spec: &Spec) -> impl Iterator<Item = &String> {
+    spec.consumes.values().chain(spec.each.values())
+}
+
+/// The check a name given on the command line means, and for `<family>.<item>` the item:
+/// a declared check's own name first, else the longest family name the name starts with.
+pub fn named<'a, 'b>(specs: &'a [Spec], name: &'b str) -> Option<(&'a Spec, Option<&'b str>)> {
+    if let Some(spec) = specs.iter().find(|s| s.name == name) {
+        return Some((spec, None));
+    }
+    specs
+        .iter()
+        .filter(|s| !s.each.is_empty())
+        .filter_map(|s| {
+            let item = name.strip_prefix(&s.name)?.strip_prefix('.')?;
+            (!item.is_empty()).then_some((s, Some(item)))
+        })
+        .max_by_key(|(s, _)| s.name.len())
+}
+
+/// `family` as the one member `member`: the same check under the member's name,
+/// `<family>.<item>`.
+pub fn member_spec(family: &Spec, member: &Member) -> Spec {
+    Spec {
+        name: format!("{}.{}", family.name, member.item.name),
+        ..family.clone()
+    }
+}
+
+/// The members of `family`, from the manifest of `produced`, the outputs of the check its
+/// `each` names: one for each entry at the top of those outputs, in name order. Each item's
+/// own manifest is stored, since a member's key names it. Outputs with no entry, an entry
+/// whose name cannot name a step, and a member named as a declared check is are refused.
+pub fn members(
+    store: &dyn Store,
+    declared: &[Spec],
+    family: &Spec,
+    produced: &Consumed,
+) -> Result<Vec<Member>, Refused> {
+    let (variable, producer) = family.each.iter().next().expect("a family has each");
+    let name = &family.name;
+    let unreadable = |error: provable_records::Error| Refused {
+        code: "verdicts_unreadable",
+        summary: format!(
+            "the manifest of the outputs of {producer}, whose items {name} runs on, cannot be read: {error}"
+        ),
+        details: json!({ "manifest": produced.manifest }),
+    };
+    let manifest = read_manifest(store, &produced.manifest).map_err(unreadable)?;
+    let items = manifest.top();
+    if items.is_empty() {
+        return Err(Refused {
+            code: "no_items",
+            summary: format!("{name} has no members: the outputs of {producer} hold nothing"),
+            details: json!({ "outputs": produced.path }),
+        });
+    }
+    let mut found = vec![];
+    for item in items {
+        let member = format!("{name}.{item}");
+        let why = if Name::new(&item).is_err() {
+            Some("an item's name is ASCII letters, digits, '.', '_' and '-', not starting with '.'")
+        } else if declared.iter().any(|s| s.name == member) {
+            Some("a check of that name is declared")
+        } else {
+            None
+        };
+        if let Some(why) = why {
+            return Err(Refused {
+                code: "item_refused",
+                summary: format!(
+                    "{name}: the item {item:?} of the outputs of {producer} cannot be the step {member:?}; {why}"
+                ),
+                details: json!({ "item": item, "outputs": produced.path }),
+            });
+        }
+        let own = manifest.under(&item).expect("an entry at the top");
+        found.push(Member {
+            item: Item {
+                variable: variable.clone(),
+                check: producer.clone(),
+                manifest: record_manifest(store, &own).map_err(unreadable)?.to_string(),
+                name: item.clone(),
+            },
+            from: format!("{}/{item}", produced.path),
+            step: None,
+        });
+    }
+    Ok(found)
+}
+
 /// The order `specs` run in: every check after the checks whose outputs it consumes, and by
 /// name otherwise. An error names a check that consumes from no declared check, from a
-/// check that declares no outputs, or from itself through any number of others.
+/// check that declares no outputs, from a family, or from itself through any number of
+/// others; or a check whose `each` names more than one variable.
 pub fn order(specs: &[Spec]) -> Result<Vec<usize>, String> {
     for spec in specs {
-        for producer in spec.consumes.values() {
+        if spec.each.len() > 1 {
+            return Err(format!(
+                "check {:?} names {} variables in `each`; a family is made from one check's outputs",
+                spec.name,
+                spec.each.len()
+            ));
+        }
+        for producer in producers(spec) {
             match specs.iter().find(|s| &s.name == producer) {
                 None => {
                     let known: Vec<_> = specs.iter().map(|s| s.name.as_str()).collect();
@@ -1156,6 +1407,13 @@ pub fn order(specs: &[Spec]) -> Result<Vec<usize>, String> {
                         spec.name
                     ));
                 }
+                Some(found) if !found.each.is_empty() => {
+                    return Err(format!(
+                        "check {:?} consumes the outputs of {producer:?}, which is a family: each member has \
+                         outputs of its own, and consuming them is not supported",
+                        spec.name
+                    ));
+                }
                 Some(_) => {}
             }
         }
@@ -1164,10 +1422,7 @@ pub fn order(specs: &[Spec]) -> Result<Vec<usize>, String> {
     while placed.len() < specs.len() {
         let ready = (0..specs.len()).find(|index| {
             !placed.contains(index)
-                && specs[*index]
-                    .consumes
-                    .values()
-                    .all(|producer| placed.iter().any(|p| &specs[*p].name == producer))
+                && producers(&specs[*index]).all(|producer| placed.iter().any(|p| &specs[*p].name == producer))
         });
         match ready {
             Some(index) => placed.push(index),
@@ -1198,28 +1453,57 @@ pub fn consumed_from_passes(
 ) -> Result<BTreeMap<String, Consumed>, String> {
     let mut consumed = BTreeMap::new();
     for (variable, producer) in &spec.consumes {
-        let whose = format!("{producer}, whose outputs {} consumes,", spec.name);
-        let declared = specs
-            .iter()
-            .find(|s| &s.name == producer)
-            .ok_or(format!("{whose} is not declared"))?;
-        let theirs = consumed_from_passes(store, nix_store, specs, system, declared)?;
-        let key = key_inputs(declared, system, theirs)
-            .key(nix_store)
-            .map_err(|error| format!("{whose} cannot be keyed: {error}"))?;
-        let outputs = find_pass(store, &key)
-            .map_err(|error| format!("the pass of {whose} cannot be read: {error}"))?
-            .ok_or(format!("{whose} has no pass as it is now"))?
-            .outputs
-            .ok_or(format!("{whose} has a pass that names no outputs"))?;
-        consumed.insert(
-            variable.clone(),
-            Consumed {
-                check: producer.clone(),
-                path: outputs.path,
-                manifest: outputs.manifest,
-            },
-        );
+        let produced = produced_from_pass(store, nix_store, specs, system, &spec.name, producer)?;
+        consumed.insert(variable.clone(), produced);
     }
     Ok(consumed)
+}
+
+/// The outputs of `producer`, which `consumer` reads, from its stored pass as the flake now
+/// gives it. A family has no one pass, so it is never a producer ([`order`] refuses it).
+fn produced_from_pass(
+    store: &dyn Store,
+    nix_store: &str,
+    specs: &[Spec],
+    system: &str,
+    consumer: &str,
+    producer: &str,
+) -> Result<Consumed, String> {
+    let whose = format!("{producer}, whose outputs {consumer} consumes,");
+    let declared = specs
+        .iter()
+        .find(|s| s.name == producer)
+        .ok_or(format!("{whose} is not declared"))?;
+    let theirs = consumed_from_passes(store, nix_store, specs, system, declared)?;
+    let key = key_inputs(declared, system, theirs, None)
+        .key(nix_store)
+        .map_err(|error| format!("{whose} cannot be keyed: {error}"))?;
+    let outputs = find_pass(store, &key)
+        .map_err(|error| format!("the pass of {whose} cannot be read: {error}"))?
+        .ok_or(format!("{whose} has no pass as it is now"))?
+        .outputs
+        .ok_or(format!("{whose} has a pass that names no outputs"))?;
+    Ok(Consumed {
+        check: producer.into(),
+        path: outputs.path,
+        manifest: outputs.manifest,
+    })
+}
+
+/// The members of the family `spec`, read from its producer's stored pass: the pass names
+/// the outputs, whose manifest lists the items. Nothing runs.
+pub fn members_from_passes(
+    store: &dyn Store,
+    nix_store: &str,
+    specs: &[Spec],
+    system: &str,
+    spec: &Spec,
+) -> Result<Vec<Member>, String> {
+    let producer = spec
+        .each
+        .values()
+        .next()
+        .ok_or(format!("{} is not a family", spec.name))?;
+    let produced = produced_from_pass(store, nix_store, specs, system, &spec.name, producer)?;
+    members(store, specs, spec, &produced).map_err(|refused| refused.summary)
 }
