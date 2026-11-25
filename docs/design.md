@@ -868,5 +868,7 @@ restarts, backpressure, partial failure of effects), which step 5 has to meet.
   and strategies are in [docs/time_to_explain.md](time_to_explain.md).
 - Tests check behaviour against real code in one process, with scripted fakes for remote
   services. No skip flags or fallbacks.
-- Rust, built with plain Cargo in the Nix development shell; `cargo nextest run`.
+- Rust, built with plain Cargo in the Nix development shell; `cargo nextest run`. The
+  toolchain is Rust's own release binaries at one exact version, named in the flake
+  (through `rust-overlay`), for the shell and the `provable` package alike.
 - Repository-owned file names use snake_case.

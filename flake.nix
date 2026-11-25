@@ -2,9 +2,18 @@
   description = "Provable builds, tests and deploys with Nix: every result carries its evidence";
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+  # Rust's own release binaries by exact version, where nixpkgs follows some weeks behind.
+  inputs.rust-overlay = {
+    url = "github:oxalica/rust-overlay";
+    inputs.nixpkgs.follows = "nixpkgs";
+  };
 
   outputs =
-    { self, nixpkgs }:
+    {
+      self,
+      nixpkgs,
+      rust-overlay,
+    }:
     let
       systems = [
         "x86_64-linux"
@@ -13,6 +22,10 @@
       ];
       forSystems = f: nixpkgs.lib.genAttrs systems (system: f nixpkgs.legacyPackages.${system});
       lib = nixpkgs.lib;
+
+      # The one Rust toolchain (cargo, rustc, clippy, rustfmt) the shell and the package use.
+      # A new release is a new version here and `nix flake update rust-overlay`.
+      rust = pkgs: (rust-overlay.lib.mkRustBin { } pkgs).stable."1.100.0".default;
 
       # What the Rust workspace reads: nothing else changes the tests' key.
       source = lib.fileset.toSource {
@@ -70,29 +83,31 @@
       };
 
       packages = forSystems (pkgs: rec {
-        provable = pkgs.rustPlatform.buildRustPackage {
-          pname = "provable";
-          version = "0.0.0";
-          src = source;
-          cargoLock.lockFile = ./Cargo.lock;
-          cargoBuildFlags = [
-            "--bin"
-            "provable"
-          ];
-          # The tests run as the check `tests`, which needs the Nix daemon a build has not.
-          doCheck = false;
-          meta.mainProgram = "provable";
-        };
+        provable =
+          (pkgs.makeRustPlatform {
+            cargo = rust pkgs;
+            rustc = rust pkgs;
+          }).buildRustPackage
+            {
+              pname = "provable";
+              version = "0.0.0";
+              src = source;
+              cargoLock.lockFile = ./Cargo.lock;
+              cargoBuildFlags = [
+                "--bin"
+                "provable"
+              ];
+              # The tests run as the check `tests`, which needs the Nix daemon a build has not.
+              doCheck = false;
+              meta.mainProgram = "provable";
+            };
         default = provable;
       });
 
       devShells = forSystems (pkgs: {
         default = pkgs.mkShell {
           packages = [
-            pkgs.cargo
-            pkgs.rustc
-            pkgs.clippy
-            pkgs.rustfmt
+            (rust pkgs)
             pkgs.cargo-nextest
             # provable runs `nix`; its tests run it against real flakes.
             pkgs.nix
