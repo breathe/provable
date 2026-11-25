@@ -2,7 +2,8 @@
 //!
 //! ```text
 //! provable check [--flake DIR] [--state DIR] [--cache DIR] [--cache-budget SIZE] [--cache-slot-limit SIZE] [CHECK ...]
-//! provable run [--flake DIR] [--cache DIR] CHECK [-- COMMAND ...]
+//! provable run [--flake DIR] [--state DIR] [--cache DIR] CHECK [-- COMMAND ...]
+//! provable update [--flake DIR] [--state DIR] [--cache DIR] [CHECK ...]
 //! provable shell-env [--flake DIR] [--cache DIR] [SHELL]
 //! provable shell [--flake DIR] [--cache DIR] [SHELL] [-- COMMAND ...]
 //! provable build [--flake DIR] [--state DIR] [--binary-cache URL] [--public-key KEY ...] [--signing-key FILE] [ENTRY ...]
@@ -22,7 +23,7 @@ use provable_cli::check::{Options, Report, check};
 use provable_cli::gate::{GateOptions, gate};
 use provable_cli::nix::{CacheOverride, Nix, NixCli};
 use provable_cli::run::{
-    RunOptions, SHELL_VARIABLE, prepare_run, session, shell_env, stale_shell, start, start_session,
+    RunOptions, SHELL_VARIABLE, prepare_run, session, shell_env, stale_shell, start, start_session, update,
 };
 use std::path::PathBuf;
 
@@ -31,7 +32,8 @@ const BINARY_CACHE_VARIABLE: &str = "PROVABLE_BINARY_CACHE";
 use std::process::ExitCode;
 
 const USAGE: &str = "usage: provable check [--flake DIR] [--state DIR] [--cache DIR] [--cache-budget SIZE] [--cache-slot-limit SIZE] [CHECK ...]
-       provable run [--flake DIR] [--cache DIR] CHECK [-- COMMAND ...]
+       provable run [--flake DIR] [--state DIR] [--cache DIR] CHECK [-- COMMAND ...]
+       provable update [--flake DIR] [--state DIR] [--cache DIR] [CHECK ...]
        provable shell-env [--flake DIR] [--cache DIR] [SHELL]
        provable shell [--flake DIR] [--cache DIR] [SHELL] [-- COMMAND ...]
        provable build [--flake DIR] [--state DIR] [--binary-cache URL] [--public-key KEY ...] [--signing-key FILE] [ENTRY ...]
@@ -43,6 +45,8 @@ enum Request {
     Build(BuildOptions),
     Gate(GateOptions),
     Run(RunOptions),
+    /// The checks whose generated files to write into the working tree; all when empty.
+    Update(RunOptions, Vec<String>),
     ShellEnv {
         flake: PathBuf,
         attribute: Option<String>,
@@ -59,7 +63,14 @@ enum Request {
 
 fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
     let command = match args.next() {
-        Some(c) if matches!(c.as_str(), "check" | "build" | "gate" | "run" | "shell-env" | "shell") => c,
+        Some(c)
+            if matches!(
+                c.as_str(),
+                "check" | "build" | "gate" | "run" | "update" | "shell-env" | "shell"
+            ) =>
+        {
+            c
+        }
         Some(c) if c == "-h" || c == "--help" => return Err(USAGE.into()),
         None => return Err(USAGE.into()),
         Some(other) => return Err(format!("unknown command {other:?}\n{USAGE}")),
@@ -71,7 +82,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--flake" => flake = args.next().ok_or("--flake needs a directory")?.into(),
-            "--state" if matches!(command.as_str(), "check" | "build" | "gate" | "run") => {
+            "--state" if matches!(command.as_str(), "check" | "build" | "gate" | "run" | "update") => {
                 state = Some(PathBuf::from(args.next().ok_or("--state needs a directory")?))
             }
             "--signing-key" if command == "build" => {
@@ -84,7 +95,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
                 .public_keys
                 .push(args.next().ok_or("--public-key needs a key, name:base64")?),
             "--rev" if command == "gate" => rev = Some(args.next().ok_or("--rev needs a commit")?),
-            "--cache" if matches!(command.as_str(), "check" | "run" | "shell-env" | "shell") => {
+            "--cache" if matches!(command.as_str(), "check" | "run" | "update" | "shell-env" | "shell") => {
                 cache_root = Some(PathBuf::from(args.next().ok_or("--cache needs a directory")?))
             }
             "--cache-budget" if command == "check" => {
@@ -159,6 +170,16 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
             })),
             Err(_) => Err(format!("provable run takes one check\n{USAGE}")),
         },
+        "update" => Ok(Request::Update(
+            RunOptions {
+                state: state.unwrap_or_else(|| flake.join(".provable")),
+                flake,
+                check: String::new(),
+                command: vec![],
+                cache,
+            },
+            words,
+        )),
         _ if words.len() > 1 => Err(format!("provable {command} takes at most one shell\n{USAGE}")),
         "shell" => Ok(Request::Shell {
             flake,
@@ -389,6 +410,24 @@ fn main() -> ExitCode {
                 }
                 Err(error) => {
                     eprintln!("provable run: {} could not be started: {error}", prepared.program);
+                    ExitCode::from(2)
+                }
+            }
+        }
+        Request::Update(options, only) => {
+            warn_if_stale(&NixCli);
+            match update(&NixCli, &options, &only) {
+                Ok(updated) => {
+                    for check in &updated {
+                        for (path, written) in &check.files {
+                            let what = if *written { "written" } else { "already up to date" };
+                            println!("provable update: {}: {path} {what}", check.check);
+                        }
+                    }
+                    ExitCode::SUCCESS
+                }
+                Err(message) => {
+                    eprintln!("provable update: {message}");
                     ExitCode::from(2)
                 }
             }

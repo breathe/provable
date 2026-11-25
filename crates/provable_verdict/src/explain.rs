@@ -11,6 +11,9 @@ pub enum Reuse {
     Hit { pass: String, run: String },
     /// The check has no stored pass at all.
     FirstRun,
+    /// The check declares `always`: it reads what its key does not hold, so it runs every
+    /// time, whether or not a pass is stored under its key.
+    Always,
     /// A pass under this key is stored, but the store no longer has the outputs it made,
     /// and they are needed: a check that consumes them may run, or the check was asked for.
     OutputsGone {
@@ -23,7 +26,7 @@ pub enum Reuse {
         /// The stored pass compared with.
         compared_with: String,
         /// The key fields that differ: `system`, `command`, `inputs`, `shell`, `outputs`,
-        /// `consumes`, `item`, `runner`.
+        /// `consumes`, `item`, `generates`, `host`, `runner`.
         changed: Vec<&'static str>,
         /// For `inputs`, the files that differ, from the two passes' manifests.
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -120,6 +123,7 @@ impl Reuse {
         match self {
             Reuse::Hit { run, .. } => format!("reused the pass from run {run}"),
             Reuse::FirstRun => "ran: no earlier pass".into(),
+            Reuse::Always => "ran: it runs every time (always)".into(),
             Reuse::OutputsGone { outputs, .. } => {
                 format!("ran: the outputs of its pass are needed and are no longer in the store ({outputs})")
             }
@@ -234,6 +238,12 @@ pub fn explain(store: &dyn Store, inputs: &KeyInputs, manifest: &Manifest) -> Re
             })
         }
     };
+    if old.generates != inputs.generates {
+        changed.push("generates");
+    }
+    if old.host != inputs.host {
+        changed.push("host");
+    }
     if old.runner != inputs.runner {
         changed.push("runner");
     }

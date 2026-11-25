@@ -215,7 +215,7 @@ pub fn check(nix: &dyn Nix, options: &Options) -> Result<Report, String> {
         // (or are reused) with it.
         let mut next = 0;
         while let Some(name) = wanted.get(next).cloned() {
-            for producer in specs.iter().filter(|s| s.name == name).flat_map(producers) {
+            for producer in specs.iter().filter(|s| s.name == name).flat_map(before) {
                 if !wanted.contains(producer) {
                     wanted.push(producer.clone());
                 }
@@ -257,9 +257,12 @@ pub fn check(nix: &dyn Nix, options: &Options) -> Result<Report, String> {
     let demanded = demanded(&store, nix.store(), &specs, &system, &asked);
     // What each check that passed in this run made, for the checks that consume it.
     let mut made: BTreeMap<String, Made> = BTreeMap::new();
+    // The checks every step of which passed in this run, for the checks that need them.
+    let mut passed: BTreeSet<String> = BTreeSet::new();
     let mut outcomes = Vec::new();
     let mut position = 0;
     for family in &specs {
+        let mut all_passed = true;
         let not_passed = |producer: &String| {
             let summary = format!(
                 "{} did not start: {producer}, whose outputs it consumes, did not pass",
@@ -284,6 +287,22 @@ pub fn check(nix: &dyn Nix, options: &Options) -> Result<Report, String> {
                 None => Err(not_passed(producer)),
             })
             .collect();
+        // A check it needs that did not pass in this run: it does not start, pass stored or
+        // not, since what that check stands for does not hold now.
+        let consumed = match family.needs.iter().find(|need| !passed.contains(*need)) {
+            None => consumed,
+            Some(need) => {
+                let summary = format!("{} did not start: {need}, which it needs, did not pass", family.name);
+                Err((
+                    State::NotStarted,
+                    Refused {
+                        code: "needed_not_passed",
+                        summary,
+                        details: json!({ "needs": need }),
+                    },
+                ))
+            }
+        };
         // The steps the check stands for: itself, or one for each item of the outputs its
         // family is made from. A family whose items cannot be known is one step, which says why.
         let alone = |given: Given| vec![(family.clone(), given)];
@@ -376,6 +395,7 @@ pub fn check(nix: &dyn Nix, options: &Options) -> Result<Report, String> {
                 &record_name,
                 &mut phases,
             );
+            all_passed &= record.state.is_success();
             if record.state.is_success()
                 && let Some(outputs) = record.output.get("outputs")
                 && let (Some(path), Some(manifest)) = (outputs["path"].as_str(), outputs["manifest"].as_str())
@@ -421,6 +441,9 @@ pub fn check(nix: &dyn Nix, options: &Options) -> Result<Report, String> {
                 record_name,
                 seconds: started.elapsed().as_secs_f64(),
             });
+        }
+        if all_passed {
+            passed.insert(family.name.clone());
         }
     }
     Ok(Report {
@@ -580,7 +603,9 @@ fn one(
     // A stored pass whose outputs the store no longer has, and that are needed: the check
     // runs to make them.
     let mut remake: Option<(String, Outputs)> = None;
-    if let Some(found) = found {
+    // A check that runs every time reads what its key does not hold, so its pass is never
+    // taken for it here; the gate, which runs nothing, still reads it.
+    if let Some(found) = found.filter(|_| !spec.always) {
         let pass = pass_name(&key).to_string();
         // A pass's outputs are held when the store has them, since they are what the check
         // would have made.
@@ -655,6 +680,7 @@ fn one(
             pass: pass.clone(),
             outputs: outputs.path.clone(),
         },
+        None if spec.always => Reuse::Always,
         None => match phases.time("explain", || explain(store, &key_inputs, &manifest)) {
             Ok(reuse) => reuse,
             Err(error) => {
@@ -708,6 +734,12 @@ fn one(
             );
         }
     };
+    // What a host check was given of the machine: evidence, since the key holds only that
+    // it is a host check.
+    if spec.host {
+        let given = json!({ "home": prepared.environment.get("HOME"), "path": prepared.environment.get("PATH") });
+        record.output.insert("host".into(), given);
+    }
     let log_relative = format!("logs/{}.log", spec.name);
     let log_path = run_dir.join(&log_relative);
     let limits = Limits {
@@ -782,6 +814,21 @@ fn one(
         }
     }
     if exit_code == Some(0) {
+        // What it generated must be what is committed: the files at the same places in its
+        // inputs, which the key holds.
+        if let Some(folder) = &prepared.generated {
+            match generated(&spec.name, folder, Path::new(&spec.inputs), &manifest) {
+                Ok(files) => drop(record.output.insert("generated".into(), json!({ "files": files }))),
+                Err(mut refused) => {
+                    refused.details["scratch"] = scratch.display().to_string().into();
+                    return finish(
+                        record,
+                        State::Failed,
+                        cause(refused.code, refused.summary, refused.details, vec![]),
+                    );
+                }
+            }
+        }
         // What the command left in its outputs folder goes to the store, held, before the
         // scratch folder that holds it is removed and before the pass that names it.
         let outputs = match &prepared.outputs {
@@ -870,6 +917,111 @@ fn one(
     )
 }
 
+/// The most a generated or committed file may hold for its differing lines to be shown.
+const DIFF_BYTES: u64 = 64 << 10;
+/// The most differing lines shown for one file.
+const DIFF_LINES: usize = 20;
+
+/// The lines `committed` has and `made` has not, each after `-`, then the lines `made` has
+/// and `committed` has not, each after `+`: enough to see what a small text file's change
+/// is. Nothing for a file that is large or not text.
+fn differing_lines(committed: &Path, made: &Path) -> Option<Vec<String>> {
+    let text = |path: &Path| {
+        let small = fs::metadata(path).is_ok_and(|meta| meta.len() <= DIFF_BYTES);
+        match fs::read(path) {
+            Ok(bytes) if small => String::from_utf8(bytes).ok(),
+            // A file that is not committed has no lines.
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some(String::new()),
+            _ => None,
+        }
+    };
+    let (old, new) = (text(committed)?, text(made)?);
+    let only = |sign: char, from: &str, other: &str| -> Vec<String> {
+        let other: BTreeSet<&str> = other.lines().collect();
+        from.lines()
+            .filter(|line| !other.contains(line))
+            .map(|line| format!("{sign}{line}"))
+            .collect()
+    };
+    let mut lines = only('-', &old, &new);
+    lines.extend(only('+', &new, &old));
+    lines.truncate(DIFF_LINES);
+    Some(lines)
+}
+
+/// The files the command of `name` left in `folder`, its generated files, by path relative
+/// to it, when each equals the committed file at the same path in `inputs` (whose manifest
+/// is `committed`). Otherwise why not: it generated nothing, or something that is not a
+/// file, or files that differ, each named with its differing lines.
+fn generated(name: &str, folder: &Path, inputs: &Path, committed: &Manifest) -> Result<Vec<String>, Refused> {
+    use provable_verdict::Entry;
+    let made = Manifest::of(folder).map_err(|error| Refused {
+        code: "generated_unreadable",
+        summary: format!("{name} passed but what it generated could not be read: {error}"),
+        details: json!({ "generated": folder.display().to_string() }),
+    })?;
+    let mut files = vec![];
+    let mut differs = vec![];
+    for (path, entry) in &made.entries {
+        let sha256 = match entry {
+            Entry::Directory => continue,
+            Entry::File { sha256, .. } => sha256,
+            Entry::Link { .. } => {
+                return Err(Refused {
+                    code: "generated_refused",
+                    summary: format!("{name} generated {path}, a symbolic link; it generates files"),
+                    details: json!({ "path": path }),
+                });
+            }
+        };
+        files.push(path.clone());
+        let same = matches!(committed.entries.get(path), Some(Entry::File { sha256: held, .. }) if held == sha256);
+        if !same {
+            let mut file = json!({ "path": path, "committed": committed.entries.contains_key(path) });
+            if let Some(lines) = differing_lines(&inputs.join(path), &folder.join(path)) {
+                file["lines"] = json!(lines);
+            }
+            differs.push(file);
+        }
+    }
+    if files.is_empty() {
+        return Err(Refused {
+            code: "generated_nothing",
+            summary: format!("{name} passed but generated no file, so it showed nothing to be up to date"),
+            details: json!({ "generated": folder.display().to_string() }),
+        });
+    }
+    if differs.is_empty() {
+        return Ok(files);
+    }
+    // For a person: each file, and the first lines that differ.
+    let shown: Vec<String> = differs
+        .iter()
+        .take(3)
+        .map(|file| {
+            let lines: Vec<&str> = file["lines"]
+                .as_array()
+                .map(|lines| lines.iter().filter_map(|line| line.as_str()).take(4).collect())
+                .unwrap_or_default();
+            let path = file["path"].as_str().unwrap_or_default();
+            match (file["committed"].as_bool(), lines.is_empty()) {
+                (Some(false), _) => format!("{path} is not in its inputs"),
+                (_, true) => path.to_owned(),
+                (_, false) => format!("{path}: {}", lines.join(" ")),
+            }
+        })
+        .collect();
+    let more = if differs.len() > shown.len() { "; ..." } else { "" };
+    Err(Refused {
+        code: "generated_differs",
+        summary: format!(
+            "{name}: what is committed is not what it generates ({}{more}); run `provable update {name}`",
+            shown.join("; ")
+        ),
+        details: json!({ "files": differs }),
+    })
+}
+
 /// The scratch folder of the step `name` of `run`, under the system's temporary folder.
 fn scratch_folder(run: &str, name: &str) -> PathBuf {
     std::env::temp_dir()
@@ -889,6 +1041,8 @@ pub fn key_inputs(spec: &Spec, system: &str, consumes: BTreeMap<String, Consumed
         outputs: spec.outputs.clone(),
         consumes,
         item,
+        generates: spec.generates.clone(),
+        host: spec.host,
         runner: RUNNER,
     }
 }
@@ -917,6 +1071,9 @@ fn demanded(store: &dyn Store, nix_store: &str, specs: &[Spec], system: &str, as
     let (mut may_run, mut gone) = (BTreeSet::new(), BTreeSet::new());
     for spec in specs {
         let stands = || -> Option<bool> {
+            if spec.always {
+                return None;
+            }
             let consumed = consumed_from_passes(store, nix_store, specs, system, spec).ok()?;
             if spec.each.is_empty() {
                 let key = key_inputs(spec, system, consumed, None).key(nix_store).ok()?;
@@ -1042,6 +1199,9 @@ pub struct Prepared {
     pub kept: Option<Kept>,
     /// The empty folder the command fills, for a check that declares `outputs`.
     pub outputs: Option<PathBuf>,
+    /// The empty folder the command fills with generated files, for a check that declares
+    /// `generates`.
+    pub generated: Option<PathBuf>,
 }
 
 #[derive(Debug)]
@@ -1049,6 +1209,9 @@ pub struct Kept {
     pub slot: Slot,
     pub synced: crate::cache::Synced,
 }
+
+/// The `PATH` of a host check: where a system keeps its own tools.
+pub const HOST_PATH: &str = "/usr/bin:/bin:/usr/sbin:/sbin";
 
 /// What a check may not name as a cache: what provable itself sets.
 const RESERVED: &[&str] = &["HOME", "TMPDIR", "PATH", "NIX_BUILD_TOP"];
@@ -1162,6 +1325,39 @@ pub fn prepare(
             json!({ "each": spec.each, "consumes": spec.consumes, "cache": spec.cache, "outputs": spec.outputs }),
         ));
     }
+    if let Some(variable) = &spec.generates
+        && (!settable(variable)
+            || spec.cache.contains(variable)
+            || spec.outputs.as_ref() == Some(variable)
+            || consumed.contains_key(variable)
+            || member.is_some_and(|m| &m.item.variable == variable))
+    {
+        return Err(refused(
+            "generates_refused",
+            format!(
+                "{name}: {variable:?} cannot name what it generates; it is an upper-case variable that \
+                 provable does not set and that the check uses for nothing else"
+            ),
+            json!({ "generates": variable }),
+        ));
+    }
+    // A host check and a shell are two answers to where tools come from.
+    let host_home = match (spec.host, &spec.shell, std::env::var("HOME")) {
+        (false, _, _) => None,
+        (true, None, Ok(home)) if !home.is_empty() => Some(home),
+        (true, shell, _) => {
+            let why = if shell.is_some() {
+                "a host check takes its tools from the machine and declares no shell"
+            } else {
+                "a host check is given the caller's home folder, and HOME is not set"
+            };
+            return Err(refused(
+                "host_refused",
+                format!("{name}: {why}"),
+                json!({ "host": true }),
+            ));
+        }
+    };
     let shell = match &spec.shell {
         None => None,
         Some(shell) => {
@@ -1296,6 +1492,26 @@ pub fn prepare(
             Some(folder)
         }
     };
+    // What it generates goes to an empty folder of its own, at the places the committed
+    // files have in the inputs.
+    let generated = match &spec.generates {
+        None => None,
+        Some(variable) => {
+            let folder = scratch.join("generated");
+            fs::create_dir(&folder).map_err(|error| {
+                refused(
+                    "scratch_failed",
+                    format!(
+                        "{name}: the folder {} for what it generates could not be made: {error}",
+                        folder.display()
+                    ),
+                    json!({ "scratch": scratch.display().to_string() }),
+                )
+            })?;
+            environment.insert(variable.clone(), folder.display().to_string());
+            Some(folder)
+        }
+    };
     // In the store, so read-only: a consumer cannot change what another consumer reads.
     for (variable, consumed) in consumed {
         environment.insert(variable.clone(), consumed.path.clone());
@@ -1321,6 +1537,12 @@ pub fn prepare(
     }
     environment.insert("HOME".into(), scratch.display().to_string());
     environment.insert("TMPDIR".into(), tmp.display().to_string());
+    // A host check uses the machine's own tools, which find a user's settings and
+    // credentials through the home folder: the caller's, and the system's `PATH`.
+    if let Some(home) = host_home {
+        environment.insert("HOME".into(), home);
+        environment.insert("PATH".into(), HOST_PATH.into());
+    }
     // A shell's compiler wrappers expect the build folder `nix develop` provides (Linux's
     // gcc wrapper fails without it): the check's own temporary folder.
     if spec.shell.is_some() {
@@ -1334,6 +1556,7 @@ pub fn prepare(
         directory,
         kept,
         outputs,
+        generated,
     })
 }
 
@@ -1427,6 +1650,11 @@ pub struct Member {
 /// The checks whose outputs `spec` reads, whole or by item.
 fn producers(spec: &Spec) -> impl Iterator<Item = &String> {
     spec.consumes.values().chain(spec.each.values())
+}
+
+/// The checks that run before `spec`: those whose outputs it reads and those it needs.
+fn before(spec: &Spec) -> impl Iterator<Item = &String> {
+    producers(spec).chain(spec.needs.iter())
 }
 
 /// The check a name given on the command line means, and for `<family>.<item>` the item:
@@ -1529,6 +1757,13 @@ pub fn order(specs: &[Spec]) -> Result<Vec<usize>, String> {
                 spec.each.len()
             ));
         }
+        if let Some(need) = spec.needs.iter().find(|need| !specs.iter().any(|s| &&s.name == need)) {
+            let known: Vec<_> = specs.iter().map(|s| s.name.as_str()).collect();
+            return Err(format!(
+                "check {:?} needs {need:?}, which is not declared; the flake declares {known:?}",
+                spec.name
+            ));
+        }
         for producer in producers(spec) {
             match specs.iter().find(|s| &s.name == producer) {
                 None => {
@@ -1560,7 +1795,7 @@ pub fn order(specs: &[Spec]) -> Result<Vec<usize>, String> {
     while placed.len() < specs.len() {
         let ready = (0..specs.len()).find(|index| {
             !placed.contains(index)
-                && producers(&specs[*index]).all(|producer| placed.iter().any(|p| &specs[*p].name == producer))
+                && before(&specs[*index]).all(|producer| placed.iter().any(|p| &specs[*p].name == producer))
         });
         match ready {
             Some(index) => placed.push(index),

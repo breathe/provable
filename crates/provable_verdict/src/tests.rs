@@ -15,6 +15,8 @@ fn inputs(check: &str, command: &[&str], inputs: &str) -> KeyInputs {
         outputs: None,
         consumes: Default::default(),
         item: None,
+        generates: None,
+        host: false,
         runner: 1,
     }
 }
@@ -318,7 +320,7 @@ fn a_miss_names_the_fields_that_moved_and_the_files_that_changed_from_records_al
 
     let old_schema = String::from_utf8(provable_records::encode(&older).unwrap())
         .unwrap()
-        .replace("provable.pass.v6", "provable.pass.v5");
+        .replace("provable.pass.v7", "provable.pass.v6");
     records
         .create(
             &provable_records::Name::new(format!("verdicts/{}.json", "0".repeat(64))).unwrap(),

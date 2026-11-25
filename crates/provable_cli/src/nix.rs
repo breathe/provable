@@ -42,6 +42,23 @@ pub struct Spec {
     /// check it names. The check is then one step for each item at the top of those outputs.
     #[serde(default)]
     pub each: BTreeMap<String, String>,
+    /// Checks that must have passed in this run before this one starts. Not part of its
+    /// key: what it reads of theirs, it reads through its inputs or `consumes`.
+    #[serde(default)]
+    pub needs: Vec<String>,
+    /// Whether the check runs every time: a stored pass is never reused by `provable
+    /// check`, because the check reads something its key does not hold.
+    #[serde(default)]
+    pub always: bool,
+    /// The variable provable sets to an empty folder the command fills with generated
+    /// files; the check passes only when each equals the committed file at the same place
+    /// in its inputs.
+    #[serde(default)]
+    pub generates: Option<String>,
+    /// Whether the check is a host check: its program may be outside the store, and it is
+    /// given the caller's home folder and the system's `PATH`.
+    #[serde(default)]
+    pub host: bool,
 }
 
 /// A development shell: its output path, which keys it, and its derivation, which
@@ -329,6 +346,10 @@ checks: builtins.attrValues (builtins.mapAttrs (name: check:
     outputs = check.outputs or null;
     consumes = check.consumes or { };
     each = check.each or { };
+    needs = check.needs or [ ];
+    always = check.always or false;
+    generates = check.generates or null;
+    host = check.host or false;
   }) checks)
 "#;
 

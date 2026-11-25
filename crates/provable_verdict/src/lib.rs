@@ -52,6 +52,13 @@ pub struct KeyInputs {
     pub consumes: BTreeMap<String, Consumed>,
     /// For a member of a family, the one item of a producer's outputs it stands for.
     pub item: Option<Item>,
+    /// The variable the check declares for what it generates, if any: provable sets it to a
+    /// folder the command fills with files that must equal the committed ones in its inputs.
+    pub generates: Option<String>,
+    /// Whether the check is a host check: its program may be outside the store, and it is
+    /// given the caller's home folder and the system's `PATH`. What it reads there is
+    /// outside the key; the key says only that it may.
+    pub host: bool,
     /// The runner contract: a number provable raises when something a check can observe
     /// changes (its environment, its working directory, how its program is found), so a
     /// pass made under an older contract is not reused.
@@ -59,7 +66,7 @@ pub struct KeyInputs {
 }
 
 impl Schema for KeyInputs {
-    const SCHEMA: &'static str = "provable.key.v6";
+    const SCHEMA: &'static str = "provable.key.v7";
 }
 
 /// A check's key: the SHA-256 of its [`KeyInputs`]' canonical record, in lower-case hex.
@@ -111,11 +118,12 @@ impl KeyInputs {
             return Err(Unkeyable(format!("the shell {shell:?} is not in the store {store}")));
         }
         let bare = !program.is_empty() && !program.contains('/');
-        if !(in_store(program, store) || bare && self.shell.is_some()) {
+        let on_host = self.host && program.starts_with('/');
+        if !(in_store(program, store) || bare && self.shell.is_some() || on_host) {
             let found = if bare {
                 "is a bare name and the check has no shell to find it on"
             } else {
-                "is not in the store"
+                "is not in the store, and the check is not a host check,"
             };
             return Err(Unkeyable(format!("the program {program:?} {found} {store}")));
         }
@@ -187,7 +195,7 @@ pub struct Pass {
 }
 
 impl Schema for Pass {
-    const SCHEMA: &'static str = "provable.pass.v6";
+    const SCHEMA: &'static str = "provable.pass.v7";
 }
 
 /// A pass's outputs: the folder its command filled, added to the Nix store.
@@ -217,7 +225,7 @@ fn earlier_pass_schema(error: &provable_records::Error) -> bool {
             .trim_matches('"')
             .strip_prefix("provable.pass.v")
             .and_then(|v| v.parse::<u32>().ok())
-            .is_some_and(|v| v < 6),
+            .is_some_and(|v| v < 7),
         _ => false,
     }
 }

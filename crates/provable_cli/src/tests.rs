@@ -274,6 +274,10 @@ fn spec(name: &str, program: &str, inputs: &Path) -> Spec {
         outputs: None,
         consumes: Default::default(),
         each: Default::default(),
+        needs: vec![],
+        always: false,
+        generates: None,
+        host: false,
     }
 }
 
@@ -368,7 +372,7 @@ fn a_pass_is_reused_a_failure_runs_again_and_a_changed_input_is_named() {
         .unwrap(),
     )
     .unwrap();
-    assert_eq!(stored_pass["schema"], "provable.pass.v6");
+    assert_eq!(stored_pass["schema"], "provable.pass.v7");
     assert_eq!(stored_pass["key_inputs"]["runner"], crate::check::RUNNER);
     assert_eq!(stored_pass["source"], stored.output["source"]);
     assert!(
@@ -429,6 +433,10 @@ fn a_check_outside_the_store_fails_unkeyed_and_an_unknown_name_is_refused() {
                 outputs: None,
                 consumes: Default::default(),
                 each: Default::default(),
+                needs: vec![],
+                always: false,
+                generates: None,
+                host: false,
             },
             Spec {
                 name: "unit".into(),
@@ -442,6 +450,10 @@ fn a_check_outside_the_store_fails_unkeyed_and_an_unknown_name_is_refused() {
                 outputs: None,
                 consumes: Default::default(),
                 each: Default::default(),
+                needs: vec![],
+                always: false,
+                generates: None,
+                host: false,
             },
         ],
     );
@@ -613,6 +625,10 @@ test "$1" = arg && test "$GREETING" = hi && test -z "$LOCAL_ONLY$buildInputs$TZ$
         outputs: None,
         consumes: Default::default(),
         each: Default::default(),
+        needs: vec![],
+        always: false,
+        generates: None,
+        host: false,
     };
     let nix = FakeNix::new(store.path(), vec![checked("greets", "tool", shell("1"))]);
     nix.dev_envs
@@ -737,6 +753,10 @@ fn shell_env_exports_the_shell_and_run_reproduces_a_check() {
             outputs: None,
             consumes: Default::default(),
             each: Default::default(),
+            needs: vec![],
+            always: false,
+            generates: None,
+            host: false,
         }],
     );
     nix.dev_envs.borrow_mut().insert(
@@ -1349,7 +1369,7 @@ fn the_reference_names_every_option_variable_and_attribute() {
     .into_iter()
     .map(|w| w.trim_start_matches("check.").to_owned())
     .collect();
-    assert_eq!(attributes.len(), 9, "{attributes:?}");
+    assert_eq!(attributes.len(), 13, "{attributes:?}");
     // provable.lib.check accepts exactly those.
     let lib = include_str!("../../../nix/lib.nix");
     let known = &lib[lib.find("known = [").unwrap()..];
@@ -2802,7 +2822,7 @@ fn a_checks_latest_outputs_are_held_and_the_ones_it_lets_go_are_deleted() {
         serde_json::from_slice(&fs::read(state.path().join(format!("verdicts/{key}.json"))).unwrap()).unwrap()
     };
     let pass = stored_pass(&key);
-    assert_eq!(pass["schema"], "provable.pass.v6");
+    assert_eq!(pass["schema"], "provable.pass.v7");
     assert_eq!(pass["key_inputs"]["outputs"], "OUT");
     assert_eq!(pass["outputs"]["path"], made.to_str().unwrap());
     let manifest = fs::read_to_string(state.path().join(pass["outputs"]["manifest"].as_str().unwrap())).unwrap();
@@ -3249,7 +3269,7 @@ fn a_check_consumes_another_checks_outputs_and_runs_again_only_when_they_differ(
     let key = first.outcomes[1].record.key.clone().unwrap();
     let pass: serde_json::Value =
         serde_json::from_slice(&fs::read(state.path().join(format!("verdicts/{key}.json"))).unwrap()).unwrap();
-    assert_eq!(pass["schema"], "provable.pass.v6");
+    assert_eq!(pass["schema"], "provable.pass.v7");
     assert_eq!(pass["key_inputs"]["consumes"]["OBJECTS"]["path"], made["path"]);
 
     let second = check(&nix, &options).unwrap();
@@ -3440,6 +3460,12 @@ fn real_nix_a_check_consumes_outputs_and_is_reused_when_they_are_the_same() {
 if touch "$OBJECTS/written" 2>/dev/null; then exit 4; fi
 read made < "$OBJECTS/value.txt"; read expected < expected.txt; test "$made" = "$expected""#,
     );
+    // A host check that generates a committed file, with a tool of the machine.
+    script(
+        flake.path(),
+        "pin.sh",
+        r#"cat expected.txt > "$GENERATED/expected.txt""#,
+    );
     // A member is given a copy of its item, outside the store.
     script(
         flake.path(),
@@ -3456,7 +3482,8 @@ read made < "$ITEM"; read expected < expected.txt; test "$made" = "$expected""#,
     provable.checks.{system:?} = {{
       compile = {{ command = [ ./compile.sh ]; inputs = ./src; outputs = "OUT"; }};
       link = {{ command = [ ./link.sh ]; inputs = ./data; consumes = {{ OBJECTS = "compile"; }}; }};
-      tests = {{ command = [ ./each.sh ]; inputs = ./data; each = {{ ITEM = "compile"; }}; }};
+      tests = {{ command = [ ./each.sh ]; inputs = ./data; each = {{ ITEM = "compile"; }}; needs = [ "pin" ]; }};
+      pin = {{ command = [ ./pin.sh ]; inputs = ./data; generates = "GENERATED"; always = true; host = true; }};
     }};
   }};
 }}
@@ -3482,6 +3509,7 @@ read made < "$ITEM"; read expected < expected.txt; test "$made" = "$expected""#,
         [
             ("compile".into(), State::Succeeded),
             ("link".into(), State::Succeeded),
+            ("pin".into(), State::Succeeded),
             ("tests.value.txt".into(), State::Succeeded)
         ],
         "{first:#?}"
@@ -3497,6 +3525,7 @@ read made < "$ITEM"; read expected < expected.txt; test "$made" = "$expected""#,
         [
             ("compile".into(), State::Succeeded),
             ("link".into(), State::Reused),
+            ("pin".into(), State::Succeeded),
             ("tests.value.txt".into(), State::Reused)
         ],
         "{second:#?}"
@@ -3602,7 +3631,7 @@ fn a_family_is_one_step_for_each_item_and_each_runs_again_only_when_its_item_dif
     let key_a = member.record.key.clone().unwrap();
     let pass: serde_json::Value =
         serde_json::from_slice(&fs::read(state.path().join(format!("verdicts/{key_a}.json"))).unwrap()).unwrap();
-    assert_eq!(pass["schema"], "provable.pass.v6");
+    assert_eq!(pass["schema"], "provable.pass.v7");
     assert_eq!(pass["key_inputs"]["check"], "a_tests.a");
     assert_eq!(pass["key_inputs"]["item"]["manifest"], item["manifest"]);
 
@@ -4145,4 +4174,234 @@ fn outputs_count_toward_the_cache_budget_and_the_least_recently_used_go_first() 
         ]
     );
     assert_eq!(again.outcomes[0].record.output["outputs"]["held"], false);
+}
+
+/// Committed content that a command generates, such as a pin of the machine's tools: the
+/// check passes only when what it generates is what is committed, says which lines differ
+/// when it is not, and `provable update` writes the generated files into the working tree.
+/// With `always` it runs every time, so a machine that changed is noticed; a check that
+/// `needs` it does not start when it failed; and the gate still reads its pass.
+#[test]
+fn generated_content_must_be_what_is_committed_and_update_writes_it() {
+    use crate::gate::{GateOptions, gate};
+    use crate::run::update;
+    let store = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    let host = tempfile::tempdir().unwrap();
+    let tree = tempfile::tempdir().unwrap();
+    // A fact of the machine, outside the store and outside every key.
+    let fact = host.path().join("tool_version");
+    fs::write(&fact, "1\n").unwrap();
+    let source = |name: &str, pin: Option<&str>| {
+        let src = store.path().join(name);
+        fs::create_dir(&src).unwrap();
+        fs::write(src.join("a.txt"), "one").unwrap();
+        if let Some(pin) = pin {
+            fs::write(src.join("pin.txt"), pin).unwrap();
+        }
+        src
+    };
+    let observe = script(
+        store.path(),
+        "observe",
+        &format!(
+            r#"read version < {} && echo "tool $version" > "$GENERATED/pin.txt""#,
+            fact.display()
+        ),
+    );
+    let build = script(store.path(), "build", "exit 0");
+    let specs = |src: &Path| {
+        vec![
+            Spec {
+                needs: vec!["z_pin".into()],
+                ..spec("a_build", &build, src)
+            },
+            Spec {
+                generates: Some("GENERATED".into()),
+                always: true,
+                ..spec("z_pin", &observe, src)
+            },
+        ]
+    };
+    let one = source("src1", Some("tool 1\n"));
+    let nix = FakeNix::new(store.path(), specs(&one));
+    let options = Options {
+        flake: tree.path().into(),
+        state: state.path().into(),
+        only: vec![],
+        cache: CacheConfig {
+            root: cache.path().into(),
+            budget: Some(1 << 30),
+            slot_limit: crate::cache::DEFAULT_SLOT_LIMIT,
+        },
+        interrupted: Default::default(),
+    };
+    let both = |pin: State, build: State| vec![("z_pin".to_owned(), pin), ("a_build".to_owned(), build)];
+
+    // What it generates is what is committed: it passes, and the check that needs it runs.
+    let first = check(&nix, &options).unwrap();
+    assert_eq!(states(&first), both(State::Succeeded, State::Succeeded), "{first:#?}");
+    let pin = &first.outcomes[0].record;
+    assert_eq!(pin.output["generated"], serde_json::json!({ "files": ["pin.txt"] }));
+    let key = pin.key.clone().unwrap();
+    let pass: serde_json::Value =
+        serde_json::from_slice(&fs::read(state.path().join(format!("verdicts/{key}.json"))).unwrap()).unwrap();
+    assert_eq!(pass["schema"], "provable.pass.v7");
+    assert_eq!(pass["key_inputs"]["generates"], "GENERATED");
+
+    // It runs every time, pass or no pass, and says so; the other check is reused.
+    let second = check(&nix, &options).unwrap();
+    assert_eq!(states(&second), both(State::Succeeded, State::Reused));
+    assert_eq!(
+        second.outcomes[0].record.output["reuse_summary"],
+        "ran: it runs every time (always)"
+    );
+
+    // The machine changes: the check fails, names the lines and the command that fixes it,
+    // and the check that needs it does not start, though it has a pass.
+    fs::write(&fact, "2\n").unwrap();
+    let third = check(&nix, &options).unwrap();
+    assert_eq!(states(&third), both(State::Failed, State::NotStarted), "{third:#?}");
+    let cause = third.outcomes[0].record.cause.clone().unwrap();
+    assert_eq!(cause.code, "generated_differs");
+    assert_eq!(
+        cause.summary,
+        "z_pin: what is committed is not what it generates (pin.txt: -tool 1 +tool 2); run `provable update z_pin`"
+    );
+    assert_eq!(
+        cause.details["files"],
+        serde_json::json!([{ "path": "pin.txt", "committed": true, "lines": ["-tool 1", "+tool 2"] }])
+    );
+    let waiting = third.outcomes[1].record.cause.clone().unwrap();
+    assert_eq!(waiting.code, "needed_not_passed");
+    assert_eq!(waiting.details["needs"], "z_pin");
+
+    // The gate runs nothing and reads the commit: the pin it holds did pass.
+    *nix.head.borrow_mut() = Some("c0ffee".into());
+    let target = crate::nix::Target {
+        checks: [("test-system".to_owned(), vec!["z_pin".to_owned(), "a_build".to_owned()])].into(),
+        builds: Default::default(),
+    };
+    nix.targets.borrow_mut().insert("main".into(), target);
+    let gate_options = GateOptions {
+        flake: PathBuf::from("."),
+        state: state.path().into(),
+        target: "main".into(),
+        commit: None,
+        cache: Default::default(),
+    };
+    assert!(gate(&nix, &gate_options).unwrap().admission.admitted);
+
+    // `provable update` writes what is generated into the working tree, and nothing when it
+    // is already there.
+    let run_options = RunOptions {
+        flake: tree.path().into(),
+        check: String::new(),
+        command: vec![],
+        state: state.path().into(),
+        cache: options.cache.clone(),
+    };
+    fs::write(tree.path().join("pin.txt"), "tool 1\n").unwrap();
+    let updated = update(&nix, &run_options, &[]).unwrap();
+    assert_eq!(updated.len(), 1);
+    assert_eq!(
+        (updated[0].check.as_str(), &updated[0].files),
+        ("z_pin", &vec![("pin.txt".to_owned(), true)])
+    );
+    assert_eq!(fs::read_to_string(tree.path().join("pin.txt")).unwrap(), "tool 2\n");
+    let again = update(&nix, &run_options, &["z_pin".into()]).unwrap();
+    assert_eq!(again[0].files, [("pin.txt".to_owned(), false)]);
+    let error = update(&nix, &run_options, &["a_build".into()]).unwrap_err();
+    assert!(error.contains("not a check that declares `generates`"), "{error}");
+
+    // Committed as updated: everything passes, the build under a key that holds the new pin.
+    *nix.specs.borrow_mut() = specs(&source("src2", Some("tool 2\n")));
+    let fourth = check(&nix, &options).unwrap();
+    assert_eq!(states(&fourth), both(State::Succeeded, State::Succeeded), "{fourth:#?}");
+    assert_eq!(
+        fourth.outcomes[1].record.output["reuse"]["changed"],
+        serde_json::json!(["inputs"])
+    );
+
+    // A generated file that is not in the inputs, and a command that generates nothing.
+    *nix.specs.borrow_mut() = specs(&source("src3", None));
+    let cause = check(&nix, &options).unwrap().outcomes[0].record.cause.clone().unwrap();
+    assert!(
+        cause.summary.contains("pin.txt is not in its inputs"),
+        "{}",
+        cause.summary
+    );
+    let mut silent = specs(&one);
+    silent[1].command = vec![build.clone()];
+    *nix.specs.borrow_mut() = silent;
+    let cause = check(&nix, &options).unwrap().outcomes[0].record.cause.clone().unwrap();
+    assert_eq!(cause.code, "generated_nothing");
+
+    // A check that needs one the flake does not declare is refused before anything runs.
+    *nix.specs.borrow_mut() = vec![specs(&one).remove(0)];
+    let error = check(&nix, &options).unwrap_err();
+    assert!(error.contains("needs \"z_pin\", which is not declared"), "{error}");
+}
+
+/// A host check takes its tools from the machine: its program may be outside the store, and
+/// it is given the caller's home folder and the system's `PATH`, which the step records.
+/// Without `host`, a program outside the store cannot be keyed; with a shell, it is refused.
+#[test]
+fn a_host_check_runs_a_program_of_the_machine_with_the_callers_home() {
+    let store = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let machine = tempfile::tempdir().unwrap();
+    let src = store.path().join("src");
+    fs::create_dir(&src).unwrap();
+    fs::write(src.join("a.txt"), "one").unwrap();
+    let home = std::env::var("HOME").unwrap();
+    // `cat` is found on the system's PATH; HOME is the caller's, not the scratch folder.
+    let tool = script(
+        machine.path(),
+        "tool",
+        r#"test "$HOME" = "$1" && test "$PATH" = /usr/bin:/bin:/usr/sbin:/sbin && cat a.txt"#,
+    );
+    let on_host = |host: bool| Spec {
+        host,
+        command: vec![tool.clone(), home.clone()],
+        realise: vec![],
+        ..spec("unit", &tool, &src)
+    };
+    let nix = FakeNix::new(store.path(), vec![on_host(true)]);
+    let options = Options {
+        flake: PathBuf::from("."),
+        state: state.path().into(),
+        only: vec![],
+        cache: no_cache(),
+        interrupted: Default::default(),
+    };
+    let report = check(&nix, &options).unwrap();
+    assert_eq!(states(&report), [("unit".into(), State::Succeeded)], "{report:#?}");
+    let record = &report.outcomes[0].record;
+    assert_eq!(
+        record.output["host"],
+        serde_json::json!({ "home": home, "path": "/usr/bin:/bin:/usr/sbin:/sbin" })
+    );
+    let key = record.key.clone().unwrap();
+    let pass: serde_json::Value =
+        serde_json::from_slice(&fs::read(state.path().join(format!("verdicts/{key}.json"))).unwrap()).unwrap();
+    assert_eq!(pass["key_inputs"]["host"], true);
+    assert_eq!(check(&nix, &options).unwrap().outcomes[0].record.state, State::Reused);
+
+    *nix.specs.borrow_mut() = vec![on_host(false)];
+    let cause = check(&nix, &options).unwrap().outcomes[0].record.cause.clone().unwrap();
+    assert_eq!(cause.code, "unkeyable_check");
+    assert!(cause.summary.contains("not a host check"), "{}", cause.summary);
+
+    let shell = ShellRef {
+        path: format!("{}/shell", store.path().display()),
+        drv: "shell.drv".into(),
+    };
+    *nix.specs.borrow_mut() = vec![Spec {
+        shell: Some(shell),
+        ..on_host(true)
+    }];
+    let cause = check(&nix, &options).unwrap().outcomes[0].record.cause.clone().unwrap();
+    assert_eq!(cause.code, "host_refused");
 }

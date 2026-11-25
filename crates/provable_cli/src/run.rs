@@ -264,3 +264,95 @@ pub fn stale_shell(nix: &dyn Nix, loaded: Option<&str>) -> Option<String> {
         )
     })
 }
+
+/// What `provable update` did for one check: each file it generates, by its path in the
+/// flake, and whether the working tree's copy was written.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Updated {
+    pub check: String,
+    pub files: Vec<(String, bool)>,
+}
+
+/// `provable update`: run each check that declares `generates` (those of `only`, or all)
+/// as `provable run` would, and write what it generated into the flake's working tree, at
+/// the same places. A file already the same is left alone. Records nothing: the next
+/// `provable check` judges the tree. This is the one command that writes into a source tree.
+pub fn update(nix: &dyn Nix, options: &RunOptions, only: &[String]) -> Result<Vec<Updated>, String> {
+    use provable_verdict::{Entry, Manifest};
+    let system = nix.system()?;
+    let specs = nix.checks(&options.flake, &system)?;
+    let generating = |name: &str| crate::check::named(&specs, name).is_some_and(|(spec, _)| spec.generates.is_some());
+    let names: Vec<String> = if only.is_empty() {
+        specs
+            .iter()
+            .filter(|spec| spec.generates.is_some())
+            .map(|spec| spec.name.clone())
+            .collect()
+    } else {
+        only.to_vec()
+    };
+    if let Some(name) = names.iter().find(|name| !generating(name)) {
+        return Err(format!("{name:?} is not a check that declares `generates`"));
+    }
+    if names.is_empty() {
+        return Err("no check declares `generates`, so there is nothing to update".into());
+    }
+    let flake = options
+        .flake
+        .canonicalize()
+        .map_err(|e| format!("{}: {e}", options.flake.display()))?;
+    let mut updated = vec![];
+    for name in names {
+        let prepared = prepare_run(
+            nix,
+            &RunOptions {
+                flake: options.flake.clone(),
+                check: name.clone(),
+                command: vec![],
+                cache: options.cache.clone(),
+                state: options.state.clone(),
+            },
+        )?;
+        let kept = format!("its scratch folder is kept at {}", prepared.scratch.display());
+        let status =
+            start(&prepared).map_err(|error| format!("{name}: {} could not be started: {error}", prepared.program))?;
+        if !status.success() {
+            return Err(format!(
+                "{name} ended with {status}, so nothing of it was written; {kept}"
+            ));
+        }
+        let folder = prepared.generated.as_ref().expect("the check declares generates");
+        let made = Manifest::of(folder).map_err(|error| format!("{name}: {}: {error}", folder.display()))?;
+        let mut files = vec![];
+        for (path, entry) in &made.entries {
+            match entry {
+                Entry::Directory => continue,
+                Entry::Link { .. } => {
+                    return Err(format!(
+                        "{name} generated {path}, a symbolic link; it generates files; {kept}"
+                    ));
+                }
+                Entry::File { .. } => {}
+            }
+            let (from, to) = (folder.join(path), flake.join(path));
+            let bytes = fs::read(&from).map_err(|error| format!("{}: {error}", from.display()))?;
+            let written = fs::read(&to).ok().as_deref() != Some(bytes.as_slice());
+            if written {
+                // Written in place, so a committed file keeps its mode.
+                fs::create_dir_all(to.parent().expect("a file in the flake"))
+                    .and_then(|()| fs::write(&to, &bytes))
+                    .map_err(|error| format!("{}: {error}", to.display()))?;
+            }
+            files.push((path.clone(), written));
+        }
+        if files.is_empty() {
+            return Err(format!("{name} generated no file; {kept}"));
+        }
+        let _ = fs::remove_dir_all(&prepared.scratch);
+        if let Some(run) = prepared.scratch.parent() {
+            let _ = fs::remove_dir(run);
+        }
+        updated.push(Updated { check: name, files });
+    }
+    Ok(updated)
+}

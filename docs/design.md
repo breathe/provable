@@ -15,7 +15,7 @@ only once it exists and is tested.
 | **Step** | One unit of work: a name, a kind (build, test, change, read), whom it acts as, and an optional reuse key. Ends in exactly one state. |
 | **State** | `Succeeded`, `Failed`, `Reused`, `Blocked`, `NotStarted`, `Uncertain`. A state that is not a success has a cause holding the original error. |
 | **Run** | Steps run in order or as a graph, sharing one evidence directory. |
-| **Key** | The digest of what a check depends on: the check, its command, the shell it runs in, one store path holding everything it reads, the variable naming its outputs if it declares any, the outputs of other checks it consumes, for a member of a family its item, and the runner contract. |
+| **Key** | The digest of what a check depends on: the check, its command, the shell it runs in, one store path holding everything it reads, the variable naming its outputs if it declares any, the outputs of other checks it consumes, for a member of a family its item, the variable naming what it generates, whether it is a host check, and the runner contract. |
 | **Verdict** | A check's outcome, stored create-only under its key. A stored pass stands in for running the check (`Reused`). |
 | **Explain** | Why a key missed: the nearest earlier pass of the same check, which key field differs, and which files changed since which commit, from records alone. |
 | **Target** | What a promotion changes (main, a deployment, a release channel) and the checks it requires. |
@@ -304,6 +304,9 @@ sets to kept folders, so a miss builds only what changed instead of everything.
 - **The caller's configuration does not reach it.** `HOME` is the scratch folder and the
   environment is the shell's, so `~/.cargo/config.toml`, `~/.gitconfig`, `RUSTFLAGS`,
   `CARGO_HOME`, an inherited `PATH` and the rest never affect a check.
+- **A host check is the declared exception.** `host = true` gives a check the caller's
+  home folder, the system's `PATH`, and a program that may be outside the store (see Host
+  checks and committed generated content).
 - **What stays impure in every mode.** The key covers what a check is given, not what it
   reaches for. A check still sees the network (until No network unless declared is
   built), the filesystem by absolute path (`/usr`, `/etc`, `/bin/sh`), the Nix daemon and
@@ -314,6 +317,49 @@ sets to kept folders, so a miss builds only what changed instead of everything.
 Exit status of `provable check`: 0 when every check `Succeeded` or was `Reused`, 1
 otherwise, 2 when the checks could not be evaluated. `provable run` exits with the
 command's status.
+
+### Host checks and committed generated content
+
+Some builds cannot take their tools from Nix: an app built with a vendor's toolchain, signed
+with credentials the user's home folder holds. Nix still gives such a project an exact
+identity for its source and for what it built, but the key cannot hold the toolchain. Two
+things make that honest rather than hidden.
+
+**A host check** (`host = true`) says so in its key and its record. Its program may be an
+absolute path outside the store; `HOME` is the caller's, since a machine's tools find a
+user's settings and credentials through it; `PATH` is the system's. It declares no shell.
+Its pass means "this source passed on a machine", and the record names the home folder
+and `PATH` it was given.
+
+**Committed generated content** turns what the key cannot see into a file it can. A check
+declares `generates = "GENERATED"` and writes there what it derives: the version of the
+machine's toolchain, test snapshots, generated code, a table made from other files. It
+passes only when each file it wrote equals the committed file at the same place in its
+inputs. So the commit itself states what it expects, the key holds it through the inputs,
+and the gate stays a function of the commit: it runs nothing and observes no machine.
+- When they differ the check fails with `generated_differs`, naming each file and, for a
+  small text file, the lines: `pin: -xcode 15 +xcode 16; run provable update toolchain`.
+- `provable update` runs the same command and writes the files into the working tree. It
+  is the one command that writes into a source tree, and it records nothing.
+- A generator that reads the machine declares `always = true`: its pass is never reused
+  by `provable check`, so every run observes the machine, and a machine that changed is
+  noticed even when every other check is reused. A generator that reads only its inputs
+  (snapshots, generated code) leaves `always` out and is reused like any check.
+- A check that must not run on a machine that differs names the generator in `needs`:
+  when the generator did not pass in this run, it does not start, pass or no pass. Without
+  that, a build could run with another toolchain and record a pass under a key that holds
+  the old pin.
+
+Why a committed pin and not a fact in the key: a key that held an observed fact could
+only be computed by observing, so the gate would have to probe the machine it runs on, or
+accept whatever was recorded. A committed pin costs one command when the machine changes
+and keeps "this commit was proven with this toolchain" a statement about the commit.
+
+Not built: facts recorded as evidence without being pinned (a system build number that
+changes with every update); a writable copy of what a check `consumes`; outputs taken
+from a path inside a kept folder; variables in a command's words. Until the last three, a
+host project still needs a short script per check for its own work. A pin is true of one
+machine at a time: a second machine with another toolchain fails until the pin is updated.
 
 ### No network unless declared (not built yet)
 
@@ -393,8 +439,8 @@ are built; the rest are not.
   check's outputs already have one, named in the pass: it is compared when outputs made
   again differ from the pass's.
 
-A family member's item in the key is the newest schema version (`provable.key.v6`,
-`provable.pass.v6`); a pass of an earlier schema is neither reused nor compared with.
+A family member's item in the key is the newest schema version (`provable.key.v7`,
+`provable.pass.v7`); a pass of an earlier schema is neither reused nor compared with.
 
 ### Checks keyed by what they consume (outputs, consuming and families built; the rest not yet)
 

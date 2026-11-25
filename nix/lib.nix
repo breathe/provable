@@ -12,6 +12,10 @@ let
     "outputs"
     "consumes"
     "each"
+    "needs"
+    "always"
+    "generates"
+    "host"
     "timeout"
   ];
   list = lib.concatStringsSep ", ";
