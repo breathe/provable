@@ -117,7 +117,7 @@ Authorities, checks, targets and deployments are declared in the flake, so they 
 with everything else. The Rust side reads the evaluated catalogue as JSON.
 
 Any project declares its own: provable's flake provides `lib`, Nix helpers for the common
-shapes (`lib.cargo`, a Cargo workspace's `compile` and `tests`) and `lib.check`, which
+shapes (`lib.cargo`, a Cargo workspace's `fmt`, `clippy`, `compile` and `tests`) and `lib.check`, which
 refuses an attribute provable does not know. A project takes provable as a flake input, so
 the version of the tool that judges it is pinned like everything else. provable's own flake
 uses the same helpers. A template, `templates.cargo` (`nix flake init -t`), starts a Cargo

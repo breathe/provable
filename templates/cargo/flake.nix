@@ -31,6 +31,8 @@
           packages = [
             pkgs.cargo
             pkgs.rustc
+            pkgs.rustfmt
+            pkgs.clippy
             pkgs.cargo-nextest
           ];
         };
@@ -45,7 +47,7 @@
         };
       });
 
-      # `compile` and `tests`, sharing one kept target folder. Narrow `src` to what the crates
+      # `fmt`, `clippy`, `compile` and `tests`; those that build share one kept target folder. Narrow `src` to what the crates
       # read (nixpkgs' lib.fileset), so editing a README does not run the tests again.
       provable.checks = forSystems (
         pkgs:
@@ -57,6 +59,8 @@
       );
 
       provable.targets.main.checks = nixpkgs.lib.genAttrs mainSystems (_: [
+        "fmt"
+        "clippy"
         "compile"
         "tests"
       ]);

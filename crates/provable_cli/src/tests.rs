@@ -2270,7 +2270,7 @@ fn real_nix_another_project_declares_its_checks_with_provables_lib() {
     .unwrap();
     fs::write(
         krate.join("src/lib.rs"),
-        "pub fn answer() -> u32 { 42 }\n\n#[test]\nfn it_answers() { assert_eq!(answer(), 42); }\n",
+        "pub fn answer() -> u32 {\n    42\n}\n\n#[test]\nfn it_answers() {\n    assert_eq!(answer(), 42);\n}\n",
     )
     .unwrap();
     let system = NixCli.system().unwrap();
@@ -2284,7 +2284,9 @@ fn real_nix_another_project_declares_its_checks_with_provables_lib() {
     let
       pkgs = nixpkgs.legacyPackages.{system:?};
       plib = import "${{provable}}/lib.nix" {{ lib = nixpkgs.lib; }};
-      shell = pkgs.mkShell {{ packages = [ pkgs.cargo pkgs.rustc pkgs.cargo-nextest ]; }};
+      shell = pkgs.mkShell {{
+        packages = [ pkgs.cargo pkgs.rustc pkgs.rustfmt pkgs.clippy pkgs.cargo-nextest ];
+      }};
     in {{
       provable.checks.{system:?} = plib.cargo {{ inherit pkgs shell; src = ./crate; }};
       misspelt = plib.check {{ command = [ "true" ]; inputs = ./crate; timout = 5; }};
@@ -2311,7 +2313,12 @@ fn real_nix_another_project_declares_its_checks_with_provables_lib() {
     let report = check(&NixCli, &options).unwrap();
     assert_eq!(
         states(&report),
-        [("compile".into(), State::Succeeded), ("tests".into(), State::Succeeded)],
+        [
+            ("clippy".into(), State::Succeeded),
+            ("compile".into(), State::Succeeded),
+            ("fmt".into(), State::Succeeded),
+            ("tests".into(), State::Succeeded)
+        ],
         "{report:#?}"
     );
     // One slot, shared: the tests found the compile's build.
@@ -2434,7 +2441,12 @@ fn real_nix_a_project_from_the_template_is_checked_and_admitted() {
     .unwrap();
     assert_eq!(
         states(&checked),
-        [("compile".into(), State::Succeeded), ("tests".into(), State::Succeeded)],
+        [
+            ("clippy".into(), State::Succeeded),
+            ("compile".into(), State::Succeeded),
+            ("fmt".into(), State::Succeeded),
+            ("tests".into(), State::Succeeded)
+        ],
         "{checked:#?}"
     );
     git(&["add", "-A"]);

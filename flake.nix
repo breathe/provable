@@ -53,8 +53,9 @@
       };
       templates.default = self.templates.cargo;
 
-      # The workspace compiled, then its tests run, in the development shell: two checks, each
-      # with its own time and result, sharing one kept target folder.
+      # The workspace formatted, linted, compiled, then its tests run, in the development shell:
+      # four checks, each with its own time and result, the building ones sharing one kept
+      # target folder.
       provable.checks = forSystems (
         pkgs:
         self.lib.cargo {
@@ -72,10 +73,12 @@
       });
 
       # What a commit of provable must meet before it lands, on the Mac where it runs today:
-      # both checks passed, and the provable command in the binary cache given to the gate.
+      # its checks passed, and the provable command in the binary cache given to the gate.
       # Linux joins once a pass made on a Linux runner can be read here.
       provable.targets.main = {
         checks.aarch64-darwin = [
+          "fmt"
+          "clippy"
           "compile"
           "tests"
         ];

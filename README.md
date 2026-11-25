@@ -43,14 +43,15 @@ The helpers in provable's `lib` declare common shapes; for a Cargo workspace:
       pkgs = nixpkgs.legacyPackages.${system};
     in {
       devShells.${system}.default = pkgs.mkShell {
-        packages = [ pkgs.cargo pkgs.rustc pkgs.cargo-nextest provable.packages.${system}.provable ];
+        packages = [ pkgs.cargo pkgs.rustc pkgs.rustfmt pkgs.clippy pkgs.cargo-nextest
+                     provable.packages.${system}.provable ];
       };
       provable.checks.${system} = provable.lib.cargo {
         inherit pkgs;
         src = ./.;
         shell = self.devShells.${system}.default;
       };
-      provable.targets.main.checks.${system} = [ "compile" "tests" ];
+      provable.targets.main.checks.${system} = [ "fmt" "clippy" "compile" "tests" ];
     };
 }
 ```
@@ -173,10 +174,11 @@ which files changed; every judgement is recorded under `.provable/admissions/`.
 
 ## Development
 
-provable checks itself: the flake declares two checks, `compile` (the workspace built, with
-`cargo nextest run --no-run`) and `tests` (its tests run), each with its own time and result,
-run in the development shell, offline, with the crates in `Cargo.lock` fetched by Nix. They
-share one cache slot, so `tests` finds what `compile` built. Its inputs are only what the Rust
+provable checks itself: the flake declares four checks, `fmt` (`cargo fmt --check`), `clippy`
+(warnings denied), `compile` (the workspace built, with `cargo nextest run --no-run`) and
+`tests` (its tests run), each with its own time and result, run in the development shell,
+offline, with the crates in `Cargo.lock` fetched by Nix. Those that build share one cache
+slot, so `tests` finds what `compile` built. Its inputs are only what the Rust
 workspace reads, so editing this README reuses the last pass and editing a crate does not.
 
 ```bash
