@@ -4,13 +4,15 @@
 //! provable check [--flake DIR] [--state DIR] [--cache DIR] [--cache-budget SIZE] [--cache-slot-limit SIZE] [CHECK ...]
 //! provable run [--flake DIR] [--cache DIR] CHECK [-- COMMAND ...]
 //! provable shell-env [--flake DIR] [--cache DIR] [SHELL]
+//! provable shell [--flake DIR] [--cache DIR] [SHELL] [-- COMMAND ...]
 //! provable build [--flake DIR] [--state DIR] [--binary-cache URL] [--public-key KEY ...] [--signing-key FILE] [ENTRY ...]
 //! provable gate [--flake DIR] [--state DIR] [--rev COMMIT] [--binary-cache URL] [--public-key KEY ...] TARGET
 //! ```
 //!
 //! `check` exits 0 when every check Succeeded or was Reused, 1 when any did not, 2 when the
 //! checks could not be run at all, 130 when it was interrupted. `run` exits with the command's status, or 2 when it could
-//! not start. `shell-env` exits 0, or 2 when the shell cannot be used. `build` exits as
+//! not start. `shell-env` exits 0, or 2 when the shell cannot be used; `shell` exits with its
+//! command's status, or 2 likewise. `build` exits as
 //! `check` does, for its entries. `gate` exits 0 when the commit is admitted, 1 when it is
 //! refused, 2 when it could not be judged.
 
@@ -19,7 +21,9 @@ use provable_cli::cache::{CacheConfig, DEFAULT_SLOT_LIMIT};
 use provable_cli::check::{Options, Report, check};
 use provable_cli::gate::{GateOptions, gate};
 use provable_cli::nix::{CacheOverride, Nix, NixCli};
-use provable_cli::run::{RunOptions, SHELL_VARIABLE, prepare_run, shell_env, stale_shell, start};
+use provable_cli::run::{
+    RunOptions, SHELL_VARIABLE, prepare_run, session, shell_env, stale_shell, start, start_session,
+};
 use std::path::PathBuf;
 
 /// The variable naming this machine's binary cache for `build` and `gate`.
@@ -29,6 +33,7 @@ use std::process::ExitCode;
 const USAGE: &str = "usage: provable check [--flake DIR] [--state DIR] [--cache DIR] [--cache-budget SIZE] [--cache-slot-limit SIZE] [CHECK ...]
        provable run [--flake DIR] [--cache DIR] CHECK [-- COMMAND ...]
        provable shell-env [--flake DIR] [--cache DIR] [SHELL]
+       provable shell [--flake DIR] [--cache DIR] [SHELL] [-- COMMAND ...]
        provable build [--flake DIR] [--state DIR] [--binary-cache URL] [--public-key KEY ...] [--signing-key FILE] [ENTRY ...]
        provable gate [--flake DIR] [--state DIR] [--rev COMMIT] [--binary-cache URL] [--public-key KEY ...] TARGET
        provable --help";
@@ -43,11 +48,18 @@ enum Request {
         attribute: Option<String>,
         cache: PathBuf,
     },
+    Shell {
+        flake: PathBuf,
+        attribute: Option<String>,
+        cache: PathBuf,
+        /// The command to start; the caller's own shell when empty.
+        command: Vec<String>,
+    },
 }
 
 fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
     let command = match args.next() {
-        Some(c) if matches!(c.as_str(), "check" | "build" | "gate" | "run" | "shell-env") => c,
+        Some(c) if matches!(c.as_str(), "check" | "build" | "gate" | "run" | "shell-env" | "shell") => c,
         Some(c) if c == "-h" || c == "--help" => return Err(USAGE.into()),
         None => return Err(USAGE.into()),
         Some(other) => return Err(format!("unknown command {other:?}\n{USAGE}")),
@@ -72,7 +84,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
                 .public_keys
                 .push(args.next().ok_or("--public-key needs a key, name:base64")?),
             "--rev" if command == "gate" => rev = Some(args.next().ok_or("--rev needs a commit")?),
-            "--cache" if matches!(command.as_str(), "check" | "run" | "shell-env") => {
+            "--cache" if matches!(command.as_str(), "check" | "run" | "shell-env" | "shell") => {
                 cache_root = Some(PathBuf::from(args.next().ok_or("--cache needs a directory")?))
             }
             "--cache-budget" if command == "check" => {
@@ -81,7 +93,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
             "--cache-slot-limit" if command == "check" => {
                 slot_limit = size(&args.next().ok_or("--cache-slot-limit needs a size")?)?
             }
-            "--" if command == "run" => {
+            "--" if command == "run" || command == "shell" => {
                 rest = args.by_ref().collect();
                 if rest.is_empty() {
                     return Err(format!("-- needs a command\n{USAGE}"));
@@ -146,7 +158,13 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
             })),
             Err(_) => Err(format!("provable run takes one check\n{USAGE}")),
         },
-        _ if words.len() > 1 => Err(format!("provable shell-env takes at most one shell\n{USAGE}")),
+        _ if words.len() > 1 => Err(format!("provable {command} takes at most one shell\n{USAGE}")),
+        "shell" => Ok(Request::Shell {
+            flake,
+            attribute: words.pop(),
+            cache: cache.root,
+            command: rest,
+        }),
         _ => Ok(Request::ShellEnv {
             flake,
             attribute: words.pop(),
@@ -385,5 +403,39 @@ fn main() -> ExitCode {
                 ExitCode::from(2)
             }
         },
+        Request::Shell {
+            flake,
+            attribute,
+            cache,
+            mut command,
+        } => {
+            let session = match session(&NixCli, &flake, attribute.as_deref(), &cache) {
+                Ok(session) => session,
+                Err(message) => {
+                    eprintln!("provable shell: {message}");
+                    return ExitCode::from(2);
+                }
+            };
+            if command.is_empty() {
+                // The caller's own interactive shell, as the system names it.
+                command.push(
+                    std::env::var("SHELL")
+                        .ok()
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or("/bin/sh".into()),
+                );
+            }
+            match start_session(&session, &command) {
+                Ok(status) => {
+                    use std::os::unix::process::ExitStatusExt;
+                    let code = status.code().or(status.signal().map(|s| 128 + s)).unwrap_or(1);
+                    ExitCode::from(u8::try_from(code).unwrap_or(1))
+                }
+                Err(error) => {
+                    eprintln!("provable shell: {} could not be started: {error}", command[0]);
+                    ExitCode::from(2)
+                }
+            }
+        }
     }
 }

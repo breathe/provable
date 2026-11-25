@@ -48,6 +48,15 @@ holds the shell's environment by a garbage-collection root under `--cache` (as f
 status: 0, or 2 when the shell cannot be evaluated, has a `shellHook`, or cannot be held by its
 root.
 
+### `provable shell [--flake DIR] [--cache DIR] [SHELL] [-- COMMAND ...]`
+
+Starts `COMMAND` in the current directory with the variables `shell-env` prints, set over
+the caller's own environment, the terminal attached: a development shell without `nix
+develop`, built by the rule a check's environment uses. Without a command it starts the
+caller's own shell (`SHELL`, else `/bin/sh`). `SHELL` (the attribute), `--flake` and `--cache`
+are as for `shell-env`. It records nothing. Exit status: the command's (128 plus the signal
+when a signal ended it), or 2 when the shell cannot be used or the command cannot start.
+
 ### `provable build [--flake DIR] [--state DIR] [--binary-cache URL] [--public-key KEY ...] [--signing-key FILE] [ENTRY ...]`
 
 Builds the flake's `provable.builds.<system>` entries in name order, one recorded step

@@ -730,6 +730,32 @@ fn shell_env_exports_the_shell_and_run_reproduces_a_check() {
         "{lines}"
     );
     assert!(home.is_dir());
+    // `provable shell` starts a command with the same variables, over the caller's own.
+    let session = crate::run::session(&nix, flake.path(), None, cache.path()).unwrap();
+    assert_eq!(session.exports(), lines);
+    let mut command = std::process::Command::new("/bin/sh");
+    command
+        .args([
+            "-c",
+            "echo \"$GREETING|$CARGO_HOME|$PATH|$NIX_BUILD_TOP|$KEPT|$PROVABLE_SHELL\"",
+        ])
+        .env_clear()
+        .env("KEPT", "mine");
+    session.apply(&mut command, |name| match name {
+        "PATH" => Some("/caller/bin".into()),
+        "TMPDIR" => Some("/caller/tmp".into()),
+        _ => None,
+    });
+    let printed = String::from_utf8(command.output().unwrap().stdout).unwrap();
+    assert_eq!(
+        printed,
+        format!(
+            "it's|{}|{}:/caller/bin|/caller/tmp|mine|{} {from}\n",
+            home.display(),
+            bin.display(),
+            shell.path
+        )
+    );
     for refused in ["HOME", "GREETING", "lower"] {
         *nix.homes.borrow_mut() = vec![refused.into()];
         let error = shell_env(&nix, flake.path(), None, cache.path()).unwrap_err();
@@ -794,7 +820,7 @@ fn shell_env_exports_the_shell_and_run_reproduces_a_check() {
         .map(|e| e.unwrap().file_name().into_string().unwrap())
         .filter(|name| name.ends_with("-link"))
         .collect();
-    assert_eq!(generations, ["shell-2-link"]);
+    assert_eq!(generations.len(), 1, "{generations:?}");
     assert!(collect(store.path(), cache.path()).contains(&"env-shell.drv".to_owned()));
     assert!(store.path().join("env-shell2.drv").exists());
     nix.shells

@@ -1,6 +1,6 @@
-//! `provable run` and `provable shell-env`: a check's environment and a development shell's
-//! variables, for a person or an agent working by hand. Neither records anything; a pass
-//! counts only from `provable check`.
+//! `provable run`, `provable shell-env` and `provable shell`: a check's environment and a
+//! development shell's variables, for a person or an agent working by hand. None records
+//! anything; a pass counts only from `provable check`.
 
 use crate::check::{Prepared, prepare};
 use crate::nix::{Nix, ShellRef};
@@ -82,14 +82,58 @@ pub fn default_shell(system: &str) -> String {
     format!("devShells.{system}.default")
 }
 
-/// `export` lines for the shell at `attribute` of `flake` (the default shell when `None`),
-/// then each tool home the flake declares (`provable.homes`) set to a folder of the session's
-/// own, ending with `PROVABLE_SHELL`, which lets a later command see the session's shell is
-/// stale.
+/// A development shell loaded for a session: the shell's variables, the session's tool
+/// homes, and the shell it came from. `provable shell-env` prints it and `provable shell`
+/// starts a command with it, so both give one environment.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Session {
+    shell: ShellEnv,
+    /// Each tool home the flake declares (`provable.homes`) and its folder.
+    homes: Vec<(String, PathBuf)>,
+    /// The value of `PROVABLE_SHELL`.
+    loaded: String,
+}
+
+impl Session {
+    /// `export` lines for a POSIX shell: the shell's variables with `PATH` put before the
+    /// caller's, each tool home, then `PROVABLE_SHELL`, which lets a later command see the
+    /// session's shell is stale.
+    pub fn exports(&self) -> String {
+        let mut lines = self.shell.exports();
+        for (variable, home) in &self.homes {
+            lines.push_str(&format!("export {variable}={}\n", quote(&home.display().to_string())));
+        }
+        lines.push_str(&format!("export {SHELL_VARIABLE}={}\n", quote(&self.loaded)));
+        lines
+    }
+
+    /// The same variables set on `command`, over the environment it inherits from `caller`
+    /// (a lookup of the caller's variables).
+    pub fn apply(&self, command: &mut Command, caller: impl Fn(&str) -> Option<String>) {
+        for (name, value) in &self.shell.variables {
+            match caller("PATH").filter(|path| name == "PATH" && !path.is_empty()) {
+                Some(path) => command.env(name, format!("{value}:{path}")),
+                None => command.env(name, value),
+            };
+        }
+        // As `ShellEnv::exports` gives it: the caller's own, else its temporary folder.
+        let top = caller("NIX_BUILD_TOP")
+            .or_else(|| caller("TMPDIR"))
+            .filter(|dir| !dir.is_empty())
+            .unwrap_or_else(|| "/tmp".into());
+        command.env("NIX_BUILD_TOP", top);
+        for (variable, home) in &self.homes {
+            command.env(variable, home);
+        }
+        command.env(SHELL_VARIABLE, &self.loaded);
+    }
+}
+
+/// The shell at `attribute` of `flake` (the default shell when `None`) loaded for a session.
 /// The shell's whole environment is first held by a root under `cache`, so a garbage
-/// collection cannot take the tools from a session using it. A shell that cannot be held is
-/// an error.
-pub fn shell_env(nix: &dyn Nix, flake: &Path, attribute: Option<&str>, cache: &Path) -> Result<String, String> {
+/// collection cannot take the tools from a session using it; a shell that cannot be held is
+/// an error. Each tool home is a folder in that root.
+pub fn session(nix: &dyn Nix, flake: &Path, attribute: Option<&str>, cache: &Path) -> Result<Session, String> {
     let attribute = match attribute {
         Some(attribute) => attribute.to_owned(),
         None => default_shell(&nix.system()?),
@@ -105,9 +149,9 @@ pub fn shell_env(nix: &dyn Nix, flake: &Path, attribute: Option<&str>, cache: &P
         crate::roots::DevEnvError::Unreadable(error) => error,
     })?;
     let env = ShellEnv::from_dev_env(&json).map_err(|e| e.to_string())?;
-    let mut lines = env.exports();
-    // Tool homes: each declared variable names a folder of the session's own, beside the
-    // shell's root, so a tool reads nothing from the caller's home through it.
+    // Tool homes: each declared variable names a folder of the session's own, in the shell's
+    // root, so a tool reads nothing from the caller's home through it.
+    let mut homes = vec![];
     for variable in nix.homes(&flake)? {
         if !crate::check::settable(&variable) || env.variables.contains_key(&variable) {
             return Err(format!(
@@ -117,11 +161,28 @@ pub fn shell_env(nix: &dyn Nix, flake: &Path, attribute: Option<&str>, cache: &P
         }
         let home = root.join(HOMES).join(&variable);
         fs::create_dir_all(&home).map_err(|e| format!("{}: {e}", home.display()))?;
-        lines.push_str(&format!("export {variable}={}\n", quote(&home.display().to_string())));
+        homes.push((variable, home));
     }
-    let loaded = format!("{} {}#{attribute}", shell.path, flake.display());
-    lines.push_str(&format!("export {SHELL_VARIABLE}={}\n", quote(&loaded)));
-    Ok(lines)
+    Ok(Session {
+        loaded: format!("{} {}#{attribute}", shell.path, flake.display()),
+        shell: env,
+        homes,
+    })
+}
+
+/// What `provable shell-env` prints: [`Session::exports`].
+pub fn shell_env(nix: &dyn Nix, flake: &Path, attribute: Option<&str>, cache: &Path) -> Result<String, String> {
+    session(nix, flake, attribute, cache).map(|session| session.exports())
+}
+
+/// Start `command` (a program and its arguments) in the current directory with `session`'s
+/// variables over the caller's own, the terminal attached, and wait for it.
+pub fn start_session(session: &Session, command: &[String]) -> std::io::Result<std::process::ExitStatus> {
+    let (program, arguments) = command.split_first().expect("a command has a program");
+    let mut child = Command::new(program);
+    child.args(arguments);
+    session.apply(&mut child, |name| std::env::var(name).ok());
+    child.status()
 }
 
 /// A warning when the shell `loaded` names (the value of `PROVABLE_SHELL`) is not what its

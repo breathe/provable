@@ -40,7 +40,7 @@ only once it exists and is tested.
 | `provable-verdict` | Keys, the verdict store, targets, the gate, explain. | Keys, passes, explain; targets and the gate are in `provable-cli` (`provable gate`) |
 | `provable-build` | Catalogue entries built at a commit, pushed to a binary cache and read back; build records; locks. | First slice, in `provable-cli` (`provable build`): entries, revision check, local cache, read-back, lock |
 | `provable-promote` | `land`, `check`, `deploy`, `qualify`, `publish`; switching through a plugin. | Planned |
-| `provable-cli` | The one `provable` binary. | `check`, `run`, `shell-env`, `build`, `gate` |
+| `provable-cli` | The one `provable` binary. | `check`, `run`, `shell-env`, `shell`, `build`, `gate` |
 
 Later, designed for now so they need no record changes:
 - `provable-graph`: steps as a dependency graph with a parallelism bound. Until it has a
@@ -207,6 +207,13 @@ variables once, `provable.homes = [ "CARGO_HOME" ];`, and `shell-env` sets each 
 of its own in the shell's root, so the session's tool sees nothing of the caller's. `nix
 develop` cannot do this (it is Nix's command, and a shell hook is refused), so it stays
 the unprotected convenience. Not built yet: these folders count toward no budget.
+
+`provable shell [--flake DIR] [--cache DIR] [SHELL] [-- COMMAND ...]` starts the caller's
+own shell, or a command, with exactly what `shell-env` prints, over the caller's
+environment: one rule builds the check's environment, an agent's session and a person's
+shell, so "works in my shell, fails as a check" has fewer causes. Not built yet: loading
+it on entering a directory and reloading when the flake changes (what direnv does); until
+then an `.envrc` may evaluate `shell-env`'s output.
 
 [docs/reference.md](reference.md) catalogues every option, environment variable, flake
 attribute and file. provable sets and reads as few variables as it can and has no
