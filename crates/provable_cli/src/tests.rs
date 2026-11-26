@@ -1155,7 +1155,15 @@ fn a_cached_check_keeps_its_tree_and_folder_and_the_budget_evicts_old_slots() {
     assert_eq!(states(&first), [("unit".into(), State::Succeeded)], "{first:#?}");
     let record = &first.outcomes[0].record;
     let slot = PathBuf::from(record.output["cache"]["slot"].as_str().unwrap());
-    assert_eq!(slot, cache_root.path().join("unit-no_shell"));
+    // One slot for the check, its shell and the checkout it ran from.
+    let here = PathBuf::from(".").canonicalize().unwrap();
+    assert_eq!(slot, Slot::folder(&options.cache, "unit", None, &here));
+    assert_eq!(
+        fs::read_to_string(slot.join("checkout")).unwrap(),
+        here.to_str().unwrap()
+    );
+    let elsewhere = Slot::folder(&options.cache, "unit", None, Path::new("/another/checkout"));
+    assert_ne!(slot, elsewhere);
     assert_eq!(PathBuf::from(&record.processes[0].directory), slot.join("tree"));
     // Each part of the step is timed, in the order it ran, and the run's evaluation is named.
     assert_eq!(
@@ -1187,11 +1195,11 @@ fn a_cached_check_keeps_its_tree_and_folder_and_the_budget_evicts_old_slots() {
     );
 
     // A second holder waits for the first.
-    let held = Slot::open(&options.cache, "unit", None).unwrap();
-    let config = options.cache.clone();
+    let held = Slot::open(&options.cache, "unit", None, &here).unwrap();
+    let (config, checkout) = (options.cache.clone(), here.clone());
     let waited = std::thread::spawn(move || {
         let started = std::time::Instant::now();
-        drop(Slot::open(&config, "unit", None).unwrap());
+        drop(Slot::open(&config, "unit", None, &checkout).unwrap());
         started.elapsed()
     });
     std::thread::sleep(std::time::Duration::from_millis(300));
@@ -1199,7 +1207,7 @@ fn a_cached_check_keeps_its_tree_and_folder_and_the_budget_evicts_old_slots() {
     assert!(waited.join().unwrap() >= std::time::Duration::from_millis(250));
 
     // Over budget: another check's run evicts the older slot, not a busy one, not its own.
-    let busy = Slot::open(&options.cache, "busy", None).unwrap();
+    let busy = Slot::open(&options.cache, "busy", None, &here).unwrap();
     fs::write(busy.dir.join("cache/big"), vec![0u8; 4096]).unwrap();
     options.cache.budget = Some(1);
     *nix.specs.borrow_mut() = vec![cached("other", &src1)];
@@ -1208,7 +1216,7 @@ fn a_cached_check_keeps_its_tree_and_folder_and_the_budget_evicts_old_slots() {
     assert_eq!(evicted.len(), 1, "{evicted:?}");
     assert_eq!(evicted[0]["slot"], slot.to_str().unwrap());
     assert!(!slot.exists() && busy.dir.exists());
-    assert!(cache_root.path().join("other-no_shell").exists());
+    assert!(Slot::folder(&options.cache, "other", None, &here).exists());
 
     // A variable provable sets itself cannot be a cache.
     *nix.specs.borrow_mut() = vec![Spec {
@@ -2182,7 +2190,9 @@ fn checks_naming_one_cache_slot_share_its_folders() {
         [("a_make".into(), State::Succeeded), ("b_use".into(), State::Succeeded)],
         "{report:#?}"
     );
-    assert!(cache_root.path().join("work-no_shell/cache/OUT/artifact").is_file());
+    let here = PathBuf::from(".").canonicalize().unwrap();
+    let work = crate::cache::Slot::folder(&options.cache, "work", None, &here);
+    assert!(work.join("cache/OUT/artifact").is_file());
 
     // Without the shared slot, the second check has its own empty folder and fails.
     *nix.specs.borrow_mut() = vec![shared("c_use", &use_it, None)];
@@ -2253,12 +2263,22 @@ fn unused_slots_expire_and_a_slot_over_its_limit_is_emptied() {
         .unwrap()
         .set_modified(std::time::SystemTime::now() - eight_days)
         .unwrap();
+    // A slot whose checkout is gone goes at once, however recently it was used: removing a
+    // worktree frees its build folder.
+    let worktree = tempfile::tempdir().unwrap();
+    let orphan = crate::cache::Slot::open(&options.cache, "unit", None, worktree.path())
+        .unwrap()
+        .dir
+        .clone();
+    drop(worktree);
     let first = check(&nix, &options).unwrap();
     assert_eq!(states(&first), [("unit".into(), State::Succeeded)], "{first:#?}");
     let cache = &first.outcomes[0].record.output["cache"];
-    assert_eq!(cache["evicted"][0]["reason"], "unused", "{cache}");
-    assert_eq!(cache["evicted"][0]["slot"], old.display().to_string().as_str());
-    assert!(!old.exists());
+    assert_eq!(cache["evicted"][0]["reason"], "checkout_gone", "{cache}");
+    assert_eq!(cache["evicted"][0]["slot"], orphan.display().to_string().as_str());
+    assert_eq!(cache["evicted"][1]["reason"], "unused", "{cache}");
+    assert_eq!(cache["evicted"][1]["slot"], old.display().to_string().as_str());
+    assert!(!old.exists() && !orphan.exists());
     let budget = cache["budget"].as_u64().unwrap();
     assert!(budget > 0 && budget <= crate::cache::DEFAULT_BUDGET, "{budget}");
 

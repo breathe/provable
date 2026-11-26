@@ -381,6 +381,7 @@ pub fn check(nix: &dyn Nix, options: &Options) -> Result<Report, String> {
                 &store,
                 &options.cache,
                 &options.interrupted,
+                &flake_dir,
                 &check_root(&options.cache.root, &flake_dir, &family.name),
                 &outputs_root(&options.cache.root, &flake_dir, &spec.name),
                 demanded.contains(&spec.name),
@@ -462,6 +463,7 @@ fn one(
     store: &DirectoryStore,
     cache: &CacheConfig,
     interrupted: &AtomicBool,
+    flake: &Path,
     root: &Path,
     outputs_root: &Path,
     demanded: bool,
@@ -722,6 +724,7 @@ fn one(
         member.as_ref(),
         &scratch,
         cache,
+        flake,
         root,
         phases,
     ) {
@@ -1253,6 +1256,7 @@ pub fn realise(nix: &dyn Nix, spec: &Spec, phases: &mut Phases) -> Result<(), Re
 
 /// Take `spec`'s shell's variables, find `command`'s program and copy the inputs into
 /// `scratch`, which must not exist yet. What the spec names is already built ([`realise`]).
+/// `flake` is the checkout the check runs from, which its kept slot belongs to.
 /// Each variable of `consumed` is set to the store path of those outputs, and a member's
 /// variable to a copy of its item, alone in a folder of the scratch folder.
 #[allow(clippy::too_many_arguments)]
@@ -1264,6 +1268,7 @@ pub fn prepare(
     member: Option<&Member>,
     scratch: &Path,
     cache: &CacheConfig,
+    flake: &Path,
     root: &Path,
     phases: &mut Phases,
 ) -> Result<Prepared, Refused> {
@@ -1465,7 +1470,7 @@ pub fn prepare(
         let kept = (|| -> std::io::Result<(PathBuf, Kept)> {
             // Opening waits for the slot's lock, so a wait shows here.
             let slot = phases.time("slot", || {
-                Slot::open(cache, spec.cache_slot.as_deref().unwrap_or(name), shell_path)
+                Slot::open(cache, spec.cache_slot.as_deref().unwrap_or(name), shell_path, flake)
             })?;
             for variable in &spec.cache {
                 environment.insert(variable.clone(), slot.cache(variable)?.display().to_string());

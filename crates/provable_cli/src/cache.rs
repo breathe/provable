@@ -1,12 +1,14 @@
 //! Kept folders that make a check's next miss faster and never change its result.
 //!
 //! A check that declares `cache` variables gets a [`Slot`] under the cache root, split by the
-//! check's name and its shell's store path. The slot holds one kept folder per variable and
+//! check's name, its shell's store path and the checkout it runs from. The slot holds one kept folder per variable and
 //! a kept source tree, which [`sync_tree`] brings to the current inputs by writing only what
 //! differs, so tools that compare file times rebuild only what changed. A slot is locked
 //! while in use.
 //!
-//! Three rules keep the cache folder predictable, each recorded where it acts:
+//! Four rules keep the cache folder predictable, each recorded where it acts:
+//! - a slot whose checkout no longer exists is removed ([`evict`], reason `checkout_gone`),
+//!   so removing a worktree frees its build folder;
 //! - a slot unused for [`SLOT_TTL`] is removed ([`evict`], reason `unused`);
 //! - a slot larger than its limit is emptied when next opened, so one long-lived build folder
 //!   cannot grow without end ([`Slot::open`], `reset`);
@@ -73,6 +75,8 @@ const LOCK: &str = "lock";
 const USED: &str = "used";
 const TREE: &str = "tree";
 const CACHES: &str = "cache";
+/// The file naming the checkout a slot belongs to.
+const CHECKOUT: &str = "checkout";
 
 /// One check's kept folders, locked for as long as this value lives.
 #[derive(Debug)]
@@ -84,17 +88,26 @@ pub struct Slot {
 }
 
 impl Slot {
-    /// The slot of `check` in `shell` (a store path, or none), created if missing. Waits for
-    /// another holder to let it go, empties it if it holds more than the limit, then marks
-    /// it used now.
-    pub fn open(config: &CacheConfig, check: &str, shell: Option<&str>) -> io::Result<Slot> {
+    /// The folder of the slot `check` in `shell` (a store path, or none) for the checkout
+    /// `flake`: named by the three, so two checkouts, or two projects that give a slot the
+    /// same name, never share a build folder.
+    pub fn folder(config: &CacheConfig, check: &str, shell: Option<&str>, flake: &Path) -> PathBuf {
         // The store path's hash part names the shell; a shell-less check has its own slot.
         let shell = shell
             .and_then(|p| Path::new(p).file_name())
             .and_then(|n| n.to_str())
             .and_then(|n| n.split('-').next())
             .unwrap_or("no_shell");
-        let dir = config.root.join(format!("{check}-{shell}"));
+        let checkout = crate::roots::digest(&flake.display().to_string());
+        config.root.join(format!("{check}-{shell}-{checkout}"))
+    }
+
+    /// The slot of `check` in `shell` for the checkout `flake` ([`Slot::folder`]), created
+    /// if missing. Waits for another holder to let it go, empties it if it holds more than
+    /// the limit, then marks it used now and names its checkout, so that it can be removed
+    /// when the checkout is.
+    pub fn open(config: &CacheConfig, check: &str, shell: Option<&str>, flake: &Path) -> io::Result<Slot> {
+        let dir = Slot::folder(config, check, shell, flake);
         fs::create_dir_all(dir.join(CACHES))?;
         let lock = File::options()
             .create(true)
@@ -116,6 +129,7 @@ impl Slot {
             None
         };
         fs::write(dir.join(USED), provable_steps::timestamp(SystemTime::now()))?;
+        fs::write(dir.join(CHECKOUT), flake.display().to_string())?;
         Ok(Slot {
             dir,
             reset,
@@ -235,7 +249,7 @@ pub struct Eviction {
     pub slot: String,
     pub bytes: u64,
     pub last_used: String,
-    /// `unused` or `budget`.
+    /// `checkout_gone`, `unused` or `budget`.
     pub reason: &'static str,
 }
 
@@ -265,8 +279,8 @@ pub(crate) fn size(path: &Path) -> u64 {
     }
 }
 
-/// Remove whole slots under `config.root`: first those unused for [`SLOT_TTL`], then the least
-/// recently used until what it holds fits the budget. A slot another run holds is never
+/// Remove whole slots under `config.root`: first those whose checkout is gone, then those
+/// unused for [`SLOT_TTL`], then the least recently used until what it holds fits the budget. A slot another run holds is never
 /// removed, and nor is `keep`. `beside` is what else counts toward the budget: the outputs
 /// checks hold in the Nix store.
 pub fn evict(config: &CacheConfig, keep: &Path, beside: u64) -> io::Result<Vec<Eviction>> {
@@ -287,14 +301,18 @@ pub fn evict(config: &CacheConfig, keep: &Path, beside: u64) -> io::Result<Vec<E
             .ok()
             .and_then(|modified| now.duration_since(modified).ok())
             .is_some_and(|age| age > SLOT_TTL);
-        slots.push((last_used, dir, bytes, unused));
+        // A slot belongs to one checkout; once that folder is gone nothing will use it.
+        let gone = fs::read_to_string(dir.join(CHECKOUT)).is_ok_and(|checkout| !Path::new(&checkout).exists());
+        slots.push((last_used, dir, bytes, unused, gone));
     }
     slots.sort();
     let mut evicted = vec![];
-    // Unused for too long first, whatever the size; then oldest first while over budget.
-    for pass in ["unused", "budget"] {
-        for (last_used, dir, bytes, unused) in &slots {
+    // Those of no checkout first, then unused for too long, whatever the size; then oldest
+    // first while over budget.
+    for pass in ["checkout_gone", "unused", "budget"] {
+        for (last_used, dir, bytes, unused, gone) in &slots {
             let wanted = match pass {
+                "checkout_gone" => *gone,
                 "unused" => *unused,
                 _ => total > budget,
             };

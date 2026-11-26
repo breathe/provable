@@ -116,6 +116,7 @@ pub fn prepare_run(nix: &dyn Nix, options: &RunOptions) -> Result<Prepared, Stri
                 member.as_ref(),
                 &scratch,
                 &options.cache,
+                &flake,
                 &root,
                 &mut phases,
             )

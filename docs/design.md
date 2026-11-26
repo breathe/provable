@@ -269,19 +269,30 @@ A check may declare `cache = [ "CARGO_TARGET_DIR" ];`: environment variables tha
 sets to kept folders, so a miss builds only what changed instead of everything.
 
 - **Slots.** Each check has a slot under the cache root (`$XDG_CACHE_HOME/provable`, else
-  `~/.cache/provable`, or `--cache DIR`), split by the check's name and its shell's store
-  path, so a toolchain change starts an empty slot rather than mixing builds. A slot holds
-  one kept folder per declared variable and a kept source tree. Checks that declare the
-  same `cacheSlot` share one, so one can build what the next uses: provable's own `compile`
-  and `tests` do, and so report the compile and the tests apart without compiling twice.
+  `~/.cache/provable`, or `--cache DIR`), split by the check's name, its shell's store
+  path and the checkout it runs from (the flake's folder). A toolchain change starts an
+  empty slot rather than mixing builds. Two checkouts of one project each have their own,
+  so two agents in two worktrees build at the same time, neither waiting for the other's
+  lock nor rebuilding what differs between their trees; and two projects that give a slot
+  the same name never share a build folder. A slot holds one kept folder per declared
+  variable and a kept source tree. Checks of one checkout that declare the same
+  `cacheSlot` share one, so one can build what the next uses: provable's own `compile` and
+  `tests` do, and so report the compile and the tests apart without compiling twice.
+  What Nix provides is shared by every checkout all the same: the shell and vendored
+  sources are store paths. What the build tool compiles is not, so a new checkout's first
+  build compiles its dependencies once.
 - **The kept tree** is the working directory in place of a fresh copy. Before each run it
   is brought to the current inputs by writing only the files whose bytes or mode differ and
   removing what the inputs no longer hold; unchanged files keep their times. Build tools
   that decide by file times (Cargo among them) then rebuild only what changed.
 - **A lock.** A run holds its slot's lock from the sync to the end of the command; a second
   run of the same slot waits.
-- **Three rules, each predictable from the record.** A slot is never one in use when
+- **Four rules, each predictable from the record.** A slot is never one in use when
   removed, and each removal or reset is in the step record's `output.cache`:
+  - *Its checkout is gone.* A slot names the checkout it belongs to. After each check, a
+    slot whose checkout's folder no longer exists is removed (`evicted`, reason
+    `checkout_gone`), so removing a worktree frees its build folder without a wait. A
+    checkout that is moved or renamed is a new one, and starts an empty slot.
   - *Unused.* After each check, a slot unused for 7 days is removed, however small the
     folder is (`evicted`, reason `unused`). Slots a toolchain change or a renamed check left
     behind go on a known schedule.

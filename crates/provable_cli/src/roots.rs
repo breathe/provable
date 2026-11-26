@@ -174,9 +174,13 @@ pub fn expire(nix: &dyn Nix, cache: &Path, now: SystemTime) -> io::Result<Vec<Ex
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(vec![]),
         Err(error) => return Err(error),
     };
+    // In name order, so what a step records does not depend on how the folder lists.
+    let mut roots = entries
+        .map(|entry| entry.map(|entry| entry.path()))
+        .collect::<io::Result<Vec<_>>>()?;
+    roots.sort();
     let mut expired = vec![];
-    for entry in entries {
-        let root = entry?.path();
+    for root in roots {
         let Ok(modified) = fs::metadata(root.join(USED)).and_then(|m| m.modified()) else {
             continue;
         };
