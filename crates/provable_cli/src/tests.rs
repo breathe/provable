@@ -4283,6 +4283,19 @@ fn generated_content_must_be_what_is_committed_and_update_writes_it() {
         "ran: it runs every time (always)"
     );
 
+    // Naming a check alone brings the checks it needs with it.
+    let alone = Options {
+        only: vec!["a_build".into()],
+        flake: options.flake.clone(),
+        state: options.state.clone(),
+        cache: options.cache.clone(),
+        interrupted: Default::default(),
+    };
+    assert_eq!(
+        states(&check(&nix, &alone).unwrap()),
+        both(State::Succeeded, State::Reused)
+    );
+
     // The machine changes: the check fails, names the lines and the command that fixes it,
     // and the check that needs it does not start, though it has a pass.
     fs::write(&fact, "2\n").unwrap();

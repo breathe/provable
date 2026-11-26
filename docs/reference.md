@@ -27,7 +27,7 @@ is made from (`each`), one recorded step each, reusing stored passes. A check th
 | `--cache DIR` | `$XDG_CACHE_HOME/provable`, else `$HOME/.cache/provable` | Where checks that declare `cache` keep their slots, and where garbage-collection roots are kept (`roots/`, outside the budget). |
 | `--cache-budget SIZE` | the smaller of `20G` and a quarter of the free space on the cache's volume | The most the slots and the outputs checks hold in the Nix store may take together. When it is passed, the least recently used outputs of other checks are deleted first (`output.outputs.evicted`), then the least recently used slots; bytes, or a number with `K`, `M`, `G` or `T` (powers of 1024). |
 | `--cache-slot-limit SIZE` | `8G` | The most one slot may hold; a slot over it is emptied before its next run. A size as for `--cache-budget`. |
-| `CHECK ...` | all | Only these checks, and the checks whose outputs they consume. A family's name is all its members; `<check>.<item>` is one member. A check named here makes the outputs of its pass again when the store no longer has them. An unknown name is refused; an item the producer's outputs do not hold is a failed step (`no_such_item`). |
+| `CHECK ...` | all | Only these checks, and the checks whose outputs they consume or that they need. A family's name is all its members; `<check>.<item>` is one member. A check named here makes the outputs of its pass again when the store no longer has them. An unknown name is refused; an item the producer's outputs do not hold is a failed step (`no_such_item`). |
 
 Exit status: 0 when every check `Succeeded` or was `Reused`, 1 when any did not, 2 when the
 checks could not be evaluated, or name outputs to consume that no check makes, or the options are wrong, 130 when interrupted.
