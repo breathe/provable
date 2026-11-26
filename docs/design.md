@@ -315,9 +315,21 @@ sets to kept folders, so a miss builds only what changed instead of everything.
 - **The caller's configuration does not reach it.** `HOME` is the scratch folder and the
   environment is the shell's, so `~/.cargo/config.toml`, `~/.gitconfig`, `RUSTFLAGS`,
   `CARGO_HOME`, an inherited `PATH` and the rest never affect a check.
+- **It changes nothing outside its own folders.** A check writes only in its scratch
+  folder and the kept folders of its slot, and signals only the processes it started, so
+  it cannot change the checkout it runs from, the caller's home folder or another
+  process. On macOS its command starts under a sandbox profile that denies every other
+  write and signal (measured: 8 ms a check). Where provable itself runs in a sandbox that
+  forbids applying another (an agent's session), the check runs under that one instead.
+  The step records which (`output.confined`: `provable`, `inherited`, or `none`). Not
+  built on Linux, where the record says `none`. Reads, the network and starting programs
+  are not confined, so a check can still ask another service to act (open an application,
+  call a daemon).
 - **A host check is the declared exception.** `host = true` gives a check the caller's
   home folder, the system's `PATH`, and a program that may be outside the store (see Host
   checks and committed generated content).
+  A host check is not confined: only a check that says `host` in the flake can change the
+  machine, and what it changes is its own to state.
 - **What stays impure in every mode.** The key covers what a check is given, not what it
   reaches for. A check still sees the network (until No network unless declared is
   built), the filesystem by absolute path (`/usr`, `/etc`, `/bin/sh`), the Nix daemon and
@@ -767,7 +779,7 @@ provable made it and the key says under which rules.
   when installed from one), as evidence.
 - The key holds a runner contract version: a number provable raises only when something a
   check can observe changes (its environment, its working directory, how its command is
-  found). Keying on the binary itself would void every pass on every rebuild of provable;
+  found, where it may write). Keying on the binary itself would void every pass on every rebuild of provable;
   keying on the contract follows the rule that a key holds what can change the result.
   Explain names `runner` when it differs.
 

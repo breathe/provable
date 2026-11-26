@@ -4519,3 +4519,81 @@ fn a_consumer_may_take_a_writable_copy_of_what_it_consumes() {
     let cause = check(&nix, &options).unwrap().outcomes[1].record.cause.clone().unwrap();
     assert_eq!(cause.code, "consumes_refused");
 }
+
+/// A check that is not a host check writes only in the folders provable gave it and signals
+/// only what it started; a host check is not confined. Provable's own sandbox is applied
+/// unless provable already runs in one that forbids it, and the record says which.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_check_is_confined_to_its_folders_and_a_host_check_is_not() {
+    let store = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let elsewhere = tempfile::tempdir().unwrap();
+    let src = store.path().join("src");
+    fs::create_dir(&src).unwrap();
+    fs::write(src.join("a.txt"), "one").unwrap();
+    // Outside every folder a sandbox around this test could allow, and beside this test's
+    // own folders, which only provable's own profile denies.
+    let far = PathBuf::from(format!("/private/tmp/provable_escape_{}", std::process::id()));
+    let near = elsewhere.path().join("escaped");
+    let mut bystander = std::process::Command::new("/bin/sleep").arg("60").spawn().unwrap();
+    let bystander_id = bystander.id().to_string();
+    // Its own folders take writes; the rest is attempted, and the command passes either way.
+    let tool = script(
+        store.path(),
+        "tool",
+        r#"echo in > "$TMPDIR/in" && echo in > here && echo in > /dev/null || exit 1
+        (echo out > "$1") 2>/dev/null; (echo out > "$2") 2>/dev/null; kill "$3" 2>/dev/null; exit 0"#,
+    );
+    let declared = |host: bool| Spec {
+        host,
+        command: vec![
+            tool.clone(),
+            far.display().to_string(),
+            near.display().to_string(),
+            bystander_id.clone(),
+        ],
+        realise: vec![],
+        ..spec("unit", &tool, &src)
+    };
+    let nix = FakeNix::new(store.path(), vec![declared(false)]);
+    let options = Options {
+        flake: PathBuf::from("."),
+        state: state.path().into(),
+        only: vec![],
+        cache: no_cache(),
+        interrupted: Default::default(),
+    };
+    let report = check(&nix, &options).unwrap();
+    assert_eq!(states(&report), [("unit".into(), State::Succeeded)], "{report:#?}");
+    let record = &report.outcomes[0].record;
+    let by = record.output["confined"].as_str().unwrap().to_owned();
+    assert!(by == "provable" || by == "inherited", "{by}");
+    assert!(!far.exists(), "a write outside every allowed folder went through");
+    // Provable's profile denies what a sandbox around this test allows.
+    assert_eq!(near.exists(), by == "inherited");
+    if by == "provable" {
+        assert!(bystander.try_wait().unwrap().is_none(), "another process was signalled");
+    }
+
+    // The same command as a host check: nothing of provable's confines it.
+    let _ = fs::remove_file(&near);
+    *nix.specs.borrow_mut() = vec![declared(true)];
+    let report = check(&nix, &options).unwrap();
+    assert_eq!(states(&report), [("unit".into(), State::Succeeded)], "{report:#?}");
+    assert!(!report.outcomes[0].record.output.contains_key("confined"));
+    assert!(near.exists());
+    let _ = fs::remove_file(&far);
+    let _ = bystander.kill();
+    let _ = bystander.wait();
+}
+
+/// The profile allows writes under the given folders and a few devices, denies the rest,
+/// and denies signals to processes outside the sandbox.
+#[test]
+fn the_sandbox_profile_names_only_the_checks_folders() {
+    let profile = crate::confine::profile(&[PathBuf::from("/scratch/a \"b\""), PathBuf::from("/slot")]);
+    assert!(profile.starts_with("(version 1)\n(allow default)\n(deny file-write*)\n"));
+    assert!(profile.contains(r#"(subpath "/scratch/a \"b\"") (subpath "/slot") (literal "/dev/null")"#));
+    assert!(profile.ends_with("(deny signal)\n(allow signal (target self) (target same-sandbox))\n"));
+}

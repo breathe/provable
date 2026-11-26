@@ -76,7 +76,7 @@ pub fn prepare_run(nix: &dyn Nix, options: &RunOptions) -> Result<Prepared, Stri
         .chars()
         .filter(|c| c.is_ascii_alphanumeric())
         .collect();
-    let scratch = std::env::temp_dir()
+    let scratch = crate::scratch::temporary()
         .join(format!("provable-run-{stamp}-{}", std::process::id()))
         .join(&spec.name);
     let flake = options.flake.canonicalize().unwrap_or_else(|_| options.flake.clone());
@@ -132,8 +132,9 @@ pub fn prepare_run(nix: &dyn Nix, options: &RunOptions) -> Result<Prepared, Stri
 
 /// Start `prepared` with the terminal attached and wait for it.
 pub fn start(prepared: &Prepared) -> std::io::Result<std::process::ExitStatus> {
-    Command::new(&prepared.program)
-        .args(&prepared.arguments)
+    prepared
+        .confinement
+        .command(&prepared.program, &prepared.arguments)
         .current_dir(&prepared.directory)
         .env_clear()
         .envs(&prepared.environment)

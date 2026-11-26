@@ -16,6 +16,14 @@ pub const TTL: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 const SCRATCH: &str = "scratch";
 /// What starts the name of the folder, under the temporary folder, that holds a run's
 /// scratch folders. Only a folder inside one of these is ever removed.
+/// The system's temporary folder, with its symbolic links resolved: a sandbox compares
+/// resolved paths, and a tool that sets aside a temporary folder by its unresolved name (Nix
+/// leaves `/var/folders/...` for `/tmp` on macOS) keeps to the one it is given.
+pub fn temporary() -> PathBuf {
+    let folder = std::env::temp_dir();
+    folder.canonicalize().unwrap_or(folder)
+}
+
 pub const RUN_PREFIX: &str = "provable-";
 
 /// The file naming the kept scratch folder of `check` of `flake`.

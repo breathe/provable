@@ -25,6 +25,7 @@
 //! the item's own manifest, so a member runs again only when its item differs.
 
 use crate::cache::{CacheConfig, Slot, evict, sync_tree};
+use crate::confine::Confinement;
 use crate::nix::{Nix, Spec};
 use crate::roots::{self, OutputsError, Released, check_root, expire, hold_outputs, mark_used, outputs_root};
 use crate::scratch;
@@ -43,15 +44,15 @@ use std::fs::{self, File};
 use std::io::Write as _;
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
 /// The runner contract, part of every check's key. Raise it when something a check can
-/// observe changes: its environment, its working directory, how its program is found. A
+/// observe changes: its environment, its working directory, how its program is found, where it may write. A
 /// pass made under another contract is then not reused.
-pub const RUNNER: u32 = 1;
+pub const RUNNER: u32 = 2;
 
 pub struct Options {
     pub flake: PathBuf,
@@ -743,6 +744,11 @@ fn one(
         let given = json!({ "home": prepared.environment.get("HOME"), "path": prepared.environment.get("PATH") });
         record.output.insert("host".into(), given);
     }
+    // What kept the command to its own folders: provable, the sandbox provable runs in, or
+    // on a system without confinement, nothing.
+    if let Some(by) = prepared.confinement.by() {
+        record.output.insert("confined".into(), json!(by));
+    }
     let log_relative = format!("logs/{}.log", spec.name);
     let log_path = run_dir.join(&log_relative);
     let limits = Limits {
@@ -1027,7 +1033,7 @@ fn generated(name: &str, folder: &Path, inputs: &Path, committed: &Manifest) -> 
 
 /// The scratch folder of the step `name` of `run`, under the system's temporary folder.
 fn scratch_folder(run: &str, name: &str) -> PathBuf {
-    std::env::temp_dir()
+    scratch::temporary()
         .join(format!("{}{run}", scratch::RUN_PREFIX))
         .join(name)
 }
@@ -1211,6 +1217,8 @@ pub struct Prepared {
     /// The empty folder the command fills with generated files, for a check that declares
     /// `generates`.
     pub generated: Option<PathBuf>,
+    /// What confines the command: where it may write, and whom it may signal.
+    pub confinement: Confinement,
 }
 
 #[derive(Debug)]
@@ -1589,7 +1597,13 @@ pub fn prepare(
     if spec.shell.is_some() {
         environment.insert("NIX_BUILD_TOP".into(), tmp.display().to_string());
     }
+    // Its scratch folder holds its home, its temporary folder, its inputs, what it makes and
+    // its copies; its slot holds its kept tree and caches. It may write nowhere else.
+    let mut writable = vec![scratch.to_path_buf()];
+    writable.extend(kept.iter().map(|kept| kept.slot.dir.clone()));
+    let confinement = Confinement::of(spec.host, &writable);
     Ok(Prepared {
+        confinement,
         program,
         arguments: arguments.to_vec(),
         environment,
@@ -1644,9 +1658,8 @@ fn launch(
         fs::create_dir_all(log_path.parent().expect("logs/<name>.log"))?;
         let mut log = File::create(log_path)?;
         writeln!(log, "# provable check {}: {:?}", spec.name, spec.command)?;
-        let mut command = Command::new(&prepared.program);
+        let mut command = prepared.confinement.command(&prepared.program, &prepared.arguments);
         command
-            .args(&prepared.arguments)
             .current_dir(&prepared.directory)
             .env_clear()
             .envs(&prepared.environment)
