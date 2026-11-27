@@ -474,10 +474,8 @@ selects work: no list of files per check written by hand, no tests chosen from a
 matching by name. Each of those is either unsound (it reuses a pass whose inputs changed)
 or shaped differently in every project.
 
-Today the rule holds, but its unit is too coarse. `lib.cargo` gives `compile` and `tests`
-the whole workspace as inputs, so any file reruns every test; and the inputs are a fileset
-written by hand, which includes `docs/reference.md`, `nix` and `templates` only because
-some tests read them at run time.
+Before this was built the rule held, but its unit was too coarse: `lib.cargo` gave
+`compile` and `tests` the whole workspace as inputs, so any file reran every test.
 
 **The design.**
 - *Outputs.* (Built.) A check may declare `outputs`: a folder its command fills. After a
@@ -590,21 +588,28 @@ outputs store path, so the consumer's pass was reused.
 - Not built: per-item data, so every member still shares the family's `inputs`, and a
   change to them reruns every member.
 
-**For Cargo**, `lib.cargo` would make `compile` the producer and `tests` the family:
-- `compile` runs `cargo nextest archive` and outputs the test binaries unpacked, one file
-  each, with nextest's list of them (`binaries-metadata.json`: each binary's id, such as
-  `provable-records` or `b::data`, its kind and its package). The list is the family's
-  members; nobody declares them.
-- `tests.<binary>` runs one binary (`cargo nextest run --archive-file …
-  --workspace-remap <copy> -E 'binary_id(<binary>)'`), keyed by that binary's bytes and
-  its package's data.
-- A package declares its run-time data in its `Cargo.toml`
-  (`[package.metadata.provable] data = [ "../../nix", … ]`), which `lib.cargo` reads at
-  evaluation, so the data list sits beside the tests that read it. The copy a binary runs
-  in holds the workspace's root `Cargo.toml` (nextest requires it) and that data, at their
-  places in the workspace.
-- An archive can also be tested on another machine of the same system, which is how a
-  compile on one machine and tests on another would share work.
+**For Cargo** (built), `lib.cargo` makes `compile` the producer and `tests` the family:
+- `compile` builds the test binaries and outputs one folder for each: the binary and what
+  its package built beside it (its other binaries, its build script's output) at their
+  places in the target folder, nextest's list cut down to that binary, and Cargo's
+  description of the workspace. The folders are the family's members; nobody declares
+  them. A folder's name is nextest's id for the binary with `::` written `.` and `/`
+  written `-`, since an item's name is a step's name.
+- `tests.<binary>` runs that binary alone with nextest (`--binaries-metadata`,
+  `--target-dir-remap` to its folder, `--workspace-remap` to its working directory), keyed
+  by the folder's content and the family's `data`.
+- `data` is what the tests read when they run, laid out as the workspace is, one set for
+  the whole family: a change to it runs every binary again. Not built: data declared for
+  each package in its `Cargo.toml`, so that a change to data ran only the binaries that
+  declared it.
+- Not used: nextest's archive. Its file is not stable (see Probed), and the binaries are
+  taken from the target folder directly, which needs no unpacking. Not tried: a package
+  whose tests need a binary of another package, or a shared library the build links.
+
+**Measured on provable** (six test binaries): a first run of every member takes 23 s, of
+which `tests.provable-cli` is 20 s. After an edit to one crate's tests only that crate's
+member ran (1.2 s) and the other five were reused. A run that reuses everything takes
+1.4 s for the nine steps.
 
 **Measured.** Rust test binaries are not stable under edits that change no behaviour: a
 comment added to `provable_records`, at its top or at its end, changed every test binary
@@ -638,7 +643,8 @@ caller's fetcher cache, which a check's own `HOME` does not have, so it is not a
 **Open questions.**
 - *A path compiled in.* A test that reads through `env!("CARGO_MANIFEST_DIR")` reaches the
   kept tree, which holds the whole workspace, and so escapes its declared data (probed
-  above). Tests read the variable at run time instead; provable's own tests do not yet.
+  above, and seen: provable's own tests found the Nix helpers that way until they were
+  changed). Tests read the variable at run time instead, as provable's now do.
   Whether provable can also deny reads of the kept tree (Landlock on Linux, a sandbox
   profile on macOS), so that an escape fails rather than passes, is not settled.
 - *The record.* Consumed outputs are named in the key, so explain says which. Whether the

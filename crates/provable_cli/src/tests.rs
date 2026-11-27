@@ -2433,7 +2433,7 @@ fn a_binary_cache_given_for_a_run_stands_over_the_flakes() {
 fn real_nix_another_project_declares_its_checks_with_provables_lib() {
     let nixpkgs = std::env::var("PROVABLE_TEST_NIXPKGS")
         .expect("PROVABLE_TEST_NIXPKGS names a nixpkgs source; the development shell sets it");
-    let helpers = Path::new(env!("CARGO_MANIFEST_DIR"))
+    let helpers = Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("Cargo and nextest set it when a test runs"))
         .join("../../nix")
         .canonicalize()
         .unwrap();
@@ -2501,18 +2501,18 @@ fn real_nix_another_project_declares_its_checks_with_provables_lib() {
             ("clippy".into(), State::Succeeded),
             ("compile".into(), State::Succeeded),
             ("fmt".into(), State::Succeeded),
-            ("tests".into(), State::Succeeded)
+            ("tests.sample".into(), State::Succeeded)
         ],
         "{report:#?}"
     );
-    // One slot, shared: the tests found the compile's build.
+    // One slot, shared by clippy and compile; the tests ran the binary compile made.
     let slots: Vec<_> = fs::read_dir(cache.path())
         .unwrap()
         .map(|e| e.unwrap().file_name().into_string().unwrap())
         .filter(|n| n.starts_with("workspace-"))
         .collect();
     assert_eq!(slots.len(), 1, "{slots:?}");
-    let log = fs::read_to_string(report.run_dir.join("logs/tests.log")).unwrap();
+    let log = fs::read_to_string(report.run_dir.join("logs/tests.sample.log")).unwrap();
     assert!(log.contains("it_answers"), "{log}");
 
     let misspelt = std::process::Command::new("nix")
@@ -2551,10 +2551,11 @@ fn copy_tree(from: &Path, to: &Path) {
 fn real_nix_a_project_from_the_template_is_checked_and_admitted() {
     let nixpkgs = std::env::var("PROVABLE_TEST_NIXPKGS")
         .expect("PROVABLE_TEST_NIXPKGS names a nixpkgs source; the development shell sets it");
-    let repository = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../..")
-        .canonicalize()
-        .unwrap();
+    let repository =
+        Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("Cargo and nextest set it when a test runs"))
+            .join("../..")
+            .canonicalize()
+            .unwrap();
     let system = NixCli.system().unwrap();
 
     let stand_in = tempfile::tempdir().unwrap();
@@ -2629,7 +2630,7 @@ fn real_nix_a_project_from_the_template_is_checked_and_admitted() {
             ("clippy".into(), State::Succeeded),
             ("compile".into(), State::Succeeded),
             ("fmt".into(), State::Succeeded),
-            ("tests".into(), State::Succeeded)
+            ("tests.example".into(), State::Succeeded)
         ],
         "{checked:#?}"
     );

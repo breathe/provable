@@ -157,14 +157,16 @@ fn unfollowed(ended: &Supervision, escaped: i32) {
     assert!(!exists(escaped));
 }
 
-/// A daemon that leaves by the usual double fork and `setsid`, its starter exiting once the
-/// daemon is up, is followed, stopped and named as a stray.
+/// A daemon that leaves by the usual double fork and `setsid`, its starters exiting once the
+/// daemon is up, is followed, stopped and named as a stray. Each starter stays a moment after
+/// its fork: one that forks and exits before it is watched leaves its child unseen, which is
+/// the race `follow_macos` names and no test can hold.
 #[test]
 fn a_daemon_that_calls_setsid_is_followed_and_stopped() {
     let dir = tempfile::tempdir().unwrap();
     let pid_file = dir.path().join("pid");
     let script = format!(
-        r#"/usr/bin/perl -MPOSIX -e 'fork and exit; POSIX::setsid(); fork and exit; open F, ">", $ARGV[0]; print F $$; close F; sleep 100' {pid_file:?}; while [ ! -s {pid_file:?} ]; do :; done; exit 0"#
+        r#"/usr/bin/perl -MPOSIX -e 'sub leave {{ select(undef, undef, undef, 0.3); exit }} fork and leave; POSIX::setsid(); fork and leave; open F, ">", $ARGV[0]; print F $$; close F; sleep 100' {pid_file:?}; while [ ! -s {pid_file:?} ]; do :; done; exit 0"#
     );
     let never = AtomicBool::new(false);
     let ended = run(sh(&script), limits(None, 1000), &never).unwrap();

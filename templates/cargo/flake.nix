@@ -47,8 +47,10 @@
         };
       });
 
-      # `fmt`, `clippy`, `compile` and `tests`; those that build share one kept target folder. Narrow `src` to what the crates
-      # read (nixpkgs' lib.fileset), so editing a README does not run the tests again.
+      # `fmt`, `clippy`, `compile`, and `tests.<binary>` for each test binary, which runs again
+      # only when that binary changes. Narrow `src` to what the crates read (nixpkgs'
+      # lib.fileset), so editing a README builds nothing, and give `data` when the tests
+      # read files at run time.
       provable.checks = forSystems (
         pkgs:
         provable.lib.cargo {

@@ -40,10 +40,15 @@ rec {
     attrs;
 
   # A Cargo workspace's checks: `fmt` (`cargo fmt --check`), `clippy` (warnings denied),
-  # `compile` (built with `cargo nextest run --no-run`) and `tests` (run), each with its own
-  # time and result, run offline in `shell` (which must provide cargo, rustfmt, clippy,
-  # cargo-nextest and a linker) on the crates `cargoLock` names, fetched by Nix. Those that
-  # build share one kept target folder, so `tests` finds what `compile` built.
+  # `compile` (built with `cargo nextest run --no-run`) and `tests`, each with its own time
+  # and result, run offline in `shell` (which must provide cargo, rustfmt, clippy,
+  # cargo-nextest and a linker) on the crates `cargoLock` names, fetched by Nix. `clippy`
+  # and `compile` share one kept target folder.
+  #
+  # `compile`'s outputs hold one folder for each test binary, and `tests` is a family with
+  # one member for each: `tests.<binary>` runs that binary alone, in a copy of `data`, and
+  # runs again only when its binary or `data` changes. A binary's name is nextest's id for
+  # it with `::` written `.` and `/` written `-` (`app.bin-app`).
   cargo =
     {
       pkgs,
@@ -53,8 +58,12 @@ rec {
       cargoLock ? src + "/Cargo.lock",
       # For git dependencies, as nixpkgs' importCargoLock takes them.
       outputHashes ? { },
-      # The kept slot the two checks share.
+      # The kept slot `clippy` and `compile` share.
       slot ? "workspace",
+      # What the tests read when they run, as a store path laid out as the workspace is
+      # (found through `CARGO_MANIFEST_DIR` read at run time). It holds the workspace's
+      # `Cargo.toml`. The less it holds, the fewer changes run every binary again.
+      data ? src,
       timeout ? null,
     }:
     let
@@ -62,39 +71,74 @@ rec {
         { lockFile = cargoLock; } // lib.optionalAttrs (outputHashes != { }) { inherit outputHashes; }
       );
       # The crates come from Nix, never the network.
-      vendored = [
+      replaced = [
         "--config"
         ''source.crates-io.replace-with="vendored"''
         "--config"
         ''source.vendored.directory="${vendor}"''
-        "--workspace"
         "--offline"
       ];
+      vendored = replaced ++ [ "--workspace" ];
+      limited = lib.optionalAttrs (timeout != null) { inherit timeout; };
       # A check that builds: it keeps the target folder, in the slot the others share.
       building =
-        command:
+        attrs:
         check (
           {
-            inherit shell command;
+            inherit shell;
             inputs = src;
             cache = [ "CARGO_TARGET_DIR" ];
             cacheSlot = slot;
           }
-          // lib.optionalAttrs (timeout != null) { inherit timeout; }
+          // limited
+          // attrs
         );
-      # nextest runs cargo again itself, so the source replacement is given to nextest, which
-      # passes it on, rather than to the outer cargo.
-      nextest =
-        extra:
-        building (
-          [
-            "cargo"
-            "nextest"
-            "run"
-          ]
-          ++ vendored
-          ++ extra
-        );
+      jq = "${pkgs.jq}/bin/jq";
+      core = "${pkgs.coreutils}/bin";
+      # Builds the test binaries, then lays each out in a folder of its own under OUT, as
+      # nextest runs a binary built elsewhere: the binary and what its package built beside
+      # it at their places in the target folder, nextest's list cut down to that binary, and
+      # Cargo's description of the workspace.
+      compile = pkgs.writeShellScript "provable-cargo-compile" ''
+        set -euo pipefail
+        cargo nextest run --no-run ${lib.escapeShellArgs vendored}
+        cargo nextest list --list-type binaries-only --message-format json \
+          ${lib.escapeShellArgs vendored} > "$TMPDIR/binaries.json"
+        cargo metadata --format-version 1 ${lib.escapeShellArgs replaced} > "$TMPDIR/cargo.json"
+        target=$(${jq} -r '."rust-build-meta"."target-directory"' "$TMPDIR/binaries.json")
+        ${jq} -r '."rust-binaries" | keys[]' "$TMPDIR/binaries.json" | while IFS= read -r id; do
+          name=''${id//::/.}
+          item="$OUT/''${name//\//-}"
+          package=$(${jq} -r --arg id "$id" '."rust-binaries"[$id]."package-id"' "$TMPDIR/binaries.json")
+          binary=$(${jq} -r --arg id "$id" '."rust-binaries"[$id]."binary-path"' "$TMPDIR/binaries.json")
+          {
+            printf '%s\n' "''${binary#"$target"/}"
+            ${jq} -r --arg p "$package" '."rust-build-meta"
+              | (."non-test-binaries"[$p] // [] | .[].path), (."build-script-out-dirs"[$p] // empty)' \
+              "$TMPDIR/binaries.json"
+          } | while IFS= read -r path; do
+            ${core}/mkdir -p "$item/target/$(${core}/dirname "$path")"
+            ${core}/cp -R "$target/$path" "$item/target/$path"
+          done
+          ${jq} --arg id "$id" '."rust-binaries" |= with_entries(select(.key == $id))' \
+            "$TMPDIR/binaries.json" > "$item/binaries.json"
+          ${core}/cp "$TMPDIR/cargo.json" "$item/cargo.json"
+        done
+      '';
+      # Runs the one binary in TEST from the working directory, a copy of `data`: nextest
+      # points the binary's paths at TEST and the workspace's at the copy, and wants the
+      # folder of the binary's package to be there.
+      run = pkgs.writeShellScript "provable-cargo-test" ''
+        set -euo pipefail
+        package=$(${jq} -r '."rust-binaries"[]."package-id"' "$TEST/binaries.json")
+        folder=$(${jq} -r --arg p "$package" '.workspace_root as $root | .packages[]
+          | select(.id == $p) | .manifest_path | ltrimstr($root + "/") | rtrimstr("Cargo.toml")' \
+          "$TEST/cargo.json")
+        ${core}/mkdir -p "./$folder"
+        exec cargo nextest run --binaries-metadata "$TEST/binaries.json" \
+          --cargo-metadata "$TEST/cargo.json" --target-dir-remap "$TEST/target" \
+          --workspace-remap "$PWD" --no-fail-fast --no-tests pass
+      '';
     in
     {
       # Read-only and builds nothing, so it keeps nothing. Without `--all`, which would
@@ -109,10 +153,10 @@ rec {
             "--check"
           ];
         }
-        // lib.optionalAttrs (timeout != null) { inherit timeout; }
+        // limited
       );
-      clippy = building (
-        [
+      clippy = building {
+        command = [
           "cargo"
           "clippy"
         ]
@@ -122,9 +166,20 @@ rec {
           "--"
           "--deny"
           "warnings"
-        ]
+        ];
+      };
+      compile = building {
+        command = [ compile ];
+        outputs = "OUT";
+      };
+      tests = check (
+        {
+          inherit shell;
+          command = [ run ];
+          inputs = data;
+          each.TEST = "compile";
+        }
+        // limited
       );
-      compile = nextest [ "--no-run" ];
-      tests = nextest [ "--no-fail-fast" ];
     };
 }

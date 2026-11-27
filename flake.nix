@@ -35,8 +35,17 @@
           ./Cargo.lock
           ./rustfmt.toml
           ./crates
-          # The tests hold this catalogue to the code, and run the Nix helpers and templates.
+          # The tests hold this catalogue and the Nix helpers to the code, when they compile.
           ./docs/reference.md
+          ./nix/lib.nix
+        ];
+      };
+      # What the tests read when they run: the Nix helpers and the templates. A change here
+      # runs every test binary again; a change to a crate runs the binaries built from it.
+      data = lib.fileset.toSource {
+        root = ./.;
+        fileset = lib.fileset.unions [
+          ./Cargo.toml
           ./nix
           ./templates
         ];
@@ -53,14 +62,15 @@
       };
       templates.default = self.templates.cargo;
 
-      # The workspace formatted, linted, compiled, then its tests run, in the development shell:
-      # four checks, each with its own time and result, the building ones sharing one kept
-      # target folder.
+      # The workspace formatted, linted and compiled, then each test binary run alone, in the
+      # development shell: `fmt`, `clippy`, `compile`, and one `tests.<binary>` for each
+      # binary `compile` made, each with its own time and result.
       provable.checks = forSystems (
         pkgs:
         self.lib.cargo {
           inherit pkgs;
           src = source;
+          inherit data;
           shell = self.devShells.${pkgs.stdenv.hostPlatform.system}.default;
           cargoLock = ./Cargo.lock;
         }

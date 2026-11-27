@@ -177,12 +177,14 @@ which files changed; every judgement is recorded under `.provable/admissions/`.
 
 ## Development
 
-provable checks itself: the flake declares four checks, `fmt` (`cargo fmt --check`), `clippy`
-(warnings denied), `compile` (the workspace built, with `cargo nextest run --no-run`) and
-`tests` (its tests run), each with its own time and result, run in the development shell,
-offline, with the crates in `Cargo.lock` fetched by Nix. Those that build share one cache
-slot, so `tests` finds what `compile` built. Its inputs are only what the Rust
-workspace reads, so editing this README reuses the last pass and editing a crate does not.
+provable checks itself: the flake declares `fmt` (`cargo fmt --check`), `clippy` (warnings
+denied), `compile` (the workspace's test binaries built, with `cargo nextest run --no-run`)
+and `tests`, one step for each test binary (`tests.provable-cli`, `tests.provable-records`
+and so on), each with its own time and result, run in the development shell, offline, with
+the crates in `Cargo.lock` fetched by Nix. `clippy` and `compile` share one kept target
+folder. A test binary runs again only when its own bytes or the data the tests read
+change, so editing one crate runs the binaries built from it and reuses the rest, and
+editing this README reuses everything.
 
 ```bash
 nix develop --command cargo run --bin provable -- check
