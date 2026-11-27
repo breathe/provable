@@ -4597,3 +4597,66 @@ fn the_sandbox_profile_names_only_the_checks_folders() {
     assert!(profile.contains(r#"(subpath "/scratch/a \"b\"") (subpath "/slot") (literal "/dev/null")"#));
     assert!(profile.ends_with("(deny signal)\n(allow signal (target self) (target same-sandbox))\n"));
 }
+
+/// A run whose checks make or read outputs holds its checkout's lock to its end: a second
+/// such run in the checkout waits, says how long, and a run without outputs takes no lock.
+#[test]
+fn one_run_at_a_time_makes_or_reads_outputs_in_a_checkout() {
+    let store = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    let src = store.path().join("src");
+    fs::create_dir(&src).unwrap();
+    fs::write(src.join("a.txt"), "one\n").unwrap();
+    let make = script(store.path(), "make", r#"echo made > "$OUT/made.txt""#);
+    let plain = script(store.path(), "plain", "exit 0");
+    let nix = FakeNix::new(
+        store.path(),
+        vec![
+            Spec {
+                outputs: Some("OUT".into()),
+                ..spec("make", &make, &src)
+            },
+            spec("plain", &plain, &src),
+        ],
+    );
+    let options = |only: &[&str]| Options {
+        flake: PathBuf::from("."),
+        state: state.path().into(),
+        only: only.iter().map(|name| name.to_string()).collect(),
+        cache: CacheConfig {
+            root: cache.path().into(),
+            budget: Some(1 << 30),
+            slot_limit: crate::cache::DEFAULT_SLOT_LIMIT,
+        },
+        interrupted: Default::default(),
+    };
+    let flake = PathBuf::from(".").canonicalize().unwrap();
+    let locks = cache.path().join("locks");
+
+    // A run of a check without outputs takes no lock.
+    let report = check(&nix, &options(&["plain"])).unwrap();
+    assert_eq!(states(&report), [("plain".into(), State::Succeeded)], "{report:#?}");
+    assert!(!locks.exists());
+
+    // Another run holds the checkout's lock for a while: this one waits for it, then runs.
+    let (held, waited) = crate::roots::run_lock(cache.path(), &flake, "earlier").unwrap();
+    assert_eq!(waited, None);
+    let holder = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        drop(held);
+    });
+    let report = check(&nix, &options(&["make"])).unwrap();
+    holder.join().unwrap();
+    assert_eq!(states(&report), [("make".into(), State::Succeeded)], "{report:#?}");
+    let seconds = report.outcomes[0].record.output["waited_for_run_seconds"]
+        .as_f64()
+        .unwrap();
+    assert!(seconds >= 0.2, "{seconds}");
+    // The lock names the run that held it last, and is free again.
+    let named = fs::read_to_string(fs::read_dir(&locks).unwrap().next().unwrap().unwrap().path()).unwrap();
+    assert_eq!(named, format!("{} {}\n", report.run, std::process::id()));
+    let report = check(&nix, &options(&["make"])).unwrap();
+    assert_eq!(states(&report), [("make".into(), State::Reused)], "{report:#?}");
+    assert!(!report.outcomes[0].record.output.contains_key("waited_for_run_seconds"));
+}

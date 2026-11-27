@@ -335,3 +335,37 @@ pub fn evict_outputs(nix: &dyn Nix, cache: &Path, keep: &Path, over: u64) -> io:
     }
     Ok(evicted)
 }
+
+/// The lock of the checkout `flake`, taken for `run`: `<cache>/locks/run-<flake digest>`,
+/// held until the file is dropped. When another run holds it, says so and waits, and gives
+/// the seconds waited. The file names its holder (`<run> <pid>`).
+pub fn run_lock(cache: &Path, flake: &Path, run: &str) -> io::Result<(fs::File, Option<f64>)> {
+    use std::io::{Seek, Write};
+    let folder = cache.join("locks");
+    fs::create_dir_all(&folder)?;
+    let path = folder.join(format!("run-{}", digest(&flake.display().to_string())));
+    let mut lock = fs::File::options()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(&path)?;
+    let waited = match lock.try_lock() {
+        Ok(()) => None,
+        Err(fs::TryLockError::Error(error)) => return Err(error),
+        Err(fs::TryLockError::WouldBlock) => {
+            let holder = fs::read_to_string(&path).unwrap_or_default();
+            eprintln!(
+                "provable check: waiting for run {} in this checkout, which holds its checks' outputs",
+                holder.trim()
+            );
+            let started = std::time::Instant::now();
+            lock.lock()?;
+            Some(started.elapsed().as_secs_f64())
+        }
+    };
+    lock.set_len(0)?;
+    lock.rewind()?;
+    writeln!(lock, "{run} {}", std::process::id())?;
+    Ok((lock, waited))
+}

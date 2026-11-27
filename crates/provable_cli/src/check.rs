@@ -254,6 +254,17 @@ pub fn check(nix: &dyn Nix, options: &Options) -> Result<Report, String> {
     let run = run_id(SystemTime::now());
     let run_dir = state.join("runs").join(&run);
 
+    // A run that makes or reads outputs lets go of the ones a check held before, which
+    // another run in this checkout may be reading: one such run at a time, held to the end.
+    let waited = match specs
+        .iter()
+        .any(|s| s.outputs.is_some() || producers(s).next().is_some())
+    {
+        false => None,
+        // A cache that cannot hold the lock cannot hold outputs either: each step says so.
+        true => Some(roots::run_lock(&options.cache.root, &flake_dir, &run).map_err(|e| e.to_string())),
+    };
+
     // The checks to run although they have a pass, since its outputs are gone and needed.
     let demanded = demanded(&store, nix.store(), &specs, &system, &asked);
     // What each check that passed in this run made, for the checks that consume it.
@@ -433,6 +444,16 @@ pub fn check(nix: &dyn Nix, options: &Options) -> Result<Report, String> {
                 .insert("phases".into(), serde_json::to_value(&phases).expect("plain data"));
             // Once for the run, before any step; each step names it so a record read alone shows it.
             record.output.insert("evaluation_seconds".into(), evaluated.into());
+            // How long the run waited for another run in this checkout, when it did.
+            match &waited {
+                Some(Ok((_, Some(seconds)))) => {
+                    record.output.insert("waited_for_run_seconds".into(), (*seconds).into());
+                }
+                Some(Err(error)) => {
+                    record.output.insert("run_lock_error".into(), error.clone().into());
+                }
+                _ => {}
+            }
             let bytes = record.encode().map_err(|e| format!("check {}: {e}", spec.name))?;
             store
                 .create(&record_name, &bytes)

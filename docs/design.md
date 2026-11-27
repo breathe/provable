@@ -658,8 +658,14 @@ caller's fetcher cache, which a check's own `HOME` does not have, so it is not a
   the cache budget with the slots (see Resources and cleanup). Switching between two
   branches makes the outputs again whenever a consumer has to run, which a warm build
   folder makes quick; keeping more than the latest set was left out for that reason.
-- *Two runs at once.* A run in the same flake that makes new outputs deletes the earlier
-  ones while another run may be reading them. Nothing guards against it yet.
+- *Two runs at once.* A run that makes new outputs deletes the earlier ones, which another
+  run in the same checkout may be reading. So a run whose checks make or read outputs
+  holds the checkout's lock (`<cache>/locks/run-<flake hash>`) to its end; a second such
+  run waits, says which run it waits for, and records how long
+  (`output.waited_for_run_seconds`). It then finds the first run's passes and reuses
+  them. Runs in other checkouts, and runs without outputs, do not wait. `provable run`
+  takes no lock, so a check that lets go of outputs can still take them from under a
+  command started with it.
 - *Item names.* An item's name is a step's name, so `b::data`, a binary id nextest gives,
   cannot be one as it is; `lib.cargo` would have to rename such binaries.
 - *A member that is gone.* When an item leaves the outputs, its member has no step and
