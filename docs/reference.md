@@ -280,6 +280,8 @@ A project takes provable as a flake input and uses `provable.lib`.
 A home-manager module (`nix/follow.nix`) that follows provable channels on macOS: when a
 repository's gate publishes a newer commit, the flake holding the home configuration has
 its input moved to it, its lock file committed, and the committed configuration activated.
+A followed channel may also declare a deployment: what the configuration wants from the
+channel, and a command that puts it into place on every target, run until it succeeds.
 
 | Option | Default | Meaning |
 |---|---|---|
@@ -289,6 +291,10 @@ its input moved to it, its lock file committed, and the committed configuration 
 | `provable.follow.<name>.repository` | | The repository whose gate publishes the channel: its main checkout, not a worktree. |
 | `provable.follow.<name>.target` | `main` | The target whose channel to follow. |
 | `provable.follow.<name>.input` | `<name>` | The flake input that names the channel (`git+file://<repository>?ref=refs/provable/channel/<target>`). |
+| `provable.follow.<name>.deploy` | `null` | A deployment of what the channel offers (below). |
+| `provable.follow.<name>.deploy.path` | | The store path the configuration wants deployed, usually `"${<input>.packages.<system>.<offer>}"` or a path inside it. |
+| `provable.follow.<name>.deploy.command` | | An executable called with that path as its one argument. Exit 0: every target runs it. Any other exit: not yet, run it again later. It must be safe to run again. |
+| `provable.follow.<name>.deploy.retryInterval` | `60` | Seconds between runs while the deployment is pending. |
 
 For each followed channel it adds the program `provable-follow-<name>` to the profile and a
 launchd agent of the same name, which runs the program through the profile when the
@@ -313,3 +319,40 @@ agent option `waitForNixStore`, the module turns it off, so the agent starts thr
 home-manager's launcher and is shown as `provable-follow-<name>`; with an older
 home-manager it starts through `/bin/sh` and is shown as "sh". Started at login before the
 Nix store is there, the named agent fails once and runs again when the channel next moves.
+
+#### Deployments
+
+Following moves the configuration; a deployment puts what it wants into place: an
+application copied to its folder, an app installed on a phone. For each followed channel
+with `deploy`, the module adds the program `provable-deploy-<name>` (`nix/deployer.nix`) to
+the profile and a launchd agent of the same name, named as above.
+
+A switch that changes the deployment's path or command (its program) writes the path to
+`~/.local/state/provable-deploy/<name>/wanted` and creates `pending` there (activation entry
+`provableDeploy`, before `setupLaunchAgents`). The agent runs the program with `--agent` at
+login and, while `pending` exists, again every `retryInterval` seconds (`KeepAlive.PathState`
+and `ThrottleInterval`). The program runs the command with the wanted path; on exit 0 it
+writes the path to `deployed` and removes `pending`, otherwise `pending` stays. It does
+nothing when `wanted` is already deployed and nothing is pending. One run of a deployment at
+a time (`lock` in its state folder); deployments and followers do not wait for each other.
+It logs to `~/Library/Logs/provable-deploy-<name>.log`, runs by hand included.
+
+The program is also for an operator or a script, which can so confirm a deployment before
+doing what depends on it:
+
+| Invocation | Does | Exit status |
+|---|---|---|
+| `provable-deploy-<name>` | Converge now, as the agent does. | 0 deployed, 1 still pending |
+| `provable-deploy-<name> --force` | Run the command even when `wanted` is recorded as deployed (a target was reset). | as above |
+| `provable-deploy-<name> status` | One JSON line: `name`, `wanted`, `deployed`, `pending`, `done`, `last_attempt` (UTC), `last_exit`. | 0 done, 1 not |
+| `provable-deploy-<name> wait [SECONDS]` | Return once `wanted` is deployed; with `SECONDS`, give up after that long. | 0 deployed, 1 timed out |
+| `provable-deploy-<name> --agent` | What the agent runs: converge, then exit 0 whatever happened. | 0 |
+
+| File (under `~/.local/state/provable-deploy/<name>/`) | Written by | Meaning |
+|---|---|---|
+| `wanted` | the switch | The store path the configuration wants deployed. |
+| `switched` | the switch | The path and the program it last recorded, so an unchanged switch marks nothing. |
+| `pending` | the switch, the program | Present while the wanted path is not known to be deployed. |
+| `deployed` | the program | The path the command last succeeded with. |
+| `last` | the program | The time and exit status of the last run of the command. |
+| `lock` | the program | Held by the running deployment. |

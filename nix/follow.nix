@@ -21,6 +21,21 @@
 # One follower runs at a time on a machine (a lock in `~/.local/state/provable-follow`), so
 # channels that move together are followed one after the other. macOS only: there is no
 # systemd unit yet.
+#
+# Following moves the configuration; putting what it offers into place is a deployment.
+# `provable.follow.<name>.deploy` declares one: the store path the configuration wants (from
+# the input's `packages`) and a command that makes every target run it. Each switch records
+# the path and marks the deployment pending, and a second agent, `provable-deploy-<name>`,
+# runs the command until it exits 0, again after `retryInterval` seconds while it does not:
+#
+#   provable.follow.app.deploy = {
+#     path = "${app.packages.${system}.app}";
+#     command = lib.getExe install;   # called as `install <path>`; exit 0 once all have it
+#   };
+#
+# `provable-deploy-<name>` is in the profile for an operator or a script: run it to converge
+# now (exit 0 deployed, 1 not yet), `status` for a JSON line, `wait [SECONDS]` to block until
+# the wanted path is deployed, `--force` to run the command anyway (see deployer.nix).
 {
   config,
   lib,
@@ -34,6 +49,14 @@ let
   # older ones always start it through `/bin/sh`.
   named = (options.launchd.agents.type.getSubOptions [ ]) ? waitForNixStore;
   follower = import ./follower.nix { inherit pkgs lib; };
+  deployer = import ./deployer.nix { inherit pkgs lib; };
+  home = config.home.homeDirectory;
+  deployments = lib.filterAttrs (_: follow: follow.deploy != null) cfg.follow;
+  deployState = name: "${home}/.local/state/provable-deploy/${name}";
+  deployProgram = name: follow: deployer {
+    inherit name;
+    inherit (follow.deploy) command;
+  };
   program =
     name: follow:
     follower {
@@ -83,6 +106,29 @@ in
                 default = name;
                 description = "The flake input naming the channel.";
               };
+              deploy = lib.mkOption {
+                default = null;
+                description = "Put what the channel offers into place: run `command` with `path` until it succeeds.";
+                type = lib.types.nullOr (
+                  lib.types.submodule {
+                    options = {
+                      path = lib.mkOption {
+                        type = lib.types.str;
+                        description = "The store path to deploy, usually from the input's packages.";
+                      };
+                      command = lib.mkOption {
+                        type = lib.types.str;
+                        description = "An executable called with the path; exit 0 once every target runs it, else it is run again later.";
+                      };
+                      retryInterval = lib.mkOption {
+                        type = lib.types.ints.positive;
+                        default = 60;
+                        description = "Seconds between runs while the deployment is pending.";
+                      };
+                    };
+                  }
+                );
+              };
             };
           }
         )
@@ -91,7 +137,7 @@ in
   };
 
   config = lib.mkIf (cfg.follow != { }) {
-    home.packages = lib.mapAttrsToList program cfg.follow;
+    home.packages = lib.mapAttrsToList program cfg.follow ++ lib.mapAttrsToList deployProgram deployments;
 
     # The agents run the programs through the profile, so their property lists do not change
     # when the program does: a switch the agent itself runs then does not reload, and so
@@ -119,7 +165,43 @@ in
           StandardErrorPath = "${config.home.homeDirectory}/Library/Logs/provable-follow-${name}.log";
         };
       }
-    ) cfg.follow;
+    ) cfg.follow
+    # Each deployment's agent runs its program at login and, while the pending mark exists,
+    # again every `retryInterval` seconds.
+    // lib.mapAttrs' (
+      name: follow:
+      lib.nameValuePair "provable-deploy-${name}" {
+        enable = true;
+        ${if named then "waitForNixStore" else null} = false;
+        config = {
+          ProgramArguments = [ "${home}/.nix-profile/bin/provable-deploy-${name}" "--agent" ];
+          RunAtLoad = true;
+          KeepAlive.PathState."${deployState name}/pending" = true;
+          ThrottleInterval = follow.deploy.retryInterval;
+          ProcessType = "Background";
+          StandardOutPath = "${home}/Library/Logs/provable-deploy-${name}.log";
+          StandardErrorPath = "${home}/Library/Logs/provable-deploy-${name}.log";
+        };
+      }
+    ) deployments;
+
+    # A switch that changes what a deployment wants (the path, or the command through its
+    # program) records it and marks the deployment pending; the agent then runs. A switch that
+    # changes neither leaves a finished deployment alone.
+    home.activation.provableDeploy = lib.hm.dag.entryBetween [ "setupLaunchAgents" ] [ "writeBoundary" ] (
+      lib.concatStrings (
+        lib.mapAttrsToList (name: follow: ''
+          state=${lib.escapeShellArg (deployState name)}
+          stamp=${lib.escapeShellArg "${follow.deploy.path} ${deployProgram name follow}"}
+          run mkdir -p "$state"
+          if [[ "$(cat "$state/switched" 2>/dev/null || true)" != "$stamp" ]]; then
+            run sh -c 'echo "$1" > "$2"' _ ${lib.escapeShellArg follow.deploy.path} "$state/wanted"
+            run sh -c 'echo "$1" > "$2"' _ "$stamp" "$state/switched"
+            run touch "$state/pending"
+          fi
+        '') deployments
+      )
+    );
 
     # The watched folder exists before the first publish, so launchd has something to watch.
     home.activation.provableFollowWatchPaths = lib.hm.dag.entryBefore [ "setupLaunchAgents" ] (

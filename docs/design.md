@@ -945,9 +945,16 @@ is the advance, and the Nix store holds what is offered.
   on a move updates the consumer flake's input, commits its lock file, and activates the
   committed configuration, never the working tree. It leaves a consumer alone whose
   checkout is on another branch or whose lock file or index has changes of its own. One
-  follower runs at a time on a machine, so channels that move together take turns. What
-  to do with an offer (copy an application into place, restart it) stays in the
-  consumer's configuration.
+  follower runs at a time on a machine, so channels that move together take turns.
+- **Deployed.** Following moves the configuration; a deployment converges the targets to
+  what it wants. The consumer declares, with the channel, the store path it wants and a
+  command that puts it into place on every target (copy an application into place and
+  restart it, install an app on each phone); what a target is stays the consumer's. Each
+  switch that changes either records the path and marks the deployment pending, and an agent
+  runs the command until it reports every target has it, retrying while some target is out
+  of reach. The same program tells an operator or a script whether the wanted path is
+  deployed (`status`), waits for it (`wait`), or converges now, so whatever depends on a
+  deployment can wait for it to be confirmed.
 
 An offer is found through the channel's record, never by looking in the store: every
 store path has the same modification time, so "the newest outputs" cannot be told there.
@@ -957,7 +964,8 @@ the consumer's input locked the channel's commit, its package was the admitted s
 and nothing was built; the agent followed a move within about a second.
 
 Not built: other machines (offers are not pushed to a binary cache, so a channel serves
-the machine it was gated on), offering a build entry, and a systemd unit for the follower.
+the machine it was gated on), offering a build entry, systemd units for the follower and
+the deployments, and a typed record of each deployment run (today: state files and a log).
 
 ## Per-crate builds (crane): how provable leaves room
 

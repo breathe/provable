@@ -5320,7 +5320,10 @@ fn real_nix_the_follow_module_declares_an_agent_for_each_channel() {
     let expression = format!(
         r#"let
   pkgs = import {nixpkgs} {{ system = {system:?}; }};
-  lib = pkgs.lib // {{ hm.dag.entryBefore = before: data: {{ inherit before data; }}; }};
+  lib = pkgs.lib // {{ hm.dag = {{
+    entryBefore = before: data: {{ inherit before data; }};
+    entryBetween = before: after: data: {{ inherit before after data; }};
+  }}; }};
   any = lib.mkOption {{ type = lib.types.attrsOf lib.types.anything; default = {{ }}; }};
   home = {{
     options.home.packages = lib.mkOption {{ type = lib.types.listOf lib.types.package; default = [ ]; }};
@@ -5334,6 +5337,7 @@ fn real_nix_the_follow_module_declares_an_agent_for_each_channel() {
       home.homeDirectory = "/home/me";
       provable.flake = {{ path = "/consumer"; homeConfiguration = "me@host"; }};
       provable.follow.app.repository = "/publisher";
+      provable.follow.app.deploy = {{ path = "/nix/store/x-app"; command = "/bin/install-app"; retryInterval = 900; }};
       provable.follow.tool = {{ repository = "/other"; target = "release"; input = "tool-channel"; }};
     }} ];
   }}).config;
@@ -5341,6 +5345,7 @@ in {{
   agents = builtins.mapAttrs (_: agent: agent.config) config.launchd.agents;
   programs = map (package: package.name) config.home.packages;
   activation = config.home.activation.provableFollowWatchPaths;
+  deployActivation = config.home.activation.provableDeploy;
   none = (lib.evalModules {{
     specialArgs = {{ inherit pkgs lib; }};
     modules = [ home {helpers}/follow.nix {{ home.homeDirectory = "/home/me"; }} ];
@@ -5378,7 +5383,29 @@ in {{
     );
     assert_eq!(
         declared["programs"],
-        serde_json::json!(["provable-follow-app", "provable-follow-tool"])
+        serde_json::json!(["provable-follow-app", "provable-follow-tool", "provable-deploy-app"])
+    );
+    // A channel with `deploy` gets a second agent: at login, and while pending, every
+    // `retryInterval` seconds. A channel without one gets none.
+    let deploy = &declared["agents"]["provable-deploy-app"];
+    assert_eq!(
+        deploy["ProgramArguments"],
+        serde_json::json!(["/home/me/.nix-profile/bin/provable-deploy-app", "--agent"])
+    );
+    assert_eq!(
+        deploy["KeepAlive"]["PathState"],
+        serde_json::json!({ "/home/me/.local/state/provable-deploy/app/pending": true })
+    );
+    assert_eq!(deploy["ThrottleInterval"], 900);
+    assert_eq!(deploy["RunAtLoad"], true);
+    assert!(declared["agents"].get("provable-deploy-tool").is_none());
+    // A switch records what it wants and marks the deployment pending, when that changed.
+    let switched = &declared["deployActivation"];
+    assert_eq!(switched["before"], serde_json::json!(["setupLaunchAgents"]));
+    let data = switched["data"].as_str().unwrap();
+    assert!(
+        data.contains("/nix/store/x-app") && data.contains("/wanted") && data.contains("touch \"$state/pending\""),
+        "{data}"
     );
     let activation = &declared["activation"];
     assert_eq!(activation["before"], serde_json::json!(["setupLaunchAgents"]));
@@ -5418,16 +5445,20 @@ fn real_nix_the_follow_module_evaluates_in_home_manager() {
       home.stateVersion = "25.05";
       provable.flake = {{ path = "/consumer"; homeConfiguration = "me@host"; }};
       provable.follow.app.repository = "/publisher";
+      provable.follow.app.deploy = {{ path = "/nix/store/x-app"; command = "/bin/install-app"; }};
     }} ];
   }};
   agent = home.config.launchd.agents.provable-follow-app;
+  deployAgent = home.config.launchd.agents.provable-deploy-app;
 in {{
   generation = home.activationPackage.drvPath;
   enabled = home.config.launchd.enable;
   inherit (agent) waitForNixStore;
   inherit (agent.config) Label ProgramArguments WatchPaths;
-  programs = builtins.filter (name: pkgs.lib.hasPrefix "provable-follow-" name)
+  programs = builtins.filter (name: pkgs.lib.hasPrefix "provable-" name)
     (map (package: package.name) home.config.home.packages);
+  deployWait = deployAgent.waitForNixStore;
+  deployArguments = deployAgent.config.ProgramArguments;
   activation = home.config.home.activation.provableFollowWatchPaths.before;
 }}"#,
         helpers = helpers.display()
@@ -5453,7 +5484,14 @@ in {{
             .ends_with("-home-manager-generation.drv"),
         "{home}"
     );
-    assert_eq!(home["programs"], serde_json::json!(["provable-follow-app"]));
+    assert_eq!(
+        home["programs"],
+        serde_json::json!(["provable-follow-app", "provable-deploy-app"])
+    );
+    assert_eq!(
+        home["deployArguments"],
+        serde_json::json!(["/Users/me/.nix-profile/bin/provable-deploy-app", "--agent"])
+    );
     assert_eq!(
         home["ProgramArguments"],
         serde_json::json!(["/Users/me/.nix-profile/bin/provable-follow-app"])
@@ -5465,7 +5503,138 @@ in {{
     assert_eq!(home["activation"], serde_json::json!(["setupLaunchAgents"]));
     if cfg!(target_os = "macos") {
         assert_eq!(home["enabled"], true, "{home}");
-        // Started through a launcher named after the agent.
+        // Started through a launcher named after the agent, the deploy agent too.
         assert_eq!(home["waitForNixStore"], false, "{home}");
+        assert_eq!(home["deployWait"], false, "{home}");
     }
+}
+
+/// Real Nix: the deploy program runs the consumer's command with the wanted path until it
+/// succeeds. While it fails the deployment stays pending (and the agent's mode still exits
+/// 0); `status` and `wait` tell an operator or a script whether it is done; once deployed,
+/// another run calls nothing unless forced; every converging run is in the log.
+#[test]
+fn real_nix_a_deployer_runs_its_command_until_it_succeeds() {
+    let nixpkgs = std::env::var("PROVABLE_TEST_NIXPKGS")
+        .expect("PROVABLE_TEST_NIXPKGS names a nixpkgs source; the development shell sets it");
+    let helpers = Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("Cargo and nextest set it when a test runs"))
+        .join("../../nix")
+        .canonicalize()
+        .unwrap();
+    let system = NixCli.system().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    // The command: records each call and exits with what `outcome` says.
+    let expression = format!(
+        r#"let
+  pkgs = import {nixpkgs} {{ system = {system:?}; }};
+  command = pkgs.writeShellScript "install" ''
+    echo "$1" >> "$HOME/calls"
+    echo "installing $1"
+    exit "$(cat "$HOME/outcome")"
+  '';
+in import {helpers}/deployer.nix {{ inherit pkgs; lib = pkgs.lib; }} {{ name = "app"; command = "${{command}}"; }}"#,
+        helpers = helpers.display()
+    );
+    let program = run_in(
+        &helpers,
+        "nix",
+        &[
+            "--extra-experimental-features",
+            "nix-command flakes",
+            "build",
+            "--impure",
+            "--no-link",
+            "--print-out-paths",
+            "--expr",
+            &expression,
+        ],
+    );
+    let program = Path::new(program.trim()).join("bin/provable-deploy-app");
+    let deploy = |args: &[&str]| {
+        let output = std::process::Command::new(&program)
+            .args(args)
+            .env("HOME", home.path())
+            .output()
+            .unwrap();
+        let said = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        (output.status.code(), said)
+    };
+    let state = home.path().join(".local/state/provable-deploy/app");
+    let calls = || {
+        fs::read_to_string(home.path().join("calls"))
+            .unwrap_or_default()
+            .lines()
+            .count()
+    };
+    let status = || {
+        let (code, said) = deploy(&["status"]);
+        (code, serde_json::from_str::<serde_json::Value>(said.trim()).unwrap())
+    };
+
+    // Nothing wanted yet: done, and converging does nothing.
+    assert_eq!(status().0, Some(0));
+    assert_eq!(deploy(&[]).0, Some(0));
+    assert_eq!(calls(), 0);
+
+    // A switch wants a path (as follow.nix's activation writes it).
+    fs::create_dir_all(&state).unwrap();
+    fs::write(state.join("wanted"), "/nix/store/x-app\n").unwrap();
+    fs::write(state.join("pending"), "").unwrap();
+    let (code, json) = status();
+    assert_eq!(code, Some(1));
+    assert_eq!(json["pending"], true);
+    assert_eq!(json["done"], false);
+    assert_eq!(json["wanted"], "/nix/store/x-app");
+
+    // The command says not yet: still pending, by hand exit 1, as the agent exit 0.
+    fs::write(home.path().join("outcome"), "75").unwrap();
+    let (code, said) = deploy(&[]);
+    assert_eq!(code, Some(1), "{said}");
+    assert!(
+        said.contains("installing /nix/store/x-app") && said.contains("not yet (exit 75)"),
+        "{said}"
+    );
+    assert_eq!(deploy(&["--agent"]).0, Some(0));
+    assert_eq!(calls(), 2);
+    let (code, json) = status();
+    assert_eq!(code, Some(1));
+    assert_eq!(json["last_exit"], 75);
+    assert!(state.join("pending").exists());
+    // `wait` gives up after its limit.
+    let began = std::time::Instant::now();
+    assert_eq!(deploy(&["wait", "2"]).0, Some(1));
+    assert!(began.elapsed() >= std::time::Duration::from_secs(2));
+
+    // The command succeeds: deployed, the mark gone, `wait` returns at once.
+    fs::write(home.path().join("outcome"), "0").unwrap();
+    let (code, said) = deploy(&["--agent"]);
+    assert_eq!(code, Some(0));
+    assert!(said.contains("deployed"), "{said}");
+    assert!(!state.join("pending").exists());
+    let (code, json) = status();
+    assert_eq!(code, Some(0));
+    assert_eq!(json["deployed"], "/nix/store/x-app");
+    assert_eq!(json["done"], true);
+    assert_eq!(json["last_exit"], 0);
+    assert_eq!(deploy(&["wait", "5"]).0, Some(0));
+
+    // Deployed: another run calls nothing, unless forced.
+    let (code, said) = deploy(&[]);
+    assert_eq!(code, Some(0));
+    assert!(said.contains("already deployed"), "{said}");
+    assert_eq!(calls(), 3);
+    assert_eq!(deploy(&["--force"]).0, Some(0));
+    assert_eq!(calls(), 4);
+
+    // Runs by hand and by the agent share one log.
+    let log = fs::read_to_string(home.path().join("Library/Logs/provable-deploy-app.log")).unwrap();
+    assert!(
+        log.contains("not yet (exit 75)") && log.contains("provable-deploy-app: deployed"),
+        "{log}"
+    );
+    assert_eq!(deploy(&["bogus"]).0, Some(2));
 }
