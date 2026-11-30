@@ -41,6 +41,13 @@
 # provable itself (which the consumer may install too); it runs `provable.package` (which
 # provable's flake sets) as `provable deploy <run|status|wait> <name> …`, for an operator or a
 # script as much as for the agent.
+#
+# A deployment may also say how it is proven (the design's Qualify): `deploy.verify`, a command
+# called with the path as `command` is, that looks at each place and exits 0 when all run it,
+# 75 when it cannot tell now, anything else when one does not. It runs after each deployment,
+# then every `verifyInterval` seconds, since a place can change after it was proven, and when
+# asked (`provable-deploy-<name> qualify`). Its answer is recorded; nothing is undone on a
+# failure.
 {
   config,
   lib,
@@ -58,12 +65,12 @@ let
   deployments = lib.filterAttrs (_: follow: follow.deploy != null) cfg.follow;
   deployState = name: "${home}/.local/state/provable-deploy/${name}";
   deployLog = name: "${home}/Library/Logs/provable-deploy-${name}.log";
-  # `provable-deploy-<name> [run|status|wait] [OPTION …]`: provable deploy for this one deployment.
+  # `provable-deploy-<name> [run|qualify|status|wait] [OPTION …]`: provable deploy for this one deployment.
   deployProgram =
     name:
     pkgs.writeShellScriptBin "provable-deploy-${name}" ''
       case "''${1:-}" in
-        run | status | wait) sub=$1; shift ;;
+        run | qualify | status | wait) sub=$1; shift ;;
         *) sub=run ;;
       esac
       exec ${cfg.package}/bin/provable deploy "$sub" ${lib.escapeShellArg name} "$@"
@@ -150,6 +157,16 @@ in
                         default = 60;
                         description = "Seconds between runs while the deployment is pending.";
                       };
+                      verify = lib.mkOption {
+                        type = lib.types.nullOr lib.types.str;
+                        default = null;
+                        description = "An executable called with the path once it is deployed, to prove it: exit 0 every place runs it, 75 it cannot tell now, anything else one does not. It has the same time limit as `command`.";
+                      };
+                      verifyInterval = lib.mkOption {
+                        type = lib.types.ints.positive;
+                        default = 3600;
+                        description = "Seconds between runs of `verify` once the path is deployed.";
+                      };
                     };
                   }
                 );
@@ -193,7 +210,8 @@ in
       }
     ) cfg.follow
     # Each deployment's agent runs its program at login and, while the pending mark exists,
-    # again every `retryInterval` seconds.
+    # again every `retryInterval` seconds; with a `verify` command, also every `verifyInterval`
+    # seconds, when a run finds the path deployed and only verifies it.
     // lib.mapAttrs' (
       name: follow:
       lib.nameValuePair "provable-deploy-${name}" {
@@ -208,6 +226,7 @@ in
           RunAtLoad = true;
           KeepAlive.PathState."${deployState name}/pending" = true;
           ThrottleInterval = follow.deploy.retryInterval;
+          ${if follow.deploy.verify != null then "StartInterval" else null} = follow.deploy.verifyInterval;
           ProcessType = "Background";
           StandardOutPath = deployLog name;
           StandardErrorPath = deployLog name;
@@ -221,7 +240,7 @@ in
     home.activation.provableDeploy = lib.hm.dag.entryBetween [ "setupLaunchAgents" ] [ "writeBoundary" ] (
       lib.concatStrings (
         lib.mapAttrsToList (name: follow: ''
-          run ${lib.escapeShellArgs [
+          run ${lib.escapeShellArgs ([
             "${cfg.package}/bin/provable"
             "deploy"
             "want"
@@ -240,7 +259,11 @@ in
             (deployLog name)
             "--timeout"
             (toString follow.deploy.timeout)
-          ]}
+          ]
+          ++ lib.optionals (follow.deploy.verify != null) [
+            "--verify"
+            follow.deploy.verify
+          ])}
         '') deployments
       )
     );

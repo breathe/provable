@@ -5372,6 +5372,7 @@ fn real_nix_the_follow_module_declares_an_agent_for_each_channel() {
       provable.package = pkgs.writeShellScriptBin "provable" "";
       provable.follow.app.deploy = {{
         path = "/nix/store/x-app"; channel = {{ commit = "c0ffee"; }}; command = "/bin/install-app"; retryInterval = 900;
+        verify = "/bin/verify-app"; verifyInterval = 7200;
       }};
       provable.follow.tool = {{ repository = "/other"; target = "release"; input = "tool-channel"; }};
     }} ];
@@ -5432,6 +5433,8 @@ in {{
         serde_json::json!({ "/home/me/.local/state/provable-deploy/app/pending": true })
     );
     assert_eq!(deploy["ThrottleInterval"], 900);
+    // With a verify command, also every `verifyInterval` seconds, to prove it again.
+    assert_eq!(deploy["StartInterval"], 7200);
     assert_eq!(deploy["RunAtLoad"], true);
     assert!(declared["agents"].get("provable-deploy-tool").is_none());
     // A switch records what it wants and marks the deployment pending, when that changed.
@@ -5443,7 +5446,8 @@ in {{
             && data.contains("--commit c0ffee")
             && data.contains("--path /nix/store/x-app")
             && data.contains("--log /home/me/Library/Logs/provable-deploy-app.log")
-            && data.contains("--timeout 3600"),
+            && data.contains("--timeout 3600")
+            && data.contains("--verify /bin/verify-app"),
         "{data}"
     );
     let activation = &declared["activation"];
@@ -5549,6 +5553,174 @@ in {{
     }
 }
 
+/// Real commands: a deployed path is proven by the deployment's verify command. Its exit says
+/// qualified (0), cannot tell now (75) or failed; it runs each time it is asked and writes a
+/// record only when its answer changes; nothing is verified before the path is deployed;
+/// `wait --qualified` returns only once it qualifies and ends early when it does not; a state
+/// folder a newer provable wrote is refused.
+#[test]
+fn a_deployed_path_is_qualified_by_its_verify_command() {
+    use crate::deploy::{
+        Deployment, NotDeployed, Proof, Qualified, QualifyRecord, RunOptions, STATE, WaitOptions, qualify, run, status,
+        wait, want,
+    };
+    let home = tempfile::tempdir().unwrap();
+    let root = home.path().join("state/provable-deploy");
+    let bin = home.path().join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    let script = |name: &str, text: &str| {
+        let path = bin.join(name);
+        fs::write(&path, text).unwrap();
+        fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        path.display().to_string()
+    };
+    let install = script("install", "#!/bin/sh\nexit 0\n");
+    // The verify command: counts its calls, exits with what `answer` says, reports its places.
+    let verify = script(
+        "verify",
+        "#!/bin/sh\nd=$(dirname \"$0\")\necho \"$1\" >> \"$d/verified\"\necho \"looking for $1\"\n\
+         echo '{\"phone\": \"runs it\"}' > \"$PROVABLE_QUALIFY_REPORT\"\nexit \"$(cat \"$d/answer\")\"\n",
+    );
+    let answer = |code: &str| fs::write(bin.join("answer"), code).unwrap();
+    let verified = || {
+        fs::read_to_string(bin.join("verified"))
+            .unwrap_or_default()
+            .lines()
+            .count()
+    };
+    let records = || fs::read_dir(root.join("app/qualifications")).map_or(0, |d| d.count());
+    let wanting = |path: &str, verify: Option<&str>| Deployment {
+        name: "app".into(),
+        repository: home.path().display().to_string(),
+        target: "main".into(),
+        commit: "c0ffee".into(),
+        path: path.into(),
+        command: install.clone(),
+        log: None,
+        timeout: None,
+        verify: verify.map(str::to_owned),
+        state: STATE,
+    };
+    let by_hand = RunOptions {
+        agent: false,
+        force: false,
+    };
+    let waiting = WaitOptions {
+        commit: None,
+        qualified: true,
+        timeout: std::time::Duration::from_millis(300),
+        poll: std::time::Duration::from_millis(20),
+    };
+    let nothing = |why: &str| {
+        let Qualified::Nothing(said) = qualify(&root, "app", false).unwrap() else {
+            panic!("the verify command ran")
+        };
+        assert!(said.contains(why), "{said}");
+    };
+
+    // Nothing wanted, then no verify command, then not deployed yet: the command is not called.
+    nothing("nothing is wanted");
+    want(&root, &wanting("/nix/store/one", None)).unwrap();
+    nothing("declares no verify command");
+    run(&root, "app", &by_hand).unwrap();
+    // Deployed, but nothing can qualify it: `wait --qualified` says so at once.
+    let Err(NotDeployed::NotQualified(why)) = wait(&root, "app", &waiting).unwrap() else {
+        panic!()
+    };
+    assert!(why.contains("declares no verify command"), "{why}");
+    // Declaring the verify command changes neither path nor command, so nothing is deployed again.
+    assert!(!want(&root, &wanting("/nix/store/one", Some(&verify))).unwrap());
+    want(&root, &wanting("/nix/store/two", Some(&verify))).unwrap();
+    nothing("not deployed yet");
+    assert_eq!(verified(), 0);
+
+    // Deployed; the verify command cannot tell yet: recorded once, however often it is asked.
+    run(&root, "app", &by_hand).unwrap();
+    answer("75");
+    let Qualified::Attempted {
+        outcome,
+        record: Some(_),
+        ..
+    } = qualify(&root, "app", false).unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(outcome, Proof::NotYet);
+    let Qualified::Attempted { record: None, .. } = qualify(&root, "app", true).unwrap() else {
+        panic!()
+    };
+    assert_eq!((verified(), records()), (2, 1));
+    let now = status(&root, "app").unwrap();
+    assert!(now.done && !now.qualified);
+    assert_eq!(now.qualification.unwrap().attempts, 2);
+    // Not yet is no answer: `wait --qualified` goes on waiting.
+    assert!(matches!(
+        wait(&root, "app", &waiting).unwrap(),
+        Err(NotDeployed::TimedOut(_))
+    ));
+
+    // It qualifies: a second record, naming the deploy record, with what each place runs.
+    answer("0");
+    let Qualified::Attempted {
+        outcome,
+        record: Some(file),
+        output,
+        ..
+    } = qualify(&root, "app", false).unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(outcome, Proof::Qualified);
+    assert!(output.contains("looking for /nix/store/two"), "{output}");
+    let record: QualifyRecord =
+        provable_records::decode(&fs::read(root.join("app/qualifications").join(&file)).unwrap()).unwrap();
+    assert_eq!(
+        (record.path.as_str(), record.attempts, record.by.as_str()),
+        ("/nix/store/two", 3, "hand")
+    );
+    assert_eq!(record.places, Some(serde_json::json!({"phone": "runs it"})));
+    assert!(root.join("app/records").join(&record.deployed_by).exists());
+    let now = wait(&root, "app", &waiting).unwrap().unwrap();
+    assert!(now.qualified);
+    // Asked again with the same answer: the command runs, since a place can change, and no
+    // record is added.
+    qualify(&root, "app", true).unwrap();
+    assert_eq!((verified(), records()), (4, 2));
+
+    // A place stops running it: a third record, and `wait --qualified` ends early saying so.
+    answer("1");
+    qualify(&root, "app", true).unwrap();
+    assert_eq!(records(), 3);
+    let now = status(&root, "app").unwrap();
+    assert!(now.done && !now.qualified);
+    let Err(NotDeployed::NotQualified(why)) = wait(&root, "app", &waiting).unwrap() else {
+        panic!()
+    };
+    assert!(why.contains("the verify command failed (exit 1)"), "{why}");
+
+    // Another path wanted: what was proven of the earlier one says nothing of it.
+    answer("0");
+    want(&root, &wanting("/nix/store/three", Some(&verify))).unwrap();
+    assert!(!status(&root, "app").unwrap().qualified);
+    run(&root, "app", &by_hand).unwrap();
+    assert!(!status(&root, "app").unwrap().qualified);
+    qualify(&root, "app", false).unwrap();
+    assert!(status(&root, "app").unwrap().qualified);
+
+    // A folder a newer provable wrote is refused, by every command.
+    let mut newer = wanting("/nix/store/three", Some(&verify));
+    newer.state = STATE + 1;
+    fs::write(root.join("app/deployment.json"), serde_json::to_vec(&newer).unwrap()).unwrap();
+    for refused in [
+        status(&root, "app").map(drop),
+        run(&root, "app", &by_hand).map(drop),
+        qualify(&root, "app", false).map(drop),
+        want(&root, &wanting("/nix/store/four", None)).map(drop),
+    ] {
+        assert!(refused.is_err_and(|e| e.contains("written by a newer provable")));
+    }
+}
+
 /// Real commands and Git: a deployment converges by calling its command with the wanted path.
 /// The command's exit says deployed (0), not yet (75) or failed; a record is written only when
 /// the outcome changes; a newer commit offering the same path deploys nothing; `status` and
@@ -5594,6 +5766,8 @@ fn a_deployment_converges_records_changes_and_waits_for_a_commit() {
         command: command.display().to_string(),
         log: None,
         timeout: None,
+        verify: None,
+        state: crate::deploy::STATE,
     };
     let by_hand = RunOptions {
         agent: false,
@@ -5601,6 +5775,7 @@ fn a_deployment_converges_records_changes_and_waits_for_a_commit() {
     };
     let waiting = |commit: Option<&str>| WaitOptions {
         commit: commit.map(str::to_owned),
+        qualified: false,
         timeout: std::time::Duration::from_millis(300),
         poll: std::time::Duration::from_millis(20),
     };

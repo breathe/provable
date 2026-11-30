@@ -137,7 +137,7 @@ newest admitted commit by updating that input.
 Exit status: 0 admitted, 1 refused or the channel could not be published, 2 when the commit
 could not be judged (not a Git repository, an unknown target, an evaluation error).
 
-### `provable deploy want|run|status|wait NAME …`
+### `provable deploy want|run|qualify|status|wait NAME …`
 
 A machine's deployments of what followed channels offer: the first, machine-local slice of
 the design's Deploy. `homeManagerModules.follow` declares them and runs `want` and `run`
@@ -152,16 +152,26 @@ out of reach, an application that must not be interrupted now), anything else fa
 write a JSON value describing each place to the file `PROVABLE_DEPLOY_REPORT` names; the record
 keeps it. It must be safe to run again.
 
+A deployment may also have a verify command (`--verify`), the first slice of the design's
+Qualify: it proves a deployed path by looking at each place. It is called as the deploy
+command is, with the same time limit, and its exit status is its answer: 0 every place runs
+the path (it qualifies), 75 it cannot tell now, anything else some place does not. It may
+write what each place runs to the file `PROVABLE_QUALIFY_REPORT` names. It must change
+nothing. provable records its answer and undoes nothing when it fails.
+
 | Invocation | Does |
 |---|---|
-| `provable deploy want NAME --repository DIR --target TARGET --commit COMMIT --path PATH --command PROGRAM [--log FILE] [--timeout SECONDS]` | Records what a switch wants: the store path, the channel's admitted commit that offered it, the repository and target of that channel, the command, the agent's log, and how long the command may run (default 3600 seconds). Marks the deployment pending only when the path or the command changed, before the new want is written, so `status` never says done in between; a newer commit offering the same path is recorded and deploys nothing. |
-| `provable deploy run NAME [--force] [--agent]` | Converges: calls the command with the wanted path, unless it is deployed and nothing is pending (`--force`: call it anyway, after a place was reset). The command runs as a check's command does, in its own process group: past its timeout every process of it is stopped and the attempt is failed (`stopped: timed_out`). Exit 0 marks it deployed; otherwise it stays pending. One run of a deployment at a time. A record is written only when the outcome for the wanted path changes (see Files), so retries do not add records. It first cuts the log over 1 MiB to its newest half (a log that cannot be cut is reported, not fatal). `--agent` is how the launchd agent runs it: it prints only when a record is written, and exits 0. |
-| `provable deploy status NAME` | One JSON line: `name`, `wanted` (what `want` recorded), `deployed` (`path`, `commit`, `record`), `pending`, `attempts` (the current run of identical outcomes: `outcome`, `exit`, `attempts`, `first_attempt`, `last_attempt`, `record`), and `done`: the wanted path is deployed and nothing is pending. |
-| `provable deploy wait NAME [--commit COMMIT] [--timeout SECONDS]` | Returns once the wanted path is deployed. With `--commit`, once what is wanted comes from that commit or a later one (Git, in the channel's repository) and is deployed: after `gate`, it covers the follower, the switch and the deployment without a race. It ends early when the command failed for the wanted path, or, with `--commit`, when the follower says why it would not follow (`~/.local/state/provable-follow/<NAME>.refused`). `--timeout` defaults to 900 seconds. |
+| `provable deploy want NAME --repository DIR --target TARGET --commit COMMIT --path PATH --command PROGRAM [--verify PROGRAM] [--log FILE] [--timeout SECONDS]` | Records what a switch wants: the store path, the channel's admitted commit that offered it, the repository and target of that channel, the command, the verify command if any, the agent's log, and how long either command may run (default 3600 seconds). Marks the deployment pending only when the path or the command changed, before the new want is written, so `status` never says done in between; a newer commit offering the same path is recorded and deploys nothing. |
+| `provable deploy run NAME [--force] [--agent]` | Converges: calls the command with the wanted path, unless it is deployed and nothing is pending (`--force`: call it anyway, after a place was reset). The command runs as a check's command does, in its own process group: past its timeout every process of it is stopped and the attempt is failed (`stopped: timed_out`). Exit 0 marks it deployed; otherwise it stays pending. One run of a deployment at a time. A record is written only when the outcome for the wanted path changes (see Files), so retries do not add records. It first cuts the log over 1 MiB to its newest half (a log that cannot be cut is reported, not fatal). `--agent` is how the launchd agent runs it: it prints only when a record is written, and exits 0. When the path is deployed at its end, whether it called the command or found it deployed, it then does what `qualify` does; its exit status still says only whether the path is deployed. |
+| `provable deploy qualify NAME [--agent]` | Calls the verify command with the wanted path, when one is declared and that path is deployed; otherwise it says why not. It calls it every time, since a place can change after it was proven, and writes a record only when the answer for the path changes (see Files). Never while the deploy command runs. `--agent`: print only when a record is written, and exit 0. |
+| `provable deploy status NAME` | One JSON line: `name`, `wanted` (what `want` recorded), `deployed` (`path`, `commit`, `record`), `pending`, `attempts` (the current run of identical outcomes: `outcome`, `exit`, `attempts`, `first_attempt`, `last_attempt`, `record`), `done`: the wanted path is deployed and nothing is pending, `qualification` (what the verify command last said: `path`, `commit`, `command`, `outcome`, `exit`, `attempts`, `first_attempt`, `last_attempt`, `record`), and `qualified`: `done`, and that last answer was for the wanted path and was `qualified`. |
+| `provable deploy wait NAME [--commit COMMIT] [--qualified] [--timeout SECONDS]` | Returns once the wanted path is deployed; with `--qualified`, once it is also qualified, ending early when the verify command failed for it or none is declared, and waiting on while it cannot tell. With `--commit`, once what is wanted comes from that commit or a later one (Git, in the channel's repository) and is deployed: after `gate`, it covers the follower, the switch and the deployment without a race. It ends early when the command failed for the wanted path, or, with `--commit`, when the follower says why it would not follow (`~/.local/state/provable-follow/<NAME>.refused`). `--timeout` defaults to 900 seconds. |
 
 Exit status: `run` 0 when deployed (or nothing is wanted), 1 when not yet or failed, and with
-`--agent` always 0; `status` and `wait` 0 when deployed, 1 when not; every `deploy` 2 when it
-could not be done (no `HOME`, a bad name or option, an unreadable state file).
+`--agent` always 0; `qualify` 0 when it qualifies, 1 when not (or nothing was verified), and
+with `--agent` always 0; `status` and `wait` 0 when deployed (`wait --qualified`: and
+qualified), 1 when not; every `deploy` 2 when it could not be done (no `HOME`, a bad name or
+option, an unreadable state file, a state folder a newer provable wrote).
 
 `-h` and `--help` print the usage of every command.
 
@@ -204,6 +214,7 @@ A check's command gets these and nothing else; with no shell there is no `PATH`.
 | Variable | Meaning |
 |---|---|
 | `PROVABLE_DEPLOY_REPORT` | A file the command may write one JSON value to, describing each place (for example `{"phone-1": "installed 42"}`); `provable deploy run` keeps it in the record as `places` and removes the file. |
+| `PROVABLE_QUALIFY_REPORT` | The same for a verify command: what each place runs (for example `{"phone-1": "runs 42"}`), kept in the qualify record as `places`. |
 
 The command otherwise inherits `provable deploy run`'s environment: the launchd agent's, or the
 caller's.
@@ -365,16 +376,20 @@ phones). `provable.follow.<name>.deploy` declares one:
 | `provable.follow.<name>.deploy.command` | | The deploy command: an executable called with the path (see `provable deploy`). |
 | `provable.follow.<name>.deploy.timeout` | `3600` | Seconds the command may run before its processes are stopped and the attempt is failed. |
 | `provable.follow.<name>.deploy.retryInterval` | `60` | Seconds between runs while the deployment is pending. |
+| `provable.follow.<name>.deploy.verify` | none | The verify command: an executable called with the path once it is deployed, to prove it (see `provable deploy`). |
+| `provable.follow.<name>.deploy.verifyInterval` | `3600` | Seconds between runs of the verify command once the path is deployed. |
 | `provable.package` | provable's flake's `provable` | The provable command the switch and the agents run. |
 
 Each switch runs `provable deploy want <name>` for each deployment (activation entry
 `provableDeploy`, before `setupLaunchAgents`), with the path, the channel's commit, the
 repository, the target, the command and the log. For each deployment the module adds
 the program `provable-deploy-<name>` to the profile, which runs `provable.package` as
-`provable deploy <run|status|wait> <name> …` (`run` when no word is given), and a launchd
-agent of the same name, named as above, which runs `provable-deploy-<name> run --agent` at
-login and, while the deployment is pending (`pending` exists), again every `retryInterval`
-seconds (`KeepAlive.PathState` and `ThrottleInterval`). provable itself is not added to the
+`provable deploy <run|qualify|status|wait> <name> …` (`run` when no word is given), and a
+launchd agent of the same name, named as above, which runs `provable-deploy-<name> run
+--agent` at login and, while the deployment is pending (`pending` exists), again every
+`retryInterval` seconds (`KeepAlive.PathState` and `ThrottleInterval`). With a verify command
+it also runs every `verifyInterval` seconds (`StartInterval`), when it finds the path
+deployed and only verifies it. provable itself is not added to the
 profile, so a `provable` the consumer installs does not collide with it. It logs to
 `~/Library/Logs/provable-deploy-<name>.log`, which `run` keeps under 1 MiB.
 
@@ -383,14 +398,16 @@ provable's toolchain on first use and on each update of its provable input.
 
 | File (under `~/.local/state/provable-deploy/<name>/`) | Written by | Meaning |
 |---|---|---|
-| `deployment.json` | `want` | What is wanted: `name`, `repository`, `target`, `commit`, `path`, `command`, `log`, `timeout`. Replaced whole. |
+| `deployment.json` | `want` | What is wanted: `name`, `repository`, `target`, `commit`, `path`, `command`, `log`, `timeout`, `verify`, and `state`, the version of this folder's files (1): every command refuses a folder with a later one, which a newer provable wrote. Replaced whole. |
 | `pending` | `want`, `run` | Present while the wanted path is not known to be deployed. |
 | `attempts.json` | `run` | The current run of identical outcomes for the wanted path (as in `status`). Replaced on each attempt. |
 | `deployed.json` | `run` | The path and commit the command last succeeded with, and the record that says so. |
 | `records/<run id>.json` | `run` | One `provable.deploy.v1` record each time the outcome for the wanted path changes (and for each `--force`): `deployment`, `commit`, `path`, `command`, `outcome` (`deployed`, `not_yet`, `failed`), `exit` (none for a signal or a command that could not start), `stopped` (`timed_out` when its processes were stopped), `attempts` for this path so far and `first_attempt`, `started`, `finished`, `by` (`agent` or `hand`), `forced`, `places` (what the command reported, up to 16 KiB of JSON) and `places_cut` (a report over that, or not JSON, left out), `output_tail` (its last 40 lines, split at newlines and carriage returns, each cut to 400 bytes and all to 8 KiB) and `output_cut` (something was left out). Create-only. |
-| `output.log` | the command | Its standard output and error while it runs; the record keeps the end, then it is removed. |
-| `report.json` | the command | `PROVABLE_DEPLOY_REPORT` while the command runs; removed after. |
-| `lock` | `run` | Held while a run converges. |
+| `qualification.json` | `qualify` | What the verify command last said (as in `status`). Replaced each time it runs. |
+| `qualifications/<run id>.json` | `qualify` | One `provable.qualify.v1` record each time the verify command's answer for the wanted path changes: `deployment`, `commit` (the one that wanted the path then), `path`, `command` (the verify command), `deployed_by` (the deploy record, under `records/`, that put the path into place), `outcome` (`qualified`, `not_yet`, `failed`), `exit`, `stopped`, `attempts` and `first_attempt`, `started`, `finished`, `by`, `places` and `places_cut`, `output_tail` and `output_cut`, as in a deploy record. Create-only. |
+| `output.log` | either command | Its standard output and error while it runs; the record keeps the end, then it is removed. |
+| `report.json` | either command | `PROVABLE_DEPLOY_REPORT` or `PROVABLE_QUALIFY_REPORT` while the command runs; removed after. |
+| `lock` | `run`, `qualify` | Held while either command runs. |
 
 The follower writes `~/.local/state/provable-follow/<name>.refused` with its reason when it
 will not follow (the checkout on another branch, uncommitted lock changes) or fails (a build

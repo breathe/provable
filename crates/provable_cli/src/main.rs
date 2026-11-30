@@ -8,10 +8,11 @@
 //! provable shell [--flake DIR] [--cache DIR] [SHELL] [-- COMMAND ...]
 //! provable build [--flake DIR] [--state DIR] [--binary-cache URL] [--public-key KEY ...] [--signing-key FILE] [ENTRY ...]
 //! provable gate [--flake DIR] [--state DIR] [--cache DIR] [--rev COMMIT] [--binary-cache URL] [--public-key KEY ...] TARGET
-//! provable deploy want NAME --repository DIR --target TARGET --commit COMMIT --path PATH --command PROGRAM [--log FILE] [--timeout SECONDS]
+//! provable deploy want NAME --repository DIR --target TARGET --commit COMMIT --path PATH --command PROGRAM [--verify PROGRAM] [--log FILE] [--timeout SECONDS]
 //! provable deploy run NAME [--force] [--agent]
+//! provable deploy qualify NAME [--agent]
 //! provable deploy status NAME
-//! provable deploy wait NAME [--commit COMMIT] [--timeout SECONDS]
+//! provable deploy wait NAME [--commit COMMIT] [--qualified] [--timeout SECONDS]
 //! ```
 //!
 //! `check` exits 0 when every check Succeeded or was Reused, 1 when any did not, 2 when the
@@ -21,8 +22,9 @@
 //! `check` does, for its entries. `gate` exits 0 when the commit is admitted, 1 when it is
 //! refused, 2 when it could not be judged. `deploy run` exits 0 when the wanted path is
 //! deployed (or nothing is wanted), 1 when not yet or failed (with `--agent`, always 0);
-//! `deploy status` and `deploy wait` exit 0 when deployed, 1 when not; every `deploy` exits 2
-//! when it could not be done.
+//! `deploy qualify` exits 0 when the verify command says the deployed path qualifies, 1 when
+//! not (with `--agent`, always 0); `deploy status` and `deploy wait` exit 0 when deployed (with
+//! `--qualified`: and qualified), 1 when not; every `deploy` exits 2 when it could not be done.
 
 use provable_cli::build::{BuildOptions, LockOutcome, build};
 use provable_cli::cache::{CacheConfig, DEFAULT_SLOT_LIMIT};
@@ -47,10 +49,11 @@ const USAGE: &str = "usage: provable check [--flake DIR] [--state DIR] [--cache 
        provable shell [--flake DIR] [--cache DIR] [SHELL] [-- COMMAND ...]
        provable build [--flake DIR] [--state DIR] [--binary-cache URL] [--public-key KEY ...] [--signing-key FILE] [ENTRY ...]
        provable gate [--flake DIR] [--state DIR] [--cache DIR] [--rev COMMIT] [--binary-cache URL] [--public-key KEY ...] TARGET
-       provable deploy want NAME --repository DIR --target TARGET --commit COMMIT --path PATH --command PROGRAM [--log FILE] [--timeout SECONDS]
+       provable deploy want NAME --repository DIR --target TARGET --commit COMMIT --path PATH --command PROGRAM [--verify PROGRAM] [--log FILE] [--timeout SECONDS]
        provable deploy run NAME [--force] [--agent]
+       provable deploy qualify NAME [--agent]
        provable deploy status NAME
-       provable deploy wait NAME [--commit COMMIT] [--timeout SECONDS]
+       provable deploy wait NAME [--commit COMMIT] [--qualified] [--timeout SECONDS]
        provable --help";
 
 enum Request {
@@ -78,30 +81,35 @@ enum Request {
 enum DeployRequest {
     Want(Deployment),
     Run(String, DeployRunOptions),
+    Qualify(String, bool),
     Status(String),
     Wait(String, WaitOptions),
 }
 
 /// `provable deploy …`: its own words and options.
 fn parse_deploy(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
-    let sub = args
-        .next()
-        .ok_or(format!("provable deploy needs want, run, status or wait\n{USAGE}"))?;
+    let sub = args.next().ok_or(format!(
+        "provable deploy needs want, run, qualify, status or wait\n{USAGE}"
+    ))?;
     let name = args
         .next()
         .filter(|n| !n.starts_with('-'))
         .ok_or(format!("provable deploy {sub} needs a deployment name\n{USAGE}"))?;
     let mut value = std::collections::BTreeMap::<String, String>::new();
-    let (mut force, mut agent) = (false, false);
+    let (mut force, mut agent, mut qualified) = (false, false, false);
     while let Some(arg) = args.next() {
         match (sub.as_str(), arg.as_str()) {
-            ("want", "--repository" | "--target" | "--commit" | "--path" | "--command" | "--log" | "--timeout")
+            (
+                "want",
+                "--repository" | "--target" | "--commit" | "--path" | "--command" | "--verify" | "--log" | "--timeout",
+            )
             | ("wait", "--commit" | "--timeout") => {
                 let v = args.next().ok_or(format!("{arg} needs a value"))?;
                 value.insert(arg.trim_start_matches('-').to_owned(), v);
             }
             ("run", "--force") => force = true,
-            ("run", "--agent") => agent = true,
+            ("run" | "qualify", "--agent") => agent = true,
+            ("wait", "--qualified") => qualified = true,
             (_, "-h" | "--help") => return Err(USAGE.into()),
             (_, other) => return Err(format!("provable deploy {sub}: unexpected {other:?}\n{USAGE}")),
         }
@@ -114,6 +122,8 @@ fn parse_deploy(mut args: impl Iterator<Item = String>) -> Result<Request, Strin
             commit: take("commit")?,
             path: take("path")?,
             command: take("command")?,
+            verify: value.remove("verify"),
+            state: deploy::STATE,
             log: value.remove("log"),
             timeout: match value.remove("timeout") {
                 Some(t) => Some(
@@ -125,11 +135,13 @@ fn parse_deploy(mut args: impl Iterator<Item = String>) -> Result<Request, Strin
             name,
         }),
         "run" => DeployRequest::Run(name, DeployRunOptions { agent, force }),
+        "qualify" => DeployRequest::Qualify(name, agent),
         "status" => DeployRequest::Status(name),
         "wait" => DeployRequest::Wait(
             name,
             WaitOptions {
                 commit: value.remove("commit"),
+                qualified,
                 timeout: std::time::Duration::from_secs(match value.remove("timeout") {
                     Some(t) => t
                         .parse()
@@ -593,6 +605,37 @@ fn main() -> ExitCode {
     }
 }
 
+/// Call the deployment's verify command, say what it answered, and return whether the deployed
+/// path qualifies. `asked`: say also why nothing was verified. The agent's output is its log:
+/// there only what changed.
+fn qualify_and_say(root: &std::path::Path, name: &str, agent: bool, asked: bool) -> Result<bool, String> {
+    match deploy::qualify(root, name, agent)? {
+        deploy::Qualified::Nothing(why) => {
+            if asked && !agent {
+                println!("provable deploy {name}: not verified: {why}");
+            }
+            Ok(false)
+        }
+        deploy::Qualified::Attempted {
+            outcome,
+            exit,
+            record,
+            output,
+        } => {
+            if !agent || record.is_some() {
+                print!("{output}");
+                let code = exit.map_or("a signal".into(), |e| e.to_string());
+                let record = record.map(|r| format!("; record {r}")).unwrap_or_default();
+                println!(
+                    "{} provable deploy {name}: verify: {outcome:?} (exit {code}){record}",
+                    provable_steps::timestamp(std::time::SystemTime::now())
+                );
+            }
+            Ok(outcome == deploy::Proof::Qualified)
+        }
+    }
+}
+
 fn deploy_main(request: DeployRequest) -> ExitCode {
     let Some(root) = deploy::default_root() else {
         eprintln!("provable deploy: HOME is not set");
@@ -629,7 +672,11 @@ fn deploy_main(request: DeployRequest) -> ExitCode {
                 if !options.agent {
                     println!("provable deploy {name}: already deployed");
                 }
-                ExitCode::SUCCESS
+                // Deployed is `run`'s answer; what the verify command says is told and recorded.
+                match qualify_and_say(&root, &name, options.agent, false) {
+                    Ok(_) => ExitCode::SUCCESS,
+                    Err(message) => fail(message),
+                }
             }
             Ok(Ran::Attempted {
                 outcome,
@@ -644,12 +691,23 @@ fn deploy_main(request: DeployRequest) -> ExitCode {
                     let record = record.map(|r| format!("; record {r}")).unwrap_or_default();
                     println!("{} provable deploy {name}: {outcome:?} (exit {code}){record}", now());
                 }
+                if outcome == deploy::Outcome::Deployed
+                    && let Err(message) = qualify_and_say(&root, &name, options.agent, false)
+                {
+                    return fail(message);
+                }
                 match outcome {
                     _ if options.agent => ExitCode::SUCCESS,
                     deploy::Outcome::Deployed => ExitCode::SUCCESS,
                     _ => ExitCode::from(1),
                 }
             }
+            Err(message) => fail(message),
+        },
+        DeployRequest::Qualify(name, agent) => match qualify_and_say(&root, &name, agent, true) {
+            Ok(true) => ExitCode::SUCCESS,
+            Ok(false) if agent => ExitCode::SUCCESS,
+            Ok(false) => ExitCode::from(1),
             Err(message) => fail(message),
         },
         DeployRequest::Status(name) => match deploy::status(&root, &name) {
@@ -676,6 +734,9 @@ fn deploy_main(request: DeployRequest) -> ExitCode {
                         d.path, w.commit, d.commit
                     ),
                     _ => unreachable!("done means wanted and deployed"),
+                }
+                if let Some(q) = status.qualification.filter(|_| status.qualified) {
+                    println!("provable deploy {name}: qualifies; see qualifications/{}", q.record);
                 }
                 ExitCode::SUCCESS
             }

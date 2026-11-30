@@ -18,6 +18,11 @@
 //! wanted path is deployed), `deployed.json`, `attempts.json` (the current run of identical
 //! outcomes), `lock`, and `records/`, one create-only `provable.deploy.v1` record each time the
 //! outcome for the wanted path changes, never one per retry.
+//!
+//! A deployment may declare a verify command, the first slice of the design's Qualify: `qualify`
+//! calls it with the deployed path to prove the deployment by looking at each place. Its answer
+//! is kept in `qualification.json` and, each time it changes, as a create-only
+//! `provable.qualify.v1` record under `qualifications/`. Nothing is undone when it fails.
 
 use provable_records::{DirectoryStore, Name, Schema};
 use provable_steps::timestamp;
@@ -62,6 +67,35 @@ pub struct Deployment {
     /// Seconds the command may run before its processes are stopped; `DEFAULT_TIMEOUT` if none.
     #[serde(default)]
     pub timeout: Option<u64>,
+    /// The consumer's command that proves the deployment, called with the path as the deploy
+    /// command is; with none, nothing qualifies it.
+    #[serde(default)]
+    pub verify: Option<String>,
+    /// The version of the state folder's files (`STATE`). A folder a newer provable wrote is
+    /// refused, never misread.
+    #[serde(default = "first_state")]
+    pub state: u32,
+}
+
+/// The version of the state files this provable reads and writes.
+pub const STATE: u32 = 1;
+
+fn first_state() -> u32 {
+    1
+}
+
+/// What is wanted, or none yet; refused when a newer provable wrote the folder.
+fn read_wanted(dir: &Path) -> Result<Option<Deployment>, String> {
+    let wanted: Option<Deployment> = read_json(&dir.join("deployment.json"))?;
+    match wanted {
+        Some(w) if w.state > STATE => Err(format!(
+            "{} was written by a newer provable (state {}, this one reads {STATE}); use the provable that deploys it, `provable-deploy-{}`",
+            dir.display(),
+            w.state,
+            w.name
+        )),
+        other => Ok(other),
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -196,7 +230,7 @@ fn mark_pending(dir: &Path) -> Result<(), String> {
 pub fn want(root: &Path, wanted: &Deployment) -> Result<bool, String> {
     let dir = folder(root, &wanted.name)?;
     fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let before: Option<Deployment> = read_json(&dir.join("deployment.json"))?;
+    let before = read_wanted(&dir)?;
     let changed = before.is_none_or(|b| b.path != wanted.path || b.command != wanted.command);
     // Pending before the new want is written: in between, `status` must not say done.
     if changed {
@@ -239,7 +273,7 @@ pub fn run(root: &Path, name: &str, options: &RunOptions) -> Result<Ran, String>
     let lock = File::create(dir.join("lock")).map_err(|e| format!("{}: {e}", dir.display()))?;
     lock.lock().map_err(|e| format!("lock {}: {e}", dir.display()))?;
 
-    let Some(wanted) = read_json::<Deployment>(&dir.join("deployment.json"))? else {
+    let Some(wanted) = read_wanted(&dir)? else {
         let _ = fs::remove_file(dir.join("pending"));
         return Ok(Ran::NothingWanted);
     };
@@ -255,55 +289,20 @@ pub fn run(root: &Path, name: &str, options: &RunOptions) -> Result<Ran, String>
         return Ok(Ran::AlreadyDeployed);
     }
 
-    let report = dir.join("report.json");
-    let _ = fs::remove_file(&report);
-    let output_file = dir.join("output.log");
-    let started = SystemTime::now();
-    // As a check's command: in its own process group, every process of it stopped on the
-    // timeout, so a hung install neither holds the lock nor runs forever.
-    let supervised = File::create(&output_file).and_then(|out| {
-        let mut command = std::process::Command::new(&wanted.command);
-        command
-            .arg(&wanted.path)
-            .env(REPORT_VARIABLE, &report)
-            .stdin(std::process::Stdio::null())
-            .stdout(out.try_clone()?)
-            .stderr(out);
-        let limits = provable_supervise::Limits {
-            timeout: Some(wanted.timeout.map_or(DEFAULT_TIMEOUT, Duration::from_secs)),
-            ..Default::default()
-        };
-        provable_supervise::run(command, limits, &std::sync::atomic::AtomicBool::new(false))
-    });
-    let finished = SystemTime::now();
-    let (exit, stopped) = match &supervised {
-        Ok(s) => (
-            s.status.and_then(|status| status.code()),
-            (s.reason == provable_supervise::Reason::TimedOut).then(|| "timed_out".to_owned()),
-        ),
-        Err(_) => (None, None),
-    };
-    let mut output = read_end(&output_file, (OUTPUT_TAIL_BYTES * 4) as u64);
-    if let Err(e) = &supervised {
-        output.push_str(&format!("{}: could not start: {e}\n", wanted.command));
-    }
-    let _ = fs::remove_file(&output_file);
+    let Called {
+        started,
+        finished,
+        exit,
+        stopped,
+        output,
+        places,
+        places_cut,
+    } = call(&dir, &wanted.command, &wanted, REPORT_VARIABLE);
     let outcome = if stopped.is_some() {
         Outcome::Failed
     } else {
         Outcome::of(exit)
     };
-    let (places, places_cut) = match fs::metadata(&report) {
-        Ok(m) if m.len() <= PLACES_BYTES => {
-            match fs::read(&report).ok().and_then(|b| serde_json::from_slice(&b).ok()) {
-                Some(value) => (Some(value), false),
-                None => (None, true),
-            }
-        }
-        Ok(_) => (None, true),
-        Err(_) => (None, false),
-    };
-    let _ = fs::remove_file(&report);
     let (output_tail, output_cut) = tail(&output);
 
     // Records only when the outcome changes; a repeat only counts.
@@ -379,6 +378,251 @@ pub fn run(root: &Path, name: &str, options: &RunOptions) -> Result<Ran, String>
     })
 }
 
+/// What calling a deployment's command gave.
+struct Called {
+    started: SystemTime,
+    finished: SystemTime,
+    exit: Option<i32>,
+    stopped: Option<String>,
+    /// The end of what it printed.
+    output: String,
+    places: Option<serde_json::Value>,
+    places_cut: bool,
+}
+
+/// Call `command` with the wanted path, `report` naming the file for its per-place report. As a
+/// check's command: in its own process group, every process of it stopped on the timeout, so a
+/// hung command neither holds the lock nor runs forever.
+fn call(dir: &Path, command: &str, wanted: &Deployment, report_variable: &str) -> Called {
+    let report = dir.join("report.json");
+    let _ = fs::remove_file(&report);
+    let output_file = dir.join("output.log");
+    let started = SystemTime::now();
+    let supervised = File::create(&output_file).and_then(|out| {
+        let mut program = std::process::Command::new(command);
+        program
+            .arg(&wanted.path)
+            .env(report_variable, &report)
+            .stdin(std::process::Stdio::null())
+            .stdout(out.try_clone()?)
+            .stderr(out);
+        let limits = provable_supervise::Limits {
+            timeout: Some(wanted.timeout.map_or(DEFAULT_TIMEOUT, Duration::from_secs)),
+            ..Default::default()
+        };
+        provable_supervise::run(program, limits, &std::sync::atomic::AtomicBool::new(false))
+    });
+    let finished = SystemTime::now();
+    let (exit, stopped) = match &supervised {
+        Ok(s) => (
+            s.status.and_then(|status| status.code()),
+            (s.reason == provable_supervise::Reason::TimedOut).then(|| "timed_out".to_owned()),
+        ),
+        Err(_) => (None, None),
+    };
+    let mut output = read_end(&output_file, (OUTPUT_TAIL_BYTES * 4) as u64);
+    if let Err(e) = &supervised {
+        output.push_str(&format!("{command}: could not start: {e}\n"));
+    }
+    let _ = fs::remove_file(&output_file);
+    let (places, places_cut) = match fs::metadata(&report) {
+        Ok(m) if m.len() <= PLACES_BYTES => {
+            match fs::read(&report).ok().and_then(|b| serde_json::from_slice(&b).ok()) {
+                Some(value) => (Some(value), false),
+                None => (None, true),
+            }
+        }
+        Ok(_) => (None, true),
+        Err(_) => (None, false),
+    };
+    let _ = fs::remove_file(&report);
+    Called {
+        started,
+        finished,
+        exit,
+        stopped,
+        output,
+        places,
+        places_cut,
+    }
+}
+
+/// The variable naming the file a verify command may write its per-place report to.
+pub const QUALIFY_REPORT_VARIABLE: &str = "PROVABLE_QUALIFY_REPORT";
+
+/// What a verify command said of a deployment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Proof {
+    /// Exit 0: every place runs the path.
+    Qualified,
+    /// Exit 75: it could not tell now (a place out of reach).
+    NotYet,
+    /// Anything else, or stopped: some place does not run it.
+    Failed,
+}
+
+/// One change of what the verify command says of a deployed path: written once, never changed.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct QualifyRecord {
+    pub deployment: String,
+    /// The commit that wanted the path when this ran.
+    pub commit: String,
+    pub path: String,
+    /// The verify command.
+    pub command: String,
+    /// The deploy record that put the path into place, under `records/`.
+    pub deployed_by: String,
+    pub outcome: Proof,
+    pub exit: Option<i32>,
+    /// Why its processes were stopped before it exited: `timed_out`.
+    pub stopped: Option<String>,
+    /// Times the command has run for this path so far, this one included, and the first one.
+    pub attempts: u64,
+    pub first_attempt: String,
+    pub started: String,
+    pub finished: String,
+    /// `agent` or `hand`.
+    pub by: String,
+    /// What the command reported each place runs, when it wrote `PROVABLE_QUALIFY_REPORT`.
+    pub places: Option<serde_json::Value>,
+    pub places_cut: bool,
+    pub output_tail: Vec<String>,
+    pub output_cut: bool,
+}
+
+impl Schema for QualifyRecord {
+    const SCHEMA: &'static str = "provable.qualify.v1";
+}
+
+/// What the verify command last said, updated in place each time it runs.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Qualification {
+    pub path: String,
+    pub commit: String,
+    pub command: String,
+    pub outcome: Proof,
+    pub exit: Option<i32>,
+    pub attempts: u64,
+    pub first_attempt: String,
+    pub last_attempt: String,
+    /// The record that began this run of answers, under `qualifications/`.
+    pub record: String,
+}
+
+/// What `qualify` did.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Qualified {
+    /// The verify command was not called, and why: none is declared, nothing is wanted, or
+    /// the wanted path is not deployed.
+    Nothing(String),
+    /// The verify command was called.
+    Attempted {
+        outcome: Proof,
+        exit: Option<i32>,
+        /// The record written, when the answer changed; none for a repeated answer.
+        record: Option<String>,
+        /// The end of what the command printed.
+        output: String,
+    },
+}
+
+/// Prove the deployment: call the verify command with the wanted path, when that path is
+/// deployed. It runs each time it is asked, since a place can change after it was proven; a
+/// record is written only when its answer for the path changes. Under the deployment's lock,
+/// so never while the deploy command runs.
+pub fn qualify(root: &Path, name: &str, agent: bool) -> Result<Qualified, String> {
+    let dir = folder(root, name)?;
+    fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let lock = File::create(dir.join("lock")).map_err(|e| format!("{}: {e}", dir.display()))?;
+    lock.lock().map_err(|e| format!("lock {}: {e}", dir.display()))?;
+
+    let Some(wanted) = read_wanted(&dir)? else {
+        return Ok(Qualified::Nothing("nothing is wanted yet".into()));
+    };
+    let Some(verify) = &wanted.verify else {
+        return Ok(Qualified::Nothing("the deployment declares no verify command".into()));
+    };
+    let deployed: Option<Deployed> = read_json(&dir.join("deployed.json"))?;
+    let Some(deployed) = deployed.filter(|d| d.path == wanted.path && !dir.join("pending").exists()) else {
+        return Ok(Qualified::Nothing("the wanted path is not deployed yet".into()));
+    };
+
+    let Called {
+        started,
+        finished,
+        exit,
+        stopped,
+        output,
+        places,
+        places_cut,
+    } = call(&dir, verify, &wanted, QUALIFY_REPORT_VARIABLE);
+    let outcome = match (&stopped, exit) {
+        (None, Some(0)) => Proof::Qualified,
+        (None, Some(NOT_YET)) => Proof::NotYet,
+        _ => Proof::Failed,
+    };
+    let (output_tail, output_cut) = tail(&output);
+
+    let previous: Option<Qualification> = read_json(&dir.join("qualification.json"))?;
+    let same = previous
+        .as_ref()
+        .filter(|p| p.path == wanted.path && p.command == *verify);
+    let attempts = same.map_or(0, |p| p.attempts) + 1;
+    let first_attempt = same.map_or_else(|| timestamp(started), |p| p.first_attempt.clone());
+    let record = if same.is_some_and(|p| p.outcome == outcome && p.exit == exit) {
+        None
+    } else {
+        let file = format!("{}.json", crate::check::run_id(started));
+        let record = QualifyRecord {
+            deployment: name.to_owned(),
+            commit: wanted.commit.clone(),
+            path: wanted.path.clone(),
+            command: verify.clone(),
+            deployed_by: deployed.record.clone(),
+            outcome,
+            exit,
+            stopped,
+            attempts,
+            first_attempt: first_attempt.clone(),
+            started: timestamp(started),
+            finished: timestamp(finished),
+            by: if agent { "agent" } else { "hand" }.into(),
+            places,
+            places_cut,
+            output_tail,
+            output_cut,
+        };
+        let store = DirectoryStore::new(dir.join("qualifications"));
+        provable_records::create(&store, &Name::new(file.clone()).map_err(|e| e.to_string())?, &record)
+            .map_err(|e| e.to_string())?;
+        Some(file)
+    };
+    write_json(
+        &dir.join("qualification.json"),
+        &Qualification {
+            path: wanted.path.clone(),
+            commit: wanted.commit.clone(),
+            command: verify.clone(),
+            outcome,
+            exit,
+            attempts,
+            first_attempt,
+            last_attempt: timestamp(started),
+            record: record
+                .clone()
+                .or_else(|| same.map(|p| p.record.clone()))
+                .unwrap_or_default(),
+        },
+    )?;
+    Ok(Qualified::Attempted {
+        outcome,
+        exit,
+        record,
+        output,
+    })
+}
+
 /// The last lines of a command's output, split at newlines and carriage returns, each line
 /// and the whole bounded in bytes; and whether anything was left out.
 pub(crate) fn tail(text: &str) -> (Vec<String>, bool) {
@@ -447,17 +691,26 @@ pub struct Status {
     pub attempts: Option<Attempts>,
     /// The wanted path is deployed and nothing is pending.
     pub done: bool,
+    /// What the verify command last said, when one is declared and has run.
+    pub qualification: Option<Qualification>,
+    /// `done`, and the verify command's latest answer for the wanted path was that it qualifies.
+    pub qualified: bool,
 }
 
 pub fn status(root: &Path, name: &str) -> Result<Status, String> {
     let dir = folder(root, name)?;
-    let wanted: Option<Deployment> = read_json(&dir.join("deployment.json"))?;
+    let wanted = read_wanted(&dir)?;
     let deployed: Option<Deployed> = read_json(&dir.join("deployed.json"))?;
     let pending = dir.join("pending").exists();
     let done = !pending && matches!((&wanted, &deployed), (Some(w), Some(d)) if w.path == d.path);
+    let qualification: Option<Qualification> = read_json(&dir.join("qualification.json"))?;
+    let qualified = done
+        && matches!((&wanted, &qualification), (Some(w), Some(q)) if q.path == w.path && q.outcome == Proof::Qualified);
     Ok(Status {
         name: name.to_owned(),
         attempts: read_json(&dir.join("attempts.json"))?,
+        qualification,
+        qualified,
         wanted,
         deployed,
         pending,
@@ -473,12 +726,17 @@ pub enum NotDeployed {
     Failed(String),
     /// The follower would not move the configuration to the channel's commit.
     NotFollowing(String),
+    /// Deployed, but it does not qualify: the verify command failed, or none is declared.
+    NotQualified(String),
 }
 
 impl std::fmt::Display for NotDeployed {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            NotDeployed::TimedOut(why) | NotDeployed::Failed(why) | NotDeployed::NotFollowing(why) => f.write_str(why),
+            NotDeployed::TimedOut(why)
+            | NotDeployed::Failed(why)
+            | NotDeployed::NotFollowing(why)
+            | NotDeployed::NotQualified(why) => f.write_str(why),
         }
     }
 }
@@ -486,6 +744,8 @@ impl std::fmt::Display for NotDeployed {
 pub struct WaitOptions {
     /// Deployed only once the wanted commit is this one or comes after it.
     pub commit: Option<String>,
+    /// Return only once it also qualifies.
+    pub qualified: bool,
     pub timeout: Duration,
     pub poll: Duration,
 }
@@ -503,8 +763,29 @@ pub fn wait(root: &Path, name: &str, options: &WaitOptions) -> Result<Result<Sta
             (Some(_), None) => false,
             (Some(c), Some(w)) => is_ancestor(&w.repository, c, &w.commit)?,
         };
-        if commit_reached && now.done {
+        if commit_reached && now.done && (!options.qualified || now.qualified) {
             return Ok(Ok(now));
+        }
+        if options.qualified
+            && commit_reached
+            && now.done
+            && let Some(w) = &now.wanted
+        {
+            if w.verify.is_none() {
+                return Ok(Err(NotDeployed::NotQualified(
+                    "deployed, but the deployment declares no verify command, so nothing qualifies it".into(),
+                )));
+            }
+            if let Some(q) = &now.qualification
+                && q.path == w.path
+                && q.outcome == Proof::Failed
+            {
+                return Ok(Err(NotDeployed::NotQualified(format!(
+                    "deployed, but it does not qualify: the verify command failed (exit {}); see qualifications/{}",
+                    q.exit.map_or("by a signal".into(), |e| e.to_string()),
+                    q.record
+                ))));
+            }
         }
         if !commit_reached && let Ok(reason) = fs::read_to_string(&refused) {
             return Ok(Err(NotDeployed::NotFollowing(format!(
@@ -530,6 +811,8 @@ pub fn wait(root: &Path, name: &str, options: &WaitOptions) -> Result<Result<Sta
                     Some(c) => format!("not deployed: the configuration doesn't want {c} or a later commit yet"),
                     None => "not deployed: nothing is wanted yet".into(),
                 }
+            } else if now.done {
+                "deployed, but not qualified yet: the verify command has not run for it, or could not tell".into()
             } else {
                 "not deployed yet".into()
             };

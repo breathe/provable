@@ -39,7 +39,7 @@ only once it exists and is tested.
 | `provable-broker` | The credential broker daemon (separate small binary, own system user). | Planned |
 | `provable-verdict` | Keys, the verdict store, targets, the gate, explain. | Keys, passes, explain; targets and the gate are in `provable-cli` (`provable gate`) |
 | `provable-build` | Catalogue entries built at a commit, pushed to a binary cache and read back; build records; locks. | First slice, in `provable-cli` (`provable build`): entries, revision check, local cache, read-back, lock |
-| `provable-promote` | `land`, `check`, `deploy`, `qualify`, `publish`; switching through a plugin. | Planned. A first, machine-local slice of `deploy` exists: `provable deploy want/run/status/wait` (see A target's channel, Deployed) |
+| `provable-promote` | `land`, `check`, `deploy`, `qualify`, `publish`; switching through a plugin. | Planned. A first, machine-local slice of `deploy` and `qualify` exists: `provable deploy want/run/qualify/status/wait` (see A target's channel, Deployed and Qualified) |
 | `provable-cli` | The one `provable` binary. | `check`, `run`, `shell-env`, `shell`, `build`, `gate` |
 
 Later, designed for now so they need no record changes:
@@ -963,11 +963,19 @@ is the advance, and the Nix store holds what is offered.
   so `gate` followed by `wait` confirms the whole chain (follow, switch, deployment)
   before whatever depends on it, and ends early with the reason when the command failed
   or the follower would not follow.
-- **Qualified (not built).** A deployment's record says what the command reported when it
-  ran; it does not look again. Qualify would: an optional second command that reports what
-  each place actually runs, run after a success and on demand, recorded against the
-  commit, and the place to decide to go back on a failure. The deploy record is shaped so
-  that a qualify record can name it (deployment, commit, exact path).
+- **Qualified.** A deployment's record says what the command reported when it ran; it does
+  not look again. A deployment may declare a second command that does (`deploy.verify`),
+  the first, machine-local slice of Qualify: called with the deployed path, it looks at
+  each place and answers that all run it, that it cannot tell now, or that one does not,
+  and may report what each place runs. It runs after each deployment, on an interval
+  after that, since a place can change once proven, and when asked (`provable deploy
+  qualify`). A record (`provable.qualify.v1`) is written each time its answer for the path
+  changes, naming the commit, the path and the deploy record that put it into place, and
+  `wait --qualified` waits for it. What "everything that ran is the commit's" means for a
+  place (a build number on a phone, a version an application reports) only the consumer's
+  command can tell, so its answer is taken and what it reported is kept. Not built: going
+  back when it fails. A failure is recorded and reported, and what to do is the
+  operator's.
 
 An offer is found through the channel's record, never by looking in the store: every
 store path has the same modification time, so "the newest outputs" cannot be told there.
@@ -978,7 +986,8 @@ and nothing was built; the agent followed a move within about a second.
 
 Not built: other machines (offers are not pushed to a binary cache, so a channel serves
 the machine it was gated on), offering a build entry, systemd units for the follower and
-the deployments, deployments across machines, and Qualify.
+the deployments, deployments across machines, and going back when a deployment does not
+qualify.
 
 ## Per-crate builds (crane): how provable leaves room
 
@@ -1058,7 +1067,7 @@ it is itself recorded.
 | Caches | a check's kept target folder and source tree (see Kept trees and caches), a Cargo registry | An explicit cache: slots unused for 7 days removed, a slot over its limit emptied, and the whole held to a budget relative to free space. Never part of a key, so it cannot change a result. |
 | Nix store | shells, inputs, runners, locks | provable holds GC roots, with an expiry, only for what it needs (each loaded development shell, each check's shell, current locks), and leaves collection to Nix. |
 | Outputs | what a check's command left in its outputs folder | One set per check: the latest. The ones before are deleted from the store at once, and the latest after 7 days unused. They are the one kind of store path provable deletes, since only provable added them. They count toward the cache budget with the slots, and go before a slot does. |
-| Deployments | `~/.local/state/provable-deploy/<name>/`: state files, `records/`, and the agent's log | State files are replaced in place, one each. A record is written only when a deployment's outcome changes (and for `--force`), never per retry, so they stay small and few; kept. The agent's log is cut to its newest half when it passes 1 MiB. Removing the deployment from the configuration leaves its folder; deleting it loses only history. |
+| Deployments | `~/.local/state/provable-deploy/<name>/`: state files, `records/`, `qualifications/`, and the agent's log | State files are replaced in place, one each. A record is written only when a deployment's outcome changes (and for `--force`), or when its verify command's answer changes, never per retry or per interval, so they stay small and few; kept. The agent's log is cut to its newest half when it passes 1 MiB. Removing the deployment from the configuration leaves its folder; deleting it loses only history. |
 | Channel offers | the outputs a target's channel names | Two sets per offer: what the channel names now and what it named before its last move. What it lets go is deleted from the store unless another root holds it (a consumer's own generation does). All of it goes when no gate has published to the channel for 30 days. |
 
 - **Budgets.** Enforced at the end of every run and by `provable gc`. Each removal is a step
