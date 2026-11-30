@@ -277,11 +277,13 @@ fn until_retry(dir: &Path) -> Result<Option<Duration>, String> {
     let attempts = dir.join("attempts.json");
     let last: Option<Attempts> = read_json(&attempts)?;
     let same = last.is_some_and(|a| {
-        a.path == wanted.path && a.command.is_none_or(|c| c == wanted.command) && a.outcome != Outcome::Deployed
+        a.path == wanted.path && a.command.as_deref() == Some(wanted.command.as_str()) && a.outcome != Outcome::Deployed
     });
     if !same {
         return Ok(None);
     }
+    // (An attempt recorded without its command, by a provable before it was kept, is not known
+    // to be for what is wanted, so the next one is due.)
     // The file is replaced at the end of each attempt. One from the future (a clock set back)
     // is not waited for.
     Ok(fs::metadata(&attempts)

@@ -5600,6 +5600,16 @@ fn the_agent_waits_between_attempts_but_not_for_a_new_want() {
     await_retry(&root, "app", poll).unwrap();
     assert!(ended.elapsed() >= Duration::from_millis(900), "{:?}", ended.elapsed());
 
+    // An attempt an older provable recorded, without its command, is not waited after: it is
+    // not known to have been for what is wanted now.
+    want(&root, &wanting("/nix/store/one", &command, 600)).unwrap();
+    run(&root, "app", &agent).unwrap();
+    let recorded = root.join("app/attempts.json");
+    let mut older: serde_json::Value = serde_json::from_slice(&fs::read(&recorded).unwrap()).unwrap();
+    older.as_object_mut().unwrap().remove("command");
+    fs::write(&recorded, serde_json::to_vec(&older).unwrap()).unwrap();
+    assert!(await_retry(&root, "app", poll).unwrap() < at_once);
+
     // A long pause is ended by a switch that wants another path, and by one that wants
     // another command for the same path.
     for (path, other) in [("/nix/store/two", false), ("/nix/store/two", true)] {
