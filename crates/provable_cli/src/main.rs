@@ -665,8 +665,18 @@ fn deploy_main(request: DeployRequest) -> ExitCode {
         },
         DeployRequest::Wait(name, options) => match deploy::wait(&root, &name, &options) {
             Ok(Ok(status)) => {
-                let d = status.deployed.unwrap_or_else(|| unreachable!("done means deployed"));
-                println!("provable deploy {name}: deployed {} ({})", d.path, d.commit);
+                // The wanted commit is the one waited for; the path may have been put into
+                // place for an earlier commit that offered the same path.
+                match (&status.wanted, &status.deployed) {
+                    (Some(w), Some(d)) if w.commit == d.commit => {
+                        println!("provable deploy {name}: deployed {}: wanted by {}", d.path, w.commit);
+                    }
+                    (Some(w), Some(d)) => println!(
+                        "provable deploy {name}: deployed {}: wanted by {}, put into place for {}, which offered the same path",
+                        d.path, w.commit, d.commit
+                    ),
+                    _ => unreachable!("done means wanted and deployed"),
+                }
                 ExitCode::SUCCESS
             }
             Ok(Err(why)) => {
