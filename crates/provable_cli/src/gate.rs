@@ -10,6 +10,7 @@
 //! same evaluation.
 
 use crate::build::{LockOutcome, write_lock};
+use crate::channel::{Channel, Offer, Published, publish};
 use crate::check::run_id;
 use crate::check::{consumed_from_passes, member_spec, members_from_passes, named, order};
 use crate::nix::{CacheOverride, Nix, at_commit};
@@ -17,6 +18,7 @@ use provable_records::{DirectoryStore, Name, Schema};
 use provable_steps::timestamp;
 use provable_verdict::{Manifest, Reuse, explain, find_pass, pass_name};
 use serde::Serialize;
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -30,12 +32,14 @@ pub struct GateOptions {
     pub commit: Option<String>,
     /// The binary cache for this judgement, over the flake's.
     pub cache: CacheOverride,
+    /// The cache folder, where the roots that hold a channel's offers are.
+    pub cache_root: PathBuf,
 }
 
 /// One thing a target requires, and whether the commit meets it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Requirement {
-    /// `check` or `build`.
+    /// `check`, `build`, or `channel`: an offer of the target's channel.
     pub kind: &'static str,
     pub system: String,
     pub name: String,
@@ -62,7 +66,7 @@ pub struct Admission {
 }
 
 impl Schema for Admission {
-    const SCHEMA: &'static str = "provable.admission.v1";
+    const SCHEMA: &'static str = "provable.admission.v2";
 }
 
 #[derive(Debug)]
@@ -71,6 +75,9 @@ pub struct GateReport {
     pub record: Name,
     /// The lock of each system whose declared entries the cache holds, or why there is none.
     pub locks: Vec<(String, LockOutcome)>,
+    /// What publishing the target's channel did, or why it could not be published, when
+    /// the target declares one and the commit is admitted.
+    pub channel: Option<Result<Published, String>>,
 }
 
 pub fn gate(nix: &dyn Nix, options: &GateOptions) -> Result<GateReport, String> {
@@ -123,6 +130,9 @@ pub fn gate(nix: &dyn Nix, options: &GateOptions) -> Result<GateReport, String> 
     let store = DirectoryStore::new(&state);
 
     let mut requirements = vec![];
+    // The pass of each required check that is no family, with its outputs: what the
+    // channel may offer.
+    let mut passed: BTreeMap<(String, String), (String, Option<provable_verdict::Outputs>)> = BTreeMap::new();
     for (system, names) in &target.checks {
         let specs = nix.checks_at(&at, system)?;
         // What each check consumes must be well formed before any key can be known.
@@ -184,6 +194,10 @@ pub fn gate(nix: &dyn Nix, options: &GateOptions) -> Result<GateReport, String> 
                 match find_pass(&store, &key) {
                     Ok(Some(pass)) => {
                         requirement.met = true;
+                        if item.is_none() {
+                            let named = (pass_name(&key).to_string(), pass.outputs.clone());
+                            passed.insert((system.clone(), spec.name.clone()), named);
+                        }
                         requirement.evidence = Some(format!("{} (run {})", pass_name(&key), pass.run));
                     }
                     Ok(None) => {
@@ -209,6 +223,64 @@ pub fn gate(nix: &dyn Nix, options: &GateOptions) -> Result<GateReport, String> 
                 }
                 requirements.push(requirement);
             }
+        }
+    }
+
+    // Each offer of the channel is the outputs of a check the target requires, as its pass
+    // at this commit names them, and they are in the store: the channel names exact bytes.
+    let mut channel = Channel {
+        target: options.target.clone(),
+        commit: commit.clone(),
+        systems: BTreeMap::new(),
+    };
+    for (system, offers) in &target.channel {
+        for (name, check) in offers {
+            let mut requirement = Requirement {
+                kind: "channel",
+                system: system.clone(),
+                name: name.clone(),
+                met: false,
+                evidence: None,
+                why: None,
+            };
+            let required = target.checks.get(system).is_some_and(|names| names.contains(check));
+            match passed.get(&(system.clone(), check.clone())) {
+                _ if !required => {
+                    requirement.why = Some(format!(
+                        "it offers the outputs of {check}, which the target does not require on {system}"
+                    ))
+                }
+                None => requirement.why = Some(format!("{check}, whose outputs it offers, has no pass at this commit")),
+                Some((_, None)) => {
+                    requirement.why = Some(format!("{check}, whose outputs it offers, declares no outputs"))
+                }
+                Some((pass, Some(outputs))) if !Path::new(&outputs.path).exists() => {
+                    requirement.why = Some(format!(
+                        "{}, the outputs of {check} that {pass} names, is no longer in the store; run provable check {check}",
+                        outputs.path
+                    ))
+                }
+                Some((pass, Some(outputs))) => match nix.nar_hash(&outputs.path) {
+                    Err(error) => requirement.why = Some(format!("{} could not be hashed: {error}", outputs.path)),
+                    Ok(nar_hash) => {
+                        requirement.met = true;
+                        requirement.evidence = Some(format!("{} ({pass})", outputs.path));
+                        let offer = Offer {
+                            check: check.clone(),
+                            path: outputs.path.clone(),
+                            nar_hash,
+                            pass: pass.clone(),
+                        };
+                        channel
+                            .systems
+                            .entry(system.clone())
+                            .or_default()
+                            .offers
+                            .insert(name.clone(), offer);
+                    }
+                },
+            }
+            requirements.push(requirement);
         }
     }
 
@@ -300,9 +372,15 @@ pub fn gate(nix: &dyn Nix, options: &GateOptions) -> Result<GateReport, String> 
     };
     let record = Name::new(format!("admissions/{}/{commit}/{run}.json", options.target)).map_err(|e| e.to_string())?;
     provable_records::create(&store, &record, &admission).map_err(|e| format!("{record}: {e}"))?;
+    // An admitted commit moves the target's channel, forward only.
+    let channel = (admitted && !target.channel.is_empty()).then(|| {
+        let message = format!("{} at {commit}\n\nAdmitted by {record}.", options.target);
+        publish(nix, &options.flake, &options.cache_root, &channel, &message)
+    });
     Ok(GateReport {
         admission,
         record,
         locks,
+        channel,
     })
 }

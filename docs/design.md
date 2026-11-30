@@ -909,6 +909,41 @@ Two different things run work elsewhere, and provable keeps them apart.
   store comes with `provable-records`' remote stores, and handing out work unattended
   (claims, leases, a pool) with `provable-control`.
 
+### A target's channel
+
+A target may offer what its checks made, for other things on the machine to follow: an
+application to install, a tool a session uses. The model is a channel of a package set
+that advances only when its tests pass: `provable check` is the tests, the gate's admission
+is the advance, and the Nix store holds what is offered.
+
+- **Declared.** `provable.targets.<name>.channel.<system> = { app = "release"; }` offers
+  the outputs of the check `release` under the name `app`. The offer is then a requirement
+  of the target: the check is required, has a pass with outputs at the commit, and the
+  outputs are in the store.
+- **Published on admission.** The gate writes the admitted commit and each offer's exact
+  store path to a Git ref of the repository, `refs/provable/channel/<name>`, one commit for
+  each move. It is no branch, so nothing pushes it, and worktrees share it.
+- **Forward only.** The channel moves to a commit only when the commit it names is an
+  ancestor of it. Gating an older commit, or one on another branch, admits it and leaves
+  the channel where it is. Going back is the consumer's act: it pins an earlier commit of
+  the channel.
+- **Exact bytes.** An offer is a store path addressed by content, with its hash. The
+  channel's generated flake derives each offer from that hash, which gives the same store
+  path, so Nix finds it in the store and builds nothing. Outputs that are not
+  reproducible (a signature that holds its time) are therefore never made again for a
+  consumer: if the path is gone, the offer fails, naming the commit, rather than giving
+  bytes no check saw.
+- **Consumed declaratively.** A consumer names the ref as a flake input and uses
+  `packages.<system>.<offer>`; updating the input moves it to the newest admitted commit,
+  and its lock file is the record of what it ran when.
+- **Held.** The channel holds what it names now and what it named before its last move
+  (see Resources and cleanup), so a check's rule of keeping only its latest outputs does
+  not delete what the channel points at.
+
+Not built: other machines (offers are not pushed to a binary cache, so a channel serves
+the machine it was gated on), offering a build entry, and the consumer's side (watching
+the ref, updating the input and switching), which a project wires for itself for now.
+
 ## Per-crate builds (crane): how provable leaves room
 
 Crane builds a Rust workspace as Nix derivations. Studied on provable itself (macOS, Apple
@@ -987,6 +1022,7 @@ it is itself recorded.
 | Caches | a check's kept target folder and source tree (see Kept trees and caches), a Cargo registry | An explicit cache: slots unused for 7 days removed, a slot over its limit emptied, and the whole held to a budget relative to free space. Never part of a key, so it cannot change a result. |
 | Nix store | shells, inputs, runners, locks | provable holds GC roots, with an expiry, only for what it needs (each loaded development shell, each check's shell, current locks), and leaves collection to Nix. |
 | Outputs | what a check's command left in its outputs folder | One set per check: the latest. The ones before are deleted from the store at once, and the latest after 7 days unused. They are the one kind of store path provable deletes, since only provable added them. They count toward the cache budget with the slots, and go before a slot does. |
+| Channel offers | the outputs a target's channel names | Two sets per offer: what the channel names now and what it named before its last move. What it lets go is deleted from the store unless another root holds it (a consumer's own generation does). All of it goes when no gate has published to the channel for 30 days. |
 
 - **Budgets.** Enforced at the end of every run and by `provable gc`. Each removal is a step
   record naming what was removed and which rule removed it, so a missing directory can be

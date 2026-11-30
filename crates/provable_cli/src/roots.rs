@@ -30,6 +30,8 @@ const USED: &str = "used";
 const OUTPUTS_PREFIX: &str = "outputs-";
 /// The link, in such a folder, that Nix registers as the root.
 const OUTPUTS_LINK: &str = "outputs";
+/// What starts the name of a root folder that holds a channel's offers.
+const CHANNEL_PREFIX: &str = "channel-";
 /// The file, in such a folder, that holds the size of those outputs in bytes.
 const BYTES: &str = "bytes";
 /// The profile a shell root holds, as `nix print-dev-env --profile` makes it.
@@ -141,6 +143,9 @@ pub struct Expired {
     /// The outputs it held, let go with it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub released: Option<Released>,
+    /// The offers a channel's root held, let go with it.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub offers: Vec<Released>,
 }
 
 /// Outputs a root let go, and whether the store still has them.
@@ -155,7 +160,7 @@ pub struct Released {
 }
 
 /// Delete `path`, outputs no root of provable's holds any longer, from the store.
-fn release(nix: &dyn Nix, path: &Path) -> Released {
+pub(crate) fn release(nix: &dyn Nix, path: &Path) -> Released {
     let path = path.display().to_string();
     let (deleted, error) = match nix.delete(&path) {
         Ok(deleted) => (deleted, None),
@@ -184,18 +189,31 @@ pub fn expire(nix: &dyn Nix, cache: &Path, now: SystemTime) -> io::Result<Vec<Ex
         let Ok(modified) = fs::metadata(root.join(USED)).and_then(|m| m.modified()) else {
             continue;
         };
-        let ttl = ttl(root.file_name().and_then(|n| n.to_str()).unwrap_or_default());
+        let name = root.file_name().and_then(|n| n.to_str()).unwrap_or_default().to_owned();
+        let ttl = ttl(&name);
         if now.duration_since(modified).is_ok_and(|age| age > ttl) {
             let last_used = fs::read_to_string(root.join(USED)).unwrap_or_default();
             let held = (ttl == OUTPUTS_TTL)
                 .then(|| fs::read_link(root.join(OUTPUTS_LINK)).ok())
                 .flatten();
+            // A channel's root holds offers, which are checks' outputs too.
+            let mut offered = vec![];
+            if name.starts_with(CHANNEL_PREFIX) {
+                for entry in fs::read_dir(&root)? {
+                    if let Ok(path) = fs::read_link(entry?.path()) {
+                        offered.push(path);
+                    }
+                }
+                offered.sort();
+                offered.dedup();
+            }
             fs::remove_dir_all(&root)?;
             expired.push(Expired {
                 root: root.display().to_string(),
                 last_used,
                 unused_days: ttl.as_secs() / (24 * 60 * 60),
                 released: held.map(|path| release(nix, &path)),
+                offers: offered.iter().map(|path| release(nix, path)).collect(),
             });
         }
     }

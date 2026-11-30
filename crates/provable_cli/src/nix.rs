@@ -265,6 +265,10 @@ pub struct Target {
     /// Build entries the binary cache must hold, by system.
     #[serde(default)]
     pub builds: BTreeMap<String, Vec<String>>,
+    /// What the target's channel offers, by system: each offer's name and the check whose
+    /// outputs it is.
+    #[serde(default)]
+    pub channel: BTreeMap<String, BTreeMap<String, String>>,
 }
 
 /// `reference` pinned to `commit`.
@@ -296,6 +300,8 @@ pub trait Nix {
     /// Delete the store path `path` now. `true` when the store no longer has it, `false`
     /// when Nix kept it because a root or another path still needs it.
     fn delete(&self, path: &str) -> Result<bool, String>;
+    /// The hash of the store path `path`'s archive, as Nix writes it (`sha256-…`).
+    fn nar_hash(&self, path: &str) -> Result<String, String>;
     /// The variables `flake` declares as tool homes: `provable.homes`.
     fn homes(&self, flake: &Path) -> Result<Vec<String>, String>;
     /// The flake directory as Nix resolves it, and its repository's HEAD.
@@ -514,6 +520,10 @@ impl Nix for NixCli {
             Err(error) if error.contains("Cannot delete path") => Ok(false),
             Err(error) => Err(error),
         }
+    }
+
+    fn nar_hash(&self, path: &str) -> Result<String, String> {
+        Ok(run(nix().args(["hash", "path", "--sri", path]))?.trim().to_owned())
     }
 
     fn homes(&self, flake: &Path) -> Result<Vec<String>, String> {

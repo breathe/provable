@@ -7,7 +7,7 @@
 //! provable shell-env [--flake DIR] [--cache DIR] [SHELL]
 //! provable shell [--flake DIR] [--cache DIR] [SHELL] [-- COMMAND ...]
 //! provable build [--flake DIR] [--state DIR] [--binary-cache URL] [--public-key KEY ...] [--signing-key FILE] [ENTRY ...]
-//! provable gate [--flake DIR] [--state DIR] [--rev COMMIT] [--binary-cache URL] [--public-key KEY ...] TARGET
+//! provable gate [--flake DIR] [--state DIR] [--cache DIR] [--rev COMMIT] [--binary-cache URL] [--public-key KEY ...] TARGET
 //! ```
 //!
 //! `check` exits 0 when every check Succeeded or was Reused, 1 when any did not, 2 when the
@@ -19,6 +19,7 @@
 
 use provable_cli::build::{BuildOptions, LockOutcome, build};
 use provable_cli::cache::{CacheConfig, DEFAULT_SLOT_LIMIT};
+use provable_cli::channel::Published;
 use provable_cli::check::{Options, Report, check};
 use provable_cli::gate::{GateOptions, gate};
 use provable_cli::nix::{CacheOverride, Nix, NixCli};
@@ -37,7 +38,7 @@ const USAGE: &str = "usage: provable check [--flake DIR] [--state DIR] [--cache 
        provable shell-env [--flake DIR] [--cache DIR] [SHELL]
        provable shell [--flake DIR] [--cache DIR] [SHELL] [-- COMMAND ...]
        provable build [--flake DIR] [--state DIR] [--binary-cache URL] [--public-key KEY ...] [--signing-key FILE] [ENTRY ...]
-       provable gate [--flake DIR] [--state DIR] [--rev COMMIT] [--binary-cache URL] [--public-key KEY ...] TARGET
+       provable gate [--flake DIR] [--state DIR] [--cache DIR] [--rev COMMIT] [--binary-cache URL] [--public-key KEY ...] TARGET
        provable --help";
 
 enum Request {
@@ -95,7 +96,12 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
                 .public_keys
                 .push(args.next().ok_or("--public-key needs a key, name:base64")?),
             "--rev" if command == "gate" => rev = Some(args.next().ok_or("--rev needs a commit")?),
-            "--cache" if matches!(command.as_str(), "check" | "run" | "update" | "shell-env" | "shell") => {
+            "--cache"
+                if matches!(
+                    command.as_str(),
+                    "check" | "gate" | "run" | "update" | "shell-env" | "shell"
+                ) =>
+            {
                 cache_root = Some(PathBuf::from(args.next().ok_or("--cache needs a directory")?))
             }
             "--cache-budget" if command == "check" => {
@@ -157,6 +163,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
                 target,
                 commit: rev,
                 cache: binary_cache,
+                cache_root: cache.root,
             })),
             Err(_) => Err(format!("provable gate takes one target\n{USAGE}")),
         },
@@ -371,7 +378,26 @@ fn main() -> ExitCode {
                     }
                 }
                 println!("record: {}", options.state.join(report.record.as_str()).display());
-                if admission.admitted {
+                let published = match &report.channel {
+                    None => true,
+                    Some(Ok(Published::Moved { reference, at, .. })) => {
+                        println!("channel: {reference} now names this commit ({at})");
+                        true
+                    }
+                    Some(Ok(Published::Unchanged { reference, .. })) => {
+                        println!("channel: {reference} already names this commit");
+                        true
+                    }
+                    Some(Ok(Published::NotAfter { reference, names })) => {
+                        println!("channel: {reference} stays at {names}, which this commit is not after");
+                        true
+                    }
+                    Some(Err(error)) => {
+                        println!("channel: not published: {error}");
+                        false
+                    }
+                };
+                if admission.admitted && published {
                     ExitCode::SUCCESS
                 } else {
                     ExitCode::from(1)

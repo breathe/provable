@@ -99,7 +99,7 @@ lock is written, or confirmed if the same one is there; a different one for that
 refused. Exit status: 0 when every entry `Succeeded` or was `Reused` and no lock was
 refused, 1 otherwise, 2 when the entries could not be evaluated or the options are wrong.
 
-### `provable gate [--flake DIR] [--state DIR] [--rev COMMIT] [--binary-cache URL] [--public-key KEY ...] TARGET`
+### `provable gate [--flake DIR] [--state DIR] [--cache DIR] [--rev COMMIT] [--binary-cache URL] [--public-key KEY ...] TARGET`
 
 Judges whether a commit meets a target, from evidence alone: it evaluates the flake at the
 commit and runs and builds nothing.
@@ -109,6 +109,7 @@ commit and runs and builds nothing.
 | `--flake DIR` | `.` | The flake, in a Git repository. |
 | `--state DIR` | `<flake>/.provable` | Where passes are read and admissions and locks written. |
 | `--rev COMMIT` | the repository's HEAD | The commit to judge. |
+| `--cache DIR` | as for `check` | Where the roots that hold a channel's offers are. |
 | `--binary-cache URL`, `--public-key KEY` | as declared | As for `build`: the cache the required builds are looked for in, and the keys they must be signed by. |
 | `TARGET` | | A name in `provable.targets`. |
 
@@ -117,8 +118,24 @@ whatever tree that pass was made; otherwise the reason says which key field and 
 differ from its nearest pass. A required build is met when the binary cache holds its
 outputs, every path signed by a declared key; an entry that reads the revision is not.
 When the cache holds every declared entry of a system, the commit's lock is written or
-confirmed, as `build` writes it. Exit status: 0 admitted, 1 refused, 2 when the commit could
-not be judged (not a Git repository, an unknown target, an evaluation error).
+confirmed, as `build` writes it. 
+
+A target that declares a channel requires each offer too: the check it names is one the
+target requires on that system, has a pass at the commit with outputs, and those outputs
+are in the Nix store. When the commit is admitted the gate publishes it to the Git ref
+`refs/provable/channel/<TARGET>` of the flake's repository, unless the ref already names it
+or names a commit that this one is not after: the channel moves only forward. The ref is
+no branch, so no push or branch listing carries it. Its tree is `channel.json` (the commit
+and, for each system and offer, the check, the store path, the hash of its archive and the
+pass) and a generated `flake.nix` whose `packages.<system>.<offer>` is a fixed-output
+derivation with the admitted store path as its output, and whose `channel` is the record.
+Following the channel builds and copies nothing while the path is in the store; if it is
+gone, building it fails, naming the commit and check. A consumer names the ref as a flake
+input (`git+file:///path/to/repository?ref=refs/provable/channel/<TARGET>`) and moves to the
+newest admitted commit by updating that input.
+
+Exit status: 0 admitted, 1 refused or the channel could not be published, 2 when the commit
+could not be judged (not a Git repository, an unknown target, an evaluation error).
 
 `-h` and `--help` print the usage of every command.
 
@@ -137,7 +154,7 @@ environment.
 | `XDG_CACHE_HOME` | The cache folder's parent, when set and not empty. |
 | `HOME` | The cache folder's parent (`$HOME/.cache`) when `XDG_CACHE_HOME` is not set. |
 | `TMPDIR` | Where scratch folders are made (`provable-<run>/<check>`, `provable-run-<time>-<pid>/<check>`). `/tmp` when unset. |
-| `PATH` | Only to find `nix`. |
+| `PATH` | Only to find `nix`, and `git` to publish a channel. |
 
 ### Set for a check's command
 
@@ -201,6 +218,7 @@ not starting with `.`:
 |---|---|---|
 | `provable.targets.<name>.checks.<system>` | no | Check names that must have passed at the commit, on that system. A family's name requires every member, listed from its producer's pass; `<check>.<item>` requires one. |
 | `provable.targets.<name>.builds.<system>` | no | Build entries the binary cache must hold for the commit, on that system. |
+| `provable.targets.<name>.channel.<system>` | no | What the target's channel offers on that system: an attribute set of an offer's name and the check whose outputs it is, for example `{ app = "release"; }`. The check is one the target requires there, and declares `outputs`. See `provable gate`. |
 
 ### Sessions
 
@@ -217,7 +235,7 @@ not starting with `.`:
 | `<state>/runs/<run>/steps/NN_<check>.json` | `check` | One step record per check, or per member of a family (`NN_<check>.<item>.json`), reached or not (`provable.step.v1`). `output.generated.files` lists the files a check with `generates` wrote, when all equal the committed ones; `output.host` is the home folder and `PATH` a host check was given; `output.exclusive` lists the machine-wide locks a check held (`name`, and when it waited for one, `waited_seconds` and the `holder` it waited for); `output.confined` is what kept any other check's command to its own folders (`provable`: provable's sandbox profile; `inherited`: the sandbox provable itself runs in, which forbids applying another; `none`: nothing, on a system without confinement yet). `output.item` names a member's item (`variable`, `check`, `name`, `manifest`, `from`, where it is in the producer's outputs, and `step`, the producer's step in this run), and `output.reuse.item` the item that moved its key, with the `files` that differ. `output.phases` lists, in order, how long each part of the step took (`key`, `realise`, `manifest`, `explain`, `shell`, `copy` or `slot` and `sync`, `copy_consumed`, `item`, `exclusive`, `command`, `evict`, `outputs`), as far as the step got; `output.consumes` names, by variable, the outputs the step consumed (`check`, `path`, `manifest`, and `step`, the record of the step that made or reused them in this run); `output.reuse`, when the outputs a check consumes moved its key, lists them under `consumed` (`variable`, `check`, `earlier`, `now`, and the `files` that differ); `output.outputs` names the outputs the step holds, made or reused (`path`, `manifest`, `root`), the outputs its root let go for them (`released`: `path`, whether `deleted`, and an `error` when Nix could not be asked), other checks' outputs let go for the budget (`evicted`: `root`, `last_used`, `bytes`, `released`), or, for a pass that stands without its outputs, `path`, `manifest` and `"held": false`, and, when a pass's collected outputs were made again and came out different, `differs_from_pass` (the pass, the path it names and the files that differ); `output.source` is the commit the flake was at and whether its tree differed from it, when it is in a Git repository; `output.evaluation_seconds` is the run's evaluation of the flake, before any step. `output.waited_for_run_seconds` is how long the run waited for another run in the same checkout, when it did; `output.run_lock_error` is why that lock could not be taken, when the cache folder cannot be used. |
 | `<state>/runs/<run>/logs/<check>.log` | `check` | The command's standard output and error. |
 | `<state>/runs/<run>/steps/NN_<entry>.json` | `build` | One step record per build entry (`provable.step.v1`, kind `build`, keyed by its derivation). When it builds, `output.built` lists each derivation Nix built and the machine that built it (`null`: this one), and `output.substituted` each path fetched instead and from where, read from Nix's machine-readable log. |
-| `<state>/admissions/<target>/<commit>/<run>.json` | `gate` | The gate's answer (`provable.admission.v1`): the commit, the reference evaluated, whether it was admitted, and each requirement with its evidence or why it is not met. One per judgement, never overwritten. |
+| `<state>/admissions/<target>/<commit>/<run>.json` | `gate` | The gate's answer (`provable.admission.v2`): the commit, the reference evaluated, whether it was admitted, and each requirement (a `check`, a `build`, or a `channel` offer) with its evidence or why it is not met. One per judgement, never overwritten. |
 | `<state>/locks/<commit>/<system>.json` | `build`, `gate` | The lock (`provable.lock.v1`): for one commit and system, each entry's derivation and output paths, the source's store path and the binary cache. Created once; the same lock again is confirmed. |
 | `<state>/.gitignore` | `check`, `build`, `gate` | `*`, so the state folder is never source. |
 | `<cache>/<slot>-<shell hash>-<flake hash>/` | `check`, `run` | A slot, one per slot name, shell and checkout (the flake's folder): `lock`, `used` (last use), `checkout` (the flake's folder), `tree/` (the kept inputs) and `cache/<VARIABLE>/`. Removed whole when its checkout's folder no longer exists, when unused for 7 days, or by the budget; its `tree/` and `cache/` emptied when it holds more than its limit. Each is recorded in the step's `output.cache`. |
@@ -226,6 +244,8 @@ not starting with `.`:
 | `<cache>/roots/outputs-<check>-<flake hash>/` | `check` | Holds the latest outputs of one check of one flake, or of one member of a family (`outputs`, a link Nix registers as a root). A pass or a hit points it at that pass's outputs; the outputs it held before are deleted from the store (`nix store delete`), unless another root holds them. When the store no longer has a pass's outputs, the pass still stands; the check runs to make them (`output.reuse.outcome` is `outputs_gone`) only when a check that consumes them may run or the check is named on the command line. |
 | `<cache>/roots/lock-<system>-<hash>/` | `build` | Holds the newest lock's outputs (`lock-<commit>`, `lock-<commit>-1`, …); a later commit's lock replaces them. `<hash>` names the flake's absolute path. |
 | `<cache>/roots/outputs-*/bytes` | `check` | The size of the outputs that root holds, counted toward `--cache-budget`. |
+| `refs/provable/channel/<target>` in the flake's repository | `gate` | The target's channel: one commit for each move, holding `channel.json` (`provable.channel.v1`) and the generated `flake.nix`. Written with Git's own commands; the working tree and the branches are not touched. |
+| `<cache>/roots/channel-<target>-<repository hash>/` | `gate` | Holds what a target's channel names now (`current-<system>-<offer>`) and named before its last move (`previous-…`), links Nix registers as roots, and `used`. When the channel moves, the offers it no longer holds are deleted from the store unless another root holds them. Removed, with its offers, when no gate has published to it for 30 days (`output.roots.expired`, with `offers`). |
 | `<cache>/locks/run-<flake hash>` | `check` | The lock of one checkout, held to its end by a run whose checks make or read outputs, so that no other run deletes outputs it reads; a second such run waits. It names the run that held it last (`<run> <pid>`). |
 | `<cache>/locks/exclusive-<name>` | `check`, `run` | The machine-wide lock a check names in `exclusive`, held while its command runs. It names who held it last (the run, the check and the checkout). |
 | `<cache>/scratch/<check>-<flake hash>` | `check`, `run` | Names the scratch folder a failed step of that check kept (`<check>+run-<flake hash>`: the one `provable run` kept). The check's next step, or `run`'s next run of it, removes the folder and the file; any check's step removes both once the file is 7 days old. The step says so in `output.scratch` (`removed`, `kept`, `expired`). |
