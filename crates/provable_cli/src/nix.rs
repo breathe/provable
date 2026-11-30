@@ -63,6 +63,9 @@ pub struct Spec {
     /// given the caller's home folder and the system's `PATH`.
     #[serde(default)]
     pub host: bool,
+    /// The machine-wide locks the check holds while its command runs, by name.
+    #[serde(default)]
+    pub exclusive: Vec<String>,
 }
 
 /// A development shell: its output path, which keys it, and its derivation, which
@@ -355,6 +358,7 @@ checks: builtins.attrValues (builtins.mapAttrs (name: check:
     always = check.always or false;
     generates = check.generates or null;
     host = check.host or false;
+    exclusive = check.exclusive or [ ];
   }) checks)
 "#;
 

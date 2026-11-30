@@ -128,6 +128,13 @@ pub fn prepare_run(nix: &dyn Nix, options: &RunOptions) -> Result<Prepared, Stri
             };
             format!("{} ({}){details}", refused.summary, refused.code)
         })
+        .and_then(|mut prepared| {
+            // The machine-wide locks the check names, held while the command runs here too.
+            let holder = format!("provable run of check {}, in {}", spec.name, flake.display());
+            prepared.exclusive = crate::roots::exclusive(&options.cache.root, &spec.exclusive, &holder, None)
+                .map_err(|error| format!("{}: its locks could not be taken: {error:?}", spec.name))?;
+            Ok(prepared)
+        })
 }
 
 /// Start `prepared` with the terminal attached and wait for it.

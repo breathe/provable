@@ -279,6 +279,7 @@ fn spec(name: &str, program: &str, inputs: &Path) -> Spec {
         always: false,
         generates: None,
         host: false,
+        exclusive: vec![],
     }
 }
 
@@ -439,6 +440,7 @@ fn a_check_outside_the_store_fails_unkeyed_and_an_unknown_name_is_refused() {
                 always: false,
                 generates: None,
                 host: false,
+                exclusive: vec![],
             },
             Spec {
                 name: "unit".into(),
@@ -457,6 +459,7 @@ fn a_check_outside_the_store_fails_unkeyed_and_an_unknown_name_is_refused() {
                 always: false,
                 generates: None,
                 host: false,
+                exclusive: vec![],
             },
         ],
     );
@@ -633,6 +636,7 @@ test "$1" = arg && test "$GREETING" = hi && test -z "$LOCAL_ONLY$buildInputs$TZ$
         always: false,
         generates: None,
         host: false,
+        exclusive: vec![],
     };
     let nix = FakeNix::new(store.path(), vec![checked("greets", "tool", shell("1"))]);
     nix.dev_envs
@@ -762,6 +766,7 @@ fn shell_env_exports_the_shell_and_run_reproduces_a_check() {
             always: false,
             generates: None,
             host: false,
+            exclusive: vec![],
         }],
     );
     nix.dev_envs.borrow_mut().insert(
@@ -1382,7 +1387,7 @@ fn the_reference_names_every_option_variable_and_attribute() {
     .into_iter()
     .map(|w| w.trim_start_matches("check.").to_owned())
     .collect();
-    assert_eq!(attributes.len(), 14, "{attributes:?}");
+    assert_eq!(attributes.len(), 15, "{attributes:?}");
     // provable.lib.check accepts exactly those.
     let lib = include_str!("../../../nix/lib.nix");
     let known = &lib[lib.find("known = [").unwrap()..];
@@ -4660,4 +4665,98 @@ fn one_run_at_a_time_makes_or_reads_outputs_in_a_checkout() {
     let report = check(&nix, &options(&["make"])).unwrap();
     assert_eq!(states(&report), [("make".into(), State::Reused)], "{report:#?}");
     assert!(!report.outcomes[0].record.output.contains_key("waited_for_run_seconds"));
+}
+
+/// A check that names a machine-wide lock holds it while its command runs: a second check
+/// naming it, in any checkout, waits, and its record says how long and for whom. The wait
+/// is no part of the command's timeout, and an interrupt ends it.
+#[test]
+fn a_check_holds_the_machine_wide_locks_it_names() {
+    let store = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    let src = store.path().join("src");
+    fs::create_dir(&src).unwrap();
+    fs::write(src.join("a.txt"), "one\n").unwrap();
+    let tool = script(store.path(), "tool", "exit 0");
+    let locking = |names: &[&str]| Spec {
+        exclusive: names.iter().map(|name| name.to_string()).collect(),
+        // Shorter than the wait below: waiting for a lock does not use it up.
+        timeout: Some(1),
+        ..spec("measure", &tool, &src)
+    };
+    let nix = FakeNix::new(store.path(), vec![locking(&["screen", "app"])]);
+    let options = Options {
+        flake: PathBuf::from("."),
+        state: state.path().into(),
+        only: vec![],
+        cache: CacheConfig {
+            root: cache.path().into(),
+            budget: Some(1 << 30),
+            slot_limit: crate::cache::DEFAULT_SLOT_LIMIT,
+        },
+        interrupted: Default::default(),
+    };
+
+    // Another check holds one of the locks for longer than this check's timeout.
+    let held = crate::roots::exclusive(
+        cache.path(),
+        &["screen".into()],
+        "run earlier, check other, in /elsewhere",
+        None,
+    )
+    .unwrap();
+    let holder = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+        drop(held);
+    });
+    let report = check(&nix, &options).unwrap();
+    holder.join().unwrap();
+    assert_eq!(states(&report), [("measure".into(), State::Succeeded)], "{report:#?}");
+    let record = &report.outcomes[0].record;
+    // In sorted order: `app` was free, `screen` was waited for.
+    let taken = record.output["exclusive"].as_array().unwrap();
+    assert_eq!(
+        taken[0],
+        serde_json::json!({ "name": "app", "waited_seconds": null, "holder": null })
+    );
+    assert_eq!(taken[1]["name"], "screen");
+    assert!(taken[1]["waited_seconds"].as_f64().unwrap() >= 1.0, "{taken:?}");
+    assert_eq!(taken[1]["holder"], "run earlier, check other, in /elsewhere");
+    assert!(phase_names(record).contains(&"exclusive".to_string()));
+    // The lock names who held it last, and is not in the key: the pass is reused.
+    let named = fs::read_to_string(cache.path().join("locks/exclusive-screen")).unwrap();
+    assert!(
+        named.starts_with(&format!("run {}, check measure, in ", report.run)),
+        "{named}"
+    );
+    assert_eq!(check(&nix, &options).unwrap().outcomes[0].record.state, State::Reused);
+    *nix.specs.borrow_mut() = vec![locking(&["screen"])];
+    assert_eq!(check(&nix, &options).unwrap().outcomes[0].record.state, State::Reused);
+
+    // An interrupt while waiting: the check, changed so that it has no pass, did not start.
+    *nix.specs.borrow_mut() = vec![Spec {
+        command: vec![tool.clone(), "again".into()],
+        ..locking(&["screen"])
+    }];
+    let held = crate::roots::exclusive(cache.path(), &["screen".into()], "another", None).unwrap();
+    let flag = options.interrupted.clone();
+    let interrupter = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        flag.store(true, std::sync::atomic::Ordering::SeqCst);
+    });
+    let report = check(&nix, &options).unwrap();
+    interrupter.join().unwrap();
+    drop(held);
+    assert_eq!(states(&report), [("measure".into(), State::NotStarted)], "{report:#?}");
+    assert_eq!(report.outcomes[0].record.cause.as_ref().unwrap().code, "interrupted");
+
+    // A name that cannot name a lock is refused.
+    options.interrupted.store(false, std::sync::atomic::Ordering::SeqCst);
+    *nix.specs.borrow_mut() = vec![Spec {
+        command: vec![tool.clone(), "again".into()],
+        ..locking(&["../screen"])
+    }];
+    let cause = check(&nix, &options).unwrap().outcomes[0].record.cause.clone().unwrap();
+    assert_eq!(cause.code, "exclusive_refused");
 }

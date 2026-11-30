@@ -315,6 +315,14 @@ sets to kept folders, so a miss builds only what changed instead of everything.
 - **The caller's configuration does not reach it.** `HOME` is the scratch folder and the
   environment is the shell's, so `~/.cargo/config.toml`, `~/.gitconfig`, `RUSTFLAGS`,
   `CARGO_HOME`, an inherited `PATH` and the rest never affect a check.
+- **What only one check may use at a time is named.** A check that needs the machine to
+  itself in some way (the screen, an installed application, a port, quiet for a
+  measurement) names a lock: `exclusive = [ "idle-measure" ]`. It holds the lock while its
+  command runs, across checkouts and projects, and a second check naming it waits, says
+  who holds it and records the wait. Waiting is not the command's time, so it uses none of
+  the timeout. The name is not in the key: it says how the check is run, not what it
+  checks. Why an attribute and not a lock in the check's own script: the script's wait
+  was silent and used up its timeout.
 - **It changes nothing outside its own folders.** A check writes only in its scratch
   folder and the kept folders of its slot, and signals only the processes it started, so
   it cannot change the checkout it runs from, the caller's home folder or another

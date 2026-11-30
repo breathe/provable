@@ -369,3 +369,93 @@ pub fn run_lock(cache: &Path, flake: &Path, run: &str) -> io::Result<(fs::File, 
     writeln!(lock, "{run} {}", std::process::id())?;
     Ok((lock, waited))
 }
+
+/// A machine-wide lock a check holds while its command runs.
+#[derive(Debug)]
+pub struct Exclusive {
+    pub name: String,
+    /// How long the check waited for it, when another held it.
+    pub waited: Option<f64>,
+    /// Who held it then, as the holder wrote it: its run, check and checkout.
+    pub holder: Option<String>,
+    _lock: fs::File,
+}
+
+/// Why the locks of a check were not taken.
+#[derive(Debug)]
+pub enum ExclusiveError {
+    /// A name that cannot name a lock.
+    Name(String),
+    /// The run was interrupted while it waited for the lock of this name.
+    Interrupted(String),
+    Io(String, io::Error),
+}
+
+/// Take the lock of each of `names` (`<cache>/locks/exclusive-<name>`), in sorted order so
+/// that two checks naming the same locks cannot each hold one the other waits for, and
+/// hold them until they are dropped. A lock another holds is waited for, saying who holds
+/// it; `interrupted` ends the wait. `holder` is written to each lock for those who wait.
+pub fn exclusive(
+    cache: &Path,
+    names: &[String],
+    holder: &str,
+    interrupted: Option<&std::sync::atomic::AtomicBool>,
+) -> Result<Vec<Exclusive>, ExclusiveError> {
+    use std::io::{Seek, Write};
+    let mut names: Vec<&String> = names.iter().collect();
+    names.sort();
+    names.dedup();
+    let plain = |name: &str| {
+        !name.is_empty()
+            && !name.starts_with('.')
+            && name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+    };
+    if let Some(name) = names.iter().find(|name| !plain(name)) {
+        return Err(ExclusiveError::Name((*name).clone()));
+    }
+    let mut held = vec![];
+    for name in names {
+        let io = |error| ExclusiveError::Io(name.clone(), error);
+        let folder = cache.join("locks");
+        fs::create_dir_all(&folder).map_err(io)?;
+        let path = folder.join(format!("exclusive-{name}"));
+        let mut lock = fs::File::options()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(&path)
+            .map_err(io)?;
+        let started = std::time::Instant::now();
+        let mut waited_for = None;
+        loop {
+            match lock.try_lock() {
+                Ok(()) => break,
+                Err(fs::TryLockError::Error(error)) => return Err(io(error)),
+                Err(fs::TryLockError::WouldBlock) => {
+                    if waited_for.is_none() {
+                        let other = fs::read_to_string(&path).unwrap_or_default().trim().to_owned();
+                        eprintln!("provable: waiting for the lock {name:?}, held by {other}");
+                        waited_for = Some(other);
+                    }
+                    if interrupted.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::SeqCst)) {
+                        return Err(ExclusiveError::Interrupted(name.clone()));
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
+            }
+        }
+        lock.set_len(0).map_err(io)?;
+        lock.rewind().map_err(io)?;
+        writeln!(lock, "{holder}").map_err(io)?;
+        held.push(Exclusive {
+            name: name.clone(),
+            waited: waited_for.is_some().then(|| started.elapsed().as_secs_f64()),
+            holder: waited_for,
+            _lock: lock,
+        });
+    }
+    Ok(held)
+}

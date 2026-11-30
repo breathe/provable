@@ -738,7 +738,7 @@ fn one(
     // Scratch space outside any source tree, so nothing the check runs finds the user's
     // repository by walking up from it. Kept when the check fails, removed when it passes.
     let scratch = scratch_folder(run, &spec.name);
-    let prepared = match prepare(
+    let mut prepared = match prepare(
         nix,
         spec,
         &spec.command,
@@ -769,6 +769,62 @@ fn one(
     // on a system without confinement, nothing.
     if let Some(by) = prepared.confinement.by() {
         record.output.insert("confined".into(), json!(by));
+    }
+    // The machine-wide locks it names, held from here to the end of the step. Waiting for
+    // one is no part of the command's time, so none of its timeout.
+    if !spec.exclusive.is_empty() {
+        let holder = format!("run {run}, check {}, in {}", spec.name, flake.display());
+        match phases.time("exclusive", || {
+            roots::exclusive(&cache.root, &spec.exclusive, &holder, Some(interrupted))
+        }) {
+            Ok(held) => {
+                let taken: Vec<_> = held
+                    .iter()
+                    .map(|lock| json!({ "name": lock.name, "waited_seconds": lock.waited, "holder": lock.holder }))
+                    .collect();
+                record.output.insert("exclusive".into(), json!(taken));
+                prepared.exclusive = held;
+            }
+            Err(roots::ExclusiveError::Interrupted(name)) => {
+                let summary = format!(
+                    "{} did not start: the run was interrupted while it waited for the lock {name:?}",
+                    spec.name
+                );
+                return finish(
+                    record,
+                    State::NotStarted,
+                    cause("interrupted", summary, json!({ "exclusive": name }), vec![]),
+                );
+            }
+            Err(roots::ExclusiveError::Name(name)) => {
+                let summary = format!(
+                    "{}: {name:?} cannot name a lock; a name is ASCII letters, digits, '.', '_' and '-', not starting with '.'",
+                    spec.name
+                );
+                return finish(
+                    record,
+                    State::Failed,
+                    cause(
+                        "exclusive_refused",
+                        summary,
+                        json!({ "exclusive": spec.exclusive }),
+                        vec![],
+                    ),
+                );
+            }
+            Err(roots::ExclusiveError::Io(name, error)) => {
+                let summary = format!(
+                    "{}: the lock {name:?} under {} could not be taken: {error}",
+                    spec.name,
+                    cache.root.display()
+                );
+                return finish(
+                    record,
+                    State::Failed,
+                    cause("exclusive_failed", summary, json!({ "exclusive": name }), vec![]),
+                );
+            }
+        }
     }
     let log_relative = format!("logs/{}.log", spec.name);
     let log_path = run_dir.join(&log_relative);
@@ -1240,6 +1296,8 @@ pub struct Prepared {
     pub generated: Option<PathBuf>,
     /// What confines the command: where it may write, and whom it may signal.
     pub confinement: Confinement,
+    /// The machine-wide locks held until this is dropped, taken once it is prepared.
+    pub exclusive: Vec<roots::Exclusive>,
 }
 
 #[derive(Debug)]
@@ -1625,6 +1683,7 @@ pub fn prepare(
     let confinement = Confinement::of(spec.host, &writable);
     Ok(Prepared {
         confinement,
+        exclusive: vec![],
         program,
         arguments: arguments.to_vec(),
         environment,

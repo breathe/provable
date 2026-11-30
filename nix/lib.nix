@@ -17,6 +17,7 @@ let
     "always"
     "generates"
     "host"
+    "exclusive"
     "timeout"
   ];
   list = lib.concatStringsSep ", ";
