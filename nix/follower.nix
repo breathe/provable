@@ -25,6 +25,7 @@ pkgs.writeShellScriptBin "provable-follow-${name}" ''
   export PATH="${
     lib.makeBinPath [
       pkgs.coreutils
+      pkgs.flock
       pkgs.gitMinimal
       pkgs.jq
     ]
@@ -37,6 +38,10 @@ pkgs.writeShellScriptBin "provable-follow-${name}" ''
   ref=${lib.escapeShellArg "refs/provable/channel/${target}"}
   state="$HOME/.local/state/provable-follow"
   mkdir -p "$state"
+  # One follower at a time on this machine: two channels that move together take turns, so
+  # neither reads a lock file the other is moving nor switches under the other's switch.
+  exec 9>"$state/lock"
+  flock 9
   say() { echo "$(date '+%F %T') provable-follow-${name}: $*"; }
   nix() { command nix --extra-experimental-features "nix-command flakes" "$@"; }
 
@@ -71,7 +76,8 @@ pkgs.writeShellScriptBin "provable-follow-${name}" ''
   say "switching to $commit"
   generation=$(nix build --no-link --print-out-paths \
     "git+file://$flake?rev=$commit#homeConfigurations.\"$configuration\".activationPackage")
-  "$generation/activate"
+  # Without the lock's descriptor: whatever the activation leaves running must not hold it.
+  "$generation/activate" 9>&-
   echo "$new" > "$state/${name}"
   say "done"
 ''

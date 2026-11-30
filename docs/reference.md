@@ -302,5 +302,7 @@ program (`nix/follower.nix`):
    never the working tree, and runs its `activate`;
 4. writes the channel's commit to `~/.local/state/provable-follow/<name>`.
 
-It logs to `~/Library/Logs/provable-follow-<name>.log`. Not built: a systemd unit, and
-keeping two followed channels from switching at the same time.
+It holds the lock `~/.local/state/provable-follow/lock` from before step 1 to its end, so
+one follower runs at a time on a machine and channels that move together are followed one
+after the other. It logs to `~/Library/Logs/provable-follow-<name>.log`. Not built: a
+systemd unit.

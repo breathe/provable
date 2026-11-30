@@ -5260,6 +5260,22 @@ fn real_nix_a_follower_moves_a_consumer_to_the_channels_commit() {
     );
     // Nothing new: nothing said, nothing done.
     assert_eq!(follow(), "");
+    // One follower at a time: while another holds the machine's lock, this one waits.
+    let lock = fs::File::create(home.path().join(".local/state/provable-follow/lock")).unwrap();
+    lock.lock().unwrap();
+    let held = std::time::Duration::from_millis(600);
+    let holder = std::thread::spawn(move || {
+        std::thread::sleep(held);
+        drop(lock);
+    });
+    let began = std::time::Instant::now();
+    assert_eq!(follow(), "");
+    assert!(
+        began.elapsed() >= held,
+        "the follower did not wait: {:?}",
+        began.elapsed()
+    );
+    holder.join().unwrap();
 
     // The channel moves: one lock commit, and the new offer is activated.
     offer(&ids[1], "second");

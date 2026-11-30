@@ -944,7 +944,8 @@ is the advance, and the Nix store holds what is offered.
   for the consumer's side on macOS: an agent watches the repository's channel folder, and
   on a move updates the consumer flake's input, commits its lock file, and activates the
   committed configuration, never the working tree. It leaves a consumer alone whose
-  checkout is on another branch or whose lock file or index has changes of its own. What
+  checkout is on another branch or whose lock file or index has changes of its own. One
+  follower runs at a time on a machine, so channels that move together take turns. What
   to do with an offer (copy an application into place, restart it) stays in the
   consumer's configuration.
 
@@ -956,8 +957,7 @@ the consumer's input locked the channel's commit, its package was the admitted s
 and nothing was built; the agent followed a move within about a second.
 
 Not built: other machines (offers are not pushed to a binary cache, so a channel serves
-the machine it was gated on), offering a build entry, a systemd unit for the follower, and
-keeping two followed channels from switching at once.
+the machine it was gated on), offering a build entry, and a systemd unit for the follower.
 
 ## Per-crate builds (crane): how provable leaves room
 

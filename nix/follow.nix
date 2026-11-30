@@ -18,8 +18,9 @@
 # file and the index are clean and the checkout is on `provable.flake.branch`, then builds
 # that commit. Going back is pinning the input to an earlier commit of the channel.
 #
-# macOS only: there is no systemd unit yet. Two followed channels that move at once are not
-# kept from switching at the same time.
+# One follower runs at a time on a machine (a lock in `~/.local/state/provable-follow`), so
+# channels that move together are followed one after the other. macOS only: there is no
+# systemd unit yet.
 {
   config,
   lib,
