@@ -5392,3 +5392,80 @@ in {{
     // Without a followed channel the module declares nothing.
     assert_eq!(declared["none"], serde_json::json!({}));
 }
+
+/// Real Nix and real home-manager, the one provable's flake locks: a home configuration that imports
+/// the module evaluates whole, down to its activation package, with the follower in its
+/// packages and an agent that macOS shows under its own name, not as "sh".
+#[test]
+fn real_nix_the_follow_module_evaluates_in_home_manager() {
+    let nixpkgs = std::env::var("PROVABLE_TEST_NIXPKGS")
+        .expect("PROVABLE_TEST_NIXPKGS names a nixpkgs source; the development shell sets it");
+    let helpers = Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("Cargo and nextest set it when a test runs"))
+        .join("../../nix")
+        .canonicalize()
+        .unwrap();
+    let system = NixCli.system().unwrap();
+    let home_manager = std::env::var("PROVABLE_TEST_HOME_MANAGER")
+        .expect("PROVABLE_TEST_HOME_MANAGER names a home-manager source; the development shell sets it");
+    let expression = format!(
+        r#"let
+  pkgs = import {nixpkgs} {{ system = {system:?}; }};
+  home = (import {home_manager}/lib {{ inherit (pkgs) lib; }}).homeManagerConfiguration {{
+    inherit pkgs;
+    modules = [ {helpers}/follow.nix {{
+      home.username = "me";
+      home.homeDirectory = "/Users/me";
+      home.stateVersion = "25.05";
+      provable.flake = {{ path = "/consumer"; homeConfiguration = "me@host"; }};
+      provable.follow.app.repository = "/publisher";
+    }} ];
+  }};
+  agent = home.config.launchd.agents.provable-follow-app;
+in {{
+  generation = home.activationPackage.drvPath;
+  enabled = home.config.launchd.enable;
+  inherit (agent) waitForNixStore;
+  inherit (agent.config) Label ProgramArguments WatchPaths;
+  programs = builtins.filter (name: pkgs.lib.hasPrefix "provable-follow-" name)
+    (map (package: package.name) home.config.home.packages);
+  activation = home.config.home.activation.provableFollowWatchPaths.before;
+}}"#,
+        helpers = helpers.display()
+    );
+    let json = run_in(
+        &helpers,
+        "nix",
+        &[
+            "--extra-experimental-features",
+            "nix-command flakes",
+            "eval",
+            "--impure",
+            "--json",
+            "--expr",
+            &expression,
+        ],
+    );
+    let home: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert!(
+        home["generation"]
+            .as_str()
+            .unwrap()
+            .ends_with("-home-manager-generation.drv"),
+        "{home}"
+    );
+    assert_eq!(home["programs"], serde_json::json!(["provable-follow-app"]));
+    assert_eq!(
+        home["ProgramArguments"],
+        serde_json::json!(["/Users/me/.nix-profile/bin/provable-follow-app"])
+    );
+    assert_eq!(
+        home["WatchPaths"],
+        serde_json::json!(["/publisher/.git/refs/provable/channel"])
+    );
+    assert_eq!(home["activation"], serde_json::json!(["setupLaunchAgents"]));
+    if cfg!(target_os = "macos") {
+        assert_eq!(home["enabled"], true, "{home}");
+        // Started through a launcher named after the agent.
+        assert_eq!(home["waitForNixStore"], false, "{home}");
+    }
+}

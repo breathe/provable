@@ -24,11 +24,15 @@
 {
   config,
   lib,
+  options,
   pkgs,
   ...
 }:
 let
   cfg = config.provable;
+  # Whether this home-manager can start an agent through a launcher named after it, where
+  # older ones always start it through `/bin/sh`.
+  named = (options.launchd.agents.type.getSubOptions [ ]) ? waitForNixStore;
   follower = import ./follower.nix { inherit pkgs lib; };
   program =
     name: follow:
@@ -89,13 +93,23 @@ in
   config = lib.mkIf (cfg.follow != { }) {
     home.packages = lib.mapAttrsToList program cfg.follow;
 
-    # The agents run the programs through the profile, so their property lists hold no store
-    # path and stay the same across switches: a switch the agent itself runs then never
-    # reloads, and so stops, the agent running it.
+    # The agents run the programs through the profile, so their property lists do not change
+    # when the program does: a switch the agent itself runs then does not reload, and so
+    # stop, the agent running it.
+    #
+    # macOS names a background item by the file its agent starts. home-manager starts an
+    # agent through `/bin/sh` by default, waiting for the Nix store, and every such agent
+    # is then shown as "sh". Where home-manager can, the agent starts through its launcher,
+    # a store file named after the agent, and is shown as `provable-follow-<name>`. Started
+    # at login before the store is there, the agent then fails once; nothing is lost, since
+    # it runs again when the channel next moves. The launcher's path changes only with what
+    # builds it (a newer nixpkgs); a switch the agent runs that changes it reloads the
+    # agent, which starts again and finishes that switch.
     launchd.agents = lib.mapAttrs' (
       name: follow:
       lib.nameValuePair "provable-follow-${name}" {
         enable = true;
+        ${if named then "waitForNixStore" else null} = false;
         config = {
           ProgramArguments = [ "${config.home.homeDirectory}/.nix-profile/bin/provable-follow-${name}" ];
           WatchPaths = [ "${follow.repository}/.git/refs/provable/channel" ];

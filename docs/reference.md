@@ -178,6 +178,7 @@ A check's command gets these and nothing else; with no shell there is no `PATH`.
 | Variable | Meaning |
 |---|---|
 | `PROVABLE_TEST_NIXPKGS` | Set by provable's development shell to its nixpkgs source; its tests build a fixture flake's shell from it. Nothing else reads it. |
+| `PROVABLE_TEST_HOME_MANAGER` | Set by provable's development shell to the home-manager source its flake locks; its tests evaluate `homeManagerModules.follow` in it. Nothing else reads it. |
 
 ## Flake attributes
 
@@ -306,3 +307,9 @@ It holds the lock `~/.local/state/provable-follow/lock` from before step 1 to it
 one follower runs at a time on a machine and channels that move together are followed one
 after the other. It logs to `~/Library/Logs/provable-follow-<name>.log`. Not built: a
 systemd unit.
+
+macOS names a background item by the file its agent starts. Where home-manager has the
+agent option `waitForNixStore`, the module turns it off, so the agent starts through
+home-manager's launcher and is shown as `provable-follow-<name>`; with an older
+home-manager it starts through `/bin/sh` and is shown as "sh". Started at login before the
+Nix store is there, the named agent fails once and runs again when the channel next moves.

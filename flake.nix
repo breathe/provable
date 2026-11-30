@@ -7,12 +7,19 @@
     url = "github:oxalica/rust-overlay";
     inputs.nixpkgs.follows = "nixpkgs";
   };
+  # Read only by provable's own tests, which evaluate `homeManagerModules.follow` in it: a
+  # flake that uses provable never fetches it.
+  inputs.home-manager = {
+    url = "github:nix-community/home-manager";
+    inputs.nixpkgs.follows = "nixpkgs";
+  };
 
   outputs =
     {
       self,
       nixpkgs,
       rust-overlay,
+      home-manager,
     }:
     let
       systems = [
@@ -137,6 +144,8 @@
           ];
           # provable's tests build a fixture flake's shell from the same nixpkgs.
           PROVABLE_TEST_NIXPKGS = "${nixpkgs}";
+          # And evaluate the follow module in this home-manager.
+          PROVABLE_TEST_HOME_MANAGER = "${home-manager}";
         };
       });
 
