@@ -10,7 +10,7 @@ Provable builds, tests and deploys with Nix: every result carries its evidence.
 - Every credential is named, minted through one declared route, and audited at each use.
 
 Early work: today there are `provable check`, `provable run`, `provable shell-env`,
-`provable build` and `provable gate`.
+`provable build`, `provable gate`, and `provable deploy` for a machine that follows a channel.
 [docs/reference.md](docs/reference.md) lists every option, environment variable, flake
 attribute and file. [docs/design.md](docs/design.md) is the target,
 and its crate table says what exists.

@@ -8,6 +8,10 @@
 //! provable shell [--flake DIR] [--cache DIR] [SHELL] [-- COMMAND ...]
 //! provable build [--flake DIR] [--state DIR] [--binary-cache URL] [--public-key KEY ...] [--signing-key FILE] [ENTRY ...]
 //! provable gate [--flake DIR] [--state DIR] [--cache DIR] [--rev COMMIT] [--binary-cache URL] [--public-key KEY ...] TARGET
+//! provable deploy want NAME --repository DIR --target TARGET --commit COMMIT --path PATH --command PROGRAM [--log FILE]
+//! provable deploy run NAME [--force] [--agent]
+//! provable deploy status NAME
+//! provable deploy wait NAME [--commit COMMIT] [--timeout SECONDS]
 //! ```
 //!
 //! `check` exits 0 when every check Succeeded or was Reused, 1 when any did not, 2 when the
@@ -15,12 +19,16 @@
 //! not start. `shell-env` exits 0, or 2 when the shell cannot be used; `shell` exits with its
 //! command's status, or 2 likewise. `build` exits as
 //! `check` does, for its entries. `gate` exits 0 when the commit is admitted, 1 when it is
-//! refused, 2 when it could not be judged.
+//! refused, 2 when it could not be judged. `deploy run` exits 0 when the wanted path is
+//! deployed (or nothing is wanted), 1 when not yet or failed (with `--agent`, always 0);
+//! `deploy status` and `deploy wait` exit 0 when deployed, 1 when not; every `deploy` exits 2
+//! when it could not be done.
 
 use provable_cli::build::{BuildOptions, LockOutcome, build};
 use provable_cli::cache::{CacheConfig, DEFAULT_SLOT_LIMIT};
 use provable_cli::channel::Published;
 use provable_cli::check::{Options, Report, check};
+use provable_cli::deploy::{self, Deployment, Ran, RunOptions as DeployRunOptions, WaitOptions};
 use provable_cli::gate::{GateOptions, gate};
 use provable_cli::nix::{CacheOverride, Nix, NixCli};
 use provable_cli::run::{
@@ -39,6 +47,10 @@ const USAGE: &str = "usage: provable check [--flake DIR] [--state DIR] [--cache 
        provable shell [--flake DIR] [--cache DIR] [SHELL] [-- COMMAND ...]
        provable build [--flake DIR] [--state DIR] [--binary-cache URL] [--public-key KEY ...] [--signing-key FILE] [ENTRY ...]
        provable gate [--flake DIR] [--state DIR] [--cache DIR] [--rev COMMIT] [--binary-cache URL] [--public-key KEY ...] TARGET
+       provable deploy want NAME --repository DIR --target TARGET --commit COMMIT --path PATH --command PROGRAM [--log FILE]
+       provable deploy run NAME [--force] [--agent]
+       provable deploy status NAME
+       provable deploy wait NAME [--commit COMMIT] [--timeout SECONDS]
        provable --help";
 
 enum Request {
@@ -60,6 +72,69 @@ enum Request {
         /// The command to start; the caller's own shell when empty.
         command: Vec<String>,
     },
+    Deploy(DeployRequest),
+}
+
+enum DeployRequest {
+    Want(Deployment),
+    Run(String, DeployRunOptions),
+    Status(String),
+    Wait(String, WaitOptions),
+}
+
+/// `provable deploy …`: its own words and options.
+fn parse_deploy(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
+    let sub = args
+        .next()
+        .ok_or(format!("provable deploy needs want, run, status or wait\n{USAGE}"))?;
+    let name = args
+        .next()
+        .filter(|n| !n.starts_with('-'))
+        .ok_or(format!("provable deploy {sub} needs a deployment name\n{USAGE}"))?;
+    let mut value = std::collections::BTreeMap::<String, String>::new();
+    let (mut force, mut agent) = (false, false);
+    while let Some(arg) = args.next() {
+        match (sub.as_str(), arg.as_str()) {
+            ("want", "--repository" | "--target" | "--commit" | "--path" | "--command" | "--log")
+            | ("wait", "--commit" | "--timeout") => {
+                let v = args.next().ok_or(format!("{arg} needs a value"))?;
+                value.insert(arg.trim_start_matches('-').to_owned(), v);
+            }
+            ("run", "--force") => force = true,
+            ("run", "--agent") => agent = true,
+            (_, "-h" | "--help") => return Err(USAGE.into()),
+            (_, other) => return Err(format!("provable deploy {sub}: unexpected {other:?}\n{USAGE}")),
+        }
+    }
+    let mut take = |key: &str| value.remove(key).ok_or(format!("provable deploy want needs --{key}"));
+    let request = match sub.as_str() {
+        "want" => DeployRequest::Want(Deployment {
+            repository: take("repository")?,
+            target: take("target")?,
+            commit: take("commit")?,
+            path: take("path")?,
+            command: take("command")?,
+            log: value.remove("log"),
+            name,
+        }),
+        "run" => DeployRequest::Run(name, DeployRunOptions { agent, force }),
+        "status" => DeployRequest::Status(name),
+        "wait" => DeployRequest::Wait(
+            name,
+            WaitOptions {
+                commit: value.remove("commit"),
+                timeout: std::time::Duration::from_secs(match value.remove("timeout") {
+                    Some(t) => t
+                        .parse()
+                        .map_err(|_| format!("--timeout {t:?} is not a number of seconds"))?,
+                    None => 900,
+                }),
+                poll: std::time::Duration::from_secs(2),
+            },
+        ),
+        other => return Err(format!("unknown provable deploy command {other:?}\n{USAGE}")),
+    };
+    Ok(Request::Deploy(request))
 }
 
 fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
@@ -72,6 +147,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
         {
             c
         }
+        Some(c) if c == "deploy" => return parse_deploy(args),
         Some(c) if c == "-h" || c == "--help" => return Err(USAGE.into()),
         None => return Err(USAGE.into()),
         Some(other) => return Err(format!("unknown command {other:?}\n{USAGE}")),
@@ -272,6 +348,7 @@ fn main() -> ExitCode {
         }
     };
     match request {
+        Request::Deploy(request) => deploy_main(request),
         Request::Check(mut options) => {
             warn_if_stale(&NixCli);
             // From here an interrupt stops the running check's processes and ends the run
@@ -506,5 +583,90 @@ fn main() -> ExitCode {
                 }
             }
         }
+    }
+}
+
+fn deploy_main(request: DeployRequest) -> ExitCode {
+    let Some(root) = deploy::default_root() else {
+        eprintln!("provable deploy: HOME is not set");
+        return ExitCode::from(2);
+    };
+    let fail = |message: String| {
+        eprintln!("provable deploy: {message}");
+        ExitCode::from(2)
+    };
+    let now = || provable_steps::timestamp(std::time::SystemTime::now());
+    match request {
+        DeployRequest::Want(wanted) => match deploy::want(&root, &wanted) {
+            Ok(true) => {
+                println!(
+                    "{} provable deploy {}: wants {} ({}); pending",
+                    now(),
+                    wanted.name,
+                    wanted.path,
+                    wanted.commit
+                );
+                ExitCode::SUCCESS
+            }
+            Ok(false) => ExitCode::SUCCESS,
+            Err(message) => fail(message),
+        },
+        DeployRequest::Run(name, options) => match deploy::run(&root, &name, &options) {
+            Ok(Ran::NothingWanted) => {
+                if !options.agent {
+                    println!("provable deploy {name}: nothing wanted yet");
+                }
+                ExitCode::SUCCESS
+            }
+            Ok(Ran::AlreadyDeployed) => {
+                if !options.agent {
+                    println!("provable deploy {name}: already deployed");
+                }
+                ExitCode::SUCCESS
+            }
+            Ok(Ran::Attempted {
+                outcome,
+                exit,
+                record,
+                output,
+            }) => {
+                // The agent's output is its log: there only what changed, never every retry.
+                if !options.agent || record.is_some() {
+                    print!("{output}");
+                    let code = exit.map_or("a signal".into(), |e| e.to_string());
+                    let record = record.map(|r| format!("; record {r}")).unwrap_or_default();
+                    println!("{} provable deploy {name}: {outcome:?} (exit {code}){record}", now());
+                }
+                match outcome {
+                    _ if options.agent => ExitCode::SUCCESS,
+                    deploy::Outcome::Deployed => ExitCode::SUCCESS,
+                    _ => ExitCode::from(1),
+                }
+            }
+            Err(message) => fail(message),
+        },
+        DeployRequest::Status(name) => match deploy::status(&root, &name) {
+            Ok(status) => {
+                println!("{}", serde_json::to_string(&status).unwrap_or_default());
+                if status.done {
+                    ExitCode::SUCCESS
+                } else {
+                    ExitCode::from(1)
+                }
+            }
+            Err(message) => fail(message),
+        },
+        DeployRequest::Wait(name, options) => match deploy::wait(&root, &name, &options) {
+            Ok(Ok(status)) => {
+                let d = status.deployed.unwrap_or_else(|| unreachable!("done means deployed"));
+                println!("provable deploy {name}: deployed {} ({})", d.path, d.commit);
+                ExitCode::SUCCESS
+            }
+            Ok(Err(why)) => {
+                eprintln!("provable deploy {name}: {why}");
+                ExitCode::from(1)
+            }
+            Err(message) => fail(message),
+        },
     }
 }

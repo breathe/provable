@@ -137,6 +137,32 @@ newest admitted commit by updating that input.
 Exit status: 0 admitted, 1 refused or the channel could not be published, 2 when the commit
 could not be judged (not a Git repository, an unknown target, an evaluation error).
 
+### `provable deploy want|run|status|wait NAME …`
+
+A machine's deployments of what followed channels offer: the first, machine-local slice of
+the design's Deploy. `homeManagerModules.follow` declares them and runs `want` and `run`
+(see Deployments, below); `status`, `wait` and `run` are also for an operator or a script, so
+whatever depends on a deployment can confirm it first. A deployment's state is under
+`~/.local/state/provable-deploy/<NAME>/` (from `HOME`), where `want` is its one writer of what
+is wanted.
+
+The deploy command (`--command`) is called with the wanted store path as its one argument.
+Its exit status is its answer: 0 deployed everywhere it runs (its places), 75 not yet (a place
+out of reach, an application that must not be interrupted now), anything else failed. It may
+write a JSON value describing each place to the file `PROVABLE_DEPLOY_REPORT` names; the record
+keeps it. It must be safe to run again.
+
+| Invocation | Does |
+|---|---|
+| `provable deploy want NAME --repository DIR --target TARGET --commit COMMIT --path PATH --command PROGRAM [--log FILE]` | Records what a switch wants: the store path, the channel's admitted commit that offered it, the repository and target of that channel, the command, and the agent's log. Marks the deployment pending only when the path or the command changed; a newer commit offering the same path is recorded and deploys nothing. |
+| `provable deploy run NAME [--force] [--agent]` | Converges: calls the command with the wanted path, unless it is deployed and nothing is pending (`--force`: call it anyway, after a place was reset). Exit 0 marks it deployed; otherwise it stays pending. One run of a deployment at a time. A record is written only when the outcome for the wanted path changes (see Files), so retries do not add records. `--agent` is how the launchd agent runs it: it prints only when a record is written, cuts the log over 1 MiB to its newest half first, and exits 0. |
+| `provable deploy status NAME` | One JSON line: `name`, `wanted` (what `want` recorded), `deployed` (`path`, `commit`, `record`), `pending`, `attempts` (the current run of identical outcomes: `outcome`, `exit`, `attempts`, `first_attempt`, `last_attempt`, `record`), and `done`: the wanted path is deployed and nothing is pending. |
+| `provable deploy wait NAME [--commit COMMIT] [--timeout SECONDS]` | Returns once the wanted path is deployed. With `--commit`, once what is wanted comes from that commit or a later one (Git, in the channel's repository) and is deployed: after `gate`, it covers the follower, the switch and the deployment without a race. It ends early when the command failed for the wanted path, or, with `--commit`, when the follower says why it would not follow (`~/.local/state/provable-follow/<NAME>.refused`). `--timeout` defaults to 900 seconds. |
+
+Exit status: `run` 0 when deployed (or nothing is wanted), 1 when not yet or failed, and with
+`--agent` always 0; `status` and `wait` 0 when deployed, 1 when not; every `deploy` 2 when it
+could not be done (no `HOME`, a bad name or option, an unreadable state file).
+
 `-h` and `--help` print the usage of every command.
 
 ## Environment variables
@@ -152,9 +178,9 @@ environment.
 | `PROVABLE_SHELL` | The shell this session loaded, as `provable shell-env` wrote it: `<store path> <flake directory>#<attribute>`. `check` and `run` warn when that attribute now evaluates to another path. Unset or malformed: no warning. |
 | `PROVABLE_BINARY_CACHE` | This machine's binary cache for `build` and `gate` when `--binary-cache` is not given: a Nix store URL, over the flake's `provable.binaryCache.url`. It may carry the signing key as Nix store URLs do, `file:///path/to/cache?secret-key=/path/to/key.sec`: that key signs what `build` pushes, and its public key (derived by Nix) is one to read back with. The key's path is never recorded. Unset or empty: none. |
 | `XDG_CACHE_HOME` | The cache folder's parent, when set and not empty. |
-| `HOME` | The cache folder's parent (`$HOME/.cache`) when `XDG_CACHE_HOME` is not set. |
+| `HOME` | The cache folder's parent (`$HOME/.cache`) when `XDG_CACHE_HOME` is not set. `provable deploy` keeps its state under `$HOME/.local/state/provable-deploy`. |
 | `TMPDIR` | Where scratch folders are made (`provable-<run>/<check>`, `provable-run-<time>-<pid>/<check>`). `/tmp` when unset. |
-| `PATH` | Only to find `nix`, and `git` to publish a channel. |
+| `PATH` | Only to find `nix`, and `git` to publish a channel and, for `provable deploy wait --commit`, to order commits. |
 
 ### Set for a check's command
 
@@ -172,6 +198,15 @@ A check's command gets these and nothing else; with no shell there is no `PATH`.
 | the `outputs` variable | With `outputs`: a new, empty folder in the scratch folder, for what the check makes. |
 | each `consumes` variable | With `consumes`: the store path of the outputs of the check it names. Read-only. For a variable also in `copies`: a writable copy of them in the scratch folder. |
 | the `each` variable | With `each`: a writable copy of the member's item, alone in a folder of the scratch folder (`<scratch>/item/<item>`). |
+
+### Set for a deploy command
+
+| Variable | Meaning |
+|---|---|
+| `PROVABLE_DEPLOY_REPORT` | A file the command may write one JSON value to, describing each place (for example `{"phone-1": "installed 42"}`); `provable deploy run` keeps it in the record as `places` and removes the file. |
+
+The command otherwise inherits `provable deploy run`'s environment: the launchd agent's, or the
+caller's.
 
 ### provable's own development
 
@@ -322,37 +357,40 @@ Nix store is there, the named agent fails once and runs again when the channel n
 
 #### Deployments
 
-Following moves the configuration; a deployment puts what it wants into place: an
-application copied to its folder, an app installed on a phone. For each followed channel
-with `deploy`, the module adds the program `provable-deploy-<name>` (`nix/deployer.nix`) to
-the profile and a launchd agent of the same name, named as above.
+Following moves the configuration; a deployment puts what it wants into place, wherever it
+runs (its places: an application copied to its folder, an app installed on each of some
+phones). `provable.follow.<name>.deploy` declares one:
 
-A switch that changes the deployment's path or command (its program) writes the path to
-`~/.local/state/provable-deploy/<name>/wanted` and creates `pending` there (activation entry
-`provableDeploy`, before `setupLaunchAgents`). The agent runs the program with `--agent` at
-login and, while `pending` exists, again every `retryInterval` seconds (`KeepAlive.PathState`
-and `ThrottleInterval`). The program runs the command with the wanted path; on exit 0 it
-writes the path to `deployed` and removes `pending`, otherwise `pending` stays. It does
-nothing when `wanted` is already deployed and nothing is pending. One run of a deployment at
-a time (`lock` in its state folder); deployments and followers do not wait for each other.
-It logs to `~/Library/Logs/provable-deploy-<name>.log`, runs by hand included.
-
-The program is also for an operator or a script, which can so confirm a deployment before
-doing what depends on it:
-
-| Invocation | Does | Exit status |
+| Option | Default | Meaning |
 |---|---|---|
-| `provable-deploy-<name>` | Converge now, as the agent does. | 0 deployed, 1 still pending |
-| `provable-deploy-<name> --force` | Run the command even when `wanted` is recorded as deployed (a target was reset). | as above |
-| `provable-deploy-<name> status` | One JSON line: `name`, `wanted`, `deployed`, `pending`, `done`, `last_attempt` (UTC), `last_exit`. | 0 done, 1 not |
-| `provable-deploy-<name> wait [SECONDS]` | Return once `wanted` is deployed; with `SECONDS`, give up after that long. | 0 deployed, 1 timed out |
-| `provable-deploy-<name> --agent` | What the agent runs: converge, then exit 0 whatever happened. | 0 |
+| `provable.follow.<name>.deploy.path` | | The store path the configuration wants deployed, usually `"${<input>.packages.<system>.<offer>}"` or a path inside it. |
+| `provable.follow.<name>.deploy.channel` | | The input's `channel` record (`<input>.channel`): `commit` is the admitted commit that offered the path. |
+| `provable.follow.<name>.deploy.command` | | The deploy command: an executable called with the path (see `provable deploy`). |
+| `provable.follow.<name>.deploy.retryInterval` | `60` | Seconds between runs while the deployment is pending. |
+| `provable.package` | provable's flake's `provable` | The provable command the switch and the agents run. |
+
+Each switch runs `provable deploy want <name>` for each deployment (activation entry
+`provableDeploy`, before `setupLaunchAgents`), with the path, the channel's commit, the
+repository, the target, the command and the log. For each deployment the module adds
+`provable.package` to the profile and a launchd agent `provable-deploy-<name>`, named as above,
+which runs `~/.nix-profile/bin/provable deploy run <name> --agent` at login and, while the
+deployment is pending (`pending` exists), again every `retryInterval` seconds
+(`KeepAlive.PathState` and `ThrottleInterval`). It logs to
+`~/Library/Logs/provable-deploy-<name>.log`, which `run --agent` keeps under 1 MiB.
+
+There is no public binary cache for provable yet: a consumer builds `provable.package` with
+provable's toolchain on first use and on each update of its provable input.
 
 | File (under `~/.local/state/provable-deploy/<name>/`) | Written by | Meaning |
 |---|---|---|
-| `wanted` | the switch | The store path the configuration wants deployed. |
-| `switched` | the switch | The path and the program it last recorded, so an unchanged switch marks nothing. |
-| `pending` | the switch, the program | Present while the wanted path is not known to be deployed. |
-| `deployed` | the program | The path the command last succeeded with. |
-| `last` | the program | The time and exit status of the last run of the command. |
-| `lock` | the program | Held by the running deployment. |
+| `deployment.json` | `want` | What is wanted: `name`, `repository`, `target`, `commit`, `path`, `command`, `log`. Replaced whole. |
+| `pending` | `want`, `run` | Present while the wanted path is not known to be deployed. |
+| `attempts.json` | `run` | The current run of identical outcomes for the wanted path (as in `status`). Replaced on each attempt. |
+| `deployed.json` | `run` | The path and commit the command last succeeded with, and the record that says so. |
+| `records/<run id>.json` | `run` | One `provable.deploy.v1` record each time the outcome for the wanted path changes (and for each `--force`): `deployment`, `commit`, `path`, `command`, `outcome` (`deployed`, `not_yet`, `failed`), `exit` (none for a signal or a command that could not start), `attempts` for this path so far and `first_attempt`, `started`, `finished`, `by` (`agent` or `hand`), `forced`, `places` (what the command reported) and `output_tail` (the end of its output). Create-only. |
+| `report.json` | the command | `PROVABLE_DEPLOY_REPORT` while the command runs; removed after. |
+| `lock` | `run` | Held while a run converges. |
+
+The follower writes `~/.local/state/provable-follow/<name>.refused` with its reason when it
+will not follow (the checkout on another branch, uncommitted lock changes), and removes it
+once it follows; `provable deploy wait --commit` reads it.

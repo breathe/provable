@@ -22,20 +22,23 @@
 # channels that move together are followed one after the other. macOS only: there is no
 # systemd unit yet.
 #
-# Following moves the configuration; putting what it offers into place is a deployment.
+# Following moves the configuration; putting what it offers into place is a deployment
+# (`provable deploy`, the first, machine-local slice of the design's Deploy).
 # `provable.follow.<name>.deploy` declares one: the store path the configuration wants (from
-# the input's `packages`) and a command that makes every target run it. Each switch records
-# the path and marks the deployment pending, and a second agent, `provable-deploy-<name>`,
-# runs the command until it exits 0, again after `retryInterval` seconds while it does not:
+# the input's `packages`), the input's `channel` record (which commit offered it), and a
+# command that puts it into place everywhere it runs (its places):
 #
 #   provable.follow.app.deploy = {
 #     path = "${app.packages.${system}.app}";
-#     command = lib.getExe install;   # called as `install <path>`; exit 0 once all have it
+#     channel = app.channel;
+#     command = lib.getExe install;   # `install <path>`: exit 0 deployed, 75 not yet, else failed
 #   };
 #
-# `provable-deploy-<name>` is in the profile for an operator or a script: run it to converge
-# now (exit 0 deployed, 1 not yet), `status` for a JSON line, `wait [SECONDS]` to block until
-# the wanted path is deployed, `--force` to run the command anyway (see deployer.nix).
+# Each switch records what is wanted (`provable deploy want`); when the path or the command
+# changed the deployment is pending, and the agent `provable-deploy-<name>` runs
+# `provable deploy run <name> --agent` until the command exits 0, again every `retryInterval`
+# seconds while it does not. `provable deploy status|wait|run <name>` are for an operator or a
+# script. The agents and the switch use `provable.package`, which provable's flake sets.
 {
   config,
   lib,
@@ -49,14 +52,10 @@ let
   # older ones always start it through `/bin/sh`.
   named = (options.launchd.agents.type.getSubOptions [ ]) ? waitForNixStore;
   follower = import ./follower.nix { inherit pkgs lib; };
-  deployer = import ./deployer.nix { inherit pkgs lib; };
   home = config.home.homeDirectory;
   deployments = lib.filterAttrs (_: follow: follow.deploy != null) cfg.follow;
   deployState = name: "${home}/.local/state/provable-deploy/${name}";
-  deployProgram = name: follow: deployer {
-    inherit name;
-    inherit (follow.deploy) command;
-  };
+  deployLog = name: "${home}/Library/Logs/provable-deploy-${name}.log";
   program =
     name: follow:
     follower {
@@ -68,6 +67,11 @@ let
 in
 {
   options.provable = {
+    package = lib.mkOption {
+      type = lib.types.package;
+      description = "The provable command the deployments' agents and switch run; provable's flake sets it.";
+    };
+
     flake = {
       path = lib.mkOption {
         type = lib.types.str;
@@ -116,9 +120,13 @@ in
                         type = lib.types.str;
                         description = "The store path to deploy, usually from the input's packages.";
                       };
+                      channel = lib.mkOption {
+                        type = lib.types.attrs;
+                        description = "The input's `channel` record: the admitted commit that offered the path.";
+                      };
                       command = lib.mkOption {
                         type = lib.types.str;
-                        description = "An executable called with the path; exit 0 once every target runs it, else it is run again later.";
+                        description = "An executable called with the path: exit 0 deployed everywhere, 75 not yet, anything else failed.";
                       };
                       retryInterval = lib.mkOption {
                         type = lib.types.ints.positive;
@@ -137,7 +145,7 @@ in
   };
 
   config = lib.mkIf (cfg.follow != { }) {
-    home.packages = lib.mapAttrsToList program cfg.follow ++ lib.mapAttrsToList deployProgram deployments;
+    home.packages = lib.mapAttrsToList program cfg.follow ++ lib.optional (deployments != { }) cfg.package;
 
     # The agents run the programs through the profile, so their property lists do not change
     # when the program does: a switch the agent itself runs then does not reload, and so
@@ -174,31 +182,47 @@ in
         enable = true;
         ${if named then "waitForNixStore" else null} = false;
         config = {
-          ProgramArguments = [ "${home}/.nix-profile/bin/provable-deploy-${name}" "--agent" ];
+          ProgramArguments = [
+            "${home}/.nix-profile/bin/provable"
+            "deploy"
+            "run"
+            name
+            "--agent"
+          ];
           RunAtLoad = true;
           KeepAlive.PathState."${deployState name}/pending" = true;
           ThrottleInterval = follow.deploy.retryInterval;
           ProcessType = "Background";
-          StandardOutPath = "${home}/Library/Logs/provable-deploy-${name}.log";
-          StandardErrorPath = "${home}/Library/Logs/provable-deploy-${name}.log";
+          StandardOutPath = deployLog name;
+          StandardErrorPath = deployLog name;
         };
       }
     ) deployments;
 
-    # A switch that changes what a deployment wants (the path, or the command through its
-    # program) records it and marks the deployment pending; the agent then runs. A switch that
-    # changes neither leaves a finished deployment alone.
+    # Each switch records what each deployment wants; `provable deploy want` marks it pending
+    # when the path or the command changed, and records a newer commit offering the same path
+    # without deploying anything.
     home.activation.provableDeploy = lib.hm.dag.entryBetween [ "setupLaunchAgents" ] [ "writeBoundary" ] (
       lib.concatStrings (
         lib.mapAttrsToList (name: follow: ''
-          state=${lib.escapeShellArg (deployState name)}
-          stamp=${lib.escapeShellArg "${follow.deploy.path} ${deployProgram name follow}"}
-          run mkdir -p "$state"
-          if [[ "$(cat "$state/switched" 2>/dev/null || true)" != "$stamp" ]]; then
-            run sh -c 'echo "$1" > "$2"' _ ${lib.escapeShellArg follow.deploy.path} "$state/wanted"
-            run sh -c 'echo "$1" > "$2"' _ "$stamp" "$state/switched"
-            run touch "$state/pending"
-          fi
+          run ${lib.escapeShellArgs [
+            "${cfg.package}/bin/provable"
+            "deploy"
+            "want"
+            name
+            "--repository"
+            follow.repository
+            "--target"
+            follow.target
+            "--commit"
+            follow.deploy.channel.commit
+            "--path"
+            follow.deploy.path
+            "--command"
+            follow.deploy.command
+            "--log"
+            (deployLog name)
+          ]}
         '') deployments
       )
     );

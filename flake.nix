@@ -70,7 +70,13 @@
       templates.default = self.templates.cargo;
 
       # A home-manager module that follows provable channels: see nix/follow.nix.
-      homeManagerModules.follow = ./nix/follow.nix;
+      # Its deployments run this flake's provable command (`provable.package`).
+      homeManagerModules.follow =
+        { lib, pkgs, ... }:
+        {
+          imports = [ ./nix/follow.nix ];
+          provable.package = lib.mkDefault self.packages.${pkgs.stdenv.hostPlatform.system}.provable;
+        };
 
       # The workspace formatted, linted and compiled, then each test binary run alone, in the
       # development shell: `fmt`, `clippy`, `compile`, and one `tests.<binary>` for each

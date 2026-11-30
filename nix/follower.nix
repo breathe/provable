@@ -43,6 +43,12 @@ pkgs.writeShellScriptBin "provable-follow-${name}" ''
   exec 9>"$state/lock"
   flock 9
   say() { echo "$(date '+%F %T') provable-follow-${name}: $*"; }
+  # Why it would not follow, for `provable deploy wait`; gone once it follows.
+  refuse() {
+    say "$1"
+    echo "$1" > "$state/${name}.refused"
+    exit 0
+  }
   nix() { command nix --extra-experimental-features "nix-command flakes" "$@"; }
 
   # The channel's commit now; nothing to do without one, or when it is the one last
@@ -59,12 +65,10 @@ pkgs.writeShellScriptBin "provable-follow-${name}" ''
     # Only the lock file is committed, and only when that leaves the caller's own work
     # alone: the checkout on its branch, the lock file and the index clean.
     if [[ "$(git branch --show-current)" != "$branch" ]]; then
-      say "$flake is not on $branch; not following"
-      exit 0
+      refuse "$flake is not on $branch; not following"
     fi
     if ! git diff --quiet -- flake.lock || ! git diff --cached --quiet; then
-      say "flake.lock or the index has uncommitted changes; not following"
-      exit 0
+      refuse "flake.lock or the index has uncommitted changes; not following"
     fi
     say "moving $input to $new"
     nix flake update "$input"
@@ -79,5 +83,6 @@ pkgs.writeShellScriptBin "provable-follow-${name}" ''
   # Without the lock's descriptor: whatever the activation leaves running must not hold it.
   "$generation/activate" 9>&-
   echo "$new" > "$state/${name}"
+  rm -f "$state/${name}.refused"
   say "done"
 ''

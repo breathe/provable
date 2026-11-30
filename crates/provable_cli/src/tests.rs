@@ -1367,6 +1367,7 @@ fn the_reference_names_every_option_variable_and_attribute() {
         include_str!("shell.rs"),
         include_str!("cache.rs"),
         include_str!("nix.rs"),
+        include_str!("deploy.rs"),
     ]
     .concat();
     let option = |c: char| c.is_ascii_lowercase() || c == '-';
@@ -5296,6 +5297,9 @@ fn real_nix_a_follower_moves_a_consumer_to_the_channels_commit() {
     .unwrap();
     let said = follow();
     assert!(said.contains("uncommitted changes; not following"), "{said}");
+    // It says why where `provable deploy wait` looks.
+    let refused = fs::read_to_string(home.path().join(".local/state/provable-follow/app.refused")).unwrap();
+    assert!(refused.contains("uncommitted changes"), "{refused}");
     assert_eq!(activated(), format!("second {}", std::process::id()));
 
     // Leave nothing in the store: the channel's roots go, then what they held.
@@ -5337,7 +5341,10 @@ fn real_nix_the_follow_module_declares_an_agent_for_each_channel() {
       home.homeDirectory = "/home/me";
       provable.flake = {{ path = "/consumer"; homeConfiguration = "me@host"; }};
       provable.follow.app.repository = "/publisher";
-      provable.follow.app.deploy = {{ path = "/nix/store/x-app"; command = "/bin/install-app"; retryInterval = 900; }};
+      provable.package = pkgs.writeShellScriptBin "provable" "";
+      provable.follow.app.deploy = {{
+        path = "/nix/store/x-app"; channel = {{ commit = "c0ffee"; }}; command = "/bin/install-app"; retryInterval = 900;
+      }};
       provable.follow.tool = {{ repository = "/other"; target = "release"; input = "tool-channel"; }};
     }} ];
   }}).config;
@@ -5383,14 +5390,14 @@ in {{
     );
     assert_eq!(
         declared["programs"],
-        serde_json::json!(["provable-follow-app", "provable-follow-tool", "provable-deploy-app"])
+        serde_json::json!(["provable-follow-app", "provable-follow-tool", "provable"])
     );
     // A channel with `deploy` gets a second agent: at login, and while pending, every
     // `retryInterval` seconds. A channel without one gets none.
     let deploy = &declared["agents"]["provable-deploy-app"];
     assert_eq!(
         deploy["ProgramArguments"],
-        serde_json::json!(["/home/me/.nix-profile/bin/provable-deploy-app", "--agent"])
+        serde_json::json!(["/home/me/.nix-profile/bin/provable", "deploy", "run", "app", "--agent"])
     );
     assert_eq!(
         deploy["KeepAlive"]["PathState"],
@@ -5404,7 +5411,10 @@ in {{
     assert_eq!(switched["before"], serde_json::json!(["setupLaunchAgents"]));
     let data = switched["data"].as_str().unwrap();
     assert!(
-        data.contains("/nix/store/x-app") && data.contains("/wanted") && data.contains("touch \"$state/pending\""),
+        data.contains("/bin/provable deploy want app")
+            && data.contains("--commit c0ffee")
+            && data.contains("--path /nix/store/x-app")
+            && data.contains("--log /home/me/Library/Logs/provable-deploy-app.log"),
         "{data}"
     );
     let activation = &declared["activation"];
@@ -5445,7 +5455,8 @@ fn real_nix_the_follow_module_evaluates_in_home_manager() {
       home.stateVersion = "25.05";
       provable.flake = {{ path = "/consumer"; homeConfiguration = "me@host"; }};
       provable.follow.app.repository = "/publisher";
-      provable.follow.app.deploy = {{ path = "/nix/store/x-app"; command = "/bin/install-app"; }};
+      provable.package = pkgs.writeShellScriptBin "provable" "";
+      provable.follow.app.deploy = {{ path = "/nix/store/x-app"; channel = {{ commit = "c0ffee"; }}; command = "/bin/install-app"; }};
     }} ];
   }};
   agent = home.config.launchd.agents.provable-follow-app;
@@ -5455,7 +5466,7 @@ in {{
   enabled = home.config.launchd.enable;
   inherit (agent) waitForNixStore;
   inherit (agent.config) Label ProgramArguments WatchPaths;
-  programs = builtins.filter (name: pkgs.lib.hasPrefix "provable-" name)
+  programs = builtins.filter (name: pkgs.lib.hasPrefix "provable" name)
     (map (package: package.name) home.config.home.packages);
   deployWait = deployAgent.waitForNixStore;
   deployArguments = deployAgent.config.ProgramArguments;
@@ -5484,13 +5495,10 @@ in {{
             .ends_with("-home-manager-generation.drv"),
         "{home}"
     );
-    assert_eq!(
-        home["programs"],
-        serde_json::json!(["provable-follow-app", "provable-deploy-app"])
-    );
+    assert_eq!(home["programs"], serde_json::json!(["provable-follow-app", "provable"]));
     assert_eq!(
         home["deployArguments"],
-        serde_json::json!(["/Users/me/.nix-profile/bin/provable-deploy-app", "--agent"])
+        serde_json::json!(["/Users/me/.nix-profile/bin/provable", "deploy", "run", "app", "--agent"])
     );
     assert_eq!(
         home["ProgramArguments"],
@@ -5509,132 +5517,188 @@ in {{
     }
 }
 
-/// Real Nix: the deploy program runs the consumer's command with the wanted path until it
-/// succeeds. While it fails the deployment stays pending (and the agent's mode still exits
-/// 0); `status` and `wait` tell an operator or a script whether it is done; once deployed,
-/// another run calls nothing unless forced; every converging run is in the log.
+/// Real commands and Git: a deployment converges by calling its command with the wanted path.
+/// The command's exit says deployed (0), not yet (75) or failed; a record is written only when
+/// the outcome changes; a newer commit offering the same path deploys nothing; `status` and
+/// `wait` judge what is deployed, `wait --commit` only from that commit on, ending early when
+/// the command failed or the follower would not follow.
 #[test]
-fn real_nix_a_deployer_runs_its_command_until_it_succeeds() {
-    let nixpkgs = std::env::var("PROVABLE_TEST_NIXPKGS")
-        .expect("PROVABLE_TEST_NIXPKGS names a nixpkgs source; the development shell sets it");
-    let helpers = Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("Cargo and nextest set it when a test runs"))
-        .join("../../nix")
-        .canonicalize()
-        .unwrap();
-    let system = NixCli.system().unwrap();
-    let home = tempfile::tempdir().unwrap();
-    // The command: records each call and exits with what `outcome` says.
-    let expression = format!(
-        r#"let
-  pkgs = import {nixpkgs} {{ system = {system:?}; }};
-  command = pkgs.writeShellScript "install" ''
-    echo "$1" >> "$HOME/calls"
-    echo "installing $1"
-    exit "$(cat "$HOME/outcome")"
-  '';
-in import {helpers}/deployer.nix {{ inherit pkgs; lib = pkgs.lib; }} {{ name = "app"; command = "${{command}}"; }}"#,
-        helpers = helpers.display()
-    );
-    let program = run_in(
-        &helpers,
-        "nix",
-        &[
-            "--extra-experimental-features",
-            "nix-command flakes",
-            "build",
-            "--impure",
-            "--no-link",
-            "--print-out-paths",
-            "--expr",
-            &expression,
-        ],
-    );
-    let program = Path::new(program.trim()).join("bin/provable-deploy-app");
-    let deploy = |args: &[&str]| {
-        let output = std::process::Command::new(&program)
-            .args(args)
-            .env("HOME", home.path())
-            .output()
-            .unwrap();
-        let said = format!(
-            "{}{}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        );
-        (output.status.code(), said)
+fn a_deployment_converges_records_changes_and_waits_for_a_commit() {
+    use crate::deploy::{
+        Deployment, NotDeployed, Outcome, Ran, RunOptions, WaitOptions, bound_log, run, status, wait, want,
     };
-    let state = home.path().join(".local/state/provable-deploy/app");
+    let home = tempfile::tempdir().unwrap();
+    let root = home.path().join("state/provable-deploy");
+    let repo = tempfile::tempdir().unwrap();
+    let ids = commits(repo.path(), &["a", "b", "c"]);
+    // The command: counts its calls, exits with what `outcome` says, reports its places.
+    let bin = home.path().join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    let command = bin.join("install");
+    fs::write(
+        &command,
+        "#!/bin/sh\nd=$(dirname \"$0\")\necho \"$1\" >> \"$d/calls\"\necho \"installing $1\"\n\
+         echo '{\"phone\": \"has it\"}' > \"$PROVABLE_DEPLOY_REPORT\"\nexit \"$(cat \"$d/outcome\")\"\n",
+    )
+    .unwrap();
+    fs::set_permissions(&command, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let outcome = |code: &str| fs::write(bin.join("outcome"), code).unwrap();
     let calls = || {
-        fs::read_to_string(home.path().join("calls"))
+        fs::read_to_string(bin.join("calls"))
             .unwrap_or_default()
             .lines()
             .count()
     };
-    let status = || {
-        let (code, said) = deploy(&["status"]);
-        (code, serde_json::from_str::<serde_json::Value>(said.trim()).unwrap())
+    let records = || fs::read_dir(root.join("app/records")).map_or(0, |d| d.count());
+    let wanting = |path: &str, commit: &str| Deployment {
+        name: "app".into(),
+        repository: repo.path().display().to_string(),
+        target: "main".into(),
+        commit: commit.into(),
+        path: path.into(),
+        command: command.display().to_string(),
+        log: None,
+    };
+    let by_hand = RunOptions {
+        agent: false,
+        force: false,
+    };
+    let waiting = |commit: Option<&str>| WaitOptions {
+        commit: commit.map(str::to_owned),
+        timeout: std::time::Duration::from_millis(300),
+        poll: std::time::Duration::from_millis(20),
     };
 
-    // Nothing wanted yet: done, and converging does nothing.
-    assert_eq!(status().0, Some(0));
-    assert_eq!(deploy(&[]).0, Some(0));
-    assert_eq!(calls(), 0);
+    // Nothing wanted: not done, nothing to run, and `wait` says so when it gives up.
+    assert!(!status(&root, "app").unwrap().done);
+    assert_eq!(run(&root, "app", &by_hand).unwrap(), Ran::NothingWanted);
+    let Err(NotDeployed::TimedOut(why)) = wait(&root, "app", &waiting(None)).unwrap() else {
+        panic!()
+    };
+    assert!(why.contains("nothing is wanted"), "{why}");
+    // The name is the folder: one that could leave the root is refused.
+    let mut bad = wanting("/nix/store/x", &ids[0]);
+    bad.name = "../x".into();
+    assert!(want(&root, &bad).is_err_and(|e| e.contains("not a deployment name")));
 
-    // A switch wants a path (as follow.nix's activation writes it).
-    fs::create_dir_all(&state).unwrap();
-    fs::write(state.join("wanted"), "/nix/store/x-app\n").unwrap();
-    fs::write(state.join("pending"), "").unwrap();
-    let (code, json) = status();
-    assert_eq!(code, Some(1));
-    assert_eq!(json["pending"], true);
-    assert_eq!(json["done"], false);
-    assert_eq!(json["wanted"], "/nix/store/x-app");
+    // A switch wants a path from commit a; a later commit (b) offering the same path deploys nothing new.
+    assert!(want(&root, &wanting("/nix/store/one", &ids[0])).unwrap());
+    assert!(!want(&root, &wanting("/nix/store/one", &ids[1])).unwrap());
+    assert!(status(&root, "app").unwrap().pending);
 
-    // The command says not yet: still pending, by hand exit 1, as the agent exit 0.
-    fs::write(home.path().join("outcome"), "75").unwrap();
-    let (code, said) = deploy(&[]);
-    assert_eq!(code, Some(1), "{said}");
-    assert!(
-        said.contains("installing /nix/store/x-app") && said.contains("not yet (exit 75)"),
-        "{said}"
-    );
-    assert_eq!(deploy(&["--agent"]).0, Some(0));
-    assert_eq!(calls(), 2);
-    let (code, json) = status();
-    assert_eq!(code, Some(1));
-    assert_eq!(json["last_exit"], 75);
-    assert!(state.join("pending").exists());
-    // `wait` gives up after its limit.
-    let began = std::time::Instant::now();
-    assert_eq!(deploy(&["wait", "2"]).0, Some(1));
-    assert!(began.elapsed() >= std::time::Duration::from_secs(2));
+    // Not yet: pending, one record for two attempts.
+    outcome("75");
+    let Ran::Attempted {
+        outcome: o,
+        record: Some(_),
+        ..
+    } = run(&root, "app", &by_hand).unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(o, Outcome::NotYet);
+    let Ran::Attempted { record: None, .. } = run(
+        &root,
+        "app",
+        &RunOptions {
+            agent: true,
+            force: false,
+        },
+    )
+    .unwrap() else {
+        panic!("a repeated outcome writes no record")
+    };
+    assert_eq!((calls(), records()), (2, 1));
+    assert_eq!(status(&root, "app").unwrap().attempts.unwrap().attempts, 2);
 
-    // The command succeeds: deployed, the mark gone, `wait` returns at once.
-    fs::write(home.path().join("outcome"), "0").unwrap();
-    let (code, said) = deploy(&["--agent"]);
-    assert_eq!(code, Some(0));
-    assert!(said.contains("deployed"), "{said}");
-    assert!(!state.join("pending").exists());
-    let (code, json) = status();
-    assert_eq!(code, Some(0));
-    assert_eq!(json["deployed"], "/nix/store/x-app");
-    assert_eq!(json["done"], true);
-    assert_eq!(json["last_exit"], 0);
-    assert_eq!(deploy(&["wait", "5"]).0, Some(0));
+    // Waiting for commit c, which the configuration doesn't want yet: a follower that refused ends
+    // the wait with its reason; otherwise it times out saying what it waited for.
+    let refused = home.path().join("state/provable-follow/app.refused");
+    fs::create_dir_all(refused.parent().unwrap()).unwrap();
+    fs::write(
+        &refused,
+        "flake.lock or the index has uncommitted changes; not following\n",
+    )
+    .unwrap();
+    let Err(NotDeployed::NotFollowing(why)) = wait(&root, "app", &waiting(Some(&ids[2]))).unwrap() else {
+        panic!()
+    };
+    assert!(why.contains("uncommitted changes"), "{why}");
+    fs::remove_file(&refused).unwrap();
+    let Err(NotDeployed::TimedOut(why)) = wait(&root, "app", &waiting(Some(&ids[2]))).unwrap() else {
+        panic!()
+    };
+    assert!(why.contains(&ids[2]), "{why}");
 
-    // Deployed: another run calls nothing, unless forced.
-    let (code, said) = deploy(&[]);
-    assert_eq!(code, Some(0));
-    assert!(said.contains("already deployed"), "{said}");
-    assert_eq!(calls(), 3);
-    assert_eq!(deploy(&["--force"]).0, Some(0));
+    // Failed: a new record, and `wait` ends at once.
+    outcome("3");
+    let Ran::Attempted {
+        outcome: Outcome::Failed,
+        record: Some(_),
+        ..
+    } = run(&root, "app", &by_hand).unwrap()
+    else {
+        panic!()
+    };
+    let Err(NotDeployed::Failed(why)) = wait(&root, "app", &waiting(None)).unwrap() else {
+        panic!()
+    };
+    assert!(why.contains("exit 3") && why.contains("3 attempt"), "{why}");
+
+    // Deployed: recorded with what the command reported; done; `wait --commit a` is met by b.
+    outcome("0");
+    let Ran::Attempted {
+        outcome: Outcome::Deployed,
+        record: Some(record),
+        output,
+        ..
+    } = run(&root, "app", &by_hand).unwrap()
+    else {
+        panic!()
+    };
+    assert!(output.contains("installing /nix/store/one"), "{output}");
+    let kept: crate::deploy::DeployRecord =
+        provable_records::decode(&fs::read(root.join("app/records").join(&record)).unwrap()).unwrap();
+    assert_eq!(kept.commit, ids[1]);
+    assert_eq!(kept.attempts, 4);
+    assert_eq!(kept.places, Some(serde_json::json!({"phone": "has it"})));
+    assert_eq!(kept.by, "hand");
+    let now = status(&root, "app").unwrap();
+    assert!(now.done && !now.pending, "{now:?}");
+    assert!(wait(&root, "app", &waiting(Some(&ids[0]))).unwrap().is_ok());
+    assert_eq!(records(), 3);
+
+    // Deployed: nothing to call again, unless forced (which records).
+    assert_eq!(run(&root, "app", &by_hand).unwrap(), Ran::AlreadyDeployed);
     assert_eq!(calls(), 4);
+    let Ran::Attempted { record: Some(_), .. } = run(
+        &root,
+        "app",
+        &RunOptions {
+            agent: false,
+            force: true,
+        },
+    )
+    .unwrap() else {
+        panic!()
+    };
+    assert_eq!((calls(), records()), (5, 4));
 
-    // Runs by hand and by the agent share one log.
-    let log = fs::read_to_string(home.path().join("Library/Logs/provable-deploy-app.log")).unwrap();
+    // Commit c offers the same path: wanted, deployed, and `wait --commit c` met at once.
+    assert!(!want(&root, &wanting("/nix/store/one", &ids[2])).unwrap());
+    assert!(wait(&root, "app", &waiting(Some(&ids[2]))).unwrap().is_ok());
+    // A new path is pending again.
+    assert!(want(&root, &wanting("/nix/store/two", &ids[2])).unwrap());
+    assert!(!status(&root, "app").unwrap().done);
+
+    // A log over its limit keeps its newest half, from a line start.
+    let log = home.path().join("deploy.log");
+    let lines: String = (0..200).map(|i| format!("line {i:04}\n")).collect();
+    fs::write(&log, &lines).unwrap();
+    bound_log(&log, 1000).unwrap();
+    let kept = fs::read_to_string(&log).unwrap();
     assert!(
-        log.contains("not yet (exit 75)") && log.contains("provable-deploy-app: deployed"),
-        "{log}"
+        kept.len() <= 500 && kept.starts_with("line ") && kept.ends_with("line 0199\n"),
+        "{kept}"
     );
-    assert_eq!(deploy(&["bogus"]).0, Some(2));
 }

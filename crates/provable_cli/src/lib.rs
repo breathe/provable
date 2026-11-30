@@ -6,6 +6,7 @@ pub mod cache;
 pub mod channel;
 pub mod check;
 pub mod confine;
+pub mod deploy;
 pub mod gate;
 pub mod nix;
 pub mod roots;
