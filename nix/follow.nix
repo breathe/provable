@@ -209,8 +209,11 @@ in
         };
       }
     ) cfg.follow
-    # Each deployment's agent runs its program at login and, while the pending mark exists,
-    # again every `retryInterval` seconds; with a `verify` command, also every `verifyInterval`
+    # Each deployment's agent runs its program at login and whenever the pending mark exists.
+    # The program itself waits `retryInterval` seconds between attempts at the same path and
+    # command, and not at all for a new one: launchd's `ThrottleInterval` would hold back
+    # every start, the first attempt after a switch and each verify included. With a `verify`
+    # command the agent also runs every `verifyInterval`
     # seconds, when a run finds the path deployed and only verifies it.
     // lib.mapAttrs' (
       name: follow:
@@ -225,7 +228,6 @@ in
           ];
           RunAtLoad = true;
           KeepAlive.PathState."${deployState name}/pending" = true;
-          ThrottleInterval = follow.deploy.retryInterval;
           ${if follow.deploy.verify != null then "StartInterval" else null} = follow.deploy.verifyInterval;
           ProcessType = "Background";
           StandardOutPath = deployLog name;
@@ -259,6 +261,8 @@ in
             (deployLog name)
             "--timeout"
             (toString follow.deploy.timeout)
+            "--retry-interval"
+            (toString follow.deploy.retryInterval)
           ]
           ++ lib.optionals (follow.deploy.verify != null) [
             "--verify"

@@ -5432,7 +5432,9 @@ in {{
         deploy["KeepAlive"]["PathState"],
         serde_json::json!({ "/home/me/.local/state/provable-deploy/app/pending": true })
     );
-    assert_eq!(deploy["ThrottleInterval"], 900);
+    // The pause between attempts is the program's own (`--retry-interval`), never launchd's
+    // `ThrottleInterval`, which would hold back every start: a new want, and each verify.
+    assert!(deploy.get("ThrottleInterval").is_none(), "{deploy}");
     // With a verify command, also every `verifyInterval` seconds, to prove it again.
     assert_eq!(deploy["StartInterval"], 7200);
     assert_eq!(deploy["RunAtLoad"], true);
@@ -5447,6 +5449,7 @@ in {{
             && data.contains("--path /nix/store/x-app")
             && data.contains("--log /home/me/Library/Logs/provable-deploy-app.log")
             && data.contains("--timeout 3600")
+            && data.contains("--retry-interval 900")
             && data.contains("--verify /bin/verify-app"),
         "{data}"
     );
@@ -5553,6 +5556,81 @@ in {{
     }
 }
 
+/// Real commands: the agent's pause between attempts is its own. It waits `retry_interval` from
+/// the end of a failed attempt at what is still wanted, and not at all for a first attempt,
+/// for a deployment that is not pending, or once a switch wants another path or command,
+/// which ends a wait already begun.
+#[test]
+fn the_agent_waits_between_attempts_but_not_for_a_new_want() {
+    use crate::deploy::{Deployment, RunOptions, STATE, await_retry, run, want};
+    use std::time::Duration;
+    let home = tempfile::tempdir().unwrap();
+    let root = home.path().join("state/provable-deploy");
+    let command = home.path().join("install");
+    fs::write(&command, "#!/bin/sh\nexit 75\n").unwrap();
+    fs::set_permissions(&command, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let wanting = |path: &str, command: &Path, retry: u64| Deployment {
+        name: "app".into(),
+        repository: home.path().display().to_string(),
+        target: "main".into(),
+        commit: "c0ffee".into(),
+        path: path.into(),
+        command: command.display().to_string(),
+        log: None,
+        timeout: None,
+        retry_interval: Some(retry),
+        verify: None,
+        state: STATE,
+    };
+    let agent = RunOptions {
+        agent: true,
+        force: false,
+    };
+    let poll = Duration::from_millis(20);
+    let at_once = Duration::from_millis(500);
+
+    // Nothing wanted, then a first attempt: due at once.
+    assert!(await_retry(&root, "app", poll).unwrap() < at_once);
+    want(&root, &wanting("/nix/store/one", &command, 1)).unwrap();
+    assert!(await_retry(&root, "app", poll).unwrap() < at_once);
+
+    // Not yet: the next attempt at the same path is due a second after this one ended.
+    run(&root, "app", &agent).unwrap();
+    let ended = std::time::Instant::now();
+    await_retry(&root, "app", poll).unwrap();
+    assert!(ended.elapsed() >= Duration::from_millis(900), "{:?}", ended.elapsed());
+
+    // A long pause is ended by a switch that wants another path, and by one that wants
+    // another command for the same path.
+    for (path, other) in [("/nix/store/two", false), ("/nix/store/two", true)] {
+        want(&root, &wanting(path, &command, 600)).unwrap();
+        run(&root, "app", &agent).unwrap();
+        let again = home.path().join("install-again");
+        fs::copy(&command, &again).unwrap();
+        let next = if other {
+            wanting(path, &again, 600)
+        } else {
+            wanting("/nix/store/three", &command, 600)
+        };
+        let waiter = std::thread::spawn({
+            let root = root.clone();
+            move || await_retry(&root, "app", poll).unwrap()
+        });
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(!waiter.is_finished(), "it did not wait for the retry");
+        want(&root, &next).unwrap();
+        let waited = waiter.join().unwrap();
+        assert!(waited < Duration::from_secs(5), "a new want waited {waited:?}");
+        want(&root, &wanting("/nix/store/one", &command, 600)).unwrap();
+    }
+
+    // Deployed and not pending (the agent only verifies): no pause.
+    fs::write(&command, "#!/bin/sh\nexit 0\n").unwrap();
+    want(&root, &wanting("/nix/store/four", &command, 600)).unwrap();
+    run(&root, "app", &agent).unwrap();
+    assert!(await_retry(&root, "app", poll).unwrap() < at_once);
+}
+
 /// Real commands: a deployed path is proven by the deployment's verify command. Its exit says
 /// qualified (0), cannot tell now (75) or failed; it runs each time it is asked and writes a
 /// record only when its answer changes; nothing is verified before the path is deployed;
@@ -5599,6 +5677,7 @@ fn a_deployed_path_is_qualified_by_its_verify_command() {
         log: None,
         timeout: None,
         verify: verify.map(str::to_owned),
+        retry_interval: None,
         state: STATE,
     };
     let by_hand = RunOptions {
@@ -5767,6 +5846,7 @@ fn a_deployment_converges_records_changes_and_waits_for_a_commit() {
         log: None,
         timeout: None,
         verify: None,
+        retry_interval: None,
         state: crate::deploy::STATE,
     };
     let by_hand = RunOptions {

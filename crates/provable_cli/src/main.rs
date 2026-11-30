@@ -8,7 +8,7 @@
 //! provable shell [--flake DIR] [--cache DIR] [SHELL] [-- COMMAND ...]
 //! provable build [--flake DIR] [--state DIR] [--binary-cache URL] [--public-key KEY ...] [--signing-key FILE] [ENTRY ...]
 //! provable gate [--flake DIR] [--state DIR] [--cache DIR] [--rev COMMIT] [--binary-cache URL] [--public-key KEY ...] TARGET
-//! provable deploy want NAME --repository DIR --target TARGET --commit COMMIT --path PATH --command PROGRAM [--verify PROGRAM] [--log FILE] [--timeout SECONDS]
+//! provable deploy want NAME --repository DIR --target TARGET --commit COMMIT --path PATH --command PROGRAM [--verify PROGRAM] [--log FILE] [--timeout SECONDS] [--retry-interval SECONDS]
 //! provable deploy run NAME [--force] [--agent]
 //! provable deploy qualify NAME [--agent]
 //! provable deploy status NAME
@@ -49,7 +49,7 @@ const USAGE: &str = "usage: provable check [--flake DIR] [--state DIR] [--cache 
        provable shell [--flake DIR] [--cache DIR] [SHELL] [-- COMMAND ...]
        provable build [--flake DIR] [--state DIR] [--binary-cache URL] [--public-key KEY ...] [--signing-key FILE] [ENTRY ...]
        provable gate [--flake DIR] [--state DIR] [--cache DIR] [--rev COMMIT] [--binary-cache URL] [--public-key KEY ...] TARGET
-       provable deploy want NAME --repository DIR --target TARGET --commit COMMIT --path PATH --command PROGRAM [--verify PROGRAM] [--log FILE] [--timeout SECONDS]
+       provable deploy want NAME --repository DIR --target TARGET --commit COMMIT --path PATH --command PROGRAM [--verify PROGRAM] [--log FILE] [--timeout SECONDS] [--retry-interval SECONDS]
        provable deploy run NAME [--force] [--agent]
        provable deploy qualify NAME [--agent]
        provable deploy status NAME
@@ -101,7 +101,8 @@ fn parse_deploy(mut args: impl Iterator<Item = String>) -> Result<Request, Strin
         match (sub.as_str(), arg.as_str()) {
             (
                 "want",
-                "--repository" | "--target" | "--commit" | "--path" | "--command" | "--verify" | "--log" | "--timeout",
+                "--repository" | "--target" | "--commit" | "--path" | "--command" | "--verify" | "--log" | "--timeout"
+                | "--retry-interval",
             )
             | ("wait", "--commit" | "--timeout") => {
                 let v = args.next().ok_or(format!("{arg} needs a value"))?;
@@ -123,6 +124,13 @@ fn parse_deploy(mut args: impl Iterator<Item = String>) -> Result<Request, Strin
             path: take("path")?,
             command: take("command")?,
             verify: value.remove("verify"),
+            retry_interval: match value.remove("retry-interval") {
+                Some(t) => Some(
+                    t.parse()
+                        .map_err(|_| format!("--retry-interval {t:?} is not a number of seconds"))?,
+                ),
+                None => None,
+            },
             state: deploy::STATE,
             log: value.remove("log"),
             timeout: match value.remove("timeout") {
@@ -661,7 +669,14 @@ fn deploy_main(request: DeployRequest) -> ExitCode {
             Ok(false) => ExitCode::SUCCESS,
             Err(message) => fail(message),
         },
-        DeployRequest::Run(name, options) => match deploy::run(&root, &name, &options) {
+        DeployRequest::Run(name, options) => match (if options.agent {
+            // The agent paces its own retries; a run by hand is due at once.
+            deploy::await_retry(&root, &name, std::time::Duration::from_secs(2)).map(drop)
+        } else {
+            Ok(())
+        })
+        .and_then(|()| deploy::run(&root, &name, &options))
+        {
             Ok(Ran::NothingWanted) => {
                 if !options.agent {
                     println!("provable deploy {name}: nothing wanted yet");

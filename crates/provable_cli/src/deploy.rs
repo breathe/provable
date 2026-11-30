@@ -67,6 +67,10 @@ pub struct Deployment {
     /// Seconds the command may run before its processes are stopped; `DEFAULT_TIMEOUT` if none.
     #[serde(default)]
     pub timeout: Option<u64>,
+    /// Seconds the agent leaves between attempts while the command does not succeed; with
+    /// none, it does not wait.
+    #[serde(default)]
+    pub retry_interval: Option<u64>,
     /// The consumer's command that proves the deployment, called with the path as the deploy
     /// command is; with none, nothing qualifies it.
     #[serde(default)]
@@ -155,6 +159,9 @@ impl Schema for DeployRecord {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Attempts {
     pub path: String,
+    /// The command attempted; none in a file written before it was kept.
+    #[serde(default)]
+    pub command: Option<String>,
     pub commit: String,
     pub outcome: Outcome,
     pub exit: Option<i32>,
@@ -238,6 +245,50 @@ pub fn want(root: &Path, wanted: &Deployment) -> Result<bool, String> {
     }
     write_json(&dir.join("deployment.json"), wanted)?;
     Ok(changed)
+}
+
+/// As the agent, before `run`: wait until the next attempt is due. The agent is started again
+/// as soon as it exits while the deployment is pending, so the pause between attempts is
+/// here: `retry_interval` seconds from the end of the last attempt, when that attempt was for
+/// what is still wanted (the same path and command) and did not succeed. Anything else is
+/// due at once: a first attempt, and a switch that wants another path or command, which ends
+/// a wait already begun. Returns how long it waited. It holds no lock, so a run by hand
+/// does not wait for it.
+pub fn await_retry(root: &Path, name: &str, poll: Duration) -> Result<Duration, String> {
+    let dir = folder(root, name)?;
+    let began = Instant::now();
+    while let Some(left) = until_retry(&dir)? {
+        std::thread::sleep(left.min(poll));
+    }
+    Ok(began.elapsed())
+}
+
+/// How long until the agent's next attempt is due; none when it is due now.
+fn until_retry(dir: &Path) -> Result<Option<Duration>, String> {
+    let Some(wanted) = read_wanted(dir)? else {
+        return Ok(None);
+    };
+    let Some(retry) = wanted.retry_interval else {
+        return Ok(None);
+    };
+    if !dir.join("pending").exists() {
+        return Ok(None);
+    }
+    let attempts = dir.join("attempts.json");
+    let last: Option<Attempts> = read_json(&attempts)?;
+    let same = last.is_some_and(|a| {
+        a.path == wanted.path && a.command.is_none_or(|c| c == wanted.command) && a.outcome != Outcome::Deployed
+    });
+    if !same {
+        return Ok(None);
+    }
+    // The file is replaced at the end of each attempt. One from the future (a clock set back)
+    // is not waited for.
+    Ok(fs::metadata(&attempts)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|ended| SystemTime::now().duration_since(ended).ok())
+        .and_then(|since| Duration::from_secs(retry).checked_sub(since)))
 }
 
 /// What `run` did.
@@ -348,6 +399,7 @@ pub fn run(root: &Path, name: &str, options: &RunOptions) -> Result<Ran, String>
         &dir.join("attempts.json"),
         &Attempts {
             path: wanted.path.clone(),
+            command: Some(wanted.command.clone()),
             commit: wanted.commit.clone(),
             outcome,
             exit,
