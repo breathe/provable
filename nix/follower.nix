@@ -1,0 +1,77 @@
+# The program that follows one provable channel for a home-manager configuration: when the
+# channel names a commit this machine has not switched to, it moves the consumer flake's
+# input to it, commits the lock file, and activates the committed configuration.
+#
+# A function, so that `follow.nix` (the home-manager module) and provable's tests build the
+# same program.
+{ pkgs, lib }:
+{
+  # Names the program (`provable-follow-<name>`) and its state file.
+  name,
+  # The consumer: the checkout of the flake that holds the home configuration, the branch
+  # it must be on to be moved, and the configuration under `homeConfigurations`.
+  flake,
+  branch ? "main",
+  homeConfiguration,
+  # The publisher: the repository whose gate publishes the channel, and the target.
+  repository,
+  target ? "main",
+  # The consumer flake's input that names the channel.
+  input ? name,
+}:
+pkgs.writeShellScriptBin "provable-follow-${name}" ''
+  set -euo pipefail
+  # Its own tools first; `nix` from the caller's PATH or the machine's default profile.
+  export PATH="${
+    lib.makeBinPath [
+      pkgs.coreutils
+      pkgs.gitMinimal
+      pkgs.jq
+    ]
+  }:$PATH:/nix/var/nix/profiles/default/bin"
+  flake=${lib.escapeShellArg flake}
+  branch=${lib.escapeShellArg branch}
+  configuration=${lib.escapeShellArg homeConfiguration}
+  repository=${lib.escapeShellArg repository}
+  input=${lib.escapeShellArg input}
+  ref=${lib.escapeShellArg "refs/provable/channel/${target}"}
+  state="$HOME/.local/state/provable-follow"
+  mkdir -p "$state"
+  say() { echo "$(date '+%F %T') provable-follow-${name}: $*"; }
+  nix() { command nix --extra-experimental-features "nix-command flakes" "$@"; }
+
+  # The channel's commit now; nothing to do without one, or when it is the one last
+  # switched to.
+  new=$(git -C "$repository" rev-parse --verify --quiet "$ref^{commit}") || {
+    say "no $ref in $repository yet"
+    exit 0
+  }
+  if [[ "$(cat "$state/${name}" 2>/dev/null || true)" == "$new" ]]; then exit 0; fi
+
+  cd "$flake"
+  locked=$(jq -r --arg i "$input" '.nodes[.nodes.root.inputs[$i]].locked.rev // empty' flake.lock)
+  if [[ "$locked" != "$new" ]]; then
+    # Only the lock file is committed, and only when that leaves the caller's own work
+    # alone: the checkout on its branch, the lock file and the index clean.
+    if [[ "$(git branch --show-current)" != "$branch" ]]; then
+      say "$flake is not on $branch; not following"
+      exit 0
+    fi
+    if ! git diff --quiet -- flake.lock || ! git diff --cached --quiet; then
+      say "flake.lock or the index has uncommitted changes; not following"
+      exit 0
+    fi
+    say "moving $input to $new"
+    nix flake update "$input"
+    git commit --quiet -m "Follow ${name}'s provable channel to ''${new:0:12}" -- flake.lock
+  fi
+
+  # The committed configuration, never the working tree.
+  commit=$(git rev-parse HEAD)
+  say "switching to $commit"
+  generation=$(nix build --no-link --print-out-paths \
+    "git+file://$flake?rev=$commit#homeConfigurations.\"$configuration\".activationPackage")
+  "$generation/activate"
+  echo "$new" > "$state/${name}"
+  say "done"
+''

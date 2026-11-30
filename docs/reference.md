@@ -264,11 +264,43 @@ session hook runs `provable shell-env` and whose sandbox allows `~/.cache/nix` a
 ## Nix helpers
 
 provable's flake provides `templates.cargo` (also `templates.default`), a new Cargo project
-checked and gated from its first commit (`nix flake init -t <provable>#cargo`), and `lib`,
-helpers for declaring checks in any flake (`nix/lib.nix`).
+checked and gated from its first commit (`nix flake init -t <provable>#cargo`), `lib`,
+helpers for declaring checks in any flake (`nix/lib.nix`), and `homeManagerModules.follow`,
+which follows a channel (below).
 A project takes provable as a flake input and uses `provable.lib`.
 
 | Helper | Gives |
 |---|---|
 | `lib.check { command; inputs; … }` | The same check, its attributes checked: one provable does not know (a misspelling such as `timout`) is an evaluation error, as is a missing `command` or `inputs`. |
 | `lib.cargo { pkgs; src; shell; cargoLock ? src + "/Cargo.lock"; outputHashes ? { }; slot ? "workspace"; data ? src; timeout ? null; }` | The checks of a Cargo workspace: `fmt` (`cargo fmt --check`: from a workspace's root, every member), `clippy` (`cargo clippy --all-targets`, warnings denied), `compile` (`cargo nextest run --no-run`) and the family `tests`, run offline in `shell` (which provides cargo, rustfmt, clippy, cargo-nextest and a linker) on the crates `cargoLock` names, vendored by Nix (`outputHashes` for git dependencies). `clippy` and `compile` share the kept slot `slot`, with `CARGO_TARGET_DIR` kept; `fmt` builds nothing and keeps nothing. `compile`'s outputs hold one folder for each test binary: the binary, the binaries and build-script outputs of its package, and nextest's and Cargo's descriptions of it. `tests` has one member for each (`tests.<binary>`, where the name is nextest's id for the binary with `::` written `.` and `/` written `-`), which runs that binary alone with nextest in a copy of `data`, so it runs again only when its binary or `data` changes. `data` is what the tests read when they run, laid out as the workspace is and holding its root `Cargo.toml`; a test finds it through `CARGO_MANIFEST_DIR` read at run time, since `env!("CARGO_MANIFEST_DIR")` names the folder the binary was compiled in. |
+
+### `homeManagerModules.follow`
+
+A home-manager module (`nix/follow.nix`) that follows provable channels on macOS: when a
+repository's gate publishes a newer commit, the flake holding the home configuration has
+its input moved to it, its lock file committed, and the committed configuration activated.
+
+| Option | Default | Meaning |
+|---|---|---|
+| `provable.flake.path` | | The checkout of the flake holding the home configuration, where lock commits go. |
+| `provable.flake.branch` | `main` | The checkout is moved only while it is on this branch. |
+| `provable.flake.homeConfiguration` | | The name under `homeConfigurations` to activate. |
+| `provable.follow.<name>.repository` | | The repository whose gate publishes the channel: its main checkout, not a worktree. |
+| `provable.follow.<name>.target` | `main` | The target whose channel to follow. |
+| `provable.follow.<name>.input` | `<name>` | The flake input that names the channel (`git+file://<repository>?ref=refs/provable/channel/<target>`). |
+
+For each followed channel it adds the program `provable-follow-<name>` to the profile and a
+launchd agent of the same name, which runs the program through the profile when the
+repository's `.git/refs/provable/channel` folder changes and when the agent loads. The
+program (`nix/follower.nix`):
+
+1. reads the channel's commit; with none, or with the one it last switched to, it stops;
+2. when the lock file names another commit: stops unless the checkout is on its branch
+   with the lock file and the index clean, then runs `nix flake update <input>` and commits
+   `flake.lock` alone;
+3. builds `homeConfigurations.<name>.activationPackage` of the checkout's committed HEAD,
+   never the working tree, and runs its `activate`;
+4. writes the channel's commit to `~/.local/state/provable-follow/<name>`.
+
+It logs to `~/Library/Logs/provable-follow-<name>.log`. Not built: a systemd unit, and
+keeping two followed channels from switching at the same time.

@@ -5103,3 +5103,276 @@ fn real_nix_a_channels_offer_is_the_admitted_store_path() {
     fs::remove_dir_all(cache.path().join("roots")).unwrap();
     assert!(NixCli.delete(&path).unwrap());
 }
+
+/// Real Nix and Git: the follower program moves a consumer flake's input to the channel's
+/// newest commit, commits the lock file, and activates the committed configuration, which
+/// holds the admitted store path. It does nothing when there is nothing new, and leaves a
+/// consumer with uncommitted lock changes alone.
+#[test]
+fn real_nix_a_follower_moves_a_consumer_to_the_channels_commit() {
+    use crate::channel::{Channel, Offer, System, publish};
+    let nixpkgs = std::env::var("PROVABLE_TEST_NIXPKGS")
+        .expect("PROVABLE_TEST_NIXPKGS names a nixpkgs source; the development shell sets it");
+    let helpers = Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("Cargo and nextest set it when a test runs"))
+        .join("../../nix")
+        .canonicalize()
+        .unwrap();
+    let system = NixCli.system().unwrap();
+    let publisher = tempfile::tempdir().unwrap();
+    let consumer = tempfile::tempdir().unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let publisher_dir = publisher.path().canonicalize().unwrap();
+    let consumer_dir = consumer.path().canonicalize().unwrap();
+    let ids = commits(&publisher_dir, &["one", "two"]);
+
+    // Publish a commit of the publisher with outputs that say `said`.
+    let mut stored = vec![];
+    let mut offer = |commit: &str, said: &str| {
+        let made = tempfile::tempdir().unwrap();
+        fs::write(made.path().join("greeting"), format!("{said} {}", std::process::id())).unwrap();
+        let path = NixCli.add_to_store("release-outputs", made.path()).unwrap();
+        let channel = Channel {
+            target: "main".into(),
+            commit: commit.into(),
+            systems: [(
+                system.clone(),
+                System {
+                    offers: [(
+                        "app".to_owned(),
+                        Offer {
+                            check: "release".into(),
+                            nar_hash: NixCli.nar_hash(&path).unwrap(),
+                            path: path.clone(),
+                            pass: "verdicts/0.json".into(),
+                        },
+                    )]
+                    .into(),
+                },
+            )]
+            .into(),
+        };
+        publish(&NixCli, &publisher_dir, cache.path(), &channel, "published").unwrap();
+        stored.push(path);
+    };
+    offer(&ids[0], "first");
+
+    // The consumer: a flake whose input is the channel, and whose "home configuration"
+    // activates by writing what the offer holds to the home folder.
+    fs::write(
+        consumer_dir.join("flake.nix"),
+        format!(
+            r#"{{
+  inputs.nixpkgs.url = "path:{nixpkgs}";
+  inputs.app.url = "git+file://{publisher}?ref=refs/provable/channel/main";
+  outputs = {{ self, nixpkgs, app }}:
+    let pkgs = nixpkgs.legacyPackages.{system:?}; in {{
+      homeConfigurations.me.activationPackage = pkgs.writeTextFile {{
+        name = "generation";
+        destination = "/activate";
+        executable = true;
+        text = ''
+          #!/bin/sh
+          cat ${{app.packages.{system:?}.app}}/greeting > "$HOME/activated"
+        '';
+      }};
+    }};
+}}
+"#,
+            publisher = publisher_dir.display()
+        ),
+    )
+    .unwrap();
+    let git = |args: &[&str]| run_in(&consumer_dir, "git", args);
+    git(&["init", "-q", "-b", "main"]);
+    // Nix reads only what Git tracks.
+    git(&["add", "-A"]);
+    run_in(
+        &consumer_dir,
+        "nix",
+        &["--extra-experimental-features", "nix-command flakes", "flake", "lock"],
+    );
+    git(&["add", "-A"]);
+    let identity = ["-c", "user.name=test", "-c", "user.email=test@example.invalid"];
+    git(&[&identity[..], &["commit", "-qm", "a consumer"]].concat());
+
+    // The program, built as the home-manager module builds it.
+    let expression = format!(
+        r#"let pkgs = import {nixpkgs} {{ system = {system:?}; }}; in
+           import {helpers}/follower.nix {{ inherit pkgs; lib = pkgs.lib; }} {{
+             name = "app"; flake = "{consumer}"; homeConfiguration = "me"; repository = "{publisher}";
+           }}"#,
+        helpers = helpers.display(),
+        consumer = consumer_dir.display(),
+        publisher = publisher_dir.display()
+    );
+    let program = run_in(
+        &consumer_dir,
+        "nix",
+        &[
+            "--extra-experimental-features",
+            "nix-command flakes",
+            "build",
+            "--impure",
+            "--no-link",
+            "--print-out-paths",
+            "--expr",
+            &expression,
+        ],
+    );
+    let program = Path::new(program.trim()).join("bin/provable-follow-app");
+    let follow = || {
+        let output = std::process::Command::new(&program)
+            .env("HOME", home.path())
+            .env("GIT_AUTHOR_NAME", "test")
+            .env("GIT_AUTHOR_EMAIL", "test@example.invalid")
+            .env("GIT_COMMITTER_NAME", "test")
+            .env("GIT_COMMITTER_EMAIL", "test@example.invalid")
+            .output()
+            .unwrap();
+        let said = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(output.status.success(), "{said}");
+        said
+    };
+    let activated = || fs::read_to_string(home.path().join("activated")).unwrap_or_default();
+    let log = || git(&["log", "--format=%s"]);
+    let channel_commit = || {
+        run_in(&publisher_dir, "git", &["rev-parse", "refs/provable/channel/main"])
+            .trim()
+            .to_owned()
+    };
+
+    // The lock already names the channel's commit: nothing to commit, but it has not been
+    // switched to here, so it activates.
+    let said = follow();
+    assert!(said.contains("switching to") && !said.contains("moving"), "{said}");
+    assert_eq!(activated(), format!("first {}", std::process::id()));
+    assert_eq!(log().lines().count(), 1);
+    assert_eq!(
+        fs::read_to_string(home.path().join(".local/state/provable-follow/app"))
+            .unwrap()
+            .trim(),
+        channel_commit()
+    );
+    // Nothing new: nothing said, nothing done.
+    assert_eq!(follow(), "");
+
+    // The channel moves: one lock commit, and the new offer is activated.
+    offer(&ids[1], "second");
+    let said = follow();
+    assert!(said.contains("moving app to"), "{said}");
+    assert_eq!(activated(), format!("second {}", std::process::id()));
+    let subjects = log();
+    assert_eq!(subjects.lines().count(), 2, "{subjects}");
+    assert!(subjects.starts_with("Follow app's provable channel to "), "{subjects}");
+    assert_eq!(git(&["status", "--porcelain"]), "");
+
+    // A consumer whose lock file has changes of its own is left alone.
+    offer(&ids[1], "third");
+    fs::write(
+        consumer_dir.join("flake.lock"),
+        format!("{}\n", fs::read_to_string(consumer_dir.join("flake.lock")).unwrap()),
+    )
+    .unwrap();
+    let said = follow();
+    assert!(said.contains("uncommitted changes; not following"), "{said}");
+    assert_eq!(activated(), format!("second {}", std::process::id()));
+
+    // Leave nothing in the store: the channel's roots go, then what they held.
+    fs::remove_dir_all(cache.path().join("roots")).unwrap();
+    for path in stored {
+        let _ = NixCli.delete(&path);
+    }
+}
+
+/// Real Nix: the home-manager module gives each followed channel a program in the profile
+/// and a launchd agent that watches the repository's channel folder and runs that program
+/// through the profile. Home-manager's own options are stood in for.
+#[test]
+fn real_nix_the_follow_module_declares_an_agent_for_each_channel() {
+    let nixpkgs = std::env::var("PROVABLE_TEST_NIXPKGS")
+        .expect("PROVABLE_TEST_NIXPKGS names a nixpkgs source; the development shell sets it");
+    let helpers = Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("Cargo and nextest set it when a test runs"))
+        .join("../../nix")
+        .canonicalize()
+        .unwrap();
+    let system = NixCli.system().unwrap();
+    let expression = format!(
+        r#"let
+  pkgs = import {nixpkgs} {{ system = {system:?}; }};
+  lib = pkgs.lib // {{ hm.dag.entryBefore = before: data: {{ inherit before data; }}; }};
+  any = lib.mkOption {{ type = lib.types.attrsOf lib.types.anything; default = {{ }}; }};
+  home = {{
+    options.home.packages = lib.mkOption {{ type = lib.types.listOf lib.types.package; default = [ ]; }};
+    options.home.homeDirectory = lib.mkOption {{ type = lib.types.str; }};
+    options.home.activation = any;
+    options.launchd.agents = any;
+  }};
+  config = (lib.evalModules {{
+    specialArgs = {{ inherit pkgs lib; }};
+    modules = [ home {helpers}/follow.nix {{
+      home.homeDirectory = "/home/me";
+      provable.flake = {{ path = "/consumer"; homeConfiguration = "me@host"; }};
+      provable.follow.app.repository = "/publisher";
+      provable.follow.tool = {{ repository = "/other"; target = "release"; input = "tool-channel"; }};
+    }} ];
+  }}).config;
+in {{
+  agents = builtins.mapAttrs (_: agent: agent.config) config.launchd.agents;
+  programs = map (package: package.name) config.home.packages;
+  activation = config.home.activation.provableFollowWatchPaths;
+  none = (lib.evalModules {{
+    specialArgs = {{ inherit pkgs lib; }};
+    modules = [ home {helpers}/follow.nix {{ home.homeDirectory = "/home/me"; }} ];
+  }}).config.launchd.agents;
+}}"#,
+        helpers = helpers.display()
+    );
+    let json = run_in(
+        &helpers,
+        "nix",
+        &[
+            "--extra-experimental-features",
+            "nix-command flakes",
+            "eval",
+            "--impure",
+            "--json",
+            "--expr",
+            &expression,
+        ],
+    );
+    let declared: serde_json::Value = serde_json::from_str(&json).unwrap();
+    let agent = &declared["agents"]["provable-follow-app"];
+    assert_eq!(
+        agent["ProgramArguments"],
+        serde_json::json!(["/home/me/.nix-profile/bin/provable-follow-app"])
+    );
+    assert_eq!(
+        agent["WatchPaths"],
+        serde_json::json!(["/publisher/.git/refs/provable/channel"])
+    );
+    assert_eq!(agent["RunAtLoad"], true);
+    assert_eq!(
+        declared["agents"]["provable-follow-tool"]["WatchPaths"],
+        serde_json::json!(["/other/.git/refs/provable/channel"])
+    );
+    assert_eq!(
+        declared["programs"],
+        serde_json::json!(["provable-follow-app", "provable-follow-tool"])
+    );
+    let activation = &declared["activation"];
+    assert_eq!(activation["before"], serde_json::json!(["setupLaunchAgents"]));
+    assert!(
+        activation["data"]
+            .as_str()
+            .unwrap()
+            .contains("run mkdir -p /publisher/.git/refs/provable/channel"),
+        "{activation}"
+    );
+    // Without a followed channel the module declares nothing.
+    assert_eq!(declared["none"], serde_json::json!({}));
+}

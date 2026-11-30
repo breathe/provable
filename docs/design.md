@@ -940,9 +940,24 @@ is the advance, and the Nix store holds what is offered.
   (see Resources and cleanup), so a check's rule of keeping only its latest outputs does
   not delete what the channel points at.
 
+- **Followed.** provable's flake gives a home-manager module (`homeManagerModules.follow`)
+  for the consumer's side on macOS: an agent watches the repository's channel folder, and
+  on a move updates the consumer flake's input, commits its lock file, and activates the
+  committed configuration, never the working tree. It leaves a consumer alone whose
+  checkout is on another branch or whose lock file or index has changes of its own. What
+  to do with an offer (copy an application into place, restart it) stays in the
+  consumer's configuration.
+
+An offer is found through the channel's record, never by looking in the store: every
+store path has the same modification time, so "the newest outputs" cannot be told there.
+
+Measured on one machine with an application whose check signs it: the gate published,
+the consumer's input locked the channel's commit, its package was the admitted store path
+and nothing was built; the agent followed a move within about a second.
+
 Not built: other machines (offers are not pushed to a binary cache, so a channel serves
-the machine it was gated on), offering a build entry, and the consumer's side (watching
-the ref, updating the input and switching), which a project wires for itself for now.
+the machine it was gated on), offering a build entry, a systemd unit for the follower, and
+keeping two followed channels from switching at once.
 
 ## Per-crate builds (crane): how provable leaves room
 

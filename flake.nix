@@ -62,6 +62,9 @@
       };
       templates.default = self.templates.cargo;
 
+      # A home-manager module that follows provable channels: see nix/follow.nix.
+      homeManagerModules.follow = ./nix/follow.nix;
+
       # The workspace formatted, linted and compiled, then each test binary run alone, in the
       # development shell: `fmt`, `clippy`, `compile`, and one `tests.<binary>` for each
       # binary `compile` made, each with its own time and result.
