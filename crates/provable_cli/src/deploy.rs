@@ -33,8 +33,15 @@ pub const NOT_YET: i32 = 75;
 pub const REPORT_VARIABLE: &str = "PROVABLE_DEPLOY_REPORT";
 /// A log over this size is cut to its newest half when the agent next runs.
 pub const LOG_LIMIT: u64 = 1 << 20;
-/// How much of a command's output a record keeps (its end).
+/// How much of a command's output a record keeps: its last lines, each and all bounded in
+/// bytes (a progress bar drawn with carriage returns is one very long line otherwise).
 const OUTPUT_TAIL_LINES: usize = 40;
+const OUTPUT_LINE_BYTES: usize = 400;
+const OUTPUT_TAIL_BYTES: usize = 8 * 1024;
+/// The largest per-place report a record keeps.
+const PLACES_BYTES: u64 = 16 * 1024;
+/// How long a deploy command may run when the deployment names no limit.
+pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(3600);
 
 /// What the configuration wants deployed. `want` writes it; nothing else does.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -52,6 +59,9 @@ pub struct Deployment {
     pub command: String,
     /// The agent's log, kept under `LOG_LIMIT` by `run`.
     pub log: Option<String>,
+    /// Seconds the command may run before its processes are stopped; `DEFAULT_TIMEOUT` if none.
+    #[serde(default)]
+    pub timeout: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -82,6 +92,8 @@ pub struct DeployRecord {
     pub outcome: Outcome,
     /// The command's exit status; none when a signal ended it or it could not start.
     pub exit: Option<i32>,
+    /// Why its processes were stopped before it exited: `timed_out`. A command stopped is failed.
+    pub stopped: Option<String>,
     /// Attempts for this path so far, this one included, and when the first one began.
     pub attempts: u64,
     pub first_attempt: String,
@@ -93,8 +105,12 @@ pub struct DeployRecord {
     pub forced: bool,
     /// What the command reported about each place, when it wrote `PROVABLE_DEPLOY_REPORT`.
     pub places: Option<serde_json::Value>,
-    /// The end of the command's output (standard output, then standard error).
+    /// The report was over its limit (or not JSON) and is not kept.
+    pub places_cut: bool,
+    /// The end of the command's output (standard output and error, as written).
     pub output_tail: Vec<String>,
+    /// Lines of the output, or the end of a line, were left out to keep the tail small.
+    pub output_cut: bool,
 }
 
 impl Schema for DeployRecord {
@@ -181,11 +197,12 @@ pub fn want(root: &Path, wanted: &Deployment) -> Result<bool, String> {
     let dir = folder(root, &wanted.name)?;
     fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let before: Option<Deployment> = read_json(&dir.join("deployment.json"))?;
-    write_json(&dir.join("deployment.json"), wanted)?;
     let changed = before.is_none_or(|b| b.path != wanted.path || b.command != wanted.command);
+    // Pending before the new want is written: in between, `status` must not say done.
     if changed {
         mark_pending(&dir)?;
     }
+    write_json(&dir.join("deployment.json"), wanted)?;
     Ok(changed)
 }
 
@@ -202,7 +219,7 @@ pub enum Ran {
         exit: Option<i32>,
         /// The record written, when the outcome changed; none for a repeated outcome.
         record: Option<String>,
-        /// What the command printed.
+        /// The end of what the command printed.
         output: String,
     },
 }
@@ -226,8 +243,11 @@ pub fn run(root: &Path, name: &str, options: &RunOptions) -> Result<Ran, String>
         let _ = fs::remove_file(dir.join("pending"));
         return Ok(Ran::NothingWanted);
     };
-    if let Some(log) = &wanted.log {
-        bound_log(Path::new(log), LOG_LIMIT)?;
+    // A log that cannot be cut is no reason not to deploy.
+    if let Some(log) = &wanted.log
+        && let Err(why) = bound_log(Path::new(log), LOG_LIMIT)
+    {
+        eprintln!("provable deploy {name}: the log could not be kept small: {why}");
     }
     let deployed: Option<Deployed> = read_json(&dir.join("deployed.json"))?;
     let pending = dir.join("pending").exists();
@@ -237,27 +257,54 @@ pub fn run(root: &Path, name: &str, options: &RunOptions) -> Result<Ran, String>
 
     let report = dir.join("report.json");
     let _ = fs::remove_file(&report);
+    let output_file = dir.join("output.log");
     let started = SystemTime::now();
-    let result = std::process::Command::new(&wanted.command)
-        .arg(&wanted.path)
-        .env(REPORT_VARIABLE, &report)
-        .stdin(std::process::Stdio::null())
-        .output();
+    // As a check's command: in its own process group, every process of it stopped on the
+    // timeout, so a hung install neither holds the lock nor runs forever.
+    let supervised = File::create(&output_file).and_then(|out| {
+        let mut command = std::process::Command::new(&wanted.command);
+        command
+            .arg(&wanted.path)
+            .env(REPORT_VARIABLE, &report)
+            .stdin(std::process::Stdio::null())
+            .stdout(out.try_clone()?)
+            .stderr(out);
+        let limits = provable_supervise::Limits {
+            timeout: Some(wanted.timeout.map_or(DEFAULT_TIMEOUT, Duration::from_secs)),
+            ..Default::default()
+        };
+        provable_supervise::run(command, limits, &std::sync::atomic::AtomicBool::new(false))
+    });
     let finished = SystemTime::now();
-    let (exit, output) = match result {
-        Ok(out) => (
-            out.status.code(),
-            format!(
-                "{}{}",
-                String::from_utf8_lossy(&out.stdout),
-                String::from_utf8_lossy(&out.stderr)
-            ),
+    let (exit, stopped) = match &supervised {
+        Ok(s) => (
+            s.status.and_then(|status| status.code()),
+            (s.reason == provable_supervise::Reason::TimedOut).then(|| "timed_out".to_owned()),
         ),
-        Err(e) => (None, format!("{}: could not start: {e}\n", wanted.command)),
+        Err(_) => (None, None),
     };
-    let outcome = Outcome::of(exit);
-    let places = fs::read(&report).ok().and_then(|b| serde_json::from_slice(&b).ok());
+    let mut output = read_end(&output_file, (OUTPUT_TAIL_BYTES * 4) as u64);
+    if let Err(e) = &supervised {
+        output.push_str(&format!("{}: could not start: {e}\n", wanted.command));
+    }
+    let _ = fs::remove_file(&output_file);
+    let outcome = if stopped.is_some() {
+        Outcome::Failed
+    } else {
+        Outcome::of(exit)
+    };
+    let (places, places_cut) = match fs::metadata(&report) {
+        Ok(m) if m.len() <= PLACES_BYTES => {
+            match fs::read(&report).ok().and_then(|b| serde_json::from_slice(&b).ok()) {
+                Some(value) => (Some(value), false),
+                None => (None, true),
+            }
+        }
+        Ok(_) => (None, true),
+        Err(_) => (None, false),
+    };
     let _ = fs::remove_file(&report);
+    let (output_tail, output_cut) = tail(&output);
 
     // Records only when the outcome changes; a repeat only counts.
     let previous: Option<Attempts> = read_json(&dir.join("attempts.json"))?;
@@ -276,6 +323,7 @@ pub fn run(root: &Path, name: &str, options: &RunOptions) -> Result<Ran, String>
             command: wanted.command.clone(),
             outcome,
             exit,
+            stopped,
             attempts,
             first_attempt: first_attempt.clone(),
             started: timestamp(started),
@@ -283,7 +331,9 @@ pub fn run(root: &Path, name: &str, options: &RunOptions) -> Result<Ran, String>
             by: if options.agent { "agent" } else { "hand" }.into(),
             forced: options.force,
             places,
-            output_tail: tail(&output, OUTPUT_TAIL_LINES),
+            places_cut,
+            output_tail,
+            output_cut,
         };
         let file = format!("{id}.json");
         let store = DirectoryStore::new(dir.join("records"));
@@ -329,12 +379,45 @@ pub fn run(root: &Path, name: &str, options: &RunOptions) -> Result<Ran, String>
     })
 }
 
-fn tail(text: &str, lines: usize) -> Vec<String> {
-    let all: Vec<&str> = text.lines().collect();
-    all[all.len().saturating_sub(lines)..]
-        .iter()
-        .map(|l| (*l).to_owned())
-        .collect()
+/// The last lines of a command's output, split at newlines and carriage returns, each line
+/// and the whole bounded in bytes; and whether anything was left out.
+pub(crate) fn tail(text: &str) -> (Vec<String>, bool) {
+    let all: Vec<&str> = text.split(['\n', '\r']).filter(|l| !l.is_empty()).collect();
+    let mut cut = all.len() > OUTPUT_TAIL_LINES;
+    let mut kept: Vec<String> = vec![];
+    let mut bytes = 0;
+    for line in all[all.len().saturating_sub(OUTPUT_TAIL_LINES)..].iter().rev() {
+        let mut line = (*line).to_owned();
+        if line.len() > OUTPUT_LINE_BYTES {
+            let mut end = OUTPUT_LINE_BYTES;
+            while !line.is_char_boundary(end) {
+                end -= 1;
+            }
+            line.truncate(end);
+            line.push('…');
+            cut = true;
+        }
+        if bytes + line.len() > OUTPUT_TAIL_BYTES {
+            cut = true;
+            break;
+        }
+        bytes += line.len();
+        kept.push(line);
+    }
+    kept.reverse();
+    (kept, cut)
+}
+
+/// The last `limit` bytes of a file, as text; empty when it cannot be read.
+fn read_end(path: &Path, limit: u64) -> String {
+    let Ok(mut file) = File::open(path) else {
+        return String::new();
+    };
+    let len = file.metadata().map_or(0, |m| m.len());
+    let _ = file.seek(SeekFrom::Start(len.saturating_sub(limit)));
+    let mut bytes = vec![];
+    let _ = file.read_to_end(&mut bytes);
+    String::from_utf8_lossy(&bytes).into_owned()
 }
 
 /// Keep a log under `limit` bytes: over it, the log keeps its newest half (from a line start).

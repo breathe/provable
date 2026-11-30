@@ -36,9 +36,11 @@
 #
 # Each switch records what is wanted (`provable deploy want`); when the path or the command
 # changed the deployment is pending, and the agent `provable-deploy-<name>` runs
-# `provable deploy run <name> --agent` until the command exits 0, again every `retryInterval`
-# seconds while it does not. `provable deploy status|wait|run <name>` are for an operator or a
-# script. The agents and the switch use `provable.package`, which provable's flake sets.
+# `provable-deploy-<name> run --agent` until the command exits 0, again every `retryInterval`
+# seconds while it does not. The profile gets that one-line program per deployment, not
+# provable itself (which the consumer may install too); it runs `provable.package` (which
+# provable's flake sets) as `provable deploy <run|status|wait> <name> …`, for an operator or a
+# script as much as for the agent.
 {
   config,
   lib,
@@ -56,6 +58,16 @@ let
   deployments = lib.filterAttrs (_: follow: follow.deploy != null) cfg.follow;
   deployState = name: "${home}/.local/state/provable-deploy/${name}";
   deployLog = name: "${home}/Library/Logs/provable-deploy-${name}.log";
+  # `provable-deploy-<name> [run|status|wait] [OPTION …]`: provable deploy for this one deployment.
+  deployProgram =
+    name:
+    pkgs.writeShellScriptBin "provable-deploy-${name}" ''
+      case "''${1:-}" in
+        run | status | wait) sub=$1; shift ;;
+        *) sub=run ;;
+      esac
+      exec ${cfg.package}/bin/provable deploy "$sub" ${lib.escapeShellArg name} "$@"
+    '';
   program =
     name: follow:
     follower {
@@ -128,6 +140,11 @@ in
                         type = lib.types.str;
                         description = "An executable called with the path: exit 0 deployed everywhere, 75 not yet, anything else failed.";
                       };
+                      timeout = lib.mkOption {
+                        type = lib.types.ints.positive;
+                        default = 3600;
+                        description = "Seconds the command may run before its processes are stopped (and the attempt failed).";
+                      };
                       retryInterval = lib.mkOption {
                         type = lib.types.ints.positive;
                         default = 60;
@@ -145,7 +162,8 @@ in
   };
 
   config = lib.mkIf (cfg.follow != { }) {
-    home.packages = lib.mapAttrsToList program cfg.follow ++ lib.optional (deployments != { }) cfg.package;
+    home.packages =
+      lib.mapAttrsToList program cfg.follow ++ lib.mapAttrsToList (name: _: deployProgram name) deployments;
 
     # The agents run the programs through the profile, so their property lists do not change
     # when the program does: a switch the agent itself runs then does not reload, and so
@@ -183,10 +201,8 @@ in
         ${if named then "waitForNixStore" else null} = false;
         config = {
           ProgramArguments = [
-            "${home}/.nix-profile/bin/provable"
-            "deploy"
+            "${home}/.nix-profile/bin/provable-deploy-${name}"
             "run"
-            name
             "--agent"
           ];
           RunAtLoad = true;
@@ -222,6 +238,8 @@ in
             follow.deploy.command
             "--log"
             (deployLog name)
+            "--timeout"
+            (toString follow.deploy.timeout)
           ]}
         '') deployments
       )

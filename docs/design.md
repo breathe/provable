@@ -954,7 +954,9 @@ is the advance, and the Nix store holds what is offered.
   the admitted commit that offered it), and the deploy command; what a place is stays the
   consumer's. Each switch records what is wanted (`provable deploy want`), and an agent
   runs the command until it answers deployed (0), retrying while it answers not yet (75)
-  or failed (anything else). Each change of outcome for the wanted path is a create-only
+  or failed (anything else). The command runs as a check's does, in its own process group
+  with a time limit, so a hung install is stopped, recorded and tried again rather than
+  holding the deployment. Each change of outcome for the wanted path is a create-only
   record (`provable.deploy.v1`), with the attempts so far and what the command reported
   about each place, so a run of retries is one record, not one each. `provable deploy wait
   --commit C` returns once what is wanted comes from C or a later commit and is deployed,

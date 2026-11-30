@@ -5300,6 +5300,34 @@ fn real_nix_a_follower_moves_a_consumer_to_the_channels_commit() {
     // It says why where `provable deploy wait` looks.
     let refused = fs::read_to_string(home.path().join(".local/state/provable-follow/app.refused")).unwrap();
     assert!(refused.contains("uncommitted changes"), "{refused}");
+
+    // A follower that fails (here: a configuration the flake doesn't have) says so too.
+    git(&["checkout", "--", "flake.lock"]);
+    let broken = run_in(
+        &consumer_dir,
+        "nix",
+        &[
+            "--extra-experimental-features",
+            "nix-command flakes",
+            "build",
+            "--impure",
+            "--no-link",
+            "--print-out-paths",
+            "--expr",
+            &expression.replace("homeConfiguration = \"me\"", "homeConfiguration = \"nobody\""),
+        ],
+    );
+    let failed = std::process::Command::new(Path::new(broken.trim()).join("bin/provable-follow-app"))
+        .env("HOME", home.path())
+        .env("GIT_AUTHOR_NAME", "test")
+        .env("GIT_AUTHOR_EMAIL", "test@example.invalid")
+        .env("GIT_COMMITTER_NAME", "test")
+        .env("GIT_COMMITTER_EMAIL", "test@example.invalid")
+        .output()
+        .unwrap();
+    assert!(!failed.status.success());
+    let refused = fs::read_to_string(home.path().join(".local/state/provable-follow/app.refused")).unwrap();
+    assert!(refused.contains("following failed"), "{refused}");
     assert_eq!(activated(), format!("second {}", std::process::id()));
 
     // Leave nothing in the store: the channel's roots go, then what they held.
@@ -5390,14 +5418,14 @@ in {{
     );
     assert_eq!(
         declared["programs"],
-        serde_json::json!(["provable-follow-app", "provable-follow-tool", "provable"])
+        serde_json::json!(["provable-follow-app", "provable-follow-tool", "provable-deploy-app"])
     );
     // A channel with `deploy` gets a second agent: at login, and while pending, every
     // `retryInterval` seconds. A channel without one gets none.
     let deploy = &declared["agents"]["provable-deploy-app"];
     assert_eq!(
         deploy["ProgramArguments"],
-        serde_json::json!(["/home/me/.nix-profile/bin/provable", "deploy", "run", "app", "--agent"])
+        serde_json::json!(["/home/me/.nix-profile/bin/provable-deploy-app", "run", "--agent"])
     );
     assert_eq!(
         deploy["KeepAlive"]["PathState"],
@@ -5414,7 +5442,8 @@ in {{
         data.contains("/bin/provable deploy want app")
             && data.contains("--commit c0ffee")
             && data.contains("--path /nix/store/x-app")
-            && data.contains("--log /home/me/Library/Logs/provable-deploy-app.log"),
+            && data.contains("--log /home/me/Library/Logs/provable-deploy-app.log")
+            && data.contains("--timeout 3600"),
         "{data}"
     );
     let activation = &declared["activation"];
@@ -5495,10 +5524,13 @@ in {{
             .ends_with("-home-manager-generation.drv"),
         "{home}"
     );
-    assert_eq!(home["programs"], serde_json::json!(["provable-follow-app", "provable"]));
+    assert_eq!(
+        home["programs"],
+        serde_json::json!(["provable-follow-app", "provable-deploy-app"])
+    );
     assert_eq!(
         home["deployArguments"],
-        serde_json::json!(["/Users/me/.nix-profile/bin/provable", "deploy", "run", "app", "--agent"])
+        serde_json::json!(["/Users/me/.nix-profile/bin/provable-deploy-app", "run", "--agent"])
     );
     assert_eq!(
         home["ProgramArguments"],
@@ -5538,7 +5570,10 @@ fn a_deployment_converges_records_changes_and_waits_for_a_commit() {
     fs::write(
         &command,
         "#!/bin/sh\nd=$(dirname \"$0\")\necho \"$1\" >> \"$d/calls\"\necho \"installing $1\"\n\
-         echo '{\"phone\": \"has it\"}' > \"$PROVABLE_DEPLOY_REPORT\"\nexit \"$(cat \"$d/outcome\")\"\n",
+         o=$(cat \"$d/outcome\")\n\
+         if [ \"$o\" = hang ]; then sleep 60; fi\n\
+         if [ \"$o\" = big ]; then printf '\"%040000d\"' 0 > \"$PROVABLE_DEPLOY_REPORT\"; exit 0; fi\n\
+         echo '{\"phone\": \"has it\"}' > \"$PROVABLE_DEPLOY_REPORT\"\nexit \"$o\"\n",
     )
     .unwrap();
     fs::set_permissions(&command, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
@@ -5558,6 +5593,7 @@ fn a_deployment_converges_records_changes_and_waits_for_a_commit() {
         path: path.into(),
         command: command.display().to_string(),
         log: None,
+        timeout: None,
     };
     let by_hand = RunOptions {
         agent: false,
@@ -5690,6 +5726,49 @@ fn a_deployment_converges_records_changes_and_waits_for_a_commit() {
     // A new path is pending again.
     assert!(want(&root, &wanting("/nix/store/two", &ids[2])).unwrap());
     assert!(!status(&root, "app").unwrap().done);
+
+    // A command that hangs is stopped at its timeout, with its processes, and the attempt failed.
+    let mut hurried = wanting("/nix/store/three", &ids[2]);
+    hurried.timeout = Some(1);
+    assert!(want(&root, &hurried).unwrap());
+    outcome("hang");
+    let began = std::time::Instant::now();
+    let Ran::Attempted {
+        outcome: Outcome::Failed,
+        record: Some(record),
+        ..
+    } = run(&root, "app", &by_hand).unwrap()
+    else {
+        panic!()
+    };
+    assert!(began.elapsed() < std::time::Duration::from_secs(30));
+    let kept: crate::deploy::DeployRecord =
+        provable_records::decode(&fs::read(root.join("app/records").join(&record)).unwrap()).unwrap();
+    assert_eq!(kept.stopped.as_deref(), Some("timed_out"));
+    // A report over its limit is not kept, and the record says so.
+    outcome("big");
+    let Ran::Attempted {
+        outcome: Outcome::Deployed,
+        record: Some(record),
+        ..
+    } = run(&root, "app", &by_hand).unwrap()
+    else {
+        panic!()
+    };
+    let kept: crate::deploy::DeployRecord =
+        provable_records::decode(&fs::read(root.join("app/records").join(&record)).unwrap()).unwrap();
+    assert!(kept.places.is_none() && kept.places_cut, "{kept:?}");
+    // Output drawn with carriage returns is lines too, each and all bounded.
+    let progress: String = (0..5000)
+        .map(|i| format!("\r{i:>6}% {}", "#".repeat(i % 300)))
+        .collect();
+    let (lines, cut) = crate::deploy::tail(&format!("start\n{progress}\n{}\ndone\n", "y".repeat(5000)));
+    assert!(
+        cut && lines.len() <= 40 && lines.last().unwrap() == "done",
+        "{:?}",
+        lines.last()
+    );
+    assert!(lines.iter().all(|l| l.len() <= 404) && lines.iter().map(String::len).sum::<usize>() <= 8 * 1024);
 
     // A log over its limit keeps its newest half, from a line start.
     let log = home.path().join("deploy.log");

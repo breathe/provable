@@ -43,12 +43,15 @@ pkgs.writeShellScriptBin "provable-follow-${name}" ''
   exec 9>"$state/lock"
   flock 9
   say() { echo "$(date '+%F %T') provable-follow-${name}: $*"; }
-  # Why it would not follow, for `provable deploy wait`; gone once it follows.
+  # Why it would not follow, or failed to, for `provable deploy wait`; gone once it follows.
   refuse() {
     say "$1"
     echo "$1" > "$state/${name}.refused"
     exit 0
   }
+  trap 'status=$?; if (( status != 0 )); then
+    echo "following failed (exit $status); see ~/Library/Logs/provable-follow-${name}.log" > "$state/${name}.refused"
+  fi' EXIT
   nix() { command nix --extra-experimental-features "nix-command flakes" "$@"; }
 
   # The channel's commit now; nothing to do without one, or when it is the one last

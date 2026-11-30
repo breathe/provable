@@ -8,7 +8,7 @@
 //! provable shell [--flake DIR] [--cache DIR] [SHELL] [-- COMMAND ...]
 //! provable build [--flake DIR] [--state DIR] [--binary-cache URL] [--public-key KEY ...] [--signing-key FILE] [ENTRY ...]
 //! provable gate [--flake DIR] [--state DIR] [--cache DIR] [--rev COMMIT] [--binary-cache URL] [--public-key KEY ...] TARGET
-//! provable deploy want NAME --repository DIR --target TARGET --commit COMMIT --path PATH --command PROGRAM [--log FILE]
+//! provable deploy want NAME --repository DIR --target TARGET --commit COMMIT --path PATH --command PROGRAM [--log FILE] [--timeout SECONDS]
 //! provable deploy run NAME [--force] [--agent]
 //! provable deploy status NAME
 //! provable deploy wait NAME [--commit COMMIT] [--timeout SECONDS]
@@ -47,7 +47,7 @@ const USAGE: &str = "usage: provable check [--flake DIR] [--state DIR] [--cache 
        provable shell [--flake DIR] [--cache DIR] [SHELL] [-- COMMAND ...]
        provable build [--flake DIR] [--state DIR] [--binary-cache URL] [--public-key KEY ...] [--signing-key FILE] [ENTRY ...]
        provable gate [--flake DIR] [--state DIR] [--cache DIR] [--rev COMMIT] [--binary-cache URL] [--public-key KEY ...] TARGET
-       provable deploy want NAME --repository DIR --target TARGET --commit COMMIT --path PATH --command PROGRAM [--log FILE]
+       provable deploy want NAME --repository DIR --target TARGET --commit COMMIT --path PATH --command PROGRAM [--log FILE] [--timeout SECONDS]
        provable deploy run NAME [--force] [--agent]
        provable deploy status NAME
        provable deploy wait NAME [--commit COMMIT] [--timeout SECONDS]
@@ -95,7 +95,7 @@ fn parse_deploy(mut args: impl Iterator<Item = String>) -> Result<Request, Strin
     let (mut force, mut agent) = (false, false);
     while let Some(arg) = args.next() {
         match (sub.as_str(), arg.as_str()) {
-            ("want", "--repository" | "--target" | "--commit" | "--path" | "--command" | "--log")
+            ("want", "--repository" | "--target" | "--commit" | "--path" | "--command" | "--log" | "--timeout")
             | ("wait", "--commit" | "--timeout") => {
                 let v = args.next().ok_or(format!("{arg} needs a value"))?;
                 value.insert(arg.trim_start_matches('-').to_owned(), v);
@@ -115,6 +115,13 @@ fn parse_deploy(mut args: impl Iterator<Item = String>) -> Result<Request, Strin
             path: take("path")?,
             command: take("command")?,
             log: value.remove("log"),
+            timeout: match value.remove("timeout") {
+                Some(t) => Some(
+                    t.parse()
+                        .map_err(|_| format!("--timeout {t:?} is not a number of seconds"))?,
+                ),
+                None => None,
+            },
             name,
         }),
         "run" => DeployRequest::Run(name, DeployRunOptions { agent, force }),
