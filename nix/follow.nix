@@ -88,7 +88,12 @@ let
       inherit name;
       flake = cfg.flake.path;
       inherit (cfg.flake) branch homeConfiguration;
-      inherit (follow) repository target input;
+      inherit (follow)
+        repository
+        target
+        input
+        signedBy
+        ;
     };
 in
 {
@@ -126,6 +131,11 @@ in
                 type = lib.types.nullOr lib.types.str;
                 default = null;
                 description = "The repository on this machine whose gate publishes the channel: its main checkout, not a worktree. A move of its channel starts the follower at once. Without one, the follower asks the input's source every `interval` seconds.";
+              };
+              signedBy = lib.mkOption {
+                type = lib.types.listOf lib.types.str;
+                default = [ ];
+                description = "SSH public keys (`ssh-ed25519 AAAA…`), one of which must have signed the channel's commit for it to be followed: the publisher's `channelKeys`, pinned here. Empty: any commit the ref names is followed.";
               };
               interval = lib.mkOption {
                 type = lib.types.ints.positive;

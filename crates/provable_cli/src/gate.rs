@@ -10,7 +10,7 @@
 //! same evaluation.
 
 use crate::build::{LockOutcome, write_lock};
-use crate::channel::{Channel, Offer, Published, publish};
+use crate::channel::{Channel, Offer, Publication, Published, publish};
 use crate::check::run_id;
 use crate::check::{consumed_from_passes, member_spec, members_from_passes, named, order};
 use crate::nix::{CacheOverride, Nix, Offered, at_commit};
@@ -34,6 +34,8 @@ pub struct GateOptions {
     pub cache: CacheOverride,
     /// The cache folder, where the roots that hold a channel's offers are.
     pub cache_root: PathBuf,
+    /// The SSH secret key that signs the target's channel, when it moves.
+    pub channel_key: Option<PathBuf>,
 }
 
 /// One thing a target requires, and whether the commit meets it.
@@ -421,8 +423,12 @@ pub fn gate(nix: &dyn Nix, options: &GateOptions) -> Result<GateReport, String> 
     // An admitted commit moves the target's channel, forward only.
     let channel = (admitted && !target.channel.is_empty()).then(|| {
         let message = format!("{} at {commit}\n\nAdmitted by {record}.", options.target);
-        let remote = target.channel_remote.as_deref();
-        publish(nix, &options.flake, &options.cache_root, &channel, &message, remote)
+        let to = Publication {
+            remote: target.channel_remote.as_deref(),
+            key: options.channel_key.as_deref(),
+            keys: &target.channel_keys,
+        };
+        publish(nix, &options.flake, &options.cache_root, &channel, &message, &to)
     });
     Ok(GateReport {
         admission,

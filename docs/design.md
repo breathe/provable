@@ -930,8 +930,15 @@ is the advance, and the Nix store holds what is offered.
   A target may name a remote for it (`channelRemote`): the gate then pushes that one ref
   there before moving it here, and a consumer's input may fetch the channel from the
   remote, so the consumer's configuration names no path of one machine. The remote
-  carries the record, not the offers: write access to it is the authority to move the
-  channel there, and what it names installs only where the store paths are.
+  carries the record, not the offers: what it names installs only where the store paths
+  are.
+- **Signed.** Write access to a ref is not authority to move a channel. A target may list
+  the SSH public keys its channel is signed by (`channelKeys`); the gate then signs each
+  channel commit with one of them, as Git signs a commit, or publishes nothing. A
+  consumer pins the keys it accepts (`signedBy`), and its follower follows only a commit
+  with such a signature, wherever it read the ref. The key is a machine's: it is given to
+  the gate, never named in the flake. This says "this target's gate admitted this
+  commit"; that a machine built a path is the binary cache's own signature.
 - **Forward only.** The channel moves to a commit only when the commit it names is an
   ancestor of it. Gating an older commit, or one on another branch, admits it and leaves
   the channel where it is. Going back is the consumer's act: it pins an earlier commit of
@@ -1000,7 +1007,7 @@ Not built: installing on other machines. A channel can be seen from one (its ref
 a remote) and can offer a build entry for another system, but a check's outputs are not
 pushed to a binary cache, and a build entry's offer is named as a store path that the
 following machine must already have or be configured to substitute: the follower does not
-fetch it from the record's cache, and nothing signs the record. Also not built: systemd
+fetch it from the record's cache. Also not built: systemd
 units for the follower and
 the deployments, deployments across machines, and going back when a deployment does not
 qualify.
@@ -1084,6 +1091,7 @@ it is itself recorded.
 | Nix store | shells, inputs, runners, locks | provable holds GC roots, with an expiry, only for what it needs (each loaded development shell, each check's shell, current locks), and leaves collection to Nix. |
 | Outputs | what a check's command left in its outputs folder | One set per check: the latest. The ones before are deleted from the store at once, and the latest after 7 days unused. They are the one kind of store path provable deletes, since only provable added them. They count toward the cache budget with the slots, and go before a slot does. |
 | Deployments | `~/.local/state/provable-deploy/<name>/`: state files, `records/`, `qualifications/`, and the agent's log | State files are replaced in place, one each. A record is written only when a deployment's outcome changes (and for `--force`), or when its verify command's answer changes, never per retry or per interval, so they stay small and few; kept. The agent's log is cut to its newest half when it passes 1 MiB. Removing the deployment from the configuration leaves its folder; deleting it loses only history. |
+| Followed channels | `~/.local/state/provable-follow/`: each channel's last followed commit and refusal, and, for one with `signedBy` and no repository here, `<name>.git` | One small file each, replaced in place. `<name>.git` holds only the channel's own commits (two small files each), fetched to check their signature. |
 | Channel offers | the store paths a target's channel names: checks' outputs and build entries' outputs | Two sets per offer: what the channel names now and what it named before its last move. What it lets go is deleted from the store unless another root holds it (a consumer's own generation does, and the newest lock its build entries); a build entry's output stays in the binary cache. All of it goes when no gate has published to the channel for 30 days. |
 
 - **Budgets.** Enforced at the end of every run and by `provable gc`. Each removal is a step

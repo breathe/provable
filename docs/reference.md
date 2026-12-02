@@ -99,7 +99,7 @@ lock is written, or confirmed if the same one is there; a different one for that
 refused. Exit status: 0 when every entry `Succeeded` or was `Reused` and no lock was
 refused, 1 otherwise, 2 when the entries could not be evaluated or the options are wrong.
 
-### `provable gate [--flake DIR] [--state DIR] [--cache DIR] [--rev COMMIT] [--binary-cache URL] [--public-key KEY ...] TARGET`
+### `provable gate [--flake DIR] [--state DIR] [--cache DIR] [--rev COMMIT] [--binary-cache URL] [--public-key KEY ...] [--channel-key FILE] TARGET`
 
 Judges whether a commit meets a target, from evidence alone: it evaluates the flake at the
 commit and runs and builds nothing.
@@ -110,6 +110,7 @@ commit and runs and builds nothing.
 | `--state DIR` | `<flake>/.provable` | Where passes are read and admissions and locks written. |
 | `--rev COMMIT` | the repository's HEAD | The commit to judge. |
 | `--cache DIR` | as for `check` | Where the roots that hold a channel's offers are. |
+| `--channel-key FILE` | `PROVABLE_CHANNEL_KEY` | An SSH secret key without a passphrase (`ssh-keygen -t ed25519 -N "" -f FILE`) that signs the channel's commit when it moves, as Git signs a commit with an SSH key. Required when the target lists `channelKeys`, and then one of them. |
 | `--binary-cache URL`, `--public-key KEY` | as declared | As for `build`: the cache the required builds are looked for in, and the keys they must be signed by. |
 | `TARGET` | | A name in `provable.targets`. |
 
@@ -136,7 +137,9 @@ push <remote> <commit>:refs/provable/channel/<TARGET>`, never forced, with Git's
 credentials) and moves the repository's ref only once the push succeeded, so the
 repository's ref never names what the remote lacks; a channel that already names the
 commit is pushed again, which does nothing when the remote has it. A push that fails
-leaves the channel where it was: gate the commit again. The ref is
+leaves the channel where it was: gate the commit again. With a channel key
+(`--channel-key`), the channel's commit is signed with it; a channel that already names the
+commit but is not signed by that key is published again, signed. The ref is
 no branch, so no push or branch listing carries it. Its tree is `channel.json` (the commit
 and, for each system and offer, the store path and what names it: `of` is `check`, with the
 check, the hash of the path's archive and the pass, or `build`, with the build entry, its
@@ -154,7 +157,7 @@ newest admitted commit by updating that input.
 Exit status: 0 admitted, 1 refused or the channel could not be published, 2 when the commit
 could not be judged (not a Git repository, an unknown target, an evaluation error).
 
-### `provable admit [--flake DIR] [--state DIR] [--cache DIR] [--cache-budget SIZE] [--cache-slot-limit SIZE] [--binary-cache URL] [--public-key KEY ...] [--signing-key FILE] TARGET`
+### `provable admit [--flake DIR] [--state DIR] [--cache DIR] [--cache-budget SIZE] [--cache-slot-limit SIZE] [--binary-cache URL] [--public-key KEY ...] [--signing-key FILE] [--channel-key FILE] TARGET`
 
 Takes the repository's HEAD to a target in one step: what `check`, `build` and `gate` do,
 in that order, with their options, their records and their output.
@@ -220,10 +223,11 @@ environment.
 |---|---|
 | `PROVABLE_SHELL` | The shell this session loaded, as `provable shell-env` wrote it: `<store path> <flake directory>#<attribute>`. `check` and `run` warn when that attribute now evaluates to another path. Unset or malformed: no warning. |
 | `PROVABLE_BINARY_CACHE` | This machine's binary cache for `build` and `gate` when `--binary-cache` is not given: a Nix store URL, over the flake's `provable.binaryCache.url`. It may carry the signing key as Nix store URLs do, `file:///path/to/cache?secret-key=/path/to/key.sec`: that key signs what `build` pushes, and its public key (derived by Nix) is one to read back with. The key's path is never recorded. Unset or empty: none. |
+| `PROVABLE_CHANNEL_KEY` | The SSH secret key that signs the channels `gate` and `admit` move, when `--channel-key` is not given. A key belongs to a machine, so no flake attribute names it. Unset or empty: none. |
 | `XDG_CACHE_HOME` | The cache folder's parent, when set and not empty. |
 | `HOME` | The cache folder's parent (`$HOME/.cache`) when `XDG_CACHE_HOME` is not set. `provable deploy` keeps its state under `$HOME/.local/state/provable-deploy`. |
 | `TMPDIR` | Where scratch folders are made (`provable-<run>/<check>`, `provable-run-<time>-<pid>/<check>`). `/tmp` when unset. |
-| `PATH` | Only to find `nix`, and `git` to publish a channel and, for `provable deploy wait --commit`, to order commits. |
+| `PATH` | Only to find `nix`, `git` to publish a channel, `ssh-keygen` (which Git runs) to sign one, and, for `provable deploy wait --commit`, to order commits. |
 
 ### Set for a check's command
 
@@ -300,6 +304,7 @@ not starting with `.`:
 | `provable.targets.<name>.builds.<system>` | no | Build entries the binary cache must hold for the commit, on that system. |
 | `provable.targets.<name>.channel.<system>` | no | What the target's channel offers on that system: an attribute set of an offer's name and what it is. `"<check>"` is the outputs of a check, for example `{ app = "release"; }`: the check is one the target requires there, and declares `outputs`. `{ build = "<entry>"; }` is the output `out` of a build entry, for example `{ tool = { build = "tool"; }; }`: the entry is one the target requires there. See `provable gate`. |
 | `provable.targets.<name>.channelRemote` | no | A Git remote of the gating checkout, by name (`"origin"`) or URL, that the channel's ref is pushed to before it moves. Consumers may then fetch the channel from there (`git+https://host/owner/repository?ref=refs/provable/channel/<name>`). Only the ref and the channel's own commits are pushed, no branch; the offers' store paths are not, so the channel still installs only where they are. |
+| `provable.targets.<name>.channelKeys` | no | SSH public keys (`ssh-ed25519 AAAA…`, a comment after it is ignored). With any, the gate signs the channel's commit with one of them (`--channel-key`) or does not publish it, so a channel is never moved unsigned by a run that forgot the key. A consumer pins the same keys (`provable.follow.<name>.signedBy`). |
 
 ### Sessions
 
@@ -370,6 +375,7 @@ channel, and a command that puts it into place everywhere it runs (its places), 
 | `provable.flake.homeConfiguration` | | The name under `homeConfigurations` to activate. |
 | `provable.follow.<name>.repository` | `null` | The repository on this machine whose gate publishes the channel: its main checkout, not a worktree. A move of its channel starts the follower at once. `null`: the channel is published elsewhere, and the follower asks the input's source instead. A deployment needs it. |
 | `provable.follow.<name>.interval` | `300` | Seconds between runs of the follower when there is no `repository`. |
+| `provable.follow.<name>.signedBy` | `[ ]` | SSH public keys, one of which must have signed the channel's commit for it to be followed (`git verify-commit` with only these as allowed signers). Empty: any commit the ref names is followed. |
 | `provable.follow.<name>.target` | `main` | The target whose channel to follow. |
 | `provable.follow.<name>.input` | `<name>` | The flake input that names the channel: `git+file://<repository>?ref=refs/provable/channel/<target>`, or the same ref wherever the gate pushes it (`channelRemote`), for example `git+https://host/owner/repository?ref=…`. A private remote needs Git credentials for the follower's question and Nix's fetch (a credential helper, or Nix's `access-tokens`). |
 | `provable.follow.<name>.deploy` | `null` | A deployment of what the channel offers (see Deployments, below). |
@@ -381,7 +387,9 @@ repository's `.git/refs/provable/channel` folder changes (without a `repository`
 
 1. reads the channel's commit, from the repository's ref or, without a `repository`, by
    asking the source the lock file names for the input (`git ls-remote`); with none, or
-   with the one it last switched to, it stops;
+   with the one it last switched to, it stops. With `signedBy`, it stops, saying so,
+   unless that commit is signed by one of those keys; without a `repository` it first
+   fetches the commit into `~/.local/state/provable-follow/<name>.git` to look at it;
 2. when the lock file names another commit: stops unless the checkout is on its branch
    with the lock file and the index clean, then runs `nix flake update --refresh <input>`
    and commits `flake.lock` alone. When the input then does not name the channel's commit

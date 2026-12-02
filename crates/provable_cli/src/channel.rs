@@ -152,6 +152,8 @@ pub enum Published {
         released: Vec<Released>,
         /// The remote the ref was pushed to, when the target names one.
         pushed: Option<String>,
+        /// The public key the channel's commit is signed with, when a key was given.
+        signed: Option<String>,
     },
     /// The channel already named this commit and these offers.
     Unchanged {
@@ -279,6 +281,60 @@ pub fn root(cache: &Path, repository: &str, target: &str) -> PathBuf {
         .join(format!("channel-{target}-{}", digest(repository)))
 }
 
+/// How a channel is published beyond the repository's own ref.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Publication<'a> {
+    /// The Git remote, by name or URL, the ref is pushed to first.
+    pub remote: Option<&'a str>,
+    /// The SSH secret key that signs the channel's commit.
+    pub key: Option<&'a Path>,
+    /// The public keys the target says its channel is signed by: with any, the commit is
+    /// signed by one of them or not published.
+    pub keys: &'a [String],
+}
+
+/// The type and key of an SSH public key line, without its comment.
+fn bare(public: &str) -> String {
+    public.split_whitespace().take(2).collect::<Vec<_>>().join(" ")
+}
+
+/// The public key of the SSH secret key in `key`, as `<type> <base64>`.
+pub fn public_of(key: &Path) -> Result<String, String> {
+    let output = Command::new("ssh-keygen")
+        .arg("-y")
+        .arg("-f")
+        .arg(key)
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| format!("ssh-keygen: {e}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "{} is not an SSH secret key ssh-keygen can read without a passphrase: {}",
+            key.display(),
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    Ok(bare(&String::from_utf8_lossy(&output.stdout)))
+}
+
+/// Whether `commit` in `repository` is signed by one of the SSH public keys `keys`: Git's
+/// own check (`git verify-commit`), with those keys as the only allowed signers.
+pub fn signed_by(repository: &Path, commit: &str, keys: &[String]) -> Result<bool, String> {
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let next = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let signers = std::env::temp_dir().join(format!("provable-signers-{}-{next}", std::process::id()));
+    let lines: String = keys.iter().map(|key| format!("provable {}\n", bare(key))).collect();
+    fs::write(&signers, lines).map_err(|e| format!("{}: {e}", signers.display()))?;
+    let allowed = format!("gpg.ssh.allowedSignersFile={}", signers.display());
+    let verified = git(
+        repository,
+        &["-c", "gpg.format=ssh", "-c", &allowed, "verify-commit", commit],
+        None,
+    );
+    let _ = fs::remove_file(&signers);
+    Ok(verified.is_ok())
+}
+
 /// Push the channel's commit `at` to `reference` of `remote` (a remote's name or a URL),
 /// never forced: a remote whose ref is not an ancestor of `at` refuses it.
 fn push(flake: &Path, remote: &str, at: &str, reference: &str) -> Result<(), String> {
@@ -296,18 +352,47 @@ fn push(flake: &Path, remote: &str, at: &str, reference: &str) -> Result<(), Str
 /// what follows the remote's ref is woken by this one, so this one never names what the
 /// remote does not yet have. A channel that already names the commit is pushed again, which
 /// does nothing when the remote has it.
+///
+/// With a key, the channel's commit is signed with it, as Git signs a commit with an SSH key:
+/// what follows the channel can then require that signature, whoever can write the ref. A
+/// channel that names the commit already but is not signed by the key is published again,
+/// signed.
 pub fn publish(
     nix: &dyn Nix,
     flake: &Path,
     cache: &Path,
     channel: &Channel,
     message: &str,
-    remote: Option<&str>,
+    to: &Publication,
 ) -> Result<Published, String> {
+    let remote = to.remote;
     let reference = reference(&channel.target);
+    let signing = match to.key {
+        None if to.keys.is_empty() => None,
+        None => {
+            return Err(format!(
+                "{reference} is signed (the target's channelKeys) and no key was given: --channel-key FILE or PROVABLE_CHANNEL_KEY"
+            ));
+        }
+        Some(key) => {
+            let key = key.canonicalize().map_err(|e| format!("{}: {e}", key.display()))?;
+            let public = public_of(&key)?;
+            if !to.keys.is_empty() && !to.keys.iter().any(|listed| bare(listed) == public) {
+                return Err(format!(
+                    "{} ({public}) is not one of the target's channelKeys, so it does not sign {reference}",
+                    key.display()
+                ));
+            }
+            Some((key, public))
+        }
+    };
     let before = current(flake, &channel.target)?;
     if let Some((at, named)) = &before {
-        if named == channel {
+        let signed = match &signing {
+            Some((_, public)) => signed_by(flake, at, std::slice::from_ref(public))?,
+            None => true,
+        };
+        if named == channel && signed {
             if let Some(remote) = remote {
                 push(flake, remote, at, &reference)?;
             }
@@ -339,7 +424,17 @@ pub fn publish(
         blob(FLAKE.as_bytes())?
     );
     let tree = git(flake, &["mktree"], Some(tree.as_bytes()))?;
-    let mut commit = vec!["commit-tree", tree.as_str(), "-m", message];
+    let signer = signing
+        .as_ref()
+        .map(|(key, _)| format!("user.signingkey={}", key.display()));
+    let mut commit = vec![];
+    if let Some(signer) = &signer {
+        commit.extend(["-c", "gpg.format=ssh", "-c", signer.as_str()]);
+    }
+    commit.extend(["commit-tree", tree.as_str(), "-m", message]);
+    if signer.is_some() {
+        commit.push("-S");
+    }
     if let Some((at, _)) = &before {
         commit.extend(["-p", at.as_str()]);
     }
@@ -370,6 +465,7 @@ pub fn publish(
         before: before.map(|(at, _)| at),
         released,
         pushed: remote.map(str::to_owned),
+        signed: signing.map(|(_, public)| public),
     })
 }
 

@@ -20,94 +20,122 @@
   target ? "main",
   # The consumer flake's input that names the channel.
   input ? name,
+  # SSH public keys, one of which must have signed the channel's commit for it to be
+  # followed; none: any commit the ref names is.
+  signedBy ? [ ],
 }:
 pkgs.writeShellScriptBin "provable-follow-${name}" ''
-  set -euo pipefail
-  # Its own tools first; `nix` from the caller's PATH or the machine's default profile.
-  export PATH="${
-    lib.makeBinPath [
-      pkgs.coreutils
-      pkgs.flock
-      pkgs.gitMinimal
-      pkgs.jq
-    ]
-  }:$PATH:/nix/var/nix/profiles/default/bin"
-  flake=${lib.escapeShellArg flake}
-  branch=${lib.escapeShellArg branch}
-  configuration=${lib.escapeShellArg homeConfiguration}
-  repository=${lib.escapeShellArg (if repository == null then "" else repository)}
-  input=${lib.escapeShellArg input}
-  ref=${lib.escapeShellArg "refs/provable/channel/${target}"}
-  state="$HOME/.local/state/provable-follow"
-  mkdir -p "$state"
-  # One follower at a time on this machine: two channels that move together take turns, so
-  # neither reads a lock file the other is moving nor switches under the other's switch.
-  exec 9>"$state/lock"
-  flock 9
-  say() { echo "$(date '+%F %T') provable-follow-${name}: $*"; }
-  # Why it would not follow, or failed to, for `provable deploy wait`; gone once it follows.
-  refuse() {
-    say "$1"
-    echo "$1" > "$state/${name}.refused"
-    exit 0
-  }
-  trap 'status=$?; if (( status != 0 )); then
-    echo "following failed (exit $status); see ~/Library/Logs/provable-follow-${name}.log" > "$state/${name}.refused"
-  fi' EXIT
-  nix() { command nix --extra-experimental-features "nix-command flakes" "$@"; }
-
-  # The channel's commit now; nothing to do without one, or when it is the one last
-  # switched to.
-  cd "$flake"
-  lock() { jq -r --arg i "$input" ".nodes[.nodes.root.inputs[\$i]].locked.$1 // empty" flake.lock; }
-  if [[ -n "$repository" ]]; then
-    new=$(git -C "$repository" rev-parse --verify --quiet "$ref^{commit}") || {
-      say "no $ref in $repository yet"
+    set -euo pipefail
+    # Its own tools first; `nix` from the caller's PATH or the machine's default profile.
+    export PATH="${
+      lib.makeBinPath [
+        pkgs.coreutils
+        pkgs.flock
+        pkgs.gitMinimal
+        pkgs.jq
+        # Git checks a commit's SSH signature with ssh-keygen.
+        pkgs.openssh
+      ]
+    }:$PATH:/nix/var/nix/profiles/default/bin"
+    flake=${lib.escapeShellArg flake}
+    branch=${lib.escapeShellArg branch}
+    configuration=${lib.escapeShellArg homeConfiguration}
+    repository=${lib.escapeShellArg (if repository == null then "" else repository)}
+    input=${lib.escapeShellArg input}
+    ref=${lib.escapeShellArg "refs/provable/channel/${target}"}
+    state="$HOME/.local/state/provable-follow"
+    mkdir -p "$state"
+    # One follower at a time on this machine: two channels that move together take turns, so
+    # neither reads a lock file the other is moving nor switches under the other's switch.
+    exec 9>"$state/lock"
+    flock 9
+    say() { echo "$(date '+%F %T') provable-follow-${name}: $*"; }
+    # Why it would not follow, or failed to, for `provable deploy wait`; gone once it follows.
+    refuse() {
+      say "$1"
+      echo "$1" > "$state/${name}.refused"
       exit 0
     }
-  else
-    # The input's own source says what the channel names: Git asks it, with Git's credentials.
-    source=$(lock url)
-    if [[ -z "$source" ]]; then
-      refuse "the input $input is not locked to a Git source; lock it once (nix flake lock) so its channel can be asked"
-    fi
-    new=$(git ls-remote "$source" "$ref" | cut -f1)
-    if [[ -z "$new" ]]; then
-      say "no $ref in $source yet"
-      exit 0
-    fi
-  fi
-  if [[ "$(cat "$state/${name}" 2>/dev/null || true)" == "$new" ]]; then exit 0; fi
+    trap 'status=$?; if (( status != 0 )); then
+      echo "following failed (exit $status); see ~/Library/Logs/provable-follow-${name}.log" > "$state/${name}.refused"
+    fi' EXIT
+    nix() { command nix --extra-experimental-features "nix-command flakes" "$@"; }
 
-  locked=$(lock rev)
-  if [[ "$locked" != "$new" ]]; then
-    # Only the lock file is committed, and only when that leaves the caller's own work
-    # alone: the checkout on its branch, the lock file and the index clean.
-    if [[ "$(git branch --show-current)" != "$branch" ]]; then
-      refuse "$flake is not on $branch; not following"
+    # The channel's commit now; nothing to do without one, or when it is the one last
+    # switched to.
+    cd "$flake"
+    lock() { jq -r --arg i "$input" ".nodes[.nodes.root.inputs[\$i]].locked.$1 // empty" flake.lock; }
+    if [[ -n "$repository" ]]; then
+      new=$(git -C "$repository" rev-parse --verify --quiet "$ref^{commit}") || {
+        say "no $ref in $repository yet"
+        exit 0
+      }
+    else
+      # The input's own source says what the channel names: Git asks it, with Git's credentials.
+      source=$(lock url)
+      if [[ -z "$source" ]]; then
+        refuse "the input $input is not locked to a Git source; lock it once (nix flake lock) so its channel can be asked"
+      fi
+      new=$(git ls-remote "$source" "$ref" | cut -f1)
+      if [[ -z "$new" ]]; then
+        say "no $ref in $source yet"
+        exit 0
+      fi
     fi
-    if ! git diff --quiet -- flake.lock || ! git diff --cached --quiet; then
-      refuse "flake.lock or the index has uncommitted changes; not following"
-    fi
-    say "moving $input to $new"
-    # Fetched now, not from what Nix remembers of the ref.
-    nix flake update --refresh "$input"
-    if [[ "$(lock rev)" != "$new" ]]; then
-      got=$(lock rev)
-      git checkout --quiet -- flake.lock
-      refuse "$ref names $new, but the input $input fetches $got from $(lock url): the channel is not pushed there (provable.targets.<name>.channelRemote)"
-    fi
-    git commit --quiet -m "Follow ${name}'s provable channel to ''${new:0:12}" -- flake.lock
-  fi
+    if [[ "$(cat "$state/${name}" 2>/dev/null || true)" == "$new" ]]; then exit 0; fi
+  ${lib.optionalString (signedBy != [ ]) ''
 
-  # The committed configuration, never the working tree.
-  commit=$(git rev-parse HEAD)
-  say "switching to $commit"
-  generation=$(nix build --no-link --print-out-paths \
-    "git+file://$flake?rev=$commit#homeConfigurations.\"$configuration\".activationPackage")
-  # Without the lock's descriptor: whatever the activation leaves running must not hold it.
-  "$generation/activate" 9>&-
-  echo "$new" > "$state/${name}"
-  rm -f "$state/${name}.refused"
-  say "done"
+    # Only a commit signed by a key this configuration names is followed, whoever moved the
+    # ref. Without the publisher's repository here, the commit is fetched to be looked at.
+    signers=${
+      pkgs.writeText "provable-follow-${name}-signers" (
+        lib.concatMapStrings (key: "provable ${key}\n") signedBy
+      )
+    }
+    if [[ -n "$repository" ]]; then
+      holding=$repository
+    else
+      holding="$state/${name}.git"
+      [[ -d "$holding" ]] || git init --quiet --bare "$holding"
+      git -C "$holding" fetch --quiet "$source" "+$ref:$ref"
+      if [[ "$(git -C "$holding" rev-parse "$ref")" != "$new" ]]; then
+        say "$ref moved while it was being read; next time"
+        exit 0
+      fi
+    fi
+    if ! git -C "$holding" -c gpg.format=ssh -c gpg.ssh.allowedSignersFile="$signers" verify-commit "$new" 2>/dev/null; then
+      refuse "$ref names $new, which is not signed by a key this configuration names (signedBy); not following"
+    fi
+  ''}
+    locked=$(lock rev)
+    if [[ "$locked" != "$new" ]]; then
+      # Only the lock file is committed, and only when that leaves the caller's own work
+      # alone: the checkout on its branch, the lock file and the index clean.
+      if [[ "$(git branch --show-current)" != "$branch" ]]; then
+        refuse "$flake is not on $branch; not following"
+      fi
+      if ! git diff --quiet -- flake.lock || ! git diff --cached --quiet; then
+        refuse "flake.lock or the index has uncommitted changes; not following"
+      fi
+      say "moving $input to $new"
+      # Fetched now, not from what Nix remembers of the ref.
+      nix flake update --refresh "$input"
+      if [[ "$(lock rev)" != "$new" ]]; then
+        got=$(lock rev)
+        git checkout --quiet -- flake.lock
+        refuse "$ref names $new, but the input $input fetches $got from $(lock url): the channel is not pushed there (provable.targets.<name>.channelRemote)"
+      fi
+      git commit --quiet -m "Follow ${name}'s provable channel to ''${new:0:12}" -- flake.lock
+    fi
+
+    # The committed configuration, never the working tree.
+    commit=$(git rev-parse HEAD)
+    say "switching to $commit"
+    generation=$(nix build --no-link --print-out-paths \
+      "git+file://$flake?rev=$commit#homeConfigurations.\"$configuration\".activationPackage")
+    # Without the lock's descriptor: whatever the activation leaves running must not hold it.
+    "$generation/activate" 9>&-
+    echo "$new" > "$state/${name}"
+    rm -f "$state/${name}.refused"
+    say "done"
 ''

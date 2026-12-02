@@ -152,6 +152,8 @@
             # On macOS the shell points DEVELOPER_DIR at Nix's SDK, where the system's
             # /usr/bin/git shim finds no git.
             pkgs.gitMinimal
+            # Git signs and checks a channel's commit with ssh-keygen.
+            pkgs.openssh
           ];
           # provable's tests build a fixture flake's shell from the same nixpkgs.
           PROVABLE_TEST_NIXPKGS = "${nixpkgs}";

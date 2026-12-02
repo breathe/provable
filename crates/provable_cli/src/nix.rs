@@ -280,6 +280,10 @@ pub struct Target {
     /// The Git remote, by name or URL, the channel's ref is pushed to when it moves.
     #[serde(default, rename = "channelRemote")]
     pub channel_remote: Option<String>,
+    /// The SSH public keys the channel's commits are signed by: with any, the gate signs
+    /// with one of them or does not publish.
+    #[serde(default, rename = "channelKeys")]
+    pub channel_keys: Vec<String>,
 }
 
 /// What a channel's offer is declared as: `"<check>"`, the outputs of a check, or

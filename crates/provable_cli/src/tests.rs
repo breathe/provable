@@ -1460,7 +1460,8 @@ fn the_reference_names_every_option_variable_and_attribute() {
             "provable.targets.<name>.checks.<system>",
             "provable.targets.<name>.builds.<system>",
             "provable.targets.<name>.channel.<system>",
-            "provable.targets.<name>.channelRemote"
+            "provable.targets.<name>.channelRemote",
+            "provable.targets.<name>.channelKeys"
         ]
     );
     assert!(nix.contains("rename = \"channelRemote\""));
@@ -1953,6 +1954,7 @@ fn the_gate_admits_a_commit_on_evidence_alone() {
         commit: None,
         cache: Default::default(),
         cache_root: PathBuf::from("/nonexistent/provable-cache"),
+        channel_key: None,
     };
     let why = |report: &crate::gate::GateReport, name: &str| {
         let r = report.admission.requirements.iter().find(|r| r.name == name).unwrap();
@@ -2060,6 +2062,7 @@ fn admit_checks_builds_and_gates_in_one_step() {
         cache: no_cache(),
         binary_cache: Default::default(),
         signing_key: Some(key),
+        channel_key: None,
         interrupted: Default::default(),
     };
     let run = || {
@@ -2221,6 +2224,7 @@ fn real_nix_gate_admits_a_commit_from_work_done_before_it() {
         commit: None,
         cache: Default::default(),
         cache_root: PathBuf::from("/nonexistent/provable-cache"),
+        channel_key: None,
     };
     let admitted = gate(&NixCli, &options).unwrap();
     assert_eq!(admitted.admission.commit, head);
@@ -2525,6 +2529,7 @@ fn a_binary_cache_given_for_a_run_stands_over_the_flakes() {
         commit: None,
         cache: Default::default(),
         cache_root: PathBuf::from("/nonexistent/provable-cache"),
+        channel_key: None,
     };
     let refused = gate(&nix, &judged).unwrap();
     assert!(!refused.admission.admitted);
@@ -2780,6 +2785,7 @@ fn real_nix_a_project_from_the_template_is_checked_and_admitted() {
             commit: None,
             cache: Default::default(),
             cache_root: PathBuf::from("/nonexistent/provable-cache"),
+            channel_key: None,
         },
     )
     .unwrap();
@@ -3490,6 +3496,7 @@ fn a_check_consumes_another_checks_outputs_and_runs_again_only_when_they_differ(
         commit: None,
         cache: Default::default(),
         cache_root: PathBuf::from("/nonexistent/provable-cache"),
+        channel_key: None,
     };
     let realised = nix.realised.borrow().len();
     let admitted = gate(&nix, &gate_options).unwrap();
@@ -3884,6 +3891,7 @@ fn a_family_is_one_step_for_each_item_and_each_runs_again_only_when_its_item_dif
         commit: None,
         cache: Default::default(),
         cache_root: PathBuf::from("/nonexistent/provable-cache"),
+        channel_key: None,
     };
     let realised = nix.realised.borrow().len();
     let admitted = gate(&nix, &gate_options).unwrap();
@@ -4460,6 +4468,7 @@ fn generated_content_must_be_what_is_committed_and_update_writes_it() {
         commit: None,
         cache: Default::default(),
         cache_root: PathBuf::from("/nonexistent/provable-cache"),
+        channel_key: None,
     };
     assert!(gate(&nix, &gate_options).unwrap().admission.admitted);
 
@@ -4978,6 +4987,7 @@ fn an_admitted_commit_moves_the_targets_channel_forward() {
                 commit: Some(commit.into()),
                 cache: Default::default(),
                 cache_root: cache.path().into(),
+                channel_key: None,
             },
         )
         .unwrap()
@@ -5172,6 +5182,7 @@ fn a_channel_offers_a_build_entry_the_target_requires() {
                 commit: Some(ids[0].clone()),
                 cache: Default::default(),
                 cache_root: cache.path().into(),
+                channel_key: None,
             },
         )
         .unwrap()
@@ -5270,6 +5281,7 @@ fn a_channel_offers_another_systems_build_entry_from_the_cache() {
                 commit: Some(ids[0].clone()),
                 cache: Default::default(),
                 cache_root: cache.path().into(),
+                channel_key: None,
             },
         )
         .unwrap()
@@ -5349,7 +5361,15 @@ fn a_channel_published_with_the_earlier_record_is_read_and_moved() {
         .into(),
     };
     let nix = FakeNix::new(store.path(), vec![]);
-    let published = publish(&nix, repo.path(), cache.path(), &channel, "main at two", None).unwrap();
+    let published = publish(
+        &nix,
+        repo.path(),
+        cache.path(),
+        &channel,
+        "main at two",
+        &Default::default(),
+    )
+    .unwrap();
     assert!(
         matches!(&published, Published::Moved { before: Some(before), .. } if *before == at),
         "{published:?}"
@@ -5403,6 +5423,7 @@ fn the_gate_pushes_the_channel_to_its_remote_before_moving_it() {
                 commit: Some(ids[0].clone()),
                 cache: Default::default(),
                 cache_root: cache.path().into(),
+                channel_key: None,
             },
         )
         .unwrap()
@@ -5452,6 +5473,120 @@ fn the_gate_pushes_the_channel_to_its_remote_before_moving_it() {
         report.channel
     );
     assert_eq!(named(&remote), *at);
+}
+
+/// A fresh SSH key pair without a passphrase in `dir`, named `name`: the secret key's path
+/// and the public key as `<type> <base64>`.
+fn ssh_key(dir: &Path, name: &str) -> (PathBuf, String) {
+    let key = dir.join(name);
+    run_in(
+        dir,
+        "ssh-keygen",
+        &["-q", "-t", "ed25519", "-N", "", "-C", "", "-f", key.to_str().unwrap()],
+    );
+    let public = crate::channel::public_of(&key).unwrap();
+    (key, public)
+}
+
+/// A target may list the keys its channel is signed by. The gate then signs the channel's
+/// commit with one of them or does not publish; a channel published before, unsigned, is
+/// published again, signed; and Git itself tells whose signature a commit has.
+#[test]
+fn the_gate_signs_the_channel_with_one_of_the_targets_keys() {
+    use crate::channel::{Published, signed_by};
+    use crate::gate::{GateOptions, gate};
+    use crate::nix::{Offered, Target};
+    let store = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    let repo = tempfile::tempdir().unwrap();
+    let keys = tempfile::tempdir().unwrap();
+    let (key, public) = ssh_key(keys.path(), "channel");
+    let (other, other_public) = ssh_key(keys.path(), "other");
+    let ids = commits(repo.path(), &["one"]);
+    let nix = FakeNix::new(store.path(), vec![]);
+    let out = store.path().join("tool-out").display().to_string();
+    fs::create_dir(&out).unwrap();
+    nix.cached.borrow_mut().insert(out.clone());
+    let tool = crate::nix::Entry {
+        outputs: [("out".to_owned(), out)].into(),
+        ..entry("tool", false)
+    };
+    *nix.builds.borrow_mut() = Some(builds(Some(&ids[0]), vec![tool]));
+    let target = |keys: &[&String]| Target {
+        builds: [("test-system".to_owned(), vec!["tool".to_owned()])].into(),
+        channel: [(
+            "test-system".to_owned(),
+            [("tool".to_owned(), Offered::Build { build: "tool".into() })].into(),
+        )]
+        .into(),
+        // As a public key file has it, with a comment.
+        channel_keys: keys.iter().map(|key| format!("{key} someone@somewhere")).collect(),
+        ..Default::default()
+    };
+    let gated = |keys: &[&String], with: Option<&Path>| {
+        nix.targets.borrow_mut().insert("main".into(), target(keys));
+        gate(
+            &nix,
+            &GateOptions {
+                flake: repo.path().into(),
+                state: state.path().into(),
+                target: "main".into(),
+                commit: Some(ids[0].clone()),
+                cache: Default::default(),
+                cache_root: cache.path().into(),
+                channel_key: with.map(Path::to_path_buf),
+            },
+        )
+        .unwrap()
+    };
+    let tip = || {
+        run_in(repo.path(), "git", &["rev-parse", "refs/provable/channel/main"])
+            .trim()
+            .to_owned()
+    };
+
+    // Published without a key, as before: no signature.
+    let report = gated(&[], None);
+    assert!(
+        matches!(&report.channel, Some(Ok(Published::Moved { signed: None, .. }))),
+        "{:#?}",
+        report.channel
+    );
+    let unsigned = tip();
+    assert!(!signed_by(repo.path(), &unsigned, std::slice::from_ref(&public)).unwrap());
+
+    // The target now lists a key: no key given, or another's, publishes nothing.
+    let report = gated(&[&public], None);
+    assert!(report.admission.admitted);
+    let Some(Err(why)) = &report.channel else {
+        panic!("{:#?}", report.channel)
+    };
+    assert!(why.contains("--channel-key"), "{why}");
+    let Some(Err(why)) = &gated(&[&public], Some(&other)).channel else {
+        panic!("another's key signed")
+    };
+    assert!(why.contains("is not one of the target's channelKeys"), "{why}");
+    assert_eq!(tip(), unsigned);
+
+    // The listed key: the same record is published again, signed, after the unsigned one.
+    let report = gated(&[&public], Some(&key));
+    let Some(Ok(Published::Moved { at, before, signed, .. })) = &report.channel else {
+        panic!("{:#?}", report.channel)
+    };
+    assert_eq!(
+        (before.as_deref(), signed.as_deref()),
+        (Some(unsigned.as_str()), Some(public.as_str()))
+    );
+    assert_eq!(tip(), *at);
+    assert!(signed_by(repo.path(), at, std::slice::from_ref(&public)).unwrap());
+    assert!(!signed_by(repo.path(), at, std::slice::from_ref(&other_public)).unwrap());
+    // Signed already: the same gate changes nothing.
+    assert!(matches!(
+        gated(&[&public], Some(&key)).channel,
+        Some(Ok(Published::Unchanged { .. }))
+    ));
+    assert_eq!(tip(), *at);
 }
 
 /// One more empty commit on the current branch of `repo`, and its id.
@@ -5512,7 +5647,15 @@ fn real_nix_a_channels_offer_is_the_admitted_store_path() {
         )]
         .into(),
     };
-    let published = publish(&NixCli, repo.path(), cache.path(), &channel, "main at one", None).unwrap();
+    let published = publish(
+        &NixCli,
+        repo.path(),
+        cache.path(),
+        &channel,
+        "main at one",
+        &Default::default(),
+    )
+    .unwrap();
     assert!(matches!(published, Published::Moved { .. }), "{published:?}");
 
     let reference = format!(
@@ -5593,7 +5736,15 @@ fn real_nix_a_channels_build_offer_is_the_store_path_by_name() {
         )]
         .into(),
     };
-    let published = publish(&NixCli, repo.path(), cache.path(), &channel, "main at one", None).unwrap();
+    let published = publish(
+        &NixCli,
+        repo.path(),
+        cache.path(),
+        &channel,
+        "main at one",
+        &Default::default(),
+    )
+    .unwrap();
     assert!(matches!(published, Published::Moved { .. }), "{published:?}");
 
     let reference = format!(
@@ -5707,7 +5858,15 @@ fn real_nix_a_follower_moves_a_consumer_to_the_channels_commit() {
             )]
             .into(),
         };
-        publish(&NixCli, &publisher_dir, cache.path(), &channel, "published", None).unwrap();
+        publish(
+            &NixCli,
+            &publisher_dir,
+            cache.path(),
+            &channel,
+            "published",
+            &Default::default(),
+        )
+        .unwrap();
         stored.push(path);
     };
     offer(&ids[0], "first");
@@ -5928,6 +6087,62 @@ fn real_nix_a_follower_moves_a_consumer_to_the_channels_commit() {
         channel_commit()
     );
     assert!(!home.path().join(".local/state/provable-follow/app.refused").exists());
+
+    // A follower told who signs the channel follows only a commit with that signature:
+    // here with no repository, so it fetches the commit to look at it.
+    let keys = tempfile::tempdir().unwrap();
+    let (key, public) = ssh_key(keys.path(), "channel");
+    let requiring = run_in(
+        &consumer_dir,
+        "nix",
+        &[
+            "--extra-experimental-features",
+            "nix-command flakes",
+            "build",
+            "--impure",
+            "--no-link",
+            "--print-out-paths",
+            "--expr",
+            &expression.replace(
+                &format!("repository = \"{}\";", publisher_dir.display()),
+                &format!("signedBy = [ \"{public} someone@somewhere\" ];"),
+            ),
+        ],
+    );
+    let require = || {
+        let output = std::process::Command::new(Path::new(requiring.trim()).join("bin/provable-follow-app"))
+            .env("HOME", home.path())
+            .env("GIT_AUTHOR_NAME", "test")
+            .env("GIT_AUTHOR_EMAIL", "test@example.invalid")
+            .env("GIT_COMMITTER_NAME", "test")
+            .env("GIT_COMMITTER_EMAIL", "test@example.invalid")
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        )
+    };
+    let refusal = home.path().join(".local/state/provable-follow/app.refused");
+    offer(&ids[1], "fourth");
+    let said = require();
+    assert!(said.contains("not signed by a key this configuration names"), "{said}");
+    assert!(fs::read_to_string(&refusal).unwrap().contains("signedBy"));
+    assert_eq!(activated(), format!("third {}", std::process::id()));
+    assert_eq!(git(&["status", "--porcelain"]), "");
+    // The same offer, published again with the key: followed.
+    let (_, named) = crate::channel::current(&publisher_dir, "main").unwrap().unwrap();
+    let signing = crate::channel::Publication {
+        key: Some(&key),
+        ..Default::default()
+    };
+    publish(&NixCli, &publisher_dir, cache.path(), &named, "signed", &signing).unwrap();
+    let said = require();
+    assert!(said.contains("moving app to"), "{said}");
+    assert_eq!(activated(), format!("fourth {}", std::process::id()));
+    assert!(!refusal.exists());
 
     // Leave nothing in the store: the channel's roots go, then what they held.
     fs::remove_dir_all(cache.path().join("roots")).unwrap();
