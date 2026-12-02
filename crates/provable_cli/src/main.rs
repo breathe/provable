@@ -482,14 +482,20 @@ fn main() -> ExitCode {
                     }
                 }
                 println!("record: {}", options.state.join(report.record.as_str()).display());
+                let to = |pushed: &Option<String>| match pushed {
+                    Some(remote) => format!(", pushed to {remote}"),
+                    None => String::new(),
+                };
                 let published = match &report.channel {
                     None => true,
-                    Some(Ok(Published::Moved { reference, at, .. })) => {
-                        println!("channel: {reference} now names this commit ({at})");
+                    Some(Ok(Published::Moved {
+                        reference, at, pushed, ..
+                    })) => {
+                        println!("channel: {reference} now names this commit ({at}){}", to(pushed));
                         true
                     }
-                    Some(Ok(Published::Unchanged { reference, .. })) => {
-                        println!("channel: {reference} already names this commit");
+                    Some(Ok(Published::Unchanged { reference, pushed, .. })) => {
+                        println!("channel: {reference} already names this commit{}", to(pushed));
                         true
                     }
                     Some(Ok(Published::NotAfter { reference, names })) => {

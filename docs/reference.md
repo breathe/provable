@@ -128,7 +128,13 @@ target requires on that system, the binary cache holds it, signed, it has an out
 gated on, and the gate copies nothing; `provable build` leaves the output there when it
 builds it). When the commit is admitted the gate publishes it to the Git ref
 `refs/provable/channel/<TARGET>` of the flake's repository, unless the ref already names it
-or names a commit that this one is not after: the channel moves only forward. The ref is
+or names a commit that this one is not after: the channel moves only forward. When the
+target names a remote (`channelRemote`), the gate first pushes that one ref to it (`git
+push <remote> <commit>:refs/provable/channel/<TARGET>`, never forced, with Git's own
+credentials) and moves the repository's ref only once the push succeeded, so the
+repository's ref never names what the remote lacks; a channel that already names the
+commit is pushed again, which does nothing when the remote has it. A push that fails
+leaves the channel where it was: gate the commit again. The ref is
 no branch, so no push or branch listing carries it. Its tree is `channel.json` (the commit
 and, for each system and offer, the store path and what names it: `of` is `check`, with the
 check, the hash of the path's archive and the pass, or `build`, with the build entry, its
@@ -275,6 +281,7 @@ not starting with `.`:
 | `provable.targets.<name>.checks.<system>` | no | Check names that must have passed at the commit, on that system. A family's name requires every member, listed from its producer's pass; `<check>.<item>` requires one. |
 | `provable.targets.<name>.builds.<system>` | no | Build entries the binary cache must hold for the commit, on that system. |
 | `provable.targets.<name>.channel.<system>` | no | What the target's channel offers on that system: an attribute set of an offer's name and what it is. `"<check>"` is the outputs of a check, for example `{ app = "release"; }`: the check is one the target requires there, and declares `outputs`. `{ build = "<entry>"; }` is the output `out` of a build entry, for example `{ tool = { build = "tool"; }; }`: the entry is one the target requires there. See `provable gate`. |
+| `provable.targets.<name>.channelRemote` | no | A Git remote of the gating checkout, by name (`"origin"`) or URL, that the channel's ref is pushed to before it moves. Consumers may then fetch the channel from there (`git+https://host/owner/repository?ref=refs/provable/channel/<name>`). Only the ref and the channel's own commits are pushed, no branch; the offers' store paths are not, so the channel still installs only where they are. |
 
 ### Sessions
 
@@ -343,20 +350,25 @@ channel, and a command that puts it into place everywhere it runs (its places), 
 | `provable.flake.path` | | The checkout of the flake holding the home configuration, where lock commits go. |
 | `provable.flake.branch` | `main` | The checkout is moved only while it is on this branch. |
 | `provable.flake.homeConfiguration` | | The name under `homeConfigurations` to activate. |
-| `provable.follow.<name>.repository` | | The repository whose gate publishes the channel: its main checkout, not a worktree. |
+| `provable.follow.<name>.repository` | `null` | The repository on this machine whose gate publishes the channel: its main checkout, not a worktree. A move of its channel starts the follower at once. `null`: the channel is published elsewhere, and the follower asks the input's source instead. A deployment needs it. |
+| `provable.follow.<name>.interval` | `300` | Seconds between runs of the follower when there is no `repository`. |
 | `provable.follow.<name>.target` | `main` | The target whose channel to follow. |
-| `provable.follow.<name>.input` | `<name>` | The flake input that names the channel (`git+file://<repository>?ref=refs/provable/channel/<target>`). |
+| `provable.follow.<name>.input` | `<name>` | The flake input that names the channel: `git+file://<repository>?ref=refs/provable/channel/<target>`, or the same ref wherever the gate pushes it (`channelRemote`), for example `git+https://host/owner/repository?ref=…`. A private remote needs Git credentials for the follower's question and Nix's fetch (a credential helper, or Nix's `access-tokens`). |
 | `provable.follow.<name>.deploy` | `null` | A deployment of what the channel offers (see Deployments, below). |
 
 For each followed channel it adds the program `provable-follow-<name>` to the profile and a
 launchd agent of the same name, which runs the program through the profile when the
-repository's `.git/refs/provable/channel` folder changes and when the agent loads. The
-program (`nix/follower.nix`):
+repository's `.git/refs/provable/channel` folder changes (without a `repository`, every
+`interval` seconds) and when the agent loads. The program (`nix/follower.nix`):
 
-1. reads the channel's commit; with none, or with the one it last switched to, it stops;
+1. reads the channel's commit, from the repository's ref or, without a `repository`, by
+   asking the source the lock file names for the input (`git ls-remote`); with none, or
+   with the one it last switched to, it stops;
 2. when the lock file names another commit: stops unless the checkout is on its branch
-   with the lock file and the index clean, then runs `nix flake update <input>` and commits
-   `flake.lock` alone;
+   with the lock file and the index clean, then runs `nix flake update --refresh <input>`
+   and commits `flake.lock` alone. When the input then does not name the channel's commit
+   (the repository's channel is not pushed to where the input fetches from), it restores
+   the lock file and stops, saying so;
 3. builds `homeConfigurations.<name>.activationPackage` of the checkout's committed HEAD,
    never the working tree, and runs its `activate`;
 4. writes the channel's commit to `~/.local/state/provable-follow/<name>`.

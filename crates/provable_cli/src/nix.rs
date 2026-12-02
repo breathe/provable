@@ -268,6 +268,9 @@ pub struct Target {
     /// What the target's channel offers, by system: each offer's name and what it is.
     #[serde(default)]
     pub channel: BTreeMap<String, BTreeMap<String, Offered>>,
+    /// The Git remote, by name or URL, the channel's ref is pushed to when it moves.
+    #[serde(default, rename = "channelRemote")]
+    pub channel_remote: Option<String>,
 }
 
 /// What a channel's offer is declared as: `"<check>"`, the outputs of a check, or

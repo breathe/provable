@@ -419,7 +419,8 @@ pub fn gate(nix: &dyn Nix, options: &GateOptions) -> Result<GateReport, String> 
     // An admitted commit moves the target's channel, forward only.
     let channel = (admitted && !target.channel.is_empty()).then(|| {
         let message = format!("{} at {commit}\n\nAdmitted by {record}.", options.target);
-        publish(nix, &options.flake, &options.cache_root, &channel, &message)
+        let remote = target.channel_remote.as_deref();
+        publish(nix, &options.flake, &options.cache_root, &channel, &message, remote)
     });
     Ok(GateReport {
         admission,

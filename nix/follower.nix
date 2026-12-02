@@ -13,8 +13,10 @@
   flake,
   branch ? "main",
   homeConfiguration,
-  # The publisher: the repository whose gate publishes the channel, and the target.
-  repository,
+  # The publisher: the repository on this machine whose gate publishes the channel, and the
+  # target. Without a repository, the channel's commit is asked of wherever the consumer's
+  # input fetches it from.
+  repository ? null,
   target ? "main",
   # The consumer flake's input that names the channel.
   input ? name,
@@ -33,7 +35,7 @@ pkgs.writeShellScriptBin "provable-follow-${name}" ''
   flake=${lib.escapeShellArg flake}
   branch=${lib.escapeShellArg branch}
   configuration=${lib.escapeShellArg homeConfiguration}
-  repository=${lib.escapeShellArg repository}
+  repository=${lib.escapeShellArg (if repository == null then "" else repository)}
   input=${lib.escapeShellArg input}
   ref=${lib.escapeShellArg "refs/provable/channel/${target}"}
   state="$HOME/.local/state/provable-follow"
@@ -56,14 +58,28 @@ pkgs.writeShellScriptBin "provable-follow-${name}" ''
 
   # The channel's commit now; nothing to do without one, or when it is the one last
   # switched to.
-  new=$(git -C "$repository" rev-parse --verify --quiet "$ref^{commit}") || {
-    say "no $ref in $repository yet"
-    exit 0
-  }
+  cd "$flake"
+  lock() { jq -r --arg i "$input" ".nodes[.nodes.root.inputs[\$i]].locked.$1 // empty" flake.lock; }
+  if [[ -n "$repository" ]]; then
+    new=$(git -C "$repository" rev-parse --verify --quiet "$ref^{commit}") || {
+      say "no $ref in $repository yet"
+      exit 0
+    }
+  else
+    # The input's own source says what the channel names: Git asks it, with Git's credentials.
+    source=$(lock url)
+    if [[ -z "$source" ]]; then
+      refuse "the input $input is not locked to a Git source; lock it once (nix flake lock) so its channel can be asked"
+    fi
+    new=$(git ls-remote "$source" "$ref" | cut -f1)
+    if [[ -z "$new" ]]; then
+      say "no $ref in $source yet"
+      exit 0
+    fi
+  fi
   if [[ "$(cat "$state/${name}" 2>/dev/null || true)" == "$new" ]]; then exit 0; fi
 
-  cd "$flake"
-  locked=$(jq -r --arg i "$input" '.nodes[.nodes.root.inputs[$i]].locked.rev // empty' flake.lock)
+  locked=$(lock rev)
   if [[ "$locked" != "$new" ]]; then
     # Only the lock file is committed, and only when that leaves the caller's own work
     # alone: the checkout on its branch, the lock file and the index clean.
@@ -74,7 +90,13 @@ pkgs.writeShellScriptBin "provable-follow-${name}" ''
       refuse "flake.lock or the index has uncommitted changes; not following"
     fi
     say "moving $input to $new"
-    nix flake update "$input"
+    # Fetched now, not from what Nix remembers of the ref.
+    nix flake update --refresh "$input"
+    if [[ "$(lock rev)" != "$new" ]]; then
+      got=$(lock rev)
+      git checkout --quiet -- flake.lock
+      refuse "$ref names $new, but the input $input fetches $got from $(lock url): the channel is not pushed there (provable.targets.<name>.channelRemote)"
+    fi
     git commit --quiet -m "Follow ${name}'s provable channel to ''${new:0:12}" -- flake.lock
   fi
 

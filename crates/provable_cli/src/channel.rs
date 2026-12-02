@@ -150,9 +150,16 @@ pub enum Published {
         /// The offers the channel no longer holds, deleted from the store or kept by
         /// another root.
         released: Vec<Released>,
+        /// The remote the ref was pushed to, when the target names one.
+        pushed: Option<String>,
     },
     /// The channel already named this commit and these offers.
-    Unchanged { reference: String, at: String },
+    Unchanged {
+        reference: String,
+        at: String,
+        /// The remote the ref was pushed to again, when the target names one.
+        pushed: Option<String>,
+    },
     /// The channel names a commit that the admitted one is not after, so it stays.
     NotAfter { reference: String, names: String },
 }
@@ -272,24 +279,42 @@ pub fn root(cache: &Path, repository: &str, target: &str) -> PathBuf {
         .join(format!("channel-{target}-{}", digest(repository)))
 }
 
+/// Push the channel's commit `at` to `reference` of `remote` (a remote's name or a URL),
+/// never forced: a remote whose ref is not an ancestor of `at` refuses it.
+fn push(flake: &Path, remote: &str, at: &str, reference: &str) -> Result<(), String> {
+    git(flake, &["push", "--quiet", remote, &format!("{at}:{reference}")], None)
+        .map(|_| ())
+        .map_err(|error| format!("{reference} could not be pushed to {remote}: {error}"))
+}
+
 /// Publish `channel` to its ref in the repository holding `flake`, unless the ref names the
 /// same already or a commit that `channel`'s is not after; then hold what the channel names
 /// now and named before under `cache`, and delete what it no longer holds. `message` is the
 /// commit's.
+///
+/// With `remote`, the ref is pushed there first, and moves here only once that succeeded:
+/// what follows the remote's ref is woken by this one, so this one never names what the
+/// remote does not yet have. A channel that already names the commit is pushed again, which
+/// does nothing when the remote has it.
 pub fn publish(
     nix: &dyn Nix,
     flake: &Path,
     cache: &Path,
     channel: &Channel,
     message: &str,
+    remote: Option<&str>,
 ) -> Result<Published, String> {
     let reference = reference(&channel.target);
     let before = current(flake, &channel.target)?;
     if let Some((at, named)) = &before {
         if named == channel {
+            if let Some(remote) = remote {
+                push(flake, remote, at, &reference)?;
+            }
             return Ok(Published::Unchanged {
                 reference,
                 at: at.clone(),
+                pushed: remote.map(str::to_owned),
             });
         }
         if named.commit != channel.commit
@@ -319,6 +344,9 @@ pub fn publish(
         commit.extend(["-p", at.as_str()]);
     }
     let at = git(flake, &commit, None)?;
+    if let Some(remote) = remote {
+        push(flake, remote, &at, &reference)?;
+    }
     // Only from the commit that was read: another gate that moved the ref meanwhile wins.
     let zero = "0".repeat(40);
     let from = before.as_ref().map_or(zero.as_str(), |(at, _)| at.as_str());
@@ -340,6 +368,7 @@ pub fn publish(
         at,
         before: before.map(|(at, _)| at),
         released,
+        pushed: remote.map(str::to_owned),
     })
 }
 

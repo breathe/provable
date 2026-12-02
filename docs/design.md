@@ -924,7 +924,12 @@ is the advance, and the Nix store holds what is offered.
   output is in this machine's store.
 - **Published on admission.** The gate writes the admitted commit and each offer's exact
   store path to a Git ref of the repository, `refs/provable/channel/<name>`, one commit for
-  each move. It is no branch, so nothing pushes it, and worktrees share it.
+  each move. It is no branch, so no push of branches carries it, and worktrees share it.
+  A target may name a remote for it (`channelRemote`): the gate then pushes that one ref
+  there before moving it here, and a consumer's input may fetch the channel from the
+  remote, so the consumer's configuration names no path of one machine. The remote
+  carries the record, not the offers: write access to it is the authority to move the
+  channel there, and what it names installs only where the store paths are.
 - **Forward only.** The channel moves to a commit only when the commit it names is an
   ancestor of it. Gating an older commit, or one on another branch, admits it and leaves
   the channel where it is. Going back is the consumer's act: it pins an earlier commit of

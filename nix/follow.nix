@@ -11,9 +11,16 @@
 # ref on admission, forward only, so the input names the newest admitted commit and the lock
 # file records what is deployed: each move is one lock commit.
 #
+# The input may fetch the ref from anywhere the publisher's gate pushes it
+# (`provable.targets.<name>.channelRemote`), for example
+# `git+https://host/owner/app?ref=refs/provable/channel/main`: the gate pushes before it moves
+# the repository's own ref, so a follower woken by that ref finds the same commit there.
+#
 # One launchd agent for each followed channel watches the repository's
 # `refs/provable/channel` folder: Git rewrites a ref by renaming a lock file and may pack it
-# away, and a folder watch sees both; a run that finds nothing new does nothing. The agent
+# away, and a folder watch sees both; a run that finds nothing new does nothing. A channel
+# published on another machine has no `repository` here: its agent runs every `interval`
+# seconds and asks the input's source. The agent
 # never switches from the working tree: it commits only the lock file, only when the lock
 # file and the index are clean and the checkout is on `provable.flake.branch`, then builds
 # that commit. Going back is pinning the input to an earlier commit of the channel.
@@ -116,8 +123,14 @@ in
           {
             options = {
               repository = lib.mkOption {
-                type = lib.types.str;
-                description = "The repository whose gate publishes the channel: its main checkout, not a worktree.";
+                type = lib.types.nullOr lib.types.str;
+                default = null;
+                description = "The repository on this machine whose gate publishes the channel: its main checkout, not a worktree. A move of its channel starts the follower at once. Without one, the follower asks the input's source every `interval` seconds.";
+              };
+              interval = lib.mkOption {
+                type = lib.types.ints.positive;
+                default = 300;
+                description = "Seconds between looks at the input's source, when no `repository` is given.";
               };
               target = lib.mkOption {
                 type = lib.types.str;
@@ -180,7 +193,8 @@ in
 
   config = lib.mkIf (cfg.follow != { }) {
     home.packages =
-      lib.mapAttrsToList program cfg.follow ++ lib.mapAttrsToList (name: _: deployProgram name) deployments;
+      lib.mapAttrsToList program cfg.follow
+      ++ lib.mapAttrsToList (name: _: deployProgram name) deployments;
 
     # The agents run the programs through the profile, so their property lists do not change
     # when the program does: a switch the agent itself runs then does not reload, and so
@@ -194,90 +208,105 @@ in
     # it runs again when the channel next moves. The launcher's path changes only with what
     # builds it (a newer nixpkgs); a switch the agent runs that changes it reloads the
     # agent, which starts again and finishes that switch.
-    launchd.agents = lib.mapAttrs' (
-      name: follow:
-      lib.nameValuePair "provable-follow-${name}" {
-        enable = true;
-        ${if named then "waitForNixStore" else null} = false;
-        config = {
-          ProgramArguments = [ "${config.home.homeDirectory}/.nix-profile/bin/provable-follow-${name}" ];
-          WatchPaths = [ "${follow.repository}/.git/refs/provable/channel" ];
-          RunAtLoad = true;
-          ProcessType = "Background";
-          StandardOutPath = "${config.home.homeDirectory}/Library/Logs/provable-follow-${name}.log";
-          StandardErrorPath = "${config.home.homeDirectory}/Library/Logs/provable-follow-${name}.log";
-        };
-      }
-    ) cfg.follow
-    # Each deployment's agent runs its program at login and whenever the pending mark exists.
-    # The program itself waits `retryInterval` seconds between attempts at the same path and
-    # command, and not at all for a new one: launchd's `ThrottleInterval` would hold back
-    # every start, the first attempt after a switch and each verify included. With a `verify`
-    # command the agent also runs every `verifyInterval`
-    # seconds, when a run finds the path deployed and only verifies it.
-    // lib.mapAttrs' (
-      name: follow:
-      lib.nameValuePair "provable-deploy-${name}" {
-        enable = true;
-        ${if named then "waitForNixStore" else null} = false;
-        config = {
-          ProgramArguments = [
-            "${home}/.nix-profile/bin/provable-deploy-${name}"
-            "run"
-            "--agent"
-          ];
-          RunAtLoad = true;
-          KeepAlive.PathState."${deployState name}/pending" = true;
-          ${if follow.deploy.verify != null then "StartInterval" else null} = follow.deploy.verifyInterval;
-          ProcessType = "Background";
-          StandardOutPath = deployLog name;
-          StandardErrorPath = deployLog name;
-        };
-      }
-    ) deployments;
+    launchd.agents =
+      lib.mapAttrs' (
+        name: follow:
+        lib.nameValuePair "provable-follow-${name}" {
+          enable = true;
+          ${if named then "waitForNixStore" else null} = false;
+          config = {
+            ProgramArguments = [ "${config.home.homeDirectory}/.nix-profile/bin/provable-follow-${name}" ];
+            ${if follow.repository != null then "WatchPaths" else null} = [
+              "${follow.repository}/.git/refs/provable/channel"
+            ];
+            ${if follow.repository == null then "StartInterval" else null} = follow.interval;
+            RunAtLoad = true;
+            ProcessType = "Background";
+            StandardOutPath = "${config.home.homeDirectory}/Library/Logs/provable-follow-${name}.log";
+            StandardErrorPath = "${config.home.homeDirectory}/Library/Logs/provable-follow-${name}.log";
+          };
+        }
+      ) cfg.follow
+      # Each deployment's agent runs its program at login and whenever the pending mark exists.
+      # The program itself waits `retryInterval` seconds between attempts at the same path and
+      # command, and not at all for a new one: launchd's `ThrottleInterval` would hold back
+      # every start, the first attempt after a switch and each verify included. With a `verify`
+      # command the agent also runs every `verifyInterval`
+      # seconds, when a run finds the path deployed and only verifies it.
+      // lib.mapAttrs' (
+        name: follow:
+        lib.nameValuePair "provable-deploy-${name}" {
+          enable = true;
+          ${if named then "waitForNixStore" else null} = false;
+          config = {
+            ProgramArguments = [
+              "${home}/.nix-profile/bin/provable-deploy-${name}"
+              "run"
+              "--agent"
+            ];
+            RunAtLoad = true;
+            KeepAlive.PathState."${deployState name}/pending" = true;
+            ${if follow.deploy.verify != null then "StartInterval" else null} = follow.deploy.verifyInterval;
+            ProcessType = "Background";
+            StandardOutPath = deployLog name;
+            StandardErrorPath = deployLog name;
+          };
+        }
+      ) deployments;
 
     # Each switch records what each deployment wants; `provable deploy want` marks it pending
     # when the path or the command changed, and records a newer commit offering the same path
     # without deploying anything.
-    home.activation.provableDeploy = lib.hm.dag.entryBetween [ "setupLaunchAgents" ] [ "writeBoundary" ] (
-      lib.concatStrings (
-        lib.mapAttrsToList (name: follow: ''
-          run ${lib.escapeShellArgs ([
-            "${cfg.package}/bin/provable"
-            "deploy"
-            "want"
-            name
-            "--repository"
-            follow.repository
-            "--target"
-            follow.target
-            "--commit"
-            follow.deploy.channel.commit
-            "--path"
-            follow.deploy.path
-            "--command"
-            follow.deploy.command
-            "--log"
-            (deployLog name)
-            "--timeout"
-            (toString follow.deploy.timeout)
-            "--retry-interval"
-            (toString follow.deploy.retryInterval)
-          ]
-          ++ lib.optionals (follow.deploy.verify != null) [
-            "--verify"
-            follow.deploy.verify
-          ])}
-        '') deployments
-      )
-    );
+    home.activation.provableDeploy =
+      lib.hm.dag.entryBetween [ "setupLaunchAgents" ] [ "writeBoundary" ]
+        (
+          lib.concatStrings (
+            lib.mapAttrsToList (name: follow: ''
+              run ${
+                lib.escapeShellArgs (
+                  [
+                    "${cfg.package}/bin/provable"
+                    "deploy"
+                    "want"
+                    name
+                    "--repository"
+                    (
+                      if follow.repository == null then
+                        throw "provable.follow.${name}.deploy needs provable.follow.${name}.repository: a deployment of a channel published on another machine is not built yet"
+                      else
+                        follow.repository
+                    )
+                    "--target"
+                    follow.target
+                    "--commit"
+                    follow.deploy.channel.commit
+                    "--path"
+                    follow.deploy.path
+                    "--command"
+                    follow.deploy.command
+                    "--log"
+                    (deployLog name)
+                    "--timeout"
+                    (toString follow.deploy.timeout)
+                    "--retry-interval"
+                    (toString follow.deploy.retryInterval)
+                  ]
+                  ++ lib.optionals (follow.deploy.verify != null) [
+                    "--verify"
+                    follow.deploy.verify
+                  ]
+                )
+              }
+            '') deployments
+          )
+        );
 
     # The watched folder exists before the first publish, so launchd has something to watch.
     home.activation.provableFollowWatchPaths = lib.hm.dag.entryBefore [ "setupLaunchAgents" ] (
       lib.concatStrings (
         lib.mapAttrsToList (_: follow: ''
           run mkdir -p ${lib.escapeShellArg "${follow.repository}/.git/refs/provable/channel"}
-        '') cfg.follow
+        '') (lib.filterAttrs (_: follow: follow.repository != null) cfg.follow)
       )
     );
   };

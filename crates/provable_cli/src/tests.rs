@@ -1456,9 +1456,11 @@ fn the_reference_names_every_option_variable_and_attribute() {
         [
             "provable.targets.<name>.checks.<system>",
             "provable.targets.<name>.builds.<system>",
-            "provable.targets.<name>.channel.<system>"
+            "provable.targets.<name>.channel.<system>",
+            "provable.targets.<name>.channelRemote"
         ]
     );
+    assert!(nix.contains("rename = \"channelRemote\""));
     let target = &nix[nix.find("pub struct Target").unwrap()..];
     let target = &target[..target.find('}').unwrap()];
     assert!(target.contains("pub checks:") && target.contains("pub builds:") && target.contains("pub channel:"));
@@ -5181,12 +5183,109 @@ fn a_channel_published_with_the_earlier_record_is_read_and_moved() {
         .into(),
     };
     let nix = FakeNix::new(store.path(), vec![]);
-    let published = publish(&nix, repo.path(), cache.path(), &channel, "main at two").unwrap();
+    let published = publish(&nix, repo.path(), cache.path(), &channel, "main at two", None).unwrap();
     assert!(
         matches!(&published, Published::Moved { before: Some(before), .. } if *before == at),
         "{published:?}"
     );
     assert_eq!(current(repo.path(), "main").unwrap().unwrap().1, channel);
+}
+
+/// A target may name a Git remote for its channel. The gate pushes the channel's ref there
+/// before it moves the repository's own, so what is woken by this ref finds the commit
+/// there; a push that fails leaves the channel where it was, and the same gate again
+/// pushes again.
+#[test]
+fn the_gate_pushes_the_channel_to_its_remote_before_moving_it() {
+    use crate::channel::Published;
+    use crate::gate::{GateOptions, gate};
+    use crate::nix::{Offered, Target};
+    let store = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    let repo = tempfile::tempdir().unwrap();
+    let elsewhere = tempfile::tempdir().unwrap();
+    let remote = elsewhere.path().join("remote.git");
+    let ids = commits(repo.path(), &["one"]);
+    let nix = FakeNix::new(store.path(), vec![]);
+    let out = store.path().join("tool-out").display().to_string();
+    fs::create_dir(&out).unwrap();
+    nix.cached.borrow_mut().insert(out.clone());
+    let tool = crate::nix::Entry {
+        outputs: [("out".to_owned(), out)].into(),
+        ..entry("tool", false)
+    };
+    *nix.builds.borrow_mut() = Some(builds(Some(&ids[0]), vec![tool]));
+    let target = Target {
+        builds: [("test-system".to_owned(), vec!["tool".to_owned()])].into(),
+        channel: [(
+            "test-system".to_owned(),
+            [("tool".to_owned(), Offered::Build { build: "tool".into() })].into(),
+        )]
+        .into(),
+        channel_remote: Some(remote.display().to_string()),
+        ..Default::default()
+    };
+    nix.targets.borrow_mut().insert("main".into(), target);
+    let gated = || {
+        gate(
+            &nix,
+            &GateOptions {
+                flake: repo.path().into(),
+                state: state.path().into(),
+                target: "main".into(),
+                commit: Some(ids[0].clone()),
+                cache: Default::default(),
+                cache_root: cache.path().into(),
+            },
+        )
+        .unwrap()
+    };
+    let named = |repository: &Path| {
+        let output = std::process::Command::new("git")
+            .arg("-C")
+            .arg(repository)
+            .args(["rev-parse", "--verify", "--quiet", "refs/provable/channel/main"])
+            .output()
+            .unwrap();
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    };
+
+    // No such remote: admitted, but the channel is not published, here either.
+    let report = gated();
+    assert!(report.admission.admitted);
+    let Some(Err(why)) = &report.channel else {
+        panic!("{:#?}", report.channel)
+    };
+    assert!(
+        why.contains("could not be pushed to") && why.contains("remote.git"),
+        "{why}"
+    );
+    assert_eq!(named(repo.path()), "");
+
+    // The remote is there: pushed, then moved, and both name the same commit.
+    run_in(elsewhere.path(), "git", &["init", "-q", "--bare", "remote.git"]);
+    let report = gated();
+    let Some(Ok(Published::Moved { at, pushed, .. })) = &report.channel else {
+        panic!("{:#?}", report.channel)
+    };
+    assert_eq!(pushed.as_deref(), Some(remote.to_str().unwrap()));
+    assert_eq!((named(repo.path()), named(&remote)), (at.clone(), at.clone()));
+    // No branch reached the remote, and nothing but the channel's own commits.
+    assert_eq!(
+        run_in(&remote, "git", &["for-each-ref", "--format=%(refname)"]).trim(),
+        "refs/provable/channel/main"
+    );
+
+    // A remote that lost the ref gets it again from the same gate.
+    run_in(&remote, "git", &["update-ref", "-d", "refs/provable/channel/main"]);
+    let report = gated();
+    assert!(
+        matches!(&report.channel, Some(Ok(Published::Unchanged { pushed: Some(_), .. }))),
+        "{:#?}",
+        report.channel
+    );
+    assert_eq!(named(&remote), *at);
 }
 
 /// One more empty commit on the current branch of `repo`, and its id.
@@ -5247,7 +5346,7 @@ fn real_nix_a_channels_offer_is_the_admitted_store_path() {
         )]
         .into(),
     };
-    let published = publish(&NixCli, repo.path(), cache.path(), &channel, "main at one").unwrap();
+    let published = publish(&NixCli, repo.path(), cache.path(), &channel, "main at one", None).unwrap();
     assert!(matches!(published, Published::Moved { .. }), "{published:?}");
 
     let reference = format!(
@@ -5328,7 +5427,7 @@ fn real_nix_a_channels_build_offer_is_the_store_path_by_name() {
         )]
         .into(),
     };
-    let published = publish(&NixCli, repo.path(), cache.path(), &channel, "main at one").unwrap();
+    let published = publish(&NixCli, repo.path(), cache.path(), &channel, "main at one", None).unwrap();
     assert!(matches!(published, Published::Moved { .. }), "{published:?}");
 
     let reference = format!(
@@ -5442,7 +5541,7 @@ fn real_nix_a_follower_moves_a_consumer_to_the_channels_commit() {
             )]
             .into(),
         };
-        publish(&NixCli, &publisher_dir, cache.path(), &channel, "published").unwrap();
+        publish(&NixCli, &publisher_dir, cache.path(), &channel, "published", None).unwrap();
         stored.push(path);
     };
     offer(&ids[0], "first");
@@ -5619,6 +5718,51 @@ fn real_nix_a_follower_moves_a_consumer_to_the_channels_commit() {
     assert!(refused.contains("following failed"), "{refused}");
     assert_eq!(activated(), format!("second {}", std::process::id()));
 
+    // A follower with no repository on this machine asks the input's own source what the
+    // channel names, and follows that: here the third offer, which the lock names since
+    // the failed run above and nothing has switched to.
+    assert_eq!(git(&["status", "--porcelain"]), "");
+    let asking = run_in(
+        &consumer_dir,
+        "nix",
+        &[
+            "--extra-experimental-features",
+            "nix-command flakes",
+            "build",
+            "--impure",
+            "--no-link",
+            "--print-out-paths",
+            "--expr",
+            &expression.replace(&format!("repository = \"{}\";", publisher_dir.display()), ""),
+        ],
+    );
+    assert_ne!(
+        asking.trim(),
+        program.parent().unwrap().parent().unwrap().to_str().unwrap()
+    );
+    let asked = std::process::Command::new(Path::new(asking.trim()).join("bin/provable-follow-app"))
+        .env("HOME", home.path())
+        .env("GIT_AUTHOR_NAME", "test")
+        .env("GIT_AUTHOR_EMAIL", "test@example.invalid")
+        .env("GIT_COMMITTER_NAME", "test")
+        .env("GIT_COMMITTER_EMAIL", "test@example.invalid")
+        .output()
+        .unwrap();
+    let said = format!(
+        "{}{}",
+        String::from_utf8_lossy(&asked.stdout),
+        String::from_utf8_lossy(&asked.stderr)
+    );
+    assert!(asked.status.success() && said.contains("switching to"), "{said}");
+    assert_eq!(activated(), format!("third {}", std::process::id()));
+    assert_eq!(
+        fs::read_to_string(home.path().join(".local/state/provable-follow/app"))
+            .unwrap()
+            .trim(),
+        channel_commit()
+    );
+    assert!(!home.path().join(".local/state/provable-follow/app.refused").exists());
+
     // Leave nothing in the store: the channel's roots go, then what they held.
     fs::remove_dir_all(cache.path().join("roots")).unwrap();
     for path in stored {
@@ -5664,6 +5808,7 @@ fn real_nix_the_follow_module_declares_an_agent_for_each_channel() {
         verify = "/bin/verify-app"; verifyInterval = 7200;
       }};
       provable.follow.tool = {{ repository = "/other"; target = "release"; input = "tool-channel"; }};
+      provable.follow.far = {{ interval = 600; }};
     }} ];
   }}).config;
 in {{
@@ -5706,9 +5851,18 @@ in {{
         declared["agents"]["provable-follow-tool"]["WatchPaths"],
         serde_json::json!(["/other/.git/refs/provable/channel"])
     );
+    // A channel with no repository on this machine is asked for on an interval.
+    let far = &declared["agents"]["provable-follow-far"];
+    assert_eq!(far["StartInterval"], 600);
+    assert!(far.get("WatchPaths").is_none() && agent.get("StartInterval").is_none());
     assert_eq!(
         declared["programs"],
-        serde_json::json!(["provable-follow-app", "provable-follow-tool", "provable-deploy-app"])
+        serde_json::json!([
+            "provable-follow-app",
+            "provable-follow-far",
+            "provable-follow-tool",
+            "provable-deploy-app"
+        ])
     );
     // A channel with `deploy` gets a second agent: at login, and while pending, every
     // `retryInterval` seconds. A channel without one gets none.
