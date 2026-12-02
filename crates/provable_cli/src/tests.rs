@@ -2233,6 +2233,38 @@ fn the_binary_cache_is_reached_as_named_authorities() {
         "{trust:?}"
     );
 
+    // A path the cache does not answer for may be one this machine's key does not open:
+    // the gate says both, naming the authority.
+    nix.targets.borrow_mut().insert(
+        "main".into(),
+        crate::nix::Target {
+            builds: [("test-system".to_owned(), vec!["app".to_owned()])].into(),
+            ..Default::default()
+        },
+    );
+    let held = std::mem::take(&mut *nix.cached.borrow_mut());
+    let judging = || {
+        gate(
+            &nix,
+            &GateOptions {
+                flake: PathBuf::from("."),
+                state: state.path().into(),
+                target: "main".into(),
+                commit: None,
+                cache: with(&[&reader]),
+                cache_root: PathBuf::from("/nonexistent/provable-cache"),
+                channel_key: None,
+            },
+        )
+        .unwrap()
+    };
+    let why = judging().admission.requirements[0].why.clone().unwrap();
+    assert!(
+        why.contains("run provable build") && why.contains("read as cache-reader"),
+        "{why}"
+    );
+    *nix.cached.borrow_mut() = held;
+
     // The gate only reads: the reader's route is enough.
     nix.accessed.borrow_mut().clear();
     nix.targets.borrow_mut().insert(

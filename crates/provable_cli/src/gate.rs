@@ -262,9 +262,17 @@ pub fn gate(nix: &dyn Nix, options: &GateOptions) -> Result<GateReport, String> 
             } else {
                 match nix.cache_missing(&cache.url, &outputs, cache.reads.as_ref()) {
                     Err(error) => Err(format!("the binary cache could not be asked: {error}")),
+                    // A store that refuses the key answers as one that lacks the path.
                     Ok(missing) if !missing.is_empty() => Err(format!(
-                        "the binary cache {} lacks {missing:?}; run provable build",
-                        cache.url
+                        "the binary cache {} lacks {missing:?}; run provable build{}",
+                        cache.url,
+                        match &cache.reads {
+                            Some(reads) => format!(
+                                " (or it did not let this machine read as {}: a store that refuses a key says the same)",
+                                reads.used()
+                            ),
+                            None => String::new(),
+                        }
                     )),
                     Ok(_) => nix
                         .read_back(&cache.url, &cache.public_keys, &outputs, cache.reads.as_ref())
