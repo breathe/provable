@@ -76,7 +76,7 @@ caller's own shell (`SHELL`, else `/bin/sh`). `SHELL` (the attribute), `--flake`
 are as for `shell-env`. It records nothing. Exit status: the command's (128 plus the signal
 when a signal ended it), or 2 when the shell cannot be used or the command cannot start.
 
-### `provable build [--flake DIR] [--state DIR] [--binary-cache URL] [--public-key KEY ...] [--signing-key FILE] [ENTRY ...]`
+### `provable build [--flake DIR] [--state DIR] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--signing-key FILE] [ENTRY ...]`
 
 Builds the flake's `provable.builds.<system>` entries in name order, one recorded step
 each, from one snapshot of its source, and pushes them to its `provable.binaryCache`.
@@ -87,6 +87,7 @@ each, from one snapshot of its source, and pushes them to its `provable.binaryCa
 | `--state DIR` | `<flake>/.provable` | Where step records and locks are kept. |
 | `--binary-cache URL` | `PROVABLE_BINARY_CACHE`, else `provable.binaryCache.url` | The binary cache for this run, over the flake's: a cache's folder belongs to a machine. A `secret-key=FILE` parameter gives the signing key, whose public key is then one to read back with. Required when nothing else names a cache. |
 | `--public-key KEY` | `provable.binaryCache.publicKeys`, and the URL's key's public key | A public key (`name:base64`) to read back with; repeatable. Given, these replace the others. |
+| `--authority NAME=FILE` | `PROVABLE_AUTHORITIES` | How this machine has an authority the cache needs (`provable.binaryCache.readAuthority`, `writeAuthority`): the file that holds its key, a shared credentials file that only its owner can read (mode 600), by absolute path. Repeatable; a flag stands over the variable for its name. The cache is read as the read authority and pushed to as the write authority, each `nix` call given that file as its only credentials; a name with no route, a file that is not there, or one others can read is refused, saying which. An entry that must be pushed without the write authority is `Failed` with `no_authority`. |
 | `--signing-key FILE` | the URL's `secret-key` | A Nix secret key (`nix key generate-secret`) that signs what is pushed. Without it an entry the cache lacks fails with `no_signing_key`; one it holds is still `Reused`. |
 | `ENTRY ...` | all | Only these entries. An unknown name is refused; no lock is written. |
 
@@ -99,7 +100,7 @@ lock is written, or confirmed if the same one is there; a different one for that
 refused. Exit status: 0 when every entry `Succeeded` or was `Reused` and no lock was
 refused, 1 otherwise, 2 when the entries could not be evaluated or the options are wrong.
 
-### `provable gate [--flake DIR] [--state DIR] [--cache DIR] [--rev COMMIT] [--binary-cache URL] [--public-key KEY ...] [--channel-key FILE] TARGET`
+### `provable gate [--flake DIR] [--state DIR] [--cache DIR] [--rev COMMIT] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--channel-key FILE] TARGET`
 
 Judges whether a commit meets a target, from evidence alone: it evaluates the flake at the
 commit and runs and builds nothing.
@@ -111,6 +112,7 @@ commit and runs and builds nothing.
 | `--rev COMMIT` | the repository's HEAD | The commit to judge. |
 | `--cache DIR` | as for `check` | Where the roots that hold a channel's offers are. |
 | `--channel-key FILE` | `PROVABLE_CHANNEL_KEY` | An SSH secret key without a passphrase (`ssh-keygen -t ed25519 -N "" -f FILE`) that signs the channel's commit when it moves, as Git signs a commit with an SSH key. Required when the target lists `channelKeys`, and then one of them. |
+| `PROVABLE_AUTHORITIES` | How this machine has each authority, when `--authority` does not say: `NAME=FILE`, several separated by commas. A machine's own, like its cache, so no flake attribute names it. Unset or empty: none. |
 | `--binary-cache URL`, `--public-key KEY` | as declared | As for `build`: the cache the required builds are looked for in, and the keys they must be signed by. |
 | `TARGET` | | A name in `provable.targets`. |
 
@@ -157,7 +159,7 @@ newest admitted commit by updating that input.
 Exit status: 0 admitted, 1 refused or the channel could not be published, 2 when the commit
 could not be judged (not a Git repository, an unknown target, an evaluation error).
 
-### `provable admit [--flake DIR] [--state DIR] [--cache DIR] [--cache-budget SIZE] [--cache-slot-limit SIZE] [--binary-cache URL] [--public-key KEY ...] [--signing-key FILE] [--channel-key FILE] TARGET`
+### `provable admit [--flake DIR] [--state DIR] [--cache DIR] [--cache-budget SIZE] [--cache-slot-limit SIZE] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--signing-key FILE] [--channel-key FILE] TARGET`
 
 Takes the repository's HEAD to a target in one step: what `check`, `build` and `gate` do,
 in that order, with their options, their records and their output.
@@ -227,6 +229,7 @@ environment.
 | `XDG_CACHE_HOME` | The cache folder's parent, when set and not empty. |
 | `HOME` | The cache folder's parent (`$HOME/.cache`) when `XDG_CACHE_HOME` is not set. `provable deploy` keeps its state under `$HOME/.local/state/provable-deploy`. |
 | `TMPDIR` | Where scratch folders are made (`provable-<run>/<check>`, `provable-run-<time>-<pid>/<check>`). `/tmp` when unset. |
+| `AWS_*` | Not read, and not passed on: every `nix` provable starts has the static keys, session, profile and role variables removed, its shared credentials and configuration files pointed away from the user's (`/dev/null`) and the instance metadata service turned off, so a cache or a fetch gets credentials only as an authority (`--authority`). |
 | `PATH` | Only to find `nix`, `git` to publish a channel, `ssh-keygen` (which Git runs) to sign one, and, for `provable deploy wait --commit`, to order commits. |
 
 ### Set for a check's command
@@ -296,6 +299,8 @@ not starting with `.`:
 | `provable.binaryCache.url` | for `build`, unless `--binary-cache` or `PROVABLE_BINARY_CACHE` gives one; a flake may declare `publicKeys` alone | The Nix store URL entries are pushed to and read back from, for example `file:///path/to/nix-cache` (an absolute path to a writable folder; on macOS not under `/`, which is read-only). |
 | `provable.binaryCache.publicKeys` | for `build`, unless `--public-key` is given | Public keys (`name:base64`); every path read back must be signed by one of them. |
 | `provable.binaryCache.substituter` | no | The URL the same cache is read from by those who follow a channel, when it differs from the one it is pushed to: an object store pushed to as `s3://…` with credentials and read as `http://…` with none. A channel's record names it as the `binary_cache` of each build entry it offers; without it, the URL the gate read the cache at. |
+| `provable.binaryCache.readAuthority` | no | The name of the authority that reading the cache needs (`build`, `gate`). A machine gives its route with `--authority`. Without it, and without `writeAuthority`, the cache is reached with no credentials. |
+| `provable.binaryCache.writeAuthority` | no | The name of the authority that pushing to the cache needs (`build`). One of the two alone serves for both. |
 
 ### Targets
 
@@ -377,6 +382,7 @@ channel, and a command that puts it into place everywhere it runs (its places), 
 | `provable.flake.homeConfiguration` | | The name under `homeConfigurations` to activate. |
 | `provable.follow.<name>.repository` | `null` | The repository on this machine whose gate publishes the channel: its main checkout, not a worktree. A move of its channel starts the follower at once. `null`: the channel is published elsewhere, and the follower asks the input's source instead. A deployment needs it. |
 | `provable.follow.<name>.interval` | `300` | Seconds between runs of the follower when there is no `repository`. |
+| `provable.follow.<name>.cacheKeyFile` | `null` | The file holding this machine's key to the binary cache that offered builds are fetched from: a shared credentials file, mode 600. The follower gives it to that one `nix copy` and uses nothing else the user has for an object store. `null`: the cache is asked with no credentials. |
 | `provable.follow.<name>.signedBy` | `[ ]` | SSH public keys, one of which must have signed the channel's commit for it to be followed (`git verify-commit` with only these as allowed signers). Empty: any commit the ref names is followed. |
 | `provable.follow.<name>.qualifiedBy` | `null` | A deployment's name: follow `refs/provable/qualified/<target>/<deployment>` (which the input then names) rather than the target's channel, so only what that deployment proved arrives here. `signedBy` is then that deployment's key. |
 | `provable.follow.<name>.target` | `main` | The target whose channel to follow. |

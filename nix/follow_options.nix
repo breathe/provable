@@ -24,6 +24,11 @@ lib.mkOption {
             default = null;
             description = "A deployment's name: follow what that deployment proved (its ref `refs/provable/qualified/<target>/<deployment>`, which the input then names) rather than everything the gate admitted. `signedBy` is then that deployment's key.";
           };
+          cacheKeyFile = lib.mkOption {
+            type = lib.types.nullOr lib.types.str;
+            default = null;
+            description = "The file holding this machine's key to the binary cache that offered builds are fetched from (a shared credentials file, mode 600): the cache's read authority as this machine has it. Nothing else the user has for an object store is used. `null`: the cache is asked with no credentials.";
+          };
           interval = lib.mkOption {
             type = lib.types.ints.positive;
             default = 300;

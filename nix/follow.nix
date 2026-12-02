@@ -101,6 +101,7 @@ let
         input
         signedBy
         qualifiedBy
+        cacheKeyFile
         ;
     };
 in

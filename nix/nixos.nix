@@ -60,6 +60,7 @@ let
         input
         signedBy
         qualifiedBy
+        cacheKeyFile
         ;
     };
   deployProgram =

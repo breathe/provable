@@ -34,6 +34,8 @@ struct FakeNix {
     /// What was built and pushed, in order.
     built: RefCell<Vec<String>>,
     pushed: RefCell<Vec<String>>,
+    /// Each time the cache was reached, and as which authority.
+    accessed: RefCell<Vec<(&'static str, Option<String>)>>,
     /// Every link made a root, and each path deleted, in order.
     links: RefCell<Vec<PathBuf>>,
     deleted: RefCell<Vec<String>>,
@@ -57,6 +59,7 @@ impl FakeNix {
             signatures_verify: std::cell::Cell::new(true),
             built: Default::default(),
             pushed: Default::default(),
+            accessed: Default::default(),
             links: Default::default(),
             deleted: Default::default(),
         }
@@ -142,11 +145,28 @@ impl Nix for FakeNix {
             substituted: vec![],
         })
     }
-    fn cache_missing(&self, _: &str, paths: &[String]) -> Result<Vec<String>, String> {
+    fn cache_missing(
+        &self,
+        _: &str,
+        paths: &[String],
+        with: Option<&provable_trust::Acquired>,
+    ) -> Result<Vec<String>, String> {
+        self.accessed
+            .borrow_mut()
+            .push(("ask", with.map(|a| a.authority.clone())));
         let cached = self.cached.borrow();
         Ok(paths.iter().filter(|p| !cached.contains(*p)).cloned().collect())
     }
-    fn push(&self, _: &str, key: &Path, paths: &[String]) -> Result<(), String> {
+    fn push(
+        &self,
+        _: &str,
+        key: &Path,
+        paths: &[String],
+        with: Option<&provable_trust::Acquired>,
+    ) -> Result<(), String> {
+        self.accessed
+            .borrow_mut()
+            .push(("push", with.map(|a| a.authority.clone())));
         if !key.exists() {
             return Err(format!("{}: no such file", key.display()));
         }
@@ -159,7 +179,16 @@ impl Nix for FakeNix {
         let secret = fs::read_to_string(secret).map_err(|e| e.to_string())?;
         Ok(secret.trim().replace(":secret", ":public"))
     }
-    fn read_back(&self, _: &str, _: &[String], paths: &[String]) -> Result<(), String> {
+    fn read_back(
+        &self,
+        _: &str,
+        _: &[String],
+        paths: &[String],
+        with: Option<&provable_trust::Acquired>,
+    ) -> Result<(), String> {
+        self.accessed
+            .borrow_mut()
+            .push(("read", with.map(|a| a.authority.clone())));
         let cached = self.cached.borrow();
         match paths.iter().find(|p| !cached.contains(*p)) {
             Some(missing) => Err(format!("path '{missing}' is not valid")),
@@ -1442,7 +1471,9 @@ fn the_reference_names_every_option_variable_and_attribute() {
             "provable.builds.<system>.<name>",
             "provable.binaryCache.url",
             "provable.binaryCache.publicKeys",
-            "provable.binaryCache.substituter"
+            "provable.binaryCache.substituter",
+            "provable.binaryCache.readAuthority",
+            "provable.binaryCache.writeAuthority"
         ]
     );
     assert!(builds.contains(".builds.${system}") && builds.contains("provable.binaryCache"));
@@ -1588,6 +1619,8 @@ fn builds(revision: Option<&str>, entries: Vec<crate::nix::Entry>) -> crate::nix
             url: Some("file:///cache".into()),
             public_keys: vec!["test-1:key".into()],
             substituter: None,
+            read_authority: None,
+            write_authority: None,
         }),
         entries,
     }
@@ -1916,6 +1949,7 @@ fn real_nix_builds_pushes_reads_back_and_locks_a_commit() {
                 key.display()
             )),
             public_keys: vec![],
+            routes: Default::default(),
         },
         ..options
     };
@@ -2109,6 +2143,124 @@ fn admit_checks_builds_and_gates_in_one_step() {
         admit(&nix, &unknown, &mut |_| {})
             .unwrap_err()
             .contains("no target named")
+    );
+}
+
+/// A flake names the authorities its binary cache needs; a machine says how it has them.
+/// The cache is then read as the one and written as the other, each use on the step's
+/// record; a machine with no route is refused before anything runs, and one that can only
+/// read is refused the push, saying which authority it lacks.
+#[test]
+fn the_binary_cache_is_reached_as_named_authorities() {
+    use crate::build::{BuildOptions, build};
+    use crate::gate::{GateOptions, gate};
+    use crate::nix::CacheOverride;
+    let state = tempfile::tempdir().unwrap();
+    let keys = tempfile::tempdir().unwrap();
+    let signing = state.path().join("signing.key");
+    fs::write(&signing, "test-1:secret").unwrap();
+    let key = |name: &str| {
+        let file = keys.path().join(name);
+        fs::write(&file, "").unwrap();
+        fs::set_permissions(&file, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
+        format!("{name}={}", file.display())
+    };
+    let (reader, writer) = (key("cache-reader"), key("cache-writer"));
+    let nix = FakeNix::new(Path::new("/nix/store"), vec![]);
+    *nix.head.borrow_mut() = Some("c0ffee".into());
+    let mut declared = builds(Some("c0ffee"), vec![entry("app", false)]);
+    let cache = declared.binary_cache.as_mut().unwrap();
+    cache.read_authority = Some("cache-reader".into());
+    cache.write_authority = Some("cache-writer".into());
+    *nix.builds.borrow_mut() = Some(declared);
+    let with = |routes: &[&String]| CacheOverride {
+        routes: provable_trust::Routes::parse(&routes.iter().map(|r| r.as_str()).collect::<Vec<_>>().join(","))
+            .unwrap(),
+        ..Default::default()
+    };
+    let building = |routes: &[&String]| {
+        build(
+            &nix,
+            &BuildOptions {
+                flake: PathBuf::from("."),
+                state: state.path().into(),
+                only: vec![],
+                signing_key: Some(signing.clone()),
+                cache: with(routes),
+                roots: None,
+            },
+        )
+    };
+
+    // No route for the reader: nothing is asked of the cache.
+    let refused = building(&[]).unwrap_err();
+    assert!(
+        refused.contains("no route for the authority \"cache-reader\""),
+        "{refused}"
+    );
+    assert!(nix.accessed.borrow().is_empty());
+
+    // A machine that may only read: it asks, as the reader, and may not push.
+    let report = building(&[&reader]).unwrap();
+    let record = &report.report.outcomes[0].record;
+    assert_eq!(record.state, State::Failed);
+    let cause = record.cause.as_ref().unwrap();
+    assert_eq!(cause.code, "no_authority");
+    assert!(
+        cause.details["refusal"].as_str().unwrap().contains("cache-writer"),
+        "{cause:?}"
+    );
+    assert_eq!(*nix.accessed.borrow(), [("ask", Some("cache-reader".to_owned()))]);
+    assert!(nix.pushed.borrow().is_empty());
+
+    // With both: asked and read back as the reader, pushed as the writer, and the record
+    // names each authority used and no key.
+    nix.accessed.borrow_mut().clear();
+    let report = building(&[&reader, &writer]).unwrap();
+    assert!(report.report.all_passed(), "{report:#?}");
+    assert_eq!(
+        *nix.accessed.borrow(),
+        [
+            ("ask", Some("cache-reader".to_owned())),
+            ("push", Some("cache-writer".to_owned())),
+            ("read", Some("cache-reader".to_owned())),
+        ]
+    );
+    let trust = &report.report.outcomes[0].record.trust;
+    assert_eq!(trust.len(), 2, "{trust:?}");
+    assert!(
+        trust[0].starts_with("cache-reader ") && trust[1].starts_with("cache-writer "),
+        "{trust:?}"
+    );
+
+    // The gate only reads: the reader's route is enough.
+    nix.accessed.borrow_mut().clear();
+    nix.targets.borrow_mut().insert(
+        "main".into(),
+        crate::nix::Target {
+            builds: [("test-system".to_owned(), vec!["app".to_owned()])].into(),
+            ..Default::default()
+        },
+    );
+    let judged = gate(
+        &nix,
+        &GateOptions {
+            flake: PathBuf::from("."),
+            state: state.path().into(),
+            target: "main".into(),
+            commit: None,
+            cache: with(&[&reader]),
+            cache_root: PathBuf::from("/nonexistent/provable-cache"),
+            channel_key: None,
+        },
+    )
+    .unwrap();
+    assert!(judged.admission.admitted, "{:#?}", judged.admission);
+    assert!(
+        nix.accessed
+            .borrow()
+            .iter()
+            .all(|(_, as_whom)| as_whom.as_deref() == Some("cache-reader"))
     );
 }
 
@@ -2424,10 +2576,13 @@ fn a_binary_cache_given_for_a_run_stands_over_the_flakes() {
         url: Some("file:///declared".into()),
         public_keys: vec!["declared-1:k".into()],
         substituter: None,
+        read_authority: None,
+        write_authority: None,
     };
     let given = |url: Option<&str>, keys: &[&str]| CacheOverride {
         url: url.map(str::to_owned),
         public_keys: keys.iter().map(|k| k.to_string()).collect(),
+        routes: Default::default(),
     };
     let own = given(None, &[]).apply(Some(declared.clone()), &nix).unwrap().cache;
     assert_eq!(
@@ -6482,11 +6637,17 @@ fn real_nix_a_follower_fetches_a_build_offer_or_says_why_it_cannot() {
     git(&["add", "-A"]);
     let identity = ["-c", "user.name=test", "-c", "user.email=test@example.invalid"];
     git(&[&identity[..], &["commit", "-qm", "a consumer"]].concat());
+    // This machine's key to the cache, as its configuration names it.
+    let cache_key = home.path().join("cache.key");
+    fs::write(&cache_key, "").unwrap();
+    let mode = |mode: u32| fs::set_permissions(&cache_key, std::os::unix::fs::PermissionsExt::from_mode(mode)).unwrap();
     let expression = format!(
         r#"let pkgs = import {nixpkgs} {{ system = {system:?}; }}; in
            import {helpers}/follower.nix {{ inherit pkgs; lib = pkgs.lib; }} {{
              name = "app"; flake = "{consumer}"; homeConfiguration = "me"; repository = "{publisher}";
+             cacheKeyFile = "{cache_key}";
            }}"#,
+        cache_key = cache_key.display(),
         helpers = helpers.display(),
         consumer = consumer_dir.display(),
         publisher = publisher_dir.display()
@@ -6506,10 +6667,21 @@ fn real_nix_a_follower_fetches_a_build_offer_or_says_why_it_cannot() {
     // The path is gone from this store, as on a machine that never built it.
     fs::remove_dir_all(cache.path().join("roots")).unwrap();
     assert!(NixCli.delete(&path).unwrap());
-    let output = std::process::Command::new(Path::new(program.trim()).join("bin/provable-follow-app"))
-        .env("HOME", home.path())
-        .output()
-        .unwrap();
+    let follow = || {
+        std::process::Command::new(Path::new(program.trim()).join("bin/provable-follow-app"))
+            .env("HOME", home.path())
+            .output()
+            .unwrap()
+    };
+    // A key file others can read is not used.
+    mode(0o644);
+    let exposed = String::from_utf8_lossy(&follow().stdout).into_owned();
+    assert!(
+        exposed.contains("has mode 644") && exposed.contains("chmod 600"),
+        "{exposed}"
+    );
+    mode(0o600);
+    let output = follow();
     let said = format!(
         "{}{}",
         String::from_utf8_lossy(&output.stdout),

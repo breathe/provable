@@ -260,10 +260,13 @@ fn one(
         let details = json!({ "drv": entry.drv, "drv_with_another_revision": entry.drv_without_revision });
         return finish(record, State::Failed, cause("reads_revision", summary, details, vec![]));
     }
+    if let Some(reads) = &cache.reads {
+        record.trust.push(reads.used());
+    }
     let outputs: Vec<String> = entry.outputs.values().cloned().collect();
 
     // Present and signed: the cache's answer is the verdict, and nothing is built.
-    let missing = match nix.cache_missing(&cache.url, &outputs) {
+    let missing = match nix.cache_missing(&cache.url, &outputs, cache.reads.as_ref()) {
         Ok(missing) => missing,
         Err(error) => {
             let summary = format!("the binary cache {} could not be asked for {name}", cache.url);
@@ -275,7 +278,7 @@ fn one(
         }
     };
     if missing.is_empty() {
-        match nix.read_back(&cache.url, &cache.public_keys, &outputs) {
+        match nix.read_back(&cache.url, &cache.public_keys, &outputs, cache.reads.as_ref()) {
             Ok(()) => {
                 record.output.insert("read_back".into(), "verified".into());
                 // What a reused build stands on is the cache that holds it, signed.
@@ -315,7 +318,21 @@ fn one(
             );
         }
     }
-    if let Err(error) = nix.push(&cache.url, key, &outputs) {
+    let writes = match &cache.writes {
+        Ok(writes) => writes.as_ref(),
+        Err(refusal) => {
+            let summary = format!("{name} is not in the binary cache, and this machine may not push it");
+            return finish(
+                record,
+                State::Failed,
+                cause("no_authority", summary, json!({ "refusal": refusal }), vec![]),
+            );
+        }
+    };
+    if let Some(writes) = writes {
+        record.trust.push(writes.used());
+    }
+    if let Err(error) = nix.push(&cache.url, key, &outputs, writes) {
         let summary = format!("{name} could not be pushed to {}", cache.url);
         return finish(
             record,
@@ -324,7 +341,7 @@ fn one(
         );
     }
     record.output.insert("pushed".into(), true.into());
-    if let Err(error) = nix.read_back(&cache.url, &cache.public_keys, &outputs) {
+    if let Err(error) = nix.read_back(&cache.url, &cache.public_keys, &outputs, cache.reads.as_ref()) {
         let summary = format!("{name} was pushed to {} but could not be read back", cache.url);
         return finish(
             record,

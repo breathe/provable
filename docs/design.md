@@ -35,7 +35,7 @@ only once it exists and is tested.
 | `provable-records` | Create-only record stores: a local directory now; S3, GCS and Azure Blob through the same interface. | Directory store |
 | `provable-steps` | A sequence declared as a plain Rust function over typed steps; one record per declared step, reached or not; reuse of stored passes. The replacement for shell scripts. | Step record |
 | `provable-supervise` | Children as process groups (cgroup v2 on Linux, kqueue on macOS); a whole tree stopped and proven gone; every process journalled into its step. | Process groups: timeout, interrupt, strays; macOS follows processes out of the group (best effort) |
-| `provable-trust` | Authority catalogue, `acquire`, routes, audit. | Planned |
+| `provable-trust` | Authority catalogue, `acquire`, routes, audit. | A first slice: an authority had by name through a machine's route (a key file only its owner reads), delivered to one child, with every child started without ambient credentials. Used for the binary cache. Minted credentials, the broker and the audit are planned. |
 | `provable-broker` | The credential broker daemon (separate small binary, own system user). | Planned |
 | `provable-verdict` | Keys, the verdict store, targets, the gate, explain. | Keys, passes, explain; targets and the gate are in `provable-cli` (`provable gate`) |
 | `provable-build` | Catalogue entries built at a commit, pushed to a binary cache and read back; build records; locks. | First slice, in `provable-cli` (`provable build`): entries, revision check, local cache, read-back, lock |
@@ -913,13 +913,16 @@ decide who may read and carry, never what is installed.
 Access to a cache that asks for credentials is part of this model, not ambient: it is an
 authority (see Trust), named, one for each machine, with reading apart from writing, so a
 machine that only follows cannot add to the cache and a machine that leaves is removed
-alone. Built today: nothing of provable's own. provable passes its environment to `nix`,
-so the credentials reach Nix as its caller supplies them, which a caller may do through
-Nix's own means (a profile named in the cache's URL). That is the one place the rule
-against ambient credentials is not yet kept. Not built: provable acquiring the cache's
-credential as a named authority for the one `nix` call that needs it, and recording which
-authority a push or a fetch used. That comes with `provable-trust`, which does not depend
-on `provable-build`; `provable-build` depends on it for authenticated pushes.
+alone. The flake names the authorities its cache needs (`readAuthority`, `writeAuthority`)
+and a machine says how it has each (`--authority NAME=FILE`): a key file only its owner can
+read, which is the one long-lived key the rules allow, a bootstrap key named in the
+catalogue. `provable-trust` hands that file to the one `nix` call that reads the cache or
+pushes to it, as its only credentials file, and starts every `nix` without what the
+caller's environment or home folder holds for an object store; a build's record names the
+authorities it used. A follower has the cache's read key the same way (`cacheKeyFile`). So
+nothing reaches a cache as whoever happens to run provable. Not built: an authority that
+is minted for a short time rather than kept in a file, the broker, and the audit's events;
+a use is a line on the step's record, not yet an event of its own.
 
 ### Nix builders and runners
 

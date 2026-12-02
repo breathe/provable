@@ -36,6 +36,9 @@
   signedBy ? [ ],
   # A deployment's name: follow what that deployment qualified, not all the gate admitted.
   qualifiedBy ? null,
+  # The file that holds this machine's key to the binary cache offered builds are fetched
+  # from, readable by its owner only; none: the cache is asked with no credentials.
+  cacheKeyFile ? null,
 }:
 pkgs.writeShellScriptBin "provable-follow-${name}" ''
     set -euo pipefail
@@ -80,6 +83,13 @@ pkgs.writeShellScriptBin "provable-follow-${name}" ''
       echo "following failed (exit $status); see ${log}" >"$state/${name}.refused"
     fi' EXIT
     nix() { command nix --extra-experimental-features "nix-command flakes" "$@"; }
+    # No credentials but the ones this configuration names: what the caller's environment
+    # or home folder holds for an object store reaches nothing started here.
+    unset AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN AWS_PROFILE AWS_DEFAULT_PROFILE \
+      AWS_ROLE_ARN AWS_WEB_IDENTITY_TOKEN_FILE AWS_CONTAINER_CREDENTIALS_RELATIVE_URI \
+      AWS_CONTAINER_CREDENTIALS_FULL_URI
+    export AWS_CONFIG_FILE=/dev/null AWS_SHARED_CREDENTIALS_FILE=/dev/null AWS_EC2_METADATA_DISABLED=true
+    cache_key=${lib.escapeShellArg (if cacheKeyFile == null then "" else cacheKeyFile)}
 
     # The channel's commit now; nothing to do without one, or when it is the one last
     # switched to.
@@ -143,8 +153,14 @@ pkgs.writeShellScriptBin "provable-follow-${name}" ''
     while IFS=$'\t' read -r offer path from; do
       if nix path-info "$path" > /dev/null 2>&1; then continue; fi
       say "fetching $offer ($path) from $from"
-      if ! nix copy --from "$from" "$path"; then
-        refuse "$path, which $ref offers as $offer, is not in this machine's store and could not be copied from $from; this machine's Nix must trust a key that signed it there (trusted-public-keys) and be able to reach it"
+      if [[ -n "$cache_key" ]]; then
+        mode=$(stat -c %a "$cache_key" 2> /dev/null) || refuse "the binary cache's key file $cache_key (cacheKeyFile) is not there"
+        if [[ "$mode" != ?00 ]]; then
+          refuse "the binary cache's key file $cache_key has mode $mode: others than its owner can read it (chmod 600)"
+        fi
+      fi
+      if ! AWS_SHARED_CREDENTIALS_FILE="''${cache_key:-/dev/null}" nix copy --from "$from" "$path"; then
+        refuse "$path, which $ref offers as $offer, is not in this machine's store and could not be copied from $from; this machine's Nix must trust a key that signed it there (trusted-public-keys) and be able to reach it, with the key cacheKeyFile names if the cache asks for one"
       fi
     done < <(
       git -C "$holding" show "$new:channel.json" | jq -r --arg system ${lib.escapeShellArg pkgs.stdenv.hostPlatform.system} \

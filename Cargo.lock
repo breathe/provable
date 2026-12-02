@@ -135,6 +135,7 @@ dependencies = [
  "provable-records",
  "provable-steps",
  "provable-supervise",
+ "provable-trust",
  "provable-verdict",
  "rustix",
  "serde",
@@ -168,6 +169,13 @@ dependencies = [
  "rustix",
  "serde",
  "signal-hook",
+ "tempfile",
+]
+
+[[package]]
+name = "provable-trust"
+version = "0.0.0"
+dependencies = [
  "tempfile",
 ]
 

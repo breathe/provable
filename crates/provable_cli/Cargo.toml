@@ -16,6 +16,7 @@ path = "src/main.rs"
 provable-records.workspace = true
 provable-steps.workspace = true
 provable-supervise.workspace = true
+provable-trust.workspace = true
 provable-verdict.workspace = true
 serde.workspace = true
 serde_json.workspace = true

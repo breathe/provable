@@ -6,9 +6,9 @@
 //! provable update [--flake DIR] [--state DIR] [--cache DIR] [CHECK ...]
 //! provable shell-env [--flake DIR] [--cache DIR] [SHELL]
 //! provable shell [--flake DIR] [--cache DIR] [SHELL] [-- COMMAND ...]
-//! provable build [--flake DIR] [--state DIR] [--binary-cache URL] [--public-key KEY ...] [--signing-key FILE] [ENTRY ...]
-//! provable gate [--flake DIR] [--state DIR] [--cache DIR] [--rev COMMIT] [--binary-cache URL] [--public-key KEY ...] [--channel-key FILE] TARGET
-//! provable admit [--flake DIR] [--state DIR] [--cache DIR] [--cache-budget SIZE] [--cache-slot-limit SIZE] [--binary-cache URL] [--public-key KEY ...] [--signing-key FILE] [--channel-key FILE] TARGET
+//! provable build [--flake DIR] [--state DIR] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--signing-key FILE] [ENTRY ...]
+//! provable gate [--flake DIR] [--state DIR] [--cache DIR] [--rev COMMIT] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--channel-key FILE] TARGET
+//! provable admit [--flake DIR] [--state DIR] [--cache DIR] [--cache-budget SIZE] [--cache-slot-limit SIZE] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--signing-key FILE] [--channel-key FILE] TARGET
 //! provable deploy want NAME --repository DIR --target TARGET --commit COMMIT --path PATH --command PROGRAM [--verify PROGRAM] [--qualified-key FILE] [--qualified-remote REMOTE] [--log FILE] [--timeout SECONDS] [--retry-interval SECONDS]
 //! provable deploy run NAME [--force] [--agent]
 //! provable deploy qualify NAME [--agent]
@@ -44,6 +44,8 @@ use std::path::PathBuf;
 
 /// The variable naming this machine's binary cache for `build` and `gate`.
 const BINARY_CACHE_VARIABLE: &str = "PROVABLE_BINARY_CACHE";
+/// The variable naming how this machine has each authority: `NAME=FILE`, comma-separated.
+const AUTHORITIES_VARIABLE: &str = "PROVABLE_AUTHORITIES";
 /// The variable naming the SSH secret key that signs the channels `gate` and `admit` move.
 const CHANNEL_KEY_VARIABLE: &str = "PROVABLE_CHANNEL_KEY";
 use std::process::ExitCode;
@@ -53,9 +55,9 @@ const USAGE: &str = "usage: provable check [--flake DIR] [--state DIR] [--cache 
        provable update [--flake DIR] [--state DIR] [--cache DIR] [CHECK ...]
        provable shell-env [--flake DIR] [--cache DIR] [SHELL]
        provable shell [--flake DIR] [--cache DIR] [SHELL] [-- COMMAND ...]
-       provable build [--flake DIR] [--state DIR] [--binary-cache URL] [--public-key KEY ...] [--signing-key FILE] [ENTRY ...]
-       provable gate [--flake DIR] [--state DIR] [--cache DIR] [--rev COMMIT] [--binary-cache URL] [--public-key KEY ...] [--channel-key FILE] TARGET
-       provable admit [--flake DIR] [--state DIR] [--cache DIR] [--cache-budget SIZE] [--cache-slot-limit SIZE] [--binary-cache URL] [--public-key KEY ...] [--signing-key FILE] [--channel-key FILE] TARGET
+       provable build [--flake DIR] [--state DIR] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--signing-key FILE] [ENTRY ...]
+       provable gate [--flake DIR] [--state DIR] [--cache DIR] [--rev COMMIT] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--channel-key FILE] TARGET
+       provable admit [--flake DIR] [--state DIR] [--cache DIR] [--cache-budget SIZE] [--cache-slot-limit SIZE] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--signing-key FILE] [--channel-key FILE] TARGET
        provable deploy want NAME --repository DIR --target TARGET --commit COMMIT --path PATH --command PROGRAM [--verify PROGRAM] [--qualified-key FILE] [--qualified-remote REMOTE] [--log FILE] [--timeout SECONDS] [--retry-interval SECONDS]
        provable deploy run NAME [--force] [--agent]
        provable deploy qualify NAME [--agent]
@@ -192,6 +194,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
     let (mut flake, mut state, mut words, mut rest) = (PathBuf::from("."), None, vec![], vec![]);
     let (mut cache_root, mut budget, mut signing_key, mut rev) = (None, None, None, None);
     let mut channel_key = None;
+    let mut given_routes: Vec<String> = vec![];
     let mut slot_limit = DEFAULT_SLOT_LIMIT;
     let mut binary_cache = CacheOverride::default();
     while let Some(arg) = args.next() {
@@ -214,6 +217,9 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
             "--public-key" if matches!(command.as_str(), "build" | "gate" | "admit") => binary_cache
                 .public_keys
                 .push(args.next().ok_or("--public-key needs a key, name:base64")?),
+            "--authority" if matches!(command.as_str(), "build" | "gate" | "admit") => {
+                given_routes.push(args.next().ok_or("--authority needs NAME=FILE")?)
+            }
             "--channel-key" if command == "gate" || command == "admit" => {
                 channel_key = Some(PathBuf::from(args.next().ok_or("--channel-key needs a file")?))
             }
@@ -247,6 +253,18 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
     // signing key as `secret-key=FILE`.
     if binary_cache.url.is_none() && matches!(command.as_str(), "build" | "gate" | "admit") {
         binary_cache.url = std::env::var(BINARY_CACHE_VARIABLE).ok().filter(|url| !url.is_empty());
+    }
+    // How this machine has each authority: the variable's routes, then the flags' over them.
+    if matches!(command.as_str(), "build" | "gate" | "admit") {
+        let named = std::env::var(AUTHORITIES_VARIABLE).unwrap_or_default();
+        binary_cache.routes =
+            provable_trust::Routes::parse(&named).map_err(|e| format!("{AUTHORITIES_VARIABLE}: {e}"))?;
+        for route in &given_routes {
+            binary_cache
+                .routes
+                .add(route)
+                .map_err(|e| format!("--authority: {e}"))?;
+        }
     }
     let channel_key = channel_key.or_else(|| {
         let named = std::env::var_os(CHANNEL_KEY_VARIABLE).filter(|key| !key.is_empty());

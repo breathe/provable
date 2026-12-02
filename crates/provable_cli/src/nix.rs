@@ -2,6 +2,7 @@
 //! of what a check needs, a development shell's variables, and garbage-collection roots.
 //! [`NixCli`] runs the `nix` command; tests supply their own.
 
+use provable_trust::{Acquired, Routes};
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -83,6 +84,11 @@ pub struct BinaryCache {
     pub url: String,
     /// The public keys a path pushed there must be signed by, one of them at least.
     pub public_keys: Vec<String>,
+    /// The authority that reads the cache, had on this machine, when the flake names one.
+    pub reads: Option<Acquired>,
+    /// The authority that writes to it, or why this machine has not got it: asked for only
+    /// when something is pushed, so a machine that only reads needs no route for it.
+    pub writes: Result<Option<Acquired>, String>,
 }
 
 /// What a flake declares of its binary cache: `provable.binaryCache`. Either part may be
@@ -98,6 +104,13 @@ pub struct DeclaredCache {
     /// read over plain HTTP): what a channel's record names for a build entry it offers.
     #[serde(default)]
     pub substituter: Option<String>,
+    /// The authorities (see the design's Trust) that reading the cache and writing to it
+    /// need, by name; a machine says how it has each (`--authority`). One alone serves for
+    /// both. With neither the cache is reached with no credentials at all.
+    #[serde(default, rename = "readAuthority")]
+    pub read_authority: Option<String>,
+    #[serde(default, rename = "writeAuthority")]
+    pub write_authority: Option<String>,
 }
 
 /// A binary cache given for one run, over the one the flake declares: a cache's folder and
@@ -107,6 +120,8 @@ pub struct CacheOverride {
     pub url: Option<String>,
     /// When any are given, these and not the flake's.
     pub public_keys: Vec<String>,
+    /// How this machine has the authorities the cache needs.
+    pub routes: Routes,
 }
 
 /// The cache in force for a run, and the key to sign what it pushes, when the URL names one.
@@ -152,6 +167,23 @@ impl CacheOverride {
             .or_else(|| declared.as_ref().and_then(|c| c.url.clone()))
             .ok_or("no binary cache: the flake declares no provable.binaryCache.url, and neither --binary-cache nor PROVABLE_BINARY_CACHE gives one")?;
         let (url, signing_key) = split_cache_url(&raw);
+        // The cache's credentials are authorities had by name, never whatever the caller's
+        // environment holds.
+        let named = declared.clone().unwrap_or_default();
+        let read = named.read_authority.clone().or(named.write_authority.clone());
+        let write = named.write_authority.or(named.read_authority);
+        let reads = match read {
+            Some(authority) => Some(self.routes.acquire(&authority).map_err(|refusal| refusal.to_string())?),
+            None => None,
+        };
+        let writes = match write {
+            Some(authority) => self
+                .routes
+                .acquire(&authority)
+                .map(Some)
+                .map_err(|refusal| refusal.to_string()),
+            None => Ok(None),
+        };
         let public_keys = if self.public_keys.is_empty() {
             let mut keys = declared.map(|c| c.public_keys).unwrap_or_default();
             if let Some(secret) = &signing_key {
@@ -171,7 +203,12 @@ impl CacheOverride {
             ));
         }
         Ok(Applied {
-            cache: BinaryCache { url, public_keys },
+            cache: BinaryCache {
+                url,
+                public_keys,
+                reads,
+                writes,
+            },
             signing_key,
         })
     }
@@ -345,13 +382,19 @@ pub trait Nix {
     /// Build `installables`, held by links starting at `link` while they are used.
     fn build(&self, installables: &[String], link: &Path) -> Result<BuildLog, String>;
     /// Which of `paths` the binary cache at `url` does not hold.
-    fn cache_missing(&self, url: &str, paths: &[String]) -> Result<Vec<String>, String>;
+    fn cache_missing(&self, url: &str, paths: &[String], with: Option<&Acquired>) -> Result<Vec<String>, String>;
     /// Copy `paths` and their closures to the binary cache at `url`, signing what it writes
     /// with the secret key in `key`.
-    fn push(&self, url: &str, key: &Path, paths: &[String]) -> Result<(), String>;
+    fn push(&self, url: &str, key: &Path, paths: &[String], with: Option<&Acquired>) -> Result<(), String>;
     /// Read `paths` back from the binary cache at `url`: every path of their closures is
     /// there, signed by one of `public_keys`.
-    fn read_back(&self, url: &str, public_keys: &[String], paths: &[String]) -> Result<(), String>;
+    fn read_back(
+        &self,
+        url: &str,
+        public_keys: &[String],
+        paths: &[String],
+        with: Option<&Acquired>,
+    ) -> Result<(), String>;
     /// The public key of the secret key in `secret`, as `name:base64`.
     fn public_key(&self, secret: &Path) -> Result<String, String>;
 }
@@ -451,9 +494,17 @@ fn nix_string(text: &str) -> String {
     serde_json::to_string(text).expect("a string").replace("${", "\\${")
 }
 
+/// `nix`, with no credentials but its own: what the caller's environment holds for an object
+/// store does not reach it.
 fn nix() -> Command {
+    nix_with(None)
+}
+
+/// `nix`, with one authority's credentials and no others.
+fn nix_with(acquired: Option<&Acquired>) -> Command {
     let mut command = Command::new("nix");
     command.args(["--extra-experimental-features", "nix-command flakes"]);
+    provable_trust::deliver(&mut command, acquired);
     command
 }
 
@@ -708,12 +759,12 @@ impl Nix for NixCli {
         }
     }
 
-    fn cache_missing(&self, url: &str, paths: &[String]) -> Result<Vec<String>, String> {
+    fn cache_missing(&self, url: &str, paths: &[String], with: Option<&Acquired>) -> Result<Vec<String>, String> {
         if paths.is_empty() {
             return Ok(vec![]);
         }
         // Substitution off: asking the cache must never fetch from another.
-        let json = run(nix()
+        let json = run(nix_with(with)
             .args([
                 "path-info",
                 "--json",
@@ -734,11 +785,11 @@ impl Nix for NixCli {
             .collect())
     }
 
-    fn push(&self, url: &str, key: &Path, paths: &[String]) -> Result<(), String> {
+    fn push(&self, url: &str, key: &Path, paths: &[String], with: Option<&Acquired>) -> Result<(), String> {
         let key = key.canonicalize().map_err(|e| format!("{}: {e}", key.display()))?;
         let separator = if url.contains('?') { '&' } else { '?' };
         let to = format!("{url}{separator}secret-key={}", key.display());
-        run(nix().args(["copy", "--to", &to]).args(paths)).map(|_| ())
+        run(nix_with(with).args(["copy", "--to", &to]).args(paths)).map(|_| ())
     }
 
     fn public_key(&self, secret: &Path) -> Result<String, String> {
@@ -747,8 +798,14 @@ impl Nix for NixCli {
         Ok(public.trim().to_owned())
     }
 
-    fn read_back(&self, url: &str, public_keys: &[String], paths: &[String]) -> Result<(), String> {
-        run(nix()
+    fn read_back(
+        &self,
+        url: &str,
+        public_keys: &[String],
+        paths: &[String],
+        with: Option<&Acquired>,
+    ) -> Result<(), String> {
+        run(nix_with(with)
             .args(["store", "verify", "--recursive", "--no-contents", "--sigs-needed", "1"])
             .args(["--option", "substitute", "false", "--store", url])
             .args(["--trusted-public-keys", &public_keys.join(" ")])

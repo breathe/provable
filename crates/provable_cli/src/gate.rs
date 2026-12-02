@@ -260,14 +260,14 @@ pub fn gate(nix: &dyn Nix, options: &GateOptions) -> Result<GateReport, String> 
             let status = if entry.drv != entry.drv_without_revision {
                 Err("it reads the flake's revision or time".to_owned())
             } else {
-                match nix.cache_missing(&cache.url, &outputs) {
+                match nix.cache_missing(&cache.url, &outputs, cache.reads.as_ref()) {
                     Err(error) => Err(format!("the binary cache could not be asked: {error}")),
                     Ok(missing) if !missing.is_empty() => Err(format!(
                         "the binary cache {} lacks {missing:?}; run provable build",
                         cache.url
                     )),
                     Ok(_) => nix
-                        .read_back(&cache.url, &cache.public_keys, &outputs)
+                        .read_back(&cache.url, &cache.public_keys, &outputs, cache.reads.as_ref())
                         .map_err(|error| format!("the binary cache's copy does not verify: {error}")),
                 }
             };
