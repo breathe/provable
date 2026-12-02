@@ -5130,6 +5130,69 @@ fn a_channel_offers_a_build_entry_the_target_requires() {
     assert!(nix.built.borrow().is_empty(), "the gate builds nothing");
 }
 
+/// A build entry for a system this machine is not is offered on the binary cache's word
+/// alone: its output is not in this store, and nothing here holds it.
+#[test]
+fn a_channel_offers_another_systems_build_entry_from_the_cache() {
+    use crate::channel::{Offer, Published, current};
+    use crate::gate::{GateOptions, gate};
+    use crate::nix::{Offered, Target};
+    let store = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    let repo = tempfile::tempdir().unwrap();
+    let ids = commits(repo.path(), &["one"]);
+    let nix = FakeNix::new(store.path(), vec![]);
+    // Never made here: only the cache has it.
+    let out = store.path().join("tool-out").display().to_string();
+    let tool = crate::nix::Entry {
+        outputs: [("out".to_owned(), out.clone())].into(),
+        ..entry("tool", false)
+    };
+    *nix.builds.borrow_mut() = Some(builds(Some(&ids[0]), vec![tool]));
+    let offered = Offered::Build { build: "tool".into() };
+    let target = Target {
+        builds: [("other-system".to_owned(), vec!["tool".to_owned()])].into(),
+        channel: [("other-system".to_owned(), [("tool".to_owned(), offered)].into())].into(),
+        ..Default::default()
+    };
+    nix.targets.borrow_mut().insert("main".into(), target);
+    let gated = || {
+        gate(
+            &nix,
+            &GateOptions {
+                flake: repo.path().into(),
+                state: state.path().into(),
+                target: "main".into(),
+                commit: Some(ids[0].clone()),
+                cache: Default::default(),
+                cache_root: cache.path().into(),
+            },
+        )
+        .unwrap()
+    };
+    // The cache lacks it: refused, as a build of this system would be.
+    let report = gated();
+    assert!(!report.admission.admitted && report.channel.is_none(), "{report:#?}");
+
+    nix.cached.borrow_mut().insert(out.clone());
+    let report = gated();
+    assert!(report.admission.admitted, "{:#?}", report.admission);
+    assert!(
+        matches!(report.channel, Some(Ok(Published::Moved { .. }))),
+        "{report:#?}"
+    );
+    let (_, named) = current(repo.path(), "main").unwrap().unwrap();
+    assert_eq!(named.systems["other-system"].offers["tool"].path(), &out);
+    assert!(matches!(
+        &named.systems["other-system"].offers["tool"],
+        Offer::Build { binary_cache, .. } if binary_cache == "file:///cache"
+    ));
+    assert!(!Path::new(&out).exists());
+    assert!(nix.links.borrow().is_empty(), "{:?}", nix.links.borrow());
+    assert!(nix.built.borrow().is_empty() && nix.realised.borrow().is_empty());
+}
+
 /// A channel an earlier provable published holds the record as it was then
 /// (`provable.channel.v1`, every offer a check's outputs): it is still read, and moved on.
 #[test]

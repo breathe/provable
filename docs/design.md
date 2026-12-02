@@ -921,7 +921,9 @@ is the advance, and the Nix store holds what is offered.
   of the target: the check is required, has a pass with outputs at the commit, and the
   outputs are in the store. `{ tool = { build = "tool"; }; }` offers the output of the
   build entry `tool` instead: the entry is required, the binary cache holds it, and its
-  output is in this machine's store.
+  output is in this machine's store. For a system the gating machine is not, the cache's
+  word is enough: a machine of that system ran `provable build` and pushed, and the gate
+  reads what the cache holds, signed, for the paths its own evaluation names.
 - **Published on admission.** The gate writes the admitted commit and each offer's exact
   store path to a Git ref of the repository, `refs/provable/channel/<name>`, one commit for
   each move. It is no branch, so no push of branches carries it, and worktrees share it.
@@ -994,9 +996,11 @@ Measured on one machine with an application whose check signs it: the gate publi
 the consumer's input locked the channel's commit, its package was the admitted store path
 and nothing was built; the agent followed a move within about a second.
 
-Not built: other machines (a check's outputs are not pushed to a binary cache, and a build
-entry's offer, though the cache holds it and the record says which cache, is named as a
-path of this machine's store, so a channel serves the machine it was gated on), systemd
+Not built: installing on other machines. A channel can be seen from one (its ref pushed to
+a remote) and can offer a build entry for another system, but a check's outputs are not
+pushed to a binary cache, and a build entry's offer is named as a store path that the
+following machine must already have or be configured to substitute: the follower does not
+fetch it from the record's cache, and nothing signs the record. Also not built: systemd
 units for the follower and
 the deployments, deployments across machines, and going back when a deployment does not
 qualify.

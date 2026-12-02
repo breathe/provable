@@ -124,9 +124,11 @@ A target that declares a channel requires each offer too. An offer of a check's 
 the check is one the target requires on that system, has a pass at the commit with outputs,
 and those outputs are in the Nix store. An offer of a build entry: the entry is one the
 target requires on that system, the binary cache holds it, signed, it has an output named
-`out`, and that output is in this machine's Nix store (the channel serves the machine it is
-gated on, and the gate copies nothing; `provable build` leaves the output there when it
-builds it). When the commit is admitted the gate publishes it to the Git ref
+`out`, and, when the system is this machine's, that output is in this machine's Nix store
+(the gate copies nothing; `provable build` leaves the output there when it builds it). An
+entry for another system is offered on the cache's word alone: a machine of that system
+built and pushed it, and the offer's record names the cache a machine of that system
+fetches it from. When the commit is admitted the gate publishes it to the Git ref
 `refs/provable/channel/<TARGET>` of the flake's repository, unless the ref already names it
 or names a commit that this one is not after: the channel moves only forward. When the
 target names a remote (`channelRemote`), the gate first pushes that one ref to it (`git
@@ -308,7 +310,7 @@ not starting with `.`:
 | `<cache>/roots/lock-<system>-<hash>/` | `build` | Holds the newest lock's outputs (`lock-<commit>`, `lock-<commit>-1`, …); a later commit's lock replaces them. `<hash>` names the flake's absolute path. |
 | `<cache>/roots/outputs-*/bytes` | `check` | The size of the outputs that root holds, counted toward `--cache-budget`. |
 | `refs/provable/channel/<target>` in the flake's repository | `gate` | The target's channel: one commit for each move, holding `channel.json` (`provable.channel.v2`; a channel last published as `provable.channel.v1`, where every offer was a check's outputs, is still read and moved on from) and the generated `flake.nix`. Written with Git's own commands; the working tree and the branches are not touched. |
-| `<cache>/roots/channel-<target>-<repository hash>/` | `gate` | Holds what a target's channel names now (`current-<system>-<offer>`) and named before its last move (`previous-…`), links Nix registers as roots, and `used`. When the channel moves, the offers it no longer holds are deleted from the store unless another root holds them. Removed, with its offers, when no gate has published to it for 30 days (`output.roots.expired`, with `offers`). |
+| `<cache>/roots/channel-<target>-<repository hash>/` | `gate` | Holds what a target's channel names now for this machine's system (`current-<system>-<offer>`) and named before its last move (`previous-…`), links Nix registers as roots, and `used`. Another system's offers are not in this store and are not held. When the channel moves, the offers it no longer holds are deleted from the store unless another root holds them. Removed, with its offers, when no gate has published to it for 30 days (`output.roots.expired`, with `offers`). |
 | `<cache>/locks/run-<flake hash>` | `check` | The lock of one checkout, held to its end by a run whose checks make or read outputs, so that no other run deletes outputs it reads; a second such run waits. It names the run that held it last (`<run> <pid>`). |
 | `<cache>/locks/exclusive-<name>` | `check`, `run` | The machine-wide lock a check names in `exclusive`, held while its command runs. It names who held it last (the run, the check and the checkout). |
 | `<cache>/scratch/<check>-<flake hash>` | `check`, `run` | Names the scratch folder a failed step of that check kept (`<check>+run-<flake hash>`: the one `provable run` kept). The check's next step, or `run`'s next run of it, removes the folder and the file; any check's step removes both once the file is 7 days old. The step says so in `output.scratch` (`removed`, `kept`, `expired`). |

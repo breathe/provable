@@ -360,6 +360,7 @@ pub fn publish(
     let released = hold(
         nix,
         &root(cache, &repository, &channel.target),
+        &nix.system()?,
         channel,
         before.as_ref().map(|(_, named)| named),
     )?;
@@ -372,9 +373,10 @@ pub fn publish(
     })
 }
 
-/// Every offer of `channel`, as `<system>-<offer>` and its store path.
-fn offers(channel: &Channel) -> impl Iterator<Item = (String, &String)> {
-    channel.systems.iter().flat_map(|(system, of)| {
+/// Every offer of `channel` for `system`, as `<system>-<offer>` and its store path.
+fn offers<'a>(channel: &'a Channel, system: &'a str) -> impl Iterator<Item = (String, &'a String)> {
+    let local = channel.systems.iter().filter(move |(named, _)| *named == system);
+    local.flat_map(|(system, of)| {
         of.offers
             .iter()
             .map(move |(name, offer)| (format!("{system}-{name}"), offer.path()))
@@ -383,8 +385,16 @@ fn offers(channel: &Channel) -> impl Iterator<Item = (String, &String)> {
 
 /// Make `folder` hold the offers of `now` (`current-<system>-<offer>`) and of `before`
 /// (`previous-…`), and nothing else; delete from the store what it held and no longer does.
-/// An offer of `before` that the store no longer has is not held.
-fn hold(nix: &dyn Nix, folder: &Path, now: &Channel, before: Option<&Channel>) -> Result<Vec<Released>, String> {
+/// An offer of `before` that the store no longer has is not held. Only offers for `system`,
+/// this machine's, are held: another system's are not in this store, and the binary cache
+/// that holds them is what a machine of that system fetches them from.
+fn hold(
+    nix: &dyn Nix,
+    folder: &Path,
+    system: &str,
+    now: &Channel,
+    before: Option<&Channel>,
+) -> Result<Vec<Released>, String> {
     mark_used(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
     let links = || -> Result<Vec<PathBuf>, String> {
         let mut links = vec![];
@@ -402,12 +412,12 @@ fn hold(nix: &dyn Nix, folder: &Path, now: &Channel, before: Option<&Channel>) -
         fs::remove_file(&link).map_err(|e| format!("{}: {e}", link.display()))?;
     }
     let mut kept = BTreeSet::new();
-    for (name, path) in offers(now) {
+    for (name, path) in offers(now, system) {
         nix.add_root(&folder.join(format!("current-{name}")), std::slice::from_ref(path))
             .map_err(|e| format!("the channel's offer {path} could not be held: {e}"))?;
         kept.insert(PathBuf::from(path));
     }
-    for (name, path) in before.into_iter().flat_map(offers) {
+    for (name, path) in before.into_iter().flat_map(|before| offers(before, system)) {
         if Path::new(path).exists()
             && nix
                 .add_root(&folder.join(format!("previous-{name}")), std::slice::from_ref(path))

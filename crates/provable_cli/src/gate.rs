@@ -311,6 +311,7 @@ pub fn gate(nix: &dyn Nix, options: &GateOptions) -> Result<GateReport, String> 
     // Each offer of the channel is the outputs of a check the target requires, as its pass
     // at this commit names them, or a build entry it requires, as this commit evaluates it,
     // and it is in the store: the channel names exact bytes.
+    let local = nix.system()?;
     let mut channel = Channel {
         target: options.target.clone(),
         commit: commit.clone(),
@@ -356,9 +357,10 @@ pub fn gate(nix: &dyn Nix, options: &GateOptions) -> Result<GateReport, String> 
                         Some(Err(why)) => Err(format!("{build}, which it offers, is not held: {why}")),
                         Some(Ok((entry, cache))) => match entry.outputs.get("out") {
                             None => Err(format!("{build}, which it offers, has no output named out")),
-                            // The channel serves this machine: its flake names the path, and
-                            // fetches nothing.
-                            Some(path) if !Path::new(path).exists() => Err(format!(
+                            // The channel's flake names the path and fetches nothing. For this
+                            // machine's system it must be here; another system's is fetched
+                            // from the cache by a machine of that system.
+                            Some(path) if *system == local && !Path::new(path).exists() => Err(format!(
                                 "{path}, the output of {build}, is in {cache} but not in this machine's store; \
                                  copy it here (nix copy --from {cache} {path})"
                             )),
