@@ -113,6 +113,11 @@
           "tests"
         ];
         builds.aarch64-darwin = [ "provable" ];
+        # The channel of admitted commits offers that command: a machine follows provable as
+        # it follows anything provable gates.
+        channel.aarch64-darwin.provable = {
+          build = "provable";
+        };
       };
 
       packages = forSystems (pkgs: rec {

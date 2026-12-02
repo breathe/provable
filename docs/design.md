@@ -911,15 +911,17 @@ Two different things run work elsewhere, and provable keeps them apart.
 
 ### A target's channel
 
-A target may offer what its checks made, for other things on the machine to follow: an
-application to install, a tool a session uses. The model is a channel of a package set
+A target may offer what its checks or its builds made, for other things on the machine to
+follow: an application to install, a tool a session uses. The model is a channel of a package set
 that advances only when its tests pass: `provable check` is the tests, the gate's admission
 is the advance, and the Nix store holds what is offered.
 
 - **Declared.** `provable.targets.<name>.channel.<system> = { app = "release"; }` offers
   the outputs of the check `release` under the name `app`. The offer is then a requirement
   of the target: the check is required, has a pass with outputs at the commit, and the
-  outputs are in the store.
+  outputs are in the store. `{ tool = { build = "tool"; }; }` offers the output of the
+  build entry `tool` instead: the entry is required, the binary cache holds it, and its
+  output is in this machine's store.
 - **Published on admission.** The gate writes the admitted commit and each offer's exact
   store path to a Git ref of the repository, `refs/provable/channel/<name>`, one commit for
   each move. It is no branch, so nothing pushes it, and worktrees share it.
@@ -932,7 +934,10 @@ is the advance, and the Nix store holds what is offered.
   path, so Nix finds it in the store and builds nothing. Outputs that are not
   reproducible (a signature that holds its time) are therefore never made again for a
   consumer: if the path is gone, the offer fails, naming the commit, rather than giving
-  bytes no check saw.
+  bytes no check saw. A build entry's output is addressed by its derivation, and Nix would
+  make the same path again from the source; the channel still only names the path, so
+  that following it never evaluates or builds the source, and a path that is gone fails
+  with Nix naming it.
 - **Consumed declaratively.** A consumer names the ref as a flake input and uses
   `packages.<system>.<offer>`; updating the input moves it to the newest admitted commit,
   and its lock file is the record of what it ran when.
@@ -984,8 +989,10 @@ Measured on one machine with an application whose check signs it: the gate publi
 the consumer's input locked the channel's commit, its package was the admitted store path
 and nothing was built; the agent followed a move within about a second.
 
-Not built: other machines (offers are not pushed to a binary cache, so a channel serves
-the machine it was gated on), offering a build entry, systemd units for the follower and
+Not built: other machines (a check's outputs are not pushed to a binary cache, and a build
+entry's offer, though the cache holds it and the record says which cache, is named as a
+path of this machine's store, so a channel serves the machine it was gated on), systemd
+units for the follower and
 the deployments, deployments across machines, and going back when a deployment does not
 qualify.
 
@@ -1068,7 +1075,7 @@ it is itself recorded.
 | Nix store | shells, inputs, runners, locks | provable holds GC roots, with an expiry, only for what it needs (each loaded development shell, each check's shell, current locks), and leaves collection to Nix. |
 | Outputs | what a check's command left in its outputs folder | One set per check: the latest. The ones before are deleted from the store at once, and the latest after 7 days unused. They are the one kind of store path provable deletes, since only provable added them. They count toward the cache budget with the slots, and go before a slot does. |
 | Deployments | `~/.local/state/provable-deploy/<name>/`: state files, `records/`, `qualifications/`, and the agent's log | State files are replaced in place, one each. A record is written only when a deployment's outcome changes (and for `--force`), or when its verify command's answer changes, never per retry or per interval, so they stay small and few; kept. The agent's log is cut to its newest half when it passes 1 MiB. Removing the deployment from the configuration leaves its folder; deleting it loses only history. |
-| Channel offers | the outputs a target's channel names | Two sets per offer: what the channel names now and what it named before its last move. What it lets go is deleted from the store unless another root holds it (a consumer's own generation does). All of it goes when no gate has published to the channel for 30 days. |
+| Channel offers | the store paths a target's channel names: checks' outputs and build entries' outputs | Two sets per offer: what the channel names now and what it named before its last move. What it lets go is deleted from the store unless another root holds it (a consumer's own generation does, and the newest lock its build entries); a build entry's output stays in the binary cache. All of it goes when no gate has published to the channel for 30 days. |
 
 - **Budgets.** Enforced at the end of every run and by `provable gc`. Each removal is a step
   record naming what was removed and which rule removed it, so a missing directory can be

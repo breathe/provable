@@ -13,7 +13,7 @@ use crate::build::{LockOutcome, write_lock};
 use crate::channel::{Channel, Offer, Published, publish};
 use crate::check::run_id;
 use crate::check::{consumed_from_passes, member_spec, members_from_passes, named, order};
-use crate::nix::{CacheOverride, Nix, at_commit};
+use crate::nix::{CacheOverride, Nix, Offered, at_commit};
 use provable_records::{DirectoryStore, Name, Schema};
 use provable_steps::timestamp;
 use provable_verdict::{Manifest, Reuse, explain, find_pass, pass_name};
@@ -226,72 +226,20 @@ pub fn gate(nix: &dyn Nix, options: &GateOptions) -> Result<GateReport, String> 
         }
     }
 
-    // Each offer of the channel is the outputs of a check the target requires, as its pass
-    // at this commit names them, and they are in the store: the channel names exact bytes.
-    let mut channel = Channel {
-        target: options.target.clone(),
-        commit: commit.clone(),
-        systems: BTreeMap::new(),
-    };
-    for (system, offers) in &target.channel {
-        for (name, check) in offers {
-            let mut requirement = Requirement {
-                kind: "channel",
-                system: system.clone(),
-                name: name.clone(),
-                met: false,
-                evidence: None,
-                why: None,
-            };
-            let required = target.checks.get(system).is_some_and(|names| names.contains(check));
-            match passed.get(&(system.clone(), check.clone())) {
-                _ if !required => {
-                    requirement.why = Some(format!(
-                        "it offers the outputs of {check}, which the target does not require on {system}"
-                    ))
-                }
-                None => requirement.why = Some(format!("{check}, whose outputs it offers, has no pass at this commit")),
-                Some((_, None)) => {
-                    requirement.why = Some(format!("{check}, whose outputs it offers, declares no outputs"))
-                }
-                Some((pass, Some(outputs))) if !Path::new(&outputs.path).exists() => {
-                    requirement.why = Some(format!(
-                        "{}, the outputs of {check} that {pass} names, is no longer in the store; run provable check {check}",
-                        outputs.path
-                    ))
-                }
-                Some((pass, Some(outputs))) => match nix.nar_hash(&outputs.path) {
-                    Err(error) => requirement.why = Some(format!("{} could not be hashed: {error}", outputs.path)),
-                    Ok(nar_hash) => {
-                        requirement.met = true;
-                        requirement.evidence = Some(format!("{} ({pass})", outputs.path));
-                        let offer = Offer {
-                            check: check.clone(),
-                            path: outputs.path.clone(),
-                            nar_hash,
-                            pass: pass.clone(),
-                        };
-                        channel
-                            .systems
-                            .entry(system.clone())
-                            .or_default()
-                            .offers
-                            .insert(name.clone(), offer);
-                    }
-                },
-            }
-            requirements.push(requirement);
-        }
-    }
-
     let mut locks = vec![];
+    let mut build_requirements = vec![];
+    // Each declared entry the binary cache holds, with that cache: what the channel may offer.
+    let mut built: BTreeMap<(String, String), Result<(crate::nix::Entry, String), String>> = BTreeMap::new();
     for (system, names) in &target.builds {
         let builds = nix.builds(&at, system)?;
         let cache = match options.cache.apply(builds.binary_cache.clone(), nix) {
             Ok(applied) => applied.cache,
             Err(why) => {
+                for entry in &builds.entries {
+                    built.insert((system.clone(), entry.name.clone()), Err(why.clone()));
+                }
                 for name in names {
-                    requirements.push(Requirement {
+                    build_requirements.push(Requirement {
                         kind: "build",
                         system: system.clone(),
                         name: name.clone(),
@@ -321,6 +269,8 @@ pub fn gate(nix: &dyn Nix, options: &GateOptions) -> Result<GateReport, String> 
                         .map_err(|error| format!("the binary cache's copy does not verify: {error}")),
                 }
             };
+            let offered = status.clone().map(|()| (entry.clone(), cache.url.clone()));
+            built.insert((system.clone(), entry.name.clone()), offered);
             held.insert(entry.name.clone(), status);
         }
         for name in names {
@@ -341,7 +291,7 @@ pub fn gate(nix: &dyn Nix, options: &GateOptions) -> Result<GateReport, String> 
                 ),
                 Some(Err(why)) => (false, None, Some(why.clone())),
             };
-            requirements.push(Requirement {
+            build_requirements.push(Requirement {
                 kind: "build",
                 system: system.clone(),
                 name: name.clone(),
@@ -357,6 +307,100 @@ pub fn gate(nix: &dyn Nix, options: &GateOptions) -> Result<GateReport, String> 
         };
         locks.push((system.clone(), lock));
     }
+
+    // Each offer of the channel is the outputs of a check the target requires, as its pass
+    // at this commit names them, or a build entry it requires, as this commit evaluates it,
+    // and it is in the store: the channel names exact bytes.
+    let mut channel = Channel {
+        target: options.target.clone(),
+        commit: commit.clone(),
+        systems: BTreeMap::new(),
+    };
+    for (system, offers) in &target.channel {
+        for (name, offered) in offers {
+            let offer = match offered {
+                Offered::Check(check) => {
+                    let required = target.checks.get(system).is_some_and(|names| names.contains(check));
+                    match passed.get(&(system.clone(), check.clone())) {
+                        _ if !required => Err(format!(
+                            "it offers the outputs of {check}, which the target does not require on {system}"
+                        )),
+                        None => Err(format!("{check}, whose outputs it offers, has no pass at this commit")),
+                        Some((_, None)) => Err(format!("{check}, whose outputs it offers, declares no outputs")),
+                        Some((pass, Some(outputs))) if !Path::new(&outputs.path).exists() => Err(format!(
+                            "{}, the outputs of {check} that {pass} names, is no longer in the store; run provable check {check}",
+                            outputs.path
+                        )),
+                        Some((pass, Some(outputs))) => nix
+                            .nar_hash(&outputs.path)
+                            .map_err(|error| format!("{} could not be hashed: {error}", outputs.path))
+                            .map(|nar_hash| {
+                                let evidence = format!("{} ({pass})", outputs.path);
+                                let offer = Offer::Check {
+                                    check: check.clone(),
+                                    path: outputs.path.clone(),
+                                    nar_hash,
+                                    pass: pass.clone(),
+                                };
+                                (evidence, offer)
+                            }),
+                    }
+                }
+                Offered::Build { build } => {
+                    let required = target.builds.get(system).is_some_and(|names| names.contains(build));
+                    match built.get(&(system.clone(), build.clone())) {
+                        _ if !required => Err(format!(
+                            "it offers the build entry {build}, which the target does not require on {system}"
+                        )),
+                        None => Err(format!("no build entry {build:?} is declared for {system} at {commit}")),
+                        Some(Err(why)) => Err(format!("{build}, which it offers, is not held: {why}")),
+                        Some(Ok((entry, cache))) => match entry.outputs.get("out") {
+                            None => Err(format!("{build}, which it offers, has no output named out")),
+                            // The channel serves this machine: its flake names the path, and
+                            // fetches nothing.
+                            Some(path) if !Path::new(path).exists() => Err(format!(
+                                "{path}, the output of {build}, is in {cache} but not in this machine's store; \
+                                 copy it here (nix copy --from {cache} {path})"
+                            )),
+                            Some(path) => {
+                                let evidence = format!("{path} ({cache} holds it)");
+                                let offer = Offer::Build {
+                                    build: build.clone(),
+                                    path: path.clone(),
+                                    drv: entry.drv.clone(),
+                                    binary_cache: cache.clone(),
+                                };
+                                Ok((evidence, offer))
+                            }
+                        },
+                    }
+                }
+            };
+            let mut requirement = Requirement {
+                kind: "channel",
+                system: system.clone(),
+                name: name.clone(),
+                met: false,
+                evidence: None,
+                why: None,
+            };
+            match offer {
+                Err(why) => requirement.why = Some(why),
+                Ok((evidence, offer)) => {
+                    requirement.met = true;
+                    requirement.evidence = Some(evidence);
+                    channel
+                        .systems
+                        .entry(system.clone())
+                        .or_default()
+                        .offers
+                        .insert(name.clone(), offer);
+                }
+            }
+            requirements.push(requirement);
+        }
+    }
+    requirements.extend(build_requirements);
 
     let run = run_id(SystemTime::now());
     let admitted =

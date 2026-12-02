@@ -1,13 +1,14 @@
 //! A target's channel: what the newest admitted commit offers, published for others to follow.
 //!
-//! A target may declare offers, each the outputs of a check it requires. When the gate
-//! admits a commit, it publishes the commit and the exact store path of each offer to a Git
-//! ref of the repository, `refs/provable/channel/<target>`: no branch, so no push or branch
-//! listing carries it. The ref's tree is a small flake (`flake.nix`, generated, and
-//! `channel.json`, the record). Each offer is a fixed-output derivation whose output path is
-//! the admitted store path, so following the channel builds and copies nothing: a consumer
-//! names the ref as a flake input, and updating the input moves it to the newest admitted
-//! commit.
+//! A target may declare offers, each the outputs of a check it requires or a build entry it
+//! requires. When the gate admits a commit, it publishes the commit and the exact store path
+//! of each offer to a Git ref of the repository, `refs/provable/channel/<target>`: no branch,
+//! so no push or branch listing carries it. The ref's tree is a small flake (`flake.nix`,
+//! generated, and `channel.json`, the record). A check's outputs are offered as a
+//! fixed-output derivation whose output path is the admitted store path; a build entry's
+//! output as that store path itself, by name. Either way following the channel builds and
+//! copies nothing: a consumer names the ref as a flake input, and updating the input moves
+//! it to the newest admitted commit.
 //!
 //! The channel moves only forward: to a commit the one it names is an ancestor of. What the
 //! channel names now and what it named before are held from garbage collection, and what it
@@ -34,7 +35,7 @@ pub struct Channel {
 }
 
 impl Schema for Channel {
-    const SCHEMA: &'static str = "provable.channel.v1";
+    const SCHEMA: &'static str = "provable.channel.v2";
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -43,17 +44,93 @@ pub struct System {
     pub offers: BTreeMap<String, Offer>,
 }
 
-/// One offer: the outputs of a check, as its pass at the admitted commit names them.
+/// One offer: a store path, and what at the admitted commit names it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Offer {
-    pub check: String,
-    /// The store path, addressed by content.
-    pub path: String,
-    /// The hash of the path's archive, as Nix writes it (`sha256-…`): with the path's name,
-    /// it is what the path is derived from.
-    pub nar_hash: String,
-    /// The pass that names those outputs.
-    pub pass: String,
+#[serde(tag = "of", rename_all = "snake_case")]
+pub enum Offer {
+    /// The outputs of a check, as its pass at the admitted commit names them.
+    Check {
+        check: String,
+        /// The store path, addressed by content.
+        path: String,
+        /// The hash of the path's archive, as Nix writes it (`sha256-…`): with the path's
+        /// name, it is what the path is derived from.
+        nar_hash: String,
+        /// The pass that names those outputs.
+        pass: String,
+    },
+    /// The output `out` of a build entry, as the flake at the admitted commit evaluates it.
+    Build {
+        build: String,
+        /// The store path, addressed by the derivation.
+        path: String,
+        /// The derivation whose output it is.
+        drv: String,
+        /// The binary cache the gate found it in, signed.
+        binary_cache: String,
+    },
+}
+
+impl Offer {
+    pub fn path(&self) -> &String {
+        match self {
+            Offer::Check { path, .. } | Offer::Build { path, .. } => path,
+        }
+    }
+}
+
+/// The record before a channel could offer a build entry: every offer a check's outputs.
+#[derive(Deserialize)]
+struct ChannelV1 {
+    target: String,
+    commit: String,
+    systems: BTreeMap<String, SystemV1>,
+}
+
+#[derive(Deserialize)]
+struct SystemV1 {
+    offers: BTreeMap<String, OfferV1>,
+}
+
+#[derive(Deserialize)]
+struct OfferV1 {
+    check: String,
+    path: String,
+    nar_hash: String,
+    pass: String,
+}
+
+impl Schema for ChannelV1 {
+    const SCHEMA: &'static str = "provable.channel.v1";
+}
+
+impl From<ChannelV1> for Channel {
+    fn from(old: ChannelV1) -> Channel {
+        let offer = |(name, offer): (String, OfferV1)| {
+            let OfferV1 {
+                check,
+                path,
+                nar_hash,
+                pass,
+            } = offer;
+            let offer = Offer::Check {
+                check,
+                path,
+                nar_hash,
+                pass,
+            };
+            (name, offer)
+        };
+        let system = |(name, system): (String, SystemV1)| {
+            let offers = system.offers.into_iter().map(offer).collect();
+            (name, System { offers })
+        };
+        Channel {
+            target: old.target,
+            commit: old.commit,
+            systems: old.systems.into_iter().map(system).collect(),
+        }
+    }
 }
 
 /// The ref a target's channel is published to.
@@ -80,17 +157,38 @@ pub enum Published {
     NotAfter { reference: String, names: String },
 }
 
-/// The channel's flake: its packages are the offers, each derived from the hash of its
-/// content so that its output path is the admitted store path. Nix then finds the path in
-/// the store and builds nothing; a path that is gone fails here, naming it, since building
-/// again would make other bytes than those that were admitted.
+/// The channel's flake: its packages are the offers. A check's outputs are derived from the
+/// hash of their content, so that the derivation's output path is the admitted store path:
+/// Nix then finds the path in the store and builds nothing, and a path that is gone fails
+/// here, naming it, since building again would make other bytes than those that were
+/// admitted. A build entry's output is the admitted store path itself, named so that what
+/// uses it depends on it: a set shaped as a package, with no derivation of its own, so the
+/// source need not be evaluated again. A path that is gone fails when something is built
+/// from it, Nix naming the path.
 pub const FLAKE: &str = r#"# Generated by provable: the channel of one target. channel.json is the record.
 {
   outputs =
     { self }:
     let
       channel = builtins.fromJSON (builtins.readFile ./channel.json);
+      built =
+        system: offer:
+        let
+          package = {
+            type = "derivation";
+            name = builtins.substring 33 (-1) (baseNameOf offer.path);
+            inherit system;
+            outPath = builtins.appendContext offer.path { ${offer.path}.path = true; };
+            outputs = [ "out" ];
+            out = package;
+            outputName = "out";
+          };
+        in
+        package;
       offer =
+        system: name: offer:
+        if (offer.of or "check") == "build" then built system offer else checked system name offer;
+      checked =
         system: name: offer:
         let
           made = derivation {
@@ -156,7 +254,14 @@ pub fn current(flake: &Path, target: &str) -> Result<Option<(String, Channel)>, 
         return Ok(None);
     };
     let record = git(flake, &["show", &format!("{at}:channel.json")], None)?;
-    let channel = provable_records::decode(record.as_bytes()).map_err(|e| format!("{reference} at {at}: {e}"))?;
+    // A channel last published by an earlier provable holds the record as it was then.
+    let channel = provable_records::decode::<Channel>(record.as_bytes())
+        .or_else(|error| {
+            provable_records::decode::<ChannelV1>(record.as_bytes())
+                .map(Channel::from)
+                .map_err(|_| error)
+        })
+        .map_err(|e| format!("{reference} at {at}: {e}"))?;
     Ok(Some((at, channel)))
 }
 
@@ -243,7 +348,7 @@ fn offers(channel: &Channel) -> impl Iterator<Item = (String, &String)> {
     channel.systems.iter().flat_map(|(system, of)| {
         of.offers
             .iter()
-            .map(move |(name, offer)| (format!("{system}-{name}"), &offer.path))
+            .map(move |(name, offer)| (format!("{system}-{name}"), offer.path()))
     })
 }
 

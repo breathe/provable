@@ -265,10 +265,18 @@ pub struct Target {
     /// Build entries the binary cache must hold, by system.
     #[serde(default)]
     pub builds: BTreeMap<String, Vec<String>>,
-    /// What the target's channel offers, by system: each offer's name and the check whose
-    /// outputs it is.
+    /// What the target's channel offers, by system: each offer's name and what it is.
     #[serde(default)]
-    pub channel: BTreeMap<String, BTreeMap<String, String>>,
+    pub channel: BTreeMap<String, BTreeMap<String, Offered>>,
+}
+
+/// What a channel's offer is declared as: `"<check>"`, the outputs of a check, or
+/// `{ build = "<entry>"; }`, the output `out` of a build entry.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(untagged)]
+pub enum Offered {
+    Check(String),
+    Build { build: String },
 }
 
 /// `reference` pinned to `commit`.

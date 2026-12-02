@@ -196,7 +196,7 @@ pub fn expire(nix: &dyn Nix, cache: &Path, now: SystemTime) -> io::Result<Vec<Ex
             let held = (ttl == OUTPUTS_TTL)
                 .then(|| fs::read_link(root.join(OUTPUTS_LINK)).ok())
                 .flatten();
-            // A channel's root holds offers, which are checks' outputs too.
+            // A channel's root holds offers: checks' outputs and build entries' outputs.
             let mut offered = vec![];
             if name.starts_with(CHANNEL_PREFIX) {
                 for entry in fs::read_dir(&root)? {

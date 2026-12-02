@@ -4811,7 +4811,7 @@ fn commits(repo: &Path, subjects: &[&str]) -> Vec<String> {
 /// now and named before; and deletes what it no longer holds.
 #[test]
 fn an_admitted_commit_moves_the_targets_channel_forward() {
-    use crate::channel::{Channel, Published};
+    use crate::channel::{Channel, Offer, Published};
     use crate::gate::{GateOptions, gate};
     let store = tempfile::tempdir().unwrap();
     let state = tempfile::tempdir().unwrap();
@@ -4843,7 +4843,7 @@ fn an_admitted_commit_moves_the_targets_channel_forward() {
             "test-system".to_owned(),
             offers
                 .iter()
-                .map(|(name, check)| (name.to_string(), check.to_string()))
+                .map(|(name, check)| (name.to_string(), crate::nix::Offered::Check(check.to_string())))
                 .collect(),
         )]
         .into(),
@@ -4928,16 +4928,28 @@ fn an_admitted_commit_moves_the_targets_channel_forward() {
         ("main", ids[0].as_str())
     );
     let v1 = first.systems["test-system"].offers["app"].clone();
-    assert_eq!(v1.check, "release");
-    assert_eq!(fs::read_to_string(Path::new(&v1.path).join("app.txt")).unwrap(), "v1\n");
-    assert!(v1.nar_hash.starts_with("sha256-") && v1.pass.starts_with("verdicts/"));
+    let Offer::Check {
+        check: of,
+        nar_hash,
+        pass,
+        ..
+    } = &v1
+    else {
+        panic!("{v1:?}")
+    };
+    assert_eq!(of, "release");
+    assert_eq!(
+        fs::read_to_string(Path::new(v1.path()).join("app.txt")).unwrap(),
+        "v1\n"
+    );
+    assert!(nar_hash.starts_with("sha256-") && pass.starts_with("verdicts/"));
     let flake = run_in(repo.path(), "git", &["show", "refs/provable/channel/main:flake.nix"]);
     assert_eq!(flake, crate::channel::FLAKE);
     // No branch: only a ref of provable's own.
     assert_eq!(run_in(repo.path(), "git", &["branch", "--list", "*channel*"]), "");
     assert_eq!(
         links(),
-        [("current-test-system-app".to_owned(), PathBuf::from(&v1.path))]
+        [("current-test-system-app".to_owned(), PathBuf::from(&v1.path()))]
     );
     // The same commit again changes nothing.
     assert!(matches!(gated(&ids[0]).channel, Some(Ok(Published::Unchanged { .. }))));
@@ -4951,15 +4963,18 @@ fn an_admitted_commit_moves_the_targets_channel_forward() {
         Some(Ok(Published::Moved { before: Some(_), .. }))
     ));
     let v2 = named().systems["test-system"].offers["app"].clone();
-    assert_eq!(fs::read_to_string(Path::new(&v2.path).join("app.txt")).unwrap(), "v2\n");
+    assert_eq!(
+        fs::read_to_string(Path::new(&v2.path()).join("app.txt")).unwrap(),
+        "v2\n"
+    );
     assert_eq!(
         links(),
         [
-            ("current-test-system-app".to_owned(), PathBuf::from(&v2.path)),
-            ("previous-test-system-app".to_owned(), PathBuf::from(&v1.path)),
+            ("current-test-system-app".to_owned(), PathBuf::from(&v2.path())),
+            ("previous-test-system-app".to_owned(), PathBuf::from(&v1.path())),
         ]
     );
-    assert!(Path::new(&v1.path).exists());
+    assert!(Path::new(&v1.path()).exists());
 
     // A commit the channel's is not an ancestor of, and an earlier one: it stays.
     for behind in [&side, &ids[0]] {
@@ -4979,9 +4994,9 @@ fn an_admitted_commit_moves_the_targets_channel_forward() {
     assert_eq!(released.len(), 1);
     assert_eq!(
         (released[0].path.as_str(), released[0].deleted),
-        (v1.path.as_str(), true)
+        (v1.path().as_str(), true)
     );
-    assert!(!Path::new(&v1.path).exists() && Path::new(&v2.path).exists());
+    assert!(!Path::new(&v1.path()).exists() && Path::new(&v2.path()).exists());
     // The channel's history is its commits: one for each move.
     let log = run_in(
         repo.path(),
@@ -5003,6 +5018,175 @@ fn an_admitted_commit_moves_the_targets_channel_forward() {
         .find(|r| r.kind == "channel")
         .unwrap();
     assert!(offer.why.as_ref().unwrap().contains("does not require"), "{offer:?}");
+}
+
+/// A channel may also offer a build entry the target requires: its output `out`, as the
+/// commit evaluates it, once the binary cache holds it and it is in this machine's store.
+#[test]
+fn a_channel_offers_a_build_entry_the_target_requires() {
+    use crate::channel::{Offer, Published, current};
+    use crate::gate::{GateOptions, gate};
+    use crate::nix::{Offered, Target};
+    let store = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    let repo = tempfile::tempdir().unwrap();
+    let ids = commits(repo.path(), &["one"]);
+    let nix = FakeNix::new(store.path(), vec![]);
+    let out = store.path().join("tool-out").display().to_string();
+    let tool = crate::nix::Entry {
+        outputs: [("out".to_owned(), out.clone())].into(),
+        ..entry("tool", false)
+    };
+    *nix.builds.borrow_mut() = Some(builds(Some(&ids[0]), vec![tool, entry("other", false)]));
+    let target = |required: &str, offered: &str| Target {
+        builds: [("test-system".to_owned(), vec![required.to_owned()])].into(),
+        channel: [(
+            "test-system".to_owned(),
+            [(
+                "tool".to_owned(),
+                Offered::Build {
+                    build: offered.to_owned(),
+                },
+            )]
+            .into(),
+        )]
+        .into(),
+        ..Default::default()
+    };
+    let gated = |required: &str, offered: &str| {
+        nix.targets
+            .borrow_mut()
+            .insert("main".into(), target(required, offered));
+        gate(
+            &nix,
+            &GateOptions {
+                flake: repo.path().into(),
+                state: state.path().into(),
+                target: "main".into(),
+                commit: Some(ids[0].clone()),
+                cache: Default::default(),
+                cache_root: cache.path().into(),
+            },
+        )
+        .unwrap()
+    };
+    let refused = |report: &crate::gate::GateReport| {
+        assert!(!report.admission.admitted && report.channel.is_none(), "{report:#?}");
+        let offer = report
+            .admission
+            .requirements
+            .iter()
+            .find(|r| r.kind == "channel")
+            .unwrap();
+        offer.why.clone().unwrap()
+    };
+
+    // Not in the binary cache: the offer is not met, for the build's own reason.
+    let why = refused(&gated("tool", "tool"));
+    assert!(why.contains("not held") && why.contains("provable build"), "{why}");
+    // In the cache but not in this machine's store, which is what the channel's flake names.
+    nix.cached.borrow_mut().insert(out.clone());
+    let why = refused(&gated("tool", "tool"));
+    assert!(why.contains("nix copy --from file:///cache"), "{why}");
+    // An entry the target does not require, and one the flake does not declare.
+    fs::create_dir(&out).unwrap();
+    let why = refused(&gated("tool", "other"));
+    assert!(why.contains("does not require"), "{why}");
+    let why = refused(&gated("absent", "absent"));
+    assert!(why.contains("no build entry \"absent\""), "{why}");
+
+    // Held and here: admitted, and the channel names the entry's output and holds it.
+    let report = gated("tool", "tool");
+    assert!(report.admission.admitted, "{:#?}", report.admission);
+    assert!(
+        matches!(report.channel, Some(Ok(Published::Moved { .. }))),
+        "{report:#?}"
+    );
+    let kinds: Vec<_> = report.admission.requirements.iter().map(|r| r.kind).collect();
+    assert_eq!(kinds, ["channel", "build"]);
+    let (_, named) = current(repo.path(), "main").unwrap().unwrap();
+    assert_eq!(
+        named.systems["test-system"].offers["tool"],
+        Offer::Build {
+            build: "tool".into(),
+            path: out.clone(),
+            drv: "/nix/store/tool.drv".into(),
+            binary_cache: "file:///cache".into(),
+        }
+    );
+    let json = run_in(repo.path(), "git", &["show", "refs/provable/channel/main:channel.json"]);
+    let record: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(record["schema"], "provable.channel.v2");
+    assert_eq!(record["systems"]["test-system"]["offers"]["tool"]["of"], "build");
+    assert!(
+        nix.links
+            .borrow()
+            .iter()
+            .any(|link| link.ends_with("current-test-system-tool") && fs::read_link(link).unwrap() == Path::new(&out))
+    );
+    assert!(nix.built.borrow().is_empty(), "the gate builds nothing");
+}
+
+/// A channel an earlier provable published holds the record as it was then
+/// (`provable.channel.v1`, every offer a check's outputs): it is still read, and moved on.
+#[test]
+fn a_channel_published_with_the_earlier_record_is_read_and_moved() {
+    use crate::channel::{Channel, Offer, Published, System, current, publish};
+    let store = tempfile::tempdir().unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    let repo = tempfile::tempdir().unwrap();
+    let ids = commits(repo.path(), &["one", "two"]);
+    let old = store.path().join("old-outputs");
+    fs::create_dir(&old).unwrap();
+    let record = serde_json::json!({
+        "schema": "provable.channel.v1",
+        "target": "main",
+        "commit": ids[0],
+        "systems": { "test-system": { "offers": { "app": {
+            "check": "release", "path": old, "nar_hash": "sha256-old", "pass": "verdicts/0.json",
+        } } } },
+    });
+    fs::write(repo.path().join("channel.json"), record.to_string()).unwrap();
+    let git = |args: &[&str]| run_in(repo.path(), "git", args).trim().to_owned();
+    git(&["add", "channel.json"]);
+    let tree = git(&["write-tree"]);
+    let identity = ["-c", "user.name=test", "-c", "user.email=test@example.invalid"];
+    let at = git(&[&identity[..], &["commit-tree", &tree, "-m", "main at one"]].concat());
+    git(&["update-ref", "refs/provable/channel/main", &at]);
+
+    let (found, named) = current(repo.path(), "main").unwrap().unwrap();
+    assert_eq!(found, at);
+    assert_eq!(named.commit, ids[0]);
+    let offer = |path: &Path| Offer::Check {
+        check: "release".into(),
+        path: path.display().to_string(),
+        nar_hash: "sha256-old".into(),
+        pass: "verdicts/0.json".into(),
+    };
+    assert_eq!(named.systems["test-system"].offers["app"], offer(&old));
+
+    // The next admitted commit moves it, with the record as it is now.
+    let new = store.path().join("new-outputs");
+    fs::create_dir(&new).unwrap();
+    let channel = Channel {
+        target: "main".into(),
+        commit: ids[1].clone(),
+        systems: [(
+            "test-system".to_owned(),
+            System {
+                offers: [("app".to_owned(), offer(&new))].into(),
+            },
+        )]
+        .into(),
+    };
+    let nix = FakeNix::new(store.path(), vec![]);
+    let published = publish(&nix, repo.path(), cache.path(), &channel, "main at two").unwrap();
+    assert!(
+        matches!(&published, Published::Moved { before: Some(before), .. } if *before == at),
+        "{published:?}"
+    );
+    assert_eq!(current(repo.path(), "main").unwrap().unwrap().1, channel);
 }
 
 /// One more empty commit on the current branch of `repo`, and its id.
@@ -5051,7 +5235,7 @@ fn real_nix_a_channels_offer_is_the_admitted_store_path() {
             System {
                 offers: [(
                     "app".to_owned(),
-                    Offer {
+                    Offer::Check {
                         check: "release".into(),
                         nar_hash: NixCli.nar_hash(&path).unwrap(),
                         path: path.clone(),
@@ -5105,6 +5289,111 @@ fn real_nix_a_channels_offer_is_the_admitted_store_path() {
     assert!(NixCli.delete(&path).unwrap());
 }
 
+/// Real Nix: a channel's offer of a build entry is the admitted store path by name. What a
+/// consumer makes from it depends on it and builds nothing else; once the path is gone,
+/// Nix says which path is missing.
+#[test]
+fn real_nix_a_channels_build_offer_is_the_store_path_by_name() {
+    use crate::channel::{Channel, Offer, Published, System, publish};
+    let repo = tempfile::tempdir().unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    let made = tempfile::tempdir().unwrap();
+    let ids = commits(repo.path(), &["one"]);
+    let system = NixCli.system().unwrap();
+    // Any store path stands for a build's output: the channel's flake only names it.
+    fs::create_dir(made.path().join("bin")).unwrap();
+    fs::write(
+        made.path().join("bin/made_at"),
+        format!("{:?} {}", std::time::SystemTime::now(), std::process::id()),
+    )
+    .unwrap();
+    let path = NixCli.add_to_store("tool-1.0", made.path()).unwrap();
+    let channel = Channel {
+        target: "main".into(),
+        commit: ids[0].clone(),
+        systems: [(
+            system.clone(),
+            System {
+                offers: [(
+                    "tool".to_owned(),
+                    Offer::Build {
+                        build: "tool".into(),
+                        path: path.clone(),
+                        drv: "/nix/store/00000000000000000000000000000000-tool-1.0.drv".into(),
+                        binary_cache: "file:///cache".into(),
+                    },
+                )]
+                .into(),
+            },
+        )]
+        .into(),
+    };
+    let published = publish(&NixCli, repo.path(), cache.path(), &channel, "main at one").unwrap();
+    assert!(matches!(published, Published::Moved { .. }), "{published:?}");
+
+    let reference = format!(
+        "git+file://{}?ref=refs/provable/channel/main",
+        repo.path().canonicalize().unwrap().display()
+    );
+    let nix = |args: &[&str]| {
+        std::process::Command::new("nix")
+            .args(["--extra-experimental-features", "nix-command flakes"])
+            .args(args)
+            .current_dir(repo.path())
+            .output()
+            .unwrap()
+    };
+    let evaluated = |attribute: &str| {
+        let output = nix(&["eval", "--raw", &format!("{reference}#{attribute}")]);
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8(output.stdout).unwrap()
+    };
+    assert_eq!(evaluated(&format!("packages.{system}.tool.outPath")), path);
+    assert_eq!(evaluated(&format!("packages.{system}.tool.name")), "tool-1.0");
+    assert_eq!(
+        evaluated(&format!("channel.systems.{system}.offers.tool.build")),
+        "tool"
+    );
+
+    // A consumer's derivation that uses the package depends on the path.
+    let consumer = format!(
+        r#"let channel = builtins.getFlake "{reference}"; in derivation {{
+          name = "uses-tool";
+          system = "{system}";
+          builder = "/bin/sh";
+          args = [ "-c" "echo ${{channel.packages.{system}.tool}} > $out" ];
+        }}"#
+    );
+    let build = || {
+        nix(&[
+            "build",
+            "--impure",
+            "--no-link",
+            "--print-out-paths",
+            "--expr",
+            &consumer,
+        ])
+    };
+    let built = build();
+    assert!(built.status.success(), "{built:?}");
+    let out = String::from_utf8(built.stdout).unwrap().trim().to_owned();
+    assert_eq!(fs::read_to_string(&out).unwrap().trim(), path);
+    let references = run_in(repo.path(), "nix-store", &["--query", "--references", &out]);
+    assert_eq!(references.trim(), path);
+
+    // Held while the channel names it; once it is gone, using the package fails naming it.
+    // The consumer's derivation names the path too, so it goes first.
+    let deriver = run_in(repo.path(), "nix-store", &["--query", "--deriver", &out]);
+    assert!(NixCli.delete(&out).unwrap());
+    assert!(NixCli.delete(deriver.trim()).unwrap());
+    assert!(!NixCli.delete(&path).unwrap());
+    fs::remove_dir_all(cache.path().join("roots")).unwrap();
+    assert!(NixCli.delete(&path).unwrap());
+    let gone = build();
+    let said = String::from_utf8_lossy(&gone.stderr).into_owned();
+    assert!(!gone.status.success() && said.contains(&path), "{said}");
+}
+
 /// Real Nix and Git: the follower program moves a consumer flake's input to the channel's
 /// newest commit, commits the lock file, and activates the committed configuration, which
 /// holds the admitted store path. It does nothing when there is nothing new, and leaves a
@@ -5141,7 +5430,7 @@ fn real_nix_a_follower_moves_a_consumer_to_the_channels_commit() {
                 System {
                     offers: [(
                         "app".to_owned(),
-                        Offer {
+                        Offer::Check {
                             check: "release".into(),
                             nar_hash: NixCli.nar_hash(&path).unwrap(),
                             path: path.clone(),
