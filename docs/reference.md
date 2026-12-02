@@ -154,6 +154,22 @@ newest admitted commit by updating that input.
 Exit status: 0 admitted, 1 refused or the channel could not be published, 2 when the commit
 could not be judged (not a Git repository, an unknown target, an evaluation error).
 
+### `provable admit [--flake DIR] [--state DIR] [--cache DIR] [--cache-budget SIZE] [--cache-slot-limit SIZE] [--binary-cache URL] [--public-key KEY ...] [--signing-key FILE] TARGET`
+
+Takes the repository's HEAD to a target in one step: what `check`, `build` and `gate` do,
+in that order, with their options, their records and their output.
+
+1. `provable check` of the checks the target requires on this machine's system (none: no
+   check runs);
+2. `provable build` of every declared entry, when the target requires one on this system;
+3. `provable gate TARGET` of HEAD, which also publishes the target's channel.
+
+The first step that does not succeed ends it. The working tree must be exactly HEAD: with
+changes that are not committed it is refused before anything runs, since the gate judges a
+commit. What the target requires on another system is not made here; the gate says what is
+missing. Exit status: 0 admitted, 1 when a check, a build or the gate did not let it be, 2
+when it could not be tried, 130 when it was interrupted.
+
 ### `provable deploy want|run|qualify|status|wait NAME …`
 
 A machine's deployments of what followed channels offer: the first, machine-local slice of

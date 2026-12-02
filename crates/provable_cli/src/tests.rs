@@ -24,6 +24,8 @@ struct FakeNix {
     /// The targets, the repository's HEAD, and each reference evaluated, in order.
     targets: RefCell<std::collections::BTreeMap<String, crate::nix::Target>>,
     head: RefCell<Option<String>>,
+    /// Whether the working tree differs from HEAD.
+    dirty: std::cell::Cell<bool>,
     homes: RefCell<Vec<String>>,
     evaluated_at: RefCell<Vec<String>>,
     /// The fake binary cache: the paths it holds, and whether their signatures verify.
@@ -48,6 +50,7 @@ impl FakeNix {
             builds: Default::default(),
             targets: Default::default(),
             head: Default::default(),
+            dirty: Default::default(),
             homes: Default::default(),
             evaluated_at: Default::default(),
             cached: Default::default(),
@@ -111,7 +114,7 @@ impl Nix for FakeNix {
         Ok(crate::nix::Resolved {
             reference: "git+file:///flake".into(),
             head: self.head.borrow().clone(),
-            dirty: false,
+            dirty: self.dirty.get(),
         })
     }
     fn checks_at(&self, reference: &str, _: &str) -> Result<Vec<Spec>, String> {
@@ -2020,6 +2023,88 @@ fn the_gate_admits_a_commit_on_evidence_alone() {
     options.commit = None;
     *nix.head.borrow_mut() = None;
     assert!(gate(&nix, &options).unwrap_err().contains("Git"));
+}
+
+/// `provable admit` takes a commit to its target in one step: the target's checks run, its
+/// entries are built and pushed, and the gate judges HEAD. The first step that does not
+/// succeed ends it, and a working tree that is not a commit is refused before any.
+#[test]
+fn admit_checks_builds_and_gates_in_one_step() {
+    use crate::admit::{AdmitOptions, Ended, Step, admit};
+    let store = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let src = store.path().join("src");
+    fs::create_dir(&src).unwrap();
+    fs::write(src.join("a.txt"), "one").unwrap();
+    let pass = script(store.path(), "pass", "exit 0");
+    let fail = script(store.path(), "fail", "exit 1");
+    let key = state.path().join("signing.key");
+    fs::write(&key, "test-1:secret").unwrap();
+    // `other` is not required by the target, and is not run.
+    let nix = FakeNix::new(
+        store.path(),
+        vec![spec("other", &fail, &src), spec("unit", &fail, &src)],
+    );
+    *nix.head.borrow_mut() = Some("c0ffee".into());
+    let target = crate::nix::Target {
+        checks: [("test-system".to_owned(), vec!["unit".to_owned()])].into(),
+        builds: [("test-system".to_owned(), vec!["app".to_owned()])].into(),
+        ..Default::default()
+    };
+    nix.targets.borrow_mut().insert("main".into(), target);
+    *nix.builds.borrow_mut() = Some(builds(Some("c0ffee"), vec![entry("app", false)]));
+    let options = AdmitOptions {
+        flake: PathBuf::from("."),
+        state: state.path().into(),
+        target: "main".into(),
+        cache: no_cache(),
+        binary_cache: Default::default(),
+        signing_key: Some(key),
+        interrupted: Default::default(),
+    };
+    let run = || {
+        let mut steps = vec![];
+        let ended = admit(&nix, &options, &mut |step| {
+            steps.push(match step {
+                Step::Checked(report) => format!("checked {}", report.outcomes.len()),
+                Step::Built(built) => format!("built {}", built.report.outcomes.len()),
+                Step::Gated(report) => format!("gated {}", report.admission.admitted),
+            })
+        });
+        (ended, steps)
+    };
+
+    // The required check fails: nothing is built or judged.
+    assert_eq!(
+        run(),
+        (Ok(Ended::Checks { interrupted: false }), vec!["checked 1".to_owned()])
+    );
+    assert!(nix.built.borrow().is_empty());
+
+    // It passes: built, pushed, admitted.
+    *nix.specs.borrow_mut() = vec![spec("other", &fail, &src), spec("unit", &pass, &src)];
+    let (ended, steps) = run();
+    assert_eq!(ended, Ok(Ended::Admitted));
+    assert_eq!(steps, ["checked 1", "built 1", "gated true"]);
+    assert_eq!(*nix.pushed.borrow(), ["/nix/store/app"]);
+    // Again: the same answer, from what is there.
+    assert_eq!(run().0, Ok(Ended::Admitted));
+    assert_eq!(nix.pushed.borrow().len(), 1);
+
+    // Changes that are not committed: refused before anything runs.
+    nix.dirty.set(true);
+    let (ended, steps) = run();
+    assert!(ended.unwrap_err().contains("not committed") && steps.is_empty());
+    nix.dirty.set(false);
+    let unknown = AdmitOptions {
+        target: "nope".into(),
+        ..options
+    };
+    assert!(
+        admit(&nix, &unknown, &mut |_| {})
+            .unwrap_err()
+            .contains("no target named")
+    );
 }
 
 /// Real Nix, the property the gate exists for: a check and a build made from uncommitted

@@ -220,6 +220,13 @@ nix develop --command cargo run --bin provable -- build
 nix develop --command cargo run --bin provable -- gate main
 ```
 
+Or, once the work is committed, all three in one step, stopping at the first that does not
+succeed:
+
+```bash
+nix develop --command cargo run --bin provable -- admit main
+```
+
 ## License
 
 provable is licensed under either of the [Apache License, Version 2.0](LICENSE-APACHE) or

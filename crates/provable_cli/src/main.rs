@@ -8,6 +8,7 @@
 //! provable shell [--flake DIR] [--cache DIR] [SHELL] [-- COMMAND ...]
 //! provable build [--flake DIR] [--state DIR] [--binary-cache URL] [--public-key KEY ...] [--signing-key FILE] [ENTRY ...]
 //! provable gate [--flake DIR] [--state DIR] [--cache DIR] [--rev COMMIT] [--binary-cache URL] [--public-key KEY ...] TARGET
+//! provable admit [--flake DIR] [--state DIR] [--cache DIR] [--cache-budget SIZE] [--cache-slot-limit SIZE] [--binary-cache URL] [--public-key KEY ...] [--signing-key FILE] TARGET
 //! provable deploy want NAME --repository DIR --target TARGET --commit COMMIT --path PATH --command PROGRAM [--verify PROGRAM] [--log FILE] [--timeout SECONDS] [--retry-interval SECONDS]
 //! provable deploy run NAME [--force] [--agent]
 //! provable deploy qualify NAME [--agent]
@@ -20,12 +21,15 @@
 //! not start. `shell-env` exits 0, or 2 when the shell cannot be used; `shell` exits with its
 //! command's status, or 2 likewise. `build` exits as
 //! `check` does, for its entries. `gate` exits 0 when the commit is admitted, 1 when it is
-//! refused, 2 when it could not be judged. `deploy run` exits 0 when the wanted path is
+//! refused, 2 when it could not be judged. `admit` exits 0 when the commit is admitted, 1 when
+//! a check, a build or the gate did not let it be, 2 when it could not be tried, 130 when it
+//! was interrupted. `deploy run` exits 0 when the wanted path is
 //! deployed (or nothing is wanted), 1 when not yet or failed (with `--agent`, always 0);
 //! `deploy qualify` exits 0 when the verify command says the deployed path qualifies, 1 when
 //! not (with `--agent`, always 0); `deploy status` and `deploy wait` exit 0 when deployed (with
 //! `--qualified`: and qualified), 1 when not; every `deploy` exits 2 when it could not be done.
 
+use provable_cli::admit::{AdmitOptions, Ended, Step, admit};
 use provable_cli::build::{BuildOptions, LockOutcome, build};
 use provable_cli::cache::{CacheConfig, DEFAULT_SLOT_LIMIT};
 use provable_cli::channel::Published;
@@ -49,6 +53,7 @@ const USAGE: &str = "usage: provable check [--flake DIR] [--state DIR] [--cache 
        provable shell [--flake DIR] [--cache DIR] [SHELL] [-- COMMAND ...]
        provable build [--flake DIR] [--state DIR] [--binary-cache URL] [--public-key KEY ...] [--signing-key FILE] [ENTRY ...]
        provable gate [--flake DIR] [--state DIR] [--cache DIR] [--rev COMMIT] [--binary-cache URL] [--public-key KEY ...] TARGET
+       provable admit [--flake DIR] [--state DIR] [--cache DIR] [--cache-budget SIZE] [--cache-slot-limit SIZE] [--binary-cache URL] [--public-key KEY ...] [--signing-key FILE] TARGET
        provable deploy want NAME --repository DIR --target TARGET --commit COMMIT --path PATH --command PROGRAM [--verify PROGRAM] [--log FILE] [--timeout SECONDS] [--retry-interval SECONDS]
        provable deploy run NAME [--force] [--agent]
        provable deploy qualify NAME [--agent]
@@ -60,6 +65,7 @@ enum Request {
     Check(Options),
     Build(BuildOptions),
     Gate(GateOptions),
+    Admit(AdmitOptions),
     Run(RunOptions),
     /// The checks whose generated files to write into the working tree; all when empty.
     Update(RunOptions, Vec<String>),
@@ -169,7 +175,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
         Some(c)
             if matches!(
                 c.as_str(),
-                "check" | "build" | "gate" | "run" | "update" | "shell-env" | "shell"
+                "check" | "build" | "gate" | "admit" | "run" | "update" | "shell-env" | "shell"
             ) =>
         {
             c
@@ -186,31 +192,36 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--flake" => flake = args.next().ok_or("--flake needs a directory")?.into(),
-            "--state" if matches!(command.as_str(), "check" | "build" | "gate" | "run" | "update") => {
+            "--state"
+                if matches!(
+                    command.as_str(),
+                    "check" | "build" | "gate" | "admit" | "run" | "update"
+                ) =>
+            {
                 state = Some(PathBuf::from(args.next().ok_or("--state needs a directory")?))
             }
-            "--signing-key" if command == "build" => {
+            "--signing-key" if command == "build" || command == "admit" => {
                 signing_key = Some(PathBuf::from(args.next().ok_or("--signing-key needs a file")?))
             }
-            "--binary-cache" if command == "build" || command == "gate" => {
+            "--binary-cache" if matches!(command.as_str(), "build" | "gate" | "admit") => {
                 binary_cache.url = Some(args.next().ok_or("--binary-cache needs a Nix store URL")?)
             }
-            "--public-key" if command == "build" || command == "gate" => binary_cache
+            "--public-key" if matches!(command.as_str(), "build" | "gate" | "admit") => binary_cache
                 .public_keys
                 .push(args.next().ok_or("--public-key needs a key, name:base64")?),
             "--rev" if command == "gate" => rev = Some(args.next().ok_or("--rev needs a commit")?),
             "--cache"
                 if matches!(
                     command.as_str(),
-                    "check" | "gate" | "run" | "update" | "shell-env" | "shell"
+                    "check" | "gate" | "admit" | "run" | "update" | "shell-env" | "shell"
                 ) =>
             {
                 cache_root = Some(PathBuf::from(args.next().ok_or("--cache needs a directory")?))
             }
-            "--cache-budget" if command == "check" => {
+            "--cache-budget" if command == "check" || command == "admit" => {
                 budget = Some(size(&args.next().ok_or("--cache-budget needs a size")?)?)
             }
-            "--cache-slot-limit" if command == "check" => {
+            "--cache-slot-limit" if command == "check" || command == "admit" => {
                 slot_limit = size(&args.next().ok_or("--cache-slot-limit needs a size")?)?
             }
             "--" if command == "run" || command == "shell" => {
@@ -226,7 +237,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
     }
     // A machine's binary cache, when no flag names one: a Nix store URL, which may carry the
     // signing key as `secret-key=FILE`.
-    if binary_cache.url.is_none() && (command == "build" || command == "gate") {
+    if binary_cache.url.is_none() && matches!(command.as_str(), "build" | "gate" | "admit") {
         binary_cache.url = std::env::var(BINARY_CACHE_VARIABLE).ok().filter(|url| !url.is_empty());
     }
     let cache = match cache_root.or_else(CacheConfig::default_root) {
@@ -269,6 +280,18 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
                 cache_root: cache.root,
             })),
             Err(_) => Err(format!("provable gate takes one target\n{USAGE}")),
+        },
+        "admit" => match <[String; 1]>::try_from(words) {
+            Ok([target]) => Ok(Request::Admit(AdmitOptions {
+                state: state.unwrap_or_else(|| flake.join(".provable")),
+                flake,
+                target,
+                cache,
+                binary_cache,
+                signing_key,
+                interrupted: Default::default(),
+            })),
+            Err(_) => Err(format!("provable admit takes one target\n{USAGE}")),
         },
         "run" => match <[String; 1]>::try_from(words) {
             Ok([check]) => Ok(Request::Run(RunOptions {
@@ -366,6 +389,106 @@ fn warn_if_stale(nix: &dyn Nix) {
     }
 }
 
+/// What a build did, said; its exit status.
+fn say_built(built: &provable_cli::build::BuildReport, state: &std::path::Path) -> ExitCode {
+    print(&built.report, "build", "entries");
+    match &built.lock {
+        LockOutcome::Written(name) => {
+            println!("lock: {} (written)", state.join(name.as_str()).display())
+        }
+        LockOutcome::Confirmed(name) => {
+            println!("lock: {} (already there)", state.join(name.as_str()).display())
+        }
+        LockOutcome::NotACommit { dirty_revision } => println!(
+            "lock: none, the source has changes not committed ({})",
+            dirty_revision.as_deref().unwrap_or("not a git repository")
+        ),
+        LockOutcome::Incomplete => println!("lock: none, not every entry was built and read back"),
+        LockOutcome::Conflict(why) => println!("lock: refused, {why}"),
+    }
+    match &built.held {
+        Some(Ok(dir)) => println!("held: the lock's outputs, by {}", dir.display()),
+        Some(Err(why)) => println!("held: no, the lock's outputs could not be held: {why}"),
+        None => {}
+    }
+    let lock_ok = !matches!(built.lock, LockOutcome::Conflict(_));
+    if built.report.all_passed() && lock_ok {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(1)
+    }
+}
+
+/// The gate's answer, said; its exit status.
+fn say_gated(report: &provable_cli::gate::GateReport, state: &std::path::Path) -> ExitCode {
+    let admission = &report.admission;
+    println!(
+        "provable gate: {} at {}: {}",
+        admission.target,
+        admission.commit,
+        if admission.admitted { "admitted" } else { "refused" }
+    );
+    let width = admission
+        .requirements
+        .iter()
+        .map(|r| r.kind.len() + r.system.len() + r.name.len() + 2)
+        .max()
+        .unwrap_or(0);
+    for requirement in &admission.requirements {
+        let name = format!("{} {}/{}", requirement.kind, requirement.system, requirement.name);
+        let state = if requirement.met { "met" } else { "not met" };
+        let detail = requirement
+            .evidence
+            .as_deref()
+            .or(requirement.why.as_deref())
+            .unwrap_or("");
+        println!("  {name:width$}  {state:7}  {detail}");
+    }
+    for (system, lock) in &report.locks {
+        match lock {
+            LockOutcome::Written(name) => {
+                println!("lock {system}: {} (written)", state.join(name.as_str()).display())
+            }
+            LockOutcome::Confirmed(name) => {
+                println!("lock {system}: {} (already there)", state.join(name.as_str()).display())
+            }
+            LockOutcome::Conflict(why) => println!("lock {system}: refused, {why}"),
+            _ => println!("lock {system}: none, not every declared entry is in the binary cache"),
+        }
+    }
+    println!("record: {}", state.join(report.record.as_str()).display());
+    let to = |pushed: &Option<String>| match pushed {
+        Some(remote) => format!(", pushed to {remote}"),
+        None => String::new(),
+    };
+    let published = match &report.channel {
+        None => true,
+        Some(Ok(Published::Moved {
+            reference, at, pushed, ..
+        })) => {
+            println!("channel: {reference} now names this commit ({at}){}", to(pushed));
+            true
+        }
+        Some(Ok(Published::Unchanged { reference, pushed, .. })) => {
+            println!("channel: {reference} already names this commit{}", to(pushed));
+            true
+        }
+        Some(Ok(Published::NotAfter { reference, names })) => {
+            println!("channel: {reference} stays at {names}, which this commit is not after");
+            true
+        }
+        Some(Err(error)) => {
+            println!("channel: not published: {error}");
+            false
+        }
+    };
+    if admission.admitted && published {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(1)
+    }
+}
+
 fn main() -> ExitCode {
     let request = match parse(std::env::args().skip(1)) {
         Ok(request) => request,
@@ -405,119 +528,56 @@ fn main() -> ExitCode {
             }
         }
         Request::Build(options) => match build(&NixCli, &options) {
-            Ok(built) => {
-                print(&built.report, "build", "entries");
-                match &built.lock {
-                    LockOutcome::Written(name) => {
-                        println!("lock: {} (written)", options.state.join(name.as_str()).display())
-                    }
-                    LockOutcome::Confirmed(name) => {
-                        println!("lock: {} (already there)", options.state.join(name.as_str()).display())
-                    }
-                    LockOutcome::NotACommit { dirty_revision } => println!(
-                        "lock: none, the source has changes not committed ({})",
-                        dirty_revision.as_deref().unwrap_or("not a git repository")
-                    ),
-                    LockOutcome::Incomplete => println!("lock: none, not every entry was built and read back"),
-                    LockOutcome::Conflict(why) => println!("lock: refused, {why}"),
-                }
-                match &built.held {
-                    Some(Ok(dir)) => println!("held: the lock's outputs, by {}", dir.display()),
-                    Some(Err(why)) => println!("held: no, the lock's outputs could not be held: {why}"),
-                    None => {}
-                }
-                let lock_ok = !matches!(built.lock, LockOutcome::Conflict(_));
-                if built.report.all_passed() && lock_ok {
-                    ExitCode::SUCCESS
-                } else {
-                    ExitCode::from(1)
-                }
-            }
+            Ok(built) => say_built(&built, &options.state),
             Err(message) => {
                 eprintln!("provable build: {message}");
                 ExitCode::from(2)
             }
         },
         Request::Gate(options) => match gate(&NixCli, &options) {
-            Ok(report) => {
-                let admission = &report.admission;
-                println!(
-                    "provable gate: {} at {}: {}",
-                    admission.target,
-                    admission.commit,
-                    if admission.admitted { "admitted" } else { "refused" }
-                );
-                let width = admission
-                    .requirements
-                    .iter()
-                    .map(|r| r.kind.len() + r.system.len() + r.name.len() + 2)
-                    .max()
-                    .unwrap_or(0);
-                for requirement in &admission.requirements {
-                    let name = format!("{} {}/{}", requirement.kind, requirement.system, requirement.name);
-                    let state = if requirement.met { "met" } else { "not met" };
-                    let detail = requirement
-                        .evidence
-                        .as_deref()
-                        .or(requirement.why.as_deref())
-                        .unwrap_or("");
-                    println!("  {name:width$}  {state:7}  {detail}");
-                }
-                for (system, lock) in &report.locks {
-                    match lock {
-                        LockOutcome::Written(name) => {
-                            println!(
-                                "lock {system}: {} (written)",
-                                options.state.join(name.as_str()).display()
-                            )
-                        }
-                        LockOutcome::Confirmed(name) => {
-                            println!(
-                                "lock {system}: {} (already there)",
-                                options.state.join(name.as_str()).display()
-                            )
-                        }
-                        LockOutcome::Conflict(why) => println!("lock {system}: refused, {why}"),
-                        _ => println!("lock {system}: none, not every declared entry is in the binary cache"),
-                    }
-                }
-                println!("record: {}", options.state.join(report.record.as_str()).display());
-                let to = |pushed: &Option<String>| match pushed {
-                    Some(remote) => format!(", pushed to {remote}"),
-                    None => String::new(),
-                };
-                let published = match &report.channel {
-                    None => true,
-                    Some(Ok(Published::Moved {
-                        reference, at, pushed, ..
-                    })) => {
-                        println!("channel: {reference} now names this commit ({at}){}", to(pushed));
-                        true
-                    }
-                    Some(Ok(Published::Unchanged { reference, pushed, .. })) => {
-                        println!("channel: {reference} already names this commit{}", to(pushed));
-                        true
-                    }
-                    Some(Ok(Published::NotAfter { reference, names })) => {
-                        println!("channel: {reference} stays at {names}, which this commit is not after");
-                        true
-                    }
-                    Some(Err(error)) => {
-                        println!("channel: not published: {error}");
-                        false
-                    }
-                };
-                if admission.admitted && published {
-                    ExitCode::SUCCESS
-                } else {
-                    ExitCode::from(1)
-                }
-            }
+            Ok(report) => say_gated(&report, &options.state),
             Err(message) => {
                 eprintln!("provable gate: {message}");
                 ExitCode::from(2)
             }
         },
+        Request::Admit(mut options) => {
+            warn_if_stale(&NixCli);
+            options.interrupted = match provable_supervise::interrupt_flag() {
+                Ok(flag) => flag,
+                Err(error) => {
+                    eprintln!("provable admit: interrupts cannot be caught: {error}");
+                    return ExitCode::from(2);
+                }
+            };
+            let state = options.state.clone();
+            let mut said = |step: Step| match step {
+                Step::Checked(report) => print(report, "check", "checks"),
+                Step::Built(built) => {
+                    let _ = say_built(built, &state);
+                }
+                Step::Gated(report) => {
+                    let _ = say_gated(report, &state);
+                }
+            };
+            match admit(&NixCli, &options, &mut said) {
+                Ok(Ended::Admitted) => ExitCode::SUCCESS,
+                Ok(Ended::Checks { interrupted: true }) => ExitCode::from(130),
+                Ok(ended) => {
+                    let at = match ended {
+                        Ended::Checks { .. } => "a check did not pass, so nothing was built or judged",
+                        Ended::Builds => "the build did not succeed, so nothing was judged",
+                        _ => "the gate did not admit the commit",
+                    };
+                    println!("provable admit: {at}");
+                    ExitCode::from(1)
+                }
+                Err(message) => {
+                    eprintln!("provable admit: {message}");
+                    ExitCode::from(2)
+                }
+            }
+        }
         Request::Run(options) => {
             warn_if_stale(&NixCli);
             let prepared = match prepare_run(&NixCli, &options) {
