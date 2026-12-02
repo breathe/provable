@@ -1042,9 +1042,10 @@ an offered build entry from the binary cache the record names. Nix accepts a bui
 only when it is signed by a key the machine's own configuration trusts, so the machine's
 administrator names the builders' keys once; provable cannot, and says so when the copy is
 refused. Not built: a check's outputs are not pushed to a binary cache, so an offer of
-them installs only where the check ran. Also not built: systemd
-units for the follower and
-the deployments, deployments across machines, and going back when a deployment does not
+them installs only where the check ran. A NixOS machine follows with its own configuration (`nixosModules.follow`): the follower
+and the deployments run as one user in that user's systemd units, and that user may run one
+command as root, which switches to a system Nix already built. Its evaluation and programs
+are tested; it has not run on a machine yet. Also not built: deployments across machines, and going back when a deployment does not
 qualify.
 
 ## Per-crate builds (crane): how provable leaves room

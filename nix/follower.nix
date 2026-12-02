@@ -12,7 +12,18 @@
   # it must be on to be moved, and the configuration under `homeConfigurations`.
   flake,
   branch ? "main",
-  homeConfiguration,
+  homeConfiguration ? null,
+  # What of the flake's committed configuration is built, and the command that switches to
+  # it, called with the built path. By default the home configuration's activation package
+  # and its own `activate`; a NixOS machine builds its system and hands it to the one
+  # program it may run as root.
+  build ? "homeConfigurations.\"${homeConfiguration}\".activationPackage",
+  activate ? null,
+  # A command run after a switch, when it is there to run: what the new configuration wants
+  # done as this user.
+  afterwards ? null,
+  # Where the program's output goes, for the message a failure leaves.
+  log ? "~/Library/Logs/provable-follow-${name}.log",
   # The publisher: the repository on this machine whose gate publishes the channel, and the
   # target. Without a repository, the channel's commit is asked of wherever the consumer's
   # input fetches it from.
@@ -41,7 +52,7 @@ pkgs.writeShellScriptBin "provable-follow-${name}" ''
     }:$PATH:/nix/var/nix/profiles/default/bin"
     flake=${lib.escapeShellArg flake}
     branch=${lib.escapeShellArg branch}
-    configuration=${lib.escapeShellArg homeConfiguration}
+    attribute=${lib.escapeShellArg build}
     repository=${lib.escapeShellArg (if repository == null then "" else repository)}
     input=${lib.escapeShellArg input}
     ref=${
@@ -66,7 +77,7 @@ pkgs.writeShellScriptBin "provable-follow-${name}" ''
       exit 0
     }
     trap 'status=$?; if (( status != 0 )); then
-      echo "following failed (exit $status); see ~/Library/Logs/provable-follow-${name}.log" > "$state/${name}.refused"
+      echo "following failed (exit $status); see ${log}" >"$state/${name}.refused"
     fi' EXIT
     nix() { command nix --extra-experimental-features "nix-command flakes" "$@"; }
 
@@ -164,10 +175,17 @@ pkgs.writeShellScriptBin "provable-follow-${name}" ''
     # The committed configuration, never the working tree.
     commit=$(git rev-parse HEAD)
     say "switching to $commit"
-    generation=$(nix build --no-link --print-out-paths \
-      "git+file://$flake?rev=$commit#homeConfigurations.\"$configuration\".activationPackage")
+    generation=$(nix build --no-link --print-out-paths "git+file://$flake?rev=$commit#$attribute")
     # Without the lock's descriptor: whatever the activation leaves running must not hold it.
-    "$generation/activate" 9>&-
+    ${
+      if activate == null then
+        ''"$generation/activate"''
+      else
+        "${lib.escapeShellArgs activate} \"$generation\""
+    } 9>&-
+    ${lib.optionalString (afterwards != null) ''
+      if [[ -x ${lib.escapeShellArg afterwards} ]]; then ${lib.escapeShellArg afterwards} 9>&-; fi
+    ''}
     echo "$new" > "$state/${name}"
     # Kept where it was read, so the next move can be told to come after it.
     if [[ -z "$repository" ]]; then git -C "$holding" update-ref refs/provable/followed "$new"; fi

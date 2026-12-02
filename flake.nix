@@ -78,6 +78,14 @@
           provable.package = lib.mkDefault self.packages.${pkgs.stdenv.hostPlatform.system}.provable;
         };
 
+      # The same for a NixOS machine: see nix/nixos.nix.
+      nixosModules.follow =
+        { lib, pkgs, ... }:
+        {
+          imports = [ ./nix/nixos.nix ];
+          provable.package = lib.mkDefault self.packages.${pkgs.stdenv.hostPlatform.system}.provable;
+        };
+
       # The workspace formatted, linted and compiled, then each test binary run alone, in the
       # development shell: `fmt`, `clippy`, `compile`, and one `tests.<binary>` for each
       # binary `compile` made, each with its own time and result.

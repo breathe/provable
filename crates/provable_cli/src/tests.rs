@@ -6305,6 +6305,58 @@ fn real_nix_a_follower_moves_a_consumer_to_the_channels_commit() {
     assert_eq!(activated(), format!("fourth {}", std::process::id()));
     assert!(!refusal.exists());
 
+    // A follower may build another attribute of the committed flake and hand the built path
+    // to a command of the machine's, then run one more: how a NixOS machine switches.
+    let switch = home.path().join("switch");
+    fs::write(
+        &switch,
+        "#!/bin/sh\n\"$1/activate\"\necho \"$1\" > \"$HOME/switched\"\n",
+    )
+    .unwrap();
+    let after = home.path().join("after");
+    fs::write(&after, "#!/bin/sh\ntouch \"$HOME/afterwards\"\n").unwrap();
+    for script in [&switch, &after] {
+        fs::set_permissions(script, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    }
+    let handing = run_in(
+        &consumer_dir,
+        "nix",
+        &[
+            "--extra-experimental-features",
+            "nix-command flakes",
+            "build",
+            "--impure",
+            "--no-link",
+            "--print-out-paths",
+            "--expr",
+            &expression.replace(
+                "homeConfiguration = \"me\";",
+                &format!(
+                    r#"build = "homeConfigurations.me.activationPackage"; activate = [ "{}" ]; afterwards = "{}";"#,
+                    switch.display(),
+                    after.display()
+                ),
+            ),
+        ],
+    );
+    offer(&ids[1], "fifth");
+    let output = std::process::Command::new(Path::new(handing.trim()).join("bin/provable-follow-app"))
+        .env("HOME", home.path())
+        .env("GIT_AUTHOR_NAME", "test")
+        .env("GIT_AUTHOR_EMAIL", "test@example.invalid")
+        .env("GIT_COMMITTER_NAME", "test")
+        .env("GIT_COMMITTER_EMAIL", "test@example.invalid")
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(activated(), format!("fifth {}", std::process::id()));
+    let switched = fs::read_to_string(home.path().join("switched")).unwrap();
+    assert!(
+        switched.starts_with("/nix/store/") && switched.trim().ends_with("-generation"),
+        "{switched}"
+    );
+    assert!(home.path().join("afterwards").exists());
+
     // Forward only: a ref led back to an earlier commit of the channel, signed as it is, is
     // not followed.
     let followed = channel_commit();
@@ -6316,7 +6368,7 @@ fn real_nix_a_follower_moves_a_consumer_to_the_channels_commit() {
     );
     let said = follow();
     assert!(said.contains("does not come after"), "{said}");
-    assert_eq!(activated(), format!("fourth {}", std::process::id()));
+    assert_eq!(activated(), format!("fifth {}", std::process::id()));
     assert_eq!(
         fs::read_to_string(home.path().join(".local/state/provable-follow/app"))
             .unwrap()
@@ -6473,6 +6525,221 @@ fn real_nix_a_follower_fetches_a_build_offer_or_says_why_it_cannot() {
     );
     assert!(!Path::new(&path).exists());
     assert!(!home.path().join(".local/state/provable-follow/app").exists());
+}
+
+/// Real Nix: the NixOS module evaluates in a NixOS configuration, for a Linux machine. The
+/// one user who follows gets units of their own for each channel and deployment, started
+/// through the current system, and may run exactly one command as root.
+#[test]
+fn real_nix_the_nixos_module_follows_as_one_user_with_one_root_command() {
+    let nixpkgs = std::env::var("PROVABLE_TEST_NIXPKGS")
+        .expect("PROVABLE_TEST_NIXPKGS names a nixpkgs source; the development shell sets it");
+    let helpers = Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("Cargo and nextest set it when a test runs"))
+        .join("../../nix")
+        .canonicalize()
+        .unwrap();
+    let here = tempfile::tempdir().unwrap();
+    let expression = format!(
+        r#"let
+  evaluated = import ({nixpkgs} + "/nixos/lib/eval-config.nix") {{
+    system = "x86_64-linux";
+    modules = [
+      {helpers}/nixos.nix
+      ({{ pkgs, ... }}: {{
+        networking.hostName = "box";
+        provable.package = pkgs.hello;
+        provable.user = "me";
+        provable.flake.path = "/home/me/configuration";
+        provable.follow.app = {{
+          repository = "/home/me/app";
+          signedBy = [ "ssh-ed25519 AAAA" ];
+          deploy = {{
+            path = "/nix/store/x-app"; channel = {{ commit = "c0ffee"; }}; command = "/bin/install-app";
+            verify = "/bin/verify-app"; verifyInterval = 7200;
+          }};
+        }};
+        provable.follow.far = {{ interval = 600; }};
+      }})
+    ];
+  }};
+  config = evaluated.config;
+  unit = u: {{
+    condition = u.unitConfig.ConditionUser or null;
+    start = u.serviceConfig.ExecStart or null;
+    path = u.pathConfig or null;
+    timer = u.timerConfig or null;
+    wantedBy = u.wantedBy;
+  }};
+  ours = builtins.mapAttrs (_: unit);
+  named = set: evaluated.pkgs.lib.filterAttrs (n: _: evaluated.pkgs.lib.hasPrefix "provable-" n) set;
+  programs = builtins.filter (evaluated.pkgs.lib.hasPrefix "provable-") (map (p: p.name) config.environment.systemPackages);
+  package = name: builtins.head (builtins.filter (p: p.name == name) config.environment.systemPackages);
+in {{
+  services = ours (named config.systemd.user.services);
+  paths = ours (named config.systemd.user.paths);
+  timers = ours (named config.systemd.user.timers);
+  sudo = builtins.filter (rule: rule.users == [ "me" ]) config.security.sudo.extraRules;
+  inherit programs;
+  want = (package "provable-deploy-want").text;
+  follow = (package "provable-follow-app").text;
+  tmpfiles = config.systemd.user.tmpfiles.users.me.rules;
+}}"#,
+        helpers = helpers.display()
+    );
+    let json = run_in(
+        here.path(),
+        "nix",
+        &[
+            "--extra-experimental-features",
+            "nix-command flakes",
+            "eval",
+            "--impure",
+            "--json",
+            "--expr",
+            &expression,
+        ],
+    );
+    let declared: serde_json::Value = serde_json::from_str(&json).unwrap();
+    let bin = "/run/current-system/sw/bin";
+
+    // One command as root, and no other: the program that switches to a built system.
+    assert_eq!(
+        declared["sudo"],
+        serde_json::json!([{
+            "users": ["me"],
+            "commands": [{ "command": format!("{bin}/provable-switch"), "options": ["NOPASSWD"] }],
+            "groups": [], "host": "ALL", "runAs": "ALL:ALL",
+        }]),
+        "{:#}",
+        declared["sudo"]
+    );
+    assert_eq!(
+        declared["programs"],
+        serde_json::json!([
+            "provable-switch",
+            "provable-deploy-want",
+            "provable-follow-app",
+            "provable-follow-far",
+            "provable-deploy-app"
+        ])
+    );
+
+    // Each unit is the one user's, and starts its program through the current system.
+    let services = &declared["services"];
+    for (name, start) in [
+        ("provable-follow-app", format!("{bin}/provable-follow-app")),
+        ("provable-follow-far", format!("{bin}/provable-follow-far")),
+        ("provable-deploy-app", format!("{bin}/provable-deploy-app run --agent")),
+        ("provable-deploy-want", format!("{bin}/provable-deploy-want")),
+    ] {
+        assert_eq!(services[name]["start"], start, "{name}");
+        assert_eq!(services[name]["condition"], "me", "{name}");
+    }
+    assert_eq!(services.as_object().unwrap().len(), 4, "{services:#}");
+    // A channel published on this machine is followed when its ref's folder changes; one
+    // published elsewhere is asked for on its interval.
+    assert_eq!(
+        declared["paths"]["provable-follow-app"]["path"],
+        serde_json::json!({ "PathChanged": "/home/me/app/.git/refs/provable/channel" })
+    );
+    assert!(declared["paths"].get("provable-follow-far").is_none());
+    assert_eq!(
+        declared["timers"]["provable-follow-far"]["timer"],
+        serde_json::json!({ "OnUnitActiveSec": 600 })
+    );
+    assert!(declared["timers"].get("provable-follow-app").is_none());
+    assert_eq!(
+        declared["tmpfiles"],
+        serde_json::json!(["d /home/me/app/.git/refs/provable/channel - - - -"])
+    );
+    // A deployment runs while it is pending, and its verify on its interval.
+    assert_eq!(
+        declared["paths"]["provable-deploy-app"]["path"],
+        serde_json::json!({ "PathExists": "%h/.local/state/provable-deploy/app/pending" })
+    );
+    assert_eq!(
+        declared["timers"]["provable-deploy-app"]["timer"],
+        serde_json::json!({ "OnUnitActiveSec": 7200 })
+    );
+    let want = declared["want"].as_str().unwrap();
+    assert!(
+        want.contains("deploy want app --repository /home/me/app --target main --commit c0ffee --path /nix/store/x-app --command /bin/install-app")
+            && want.contains("--verify /bin/verify-app"),
+        "{want}"
+    );
+
+    // The follower builds this machine's system from the committed flake as the user, and
+    // hands the built system to the root command; then records what the deployments want.
+    let follow = declared["follow"].as_str().unwrap();
+    assert!(
+        follow.contains(r#"attribute='nixosConfigurations."box".config.system.build.toplevel'"#),
+        "{follow}"
+    );
+    assert!(
+        follow.contains(&format!(
+            r#"/run/wrappers/bin/sudo {bin}/provable-switch "$generation""#
+        )),
+        "{follow}"
+    );
+    assert!(follow.contains(&format!("{bin}/provable-deploy-want")), "{follow}");
+    assert!(follow.contains("verify-commit"), "{follow}");
+}
+
+/// Real Nix: the root command switches to a built NixOS system and to nothing else. It
+/// refuses, before it changes anything, what is not a store path, what is reached through a
+/// link, and a store path that is no system.
+#[test]
+fn real_nix_the_switch_command_takes_only_a_built_system() {
+    let nixpkgs = std::env::var("PROVABLE_TEST_NIXPKGS")
+        .expect("PROVABLE_TEST_NIXPKGS names a nixpkgs source; the development shell sets it");
+    let helpers = Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("Cargo and nextest set it when a test runs"))
+        .join("../../nix")
+        .canonicalize()
+        .unwrap();
+    let here = tempfile::tempdir().unwrap();
+    let system = NixCli.system().unwrap();
+    let expression = format!(
+        "import {}/switch.nix {{ pkgs = import {nixpkgs} {{ system = {system:?}; }}; }}",
+        helpers.display()
+    );
+    let built = run_in(
+        here.path(),
+        "nix",
+        &[
+            "--extra-experimental-features",
+            "nix-command flakes",
+            "build",
+            "--impure",
+            "--no-link",
+            "--print-out-paths",
+            "--expr",
+            &expression,
+        ],
+    );
+    let program = Path::new(built.trim()).join("bin/provable-switch");
+    let refused = |arguments: &[&str]| {
+        let output = std::process::Command::new(&program).args(arguments).output().unwrap();
+        assert_eq!(output.status.code(), Some(2), "{arguments:?}: {output:?}");
+        String::from_utf8_lossy(&output.stderr).into_owned()
+    };
+    assert!(refused(&[]).contains("usage"));
+    assert!(refused(&["/nix/store/does-not-exist"]).contains("is not there"));
+    // A folder outside the store that looks like a system.
+    let fake = here.path().join("system/bin");
+    fs::create_dir_all(&fake).unwrap();
+    fs::write(fake.join("switch-to-configuration"), "#!/bin/sh\ntouch \"$0.ran\"\n").unwrap();
+    fs::set_permissions(
+        fake.join("switch-to-configuration"),
+        std::os::unix::fs::PermissionsExt::from_mode(0o755),
+    )
+    .unwrap();
+    let outside = here.path().canonicalize().unwrap().join("system");
+    assert!(refused(&[outside.to_str().unwrap()]).contains("is not a store path"));
+    // A store path with something after it, and one that is no system: the program itself.
+    let inside = format!("{}/bin/..", built.trim());
+    assert!(refused(&[&inside]).contains("is not a store path"));
+    assert!(refused(&[built.trim()]).contains("is not a NixOS system"));
+    assert!(!fake.join("switch-to-configuration.ran").exists());
 }
 
 /// Real Nix: the home-manager module gives each followed channel a program in the profile

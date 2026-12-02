@@ -353,8 +353,8 @@ session hook runs `provable shell-env` and whose sandbox allows `~/.cache/nix` a
 
 provable's flake provides `templates.cargo` (also `templates.default`), a new Cargo project
 checked and gated from its first commit (`nix flake init -t <provable>#cargo`), `lib`,
-helpers for declaring checks in any flake (`nix/lib.nix`), and `homeManagerModules.follow`,
-which follows a channel (below).
+helpers for declaring checks in any flake (`nix/lib.nix`), `homeManagerModules.follow`, which follows a channel with a home configuration on macOS, and
+`nixosModules.follow`, which follows one with a NixOS system (both below).
 A project takes provable as a flake input and uses `provable.lib`.
 
 | Helper | Gives |
@@ -413,8 +413,8 @@ repository's `.git/refs/provable/channel` folder changes (without a `repository`
 
 It holds the lock `~/.local/state/provable-follow/lock` from before step 1 to its end, so
 one follower runs at a time on a machine and channels that move together are followed one
-after the other. It logs to `~/Library/Logs/provable-follow-<name>.log`. Not built: a
-systemd unit.
+after the other. It logs to `~/Library/Logs/provable-follow-<name>.log`. For a NixOS machine, see
+`nixosModules.follow`, below.
 
 macOS names a background item by the file its agent starts. Where home-manager has the
 agent option `waitForNixStore`, the module turns it off, so the agent starts through
@@ -476,3 +476,44 @@ The follower writes `~/.local/state/provable-follow/<name>.refused` with its rea
 will not follow (the checkout on another branch, uncommitted lock changes) or fails (a build
 or an activation that fails: "following failed (exit N)", naming its log), and removes it
 once it follows; `provable deploy wait --commit` reads it.
+
+### `nixosModules.follow`
+
+A NixOS module (`nix/nixos.nix`) that follows provable channels with the machine's own
+configuration: when a followed channel moves, the flake holding the machine's configuration
+has its input moved to it, the lock file committed, and the committed system built and
+switched to. It takes `provable.follow.<name>` exactly as the home-manager module does
+(above), deployments included, and these in place of `provable.flake.homeConfiguration`:
+
+| Option | Default | Meaning |
+|---|---|---|
+| `provable.user` | | The user who follows: owns the flake's checkout, runs the follower and the deployments, and may run `provable-switch` as root. |
+| `provable.flake.path` | | The checkout of the flake holding this machine's configuration, where lock commits go. |
+| `provable.flake.branch` | `main` | The checkout is moved only while it is on this branch. |
+| `provable.flake.nixosConfiguration` | the machine's host name | The name under `nixosConfigurations` to switch to. |
+
+Everything runs as `provable.user`, in systemd user units that only that user's manager
+starts (`ConditionUser`), each starting its program through `/run/current-system/sw/bin` so
+that a switch does not change the unit it runs under:
+
+| Unit | Starts | When |
+|---|---|---|
+| `provable-follow-<name>.service` | the follower (`nix/follower.nix`, as above) | at login; when the repository's ref folder changes (`.path`, with a `repository`); every `interval` seconds (`.timer`, without one) |
+| `provable-deploy-<name>.service` | `provable-deploy-<name> run --agent` | at login; while `~/.local/state/provable-deploy/<name>/pending` exists (`.path`); every `verifyInterval` seconds with a `verify` command (`.timer`) |
+| `provable-deploy-want.service` | `provable-deploy-want`: `provable deploy want` for each deployment | at login; the follower also runs it after each switch |
+
+The follower differs from the home-manager one in its last step only: it builds
+`nixosConfigurations.<name>.config.system.build.toplevel` of the checkout's committed HEAD,
+as the user, and runs `sudo provable-switch <built system>`. Its output is in the user's
+journal (`journalctl --user --unit provable-follow-<name>`).
+
+`provable-switch SYSTEM` (`nix/switch.nix`) is the one command the module lets the user run
+as root, without a password (a `sudo` rule naming that program alone). It takes the store
+path of a built NixOS system, exactly as Nix names it (no link, nothing after it), with a
+`bin/switch-to-configuration`; makes it the system profile's generation; and switches to
+it. It reads no checkout and evaluates nothing. Whoever may run it can make the machine any
+system they can build: that is what following a configuration unattended means, and no
+narrower rule does it. Exit status: 2 when it refuses its argument, else the switch's.
+
+Not run on a NixOS machine yet: the module's evaluation and the programs are tested, the
+units under systemd are not.

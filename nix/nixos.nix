@@ -1,0 +1,267 @@
+# A NixOS module: follow provable channels with the machine's own configuration. What
+# `follow.nix` does for a home configuration on macOS, for a NixOS system: when a followed
+# channel moves, the flake holding this machine's configuration has its input moved to it,
+# the lock file committed, and the committed system built and switched to.
+#
+#   imports = [ provable.nixosModules.follow ];
+#   provable.user = "me";
+#   provable.flake = { path = "/home/me/configuration"; };
+#   provable.follow.app = { signedBy = [ "ssh-ed25519 AAAA…" ]; };
+#
+# with the flake input `app.url = "git+https://host/owner/app?ref=refs/provable/channel/main"`.
+#
+# Everything runs as `provable.user`, in that user's systemd units: the follower asks the
+# channel, commits the lock file in the user's checkout, and builds the system, none of
+# which needs root. Switching does. The user is allowed, without a password, exactly one
+# command as root: `provable-switch <built system>` (`switch.nix`), which is given a store
+# path and switches to it. That user can therefore make the machine any system they can
+# build; nothing narrower follows a configuration unattended, and the rule names no other
+# command.
+#
+# A followed channel with a `repository` on this machine is followed when that repository's
+# ref moves (a path unit); one without is asked for every `interval` seconds (a timer).
+# Deployments are as in `follow.nix`: `provable deploy want` after each switch and at login,
+# an agent while one is pending, and `verify` on its interval.
+{
+  config,
+  lib,
+  pkgs,
+  ...
+}:
+let
+  cfg = config.provable;
+  follower = import ./follower.nix { inherit pkgs lib; };
+  switch = import ./switch.nix { inherit pkgs; };
+  # As the user finds them after a switch, whatever was built before it.
+  current = "/run/current-system/sw/bin";
+  deployments = lib.filterAttrs (_: follow: follow.deploy != null) cfg.follow;
+  watched =
+    follow:
+    if follow.qualifiedBy == null then
+      "${follow.repository}/.git/refs/provable/channel"
+    else
+      "${follow.repository}/.git/refs/provable/qualified/${follow.target}";
+  program =
+    name: follow:
+    follower {
+      inherit name;
+      flake = cfg.flake.path;
+      inherit (cfg.flake) branch;
+      build = "nixosConfigurations.\"${cfg.flake.nixosConfiguration}\".config.system.build.toplevel";
+      activate = [
+        "/run/wrappers/bin/sudo"
+        "${current}/provable-switch"
+      ];
+      afterwards = "${current}/provable-deploy-want";
+      log = "journalctl --user --unit provable-follow-${name}";
+      inherit (follow)
+        repository
+        target
+        input
+        signedBy
+        qualifiedBy
+        ;
+    };
+  deployProgram =
+    name:
+    pkgs.writeShellScriptBin "provable-deploy-${name}" ''
+      case "''${1:-}" in
+        run | qualify | status | wait) sub=$1; shift ;;
+        *) sub=run ;;
+      esac
+      exec ${cfg.package}/bin/provable deploy "$sub" ${lib.escapeShellArg name} "$@"
+    '';
+  # What each deployment wants, recorded as the user: after a switch and at login.
+  want = pkgs.writeShellScriptBin "provable-deploy-want" (
+    lib.concatStrings (
+      lib.mapAttrsToList (name: follow: ''
+        ${lib.escapeShellArgs (
+          [
+            "${cfg.package}/bin/provable"
+            "deploy"
+            "want"
+            name
+            "--repository"
+            (
+              if follow.repository == null then
+                throw "provable.follow.${name}.deploy needs provable.follow.${name}.repository: a deployment of a channel published on another machine is not built yet"
+              else
+                follow.repository
+            )
+            "--target"
+            follow.target
+            "--commit"
+            follow.deploy.channel.commit
+            "--path"
+            follow.deploy.path
+            "--command"
+            follow.deploy.command
+            "--timeout"
+            (toString follow.deploy.timeout)
+            "--retry-interval"
+            (toString follow.deploy.retryInterval)
+          ]
+          ++ lib.optionals (follow.deploy.verify != null) [
+            "--verify"
+            follow.deploy.verify
+          ]
+          ++ lib.optionals (follow.deploy.qualifiedKey != null) [
+            "--qualified-key"
+            follow.deploy.qualifiedKey
+          ]
+          ++ lib.optionals (follow.deploy.qualifiedRemote != null) [
+            "--qualified-remote"
+            follow.deploy.qualifiedRemote
+          ]
+        )}
+      '') deployments
+    )
+  );
+  # A unit of the one user who follows, with `nix` and what a deploy command may call.
+  unit = {
+    unitConfig.ConditionUser = cfg.user;
+    path = [
+      config.nix.package
+      pkgs.gitMinimal
+    ];
+  };
+in
+{
+  options.provable = {
+    package = lib.mkOption {
+      type = lib.types.package;
+      description = "The provable command the deployments run; provable's flake sets it.";
+    };
+    user = lib.mkOption {
+      type = lib.types.str;
+      description = "The user who follows: owns the flake's checkout, runs the follower and the deployments, and may run `provable-switch` as root.";
+    };
+    flake = {
+      path = lib.mkOption {
+        type = lib.types.str;
+        description = "The checkout of the flake holding this machine's configuration, where lock commits go.";
+      };
+      branch = lib.mkOption {
+        type = lib.types.str;
+        default = "main";
+        description = "Follow only while that checkout is on this branch.";
+      };
+      nixosConfiguration = lib.mkOption {
+        type = lib.types.str;
+        default = config.networking.hostName;
+        defaultText = lib.literalExpression "config.networking.hostName";
+        description = "The name under nixosConfigurations to switch to.";
+      };
+    };
+    follow = import ./follow_options.nix { inherit lib; };
+  };
+
+  config = lib.mkIf (cfg.follow != { }) {
+    environment.systemPackages = [
+      switch
+      want
+    ]
+    ++ lib.mapAttrsToList program cfg.follow
+    ++ lib.mapAttrsToList (name: _: deployProgram name) deployments;
+
+    # The whole of what the user may do as root for this: switch to a built system.
+    security.sudo.extraRules = [
+      {
+        users = [ cfg.user ];
+        commands = [
+          {
+            command = "${current}/provable-switch";
+            options = [ "NOPASSWD" ];
+          }
+        ];
+      }
+    ];
+
+    # The units start the programs through the current system, so a switch the follower
+    # itself runs does not change the unit it is running under.
+    systemd.user.services =
+      lib.mapAttrs' (
+        name: _:
+        lib.nameValuePair "provable-follow-${name}" (
+          unit
+          // {
+            description = "Follow the provable channel ${name}";
+            wantedBy = [ "default.target" ];
+            serviceConfig = {
+              Type = "oneshot";
+              ExecStart = "${current}/provable-follow-${name}";
+            };
+          }
+        )
+      ) cfg.follow
+      // lib.mapAttrs' (
+        name: _:
+        lib.nameValuePair "provable-deploy-${name}" (
+          unit
+          // {
+            description = "Deploy what the provable channel ${name} offers";
+            wantedBy = [ "default.target" ];
+            # It starts again for as long as the deployment is pending, and paces itself.
+            unitConfig = unit.unitConfig // {
+              StartLimitIntervalSec = 0;
+            };
+            serviceConfig = {
+              Type = "oneshot";
+              ExecStart = "${current}/provable-deploy-${name} run --agent";
+            };
+          }
+        )
+      ) deployments
+      // lib.optionalAttrs (deployments != { }) {
+        provable-deploy-want = unit // {
+          description = "Record what this configuration's provable deployments want";
+          wantedBy = [ "default.target" ];
+          serviceConfig = {
+            Type = "oneshot";
+            ExecStart = "${current}/provable-deploy-want";
+          };
+        };
+      };
+
+    systemd.user.paths =
+      lib.mapAttrs' (
+        name: follow:
+        lib.nameValuePair "provable-follow-${name}" {
+          unitConfig.ConditionUser = cfg.user;
+          wantedBy = [ "default.target" ];
+          pathConfig.PathChanged = watched follow;
+        }
+      ) (lib.filterAttrs (_: follow: follow.repository != null) cfg.follow)
+      // lib.mapAttrs' (
+        name: _:
+        lib.nameValuePair "provable-deploy-${name}" {
+          unitConfig.ConditionUser = cfg.user;
+          wantedBy = [ "default.target" ];
+          pathConfig.PathExists = "%h/.local/state/provable-deploy/${name}/pending";
+        }
+      ) deployments;
+
+    systemd.user.timers =
+      lib.mapAttrs' (
+        name: follow:
+        lib.nameValuePair "provable-follow-${name}" {
+          unitConfig.ConditionUser = cfg.user;
+          wantedBy = [ "default.target" ];
+          timerConfig.OnUnitActiveSec = follow.interval;
+        }
+      ) (lib.filterAttrs (_: follow: follow.repository == null) cfg.follow)
+      // lib.mapAttrs' (
+        name: follow:
+        lib.nameValuePair "provable-deploy-${name}" {
+          unitConfig.ConditionUser = cfg.user;
+          wantedBy = [ "default.target" ];
+          timerConfig.OnUnitActiveSec = follow.deploy.verifyInterval;
+        }
+      ) (lib.filterAttrs (_: follow: follow.deploy.verify != null) deployments);
+
+    # The watched folder exists before the first publish, so there is something to watch.
+    systemd.user.tmpfiles.users.${cfg.user}.rules = lib.mapAttrsToList (
+      _: follow: "d ${watched follow} - - - -"
+    ) (lib.filterAttrs (_: follow: follow.repository != null) cfg.follow);
+  };
+}
