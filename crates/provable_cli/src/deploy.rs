@@ -75,6 +75,13 @@ pub struct Deployment {
     /// command is; with none, nothing qualifies it.
     #[serde(default)]
     pub verify: Option<String>,
+    /// The SSH secret key that signs what this deployment qualified; with one, each path
+    /// its verify command proves is published on the deployment's qualified ref.
+    #[serde(default)]
+    pub qualified_key: Option<String>,
+    /// The Git remote, by name or URL, that ref is pushed to.
+    #[serde(default)]
+    pub qualified_remote: Option<String>,
     /// The version of the state folder's files (`STATE`). A folder a newer provable wrote is
     /// refused, never misread.
     #[serde(default = "first_state")]
@@ -578,6 +585,9 @@ pub enum Qualified {
         record: Option<String>,
         /// The end of what the command printed.
         output: String,
+        /// What publishing the proof did, or why it could not be published, when the path
+        /// qualifies and the deployment has a key to sign with.
+        published: Option<Result<crate::channel::QualifiedRef, String>>,
     },
 }
 
@@ -652,6 +662,11 @@ pub fn qualify(root: &Path, name: &str, agent: bool) -> Result<Qualified, String
             .map_err(|e| e.to_string())?;
         Some(file)
     };
+    // The record that holds this answer: the one just written, or the one before.
+    let proven = record
+        .clone()
+        .or_else(|| same.map(|p| p.record.clone()))
+        .unwrap_or_default();
     write_json(
         &dir.join("qualification.json"),
         &Qualification {
@@ -663,17 +678,32 @@ pub fn qualify(root: &Path, name: &str, agent: bool) -> Result<Qualified, String
             attempts,
             first_attempt,
             last_attempt: timestamp(started),
-            record: record
-                .clone()
-                .or_else(|| same.map(|p| p.record.clone()))
-                .unwrap_or_default(),
+            record: proven.clone(),
         },
     )?;
+    // What qualifies is published, signed, for those who follow what was proven here. Each
+    // time, since an earlier push may have failed; a ref that names it already stays.
+    let published = match (&wanted.qualified_key, outcome) {
+        (Some(key), Proof::Qualified) => Some(crate::channel::publish_qualified(
+            Path::new(&wanted.repository),
+            &crate::channel::Proved {
+                target: &wanted.target,
+                commit: &wanted.commit,
+                path: &wanted.path,
+                deployment: name,
+                record: &proven,
+            },
+            Path::new(key),
+            wanted.qualified_remote.as_deref(),
+        )),
+        _ => None,
+    };
     Ok(Qualified::Attempted {
         outcome,
         exit,
         record,
         output,
+        published,
     })
 }
 

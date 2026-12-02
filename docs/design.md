@@ -992,7 +992,13 @@ is the advance, and the Nix store holds what is offered.
   changes, naming the commit, the path and the deploy record that put it into place, and
   `wait --qualified` waits for it. What "everything that ran is the commit's" means for a
   place (a build number on a phone, a version an application reports) only the consumer's
-  command can tell, so its answer is taken and what it reported is kept. Not built: going
+  command can tell, so its answer is taken and what it reported is kept. A deployment
+  given a key publishes each proof: a signed commit on a ref of its own
+  (`refs/provable/qualified/<target>/<deployment>`) that holds the channel's record for the
+  proven commit, so it is followed exactly as a channel is. A consumer that follows it
+  (`qualifiedBy`), pinning that deployment's key, receives only what was proven there:
+  rings of consumers are deployments that follow one another, each admitting to the next
+  what it proved. Not built: going
   back when it fails. A failure is recorded and reported, and what to do is the
   operator's.
 

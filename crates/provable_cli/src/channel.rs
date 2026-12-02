@@ -527,3 +527,181 @@ fn hold(
         .map(|path| crate::roots::release(nix, path))
         .collect())
 }
+
+/// What a deployment proved: a commit of a target, the path it offered, and the record of
+/// the proof. Published beside the channel's own record on the deployment's qualified ref.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Qualified {
+    pub target: String,
+    /// The admitted commit whose offer was proven.
+    pub commit: String,
+    /// The store path the deployment's verify command proved.
+    pub path: String,
+    /// The deployment that proved it, and its record of the proof
+    /// (`qualifications/<record>` in that deployment's folder).
+    pub deployment: String,
+    pub record: String,
+    /// The channel's commit that offered the path.
+    pub channel: String,
+}
+
+impl Schema for Qualified {
+    const SCHEMA: &'static str = "provable.qualified.v1";
+}
+
+/// The ref a deployment publishes what it qualified to: a channel of its own, for those who
+/// follow what was proven there rather than what was admitted.
+pub fn qualified_reference(target: &str, deployment: &str) -> String {
+    format!("refs/provable/qualified/{target}/{deployment}")
+}
+
+/// What publishing a qualification did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum QualifiedRef {
+    Moved {
+        reference: String,
+        at: String,
+        pushed: Option<String>,
+    },
+    /// The ref already named this commit and path, signed by the key.
+    Unchanged { reference: String, at: String },
+    /// The ref names a commit that the qualified one is not after, so it stays.
+    NotAfter { reference: String, names: String },
+}
+
+/// What a deployment proved, to publish: the target and its admitted commit, the path, the
+/// deployment, and its record of the proof.
+#[derive(Debug, Clone, Copy)]
+pub struct Proved<'a> {
+    pub target: &'a str,
+    pub commit: &'a str,
+    pub path: &'a str,
+    pub deployment: &'a str,
+    pub record: &'a str,
+}
+
+/// How many of a channel's moves back the commit a deployment qualified is looked for.
+const QUALIFIED_SEARCH: usize = 200;
+
+/// Publish that `deployment` proved `path`, which the channel of `target` offered at
+/// `commit`, to the deployment's qualified ref in `repository`: the channel's own tree at
+/// that commit (so the ref is followed as a channel is) with `qualification.json`, in a
+/// commit signed with `key`, after the ref's last and the channel's commit. Forward only,
+/// pushed to `remote` first when one is given, as a channel is.
+pub fn publish_qualified(
+    repository: &Path,
+    proved: &Proved,
+    key: &Path,
+    remote: Option<&str>,
+) -> Result<QualifiedRef, String> {
+    let Proved {
+        target,
+        commit,
+        path,
+        deployment,
+        record,
+    } = *proved;
+    let reference = qualified_reference(target, deployment);
+    let key = key.canonicalize().map_err(|e| format!("{}: {e}", key.display()))?;
+    let public = public_of(&key)?;
+    let read = |at: &str| -> Result<Channel, String> {
+        let record = git(repository, &["show", &format!("{at}:channel.json")], None)?;
+        provable_records::decode::<Channel>(record.as_bytes())
+            .or_else(|error| {
+                provable_records::decode::<ChannelV1>(record.as_bytes())
+                    .map(Channel::from)
+                    .map_err(|_| error)
+            })
+            .map_err(|e| format!("{at}: {e}"))
+    };
+
+    // The channel's commit that offered the path at that commit: the newest such.
+    let channel = self::reference(target);
+    let limit = format!("--max-count={QUALIFIED_SEARCH}");
+    let moves = git(repository, &["rev-list", &limit, &channel], None)
+        .map_err(|error| format!("{channel} cannot be read in {}: {error}", repository.display()))?;
+    let mut offered = None;
+    for at in moves.lines() {
+        let named = read(at)?;
+        if named.commit == commit {
+            let offers = named.systems.values().flat_map(|system| system.offers.values());
+            if offers.into_iter().any(|offer| offer.path() == path) {
+                offered = Some(at.to_owned());
+                break;
+            }
+        }
+    }
+    let Some(offered) = offered else {
+        return Err(format!(
+            "none of the last {QUALIFIED_SEARCH} moves of {channel} offers {path} at {commit}, so it cannot be published as qualified"
+        ));
+    };
+
+    let before = git(repository, &["rev-parse", "--verify", "--quiet", &reference], None).ok();
+    if let Some(at) = &before {
+        let named = read(at)?;
+        let proven = git(repository, &["show", &format!("{at}:qualification.json")], None)
+            .ok()
+            .and_then(|json| provable_records::decode::<Qualified>(json.as_bytes()).ok());
+        let same = named.commit == commit && proven.is_some_and(|proven| proven.path == path);
+        if same && signed_by(repository, at, std::slice::from_ref(&public))? {
+            if let Some(remote) = remote {
+                push(repository, remote, at, &reference)?;
+            }
+            return Ok(QualifiedRef::Unchanged {
+                reference,
+                at: at.clone(),
+            });
+        }
+        if named.commit != commit
+            && git(
+                repository,
+                &["merge-base", "--is-ancestor", &named.commit, commit],
+                None,
+            )
+            .is_err()
+        {
+            return Ok(QualifiedRef::NotAfter {
+                reference,
+                names: named.commit,
+            });
+        }
+    }
+
+    let qualified = Qualified {
+        target: target.to_owned(),
+        commit: commit.to_owned(),
+        path: path.to_owned(),
+        deployment: deployment.to_owned(),
+        record: record.to_owned(),
+        channel: offered.clone(),
+    };
+    let json = provable_records::encode(&qualified).map_err(|e| e.to_string())?;
+    let blob = git(repository, &["hash-object", "-w", "--stdin"], Some(&json))?;
+    let listed = git(repository, &["ls-tree", &offered], None)?;
+    let tree = format!("{listed}\n100644 blob {blob}\tqualification.json\n");
+    let tree = git(repository, &["mktree"], Some(tree.as_bytes()))?;
+    let signer = format!("user.signingkey={}", key.display());
+    let message = format!("{target} at {commit}, qualified by {deployment}\n\nProven by {record}.");
+    let mut made = vec!["-c", "gpg.format=ssh", "-c", signer.as_str()];
+    made.extend(["commit-tree", tree.as_str(), "-S", "-m", message.as_str()]);
+    if let Some(at) = &before {
+        made.extend(["-p", at.as_str()]);
+    }
+    made.extend(["-p", offered.as_str()]);
+    let at = git(repository, &made, None)?;
+    if let Some(remote) = remote {
+        push(repository, remote, &at, &reference)?;
+    }
+    let zero = "0".repeat(40);
+    git(
+        repository,
+        &["update-ref", &reference, &at, before.as_deref().unwrap_or(&zero)],
+        None,
+    )?;
+    Ok(QualifiedRef::Moved {
+        reference,
+        at,
+        pushed: remote.map(str::to_owned),
+    })
+}

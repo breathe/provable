@@ -23,6 +23,8 @@
   # SSH public keys, one of which must have signed the channel's commit for it to be
   # followed; none: any commit the ref names is.
   signedBy ? [ ],
+  # A deployment's name: follow what that deployment qualified, not all the gate admitted.
+  qualifiedBy ? null,
 }:
 pkgs.writeShellScriptBin "provable-follow-${name}" ''
     set -euo pipefail
@@ -42,7 +44,14 @@ pkgs.writeShellScriptBin "provable-follow-${name}" ''
     configuration=${lib.escapeShellArg homeConfiguration}
     repository=${lib.escapeShellArg (if repository == null then "" else repository)}
     input=${lib.escapeShellArg input}
-    ref=${lib.escapeShellArg "refs/provable/channel/${target}"}
+    ref=${
+      lib.escapeShellArg (
+        if qualifiedBy == null then
+          "refs/provable/channel/${target}"
+        else
+          "refs/provable/qualified/${target}/${qualifiedBy}"
+      )
+    }
     state="$HOME/.local/state/provable-follow"
     mkdir -p "$state"
     # One follower at a time on this machine: two channels that move together take turns, so

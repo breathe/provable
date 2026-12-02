@@ -69,6 +69,13 @@ let
   named = (options.launchd.agents.type.getSubOptions [ ]) ? waitForNixStore;
   follower = import ./follower.nix { inherit pkgs lib; };
   home = config.home.homeDirectory;
+  # The folder of the repository whose change starts the follower: where the ref it follows is.
+  watched =
+    follow:
+    if follow.qualifiedBy == null then
+      "${follow.repository}/.git/refs/provable/channel"
+    else
+      "${follow.repository}/.git/refs/provable/qualified/${follow.target}";
   deployments = lib.filterAttrs (_: follow: follow.deploy != null) cfg.follow;
   deployState = name: "${home}/.local/state/provable-deploy/${name}";
   deployLog = name: "${home}/Library/Logs/provable-deploy-${name}.log";
@@ -93,6 +100,7 @@ let
         target
         input
         signedBy
+        qualifiedBy
         ;
     };
 in
@@ -136,6 +144,11 @@ in
                 type = lib.types.listOf lib.types.str;
                 default = [ ];
                 description = "SSH public keys (`ssh-ed25519 AAAA…`), one of which must have signed the channel's commit for it to be followed: the publisher's `channelKeys`, pinned here. Empty: any commit the ref names is followed.";
+              };
+              qualifiedBy = lib.mkOption {
+                type = lib.types.nullOr lib.types.str;
+                default = null;
+                description = "A deployment's name: follow what that deployment proved (its ref `refs/provable/qualified/<target>/<deployment>`, which the input then names) rather than everything the gate admitted. `signedBy` is then that deployment's key.";
               };
               interval = lib.mkOption {
                 type = lib.types.ints.positive;
@@ -185,6 +198,16 @@ in
                         default = null;
                         description = "An executable called with the path once it is deployed, to prove it: exit 0 every place runs it, 75 it cannot tell now, anything else one does not. It has the same time limit as `command`.";
                       };
+                      qualifiedKey = lib.mkOption {
+                        type = lib.types.nullOr lib.types.str;
+                        default = null;
+                        description = "An SSH secret key file without a passphrase. With one, each path `verify` proves is published, signed with it, on `refs/provable/qualified/<target>/<name>` of the repository, for others to follow.";
+                      };
+                      qualifiedRemote = lib.mkOption {
+                        type = lib.types.nullOr lib.types.str;
+                        default = null;
+                        description = "A Git remote of the repository, by name or URL, that ref is pushed to.";
+                      };
                       verifyInterval = lib.mkOption {
                         type = lib.types.ints.positive;
                         default = 3600;
@@ -227,7 +250,7 @@ in
           config = {
             ProgramArguments = [ "${config.home.homeDirectory}/.nix-profile/bin/provable-follow-${name}" ];
             ${if follow.repository != null then "WatchPaths" else null} = [
-              "${follow.repository}/.git/refs/provable/channel"
+              (watched follow)
             ];
             ${if follow.repository == null then "StartInterval" else null} = follow.interval;
             RunAtLoad = true;
@@ -305,6 +328,14 @@ in
                     "--verify"
                     follow.deploy.verify
                   ]
+                  ++ lib.optionals (follow.deploy.qualifiedKey != null) [
+                    "--qualified-key"
+                    follow.deploy.qualifiedKey
+                  ]
+                  ++ lib.optionals (follow.deploy.qualifiedRemote != null) [
+                    "--qualified-remote"
+                    follow.deploy.qualifiedRemote
+                  ]
                 )
               }
             '') deployments
@@ -315,7 +346,7 @@ in
     home.activation.provableFollowWatchPaths = lib.hm.dag.entryBefore [ "setupLaunchAgents" ] (
       lib.concatStrings (
         lib.mapAttrsToList (_: follow: ''
-          run mkdir -p ${lib.escapeShellArg "${follow.repository}/.git/refs/provable/channel"}
+          run mkdir -p ${lib.escapeShellArg (watched follow)}
         '') (lib.filterAttrs (_: follow: follow.repository != null) cfg.follow)
       )
     );

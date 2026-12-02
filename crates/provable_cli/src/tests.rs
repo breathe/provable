@@ -5589,6 +5589,161 @@ fn the_gate_signs_the_channel_with_one_of_the_targets_keys() {
     assert_eq!(tip(), *at);
 }
 
+/// A deployment with a key publishes what its verify command proved: a signed ref of its
+/// own that holds the channel's record for that commit and the proof, moves only forward,
+/// and is pushed where it is told to. Nothing is published for what the channel never
+/// offered, or without a key.
+#[test]
+fn what_a_deployment_qualifies_is_published_signed() {
+    use crate::channel::{Channel, Offer, Qualified as Proven, QualifiedRef, System, publish, signed_by};
+    use crate::deploy::{Deployment, Proof, Qualified, RunOptions, STATE, qualify, run, want};
+    let home = tempfile::tempdir().unwrap();
+    let store = tempfile::tempdir().unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    let repo = tempfile::tempdir().unwrap();
+    let elsewhere = tempfile::tempdir().unwrap();
+    run_in(elsewhere.path(), "git", &["init", "-q", "--bare", "remote.git"]);
+    let remote = elsewhere.path().join("remote.git");
+    let (key, public) = ssh_key(home.path(), "ring");
+    let root = home.path().join("state/provable-deploy");
+    let ids = commits(repo.path(), &["one", "two"]);
+    let nix = FakeNix::new(store.path(), vec![]);
+    // The channel offers a path of its own at each commit.
+    let offer = |commit: &str, name: &str| {
+        let path = store.path().join(name);
+        fs::create_dir(&path).unwrap();
+        let path = path.display().to_string();
+        let offer = Offer::Check {
+            check: "release".into(),
+            path: path.clone(),
+            nar_hash: "sha256-x".into(),
+            pass: "verdicts/0.json".into(),
+        };
+        let channel = Channel {
+            target: "main".into(),
+            commit: commit.into(),
+            systems: [(
+                "test-system".to_owned(),
+                System {
+                    offers: [("app".to_owned(), offer)].into(),
+                },
+            )]
+            .into(),
+        };
+        publish(
+            &nix,
+            repo.path(),
+            cache.path(),
+            &channel,
+            "admitted",
+            &Default::default(),
+        )
+        .unwrap();
+        path
+    };
+    let first = offer(&ids[0], "app-1");
+    let pass = home.path().join("pass");
+    fs::write(&pass, "#!/bin/sh\nexit 0\n").unwrap();
+    fs::set_permissions(&pass, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let wanting = |commit: &str, path: &str, key: Option<&Path>, remote: Option<&Path>| Deployment {
+        name: "phones".into(),
+        repository: repo.path().display().to_string(),
+        target: "main".into(),
+        commit: commit.into(),
+        path: path.into(),
+        command: pass.display().to_string(),
+        log: None,
+        timeout: None,
+        retry_interval: None,
+        verify: Some(pass.display().to_string()),
+        qualified_key: key.map(|key| key.display().to_string()),
+        qualified_remote: remote.map(|remote| remote.display().to_string()),
+        state: STATE,
+    };
+    let by_hand = RunOptions {
+        agent: false,
+        force: false,
+    };
+    let proven = |wanted: Deployment| {
+        want(&root, &wanted).unwrap();
+        run(&root, "phones", &by_hand).unwrap();
+        match qualify(&root, "phones", false).unwrap() {
+            Qualified::Attempted {
+                outcome: Proof::Qualified,
+                published,
+                ..
+            } => published,
+            other => panic!("{other:?}"),
+        }
+    };
+    let git = |args: &[&str]| run_in(repo.path(), "git", args).trim().to_owned();
+    let reference = "refs/provable/qualified/main/phones";
+
+    // Without a key the proof stays the deployment's own.
+    assert_eq!(proven(wanting(&ids[0], &first, None, None)), None);
+    assert_eq!(
+        git(&["for-each-ref", "--format=%(refname)", "refs/provable/qualified"]),
+        ""
+    );
+
+    // With one: a signed commit after the channel's, holding its record and the proof.
+    let Some(Ok(QualifiedRef::Moved { at, pushed, .. })) = proven(wanting(&ids[0], &first, Some(&key), None)) else {
+        panic!("not published")
+    };
+    assert_eq!(pushed, None);
+    assert_eq!(git(&["rev-parse", reference]), at);
+    assert!(signed_by(repo.path(), &at, std::slice::from_ref(&public)).unwrap());
+    let offered = git(&["rev-parse", "refs/provable/channel/main"]);
+    assert_eq!(git(&["rev-parse", &format!("{at}^1")]), offered);
+    assert_eq!(
+        git(&["ls-tree", "--name-only", &at]),
+        "channel.json\nflake.nix\nqualification.json"
+    );
+    assert_eq!(
+        git(&["show", &format!("{at}:channel.json")]),
+        git(&["show", &format!("{offered}:channel.json")])
+    );
+    let record: Proven =
+        provable_records::decode(git(&["show", &format!("{at}:qualification.json")]).as_bytes()).unwrap();
+    assert_eq!(
+        (record.commit.as_str(), record.path.as_str(), record.deployment.as_str()),
+        (ids[0].as_str(), first.as_str(), "phones")
+    );
+    assert_eq!(record.channel, offered);
+    assert!(root.join("phones/qualifications").join(&record.record).exists());
+    // Proven again: the ref stays.
+    assert!(matches!(
+        proven(wanting(&ids[0], &first, Some(&key), None)),
+        Some(Ok(QualifiedRef::Unchanged { .. }))
+    ));
+    assert_eq!(git(&["rev-parse", reference]), at);
+
+    // The channel moves and the new path is proven: the ref moves after its last, and is
+    // pushed where the deployment says.
+    let second = offer(&ids[1], "app-2");
+    let Some(Ok(QualifiedRef::Moved { at: next, pushed, .. })) =
+        proven(wanting(&ids[1], &second, Some(&key), Some(&remote)))
+    else {
+        panic!("not published")
+    };
+    assert_eq!(pushed.as_deref(), remote.to_str());
+    assert_eq!(git(&["rev-parse", &format!("{next}^1")]), at);
+    assert_eq!(run_in(&remote, "git", &["rev-parse", reference]).trim(), next);
+    // Going back to the earlier commit proves it here, and leaves the ref where it is.
+    assert!(matches!(
+        proven(wanting(&ids[0], &first, Some(&key), None)),
+        Some(Ok(QualifiedRef::NotAfter { .. }))
+    ));
+    assert_eq!(git(&["rev-parse", reference]), next);
+    // A path the channel never offered at that commit is not published.
+    let stray = store.path().join("stray");
+    fs::create_dir(&stray).unwrap();
+    let Some(Err(why)) = proven(wanting(&ids[1], stray.to_str().unwrap(), Some(&key), None)) else {
+        panic!("a stray path was published")
+    };
+    assert!(why.contains("cannot be published as qualified"), "{why}");
+}
+
 /// One more empty commit on the current branch of `repo`, and its id.
 fn commits_more(repo: &Path, subject: &str) -> String {
     run_in(
@@ -6187,9 +6342,11 @@ fn real_nix_the_follow_module_declares_an_agent_for_each_channel() {
       provable.follow.app.deploy = {{
         path = "/nix/store/x-app"; channel = {{ commit = "c0ffee"; }}; command = "/bin/install-app"; retryInterval = 900;
         verify = "/bin/verify-app"; verifyInterval = 7200;
+        qualifiedKey = "/keys/ring"; qualifiedRemote = "origin";
       }};
       provable.follow.tool = {{ repository = "/other"; target = "release"; input = "tool-channel"; }};
       provable.follow.far = {{ interval = 600; }};
+      provable.follow.ring = {{ repository = "/publisher"; qualifiedBy = "phones"; }};
     }} ];
   }}).config;
 in {{
@@ -6232,6 +6389,11 @@ in {{
         declared["agents"]["provable-follow-tool"]["WatchPaths"],
         serde_json::json!(["/other/.git/refs/provable/channel"])
     );
+    // One that follows what a deployment qualified watches that ref's folder.
+    assert_eq!(
+        declared["agents"]["provable-follow-ring"]["WatchPaths"],
+        serde_json::json!(["/publisher/.git/refs/provable/qualified/main"])
+    );
     // A channel with no repository on this machine is asked for on an interval.
     let far = &declared["agents"]["provable-follow-far"];
     assert_eq!(far["StartInterval"], 600);
@@ -6241,6 +6403,7 @@ in {{
         serde_json::json!([
             "provable-follow-app",
             "provable-follow-far",
+            "provable-follow-ring",
             "provable-follow-tool",
             "provable-deploy-app"
         ])
@@ -6274,7 +6437,7 @@ in {{
             && data.contains("--log /home/me/Library/Logs/provable-deploy-app.log")
             && data.contains("--timeout 3600")
             && data.contains("--retry-interval 900")
-            && data.contains("--verify /bin/verify-app"),
+            && data.contains("--verify /bin/verify-app --qualified-key /keys/ring --qualified-remote origin"),
         "{data}"
     );
     let activation = &declared["activation"];
@@ -6404,6 +6567,8 @@ fn the_agent_waits_between_attempts_but_not_for_a_new_want() {
         timeout: None,
         retry_interval: Some(retry),
         verify: None,
+        qualified_key: None,
+        qualified_remote: None,
         state: STATE,
     };
     let agent = RunOptions {
@@ -6512,6 +6677,8 @@ fn a_deployed_path_is_qualified_by_its_verify_command() {
         timeout: None,
         verify: verify.map(str::to_owned),
         retry_interval: None,
+        qualified_key: None,
+        qualified_remote: None,
         state: STATE,
     };
     let by_hand = RunOptions {
@@ -6681,6 +6848,8 @@ fn a_deployment_converges_records_changes_and_waits_for_a_commit() {
         timeout: None,
         verify: None,
         retry_interval: None,
+        qualified_key: None,
+        qualified_remote: None,
         state: crate::deploy::STATE,
     };
     let by_hand = RunOptions {

@@ -9,7 +9,7 @@
 //! provable build [--flake DIR] [--state DIR] [--binary-cache URL] [--public-key KEY ...] [--signing-key FILE] [ENTRY ...]
 //! provable gate [--flake DIR] [--state DIR] [--cache DIR] [--rev COMMIT] [--binary-cache URL] [--public-key KEY ...] [--channel-key FILE] TARGET
 //! provable admit [--flake DIR] [--state DIR] [--cache DIR] [--cache-budget SIZE] [--cache-slot-limit SIZE] [--binary-cache URL] [--public-key KEY ...] [--signing-key FILE] [--channel-key FILE] TARGET
-//! provable deploy want NAME --repository DIR --target TARGET --commit COMMIT --path PATH --command PROGRAM [--verify PROGRAM] [--log FILE] [--timeout SECONDS] [--retry-interval SECONDS]
+//! provable deploy want NAME --repository DIR --target TARGET --commit COMMIT --path PATH --command PROGRAM [--verify PROGRAM] [--qualified-key FILE] [--qualified-remote REMOTE] [--log FILE] [--timeout SECONDS] [--retry-interval SECONDS]
 //! provable deploy run NAME [--force] [--agent]
 //! provable deploy qualify NAME [--agent]
 //! provable deploy status NAME
@@ -56,7 +56,7 @@ const USAGE: &str = "usage: provable check [--flake DIR] [--state DIR] [--cache 
        provable build [--flake DIR] [--state DIR] [--binary-cache URL] [--public-key KEY ...] [--signing-key FILE] [ENTRY ...]
        provable gate [--flake DIR] [--state DIR] [--cache DIR] [--rev COMMIT] [--binary-cache URL] [--public-key KEY ...] [--channel-key FILE] TARGET
        provable admit [--flake DIR] [--state DIR] [--cache DIR] [--cache-budget SIZE] [--cache-slot-limit SIZE] [--binary-cache URL] [--public-key KEY ...] [--signing-key FILE] [--channel-key FILE] TARGET
-       provable deploy want NAME --repository DIR --target TARGET --commit COMMIT --path PATH --command PROGRAM [--verify PROGRAM] [--log FILE] [--timeout SECONDS] [--retry-interval SECONDS]
+       provable deploy want NAME --repository DIR --target TARGET --commit COMMIT --path PATH --command PROGRAM [--verify PROGRAM] [--qualified-key FILE] [--qualified-remote REMOTE] [--log FILE] [--timeout SECONDS] [--retry-interval SECONDS]
        provable deploy run NAME [--force] [--agent]
        provable deploy qualify NAME [--agent]
        provable deploy status NAME
@@ -110,7 +110,7 @@ fn parse_deploy(mut args: impl Iterator<Item = String>) -> Result<Request, Strin
             (
                 "want",
                 "--repository" | "--target" | "--commit" | "--path" | "--command" | "--verify" | "--log" | "--timeout"
-                | "--retry-interval",
+                | "--retry-interval" | "--qualified-key" | "--qualified-remote",
             )
             | ("wait", "--commit" | "--timeout") => {
                 let v = args.next().ok_or(format!("{arg} needs a value"))?;
@@ -132,6 +132,8 @@ fn parse_deploy(mut args: impl Iterator<Item = String>) -> Result<Request, Strin
             path: take("path")?,
             command: take("command")?,
             verify: value.remove("verify"),
+            qualified_key: value.remove("qualified-key"),
+            qualified_remote: value.remove("qualified-remote"),
             retry_interval: match value.remove("retry-interval") {
                 Some(t) => Some(
                     t.parse()
@@ -715,7 +717,25 @@ fn qualify_and_say(root: &std::path::Path, name: &str, agent: bool, asked: bool)
             exit,
             record,
             output,
+            published,
         } => {
+            use provable_cli::channel::QualifiedRef;
+            let now = || provable_steps::timestamp(std::time::SystemTime::now());
+            match &published {
+                Some(Ok(QualifiedRef::Moved { reference, at, pushed })) => {
+                    let pushed = pushed.as_ref().map(|r| format!(", pushed to {r}")).unwrap_or_default();
+                    println!(
+                        "{} provable deploy {name}: qualified: {reference} now names it ({at}), signed{pushed}",
+                        now()
+                    );
+                }
+                Some(Ok(QualifiedRef::NotAfter { reference, names })) if !agent || record.is_some() => println!(
+                    "{} provable deploy {name}: qualified: {reference} stays at {names}, which this commit is not after",
+                    now()
+                ),
+                Some(Err(why)) => println!("{} provable deploy {name}: qualified, but not published: {why}", now()),
+                _ => {}
+            }
             if !agent || record.is_some() {
                 print!("{output}");
                 let code = exit.map_or("a signal".into(), |e| e.to_string());
