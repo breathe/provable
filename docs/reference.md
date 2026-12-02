@@ -273,7 +273,7 @@ not starting with `.`:
 | Attribute | Required | Meaning |
 |---|---|---|
 | `provable.builds.<system>.<name>` | no | A derivation `provable build` builds, pushes and locks; `<name>` as for a check. It must not read the flake's revision or time (`self.rev`, `self.dirtyRev`, `self.shortRev`, `self.lastModified`, `self.revCount`, …): an entry that does is refused. |
-| `provable.binaryCache.url` | for `build`, unless `--binary-cache` is given | The Nix store URL entries are pushed to and read back from, for example `file:///path/to/nix-cache` (an absolute path to a writable folder; on macOS not under `/`, which is read-only). |
+| `provable.binaryCache.url` | for `build`, unless `--binary-cache` or `PROVABLE_BINARY_CACHE` gives one; a flake may declare `publicKeys` alone | The Nix store URL entries are pushed to and read back from, for example `file:///path/to/nix-cache` (an absolute path to a writable folder; on macOS not under `/`, which is read-only). |
 | `provable.binaryCache.publicKeys` | for `build`, unless `--public-key` is given | Public keys (`name:base64`); every path read back must be signed by one of them. |
 
 ### Targets

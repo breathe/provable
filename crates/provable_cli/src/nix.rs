@@ -76,13 +76,22 @@ pub struct ShellRef {
     pub drv: String,
 }
 
-/// The binary cache a flake publishes to: `provable.binaryCache`.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+/// The binary cache in force for a run.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BinaryCache {
     /// A Nix store URL, for example `file:///srv/cache`.
     pub url: String,
     /// The public keys a path pushed there must be signed by, one of them at least.
-    #[serde(rename = "publicKeys")]
+    pub public_keys: Vec<String>,
+}
+
+/// What a flake declares of its binary cache: `provable.binaryCache`. Either part may be
+/// left to the run: a project may declare only who signs, and each machine name its cache.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct DeclaredCache {
+    #[serde(default)]
+    pub url: Option<String>,
+    #[serde(default, rename = "publicKeys")]
     pub public_keys: Vec<String>,
 }
 
@@ -131,12 +140,12 @@ impl CacheOverride {
     /// The cache in force: the flake's `declared`, with what was given put over it. A URL
     /// naming a `secret-key` gives the signing key, and its public key is one to read back
     /// with unless public keys were given.
-    pub fn apply(&self, declared: Option<BinaryCache>, nix: &dyn Nix) -> Result<Applied, String> {
+    pub fn apply(&self, declared: Option<DeclaredCache>, nix: &dyn Nix) -> Result<Applied, String> {
         let raw = self
             .url
             .clone()
-            .or_else(|| declared.as_ref().map(|c| c.url.clone()))
-            .ok_or("no binary cache: the flake declares no provable.binaryCache, and neither --binary-cache nor PROVABLE_BINARY_CACHE gives one")?;
+            .or_else(|| declared.as_ref().and_then(|c| c.url.clone()))
+            .ok_or("no binary cache: the flake declares no provable.binaryCache.url, and neither --binary-cache nor PROVABLE_BINARY_CACHE gives one")?;
         let (url, signing_key) = split_cache_url(&raw);
         let public_keys = if self.public_keys.is_empty() {
             let mut keys = declared.map(|c| c.public_keys).unwrap_or_default();
@@ -241,7 +250,7 @@ pub struct Builds {
     pub revision: Option<String>,
     /// `<commit>-dirty`, when the snapshot holds changes not yet committed.
     pub dirty_revision: Option<String>,
-    pub binary_cache: Option<BinaryCache>,
+    pub binary_cache: Option<DeclaredCache>,
     pub entries: Vec<Entry>,
 }
 

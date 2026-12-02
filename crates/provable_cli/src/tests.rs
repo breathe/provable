@@ -1579,8 +1579,8 @@ fn builds(revision: Option<&str>, entries: Vec<crate::nix::Entry>) -> crate::nix
             Some(_) => None,
             None => Some("abc-dirty".into()),
         },
-        binary_cache: Some(crate::nix::BinaryCache {
-            url: "file:///cache".into(),
+        binary_cache: Some(crate::nix::DeclaredCache {
+            url: Some("file:///cache".into()),
             public_keys: vec!["test-1:key".into()],
         }),
         entries,
@@ -2327,19 +2327,37 @@ fn unused_slots_expire_and_a_slot_over_its_limit_is_emptied() {
 fn a_binary_cache_given_for_a_run_stands_over_the_flakes() {
     use crate::build::{BuildOptions, build};
     use crate::gate::{GateOptions, gate};
-    use crate::nix::{BinaryCache, CacheOverride};
+    use crate::nix::{CacheOverride, DeclaredCache};
     let nix = FakeNix::new(Path::new("/nix/store"), vec![]);
-    let declared = BinaryCache {
-        url: "file:///declared".into(),
+    let declared = DeclaredCache {
+        url: Some("file:///declared".into()),
         public_keys: vec!["declared-1:k".into()],
     };
     let given = |url: Option<&str>, keys: &[&str]| CacheOverride {
         url: url.map(str::to_owned),
         public_keys: keys.iter().map(|k| k.to_string()).collect(),
     };
+    let own = given(None, &[]).apply(Some(declared.clone()), &nix).unwrap().cache;
     assert_eq!(
-        given(None, &[]).apply(Some(declared.clone()), &nix).unwrap().cache,
-        declared
+        (own.url.as_str(), own.public_keys.clone()),
+        ("file:///declared", vec!["declared-1:k".to_owned()])
+    );
+    // A flake may declare only who signs, as `{ publicKeys = [ … ]; }` evaluates: each
+    // machine then names its cache, and without one the run says so.
+    let signers: DeclaredCache = serde_json::from_str(r#"{ "publicKeys": ["declared-1:k"] }"#).unwrap();
+    let named = given(Some("file:///mine"), &[])
+        .apply(Some(signers.clone()), &nix)
+        .unwrap()
+        .cache;
+    assert_eq!(
+        (named.url.as_str(), named.public_keys.clone()),
+        ("file:///mine", vec!["declared-1:k".to_owned()])
+    );
+    assert!(
+        given(None, &[])
+            .apply(Some(signers), &nix)
+            .unwrap_err()
+            .contains("--binary-cache")
     );
     let mine = given(Some("file:///mine"), &[])
         .apply(Some(declared.clone()), &nix)
