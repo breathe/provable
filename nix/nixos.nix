@@ -82,13 +82,6 @@ let
             "deploy"
             "want"
             name
-            "--repository"
-            (
-              if follow.repository == null then
-                throw "provable.follow.${name}.deploy needs provable.follow.${name}.repository: a deployment of a channel published on another machine is not built yet"
-              else
-                follow.repository
-            )
             "--target"
             follow.target
             "--commit"
@@ -102,6 +95,11 @@ let
             "--retry-interval"
             (toString follow.deploy.retryInterval)
           ]
+          ++ lib.optionals (follow.repository != null) [
+            "--repository"
+            follow.repository
+          ]
+
           ++ lib.optionals (follow.deploy.verify != null) [
             "--verify"
             follow.deploy.verify

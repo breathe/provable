@@ -54,7 +54,9 @@ pub struct Deployment {
     pub name: String,
     /// The repository whose gate publishes the channel, and the channel's target: where `wait
     /// --commit` asks Git which commit came first.
-    pub repository: String,
+    /// None when that repository is not on this machine: the channel is published elsewhere.
+    #[serde(default)]
+    pub repository: Option<String>,
     pub target: String,
     /// The channel's admitted commit the switch took the path from.
     pub commit: String,
@@ -684,18 +686,24 @@ pub fn qualify(root: &Path, name: &str, agent: bool) -> Result<Qualified, String
     // What qualifies is published, signed, for those who follow what was proven here. Each
     // time, since an earlier push may have failed; a ref that names it already stays.
     let published = match (&wanted.qualified_key, outcome) {
-        (Some(key), Proof::Qualified) => Some(crate::channel::publish_qualified(
-            Path::new(&wanted.repository),
-            &crate::channel::Proved {
-                target: &wanted.target,
-                commit: &wanted.commit,
-                path: &wanted.path,
-                deployment: name,
-                record: &proven,
-            },
-            Path::new(key),
-            wanted.qualified_remote.as_deref(),
-        )),
+        (Some(key), Proof::Qualified) => Some(match &wanted.repository {
+            Some(repository) => crate::channel::publish_qualified(
+                Path::new(repository),
+                &crate::channel::Proved {
+                    target: &wanted.target,
+                    commit: &wanted.commit,
+                    path: &wanted.path,
+                    deployment: name,
+                    record: &proven,
+                },
+                Path::new(key),
+                wanted.qualified_remote.as_deref(),
+            ),
+            None => Err(
+                "the channel's repository is not on this machine, and what is qualified is published to a ref of it"
+                    .into(),
+            ),
+        }),
         _ => None,
     };
     Ok(Qualified::Attempted {
@@ -845,7 +853,12 @@ pub fn wait(root: &Path, name: &str, options: &WaitOptions) -> Result<Result<Sta
         let commit_reached = match (&options.commit, &now.wanted) {
             (None, wanted) => wanted.is_some(),
             (Some(_), None) => false,
-            (Some(c), Some(w)) => is_ancestor(&w.repository, c, &w.commit)?,
+            // Without the channel's repository here Git cannot say which commit came first:
+            // only the commit itself is known to have been reached.
+            (Some(c), Some(w)) => match &w.repository {
+                Some(repository) => is_ancestor(repository, c, &w.commit)?,
+                None => *c == w.commit,
+            },
         };
         if commit_reached && now.done && (!options.qualified || now.qualified) {
             return Ok(Ok(now));

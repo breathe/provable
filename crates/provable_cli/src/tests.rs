@@ -5808,7 +5808,7 @@ fn what_a_deployment_qualifies_is_published_signed() {
     fs::set_permissions(&pass, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     let wanting = |commit: &str, path: &str, key: Option<&Path>, remote: Option<&Path>| Deployment {
         name: "phones".into(),
-        repository: repo.path().display().to_string(),
+        repository: Some(repo.path().display().to_string()),
         target: "main".into(),
         commit: commit.into(),
         path: path.into(),
@@ -5903,6 +5903,30 @@ fn what_a_deployment_qualifies_is_published_signed() {
         panic!("a stray path was published")
     };
     assert!(why.contains("cannot be published as qualified"), "{why}");
+
+    // On a machine without the channel's repository the deployment still deploys and
+    // proves; it cannot publish the proof, and `wait --commit` knows only the commit itself.
+    let mut away = wanting(&ids[1], &second, Some(&key), None);
+    away.repository = None;
+    let Some(Err(why)) = proven(away) else {
+        panic!("published without a repository")
+    };
+    assert!(why.contains("not on this machine"), "{why}");
+    let reached = |commit: &str| {
+        crate::deploy::wait(
+            &root,
+            "phones",
+            &crate::deploy::WaitOptions {
+                commit: Some(commit.into()),
+                qualified: false,
+                timeout: std::time::Duration::from_millis(300),
+                poll: std::time::Duration::from_millis(50),
+            },
+        )
+        .unwrap()
+        .is_ok()
+    };
+    assert!(reached(&ids[1]) && !reached(&ids[0]));
 }
 
 /// One more empty commit on the current branch of `repo`, and its id.
@@ -6835,7 +6859,9 @@ in {{
     );
     let want = declared["want"].as_str().unwrap();
     assert!(
-        want.contains("deploy want app --repository /home/me/app --target main --commit c0ffee --path /nix/store/x-app --command /bin/install-app")
+        want.contains(
+            "deploy want app --target main --commit c0ffee --path /nix/store/x-app --command /bin/install-app"
+        ) && want.contains("--repository /home/me/app")
             && want.contains("--verify /bin/verify-app"),
         "{want}"
     );
@@ -7166,7 +7192,7 @@ fn the_agent_waits_between_attempts_but_not_for_a_new_want() {
     fs::set_permissions(&command, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     let wanting = |path: &str, command: &Path, retry: u64| Deployment {
         name: "app".into(),
-        repository: home.path().display().to_string(),
+        repository: Some(home.path().display().to_string()),
         target: "main".into(),
         commit: "c0ffee".into(),
         path: path.into(),
@@ -7276,7 +7302,7 @@ fn a_deployed_path_is_qualified_by_its_verify_command() {
     let records = || fs::read_dir(root.join("app/qualifications")).map_or(0, |d| d.count());
     let wanting = |path: &str, verify: Option<&str>| Deployment {
         name: "app".into(),
-        repository: home.path().display().to_string(),
+        repository: Some(home.path().display().to_string()),
         target: "main".into(),
         commit: "c0ffee".into(),
         path: path.into(),
@@ -7447,7 +7473,7 @@ fn a_deployment_converges_records_changes_and_waits_for_a_commit() {
     let records = || fs::read_dir(root.join("app/records")).map_or(0, |d| d.count());
     let wanting = |path: &str, commit: &str| Deployment {
         name: "app".into(),
-        repository: repo.path().display().to_string(),
+        repository: Some(repo.path().display().to_string()),
         target: "main".into(),
         commit: commit.into(),
         path: path.into(),
