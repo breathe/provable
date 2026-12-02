@@ -6305,6 +6305,25 @@ fn real_nix_a_follower_moves_a_consumer_to_the_channels_commit() {
     assert_eq!(activated(), format!("fourth {}", std::process::id()));
     assert!(!refusal.exists());
 
+    // Forward only: a ref led back to an earlier commit of the channel, signed as it is, is
+    // not followed.
+    let followed = channel_commit();
+    let earlier = run_in(&publisher_dir, "git", &["rev-parse", "refs/provable/channel/main~1"]);
+    run_in(
+        &publisher_dir,
+        "git",
+        &["update-ref", "refs/provable/channel/main", earlier.trim()],
+    );
+    let said = follow();
+    assert!(said.contains("does not come after"), "{said}");
+    assert_eq!(activated(), format!("fourth {}", std::process::id()));
+    assert_eq!(
+        fs::read_to_string(home.path().join(".local/state/provable-follow/app"))
+            .unwrap()
+            .trim(),
+        followed
+    );
+
     // Leave nothing in the store: the channel's roots go, then what they held.
     fs::remove_dir_all(cache.path().join("roots")).unwrap();
     for path in stored {

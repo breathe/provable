@@ -888,11 +888,38 @@ not to the project, so `build` and `gate` take them as flags (`--binary-cache`,
 `--public-key`, `--signing-key`) over what the flake declares, and a machine names its
 default in one variable, `PROVABLE_BINARY_CACHE`: a Nix store URL, which may carry its
 signing key as Nix store URLs do (`?secret-key=FILE`), the public key derived from it.
-provable keeps no configuration file, and changes nothing in Nix's own settings. A cache that needs credentials (an object
-store reached over its HTTP endpoints) waits for `provable-trust`, which does not depend on
-`provable-build`; `provable-build` depends on it for authenticated pushes. Where a signing
-key lives, and whether each machine signs what it built with its own key, is decided with
-`provable-trust`.
+provable keeps no configuration file, and changes nothing in Nix's own settings. Each
+machine signs what it built with its own key; the flake lists the builders' public keys.
+
+### Who is trusted with what, across machines
+
+Several credentials stand between a commit and a machine that runs it. Each says one
+thing, is held where that thing is done, and is useless for the others; none of them is a
+general "may deploy".
+
+| Credential | Held by | What it says or allows | With it alone, an attacker can |
+|---|---|---|---|
+| Cache read access | each machine that follows or gates | fetch what the cache holds | read the builds; change nothing |
+| Cache write access | each machine that builds | add paths to the cache | add paths; none is used, since no build key signed them and no channel names them |
+| Build key (a Nix signing key) | each machine that builds | "this machine built this path from this derivation" | sign a path of its choosing; it is installed only where a gate then admits it or a machine substitutes outside provable |
+| Channel key (an SSH key) | the machine that gates a target | "this target's gate admitted this commit, offering these paths" | move the channel to a record of its choosing, naming only paths a trusted build key signed |
+| Qualified key (an SSH key) | a deployment | "this deployment proved this path of that admitted commit" | declare an admitted commit proven for those who follow that deployment |
+| Write access to the channel's Git remote | whoever may push there | carry the channel's commits | withhold a move, or offer an older signed commit to a machine that has not followed the channel before; a follower goes only forward from what it last followed, and follows nothing unsigned where `signedBy` is set |
+
+So a consumer's two pins are the keys, not the places: the build keys its machine's Nix
+trusts, and the channel or qualified keys its follower requires. Cache and remote access
+decide who may read and carry, never what is installed.
+
+Access to a cache that asks for credentials is part of this model, not ambient: it is an
+authority (see Trust), named, one for each machine, with reading apart from writing, so a
+machine that only follows cannot add to the cache and a machine that leaves is removed
+alone. Built today: nothing of provable's own. provable passes its environment to `nix`,
+so the credentials reach Nix as its caller supplies them, which a caller may do through
+Nix's own means (a profile named in the cache's URL). That is the one place the rule
+against ambient credentials is not yet kept. Not built: provable acquiring the cache's
+credential as a named authority for the one `nix` call that needs it, and recording which
+authority a push or a fetch used. That comes with `provable-trust`, which does not depend
+on `provable-build`; `provable-build` depends on it for authenticated pushes.
 
 ### Nix builders and runners
 

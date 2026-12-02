@@ -106,6 +106,13 @@ pkgs.writeShellScriptBin "provable-follow-${name}" ''
         exit 0
       fi
     fi
+    # Forward only, as the gate moves it: whoever can write the ref cannot lead this machine
+    # back to an earlier commit of the channel, signed though it is.
+    last=$(cat "$state/${name}" 2>/dev/null || true)
+    if [[ -n "$last" ]] && git -C "$holding" cat-file -e "$last^{commit}" 2>/dev/null \
+      && ! git -C "$holding" merge-base --is-ancestor "$last" "$new"; then
+      refuse "$ref names $new, which does not come after $last, the commit last followed; not following (to follow it all the same, remove $state/${name})"
+    fi
   ${lib.optionalString (signedBy != [ ]) ''
 
     # Only a commit signed by a key this configuration names is followed, whoever moved the
@@ -162,6 +169,8 @@ pkgs.writeShellScriptBin "provable-follow-${name}" ''
     # Without the lock's descriptor: whatever the activation leaves running must not hold it.
     "$generation/activate" 9>&-
     echo "$new" > "$state/${name}"
+    # Kept where it was read, so the next move can be told to come after it.
+    if [[ -z "$repository" ]]; then git -C "$holding" update-ref refs/provable/followed "$new"; fi
     rm -f "$state/${name}.refused"
     say "done"
 ''

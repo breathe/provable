@@ -392,7 +392,10 @@ repository's `.git/refs/provable/channel` folder changes (without a `repository`
    asking the source the lock file names for the input (`git ls-remote`); with none, or
    with the one it last switched to, it stops. Without a `repository` it fetches the
    commit into `~/.local/state/provable-follow/<name>.git` to read it. With `signedBy`, it
-   stops, saying so, unless the commit is signed by one of those keys. Each build entry
+   stops, saying so, unless the commit is signed by one of those keys, and in any case
+   unless the commit comes after the one it last followed, when it has that one to compare:
+   a channel is followed forward only (removing the state file of step 4 accepts a channel
+   that was started again). Each build entry
    the commit's record offers for this machine's system that is not in the store is then
    copied from the binary cache the record names (`nix copy --from`); when that fails it
    stops, saying so: the machine's Nix must trust a key that signed the path there
@@ -405,7 +408,8 @@ repository's `.git/refs/provable/channel` folder changes (without a `repository`
    the lock file and stops, saying so;
 3. builds `homeConfigurations.<name>.activationPackage` of the checkout's committed HEAD,
    never the working tree, and runs its `activate`;
-4. writes the channel's commit to `~/.local/state/provable-follow/<name>`.
+4. writes the channel's commit to `~/.local/state/provable-follow/<name>` (and, without a
+   `repository`, keeps it as `refs/provable/followed` of `<name>.git`).
 
 It holds the lock `~/.local/state/provable-follow/lock` from before step 1 to its end, so
 one follower runs at a time on a machine and channels that move together are followed one
