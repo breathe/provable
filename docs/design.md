@@ -867,6 +867,11 @@ A build needs no verdict of provable's own: an output path is its key, and the b
 is where its verdict lives. When the cache holds every output path an evaluation names,
 the build is done in one evaluation and one batched query, with nothing built.
 
+The cache itself answers, each time. Nix keeps a memory on each machine of which paths a
+remote cache holds, by the cache's name; provable asks with that memory turned off, so a
+cache that lost a path, or was emptied and made again under the same name, is not
+believed to hold it, and a push to it is not skipped.
+
 Otherwise provable builds what is missing, pushes it with `nix copy`, which skips what the
 cache holds, and reads it back once: one batched query that every path of the closure is
 there with a signature that verifies against the cache's public key, named in the

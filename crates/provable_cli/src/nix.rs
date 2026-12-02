@@ -508,6 +508,17 @@ fn nix_with(acquired: Option<&Acquired>) -> Command {
     command
 }
 
+/// `nix` for a call that asks a binary cache or pushes to it. The cache answers, each time:
+/// Nix otherwise remembers on this machine which paths a remote cache holds or lacks, by the
+/// cache's name, and would say a path is held that the cache has lost (or skip a push to a
+/// cache that was emptied) without asking it. A folder's cache is never remembered.
+fn nix_to_cache(acquired: Option<&Acquired>) -> Command {
+    let mut command = nix_with(acquired);
+    command.args(["--option", "narinfo-cache-positive-ttl", "0"]);
+    command.args(["--option", "narinfo-cache-negative-ttl", "0"]);
+    command
+}
+
 /// The flag that keeps Nix from writing or changing a flake's lock: provable never writes a
 /// project's `flake.lock`, and a missing or incomplete one is an error, not locked by
 /// whoever happened to run provable. Only this flag: with `--no-write-lock-file` as well,
@@ -764,7 +775,7 @@ impl Nix for NixCli {
             return Ok(vec![]);
         }
         // Substitution off: asking the cache must never fetch from another.
-        let json = run(nix_with(with)
+        let json = run(nix_to_cache(with)
             .args([
                 "path-info",
                 "--json",
@@ -789,7 +800,7 @@ impl Nix for NixCli {
         let key = key.canonicalize().map_err(|e| format!("{}: {e}", key.display()))?;
         let separator = if url.contains('?') { '&' } else { '?' };
         let to = format!("{url}{separator}secret-key={}", key.display());
-        run(nix_with(with).args(["copy", "--to", &to]).args(paths)).map(|_| ())
+        run(nix_to_cache(with).args(["copy", "--to", &to]).args(paths)).map(|_| ())
     }
 
     fn public_key(&self, secret: &Path) -> Result<String, String> {
@@ -805,7 +816,7 @@ impl Nix for NixCli {
         paths: &[String],
         with: Option<&Acquired>,
     ) -> Result<(), String> {
-        run(nix_with(with)
+        run(nix_to_cache(with)
             .args(["store", "verify", "--recursive", "--no-contents", "--sigs-needed", "1"])
             .args(["--option", "substitute", "false", "--store", url])
             .args(["--trusted-public-keys", &public_keys.join(" ")])
