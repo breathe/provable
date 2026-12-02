@@ -92,15 +92,9 @@ pkgs.writeShellScriptBin "provable-follow-${name}" ''
       fi
     fi
     if [[ "$(cat "$state/${name}" 2>/dev/null || true)" == "$new" ]]; then exit 0; fi
-  ${lib.optionalString (signedBy != [ ]) ''
 
-    # Only a commit signed by a key this configuration names is followed, whoever moved the
-    # ref. Without the publisher's repository here, the commit is fetched to be looked at.
-    signers=${
-      pkgs.writeText "provable-follow-${name}-signers" (
-        lib.concatMapStrings (key: "provable ${key}\n") signedBy
-      )
-    }
+    # Where the channel's commit can be read: the publisher's repository, or, without one
+    # here, a small repository of this follower's that the commit is fetched into.
     if [[ -n "$repository" ]]; then
       holding=$repository
     else
@@ -112,10 +106,33 @@ pkgs.writeShellScriptBin "provable-follow-${name}" ''
         exit 0
       fi
     fi
+  ${lib.optionalString (signedBy != [ ]) ''
+
+    # Only a commit signed by a key this configuration names is followed, whoever moved the
+    # ref.
+    signers=${
+      pkgs.writeText "provable-follow-${name}-signers" (
+        lib.concatMapStrings (key: "provable ${key}\n") signedBy
+      )
+    }
     if ! git -C "$holding" -c gpg.format=ssh -c gpg.ssh.allowedSignersFile="$signers" verify-commit "$new" 2>/dev/null; then
       refuse "$ref names $new, which is not signed by a key this configuration names (signedBy); not following"
     fi
   ''}
+
+    # A build entry the channel offers for this system is fetched from the binary cache its
+    # record names when it is not here: built on another machine, it is not made again.
+    while IFS=$'\t' read -r offer path from; do
+      if nix path-info "$path" > /dev/null 2>&1; then continue; fi
+      say "fetching $offer ($path) from $from"
+      if ! nix copy --from "$from" "$path"; then
+        refuse "$path, which $ref offers as $offer, is not in this machine's store and could not be copied from $from; this machine's Nix must trust a key that signed it there (trusted-public-keys) and be able to reach it"
+      fi
+    done < <(
+      git -C "$holding" show "$new:channel.json" | jq -r --arg system ${lib.escapeShellArg pkgs.stdenv.hostPlatform.system} \
+        '.systems[$system].offers // {} | to_entries[] | select(.value.of == "build") | [.key, .value.path, .value.binary_cache] | @tsv'
+    )
+
     locked=$(lock rev)
     if [[ "$locked" != "$new" ]]; then
       # Only the lock file is committed, and only when that leaves the caller's own work

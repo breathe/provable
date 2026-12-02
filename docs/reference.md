@@ -389,9 +389,14 @@ repository's `.git/refs/provable/channel` folder changes (without a `repository`
 
 1. reads the channel's commit, from the repository's ref or, without a `repository`, by
    asking the source the lock file names for the input (`git ls-remote`); with none, or
-   with the one it last switched to, it stops. With `signedBy`, it stops, saying so,
-   unless that commit is signed by one of those keys; without a `repository` it first
-   fetches the commit into `~/.local/state/provable-follow/<name>.git` to look at it;
+   with the one it last switched to, it stops. Without a `repository` it fetches the
+   commit into `~/.local/state/provable-follow/<name>.git` to read it. With `signedBy`, it
+   stops, saying so, unless the commit is signed by one of those keys. Each build entry
+   the commit's record offers for this machine's system that is not in the store is then
+   copied from the binary cache the record names (`nix copy --from`); when that fails it
+   stops, saying so: the machine's Nix must trust a key that signed the path there
+   (`trusted-public-keys` in the machine's Nix configuration, which only its administrator
+   sets) and be able to reach the cache;
 2. when the lock file names another commit: stops unless the checkout is on its branch
    with the lock file and the index clean, then runs `nix flake update --refresh <input>`
    and commits `flake.lock` alone. When the input then does not name the channel's commit

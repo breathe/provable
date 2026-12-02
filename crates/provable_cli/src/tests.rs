@@ -6306,6 +6306,150 @@ fn real_nix_a_follower_moves_a_consumer_to_the_channels_commit() {
     }
 }
 
+/// Real Nix: a follower fetches a build entry its channel offers from the binary cache the
+/// record names when the path is not in the store. Here the cache's key is not one this
+/// machine's Nix trusts, as on a machine not set up for it: the follower says so and moves
+/// nothing. (That a trusted key lets the copy through is Nix's own, and needs a machine set
+/// up for it.)
+#[test]
+fn real_nix_a_follower_fetches_a_build_offer_or_says_why_it_cannot() {
+    use crate::channel::{Channel, Offer, System, publish};
+    let nixpkgs = std::env::var("PROVABLE_TEST_NIXPKGS")
+        .expect("PROVABLE_TEST_NIXPKGS names a nixpkgs source; the development shell sets it");
+    let helpers = Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("Cargo and nextest set it when a test runs"))
+        .join("../../nix")
+        .canonicalize()
+        .unwrap();
+    let system = NixCli.system().unwrap();
+    let publisher = tempfile::tempdir().unwrap();
+    let consumer = tempfile::tempdir().unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    let binary_cache = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let publisher_dir = publisher.path().canonicalize().unwrap();
+    let consumer_dir = consumer.path().canonicalize().unwrap();
+    let ids = commits(&publisher_dir, &["one"]);
+    let nix = |dir: &Path, args: &[&str]| {
+        let mut all = vec!["--extra-experimental-features", "nix-command flakes"];
+        all.extend(args);
+        run_in(dir, "nix", &all)
+    };
+
+    // A built path, as a build entry's output is: pushed to a cache with a key of its own.
+    let secret = nix(&publisher_dir, &["key", "generate-secret", "--key-name", "test-1"]);
+    let key = binary_cache.path().join("signing.key");
+    fs::write(&key, secret).unwrap();
+    let made = format!(
+        r#"derivation {{ name = "tool"; system = "{system}"; builder = "/bin/sh";
+             args = [ "-c" "echo {:?}-{} > $out" ]; }}"#,
+        std::time::SystemTime::now(),
+        std::process::id()
+    );
+    let path = nix(
+        &publisher_dir,
+        &["build", "--impure", "--no-link", "--print-out-paths", "--expr", &made],
+    );
+    let path = path.trim().to_owned();
+    let held = binary_cache.path().join("cache");
+    let to = format!("file://{}?secret-key={}", held.display(), key.display());
+    nix(&publisher_dir, &["copy", "--to", &to, &path]);
+    let from = format!("file://{}", held.display());
+
+    let channel = Channel {
+        target: "main".into(),
+        commit: ids[0].clone(),
+        systems: [(
+            system.clone(),
+            System {
+                offers: [(
+                    "tool".to_owned(),
+                    Offer::Build {
+                        build: "tool".into(),
+                        path: path.clone(),
+                        drv: "/nix/store/00000000000000000000000000000000-tool.drv".into(),
+                        binary_cache: from.clone(),
+                    },
+                )]
+                .into(),
+            },
+        )]
+        .into(),
+    };
+    publish(
+        &NixCli,
+        &publisher_dir,
+        cache.path(),
+        &channel,
+        "published",
+        &Default::default(),
+    )
+    .unwrap();
+
+    // A consumer whose input is the channel; it is never switched to here.
+    fs::write(
+        consumer_dir.join("flake.nix"),
+        format!(
+            r#"{{
+  inputs.app.url = "git+file://{}?ref=refs/provable/channel/main";
+  outputs = {{ self, app }}: {{ }};
+}}
+"#,
+            publisher_dir.display()
+        ),
+    )
+    .unwrap();
+    let git = |args: &[&str]| run_in(&consumer_dir, "git", args);
+    git(&["init", "-q", "-b", "main"]);
+    git(&["add", "-A"]);
+    nix(&consumer_dir, &["flake", "lock"]);
+    git(&["add", "-A"]);
+    let identity = ["-c", "user.name=test", "-c", "user.email=test@example.invalid"];
+    git(&[&identity[..], &["commit", "-qm", "a consumer"]].concat());
+    let expression = format!(
+        r#"let pkgs = import {nixpkgs} {{ system = {system:?}; }}; in
+           import {helpers}/follower.nix {{ inherit pkgs; lib = pkgs.lib; }} {{
+             name = "app"; flake = "{consumer}"; homeConfiguration = "me"; repository = "{publisher}";
+           }}"#,
+        helpers = helpers.display(),
+        consumer = consumer_dir.display(),
+        publisher = publisher_dir.display()
+    );
+    let program = nix(
+        &consumer_dir,
+        &[
+            "build",
+            "--impure",
+            "--no-link",
+            "--print-out-paths",
+            "--expr",
+            &expression,
+        ],
+    );
+
+    // The path is gone from this store, as on a machine that never built it.
+    fs::remove_dir_all(cache.path().join("roots")).unwrap();
+    assert!(NixCli.delete(&path).unwrap());
+    let output = std::process::Command::new(Path::new(program.trim()).join("bin/provable-follow-app"))
+        .env("HOME", home.path())
+        .output()
+        .unwrap();
+    let said = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(output.status.success(), "{said}");
+    assert!(said.contains(&format!("fetching tool ({path}) from {from}")), "{said}");
+    assert!(said.contains("lacks a signature by a trusted key"), "{said}");
+    let refused = fs::read_to_string(home.path().join(".local/state/provable-follow/app.refused")).unwrap();
+    assert!(
+        refused.contains("could not be copied from") && refused.contains("trusted-public-keys"),
+        "{refused}"
+    );
+    assert!(!Path::new(&path).exists());
+    assert!(!home.path().join(".local/state/provable-follow/app").exists());
+}
+
 /// Real Nix: the home-manager module gives each followed channel a program in the profile
 /// and a launchd agent that watches the repository's channel folder and runs that program
 /// through the profile. Home-manager's own options are stood in for.

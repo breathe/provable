@@ -1009,11 +1009,13 @@ Measured on one machine with an application whose check signs it: the gate publi
 the consumer's input locked the channel's commit, its package was the admitted store path
 and nothing was built; the agent followed a move within about a second.
 
-Not built: installing on other machines. A channel can be seen from one (its ref pushed to
-a remote) and can offer a build entry for another system, but a check's outputs are not
-pushed to a binary cache, and a build entry's offer is named as a store path that the
-following machine must already have or be configured to substitute: the follower does not
-fetch it from the record's cache. Also not built: systemd
+Other machines, so far: a channel can be seen from one (its ref pushed to a remote),
+required to be signed, and can offer a build entry for another system; a follower fetches
+an offered build entry from the binary cache the record names. Nix accepts a built path
+only when it is signed by a key the machine's own configuration trusts, so the machine's
+administrator names the builders' keys once; provable cannot, and says so when the copy is
+refused. Not built: a check's outputs are not pushed to a binary cache, so an offer of
+them installs only where the check ran. Also not built: systemd
 units for the follower and
 the deployments, deployments across machines, and going back when a deployment does not
 qualify.
