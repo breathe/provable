@@ -271,7 +271,13 @@ pub fn gate(nix: &dyn Nix, options: &GateOptions) -> Result<GateReport, String> 
                         .map_err(|error| format!("the binary cache's copy does not verify: {error}")),
                 }
             };
-            let offered = status.clone().map(|()| (entry.clone(), cache.url.clone()));
+            // What a follower fetches it from: the cache as its readers reach it.
+            let read_from = builds
+                .binary_cache
+                .as_ref()
+                .and_then(|declared| declared.substituter.clone())
+                .unwrap_or_else(|| cache.url.clone());
+            let offered = status.clone().map(|()| (entry.clone(), read_from));
             built.insert((system.clone(), entry.name.clone()), offered);
             held.insert(entry.name.clone(), status);
         }

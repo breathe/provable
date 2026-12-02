@@ -1441,7 +1441,8 @@ fn the_reference_names_every_option_variable_and_attribute() {
         [
             "provable.builds.<system>.<name>",
             "provable.binaryCache.url",
-            "provable.binaryCache.publicKeys"
+            "provable.binaryCache.publicKeys",
+            "provable.binaryCache.substituter"
         ]
     );
     assert!(builds.contains(".builds.${system}") && builds.contains("provable.binaryCache"));
@@ -1586,6 +1587,7 @@ fn builds(revision: Option<&str>, entries: Vec<crate::nix::Entry>) -> crate::nix
         binary_cache: Some(crate::nix::DeclaredCache {
             url: Some("file:///cache".into()),
             public_keys: vec!["test-1:key".into()],
+            substituter: None,
         }),
         entries,
     }
@@ -2421,6 +2423,7 @@ fn a_binary_cache_given_for_a_run_stands_over_the_flakes() {
     let declared = DeclaredCache {
         url: Some("file:///declared".into()),
         public_keys: vec!["declared-1:k".into()],
+        substituter: None,
     };
     let given = |url: Option<&str>, keys: &[&str]| CacheOverride {
         url: url.map(str::to_owned),
@@ -5263,7 +5266,10 @@ fn a_channel_offers_another_systems_build_entry_from_the_cache() {
         outputs: [("out".to_owned(), out.clone())].into(),
         ..entry("tool", false)
     };
-    *nix.builds.borrow_mut() = Some(builds(Some(&ids[0]), vec![tool]));
+    let mut declared = builds(Some(&ids[0]), vec![tool]);
+    // Pushed to at one URL, read by followers at another: the record names the second.
+    declared.binary_cache.as_mut().unwrap().substituter = Some("http://cache.example/nix".into());
+    *nix.builds.borrow_mut() = Some(declared);
     let offered = Offered::Build { build: "tool".into() };
     let target = Target {
         builds: [("other-system".to_owned(), vec!["tool".to_owned()])].into(),
@@ -5301,7 +5307,7 @@ fn a_channel_offers_another_systems_build_entry_from_the_cache() {
     assert_eq!(named.systems["other-system"].offers["tool"].path(), &out);
     assert!(matches!(
         &named.systems["other-system"].offers["tool"],
-        Offer::Build { binary_cache, .. } if binary_cache == "file:///cache"
+        Offer::Build { binary_cache, .. } if binary_cache == "http://cache.example/nix"
     ));
     assert!(!Path::new(&out).exists());
     assert!(nix.links.borrow().is_empty(), "{:?}", nix.links.borrow());

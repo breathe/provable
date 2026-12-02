@@ -93,6 +93,11 @@ pub struct DeclaredCache {
     pub url: Option<String>,
     #[serde(default, rename = "publicKeys")]
     pub public_keys: Vec<String>,
+    /// Where those who follow a channel read the same cache from, when that is another URL
+    /// than the one it is pushed to (an object store written through its own protocol and
+    /// read over plain HTTP): what a channel's record names for a build entry it offers.
+    #[serde(default)]
+    pub substituter: Option<String>,
 }
 
 /// A binary cache given for one run, over the one the flake declares: a cache's folder and
