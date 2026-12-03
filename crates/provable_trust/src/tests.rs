@@ -427,3 +427,54 @@ fn an_authority_is_checked_without_being_used() {
     assert_eq!(routes.public_key("root").unwrap(), "ecdsa-sha2-nistp256 AAAA");
     assert!(routes.public_key("sealed").unwrap_err().contains("only a hardware key"));
 }
+
+/// A signature the Mac's Secure Enclave made over a commit, kept here: the SSH signature
+/// built around it is one `ssh-keygen` verifies for that commit and refuses for another.
+/// The numbers of this one need no padding; that a number with its top bit set gets a zero
+/// byte before it, and one with leading zeros loses them, is checked beside it.
+#[test]
+fn an_ssh_signature_is_built_around_a_hardware_key_s_raw_signature() {
+    use crate::hardware::{armor, signed_data};
+    let public = "ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBE7z/UhlMmA3UlSiB8OATVP7QSoy0Ph1bHbO0Vf+lBNBVLJKKGscxMwCFUpC7ZfjlRmeBWdx6nAKtDFYabcOf5Y=";
+    let raw_hex = "6cfe194f99e4a78c329fd33896bb852de0e337e52b2a14da76983d7105dc43bc6ea60344ca9376c9fec3351ee328233e86f9675501793559105ecf21309336da";
+    let raw: Vec<u8> = (0..64)
+        .map(|i| u8::from_str_radix(&raw_hex[2 * i..2 * i + 2], 16).unwrap())
+        .collect();
+    let raw = <[u8; 64]>::try_from(raw.as_slice()).unwrap();
+    let commit = "tree 14cb8df0e16b2c0e7427b97264c7b07b7797d6a5\nauthor provable <provable@localhost> 1700000000 +0000\ncommitter provable <provable@localhost> 1700000000 +0000\n\na channel commit\n";
+    // What the key was asked to sign for that commit.
+    use sha2::Digest;
+    let asked: String = sha2::Sha256::digest(signed_data("git", commit.as_bytes()))
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    assert_eq!(
+        asked,
+        "5655173fda6ef520fd85b6c85a1eb1b5a2035d2104cfc52f8d94fe08b5aa8227"
+    );
+
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("sig"), armor(public, "git", &raw).unwrap()).unwrap();
+    fs::write(dir.path().join("allowed"), format!("gate {public}\n")).unwrap();
+    let verify = |message: &str| {
+        let mut child = Command::new("ssh-keygen")
+            .args(["-Y", "verify", "-f", "allowed", "-I", "gate", "-n", "git", "-s", "sig"])
+            .current_dir(dir.path())
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        std::io::Write::write_all(&mut child.stdin.take().unwrap(), message.as_bytes()).unwrap();
+        child.wait().unwrap().success()
+    };
+    assert!(verify(commit));
+    assert!(!verify("another commit\n"));
+
+    // The same signature under another key's name is refused where it is made.
+    assert!(
+        armor("ssh-ed25519 AAAA", "git", &raw)
+            .unwrap_err()
+            .contains("not an ecdsa-sha2-nistp256")
+    );
+}

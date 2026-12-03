@@ -437,12 +437,52 @@ pub fn gate(nix: &dyn Nix, options: &GateOptions) -> Result<GateReport, String> 
     // An admitted commit moves the target's channel, forward only.
     let channel = (admitted && !target.channel.is_empty()).then(|| {
         let message = format!("{} at {commit}\n\nAdmitted by {record}.", options.target);
-        let to = Publication {
-            remote: target.channel_remote.as_deref(),
-            key: options.channel_key.as_deref(),
-            keys: &target.channel_keys,
+        // The key given for this run, or the authority the target names, as this machine
+        // has it: a key file, or a key its hardware holds.
+        let routes = &options.cache.routes;
+        let had = match (&options.channel_key, &target.channel_authority) {
+            (None, Some(authority)) => Some(routes.check(authority).map_err(|refusal| {
+                format!("the channel's authority: {refusal}; name the machine's routes with PROVABLE_AUTHORITIES")
+            })),
+            _ => None,
         };
-        publish(nix, &options.flake, &options.cache_root, &channel, &message, &to)
+        match had.transpose() {
+            Err(refused) => Err(refused),
+            Ok(had) => {
+                let hardware = match (&had, &routes.helper) {
+                    (Some(had), Some(helper)) if had.form == provable_trust::Form::Hardware => {
+                        Some((helper.as_path(), had.source.as_path()))
+                    }
+                    _ => None,
+                };
+                let file = had
+                    .as_ref()
+                    .filter(|had| had.form == provable_trust::Form::File)
+                    .map(|had| had.source.as_path());
+                let unusable = had.as_ref().filter(|_| hardware.is_none() && file.is_none());
+                match unusable {
+                    Some(had) => Err(format!(
+                        "the channel's authority {:?} is {:?} on this machine, which cannot sign a channel{}",
+                        had.authority,
+                        had.form,
+                        if had.form == provable_trust::Form::Hardware {
+                            ": the routes name no helper"
+                        } else {
+                            ""
+                        }
+                    )),
+                    None => {
+                        let to = Publication {
+                            remote: target.channel_remote.as_deref(),
+                            key: options.channel_key.as_deref().or(file),
+                            hardware,
+                            keys: &target.channel_keys,
+                        };
+                        publish(nix, &options.flake, &options.cache_root, &channel, &message, &to)
+                    }
+                }
+            }
+        }
     });
     Ok(GateReport {
         admission,

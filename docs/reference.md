@@ -315,6 +315,7 @@ not starting with `.`:
 | `provable.targets.<name>.channel.<system>` | no | What the target's channel offers on that system: an attribute set of an offer's name and what it is. `"<check>"` is the outputs of a check, for example `{ app = "release"; }`: the check is one the target requires there, and declares `outputs`. `{ build = "<entry>"; }` is the output `out` of a build entry, for example `{ tool = { build = "tool"; }; }`: the entry is one the target requires there. See `provable gate`. |
 | `provable.targets.<name>.channelRemote` | no | A Git remote of the gating checkout, by name (`"origin"`) or URL, that the channel's ref is pushed to before it moves. Consumers may then fetch the channel from there (`git+https://host/owner/repository?ref=refs/provable/channel/<name>`). Only the ref and the channel's own commits are pushed, no branch; the offers' store paths are not, so the channel still installs only where they are. |
 | `provable.targets.<name>.channelKeys` | no | SSH public keys (`ssh-ed25519 AAAA…`, a comment after it is ignored). With any, the gate signs the channel's commit with one of them (`--channel-key`) or does not publish it, so a channel is never moved unsigned by a run that forgot the key. A consumer pins the same keys (`provable.follow.<name>.signedBy`). |
+| `provable.targets.<name>.channelAuthority` | no | The name of the authority that signs the channel's commits; the machine's routes (`PROVABLE_AUTHORITIES`) say how it has it. A `hardware` route signs with a key the machine's hardware holds, through the routes' `helper`: Git makes the commit, the helper signs it, and provable writes the signed commit as Git would (an SSH signature by an `ecdsa-sha2-nistp256` key, which `git verify-commit` and a follower's `signedBy` accept as any other). A `file` route signs as `--channel-key` does. A key given with `--channel-key` stands over it. |
 
 ### Sessions
 
@@ -379,7 +380,7 @@ where each is, and is refused when others than its owner can write it.
 |---|---|
 | `domain` | The party the authority belongs to; optional. Every authority of a chain has the same one. |
 | `parent` | The authority it is had from; `null` or absent: a root. Its route must be in the file, and no authority is its own ancestor. |
-| `form` | `file`: a key in a file only its owner can read (mode 600), or a folder that with everything in it is its owner's alone (what a tool keeps its configuration in); the one form provable can use today. `sealed` and `hardware` are read and refused as not built. |
+| `form` | `file`: a key in a file only its owner can read (mode 600), or a folder that with everything in it is its owner's alone (what a tool keeps its configuration in). `hardware`: a key the machine's hardware holds, by its handle; it can sign a channel (`channelAuthority`), and nothing else yet. `sealed`: read, and refused as not built. |
 | `source` | What the form keeps on this machine, by absolute path. |
 | `helper` | The program that speaks to the machine's hardware key store (for the Mac, `enclave-key`, a package and build entry of provable's flake from `hardware/enclave_key.swift`: `make-key`, `public`, `sign`, `seal`, `open`); optional, not used by provable yet. |
 

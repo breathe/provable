@@ -1,0 +1,163 @@
+//! Keys a machine's hardware holds, through the machine's helper program, and the SSH
+//! signature format around what such a key signs.
+//!
+//! The helper (for the Mac, `hardware/enclave_key.swift`) speaks to the hardware: it makes a
+//! key and gives its handle, prints a handle's public key, signs bytes with it, and seals
+//! and opens a secret. A handle is a file that is useless on any other machine. The key
+//! signs with ECDSA over NIST P-256 and SHA-256 and gives the raw signature, `r` then `s`.
+
+use sha2::{Digest, Sha512};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+/// A machine's helper program.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Helper {
+    pub program: PathBuf,
+}
+
+impl Helper {
+    fn run(&self, arguments: &[&std::ffi::OsStr], input: &[u8]) -> Result<Vec<u8>, String> {
+        let said = || format!("{} {}", self.program.display(), arguments[0].to_string_lossy());
+        let mut child = Command::new(&self.program)
+            .args(arguments)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("{}: {e}", said()))?;
+        if let Some(mut stdin) = child.stdin.take() {
+            stdin.write_all(input).map_err(|e| format!("{}: {e}", said()))?;
+        }
+        let output = child.wait_with_output().map_err(|e| format!("{}: {e}", said()))?;
+        if !output.status.success() {
+            return Err(format!(
+                "{} ended with {}: {}",
+                said(),
+                output.status,
+                String::from_utf8_lossy(&output.stderr).trim()
+            ));
+        }
+        Ok(output.stdout)
+    }
+
+    /// The SSH public key line of the key `handle` names.
+    pub fn public(&self, handle: &Path) -> Result<String, String> {
+        let line = self.run(&["public".as_ref(), handle.as_os_str()], b"")?;
+        Ok(String::from_utf8_lossy(&line).trim().to_owned())
+    }
+
+    /// The raw signature, `r` then `s`, of the key `handle` names over `bytes`.
+    pub fn sign(&self, handle: &Path, bytes: &[u8]) -> Result<[u8; 64], String> {
+        let raw = self.run(&["sign".as_ref(), handle.as_os_str()], bytes)?;
+        <[u8; 64]>::try_from(raw.as_slice()).map_err(|_| {
+            format!(
+                "{} sign gave {} bytes, not the 64 of a P-256 signature",
+                self.program.display(),
+                raw.len()
+            )
+        })
+    }
+
+    /// An SSH signature of `message` in `namespace` by the key `handle` names, armored, as
+    /// `ssh-keygen -Y sign` writes one and `ssh-keygen -Y verify` and Git accept it.
+    pub fn ssh_signature(&self, handle: &Path, namespace: &str, message: &[u8]) -> Result<String, String> {
+        let public = self.public(handle)?;
+        let raw = self.sign(handle, &signed_data(namespace, message))?;
+        armor(&public, namespace, &raw)
+    }
+}
+
+const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+fn base64(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let n = u32::from(chunk[0]) << 16
+            | u32::from(*chunk.get(1).unwrap_or(&0)) << 8
+            | u32::from(*chunk.get(2).unwrap_or(&0));
+        for i in 0..4 {
+            if i <= chunk.len() {
+                out.push(ALPHABET[(n >> (18 - 6 * i) & 63) as usize] as char);
+            } else {
+                out.push('=');
+            }
+        }
+    }
+    out
+}
+
+fn unbase64(text: &str) -> Option<Vec<u8>> {
+    let mut out = vec![];
+    let (mut n, mut bits) = (0u32, 0);
+    for c in text.bytes().filter(|c| *c != b'=') {
+        n = n << 6 | ALPHABET.iter().position(|a| *a == c)? as u32;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((n >> bits) as u8);
+            n &= (1 << bits) - 1;
+        }
+    }
+    Some(out)
+}
+
+/// `bytes` with its length before it, as SSH writes a string.
+fn string(bytes: &[u8]) -> Vec<u8> {
+    let mut out = (bytes.len() as u32).to_be_bytes().to_vec();
+    out.extend_from_slice(bytes);
+    out
+}
+
+/// A big-endian number as SSH writes one: no leading zeros, and a zero byte before a top bit.
+fn mpint(bytes: &[u8]) -> Vec<u8> {
+    let start = bytes.iter().position(|b| *b != 0).unwrap_or(bytes.len());
+    let mut number = vec![];
+    if bytes.get(start).is_some_and(|b| b & 0x80 != 0) {
+        number.push(0);
+    }
+    number.extend_from_slice(&bytes[start..]);
+    string(&number)
+}
+
+/// What the key signs for `message` in `namespace`: the format's preamble and the message's
+/// SHA-512, not the message itself.
+pub fn signed_data(namespace: &str, message: &[u8]) -> Vec<u8> {
+    let mut out = b"SSHSIG".to_vec();
+    out.extend(string(namespace.as_bytes()));
+    out.extend(string(b""));
+    out.extend(string(b"sha512"));
+    out.extend(string(&Sha512::digest(message)));
+    out
+}
+
+/// The armored SSH signature that holds `raw`, a P-256 signature (`r` then `s`) by the key
+/// whose SSH public key line is `public`, over [`signed_data`] for `namespace`.
+pub fn armor(public: &str, namespace: &str, raw: &[u8; 64]) -> Result<String, String> {
+    let wrong = || format!("{public:?} is not an ecdsa-sha2-nistp256 public key line");
+    let mut fields = public.split_whitespace();
+    if fields.next() != Some("ecdsa-sha2-nistp256") {
+        return Err(wrong());
+    }
+    let key = fields.next().and_then(unbase64).ok_or_else(wrong)?;
+    let mut numbers = mpint(&raw[..32]);
+    numbers.extend(mpint(&raw[32..]));
+    let mut signature = string(b"ecdsa-sha2-nistp256");
+    signature.extend(string(&numbers));
+    let mut blob = b"SSHSIG".to_vec();
+    blob.extend(1u32.to_be_bytes());
+    blob.extend(string(&key));
+    blob.extend(string(namespace.as_bytes()));
+    blob.extend(string(b""));
+    blob.extend(string(b"sha512"));
+    blob.extend(string(&signature));
+    let encoded = base64(&blob);
+    let mut out = String::from("-----BEGIN SSH SIGNATURE-----\n");
+    for line in encoded.as_bytes().chunks(70) {
+        out.push_str(std::str::from_utf8(line).expect("base64 is ASCII"));
+        out.push('\n');
+    }
+    out.push_str("-----END SSH SIGNATURE-----\n");
+    Ok(out)
+}

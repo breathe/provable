@@ -288,9 +288,71 @@ pub struct Publication<'a> {
     pub remote: Option<&'a str>,
     /// The SSH secret key that signs the channel's commit.
     pub key: Option<&'a Path>,
+    /// Or a key the machine's hardware holds: its helper program and the key's handle.
+    pub hardware: Option<(&'a Path, &'a Path)>,
     /// The public keys the target says its channel is signed by: with any, the commit is
     /// signed by one of them or not published.
     pub keys: &'a [String],
+}
+
+/// What signs a channel's commit.
+enum Signer {
+    /// An SSH secret key in a file.
+    Key(PathBuf),
+    /// A key the machine's hardware holds: its helper and the key's handle.
+    Hardware(provable_trust::hardware::Helper, PathBuf),
+}
+
+impl Signer {
+    fn named(&self) -> String {
+        match self {
+            Signer::Key(key) => key.display().to_string(),
+            Signer::Hardware(_, handle) => format!("the hardware key {}", handle.display()),
+        }
+    }
+}
+
+/// The commit `unsigned` of `repository`, signed by the hardware key `handle` names: the
+/// same commit with the SSH signature Git expects over it, as a new object. Git signs by
+/// handing a key file to `ssh-keygen`; a key that cannot be read is asked for the signature
+/// here and the signed commit written as Git writes one.
+pub fn sign_commit(
+    repository: &Path,
+    unsigned: &str,
+    helper: &provable_trust::hardware::Helper,
+    handle: &Path,
+) -> Result<String, String> {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(repository)
+        .args(["cat-file", "commit", unsigned])
+        .output()
+        .map_err(|e| format!("git cat-file commit {unsigned}: {e}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "git cat-file commit {unsigned} ended with {}: {}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    // What the signature is over: the commit exactly as it is without one.
+    let payload = output.stdout;
+    let signature = helper.ssh_signature(handle, "git", &payload)?;
+    let Some(headers) = payload.windows(2).position(|pair| pair == b"\n\n") else {
+        return Err(format!(
+            "the commit {unsigned} has no message to put a signature before"
+        ));
+    };
+    // A header's later lines each start with a space.
+    let mut signed = payload[..headers].to_vec();
+    signed.extend(b"\ngpgsig ");
+    signed.extend(signature.trim_end().replace('\n', "\n ").into_bytes());
+    signed.extend(&payload[headers..]);
+    git(
+        repository,
+        &["hash-object", "-t", "commit", "-w", "--stdin"],
+        Some(&signed),
+    )
 }
 
 /// The type and key of an SSH public key line, without its comment.
@@ -367,25 +429,36 @@ pub fn publish(
 ) -> Result<Published, String> {
     let remote = to.remote;
     let reference = reference(&channel.target);
-    let signing = match to.key {
-        None if to.keys.is_empty() => None,
-        None => {
+    let signer = match (to.key, to.hardware) {
+        (None, None) if to.keys.is_empty() => None,
+        (None, None) => {
             return Err(format!(
-                "{reference} is signed (the target's channelKeys) and no key was given: --channel-key FILE or PROVABLE_CHANNEL_KEY"
+                "{reference} is signed (the target's channelKeys) and no key was given: --channel-key FILE, PROVABLE_CHANNEL_KEY, or the target's channelAuthority"
             ));
         }
-        Some(key) => {
+        (Some(key), _) => {
             let key = key.canonicalize().map_err(|e| format!("{}: {e}", key.display()))?;
             let public = public_of(&key)?;
-            if !to.keys.is_empty() && !to.keys.iter().any(|listed| bare(listed) == public) {
-                return Err(format!(
-                    "{} ({public}) is not one of the target's channelKeys, so it does not sign {reference}",
-                    key.display()
-                ));
-            }
-            Some((key, public))
+            Some((Signer::Key(key), public))
+        }
+        (None, Some((helper, handle))) => {
+            let helper = provable_trust::hardware::Helper {
+                program: helper.to_path_buf(),
+            };
+            let public = bare(&helper.public(handle)?);
+            Some((Signer::Hardware(helper, handle.to_path_buf()), public))
         }
     };
+    if let Some((signer, public)) = &signer
+        && !to.keys.is_empty()
+        && !to.keys.iter().any(|listed| bare(listed) == *public)
+    {
+        return Err(format!(
+            "{} ({public}) is not one of the target's channelKeys, so it does not sign {reference}",
+            signer.named()
+        ));
+    }
+    let signing = signer;
     let before = current(flake, &channel.target)?;
     if let Some((at, named)) = &before {
         let signed = match &signing {
@@ -424,9 +497,11 @@ pub fn publish(
         blob(FLAKE.as_bytes())?
     );
     let tree = git(flake, &["mktree"], Some(tree.as_bytes()))?;
-    let signer = signing
-        .as_ref()
-        .map(|(key, _)| format!("user.signingkey={}", key.display()));
+    // A key file signs as Git signs with one; a hardware key signs the commit Git made.
+    let signer = match &signing {
+        Some((Signer::Key(key), _)) => Some(format!("user.signingkey={}", key.display())),
+        _ => None,
+    };
     let mut commit = vec![];
     if let Some(signer) = &signer {
         commit.extend(["-c", "gpg.format=ssh", "-c", signer.as_str()]);
@@ -438,7 +513,10 @@ pub fn publish(
     if let Some((at, _)) = &before {
         commit.extend(["-p", at.as_str()]);
     }
-    let at = git(flake, &commit, None)?;
+    let mut at = git(flake, &commit, None)?;
+    if let Some((Signer::Hardware(helper, handle), _)) = &signing {
+        at = sign_commit(flake, &at, helper, handle)?;
+    }
     if let Some(remote) = remote {
         push(flake, remote, &at, &reference)?;
     }

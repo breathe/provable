@@ -1506,7 +1506,8 @@ fn the_reference_names_every_option_variable_and_attribute() {
             "provable.targets.<name>.builds.<system>",
             "provable.targets.<name>.channel.<system>",
             "provable.targets.<name>.channelRemote",
-            "provable.targets.<name>.channelKeys"
+            "provable.targets.<name>.channelKeys",
+            "provable.targets.<name>.channelAuthority"
         ]
     );
     assert!(nix.contains("rename = \"channelRemote\""));
@@ -6163,6 +6164,71 @@ fn back_locks_the_input_to_the_last_commit_that_qualified() {
     );
     assert_eq!(git(consumer.path(), &["log", "--format=%s"]).lines().count(), 3);
     assert_eq!(went.pushed, None);
+}
+
+/// A channel's commit is signed by a key the machine's hardware holds: Git made the commit,
+/// the hardware's helper signed it, and the signed commit is one Git itself verifies. The
+/// signature here is one a Mac's Secure Enclave made for exactly this commit; the helper
+/// is stood in for and gives it back.
+#[test]
+fn a_hardware_key_signs_a_commit_git_verifies() {
+    use crate::channel::{sign_commit, signed_by};
+    let public = "ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBE7z/UhlMmA3UlSiB8OATVP7QSoy0Ph1bHbO0Vf+lBNBVLJKKGscxMwCFUpC7ZfjlRmeBWdx6nAKtDFYabcOf5Y=";
+    let raw_hex = "6cfe194f99e4a78c329fd33896bb852de0e337e52b2a14da76983d7105dc43bc6ea60344ca9376c9fec3351ee328233e86f9675501793559105ecf21309336da";
+    let raw: Vec<u8> = (0..64)
+        .map(|i| u8::from_str_radix(&raw_hex[2 * i..2 * i + 2], 16).unwrap())
+        .collect();
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path().join("repo");
+    fs::create_dir(&repo).unwrap();
+    // The commit the signature was made for: the same tree, people and time.
+    run_in(&repo, "git", &["init", "-q", "-b", "main"]);
+    fs::write(repo.join("channel.json"), "{\"fixture\":true}\n").unwrap();
+    run_in(&repo, "git", &["add", "channel.json"]);
+    let tree = run_in(&repo, "git", &["write-tree"]);
+    let made = std::process::Command::new("git")
+        .current_dir(&repo)
+        .args(["commit-tree", tree.trim(), "-m", "a channel commit"])
+        .env("GIT_AUTHOR_NAME", "provable")
+        .env("GIT_AUTHOR_EMAIL", "provable@localhost")
+        .env("GIT_COMMITTER_NAME", "provable")
+        .env("GIT_COMMITTER_EMAIL", "provable@localhost")
+        .env("GIT_AUTHOR_DATE", "1700000000 +0000")
+        .env("GIT_COMMITTER_DATE", "1700000000 +0000")
+        .output()
+        .unwrap();
+    let unsigned = String::from_utf8(made.stdout).unwrap().trim().to_owned();
+    assert_eq!(unsigned, "5dd9bfe2e0822d2b6d5fa08a2818af112aec8192");
+
+    // The helper: the key's public key, and the signature it made, for the handle it knows.
+    fs::write(dir.path().join("signature"), &raw).unwrap();
+    fs::write(dir.path().join("handle"), "opaque").unwrap();
+    let helper = dir.path().join("helper");
+    fs::write(
+        &helper,
+        format!(
+            "#!/bin/sh\n[ \"$(cat \"$2\")\" = opaque ] || {{ echo 'helper: not a handle' >&2; exit 1; }}\ncase \"$1\" in\n  public) echo '{public}' ;;\n  sign) cat > /dev/null; cat {} ;;\nesac\n",
+            dir.path().join("signature").display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&helper, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let helper = provable_trust::hardware::Helper { program: helper };
+
+    let signed = sign_commit(&repo, &unsigned, &helper, &dir.path().join("handle")).unwrap();
+    assert_ne!(signed, unsigned);
+    // Git's own check, with that key as the only one allowed, and with another.
+    assert!(signed_by(&repo, &signed, &[public.to_owned()]).unwrap());
+    let (_, other) = ssh_key(dir.path(), "other");
+    assert!(!signed_by(&repo, &signed, &[other]).unwrap());
+    assert!(!signed_by(&repo, &unsigned, &[public.to_owned()]).unwrap());
+    // The same commit otherwise: its tree, and its message.
+    let show = |commit: &str, format: &str| run_in(&repo, "git", &["log", "-1", &format!("--format={format}"), commit]);
+    assert_eq!(show(&signed, "%T %an %at %s"), show(&unsigned, "%T %an %at %s"));
+    // A handle the helper does not know is its refusal, kept.
+    fs::write(dir.path().join("stray"), "nonsense").unwrap();
+    let refused = sign_commit(&repo, &unsigned, &helper, &dir.path().join("stray")).unwrap_err();
+    assert!(refused.contains("not a handle"), "{refused}");
 }
 
 /// One more empty commit on the current branch of `repo`, and its id.

@@ -332,6 +332,9 @@ pub struct Target {
     /// with one of them or does not publish.
     #[serde(default, rename = "channelKeys")]
     pub channel_keys: Vec<String>,
+    /// The authority that signs the channel, by name; a machine says how it has it.
+    #[serde(default, rename = "channelAuthority")]
+    pub channel_authority: Option<String>,
 }
 
 /// What a channel's offer is declared as: `"<check>"`, the outputs of a check, or
