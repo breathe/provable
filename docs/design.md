@@ -157,7 +157,10 @@ a background service with no prompt. The same words for a TPM 2.0 are a script o
 TPM's tools (`hardware/tpm_key.sh`): nothing is kept in the chip, every key is made under a
 primary key the chip derives again each time, and a box holds a small key the chip seals
 and the secret encrypted under it, since a TPM seals only a small object. Its every step
-but the chip is checked against a TPM stood in for; on a real one it has not run. A parent is named and
+but the chip is checked against a TPM stood in for, and the same test passes on a real
+TPM 2.0. With both programs in use, a build key and a cache's credentials have been sealed
+to each machine's chip and had by name, on a Mac and on a NixOS machine, and a channel
+signed by a key a Secure Enclave holds; the key files they replaced are gone. A parent is named and
 checked to be there; nothing is minted from it yet. The file route goes when the two forms
 exist. `provable-trust` is a library other programs may use for the same model, and this much of
 that is built: what a machine has (routes) is apart from how a tool is given it (a
