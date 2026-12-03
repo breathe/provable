@@ -379,7 +379,7 @@ where each is, and is refused when others than its owner can write it.
 |---|---|
 | `domain` | The party the authority belongs to; optional. Every authority of a chain has the same one. |
 | `parent` | The authority it is had from; `null` or absent: a root. Its route must be in the file, and no authority is its own ancestor. |
-| `form` | `file`: a key in a file only its owner can read (mode 600), the one form provable can use today. `sealed` and `hardware` are read and refused as not built. |
+| `form` | `file`: a key in a file only its owner can read (mode 600), or a folder that with everything in it is its owner's alone (what a tool keeps its configuration in); the one form provable can use today. `sealed` and `hardware` are read and refused as not built. |
 | `source` | What the form keeps on this machine, by absolute path. |
 | `helper` | The program that speaks to the machine's hardware key store (for the Mac, `enclave-key`, a package and build entry of provable's flake from `hardware/enclave_key.swift`: `make-key`, `public`, `sign`, `seal`, `open`); optional, not used by provable yet. |
 
@@ -398,6 +398,7 @@ A project takes provable as a flake input and uses `provable.lib`.
 |---|---|
 | `lib.check { command; inputs; … }` | The same check, its attributes checked: one provable does not know (a misspelling such as `timout`) is an evaluation error, as is a missing `command` or `inputs`. |
 | `lib.cargo { pkgs; src; shell; cargoLock ? src + "/Cargo.lock"; outputHashes ? { }; allowBuiltinFetchGit ? false; slot ? "workspace"; data ? src; timeout ? null; }` | The checks of a Cargo workspace: `fmt` (`cargo fmt --check`: from a workspace's root, every member), `clippy` (`cargo clippy --all-targets`, warnings denied), `compile` (`cargo nextest run --no-run`) and the family `tests`, run offline in `shell` (which provides cargo, rustfmt, clippy, cargo-nextest and a linker) on the crates `cargoLock` names, vendored by Nix (`outputHashes` for git dependencies). `clippy` and `compile` share the kept slot `slot`, with `CARGO_TARGET_DIR` kept; `fmt` builds nothing and keeps nothing. `compile`'s outputs hold one folder for each test binary: the binary, the binaries and build-script outputs of its package, and nextest's and Cargo's descriptions of it. `tests` has one member for each (`tests.<binary>`, where the name is nextest's id for the binary with `::` written `.` and `/` written `-`), which runs that binary alone with nextest in a copy of `data`, so it runs again only when its binary or `data` changes. `data` is what the tests read when they run, laid out as the workspace is and holding its root `Cargo.toml`; a test finds it through `CARGO_MANIFEST_DIR` read at run time, since `env!("CARGO_MANIFEST_DIR")` names the folder the binary was compiled in. |
+| `lib.cargoPin { pkgs; src; input; }` | A check that every crate `Cargo.lock` takes from the repository of the flake input `input` is at the commit `flake.lock` has for that input: a source taken both as a flake input and as a Cargo git dependency has two pins, and this fails, naming both commits, when they differ or when no such crate is locked. `src` holds both lock files. |
 
 ### `homeManagerModules.follow`
 

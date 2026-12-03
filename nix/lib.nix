@@ -40,6 +40,46 @@ rec {
     assert lib.assertMsg (missing == [ ]) "provable.lib.check: a check needs ${list missing}";
     attrs;
 
+  # A check that a Cargo git dependency is at the commit the flake's lock has for the input
+  # that names the same repository: a project that takes one source both as a flake input
+  # (for its Nix parts) and as a crate has two pins, and this holds them to one. It reads
+  # `flake.lock` and `Cargo.lock` of `src` and fails, naming both commits, when a crate from
+  # the input's repository is locked at another commit, or when none is.
+  cargoPin =
+    {
+      pkgs,
+      # A store path holding `flake.lock` and `Cargo.lock`.
+      src,
+      # The flake input.
+      input,
+    }:
+    check {
+      inputs = src;
+      command = [
+        (pkgs.writeShellScript "provable-cargo-pin" ''
+          set -euo pipefail
+          lock=${pkgs.jq}/bin/jq
+          url=$($lock -r --arg i ${lib.escapeShellArg input} '.nodes[.nodes.root.inputs[$i]].locked.url // empty' flake.lock)
+          rev=$($lock -r --arg i ${lib.escapeShellArg input} '.nodes[.nodes.root.inputs[$i]].locked.rev // empty' flake.lock)
+          if [ -z "$url" ] || [ -z "$rev" ]; then
+            echo "flake.lock locks no input ${input} to a Git commit" >&2
+            exit 1
+          fi
+          found=$(${pkgs.gnugrep}/bin/grep -F "source = \"git+$url" Cargo.lock || true)
+          if [ -z "$found" ]; then
+            echo "Cargo.lock has no crate from $url, the repository of the flake input ${input}" >&2
+            exit 1
+          fi
+          other=$(printf '%s\n' "$found" | ${pkgs.gnugrep}/bin/grep -v -F "#$rev\"" || true)
+          if [ -n "$other" ]; then
+            echo "the flake input ${input} is locked at $rev, and Cargo.lock has a crate of that repository at another commit:" >&2
+            printf '%s\n' "$other" >&2
+            exit 1
+          fi
+        '')
+      ];
+    };
+
   # A Cargo workspace's checks: `fmt` (`cargo fmt --check`), `clippy` (warnings denied),
   # `compile` (built with `cargo nextest run --no-run`) and `tests`, each with its own time
   # and result, run offline in `shell` (which must provide cargo, rustfmt, clippy,
@@ -93,6 +133,20 @@ rec {
       ];
       vendored = replaced ++ [ "--workspace" ];
       limited = lib.optionalAttrs (timeout != null) { inherit timeout; };
+      # Before a command that builds in the kept target folder. A build script may copy a
+      # file out of a vendored crate, which is read-only, into its output folder, where
+      # the copy stays read-only; when the vendored crates' path changes (any change of
+      # the lock), the script runs again and cannot write over its own file. What build
+      # scripts left is made writable first. And any Cargo a tool starts by itself, with
+      # none of the flags below, is kept from the network.
+      kept = pkgs.writeShellScript "provable-cargo-kept" ''
+        if [ -d "''${CARGO_TARGET_DIR:-}" ]; then
+          ${pkgs.findutils}/bin/find "$CARGO_TARGET_DIR" -path '*/build/*/out/*' ! -perm -u+w \
+            -exec ${pkgs.coreutils}/bin/chmod u+w {} +
+        fi
+        export CARGO_NET_OFFLINE=true
+        exec "$@"
+      '';
       # A check that builds: it keeps the target folder, in the slot the others share.
       building =
         attrs:
@@ -105,6 +159,9 @@ rec {
           }
           // limited
           // attrs
+          // {
+            command = [ kept ] ++ attrs.command;
+          }
         );
       jq = "${pkgs.jq}/bin/jq";
       core = "${pkgs.coreutils}/bin";

@@ -156,6 +156,16 @@ pub fn split_cache_url(url: &str) -> (String, Option<PathBuf>) {
     (url, key)
 }
 
+/// A refusal as provable says it: with how a route is given to this command.
+fn said(refusal: provable_trust::Refusal) -> String {
+    match &refusal {
+        provable_trust::Refusal::NoRoute { authority, .. } => {
+            format!("{refusal}; name its key file: --authority {authority}=FILE or PROVABLE_AUTHORITIES")
+        }
+        _ => refusal.to_string(),
+    }
+}
+
 impl CacheOverride {
     /// The cache in force: the flake's `declared`, with what was given put over it. A URL
     /// naming a `secret-key` gives the signing key, and its public key is one to read back
@@ -173,15 +183,11 @@ impl CacheOverride {
         let read = named.read_authority.clone().or(named.write_authority.clone());
         let write = named.write_authority.or(named.read_authority);
         let reads = match read {
-            Some(authority) => Some(self.routes.acquire(&authority).map_err(|refusal| refusal.to_string())?),
+            Some(authority) => Some(self.routes.acquire(&authority).map_err(said)?),
             None => None,
         };
         let writes = match write {
-            Some(authority) => self
-                .routes
-                .acquire(&authority)
-                .map(Some)
-                .map_err(|refusal| refusal.to_string()),
+            Some(authority) => self.routes.acquire(&authority).map(Some).map_err(said),
             None => Ok(None),
         };
         let public_keys = if self.public_keys.is_empty() {

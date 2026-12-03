@@ -28,14 +28,33 @@ fn an_authority_is_acquired_by_name_from_a_file_only_its_owner_reads() {
 
     let refusal = routes.acquire("deployer").unwrap_err();
     assert!(matches!(&refusal, Refusal::NoRoute { known, .. } if known == &["cache-reader", "cache-writer"]));
-    assert!(refusal.to_string().contains("--authority deployer=FILE"), "{refusal}");
+    assert!(
+        refusal.to_string().contains("no route for the authority \"deployer\""),
+        "{refusal}"
+    );
     let refusal = routes.acquire("cache-reader").unwrap_err();
     assert!(matches!(refusal, Refusal::Unreadable { .. }), "{refusal}");
-    assert!(matches!(
-        Routes::parse(&format!("dir={}", dir.path().display()))
+    // A folder is had as a file is, when it and everything in it are its owner's alone.
+    let folder = dir.path().join("config");
+    fs::create_dir_all(folder.join("inner")).unwrap();
+    fs::write(folder.join("inner/token"), "").unwrap();
+    let modes = |top: u32, inner: u32, file: u32| {
+        fs::set_permissions(&folder, fs::Permissions::from_mode(top)).unwrap();
+        fs::set_permissions(folder.join("inner"), fs::Permissions::from_mode(inner)).unwrap();
+        fs::set_permissions(folder.join("inner/token"), fs::Permissions::from_mode(file)).unwrap();
+        Routes::parse(&format!("tool={}", folder.display()))
             .unwrap()
-            .acquire("dir"),
-        Err(Refusal::Unreadable { .. })
+            .acquire("tool")
+    };
+    assert_eq!(modes(0o700, 0o700, 0o600).unwrap().file, folder);
+    let exposed = modes(0o700, 0o700, 0o644).unwrap_err();
+    assert!(
+        matches!(&exposed, Refusal::Exposed { file, mode: 0o644, .. } if file.ends_with("inner/token")),
+        "{exposed}"
+    );
+    assert!(matches!(
+        modes(0o755, 0o700, 0o600),
+        Err(Refusal::Exposed { mode: 0o755, .. })
     ));
 
     // Readable by the group or by everyone: refused, saying the mode.
@@ -365,4 +384,46 @@ fn an_environment_is_made_without_what_is_ambient() {
     };
     let all: Vec<Family> = FAMILIES.iter().copied().chain([MINE]).collect();
     assert!(environment(base, &all, &[]).iter().all(|(name, _)| name != "TFX"));
+}
+
+/// Whether a machine has an authority can be asked without using it, whatever its form; and
+/// a hardware key's public key is had from the machine's helper.
+#[test]
+fn an_authority_is_checked_without_being_used() {
+    let dir = tempfile::tempdir().unwrap();
+    let handle = dir.path().join("handle");
+    fs::write(&handle, "opaque").unwrap();
+    let helper = dir.path().join("helper");
+    fs::write(
+        &helper,
+        "#!/bin/sh\n[ \"$1\" = public ] && [ \"$(cat \"$2\")\" = opaque ] && echo 'ecdsa-sha2-nistp256 AAAA' && exit 0\necho 'helper: no such key' >&2; exit 1\n",
+    )
+    .unwrap();
+    fs::set_permissions(&helper, fs::Permissions::from_mode(0o755)).unwrap();
+    let file = dir.path().join("routes.json");
+    let written = serde_json::json!({
+        "schema": "provable.routes.v1",
+        "helper": helper,
+        "authorities": {
+            "root": { "domain": "home", "form": "hardware", "source": handle },
+            "sealed": { "domain": "home", "parent": "root", "form": "sealed", "source": handle },
+            "gone": { "domain": "home", "form": "sealed", "source": dir.path().join("absent") },
+        },
+    });
+    fs::write(&file, written.to_string()).unwrap();
+    let routes = Routes::read(&file).unwrap();
+
+    let had = routes.check("sealed").unwrap();
+    assert_eq!(
+        (had.form, had.chain.as_slice()),
+        (Form::Sealed, &["root".to_owned(), "sealed".to_owned()][..])
+    );
+    assert_eq!(routes.check("root").unwrap().form, Form::Hardware);
+    assert!(matches!(routes.check("gone"), Err(Refusal::Unreadable { .. })));
+    assert!(matches!(routes.check("nobody"), Err(Refusal::NoRoute { .. })));
+    // Using them is not built; checking them is.
+    assert!(matches!(routes.acquire("sealed"), Err(Refusal::NotBuilt { .. })));
+
+    assert_eq!(routes.public_key("root").unwrap(), "ecdsa-sha2-nistp256 AAAA");
+    assert!(routes.public_key("sealed").unwrap_err().contains("only a hardware key"));
 }

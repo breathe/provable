@@ -119,7 +119,7 @@ impl fmt::Display for Refusal {
         match self {
             Refusal::NoRoute { authority, known } => write!(
                 f,
-                "this machine has no route for the authority {authority:?} (it has {known:?}); name its key file: --authority {authority}=FILE or PROVABLE_AUTHORITIES"
+                "this machine has no route for the authority {authority:?} (it has {known:?})"
             ),
             Refusal::Unreadable { authority, file, error } => write!(
                 f,
@@ -260,38 +260,106 @@ impl Routes {
                 known: self.routes.keys().cloned().collect(),
             });
         };
-        let (chain, domain) = self.chain(authority)?;
+        let had = self.check(authority)?;
         if route.form != Form::File {
             return Err(Refusal::NotBuilt {
                 authority: authority.to_owned(),
                 form: route.form,
             });
         }
-        let file = &route.source;
-        let unreadable = |error: String| Refusal::Unreadable {
-            authority: authority.to_owned(),
-            file: file.clone(),
-            error,
-        };
-        let metadata = std::fs::metadata(file).map_err(|e| unreadable(e.to_string()))?;
-        if !metadata.is_file() {
-            return Err(unreadable("it is not a file".into()));
-        }
-        let mode = metadata.permissions().mode() & 0o777;
-        if mode & 0o077 != 0 {
-            return Err(Refusal::Exposed {
-                authority: authority.to_owned(),
-                file: file.clone(),
-                mode,
-            });
-        }
         Ok(Acquired {
             authority: authority.to_owned(),
-            file: file.clone(),
-            domain,
-            chain,
+            file: route.source.clone(),
+            domain: had.domain,
+            chain: had.chain,
         })
     }
+
+    /// Whether this machine has `authority`, without using it: its route, its chain, and
+    /// that what the route keeps is there. For the file form, that only its owner can read
+    /// it: a file, or a folder and everything in it (what a tool keeps its configuration
+    /// in). Nothing is unsealed and no hardware is asked.
+    pub fn check(&self, authority: &str) -> Result<Had, Refusal> {
+        let Some(route) = self.routes.get(authority) else {
+            return Err(Refusal::NoRoute {
+                authority: authority.to_owned(),
+                known: self.routes.keys().cloned().collect(),
+            });
+        };
+        let (chain, domain) = self.chain(authority)?;
+        let source = &route.source;
+        let unreadable = |file: &Path, error: String| Refusal::Unreadable {
+            authority: authority.to_owned(),
+            file: file.to_path_buf(),
+            error,
+        };
+        let metadata = std::fs::metadata(source).map_err(|e| unreadable(source, e.to_string()))?;
+        if route.form == Form::File {
+            // Every file and folder of it, the top first.
+            let mut left = vec![source.clone()];
+            while let Some(at) = left.pop() {
+                let metadata = std::fs::symlink_metadata(&at).map_err(|e| unreadable(&at, e.to_string()))?;
+                let mode = metadata.permissions().mode() & 0o777;
+                if !metadata.file_type().is_symlink() && mode & 0o077 != 0 {
+                    return Err(Refusal::Exposed {
+                        authority: authority.to_owned(),
+                        file: at,
+                        mode,
+                    });
+                }
+                if metadata.is_dir() {
+                    for entry in std::fs::read_dir(&at).map_err(|e| unreadable(&at, e.to_string()))? {
+                        left.push(entry.map_err(|e| unreadable(&at, e.to_string()))?.path());
+                    }
+                }
+            }
+        } else if !metadata.is_file() {
+            return Err(unreadable(source, "it is not a file".into()));
+        }
+        Ok(Had {
+            authority: authority.to_owned(),
+            domain,
+            chain,
+            form: route.form,
+            source: source.clone(),
+        })
+    }
+
+    /// The SSH public key line of a hardware route's key, as the machine's helper gives it
+    /// from the handle: to show, and to pin where signatures by it are required.
+    pub fn public_key(&self, authority: &str) -> Result<String, String> {
+        let had = self.check(authority).map_err(|refusal| refusal.to_string())?;
+        if had.form != Form::Hardware {
+            return Err(format!(
+                "the authority {authority:?} is {:?} on this machine: only a hardware key has a public key to show",
+                had.form
+            ));
+        }
+        let Some(helper) = &self.helper else {
+            return Err("the routes name no helper for this machine's hardware keys".into());
+        };
+        let output = Command::new(helper)
+            .arg("public")
+            .arg(&had.source)
+            .stdin(std::process::Stdio::null())
+            .output()
+            .map_err(|e| format!("{}: {e}", helper.display()))?;
+        if !output.status.success() {
+            return Err(String::from_utf8_lossy(&output.stderr).trim().to_owned());
+        }
+        Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+    }
+}
+
+/// An authority this machine has, as [`Routes::check`] found it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Had {
+    pub authority: String,
+    pub domain: Option<String>,
+    /// The authorities it is had through, root first, itself last.
+    pub chain: Vec<String>,
+    pub form: Form,
+    pub source: PathBuf,
 }
 
 /// The variables through which a child would find credentials its parent never meant it to

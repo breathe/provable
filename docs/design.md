@@ -139,7 +139,8 @@ Built today is the step before this. A machine writes its routes in one file it 
 (`provable.routes.v1`): each authority with its domain, its parent, its form and what the
 form keeps; a chain that is broken, circular or leaves its domain is refused, and a use is
 recorded as the domain and the chain by name, root first. The one form that can be used is
-still a key file only its owner can read; `sealed` and `hardware` are named and refused
+still a key file, or a folder, that only its owner can read; whether a machine has an
+authority can be asked without using it, whatever its form; `sealed` and `hardware` are named and refused
 until the program that speaks to the machine's hardware is wired in. That program exists
 for the Mac (`hardware/enclave_key.swift`, a package of provable's flake that links only
 what the system provides and is offered by provable's own channel;
