@@ -274,8 +274,12 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
     // How this machine has each authority: the variable's routes, then the flags' over them.
     if matches!(command.as_str(), "build" | "gate" | "admit") {
         let named = std::env::var(AUTHORITIES_VARIABLE).unwrap_or_default();
-        binary_cache.routes =
-            provable_trust::Routes::parse(&named).map_err(|e| format!("{AUTHORITIES_VARIABLE}: {e}"))?;
+        // The variable holds the routes themselves, or names the file a machine wrote them in.
+        binary_cache.routes = if named.starts_with('/') && !named.contains('=') {
+            provable_trust::Routes::read(std::path::Path::new(&named))?
+        } else {
+            provable_trust::Routes::parse(&named).map_err(|e| format!("{AUTHORITIES_VARIABLE}: {e}"))?
+        };
         for route in &given_routes {
             binary_cache
                 .routes

@@ -12,6 +12,7 @@
 //! given. Chains from roots, hardware keys and sealed secrets in place of files, minted
 //! short-lived credentials, the broker and the audit are not built.
 
+use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::os::unix::fs::PermissionsExt;
@@ -21,25 +22,71 @@ use std::process::Command;
 #[cfg(test)]
 mod tests;
 
-/// How this machine has each authority it has: its name, and the file that holds its key.
+/// How this machine has each authority it has.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Routes {
-    files: BTreeMap<String, PathBuf>,
+    routes: BTreeMap<String, Route>,
+    /// The program that speaks to this machine's hardware key store, for the forms that
+    /// need one.
+    pub helper: Option<PathBuf>,
 }
 
-/// An authority, had: its name and the file its key is in. The key itself is never read
-/// here; the child that uses it reads the file.
+/// One authority as a machine has it.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Route {
+    /// The party it belongs to. A chain stays in one domain.
+    #[serde(default)]
+    pub domain: Option<String>,
+    /// The authority it is had from; none: a root.
+    #[serde(default)]
+    pub parent: Option<String>,
+    pub form: Form,
+    /// What the form keeps on this machine: a key file, a sealed box, a hardware key's handle.
+    pub source: PathBuf,
+}
+
+/// The form a route takes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Form {
+    /// A key in a file only its owner can read. The form that exists today; it goes when
+    /// the other two do everywhere it is used.
+    File,
+    /// A secret sealed to this machine's hardware, unsealed for one child.
+    Sealed,
+    /// A key this machine's hardware holds: it signs and is never read.
+    Hardware,
+}
+
+/// A machine's routes as it writes them down: `provable.routes.v1`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Written {
+    schema: String,
+    #[serde(default)]
+    helper: Option<PathBuf>,
+    authorities: BTreeMap<String, Route>,
+}
+
+/// An authority, had: its name, the chain it stands on, and the file its key is in. The
+/// key itself is never read here; the child that uses it reads the file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Acquired {
     pub authority: String,
     pub file: PathBuf,
+    /// The party it belongs to, when the machine says.
+    pub domain: Option<String>,
+    /// The authorities it is had through, root first, itself last.
+    pub chain: Vec<String>,
 }
 
 impl Acquired {
-    /// What a record says of a use: the authority and its kind of route, never the file's
-    /// content.
+    /// What a record says of a use: the domain and the chain by name, root first, and the
+    /// file, never the file's content.
     pub fn used(&self) -> String {
-        format!("{} (key file {})", self.authority, self.file.display())
+        let domain = self.domain.as_ref().map(|d| format!("{d}: ")).unwrap_or_default();
+        format!("{domain}{} (key file {})", self.chain.join(" > "), self.file.display())
     }
 }
 
@@ -60,6 +107,11 @@ pub enum Refusal {
         file: PathBuf,
         mode: u32,
     },
+    /// The chain is not one: a parent the machine has no route for, a chain that comes back
+    /// to itself, or a link that leaves its domain.
+    Chain { authority: String, why: String },
+    /// The route's form is not one this provable can use yet.
+    NotBuilt { authority: String, form: Form },
 }
 
 impl fmt::Display for Refusal {
@@ -78,6 +130,13 @@ impl fmt::Display for Refusal {
                 f,
                 "the key file of the authority {authority:?}, {}, has mode {mode:o}: others than its owner can read it (chmod 600)",
                 file.display()
+            ),
+            Refusal::Chain { authority, why } => {
+                write!(f, "the authority {authority:?} has no chain to a root: {why}")
+            }
+            Refusal::NotBuilt { authority, form } => write!(
+                f,
+                "the authority {authority:?} is {form:?} on this machine, a form this provable cannot use yet"
             ),
         }
     }
@@ -104,23 +163,111 @@ impl Routes {
         if !named || !Path::new(file).is_absolute() {
             return Err(wrong());
         }
-        self.files.insert(name.to_owned(), PathBuf::from(file));
+        let route = Route {
+            domain: None,
+            parent: None,
+            form: Form::File,
+            source: PathBuf::from(file),
+        };
+        self.routes.insert(name.to_owned(), route);
         Ok(())
     }
 
+    /// The routes a machine wrote down in `file`: JSON, `provable.routes.v1`, an object of
+    /// routes by authority name, each with its `form` and `source` and, when it has them,
+    /// its `domain` and `parent`. The file holds no secret; it says where each is, so it is
+    /// refused when others than its owner can write it.
+    pub fn read(file: &Path) -> Result<Routes, String> {
+        let said = |error: String| format!("the routes file {}: {error}", file.display());
+        let metadata = std::fs::metadata(file).map_err(|e| said(e.to_string()))?;
+        let mode = metadata.permissions().mode() & 0o777;
+        if mode & 0o022 != 0 {
+            return Err(said(format!(
+                "has mode {mode:o}: others than its owner can write it (chmod go-w)"
+            )));
+        }
+        let bytes = std::fs::read(file).map_err(|e| said(e.to_string()))?;
+        let written: Written = serde_json::from_slice(&bytes).map_err(|e| said(e.to_string()))?;
+        if written.schema != "provable.routes.v1" {
+            return Err(said(format!("is {:?}, not provable.routes.v1", written.schema)));
+        }
+        for (name, route) in &written.authorities {
+            if !route.source.is_absolute() {
+                return Err(said(format!("the source of {name:?} is not an absolute path")));
+            }
+        }
+        Ok(Routes {
+            routes: written.authorities,
+            helper: written.helper,
+        })
+    }
+
+    /// These routes with `over`'s put over them, name by name.
+    pub fn with(mut self, over: Routes) -> Routes {
+        self.routes.extend(over.routes);
+        self.helper = over.helper.or(self.helper);
+        self
+    }
+
     pub fn is_empty(&self) -> bool {
-        self.files.is_empty()
+        self.routes.is_empty()
+    }
+
+    /// Every authority this machine names a route for, with its route.
+    pub fn named(&self) -> impl Iterator<Item = (&String, &Route)> {
+        self.routes.iter()
+    }
+
+    /// The chain `authority` is had through, root first and itself last, and its domain:
+    /// every parent has a route here, no authority is its own ancestor, and every link is in
+    /// the domain of the one before it.
+    fn chain(&self, authority: &str) -> Result<(Vec<String>, Option<String>), Refusal> {
+        let broken = |why: String| Refusal::Chain {
+            authority: authority.to_owned(),
+            why,
+        };
+        let mut chain = vec![authority.to_owned()];
+        let domain = self.routes[authority].domain.clone();
+        let mut at = authority;
+        while let Some(parent) = &self.routes[at].parent {
+            let Some(route) = self.routes.get(parent) else {
+                return Err(broken(format!(
+                    "{at:?} is had from {parent:?}, which this machine has no route for"
+                )));
+            };
+            if chain.contains(parent) {
+                return Err(broken(format!("{parent:?} is had from itself, through {at:?}")));
+            }
+            if route.domain != domain {
+                return Err(broken(format!(
+                    "{at:?} is of the domain {domain:?} and its parent {parent:?} of {:?}: a chain stays in one domain",
+                    route.domain
+                )));
+            }
+            chain.push(parent.clone());
+            at = parent;
+        }
+        chain.reverse();
+        Ok((chain, domain))
     }
 
     /// The authority, when this machine has a route for it and the route's file is a file
     /// only its owner can read. One look, no retry.
     pub fn acquire(&self, authority: &str) -> Result<Acquired, Refusal> {
-        let Some(file) = self.files.get(authority) else {
+        let Some(route) = self.routes.get(authority) else {
             return Err(Refusal::NoRoute {
                 authority: authority.to_owned(),
-                known: self.files.keys().cloned().collect(),
+                known: self.routes.keys().cloned().collect(),
             });
         };
+        let (chain, domain) = self.chain(authority)?;
+        if route.form != Form::File {
+            return Err(Refusal::NotBuilt {
+                authority: authority.to_owned(),
+                form: route.form,
+            });
+        }
+        let file = &route.source;
         let unreadable = |error: String| Refusal::Unreadable {
             authority: authority.to_owned(),
             file: file.clone(),
@@ -141,6 +288,8 @@ impl Routes {
         Ok(Acquired {
             authority: authority.to_owned(),
             file: file.clone(),
+            domain,
+            chain,
         })
     }
 }

@@ -135,9 +135,14 @@ acquires a network credential, which acquires what the network's policy grants.
   never as a value captured when the child started, so a long-running child outlives its
   first token.
 
-Built today is the step before this: a route is a key file only its owner can read, named
-by the machine (`--authority`), with no parent and no domain; `provable-trust` delivers it
-to one child and removes what is ambient. The file route goes when the two forms above
+Built today is the step before this. A machine writes its routes in one file it names
+(`provable.routes.v1`): each authority with its domain, its parent, its form and what the
+form keeps; a chain that is broken, circular or leaves its domain is refused, and a use is
+recorded as the domain and the chain by name, root first. The one form that can be used is
+still a key file only its owner can read; `sealed` and `hardware` are named and refused
+until the program that speaks to the machine's hardware is wired in (it exists for one
+platform, found able to sign and unseal from a background service). A parent is named and
+checked to be there; nothing is minted from it yet. The file route goes when the two forms
 exist. `provable-trust` is a library other programs may use for the same model, and this much of
 that is built: what a machine has (routes) is apart from how a tool is given it (a
 delivery, one of a few kinds); each family of tools (S3-compatible stores, GitHub, Google

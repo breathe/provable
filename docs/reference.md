@@ -115,7 +115,7 @@ commit and runs and builds nothing.
 | `--rev COMMIT` | the repository's HEAD | The commit to judge. |
 | `--cache DIR` | as for `check` | Where the roots that hold a channel's offers are. |
 | `--channel-key FILE` | `PROVABLE_CHANNEL_KEY` | An SSH secret key without a passphrase (`ssh-keygen -t ed25519 -N "" -f FILE`) that signs the channel's commit when it moves, as Git signs a commit with an SSH key. Required when the target lists `channelKeys`, and then one of them. |
-| `PROVABLE_AUTHORITIES` | How this machine has each authority, when `--authority` does not say: `NAME=FILE`, several separated by commas. A machine's own, like its cache, so no flake attribute names it. Unset or empty: none. |
+| `PROVABLE_AUTHORITIES` | How this machine has each authority, when `--authority` does not say: `NAME=FILE`, several separated by commas, or the absolute path of the machine's routes file (below). A machine's own, like its cache, so no flake attribute names it; no file is looked for that it does not name. Unset or empty: none. |
 | `--binary-cache URL`, `--public-key KEY` | as declared | As for `build`: the cache the required builds are looked for in, and the keys they must be signed by. |
 | `TARGET` | | A name in `provable.targets`. |
 
@@ -357,6 +357,34 @@ read it.
 Files a repository may hold for agents, not read by provable: `.claude/settings.json`, whose
 session hook runs `provable shell-env` and whose sandbox allows `~/.cache/nix` and
 `~/.cache/provable`, which holds the session's tool homes.
+
+### The routes file
+
+A machine may write down how it has each authority in one file, which `PROVABLE_AUTHORITIES`
+names and which other programs that use `provable-trust` read too. It holds no secret, only
+where each is, and is refused when others than its owner can write it.
+
+```json
+{
+  "schema": "provable.routes.v1",
+  "helper": "/path/to/the/hardware/key/program",
+  "authorities": {
+    "home-root":    { "domain": "home", "parent": null,        "form": "hardware", "source": "/path/to/handle" },
+    "cache-writer": { "domain": "home", "parent": "home-root", "form": "file",     "source": "/path/to/credentials" }
+  }
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `domain` | The party the authority belongs to; optional. Every authority of a chain has the same one. |
+| `parent` | The authority it is had from; `null` or absent: a root. Its route must be in the file, and no authority is its own ancestor. |
+| `form` | `file`: a key in a file only its owner can read (mode 600), the one form provable can use today. `sealed` and `hardware` are read and refused as not built. |
+| `source` | What the form keeps on this machine, by absolute path. |
+| `helper` | The program that speaks to the machine's hardware key store; optional, not used yet. |
+
+A use on a record names the domain and the chain, root first: `home: home-root > cache-writer
+(key file …)`. An `--authority NAME=FILE` stands over the file's route of that name.
 
 ## Nix helpers
 

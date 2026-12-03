@@ -208,3 +208,103 @@ fn deliver_touches_only_the_s3_family() {
     );
     assert!(!seen.contains("leaked-from-parent") && seen.contains("AWS_SHARED_CREDENTIALS_FILE=/dev/null\n"));
 }
+
+/// A machine may write its routes down in one file both this and other programs read:
+/// each authority with its form, its source and, when it has them, its domain and the
+/// authority it is had from. A use then names the whole chain, root first. A chain that is
+/// broken, circular or leaves its domain is refused, as is a form not built yet and a file
+/// others can write.
+#[test]
+fn a_routes_file_names_each_authority_s_chain_and_domain() {
+    let dir = tempfile::tempdir().unwrap();
+    let key = dir.path().join("key");
+    fs::write(&key, "").unwrap();
+    fs::set_permissions(&key, fs::Permissions::from_mode(0o600)).unwrap();
+    let file = dir.path().join("routes.json");
+    let write = |authorities: serde_json::Value| {
+        let written = serde_json::json!({
+            "schema": "provable.routes.v1",
+            "helper": "/run/current-system/sw/bin/hardware-key",
+            "authorities": authorities,
+        });
+        fs::write(&file, written.to_string()).unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
+        Routes::read(&file)
+    };
+    let route = |domain: &str, parent: Option<&str>, form: &str| serde_json::json!({ "domain": domain, "parent": parent, "form": form, "source": key });
+
+    let routes = write(serde_json::json!({
+        "home-root": route("home", None, "file"),
+        "home-cloud": route("home", Some("home-root"), "file"),
+        "cache-writer": route("home", Some("home-cloud"), "file"),
+        "work-root": route("work", None, "file"),
+        "stray": route("home", Some("work-root"), "file"),
+        "orphan": route("home", Some("nobody"), "file"),
+        "enclave": route("home", None, "hardware"),
+    }))
+    .unwrap();
+    assert_eq!(
+        routes.helper.as_deref(),
+        Some(Path::new("/run/current-system/sw/bin/hardware-key"))
+    );
+    assert_eq!(routes.named().count(), 7);
+    let acquired = routes.acquire("cache-writer").unwrap();
+    assert_eq!(acquired.chain, ["home-root", "home-cloud", "cache-writer"]);
+    assert_eq!(acquired.domain.as_deref(), Some("home"));
+    assert!(
+        acquired
+            .used()
+            .starts_with("home: home-root > home-cloud > cache-writer (key file "),
+        "{}",
+        acquired.used()
+    );
+    // A root is its own chain.
+    assert_eq!(routes.acquire("work-root").unwrap().chain, ["work-root"]);
+
+    let refused = |name: &str| routes.acquire(name).unwrap_err().to_string();
+    assert!(
+        refused("stray").contains("a chain stays in one domain"),
+        "{}",
+        refused("stray")
+    );
+    assert!(refused("orphan").contains("\"nobody\", which this machine has no route for"));
+    assert!(refused("enclave").contains("cannot use yet"), "{}", refused("enclave"));
+    let circular = write(serde_json::json!({
+        "a": route("home", Some("b"), "file"),
+        "b": route("home", Some("a"), "file"),
+    }))
+    .unwrap();
+    assert!(
+        circular
+            .acquire("a")
+            .unwrap_err()
+            .to_string()
+            .contains("had from itself")
+    );
+
+    // What is written wrongly is refused where it is read.
+    assert!(
+        write(serde_json::json!({ "a": { "form": "file", "source": "relative" } }))
+            .unwrap_err()
+            .contains("not an absolute path")
+    );
+    assert!(write(serde_json::json!({ "a": { "form": "paper", "source": "/x" } })).is_err());
+    assert!(write(serde_json::json!({ "a": { "form": "file", "source": "/x", "secret": "s" } })).is_err());
+    write(serde_json::json!({ "a": route("home", None, "file") })).unwrap();
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o666)).unwrap();
+    assert!(
+        Routes::read(&file)
+            .unwrap_err()
+            .contains("others than its owner can write it")
+    );
+
+    // Routes given for one run stand over the file's, name by name.
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
+    let other = dir.path().join("other");
+    fs::write(&other, "").unwrap();
+    fs::set_permissions(&other, fs::Permissions::from_mode(0o600)).unwrap();
+    let over = Routes::read(&file)
+        .unwrap()
+        .with(Routes::parse(&format!("a={}", other.display())).unwrap());
+    assert_eq!(over.acquire("a").unwrap().file, other);
+}
