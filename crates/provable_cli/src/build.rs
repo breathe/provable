@@ -88,8 +88,13 @@ pub fn build(nix: &dyn Nix, options: &BuildOptions) -> Result<BuildReport, Strin
         mut entries,
     } = nix.builds(&nix.resolve(&options.flake)?.reference, &system)?;
     let applied = options.cache.apply(binary_cache, nix)?;
-    let cache = applied.cache;
+    let mut cache = applied.cache;
     let signing_key = options.signing_key.clone().or(applied.signing_key);
+    // With no key given for the run, the flake's signing authority, as this machine has it:
+    // unsealed for this run and gone with it.
+    if let (None, Some(authority)) = (&signing_key, &applied.sign_authority) {
+        cache.signs = options.cache.acquire(authority).map(Some);
+    }
     if !options.only.is_empty() {
         let unknown: Vec<_> = options
             .only
@@ -294,14 +299,30 @@ fn one(
         record.output.insert("missing".into(), json!(missing));
     }
 
-    let Some(key) = signing_key else {
-        let summary = format!("{name} is not in the binary cache, and no --signing-key was given to push it");
+    let signs = match &cache.signs {
+        Ok(signs) => signs.as_ref(),
+        Err(refusal) => {
+            let summary = format!("{name} is not in the binary cache, and this machine may not sign it");
+            return finish(
+                record,
+                State::Failed,
+                cause("no_authority", summary, json!({ "refusal": refusal }), vec![]),
+            );
+        }
+    };
+    let Some(key) = signing_key.or(signs.map(|signs| signs.file.as_path())) else {
+        let summary = format!(
+            "{name} is not in the binary cache, and no key was given to sign it: --signing-key, or the flake's signAuthority"
+        );
         return finish(
             record,
             State::Failed,
             cause("no_signing_key", summary, json!({}), vec![]),
         );
     };
+    if let Some(signs) = signs {
+        record.trust.push(signs.used());
+    }
     let installables = vec![format!("{}^*", entry.drv)];
     match nix.build(&installables, &links.join(name)) {
         // Which machine built each derivation, and what was fetched instead.

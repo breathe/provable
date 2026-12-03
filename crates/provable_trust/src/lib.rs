@@ -71,8 +71,10 @@ struct Written {
     authorities: BTreeMap<String, Route>,
 }
 
-/// An authority, had: its name, the chain it stands on, and the file its key is in. The
-/// key itself is never read here; the child that uses it reads the file.
+/// An authority, had: its name, the chain it stands on, and the file a child reads its key
+/// from. For a key file that is the route's own file. For a sealed secret it is a private
+/// file that holds the secret unsealed, in a folder only this user can enter, and that is
+/// there for as long as this value, or a copy of it, is: keep it until the child has ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Acquired {
     pub authority: String,
@@ -81,14 +83,36 @@ pub struct Acquired {
     pub domain: Option<String>,
     /// The authorities it is had through, root first, itself last.
     pub chain: Vec<String>,
+    /// The route's form, and what it keeps on this machine.
+    pub form: Form,
+    pub source: PathBuf,
+    /// What was unsealed for it, removed when the last copy of this value goes.
+    opened: Option<std::sync::Arc<Opened>>,
+}
+
+/// A secret unsealed into a private folder; the folder goes when this does.
+#[derive(Debug, PartialEq, Eq)]
+struct Opened {
+    folder: PathBuf,
+}
+
+impl Drop for Opened {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.folder);
+    }
 }
 
 impl Acquired {
-    /// What a record says of a use: the domain and the chain by name, root first, and the
-    /// file, never the file's content.
+    /// What a record says of a use: the domain and the chain by name, root first, and what
+    /// the machine keeps for it, never a secret nor where one was unsealed.
     pub fn used(&self) -> String {
         let domain = self.domain.as_ref().map(|d| format!("{d}: ")).unwrap_or_default();
-        format!("{domain}{} (key file {})", self.chain.join(" > "), self.file.display())
+        let kept = match self.form {
+            Form::File => "key file",
+            Form::Sealed => "sealed in",
+            Form::Hardware => "hardware key",
+        };
+        format!("{domain}{} ({kept} {})", self.chain.join(" > "), self.source.display())
     }
 }
 
@@ -263,18 +287,70 @@ impl Routes {
             });
         };
         let had = self.check(authority)?;
-        if route.form != Form::File {
-            return Err(Refusal::NotBuilt {
-                authority: authority.to_owned(),
-                form: route.form,
-            });
-        }
+        let (file, opened) = match route.form {
+            Form::File => (route.source.clone(), None),
+            Form::Sealed => {
+                let opened = self.unseal(authority, &route.source)?;
+                (opened.folder.join("secret"), Some(std::sync::Arc::new(opened)))
+            }
+            // A hardware key is never read: it signs where it is.
+            Form::Hardware => {
+                return Err(Refusal::NotBuilt {
+                    authority: authority.to_owned(),
+                    form: route.form,
+                });
+            }
+        };
         Ok(Acquired {
             authority: authority.to_owned(),
-            file: route.source.clone(),
+            file,
             domain: had.domain,
             chain: had.chain,
+            form: route.form,
+            source: route.source.clone(),
+            opened,
         })
+    }
+
+    /// Unseal what `sealed` holds, with the machine's helper, into a file of a new folder
+    /// that only this user can enter.
+    fn unseal(&self, authority: &str, sealed: &Path) -> Result<Opened, Refusal> {
+        use std::io::Write;
+        use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+        static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let refused = |error: String| Refusal::Unreadable {
+            authority: authority.to_owned(),
+            file: sealed.to_path_buf(),
+            error,
+        };
+        let Some(helper) = &self.helper else {
+            return Err(refused(
+                "it is sealed, and the routes name no helper for this machine's hardware".into(),
+            ));
+        };
+        let helper = hardware::Helper {
+            program: helper.clone(),
+        };
+        let secret = helper.open(sealed).map_err(refused)?;
+        let folder = std::env::temp_dir().join(format!(
+            "provable-authority-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&folder)
+            .map_err(|e| refused(format!("{}: {e}", folder.display())))?;
+        // From here the folder is removed whatever happens.
+        let opened = Opened { folder };
+        let written = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(opened.folder.join("secret"))
+            .and_then(|mut file| file.write_all(&secret));
+        written.map_err(|e| refused(format!("{}: {e}", opened.folder.display())))?;
+        Ok(opened)
     }
 
     /// Whether this machine has `authority`, without using it: its route, its chain, and

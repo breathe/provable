@@ -15,6 +15,7 @@
 //! provable deploy status NAME
 //! provable deploy wait NAME [--commit COMMIT] [--qualified] [--timeout SECONDS]
 //! provable deploy back NAME --flake DIR --input INPUT --channel-repository DIR [--branch BRANCH] [--remote REMOTE]
+//! provable authority seal|make-key [--helper PROGRAM] --out FILE
 //! ```
 //!
 //! `check` exits 0 when every check Succeeded or was Reused, 1 when any did not, 2 when the
@@ -28,7 +29,7 @@
 //! deployed (or nothing is wanted), 1 when not yet or failed (with `--agent`, always 0);
 //! `deploy qualify` exits 0 when the verify command says the deployed path qualifies, 1 when
 //! not (with `--agent`, always 0); `deploy status` and `deploy wait` exit 0 when deployed (with
-//! `--qualified`: and qualified), 1 when not; `deploy back` exits 0 when it went back; every `deploy` exits 2 when it could not be done.
+//! `--qualified`: and qualified), 1 when not; `deploy back` exits 0 when it went back; `authority` exits 0 when the file was made, 2 when not; every `deploy` exits 2 when it could not be done.
 
 use provable_cli::admit::{AdmitOptions, Ended, Step, admit};
 use provable_cli::build::{BuildOptions, LockOutcome, build};
@@ -65,9 +66,16 @@ const USAGE: &str = "usage: provable check [--flake DIR] [--state DIR] [--cache 
        provable deploy status NAME
        provable deploy wait NAME [--commit COMMIT] [--qualified] [--timeout SECONDS]
        provable deploy back NAME --flake DIR --input INPUT --channel-repository DIR [--branch BRANCH] [--remote REMOTE]
+       provable authority seal|make-key [--helper PROGRAM] --out FILE
        provable --help";
 
 enum Request {
+    /// Make what a route keeps on this machine: seal a secret, or make a hardware key.
+    Authority {
+        make_key: bool,
+        helper: Option<PathBuf>,
+        out: PathBuf,
+    },
     Check(Options),
     Build(BuildOptions),
     Gate(GateOptions),
@@ -97,6 +105,67 @@ enum DeployRequest {
     Status(String),
     Wait(String, WaitOptions),
     Back(String, BackOptions),
+}
+
+/// `provable authority seal|make-key [--helper PROGRAM] --out FILE`.
+fn parse_authority(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
+    let make_key = match args.next().as_deref() {
+        Some("seal") => false,
+        Some("make-key") => true,
+        _ => return Err(format!("provable authority needs seal or make-key\n{USAGE}")),
+    };
+    let (mut helper, mut out) = (None, None);
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--helper" => helper = Some(PathBuf::from(args.next().ok_or("--helper needs a program")?)),
+            "--out" => out = Some(PathBuf::from(args.next().ok_or("--out needs a file")?)),
+            "-h" | "--help" => return Err(USAGE.into()),
+            other => return Err(format!("provable authority: unexpected {other:?}\n{USAGE}")),
+        }
+    }
+    Ok(Request::Authority {
+        make_key,
+        helper,
+        out: out.ok_or("provable authority needs --out FILE")?,
+    })
+}
+
+/// Seal the secret on standard input into `out`, or make a hardware key and keep its handle
+/// there, with the machine's helper: the one given, or the one its routes file names. What
+/// to write in the routes file for it is printed.
+fn authority(make_key: bool, helper: Option<PathBuf>, out: &std::path::Path) -> Result<(), String> {
+    use std::io::Read;
+    let program = match helper {
+        Some(program) => program,
+        None => {
+            let named = std::env::var(AUTHORITIES_VARIABLE).unwrap_or_default();
+            let routes = if named.starts_with('/') && !named.contains('=') {
+                provable_trust::Routes::read(std::path::Path::new(&named))?
+            } else {
+                provable_trust::Routes::default()
+            };
+            routes.helper.ok_or(format!(
+                "no helper: give --helper PROGRAM, or name in {AUTHORITIES_VARIABLE} a routes file that has one"
+            ))?
+        }
+    };
+    let helper = provable_trust::hardware::Helper { program };
+    let out = std::path::absolute(out).map_err(|e| format!("{}: {e}", out.display()))?;
+    let form = if make_key {
+        let (handle, public) = helper.make_key()?;
+        provable_trust::hardware::keep(&out, handle.as_bytes())?;
+        println!("{public}");
+        "hardware"
+    } else {
+        let mut secret = vec![];
+        std::io::stdin()
+            .read_to_end(&mut secret)
+            .map_err(|e| format!("the secret on standard input: {e}"))?;
+        provable_trust::hardware::keep(&out, &helper.seal(&secret)?)?;
+        "sealed"
+    };
+    println!("{}", serde_json::json!({ "form": form, "source": out }));
+    Ok(())
 }
 
 /// `provable deploy …`: its own words and options.
@@ -204,6 +273,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
             c
         }
         Some(c) if c == "deploy" => return parse_deploy(args),
+        Some(c) if c == "authority" => return parse_authority(args),
         Some(c) if c == "-h" || c == "--help" => return Err(USAGE.into()),
         None => return Err(USAGE.into()),
         Some(other) => return Err(format!("unknown command {other:?}\n{USAGE}")),
@@ -560,6 +630,13 @@ fn main() -> ExitCode {
     };
     match request {
         Request::Deploy(request) => deploy_main(request),
+        Request::Authority { make_key, helper, out } => match authority(make_key, helper, &out) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(message) => {
+                eprintln!("provable authority: {message}");
+                ExitCode::from(2)
+            }
+        },
         Request::Check(mut options) => {
             warn_if_stale(&NixCli);
             // From here an interrupt stops the running check's processes and ends the run

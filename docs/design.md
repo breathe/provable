@@ -143,8 +143,12 @@ still a key file, or a folder, that only its owner can read; whether a machine h
 authority can be asked without using it, whatever its form; a `hardware` route can sign a
 target's channel (`channelAuthority`): Git makes the commit, the machine's helper signs
 it, and the signed commit is written as Git writes one, so what verifies it needs to know
-nothing of hardware. `sealed` is named and refused, and a hardware key does nothing else
-yet. That program exists
+nothing of hardware. A `sealed` route is unsealed by the helper for the one run that has it, into a private
+file that is gone when the run ends: the cache's credentials and the key that signs a build
+(`signAuthority`) can be sealed, so no third party's secret and no signing key lies
+readable on the disk. `provable authority` seals a secret or makes a hardware key. For
+what is not built of this: a file descriptor in place of the private file where a tool
+takes one, a folder a tool writes back into, and the same helper for a TPM. That program exists
 for the Mac (`hardware/enclave_key.swift`, a package of provable's flake that links only
 what the system provides and is offered by provable's own channel;
 `hardware/enclave_key_test` checks its signatures against `ssh-keygen` and its sealing):

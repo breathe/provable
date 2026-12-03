@@ -1486,7 +1486,8 @@ fn the_reference_names_every_option_variable_and_attribute() {
             "provable.binaryCache.publicKeys",
             "provable.binaryCache.substituter",
             "provable.binaryCache.readAuthority",
-            "provable.binaryCache.writeAuthority"
+            "provable.binaryCache.writeAuthority",
+            "provable.binaryCache.signAuthority"
         ]
     );
     assert!(builds.contains(".builds.${system}") && builds.contains("provable.binaryCache"));
@@ -1635,6 +1636,7 @@ fn builds(revision: Option<&str>, entries: Vec<crate::nix::Entry>) -> crate::nix
             substituter: None,
             read_authority: None,
             write_authority: None,
+            sign_authority: None,
         }),
         entries,
     }
@@ -2310,6 +2312,79 @@ fn the_binary_cache_is_reached_as_named_authorities() {
     );
     *nix.cached.borrow_mut() = held;
 
+    // The key that signs may be an authority too, and a sealed one: it is unsealed for the
+    // build, used, named on the record, and gone when the build ends.
+    let sealed = keys.path().join("build.sealed");
+    fs::write(&sealed, "box:test-1:secret").unwrap();
+    let helper = keys.path().join("helper");
+    fs::write(
+        &helper,
+        "#!/bin/sh\n[ \"$1\" = open ] || exit 2\nprintf '%s' \"$(cat \"$2\" | cut -c5-)\"\n",
+    )
+    .unwrap();
+    fs::set_permissions(&helper, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let written = keys.path().join("routes.json");
+    let route = |file: &Path, form: &str| serde_json::json!({ "domain": "home", "form": form, "source": file });
+    fs::write(
+        &written,
+        serde_json::json!({
+            "schema": "provable.routes.v1",
+            "helper": helper,
+            "authorities": {
+                "cache-reader": route(&keys.path().join("cache-reader"), "file"),
+                "cache-writer": route(&keys.path().join("cache-writer"), "file"),
+                "build-key": route(&sealed, "sealed"),
+            },
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let mut signed = builds(Some("c0ffee"), vec![entry("fresh", false)]);
+    let cache = signed.binary_cache.as_mut().unwrap();
+    cache.read_authority = Some("cache-reader".into());
+    cache.write_authority = Some("cache-writer".into());
+    cache.sign_authority = Some("build-key".into());
+    *nix.builds.borrow_mut() = Some(signed);
+    let by_authority = build(
+        &nix,
+        &BuildOptions {
+            flake: PathBuf::from("."),
+            state: state.path().into(),
+            only: vec![],
+            signing_key: None,
+            cache: CacheOverride {
+                routes: provable_trust::Routes::read(&written).unwrap(),
+                ..Default::default()
+            },
+            roots: None,
+        },
+    )
+    .unwrap();
+    assert!(by_authority.report.all_passed(), "{by_authority:#?}");
+    let trust = &by_authority.report.outcomes[0].record.trust;
+    assert!(
+        trust.contains(&format!("home: build-key (sealed in {})", sealed.display())),
+        "{trust:?}"
+    );
+    // The fake pushed with a key it could read where it was unsealed; nothing is left there.
+    let left: Vec<_> = fs::read_dir(std::env::temp_dir())
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .filter(|e| {
+            e.file_name()
+                .to_string_lossy()
+                .starts_with(&format!("provable-authority-{}-", std::process::id()))
+        })
+        .collect();
+    assert!(left.is_empty(), "{left:?}");
+    *nix.builds.borrow_mut() = Some({
+        let mut again = builds(Some("c0ffee"), vec![entry("app", false)]);
+        let cache = again.binary_cache.as_mut().unwrap();
+        cache.read_authority = Some("cache-reader".into());
+        cache.write_authority = Some("cache-writer".into());
+        again
+    });
+
     // The gate only reads: the reader's route is enough.
     nix.accessed.borrow_mut().clear();
     nix.targets.borrow_mut().insert(
@@ -2655,6 +2730,7 @@ fn a_binary_cache_given_for_a_run_stands_over_the_flakes() {
         substituter: None,
         read_authority: None,
         write_authority: None,
+        sign_authority: None,
     };
     let given = |url: Option<&str>, keys: &[&str]| CacheOverride {
         url: url.map(str::to_owned),

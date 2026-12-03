@@ -217,6 +217,21 @@ option, an unreadable state file, a state folder a newer provable wrote).
 
 `-h` and `--help` print the usage of every command.
 
+### `provable authority seal|make-key [--helper PROGRAM] --out FILE`
+
+Makes what a route keeps on this machine (see The routes file), with the machine's helper
+program: `--helper`, or the `helper` of the routes file `PROVABLE_AUTHORITIES` names.
+
+| Word | Does |
+|---|---|
+| `seal` | Seals the secret on standard input to this machine's hardware and writes the sealed box to `--out`. |
+| `make-key` | Makes a key the hardware holds, writes its handle to `--out`, and prints its SSH public key line (for `channelKeys` and `signedBy`). |
+
+`--out` is a new file that only its owner can read; one that is there is not written over.
+The last line printed is the route's `form` and `source` as JSON, to put in the routes file
+under the authority's name with its `domain` and `parent`. The secret itself is written
+nowhere but into the box. Exit status: 0 when the file was made, 2 when not.
+
 ## Environment variables
 
 provable reads few variables and sets as few as it can. Anything not listed here is neither
@@ -305,6 +320,7 @@ not starting with `.`:
 | `provable.binaryCache.substituter` | no | The URL the same cache is read from by those who follow a channel, when it differs from the one it is pushed to: an object store pushed to as `s3://…` with credentials and read as `http://…` with none. A channel's record names it as the `binary_cache` of each build entry it offers; without it, the URL the gate read the cache at. |
 | `provable.binaryCache.readAuthority` | no | The name of the authority that reading the cache needs (`build`, `gate`). A machine gives its route with `--authority`. Without it, and without `writeAuthority`, the cache is reached with no credentials. |
 | `provable.binaryCache.writeAuthority` | no | The name of the authority that pushing to the cache needs (`build`). One of the two alone serves for both. |
+| `provable.binaryCache.signAuthority` | no | The name of the authority whose key signs what `build` pushes: a Nix secret key as this machine has it, a `sealed` route or a `file` one. It is had only by `build`, only when no `--signing-key` or `secret-key` in the cache's URL was given, unsealed for that run and gone with it; its public key is one of `publicKeys`. |
 
 ### Targets
 
@@ -380,9 +396,9 @@ where each is, and is refused when others than its owner can write it.
 |---|---|
 | `domain` | The party the authority belongs to; optional. Every authority of a chain has the same one. |
 | `parent` | The authority it is had from; `null` or absent: a root. Its route must be in the file, and no authority is its own ancestor. |
-| `form` | `file`: a key in a file only its owner can read (mode 600), or a folder that with everything in it is its owner's alone (what a tool keeps its configuration in). `hardware`: a key the machine's hardware holds, by its handle; it can sign a channel (`channelAuthority`), and nothing else yet. `sealed`: read, and refused as not built. |
+| `form` | `file`: a key in a file only its owner can read (mode 600), or a folder that with everything in it is its owner's alone (what a tool keeps its configuration in). `hardware`: a key the machine's hardware holds, by its handle (`provable authority make-key`); it signs a channel (`channelAuthority`) and is never read. `sealed`: a secret sealed to the machine's hardware (`provable authority seal`), unsealed by the `helper` for the one run that has it, into a file in a folder only this user can enter, removed when the run ends. |
 | `source` | What the form keeps on this machine, by absolute path. |
-| `helper` | The program that speaks to the machine's hardware key store (for the Mac, `enclave-key`, a package and build entry of provable's flake from `hardware/enclave_key.swift`: `make-key`, `public`, `sign`, `seal`, `open`); optional, not used by provable yet. |
+| `helper` | The program that speaks to the machine's hardware key store (for the Mac, `enclave-key`, a package and build entry of provable's flake from `hardware/enclave_key.swift`: `make-key`, `public`, `sign`, `seal`, `open`); needed for the `sealed` and `hardware` forms. |
 
 A use on a record names the domain and the chain, root first: `home: home-root > cache-writer
 (key file …)`. An `--authority NAME=FILE` stands over the file's route of that name.

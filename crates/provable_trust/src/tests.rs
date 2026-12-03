@@ -421,8 +421,8 @@ fn an_authority_is_checked_without_being_used() {
     assert_eq!(routes.check("root").unwrap().form, Form::Hardware);
     assert!(matches!(routes.check("gone"), Err(Refusal::Unreadable { .. })));
     assert!(matches!(routes.check("nobody"), Err(Refusal::NoRoute { .. })));
-    // Using them is not built; checking them is.
-    assert!(matches!(routes.acquire("sealed"), Err(Refusal::NotBuilt { .. })));
+    // A hardware key is never read, so it is not acquired; checking it is enough to know.
+    assert!(matches!(routes.acquire("root"), Err(Refusal::NotBuilt { .. })));
 
     assert_eq!(routes.public_key("root").unwrap(), "ecdsa-sha2-nistp256 AAAA");
     assert!(routes.public_key("sealed").unwrap_err().contains("only a hardware key"));
@@ -476,5 +476,93 @@ fn an_ssh_signature_is_built_around_a_hardware_key_s_raw_signature() {
         armor("ssh-ed25519 AAAA", "git", &raw)
             .unwrap_err()
             .contains("not an ecdsa-sha2-nistp256")
+    );
+}
+
+/// A sealed secret is unsealed by the machine's helper for whoever acquires it, into a file
+/// in a folder only this user can enter, and is gone when the last holder of it is. A
+/// record of its use names the sealed box, not where it was unsealed.
+#[test]
+fn a_sealed_secret_is_unsealed_for_as_long_as_it_is_held() {
+    use std::os::unix::fs::MetadataExt;
+    let dir = tempfile::tempdir().unwrap();
+    let sealed = dir.path().join("credentials.sealed");
+    fs::write(&sealed, "box:the secret").unwrap();
+    // The helper: opens a box of its own kind and refuses any other.
+    let helper = dir.path().join("helper");
+    fs::write(
+        &helper,
+        "#!/bin/sh\n[ \"$1\" = open ] || exit 2\ncase \"$(cat \"$2\")\" in\n  box:*) printf '%s' \"$(cat \"$2\" | cut -c5-)\" ;;\n  *) echo 'helper: not a sealed box' >&2; exit 1 ;;\nesac\n",
+    )
+    .unwrap();
+    fs::set_permissions(&helper, fs::Permissions::from_mode(0o755)).unwrap();
+    let file = dir.path().join("routes.json");
+    let write = |helper: Option<&Path>, sealed: &Path| {
+        let written = serde_json::json!({
+            "schema": "provable.routes.v1",
+            "helper": helper,
+            "authorities": { "cache-writer": { "domain": "home", "form": "sealed", "source": sealed } },
+        });
+        fs::write(&file, written.to_string()).unwrap();
+        Routes::read(&file).unwrap()
+    };
+
+    let acquired = write(Some(&helper), &sealed).acquire("cache-writer").unwrap();
+    assert_eq!(fs::read_to_string(&acquired.file).unwrap(), "the secret");
+    assert_eq!(fs::metadata(&acquired.file).unwrap().mode() & 0o777, 0o600);
+    let folder = acquired.file.parent().unwrap().to_path_buf();
+    assert_eq!(fs::metadata(&folder).unwrap().mode() & 0o777, 0o700);
+    assert!(!acquired.file.starts_with(dir.path()));
+    assert_eq!(
+        acquired.used(),
+        format!("home: cache-writer (sealed in {})", sealed.display())
+    );
+    // A copy holds it too; it goes with the last one.
+    let copy = acquired.clone();
+    drop(acquired);
+    assert!(copy.file.exists());
+    drop(copy);
+    assert!(!folder.exists());
+
+    // What the helper will not open, and a machine with no helper, are refused, saying why.
+    let stray = dir.path().join("stray");
+    fs::write(&stray, "nonsense").unwrap();
+    let refused = write(Some(&helper), &stray)
+        .acquire("cache-writer")
+        .unwrap_err()
+        .to_string();
+    assert!(refused.contains("not a sealed box"), "{refused}");
+    let refused = write(None, &sealed).acquire("cache-writer").unwrap_err().to_string();
+    assert!(refused.contains("no helper"), "{refused}");
+}
+
+/// A machine makes what its routes keep with its helper: a secret sealed into a box, a key
+/// made and its handle kept, each in a new file only its owner reads and never written over.
+#[test]
+fn a_secret_is_sealed_and_a_key_made_into_new_files() {
+    use crate::hardware::{Helper, keep};
+    use std::os::unix::fs::MetadataExt;
+    let dir = tempfile::tempdir().unwrap();
+    let program = dir.path().join("helper");
+    fs::write(
+        &program,
+        "#!/bin/sh\ncase \"$1\" in\n  seal) printf 'box:'; cat ;;\n  make-key) echo '{\"handle\":\"aGFuZGxl\\/Zm9v\",\"public\":\"ecdsa-sha2-nistp256 AAAA\"}' ;;\n  *) exit 2 ;;\nesac\n",
+    )
+    .unwrap();
+    fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+    let helper = Helper { program };
+
+    let sealed = helper.seal(b"a third party's secret").unwrap();
+    assert_eq!(sealed, b"box:a third party's secret");
+    let out = dir.path().join("credentials.sealed");
+    keep(&out, &sealed).unwrap();
+    assert_eq!(fs::metadata(&out).unwrap().mode() & 0o777, 0o600);
+    assert!(keep(&out, b"again").unwrap_err().contains("exists"), "not written over");
+    assert_eq!(fs::read(&out).unwrap(), sealed);
+
+    // The handle as the helper's JSON gives it, escapes undone.
+    assert_eq!(
+        helper.make_key().unwrap(),
+        ("aGFuZGxl/Zm9v".to_owned(), "ecdsa-sha2-nistp256 AAAA".to_owned())
     );
 }

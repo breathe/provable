@@ -89,6 +89,9 @@ pub struct BinaryCache {
     /// The authority that writes to it, or why this machine has not got it: asked for only
     /// when something is pushed, so a machine that only reads needs no route for it.
     pub writes: Result<Option<Acquired>, String>,
+    /// The authority whose key signs what is pushed, or why this machine has not got it:
+    /// had by `build` alone, when no signing key was given for the run.
+    pub signs: Result<Option<Acquired>, String>,
 }
 
 /// What a flake declares of its binary cache: `provable.binaryCache`. Either part may be
@@ -111,6 +114,10 @@ pub struct DeclaredCache {
     pub read_authority: Option<String>,
     #[serde(default, rename = "writeAuthority")]
     pub write_authority: Option<String>,
+    /// The authority whose key signs what is pushed, by name: a Nix secret key, as this
+    /// machine has it (sealed, or in a file). A signing key given for a run stands over it.
+    #[serde(default, rename = "signAuthority")]
+    pub sign_authority: Option<String>,
 }
 
 /// A binary cache given for one run, over the one the flake declares: a cache's folder and
@@ -129,6 +136,8 @@ pub struct CacheOverride {
 pub struct Applied {
     pub cache: BinaryCache,
     pub signing_key: Option<PathBuf>,
+    /// The authority the flake names for signing, for `build` to have when no key was given.
+    pub sign_authority: Option<String>,
 }
 
 /// `url` without its `secret-key` parameter, and that key's path. Nix store URLs carry the key
@@ -167,6 +176,11 @@ fn said(refusal: provable_trust::Refusal) -> String {
 }
 
 impl CacheOverride {
+    /// The authority `named`, as this machine has it, for a caller that needs it only now.
+    pub fn acquire(&self, named: &str) -> Result<Acquired, String> {
+        self.routes.acquire(named).map_err(said)
+    }
+
     /// The cache in force: the flake's `declared`, with what was given put over it. A URL
     /// naming a `secret-key` gives the signing key, and its public key is one to read back
     /// with unless public keys were given.
@@ -180,6 +194,7 @@ impl CacheOverride {
         // The cache's credentials are authorities had by name, never whatever the caller's
         // environment holds.
         let named = declared.clone().unwrap_or_default();
+        let sign_authority = named.sign_authority.clone();
         let read = named.read_authority.clone().or(named.write_authority.clone());
         let write = named.write_authority.or(named.read_authority);
         let reads = match read {
@@ -214,8 +229,10 @@ impl CacheOverride {
                 public_keys,
                 reads,
                 writes,
+                signs: Ok(None),
             },
             signing_key,
+            sign_authority,
         })
     }
 }

@@ -60,6 +60,31 @@ impl Helper {
         })
     }
 
+    /// The secret the sealed box `sealed` holds.
+    pub fn open(&self, sealed: &Path) -> Result<Vec<u8>, String> {
+        self.run(&["open".as_ref(), sealed.as_os_str()], b"")
+    }
+
+    /// `secret` sealed to this machine's hardware: a box only it can open.
+    pub fn seal(&self, secret: &[u8]) -> Result<Vec<u8>, String> {
+        self.run(&["seal".as_ref()], secret)
+    }
+
+    /// A new key the hardware holds: its handle, to keep in a file, and its SSH public key
+    /// line.
+    pub fn make_key(&self) -> Result<(String, String), String> {
+        let made = self.run(&["make-key".as_ref()], b"")?;
+        let made: serde_json::Value =
+            serde_json::from_slice(&made).map_err(|e| format!("{} make-key: {e}", self.program.display()))?;
+        match (made["handle"].as_str(), made["public"].as_str()) {
+            (Some(handle), Some(public)) => Ok((handle.to_owned(), public.to_owned())),
+            _ => Err(format!(
+                "{} make-key gave no handle and public key",
+                self.program.display()
+            )),
+        }
+    }
+
     /// An SSH signature of `message` in `namespace` by the key `handle` names, armored, as
     /// `ssh-keygen -Y sign` writes one and `ssh-keygen -Y verify` and Git accept it.
     pub fn ssh_signature(&self, handle: &Path, namespace: &str, message: &[u8]) -> Result<String, String> {
@@ -160,4 +185,17 @@ pub fn armor(public: &str, namespace: &str, raw: &[u8; 64]) -> Result<String, St
     }
     out.push_str("-----END SSH SIGNATURE-----\n");
     Ok(out)
+}
+
+/// Keep `bytes` in the new file `out`, which only its owner can read: a handle or a sealed
+/// box, made once. A file that is there is not written over.
+pub fn keep(out: &Path, bytes: &[u8]) -> Result<(), String> {
+    use std::os::unix::fs::OpenOptionsExt;
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(out)
+        .and_then(|mut file| file.write_all(bytes))
+        .map_err(|e| format!("{}: {e}", out.display()))
 }
