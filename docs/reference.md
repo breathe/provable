@@ -389,7 +389,7 @@ channel, and a command that puts it into place everywhere it runs (its places), 
 | `provable.follow.<name>.signedBy` | `[ ]` | SSH public keys, one of which must have signed the channel's commit for it to be followed (`git verify-commit` with only these as allowed signers). Empty: any commit the ref names is followed. |
 | `provable.follow.<name>.qualifiedBy` | `null` | A deployment's name: follow `refs/provable/qualified/<target>/<deployment>` (which the input then names) rather than the target's channel, so only what that deployment proved arrives here. `signedBy` is then that deployment's key. |
 | `provable.follow.<name>.target` | `main` | The target whose channel to follow. |
-| `provable.follow.<name>.input` | `<name>` | The flake input that names the channel: `git+file://<repository>?ref=refs/provable/channel/<target>`, or the same ref wherever the gate pushes it (`channelRemote`), for example `git+https://host/owner/repository?ref=…`. A private remote needs Git credentials for the follower's question and Nix's fetch (a credential helper, or Nix's `access-tokens`). |
+| `provable.follow.<name>.input` | `<name>` | The flake input that names the channel: `git+file://<repository>?ref=refs/provable/channel/<target>`, or the same ref wherever the gate pushes it (`channelRemote`), for example `git+https://host/owner/repository?ref=…`. A private remote needs credentials for the follower's question and Nix's fetch: an SSH key with a `git+ssh://` input, or for `git+https://` a Git credential helper or Nix's `access-tokens`. |
 | `provable.follow.<name>.deploy` | `null` | A deployment of what the channel offers (see Deployments, below). |
 
 For each followed channel it adds the program `provable-follow-<name>` to the profile and a
@@ -528,6 +528,12 @@ they are started by their timers and path units only. It reads no checkout and e
 system they can build: that is what following a configuration unattended means, and no
 narrower rule does it. Exit status: 2 when it refuses its argument, else the switch's.
 
-On a NixOS machine the units, the deployments and the `sudo` rule have run; the follower's
-own switch has not yet completed there (its first form waited on itself, which the above
-corrects). The module's evaluation and the programs' refusals are tested here.
+Run on one NixOS machine: a channel pushed to a remote moved, and the follower committed
+the lock, built the system as the user, switched through `provable-switch` and recorded
+the deployment's new want, which then qualified. The module's evaluation and the programs'
+refusals are what the tests here hold.
+
+Each follower commits lock moves into the checkout on its own machine and pushes nothing.
+One configuration repository that serves two following machines therefore has two
+checkouts whose branches move apart, each by its own lock commits; bringing them together
+is the owner's, and is not built.

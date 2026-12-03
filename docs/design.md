@@ -1056,8 +1056,10 @@ administrator names the builders' keys once; provable cannot, and says so when t
 refused. Not built: a check's outputs are not pushed to a binary cache, so an offer of
 them installs only where the check ran. A NixOS machine follows with its own configuration (`nixosModules.follow`): the follower
 and the deployments run as one user in that user's systemd units, and that user may run one
-command as root, which switches to a system Nix already built. Its evaluation and programs
-are tested; it has not run on a machine yet. Also not built: deployments across machines, and going back when a deployment does not
+command as root, which switches to a system Nix already built. It has followed a real
+channel move on one machine. Not built: two machines that follow into one configuration
+repository each commit their lock moves in their own checkout, and nothing brings those
+together. Also not built: deployments across machines, and going back when a deployment does not
 qualify.
 
 ## Per-crate builds (crane): how provable leaves room
