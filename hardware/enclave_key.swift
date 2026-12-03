@@ -2,8 +2,9 @@
 // it. It is what a machine's routes file names as its `helper` (docs/reference.md, The
 // routes file); another platform's program takes the same words.
 //
-// Built on the machine, with the system's CryptoKit: `xcrun swiftc -O enclave_key.swift -o
-// enclave-key`. `enclave_key_test` builds it and checks it against ssh-keygen.
+// A package of provable's flake (`enclave-key`), built by Nix's Swift against the system's
+// CryptoKit. `enclave_key_test` builds it with the machine's own compiler and checks it
+// against ssh-keygen.
 //
 //   enclave-key make-key            -> {"handle": "<base64>", "public": "ecdsa-sha2-nistp256 <base64>"}
 //   enclave-key public HANDLE_FILE                              -> the key's SSH public key line

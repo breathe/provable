@@ -328,14 +328,22 @@ pub fn deliver(command: &mut Command, acquired: Option<&Acquired>) {
 /// credentials through, removed, and the variables that point its tools away from what the
 /// user's home folder holds, set. Removing variables is not enough for a tool that looks in
 /// the home folder when it is told nothing.
+///
+/// The table cannot be complete: a caller that starts arbitrary tools adds a family of its
+/// own for what it knows of. And some tools read the home folder with no variable to move
+/// them: `ssh`, `scp` and `rsync` started by anything but Git read `~/.ssh`, and curl reads
+/// `~/.netrc`. Only another home folder, or a wrapper on the PATH, keeps those from a child.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Family {
     pub name: &'static str,
+    /// Variables to remove: a name, or every variable that starts with what is before a
+    /// final `*`.
     pub remove: &'static [&'static str],
     pub point_away: &'static [(&'static str, &'static str)],
 }
 
 /// A file that holds nothing, and a folder that holds nothing and that no one can write to.
+/// A tool that also writes where it is pointed (a login, its own logs) fails there, loudly.
 const NO_FILE: &str = "/dev/null";
 const NO_FOLDER: &str = "/var/empty";
 
@@ -362,7 +370,7 @@ pub const GITHUB: Family = Family {
     point_away: &[("GH_CONFIG_DIR", NO_FOLDER)],
 };
 
-/// Google Cloud's command and libraries.
+/// Google Cloud's command and libraries, and the metadata server they would ask.
 pub const GCLOUD: Family = Family {
     name: "gcloud",
     remove: &[
@@ -370,8 +378,25 @@ pub const GCLOUD: Family = Family {
         "GOOGLE_OAUTH_ACCESS_TOKEN",
         "CLOUDSDK_AUTH_ACCESS_TOKEN",
         "CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE",
+        "CLOUDSDK_CORE_ACCOUNT",
     ],
-    point_away: &[("CLOUDSDK_CONFIG", NO_FOLDER)],
+    point_away: &[
+        ("CLOUDSDK_CONFIG", NO_FOLDER),
+        ("GCE_METADATA_HOST", "metadata.invalid"),
+    ],
+};
+
+/// Azure's command and libraries.
+pub const AZURE: Family = Family {
+    name: "azure",
+    remove: &[
+        "AZURE_CLIENT_SECRET",
+        "AZURE_CLIENT_CERTIFICATE_PATH",
+        "AZURE_FEDERATED_TOKEN_FILE",
+        "AZURE_USERNAME",
+        "AZURE_PASSWORD",
+    ],
+    point_away: &[("AZURE_CONFIG_DIR", NO_FOLDER)],
 };
 
 /// Kubernetes clients.
@@ -382,10 +407,20 @@ pub const KUBERNETES: Family = Family {
 };
 
 /// Git's own credentials: helpers and stored passwords come from its configuration, the
-/// user's and the machine's, and it would otherwise ask at a terminal.
+/// user's, the machine's and what the environment injects, and it would otherwise ask at a
+/// terminal. With no configuration Git has no `user.name` or `user.email` either: a child
+/// that commits is given a Git configuration, which is a delivery though no secret.
 pub const GIT: Family = Family {
     name: "git",
-    remove: &["GIT_ASKPASS", "SSH_ASKPASS"],
+    remove: &[
+        "GIT_ASKPASS",
+        "SSH_ASKPASS",
+        "GIT_CONFIG_COUNT",
+        "GIT_CONFIG_KEY_*",
+        "GIT_CONFIG_VALUE_*",
+        "GIT_CONFIG_PARAMETERS",
+        "GIT_CONFIG_SYSTEM",
+    ],
     point_away: &[
         ("GIT_CONFIG_GLOBAL", NO_FILE),
         ("GIT_CONFIG_NOSYSTEM", "1"),
@@ -393,19 +428,87 @@ pub const GIT: Family = Family {
     ],
 };
 
-/// SSH, for itself and under Git: no agent, no configuration, and none of the keys in the
-/// home folder.
+/// SSH under Git: no agent, no configuration, and none of the keys in the home folder.
 pub const SSH: Family = Family {
     name: "ssh",
-    remove: &["SSH_AUTH_SOCK"],
+    remove: &["SSH_AUTH_SOCK", "SSH_AGENT_PID", "GIT_SSH"],
     point_away: &[(
         "GIT_SSH_COMMAND",
         "ssh -F /dev/null -o IdentitiesOnly=yes -o IdentityFile=none",
     )],
 };
 
-/// Every family: a child started through [`start`] has none of their ambient credentials.
-pub const FAMILIES: [Family; 6] = [AWS, GITHUB, GCLOUD, KUBERNETES, GIT, SSH];
+/// The keys of model providers.
+pub const MODELS: Family = Family {
+    name: "models",
+    remove: &[
+        "ANTHROPIC_API_KEY",
+        "ANTHROPIC_AUTH_TOKEN",
+        "OPENAI_API_KEY",
+        "GEMINI_API_KEY",
+        "GOOGLE_API_KEY",
+    ],
+    point_away: &[],
+};
+
+/// Container registries.
+pub const DOCKER: Family = Family {
+    name: "docker",
+    remove: &[],
+    point_away: &[("DOCKER_CONFIG", NO_FOLDER)],
+};
+
+/// OpenTofu and Terraform.
+pub const TERRAFORM: Family = Family {
+    name: "terraform",
+    remove: &["TF_TOKEN_*"],
+    point_away: &[("TF_CLI_CONFIG_FILE", NO_FILE)],
+};
+
+/// Tailscale's keys.
+pub const TAILSCALE: Family = Family {
+    name: "tailscale",
+    remove: &[
+        "TS_AUTHKEY",
+        "TS_API_KEY",
+        "TAILSCALE_API_KEY",
+        "TAILSCALE_OAUTH_CLIENT_SECRET",
+    ],
+    point_away: &[],
+};
+
+/// GitLab's command and tokens.
+pub const GITLAB: Family = Family {
+    name: "gitlab",
+    remove: &["GITLAB_TOKEN"],
+    point_away: &[("GLAB_CONFIG_DIR", NO_FOLDER)],
+};
+
+/// Package registries.
+pub const REGISTRIES: Family = Family {
+    name: "registries",
+    remove: &[
+        "CARGO_REGISTRY_TOKEN",
+        "CARGO_REGISTRIES_*",
+        "NPM_TOKEN",
+        "NODE_AUTH_TOKEN",
+    ],
+    point_away: &[],
+};
+
+/// Every family: a child started through [`start`], or with [`environment`] over these, has
+/// none of their ambient credentials.
+pub const FAMILIES: [Family; 13] = [
+    AWS, GITHUB, GCLOUD, AZURE, KUBERNETES, GIT, SSH, MODELS, DOCKER, TERRAFORM, TAILSCALE, GITLAB, REGISTRIES,
+];
+
+/// Whether a family's `pattern` removes the variable `name`.
+fn removes(pattern: &str, name: &str) -> bool {
+    match pattern.strip_suffix('*') {
+        Some(prefix) => name.starts_with(prefix),
+        None => pattern == name,
+    }
+}
 
 /// How an authority reaches a child: one of a few forms, each what some tool reads. The
 /// code that starts the child says which, since only it knows the tool; the machine's route
@@ -415,7 +518,7 @@ pub enum Delivery {
     /// A variable names the route's file or folder, which the tool reads, and reads again
     /// when what it holds is renewed.
     Path(&'static str),
-    /// SSH, for itself and under Git, uses the route's key and no other.
+    /// SSH under Git uses the route's key and no other.
     SshKey,
 }
 
@@ -428,8 +531,22 @@ impl Delivery {
     pub const GCLOUD_CONFIG: Delivery = Delivery::Path("CLOUDSDK_CONFIG");
     /// A Kubernetes client configuration.
     pub const KUBECONFIG: Delivery = Delivery::Path("KUBECONFIG");
-    /// Git's configuration, which names its credential helper.
+    /// Git's configuration: its identity, and its credential helper if it has one.
     pub const GIT_CONFIG: Delivery = Delivery::Path("GIT_CONFIG_GLOBAL");
+    /// A container client's configuration folder.
+    pub const DOCKER_CONFIG: Delivery = Delivery::Path("DOCKER_CONFIG");
+
+    /// The variable an authority is delivered through, and what it holds.
+    fn variable(&self, acquired: &Acquired) -> (&'static str, std::ffi::OsString) {
+        match self {
+            Delivery::Path(variable) => (variable, acquired.file.clone().into_os_string()),
+            Delivery::SshKey => {
+                let mut ssh = std::ffi::OsString::from("ssh -F /dev/null -o IdentitiesOnly=yes -i ");
+                ssh.push(&acquired.file);
+                ("GIT_SSH_COMMAND", ssh)
+            }
+        }
+    }
 }
 
 /// One authority, as one child is given it.
@@ -439,11 +556,49 @@ pub struct Given<'a> {
     pub delivery: Delivery,
 }
 
-/// Take from `command` what is ambient for `families`.
+/// The environment a child is started with: `base` without what is ambient for `families`,
+/// their tools pointed away from the home folder, and each authority `given` where its tool
+/// looks. The same as [`neutralise`] and [`give`] do to a command, for a caller that builds
+/// an environment and starts the child by other means.
+pub fn environment(
+    base: impl IntoIterator<Item = (String, String)>,
+    families: &[Family],
+    given: &[Given],
+) -> Vec<(String, String)> {
+    let patterns = || families.iter().flat_map(|family| family.remove);
+    let mut environment: BTreeMap<String, String> = base
+        .into_iter()
+        .filter(|(name, _)| !patterns().any(|pattern| removes(pattern, name)))
+        .collect();
+    for (variable, away) in families.iter().flat_map(|family| family.point_away) {
+        environment.insert((*variable).to_owned(), (*away).to_owned());
+    }
+    for one in given {
+        let (variable, value) = one.delivery.variable(one.acquired);
+        environment.insert(variable.to_owned(), value.to_string_lossy().into_owned());
+    }
+    environment.into_iter().collect()
+}
+
+/// Take from `command` what is ambient for `families`, as this process has it.
 pub fn neutralise(command: &mut Command, families: &[Family]) {
     for family in families {
-        for variable in family.remove {
-            command.env_remove(variable);
+        for pattern in family.remove {
+            match pattern.strip_suffix('*') {
+                // What this process has, and what the command was already told to add.
+                Some(_) => {
+                    let inherited = std::env::vars_os().map(|(name, _)| name);
+                    let added: Vec<_> = command.get_envs().map(|(name, _)| name.to_owned()).collect();
+                    for name in inherited.chain(added) {
+                        if name.to_str().is_some_and(|name| removes(pattern, name)) {
+                            command.env_remove(name);
+                        }
+                    }
+                }
+                None => {
+                    command.env_remove(pattern);
+                }
+            }
         }
         for (variable, away) in family.point_away {
             command.env(variable, away);
@@ -453,16 +608,8 @@ pub fn neutralise(command: &mut Command, families: &[Family]) {
 
 /// Give `command` one authority.
 pub fn give(command: &mut Command, given: &Given) {
-    match given.delivery {
-        Delivery::Path(variable) => {
-            command.env(variable, &given.acquired.file);
-        }
-        Delivery::SshKey => {
-            let mut ssh = std::ffi::OsString::from("ssh -F /dev/null -o IdentitiesOnly=yes -i ");
-            ssh.push(&given.acquired.file);
-            command.env("GIT_SSH_COMMAND", ssh);
-        }
-    }
+    let (variable, value) = given.delivery.variable(given.acquired);
+    command.env(variable, value);
 }
 
 /// Start `command` with the authorities `given` and nothing else: every family's ambient

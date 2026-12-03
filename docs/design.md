@@ -141,7 +141,8 @@ form keeps; a chain that is broken, circular or leaves its domain is refused, an
 recorded as the domain and the chain by name, root first. The one form that can be used is
 still a key file only its owner can read; `sealed` and `hardware` are named and refused
 until the program that speaks to the machine's hardware is wired in. That program exists
-for the Mac (`hardware/enclave_key.swift`, built on the machine with the system's compiler;
+for the Mac (`hardware/enclave_key.swift`, a package of provable's flake that links only
+what the system provides and is offered by provable's own channel;
 `hardware/enclave_key_test` checks its signatures against `ssh-keygen` and its sealing):
 it makes a key the Secure Enclave holds, signs with it, and seals and opens a secret, from
 a background service with no prompt. The same words for a TPM are not written. A parent is named and
@@ -151,7 +152,10 @@ that is built: what a machine has (routes) is apart from how a tool is given it 
 delivery, one of a few kinds); each family of tools (S3-compatible stores, GitHub, Google
 Cloud, Kubernetes, Git, SSH) says what is ambient for it, the variables to remove and the
 ones that point a tool away from the home folder; and one entry point starts a child with
-every family's ambient credentials taken away and the authorities it was given. provable's
+every family's ambient credentials taken away and the authorities it was given, or gives a
+caller the environment to start one with. Some tools read the home folder with no variable
+to move them (`ssh` not started by Git, curl's `~/.netrc`): only another home folder keeps
+those from a child, and the table says so. provable's
 own `nix` calls take away only the S3 family's: Nix fetches a flake's inputs with the
 caller's Git and SSH credentials, which is the ambient credential that remains.
 

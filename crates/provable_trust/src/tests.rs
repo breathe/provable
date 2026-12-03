@@ -308,3 +308,61 @@ fn a_routes_file_names_each_authority_s_chain_and_domain() {
         .with(Routes::parse(&format!("a={}", other.display())).unwrap());
     assert_eq!(over.acquire("a").unwrap().file, other);
 }
+
+/// The same for a caller that builds an environment and starts the child by other means:
+/// what is ambient for the families is gone, by name and by prefix, their tools point at
+/// nothing, and what was given is where its tool looks.
+#[test]
+fn an_environment_is_made_without_what_is_ambient() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("git-config");
+    fs::write(&file, "").unwrap();
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+    let identity = Routes::parse(&format!("identity={}", file.display()))
+        .unwrap()
+        .acquire("identity")
+        .unwrap();
+    let base = [
+        ("PATH", "/bin"),
+        ("ANTHROPIC_API_KEY", "leaked"),
+        ("TF_TOKEN_app_terraform_io", "leaked"),
+        ("GIT_CONFIG_COUNT", "1"),
+        ("GIT_CONFIG_KEY_0", "credential.helper"),
+        ("GIT_CONFIG_VALUE_0", "leaked"),
+        ("CARGO_REGISTRIES_MINE_TOKEN", "leaked"),
+        ("DOCKER_CONFIG", "leaked"),
+        ("TFX", "kept: no pattern names it"),
+    ]
+    .map(|(name, value)| (name.to_owned(), value.to_owned()));
+    let made = environment(
+        base.clone(),
+        &FAMILIES,
+        &[Given {
+            acquired: &identity,
+            delivery: Delivery::GIT_CONFIG,
+        }],
+    );
+    let value = |name: &str| made.iter().find(|(n, _)| n == name).map(|(_, v)| v.as_str());
+    assert!(made.iter().all(|(_, value)| value != "leaked"), "{made:?}");
+    for gone in [
+        "ANTHROPIC_API_KEY",
+        "TF_TOKEN_app_terraform_io",
+        "GIT_CONFIG_KEY_0",
+        "CARGO_REGISTRIES_MINE_TOKEN",
+    ] {
+        assert_eq!(value(gone), None, "{gone}");
+    }
+    assert_eq!(value("PATH"), Some("/bin"));
+    assert_eq!(value("TFX"), Some("kept: no pattern names it"));
+    assert_eq!(value("DOCKER_CONFIG"), Some("/var/empty"));
+    assert_eq!(value("GIT_CONFIG_GLOBAL"), file.to_str());
+    assert_eq!(value("KUBECONFIG"), Some("/dev/null"));
+    // A caller adds what it knows of as a family of its own.
+    const MINE: Family = Family {
+        name: "mine",
+        remove: &["TF*"],
+        point_away: &[],
+    };
+    let all: Vec<Family> = FAMILIES.iter().copied().chain([MINE]).collect();
+    assert!(environment(base, &all, &[]).iter().all(|(name, _)| name != "TFX"));
+}

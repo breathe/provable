@@ -106,9 +106,15 @@
 
       # What may be built and pushed: the provable command. A binary cache's folder and keys
       # belong to a machine, so they are given to `provable build` and `gate` as flags.
-      provable.builds = forSystems (pkgs: {
-        provable = self.packages.${pkgs.stdenv.hostPlatform.system}.provable;
-      });
+      provable.builds = forSystems (
+        pkgs:
+        {
+          provable = self.packages.${pkgs.stdenv.hostPlatform.system}.provable;
+        }
+        // lib.optionalAttrs pkgs.stdenv.hostPlatform.isDarwin {
+          enclave-key = self.packages.${pkgs.stdenv.hostPlatform.system}.enclave-key;
+        }
+      );
 
       # What a commit of provable must meet before it lands, on the Mac where it runs today:
       # its checks passed, and the provable command in the binary cache given to the gate.
@@ -120,35 +126,58 @@
           "compile"
           "tests"
         ];
-        builds.aarch64-darwin = [ "provable" ];
+        builds.aarch64-darwin = [
+          "provable"
+          "enclave-key"
+        ];
         # The channel of admitted commits offers that command: a machine follows provable as
         # it follows anything provable gates.
         channel.aarch64-darwin.provable = {
           build = "provable";
         };
+        # And the Mac's hardware key program, which a machine's routes file names.
+        channel.aarch64-darwin.enclave-key = {
+          build = "enclave-key";
+        };
       };
 
-      packages = forSystems (pkgs: rec {
-        provable =
-          (pkgs.makeRustPlatform {
-            cargo = rust pkgs;
-            rustc = rust pkgs;
-          }).buildRustPackage
-            {
-              pname = "provable";
-              version = "0.0.0";
-              src = source;
-              cargoLock.lockFile = ./Cargo.lock;
-              cargoBuildFlags = [
-                "--bin"
-                "provable"
-              ];
-              # The tests run as the check `tests`, which needs the Nix daemon a build has not.
-              doCheck = false;
-              meta.mainProgram = "provable";
-            };
-        default = provable;
-      });
+      packages = forSystems (
+        pkgs:
+        rec {
+          provable =
+            (pkgs.makeRustPlatform {
+              cargo = rust pkgs;
+              rustc = rust pkgs;
+            }).buildRustPackage
+              {
+                pname = "provable";
+                version = "0.0.0";
+                src = source;
+                cargoLock.lockFile = ./Cargo.lock;
+                cargoBuildFlags = [
+                  "--bin"
+                  "provable"
+                ];
+                # The tests run as the check `tests`, which needs the Nix daemon a build has not.
+                doCheck = false;
+                meta.mainProgram = "provable";
+              };
+          default = provable;
+        }
+        // lib.optionalAttrs pkgs.stdenv.hostPlatform.isDarwin {
+          # The Mac's hardware key program (hardware/enclave_key.swift): it links only what the
+          # system itself provides, CryptoKit among it.
+          enclave-key = pkgs.stdenv.mkDerivation {
+            name = "enclave-key";
+            src = ./hardware/enclave_key.swift;
+            dontUnpack = true;
+            nativeBuildInputs = [ pkgs.swift ];
+            buildPhase = "swiftc -O $src -o enclave-key";
+            installPhase = "mkdir -p $out/bin && cp enclave-key $out/bin/";
+            meta.mainProgram = "enclave-key";
+          };
+        }
+      );
 
       devShells = forSystems (pkgs: {
         default = pkgs.mkShell {

@@ -381,7 +381,7 @@ where each is, and is refused when others than its owner can write it.
 | `parent` | The authority it is had from; `null` or absent: a root. Its route must be in the file, and no authority is its own ancestor. |
 | `form` | `file`: a key in a file only its owner can read (mode 600), the one form provable can use today. `sealed` and `hardware` are read and refused as not built. |
 | `source` | What the form keeps on this machine, by absolute path. |
-| `helper` | The program that speaks to the machine's hardware key store (for the Mac, `hardware/enclave_key.swift` built on the machine: `make-key`, `public`, `sign`, `seal`, `open`); optional, not used by provable yet. |
+| `helper` | The program that speaks to the machine's hardware key store (for the Mac, `enclave-key`, a package and build entry of provable's flake from `hardware/enclave_key.swift`: `make-key`, `public`, `sign`, `seal`, `open`); optional, not used by provable yet. |
 
 A use on a record names the domain and the chain, root first: `home: home-root > cache-writer
 (key file …)`. An `--authority NAME=FILE` stands over the file's route of that name.
