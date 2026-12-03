@@ -148,12 +148,16 @@ file that is gone when the run ends: the cache's credentials and the key that si
 (`signAuthority`) can be sealed, so no third party's secret and no signing key lies
 readable on the disk. `provable authority` seals a secret or makes a hardware key. For
 what is not built of this: a file descriptor in place of the private file where a tool
-takes one, a folder a tool writes back into, and the same helper for a TPM. That program exists
+takes one, and a folder a tool writes back into. That program exists
 for the Mac (`hardware/enclave_key.swift`, a package of provable's flake that links only
 what the system provides and is offered by provable's own channel;
-`hardware/enclave_key_test` checks its signatures against `ssh-keygen` and its sealing):
+`hardware/key_test` checks its signatures against `ssh-keygen` and its sealing):
 it makes a key the Secure Enclave holds, signs with it, and seals and opens a secret, from
-a background service with no prompt. The same words for a TPM are not written. A parent is named and
+a background service with no prompt. The same words for a TPM 2.0 are a script over the
+TPM's tools (`hardware/tpm_key.sh`): nothing is kept in the chip, every key is made under a
+primary key the chip derives again each time, and a box holds a small key the chip seals
+and the secret encrypted under it, since a TPM seals only a small object. Its every step
+but the chip is checked against a TPM stood in for; on a real one it has not run. A parent is named and
 checked to be there; nothing is minted from it yet. The file route goes when the two forms
 exist. `provable-trust` is a library other programs may use for the same model, and this much of
 that is built: what a machine has (routes) is apart from how a tool is given it (a

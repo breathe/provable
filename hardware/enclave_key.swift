@@ -3,8 +3,8 @@
 // routes file); another platform's program takes the same words.
 //
 // A package of provable's flake (`enclave-key`), built by Nix's Swift against the system's
-// CryptoKit. `enclave_key_test` builds it with the machine's own compiler and checks it
-// against ssh-keygen.
+// CryptoKit. `key_test` builds it with the machine's own compiler and checks it against
+// ssh-keygen.
 //
 //   enclave-key make-key            -> {"handle": "<base64>", "public": "ecdsa-sha2-nistp256 <base64>"}
 //   enclave-key public HANDLE_FILE                              -> the key's SSH public key line

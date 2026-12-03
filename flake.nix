@@ -177,6 +177,24 @@
             meta.mainProgram = "enclave-key";
           };
         }
+        // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
+          # The hardware key program for a machine with a TPM 2.0 (hardware/tpm_key.sh), with the
+          # tools it calls.
+          tpm-key = pkgs.writeShellApplication {
+            name = "tpm-key";
+            runtimeInputs = [
+              pkgs.tpm2-tools
+              pkgs.openssl
+              pkgs.jq
+              pkgs.coreutils
+              pkgs.gnused
+            ];
+            # The script sets its own options and is checked where it is written.
+            bashOptions = [ ];
+            checkPhase = "";
+            text = builtins.readFile ./hardware/tpm_key.sh;
+          };
+        }
       );
 
       devShells = forSystems (pkgs: {

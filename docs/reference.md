@@ -404,7 +404,7 @@ where each is, and is refused when others than its owner can write it.
 | `parent` | The authority it is had from; `null` or absent: a root. Its route must be in the file, and no authority is its own ancestor. |
 | `form` | `file`: a key in a file only its owner can read (mode 600), or a folder that with everything in it is its owner's alone (what a tool keeps its configuration in). `hardware`: a key the machine's hardware holds, by its handle (`provable authority make-key`); it signs a channel (`channelAuthority`) and is never read. `sealed`: a secret sealed to the machine's hardware (`provable authority seal`), unsealed by the `helper` for the one run that has it, into a file in a folder only this user can enter, removed when the run ends. |
 | `source` | What the form keeps on this machine, by absolute path. |
-| `helper` | The program that speaks to the machine's hardware key store (for the Mac, `enclave-key`, a package and build entry of provable's flake from `hardware/enclave_key.swift`: `make-key`, `public`, `sign`, `seal`, `open`); needed for the `sealed` and `hardware` forms. |
+| `helper` | The program that speaks to the machine's hardware key store (`make-key`, `public`, `sign`, `seal`, `open`: for the Mac `enclave-key`, from `hardware/enclave_key.swift`, and for a machine with a TPM 2.0 `tpm-key`, from `hardware/tpm_key.sh`, both packages of provable's flake); needed for the `sealed` and `hardware` forms. |
 
 A use on a record names the domain and the chain, root first: `home: home-root > cache-writer
 (key file …)`. An `--authority NAME=FILE` stands over the file's route of that name.
