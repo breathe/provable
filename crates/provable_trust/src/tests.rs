@@ -105,3 +105,106 @@ fn a_child_gets_the_authority_and_nothing_ambient() {
     assert!(!without.contains("leaked-from-parent"), "{without}");
     assert!(without.contains("AWS_SHARED_CREDENTIALS_FILE=/dev/null\n"), "{without}");
 }
+
+/// A child started with authorities has, of every family of tools, only what it was given:
+/// each family's variables are gone or point at nothing, and each authority given is where
+/// its tool looks.
+#[test]
+fn a_started_child_has_no_family_s_ambient_credentials() {
+    let dir = tempfile::tempdir().unwrap();
+    let key = |name: &str| {
+        let file = dir.path().join(name);
+        fs::write(&file, "").unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+        Routes::parse(&format!("{name}={}", file.display()))
+            .unwrap()
+            .acquire(name)
+            .unwrap()
+    };
+    let (github, deploy) = (key("github"), key("deploy-key"));
+    let seen = |given: &[Given]| {
+        let mut command = Command::new("/usr/bin/env");
+        // A parent that has something of every family.
+        for family in FAMILIES {
+            for variable in family.remove {
+                command.env(variable, "leaked-from-parent");
+            }
+            for (variable, _) in family.point_away {
+                command.env(variable, "leaked-from-parent");
+            }
+        }
+        command.env("KEPT", "yes");
+        start(&mut command, given);
+        let output = command.output().unwrap();
+        assert!(output.status.success());
+        String::from_utf8(output.stdout).unwrap()
+    };
+
+    // Given nothing: nothing of the parent's, and every tool pointed at nothing.
+    let nothing = seen(&[]);
+    assert!(!nothing.contains("leaked-from-parent"), "{nothing}");
+    for family in FAMILIES {
+        for variable in family.remove {
+            assert!(
+                !nothing.contains(&format!("\n{variable}=")),
+                "{} kept {variable}",
+                family.name
+            );
+        }
+        for (variable, away) in family.point_away {
+            assert!(
+                nothing.contains(&format!("{variable}={away}\n")),
+                "{} {variable}",
+                family.name
+            );
+        }
+    }
+    assert!(nothing.contains("KEPT=yes\n"));
+    // The places tools are pointed at hold nothing.
+    assert_eq!(fs::read("/dev/null").unwrap(), b"");
+    assert_eq!(fs::read_dir("/var/empty").unwrap().count(), 0);
+
+    // Given two: each where its tool looks, the rest still nothing.
+    let with = seen(&[
+        Given {
+            acquired: &github,
+            delivery: Delivery::GITHUB_CONFIG,
+        },
+        Given {
+            acquired: &deploy,
+            delivery: Delivery::SshKey,
+        },
+    ]);
+    assert!(!with.contains("leaked-from-parent"), "{with}");
+    assert!(
+        with.contains(&format!("GH_CONFIG_DIR={}\n", github.file.display())),
+        "{with}"
+    );
+    assert!(
+        with.contains(&format!(
+            "GIT_SSH_COMMAND=ssh -F /dev/null -o IdentitiesOnly=yes -i {}\n",
+            deploy.file.display()
+        )),
+        "{with}"
+    );
+    assert!(with.contains("AWS_SHARED_CREDENTIALS_FILE=/dev/null\n") && with.contains("KUBECONFIG=/dev/null\n"));
+    assert!(!with.contains("SSH_AUTH_SOCK="), "{with}");
+}
+
+/// What provable's own `nix` calls get: the S3 family's credentials and nothing else of it,
+/// with the caller's Git and SSH left for Nix's fetches.
+#[test]
+fn deliver_touches_only_the_s3_family() {
+    let mut command = Command::new("/usr/bin/env");
+    command
+        .env("SSH_AUTH_SOCK", "/agent")
+        .env("GH_TOKEN", "the-callers")
+        .env("AWS_PROFILE", "leaked-from-parent");
+    deliver(&mut command, None);
+    let seen = String::from_utf8(command.output().unwrap().stdout).unwrap();
+    assert!(
+        seen.contains("SSH_AUTH_SOCK=/agent\n") && seen.contains("GH_TOKEN=the-callers\n"),
+        "{seen}"
+    );
+    assert!(!seen.contains("leaked-from-parent") && seen.contains("AWS_SHARED_CREDENTIALS_FILE=/dev/null\n"));
+}

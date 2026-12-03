@@ -111,12 +111,14 @@ acquires a network credential, which acquires what the network's policy grants.
   the catalogue says of it, so two domains' credentials for one service are two authorities.
 - **Records carry the chain,** root first, by name: which root a use stood on is answerable
   from the record of the step that made it.
-- **No key in a file.** A route has one of two forms:
+- **No key in a file.** What a machine keeps for a route is a handle that is useless on
+  any other machine, never a key or a secret. A route has one of two forms:
   - a **hardware key** (a Secure Enclave, a TPM): it signs and is never read. Every root is
     one, and so is a key that only ever signs, where the hardware has its algorithm. A Secure
     Enclave signs with NIST P-256 only, and a TPM commonly the same, not Ed25519: an SSH
-    signature can be made by one, a Nix signing key cannot (to be confirmed on each
-    machine);
+    signature can be made by one, a Nix signing key cannot (found so on a Mac and on a
+    NixOS machine with a TPM 2.0, where any process of the user, a background service
+    included, could sign and unseal);
   - a **sealed secret**: encrypted to the machine's hardware key, unsealed at use, and handed
     to the one child that needs it by a file descriptor or a private file that exists only
     while that child runs. For what a third party issued as a static secret, and for keys a
@@ -125,6 +127,9 @@ acquires a network credential, which acquires what the network's policy grants.
   secret can be read by anything running as that user; only separate users or a sandbox
   for each domain make a boundary on the machine, and the grant remains the boundary beyond
   it.
+- **Lost hardware is re-issue.** A sealed secret that can no longer be unsealed is issued
+  again by whoever issued it; a hardware key that is gone is a new public key, listed
+  beside the old one where keys are pinned until what follows has moved.
 - **Refresh under a running child.** A credential that expires is delivered in a form its
   tool reads again (a credentials file, a configuration folder, a helper the tool calls),
   never as a value captured when the child started, so a long-running child outlives its
@@ -133,10 +138,14 @@ acquires a network credential, which acquires what the network's policy grants.
 Built today is the step before this: a route is a key file only its owner can read, named
 by the machine (`--authority`), with no parent and no domain; `provable-trust` delivers it
 to one child and removes what is ambient. The file route goes when the two forms above
-exist. `provable-trust` is a library other programs may use for the same model: what a
-machine has (routes) is apart from how a tool is given it (a delivery, one of a few kinds
-for each family of tools), and one entry point starts a child with every known family's
-ambient credentials neutralised and the authorities it was given.
+exist. `provable-trust` is a library other programs may use for the same model, and this much of
+that is built: what a machine has (routes) is apart from how a tool is given it (a
+delivery, one of a few kinds); each family of tools (S3-compatible stores, GitHub, Google
+Cloud, Kubernetes, Git, SSH) says what is ambient for it, the variables to remove and the
+ones that point a tool away from the home folder; and one entry point starts a child with
+every family's ambient credentials taken away and the authorities it was given. provable's
+own `nix` calls take away only the S3 family's: Nix fetches a flake's inputs with the
+caller's Git and SSH credentials, which is the ambient credential that remains.
 
 ### Routes
 

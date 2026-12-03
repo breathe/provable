@@ -5,10 +5,12 @@
 //! and every child is started without the credentials its parent happened to have: no
 //! inherited cloud variables, no `~/.aws`.
 //!
-//! This is the first slice of the design's Trust: one kind of route, a bootstrap key in a
-//! file only its owner can read, and one kind of consumer, a child that speaks to an
-//! S3-compatible object store and reads a shared credentials file. Minted, short-lived
-//! credentials, the broker and the audit are not built.
+//! This is the first slice of the design's Trust. What a machine has is a route: for now
+//! one kind, a key in a file only its owner can read. How a tool is given it is a delivery,
+//! said by the code that starts the tool. Each family of tools says what is ambient for it,
+//! and [`start`] starts a child with all of that taken away and the authorities it was
+//! given. Chains from roots, hardware keys and sealed secrets in place of files, minted
+//! short-lived credentials, the broker and the audit are not built.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -157,18 +159,170 @@ pub const AMBIENT: [&str; 9] = [
     "AWS_CONTAINER_CREDENTIALS_FULL_URI",
 ];
 
-/// Start `command` with `acquired` and nothing else: the ambient variables removed, the
-/// shared credentials and configuration files pointed away from the user's own, the
-/// instance's metadata service not asked; and, with an authority, its key file as the one
-/// credentials file. Without one the child has no credentials at all.
+/// Start `command` with one authority of the S3 family and no other credentials of that
+/// family: what provable's own `nix` calls use. The other families are left as the caller
+/// has them, since Nix fetches a flake's inputs with the caller's Git and SSH credentials.
 pub fn deliver(command: &mut Command, acquired: Option<&Acquired>) {
-    for variable in AMBIENT {
-        command.env_remove(variable);
+    neutralise(command, &[AWS]);
+    if let Some(acquired) = acquired {
+        give(
+            command,
+            &Given {
+                acquired,
+                delivery: Delivery::AWS_CREDENTIALS,
+            },
+        );
     }
-    command.env("AWS_CONFIG_FILE", "/dev/null");
-    command.env("AWS_EC2_METADATA_DISABLED", "true");
-    match acquired {
-        Some(acquired) => command.env("AWS_SHARED_CREDENTIALS_FILE", &acquired.file),
-        None => command.env("AWS_SHARED_CREDENTIALS_FILE", "/dev/null"),
-    };
+}
+
+/// A family of tools, and what is ambient for it: the variables a child would find
+/// credentials through, removed, and the variables that point its tools away from what the
+/// user's home folder holds, set. Removing variables is not enough for a tool that looks in
+/// the home folder when it is told nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Family {
+    pub name: &'static str,
+    pub remove: &'static [&'static str],
+    pub point_away: &'static [(&'static str, &'static str)],
+}
+
+/// A file that holds nothing, and a folder that holds nothing and that no one can write to.
+const NO_FILE: &str = "/dev/null";
+const NO_FOLDER: &str = "/var/empty";
+
+/// Object stores that speak the S3 protocol, and what else reads those credentials.
+pub const AWS: Family = Family {
+    name: "aws",
+    remove: &AMBIENT,
+    point_away: &[
+        ("AWS_CONFIG_FILE", NO_FILE),
+        ("AWS_SHARED_CREDENTIALS_FILE", NO_FILE),
+        ("AWS_EC2_METADATA_DISABLED", "true"),
+    ],
+};
+
+/// The GitHub command and what reads its tokens.
+pub const GITHUB: Family = Family {
+    name: "github",
+    remove: &[
+        "GH_TOKEN",
+        "GITHUB_TOKEN",
+        "GH_ENTERPRISE_TOKEN",
+        "GITHUB_ENTERPRISE_TOKEN",
+    ],
+    point_away: &[("GH_CONFIG_DIR", NO_FOLDER)],
+};
+
+/// Google Cloud's command and libraries.
+pub const GCLOUD: Family = Family {
+    name: "gcloud",
+    remove: &[
+        "GOOGLE_APPLICATION_CREDENTIALS",
+        "GOOGLE_OAUTH_ACCESS_TOKEN",
+        "CLOUDSDK_AUTH_ACCESS_TOKEN",
+        "CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE",
+    ],
+    point_away: &[("CLOUDSDK_CONFIG", NO_FOLDER)],
+};
+
+/// Kubernetes clients.
+pub const KUBERNETES: Family = Family {
+    name: "kubernetes",
+    remove: &[],
+    point_away: &[("KUBECONFIG", NO_FILE)],
+};
+
+/// Git's own credentials: helpers and stored passwords come from its configuration, the
+/// user's and the machine's, and it would otherwise ask at a terminal.
+pub const GIT: Family = Family {
+    name: "git",
+    remove: &["GIT_ASKPASS", "SSH_ASKPASS"],
+    point_away: &[
+        ("GIT_CONFIG_GLOBAL", NO_FILE),
+        ("GIT_CONFIG_NOSYSTEM", "1"),
+        ("GIT_TERMINAL_PROMPT", "0"),
+    ],
+};
+
+/// SSH, for itself and under Git: no agent, no configuration, and none of the keys in the
+/// home folder.
+pub const SSH: Family = Family {
+    name: "ssh",
+    remove: &["SSH_AUTH_SOCK"],
+    point_away: &[(
+        "GIT_SSH_COMMAND",
+        "ssh -F /dev/null -o IdentitiesOnly=yes -o IdentityFile=none",
+    )],
+};
+
+/// Every family: a child started through [`start`] has none of their ambient credentials.
+pub const FAMILIES: [Family; 6] = [AWS, GITHUB, GCLOUD, KUBERNETES, GIT, SSH];
+
+/// How an authority reaches a child: one of a few forms, each what some tool reads. The
+/// code that starts the child says which, since only it knows the tool; the machine's route
+/// knows nothing of tools.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Delivery {
+    /// A variable names the route's file or folder, which the tool reads, and reads again
+    /// when what it holds is renewed.
+    Path(&'static str),
+    /// SSH, for itself and under Git, uses the route's key and no other.
+    SshKey,
+}
+
+impl Delivery {
+    /// A shared credentials file, for what speaks the S3 protocol.
+    pub const AWS_CREDENTIALS: Delivery = Delivery::Path("AWS_SHARED_CREDENTIALS_FILE");
+    /// The GitHub command's configuration folder.
+    pub const GITHUB_CONFIG: Delivery = Delivery::Path("GH_CONFIG_DIR");
+    /// Google Cloud's configuration folder.
+    pub const GCLOUD_CONFIG: Delivery = Delivery::Path("CLOUDSDK_CONFIG");
+    /// A Kubernetes client configuration.
+    pub const KUBECONFIG: Delivery = Delivery::Path("KUBECONFIG");
+    /// Git's configuration, which names its credential helper.
+    pub const GIT_CONFIG: Delivery = Delivery::Path("GIT_CONFIG_GLOBAL");
+}
+
+/// One authority, as one child is given it.
+#[derive(Debug, Clone, Copy)]
+pub struct Given<'a> {
+    pub acquired: &'a Acquired,
+    pub delivery: Delivery,
+}
+
+/// Take from `command` what is ambient for `families`.
+pub fn neutralise(command: &mut Command, families: &[Family]) {
+    for family in families {
+        for variable in family.remove {
+            command.env_remove(variable);
+        }
+        for (variable, away) in family.point_away {
+            command.env(variable, away);
+        }
+    }
+}
+
+/// Give `command` one authority.
+pub fn give(command: &mut Command, given: &Given) {
+    match given.delivery {
+        Delivery::Path(variable) => {
+            command.env(variable, &given.acquired.file);
+        }
+        Delivery::SshKey => {
+            let mut ssh = std::ffi::OsString::from("ssh -F /dev/null -o IdentitiesOnly=yes -i ");
+            ssh.push(&given.acquired.file);
+            command.env("GIT_SSH_COMMAND", ssh);
+        }
+    }
+}
+
+/// Start `command` with the authorities `given` and nothing else: every family's ambient
+/// credentials are taken away, then each authority is delivered in its form. What the child
+/// may still read as its user (another route's file, by its path) it is not kept from: this
+/// guards against a tool picking up what it was not given, and is no boundary.
+pub fn start(command: &mut Command, given: &[Given]) {
+    neutralise(command, &FAMILIES);
+    for one in given {
+        give(command, one);
+    }
 }
