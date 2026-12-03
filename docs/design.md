@@ -140,8 +140,11 @@ Built today is the step before this. A machine writes its routes in one file it 
 form keeps; a chain that is broken, circular or leaves its domain is refused, and a use is
 recorded as the domain and the chain by name, root first. The one form that can be used is
 still a key file only its owner can read; `sealed` and `hardware` are named and refused
-until the program that speaks to the machine's hardware is wired in (it exists for one
-platform, found able to sign and unseal from a background service). A parent is named and
+until the program that speaks to the machine's hardware is wired in. That program exists
+for the Mac (`hardware/enclave_key.swift`, built on the machine with the system's compiler;
+`hardware/enclave_key_test` checks its signatures against `ssh-keygen` and its sealing):
+it makes a key the Secure Enclave holds, signs with it, and seals and opens a secret, from
+a background service with no prompt. The same words for a TPM are not written. A parent is named and
 checked to be there; nothing is minted from it yet. The file route goes when the two forms
 exist. `provable-trust` is a library other programs may use for the same model, and this much of
 that is built: what a machine has (routes) is apart from how a tool is given it (a
