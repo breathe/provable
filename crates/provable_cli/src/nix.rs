@@ -508,6 +508,15 @@ fn nix_with(acquired: Option<&Acquired>) -> Command {
     command
 }
 
+/// Whether what `nix path-info` said on failing means the store lacks a path it was asked
+/// for. A folder answers `null` for such a path and succeeds; an object store fails with
+/// this, which is also all it says when it refuses the key.
+pub(crate) fn says_absent(error: &str) -> bool {
+    error
+        .lines()
+        .any(|line| line.starts_with("error: path '") && line.trim_end().ends_with("' is not valid"))
+}
+
 /// `nix` for a call that asks a binary cache or pushes to it. The cache answers, each time:
 /// Nix otherwise remembers on this machine which paths a remote cache holds or lacks, by the
 /// cache's name, and would say a path is held that the cache has lost (or skip a push to a
@@ -775,25 +784,52 @@ impl Nix for NixCli {
             return Ok(vec![]);
         }
         // Substitution off: asking the cache must never fetch from another.
-        let json = run(nix_to_cache(with)
-            .args([
-                "path-info",
-                "--json",
-                "--json-format",
-                "1",
-                "--option",
-                "substitute",
-                "false",
-            ])
-            .args(["--store", url])
-            .args(paths))?;
-        let found: BTreeMap<String, serde_json::Value> =
-            serde_json::from_str(&json).map_err(|e| format!("{url}: path-info: {e}"))?;
-        Ok(paths
-            .iter()
-            .filter(|p| found.get(*p).is_none_or(|v| v.is_null()))
-            .cloned()
-            .collect())
+        let ask = |paths: &[String]| {
+            run(nix_to_cache(with)
+                .args([
+                    "path-info",
+                    "--json",
+                    "--json-format",
+                    "1",
+                    "--option",
+                    "substitute",
+                    "false",
+                ])
+                .args(["--store", url])
+                .args(paths))
+        };
+        let lacking = |json: &str| -> Result<Vec<String>, String> {
+            let found: BTreeMap<String, serde_json::Value> =
+                serde_json::from_str(json).map_err(|e| format!("{url}: path-info: {e}"))?;
+            Ok(paths
+                .iter()
+                .filter(|p| found.get(*p).is_none_or(|v| v.is_null()))
+                .cloned()
+                .collect())
+        };
+        match ask(paths) {
+            Ok(json) => lacking(&json),
+            // Some stores answer for a path they lack by failing the whole question: each
+            // path is then asked alone, and one that fails that way is lacking.
+            Err(error) if says_absent(&error) => {
+                let mut missing = vec![];
+                for path in paths {
+                    match ask(std::slice::from_ref(path)) {
+                        Ok(json) => {
+                            let found: BTreeMap<String, serde_json::Value> =
+                                serde_json::from_str(&json).map_err(|e| format!("{url}: path-info: {e}"))?;
+                            if found.get(path).is_none_or(|v| v.is_null()) {
+                                missing.push(path.clone());
+                            }
+                        }
+                        Err(error) if says_absent(&error) => missing.push(path.clone()),
+                        Err(error) => return Err(error),
+                    }
+                }
+                Ok(missing)
+            }
+            Err(error) => Err(error),
+        }
     }
 
     fn push(&self, url: &str, key: &Path, paths: &[String], with: Option<&Acquired>) -> Result<(), String> {

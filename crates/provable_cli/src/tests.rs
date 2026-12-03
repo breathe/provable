@@ -2146,6 +2146,25 @@ fn admit_checks_builds_and_gates_in_one_step() {
     );
 }
 
+/// What an object store says for a path it lacks, as Nix 2.35 reported it against an
+/// S3-compatible store: the whole question fails. It reads as "lacking", not as a cache
+/// that could not be asked; any other failure stays one.
+#[test]
+fn a_store_that_fails_the_question_for_a_lacking_path_is_read_as_lacking_it() {
+    use crate::nix::says_absent;
+    let reported = "env -u AWS_PROFILE \"nix\" \"path-info\" \"--store\" \"s3://cache?endpoint=http://host:9000\" \"/nix/store/aaa-app\" exited with exit status: 1: don't know how to build these paths:\n  /nix/store/aaa-app\nerror: path '/nix/store/aaa-app' is not valid";
+    assert!(says_absent(reported));
+    assert!(!says_absent(
+        "error: unable to download 'http://host:9000/cache/nix-cache-info': Could not connect to server"
+    ));
+    assert!(!says_absent(
+        "error: AWS error fetching 'nix-cache-info': Access Denied"
+    ));
+    assert!(!says_absent(
+        "don't know how to build these paths:\n  /nix/store/aaa-app"
+    ));
+}
+
 /// A flake names the authorities its binary cache needs; a machine says how it has them.
 /// The cache is then read as the one and written as the other, each use on the step's
 /// record; a machine with no route is refused before anything runs, and one that can only
