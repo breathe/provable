@@ -104,8 +104,8 @@
       # session's own: nothing in the caller's ~/.cargo (its bin, its config) reaches it.
       provable.homes = [ "CARGO_HOME" ];
 
-      # What may be built and pushed: the provable command. A binary cache's folder and keys
-      # belong to a machine, so they are given to `provable build` and `gate` as flags.
+      # What may be built and pushed: the provable command. A binary cache's folder belongs to
+      # a machine, so it is given to `provable build` and `gate` (`PROVABLE_BINARY_CACHE`).
       provable.builds = forSystems (
         pkgs:
         {
@@ -119,6 +119,14 @@
       # What a commit of provable must meet before it lands, on the Mac where it runs today:
       # its checks passed, and the provable command in the binary cache given to the gate.
       # Linux joins once a pass made on a Linux runner can be read here.
+      # Who signs what is pushed there: an authority, which the maintainer's machine has sealed
+      # to its hardware, and that key's public half. Another machine gives its own key for a
+      # run (`--signing-key`, or `secret-key` in the cache's URL), which stands over this.
+      provable.binaryCache = {
+        signAuthority = "provable-build";
+        publicKeys = [ "provable-local-1:ljfb3MN8IoTJ8puUmznalOMFpmuOzR4qwQX5sdN3G0Q=" ];
+      };
+
       provable.targets.main = {
         checks.aarch64-darwin = [
           "fmt"
@@ -139,6 +147,14 @@
         channel.aarch64-darwin.enclave-key = {
           build = "enclave-key";
         };
+        # The channel is pushed to where the repository is published, and each of its commits
+        # is signed by a key the gating machine's hardware holds: a follower names this
+        # public key (`signedBy`) and takes nothing another key signed.
+        channelRemote = "origin";
+        channelAuthority = "provable-channel";
+        channelKeys = [
+          "ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBOYT7AVBWVlgO/7MUmGjg5Pgk7legTAQPoj7EXoaIJv8D4aAApEvX22RL72UZyhCcL42E6pDXymDjkRtWONNYq0="
+        ];
       };
 
       packages = forSystems (

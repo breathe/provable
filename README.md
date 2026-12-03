@@ -212,6 +212,15 @@ signing key, as Nix store URLs can; its public key is derived from it):
 export PROVABLE_BINARY_CACHE="file://$HOME/.cache/provable/binary-cache?secret-key=$HOME/.cache/provable/keys/provable-local-1.sec"
 ```
 
+A key in a file is the simplest way and needs no hardware. The flake also names two
+authorities, for a machine that keeps no key in a file: `provable-build`, the same signing
+key sealed to the machine's hardware (`provable authority seal`), and `provable-channel`, a
+key the hardware holds (`provable authority make-key`), which signs the channel of admitted
+commits before the gate pushes it to `origin`. Such a machine names its routes file in
+`PROVABLE_AUTHORITIES` and its cache without a key
+(`PROVABLE_BINARY_CACHE="file://$HOME/.cache/provable/binary-cache"`). On a machine without
+the channel's key the gate still judges and records; it says the channel did not move.
+
 Then check, commit, build and push, and judge the commit, running nothing:
 
 ```bash
