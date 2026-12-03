@@ -382,6 +382,7 @@ channel, and a command that puts it into place everywhere it runs (its places), 
 |---|---|---|
 | `provable.flake.path` | | The checkout of the flake holding the home configuration, where lock commits go. |
 | `provable.flake.branch` | `main` | The checkout is moved only while it is on this branch. |
+| `provable.flake.remote` | `null` | A Git remote of the checkout, by name or URL, shared by every machine that follows into this configuration. The follower brings the branch up to it before a move, pushes its lock moves to it, and switches when another machine's move arrives (see the program, below); every follower then also runs each `interval` seconds. `null`: lock moves stay in this checkout. |
 | `provable.flake.homeConfiguration` | | The name under `homeConfigurations` to activate. |
 | `provable.follow.<name>.repository` | `null` | The repository on this machine whose gate publishes the channel: its main checkout, not a worktree. A move of its channel starts the follower at once. `null`: the channel is published elsewhere, and the follower asks the input's source instead. A deployment without one cannot publish what it qualifies, and its `wait --commit` knows only the commit itself. |
 | `provable.follow.<name>.interval` | `300` | Seconds between runs of the follower when there is no `repository`. |
@@ -419,6 +420,22 @@ repository's `.git/refs/provable/channel` folder changes (without a `repository`
    never the working tree, and runs its `activate`;
 4. writes the channel's commit to `~/.local/state/provable-follow/<name>` (and, without a
    `repository`, keeps it as `refs/provable/followed` of `<name>.git`).
+
+With `provable.flake.remote`, several machines follow into one configuration:
+
+- before step 1 the follower fetches the branch from the remote and, when the checkout is
+  on that branch and behind it, moves it forward (`git merge --ff-only`): nothing a person
+  committed is rewritten, and it stops, saying so, when the move would touch work in the
+  checkout. A remote that cannot be reached is said and done without;
+- a lock move it commits (step 2) is pushed, when it is the one commit the remote lacks:
+  commits a person made in the checkout and did not push are left for them, and the lock
+  move then stays local too. A push the remote refuses (another machine moved first) is
+  undone, the remote's branch taken, and the lock moved again on top if it still needs
+  moving, up to three times;
+- it also switches when the remote's branch is the checkout's HEAD and is not the commit
+  last switched to on this machine (`~/.local/state/provable-follow/switched.configuration`):
+  a move another machine or a person pushed is switched to as its own is, though no
+  channel moved.
 
 It holds the lock `~/.local/state/provable-follow/lock` from before step 1 to its end, so
 one follower runs at a time on a machine and channels that move together are followed one
@@ -499,6 +516,7 @@ switched to. It takes `provable.follow.<name>` exactly as the home-manager modul
 | `provable.user` | | The user who follows: owns the flake's checkout, runs the follower and the deployments, and may run `provable-switch` as root. |
 | `provable.flake.path` | | The checkout of the flake holding this machine's configuration, where lock commits go. |
 | `provable.flake.branch` | `main` | The checkout is moved only while it is on this branch. |
+| `provable.flake.remote` | `null` | As for the home-manager module: the one remote every machine that follows into this configuration pulls from and pushes to. |
 | `provable.flake.nixosConfiguration` | the machine's host name | The name under `nixosConfigurations` to switch to. |
 
 Everything runs as `provable.user`, in systemd user units that only that user's manager
@@ -533,7 +551,7 @@ the lock, built the system as the user, switched through `provable-switch` and r
 the deployment's new want, which then qualified. The module's evaluation and the programs'
 refusals are what the tests here hold.
 
-Each follower commits lock moves into the checkout on its own machine and pushes nothing.
-One configuration repository that serves two following machines therefore has two
-checkouts whose branches move apart, each by its own lock commits; bringing them together
-is the owner's, and is not built.
+Without `provable.flake.remote` each follower commits lock moves into the checkout on its
+own machine and pushes nothing, so one configuration repository that serves two following
+machines has two checkouts whose branches move apart. With it they share the remote's
+branch (see the program, above).

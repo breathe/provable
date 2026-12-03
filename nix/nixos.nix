@@ -46,7 +46,7 @@ let
     follower {
       inherit name;
       flake = cfg.flake.path;
-      inherit (cfg.flake) branch;
+      inherit (cfg.flake) branch remote;
       build = "nixosConfigurations.\"${cfg.flake.nixosConfiguration}\".config.system.build.toplevel";
       activate = [
         "/run/wrappers/bin/sudo"
@@ -144,6 +144,11 @@ in
         type = lib.types.str;
         default = "main";
         description = "Follow only while that checkout is on this branch.";
+      };
+      remote = lib.mkOption {
+        type = lib.types.nullOr lib.types.str;
+        default = null;
+        description = "A Git remote of that checkout, by name or URL, shared by every machine that follows into this configuration. The follower brings the branch up to it (forward only) before a move, pushes its lock moves to it, and switches when another machine's move arrives; it then also runs every `interval` seconds. `null`: lock moves stay in this checkout.";
       };
       nixosConfiguration = lib.mkOption {
         type = lib.types.str;
@@ -250,7 +255,7 @@ in
           timerConfig = {
             OnStartupSec = 5;
           }
-          // lib.optionalAttrs (follow.repository == null) {
+          // lib.optionalAttrs (follow.repository == null || cfg.flake.remote != null) {
             OnUnitActiveSec = follow.interval;
           };
         }

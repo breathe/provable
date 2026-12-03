@@ -39,6 +39,9 @@
   # The file that holds this machine's key to the binary cache offered builds are fetched
   # from, readable by its owner only; none: the cache is asked with no credentials.
   cacheKeyFile ? null,
+  # The Git remote, by name or URL, that the flake's branch is brought up to before a move
+  # and that lock moves are pushed to: one configuration that several machines follow into.
+  remote ? null,
 }:
 pkgs.writeShellScriptBin "provable-follow-${name}" ''
     set -euo pipefail
@@ -94,6 +97,31 @@ pkgs.writeShellScriptBin "provable-follow-${name}" ''
     # The channel's commit now; nothing to do without one, or when it is the one last
     # switched to.
     cd "$flake"
+    # With a remote, the branch is first brought up to it, forward only: another machine
+    # that follows into the same configuration may have moved it. Nothing a person
+    # committed here is rewritten, and no file is touched that the remote's commits do not
+    # change.
+    remote=${lib.escapeShellArg (if remote == null then "" else remote)}
+    upstream=""
+    if [[ -n "$remote" && "$(git branch --show-current)" == "$branch" ]]; then
+      if git fetch --quiet "$remote" "$branch" 2> /dev/null; then
+        upstream=$(git rev-parse FETCH_HEAD)
+        if [[ "$(git rev-parse HEAD)" != "$upstream" ]] && git merge-base --is-ancestor HEAD "$upstream"; then
+          if ! git merge --quiet --ff-only "$upstream"; then
+            refuse "$branch cannot be brought up to $remote's without touching work in $flake; not following"
+          fi
+          say "brought $branch up to $remote's ($upstream)"
+        fi
+      else
+        say "$remote could not be fetched; following without it"
+      fi
+    fi
+    # The configuration itself moved when what the remote has is not what was last switched
+    # to here: another machine's move is switched to as this one's own is.
+    moved=""
+    if [[ -n "$upstream" && "$(git rev-parse HEAD)" == "$upstream" && "$(cat "$state/switched.configuration" 2> /dev/null || true)" != "$upstream" ]]; then
+      moved=yes
+    fi
     lock() { jq -r --arg i "$input" ".nodes[.nodes.root.inputs[\$i]].locked.$1 // empty" flake.lock; }
     if [[ -n "$repository" ]]; then
       new=$(git -C "$repository" rev-parse --verify --quiet "$ref^{commit}") || {
@@ -112,7 +140,7 @@ pkgs.writeShellScriptBin "provable-follow-${name}" ''
         exit 0
       fi
     fi
-    if [[ "$(cat "$state/${name}" 2>/dev/null || true)" == "$new" ]]; then exit 0; fi
+    if [[ "$(cat "$state/${name}" 2>/dev/null || true)" == "$new" && -z "$moved" ]]; then exit 0; fi
 
     # Where the channel's commit can be read: the publisher's repository, or, without one
     # here, a small repository of this follower's that the commit is fetched into.
@@ -167,8 +195,10 @@ pkgs.writeShellScriptBin "provable-follow-${name}" ''
         '.systems[$system].offers // {} | to_entries[] | select(.value.of == "build") | [.key, .value.path, .value.binary_cache] | @tsv'
     )
 
-    locked=$(lock rev)
-    if [[ "$locked" != "$new" ]]; then
+    tries=0
+    while :; do
+      locked=$(lock rev)
+      if [[ "$locked" == "$new" ]]; then break; fi
       # Only the lock file is committed, and only when that leaves the caller's own work
       # alone: the checkout on its branch, the lock file and the index clean.
       if [[ "$(git branch --show-current)" != "$branch" ]]; then
@@ -186,7 +216,32 @@ pkgs.writeShellScriptBin "provable-follow-${name}" ''
         refuse "$ref names $new, but the input $input fetches $got from $(lock url): the channel is not pushed there (provable.targets.<name>.channelRemote)"
       fi
       git commit --quiet -m "Follow ${name}'s provable channel to ''${new:0:12}" -- flake.lock
-    fi
+      if [[ -z "$upstream" ]]; then break; fi
+      # The move is pushed when it is the one commit the remote lacks: commits a person
+      # made here and did not push are theirs to push.
+      if ! git merge-base --is-ancestor HEAD~1 "$upstream"; then
+        say "$flake has commits $remote has not; the lock move is not pushed"
+        break
+      fi
+      if git push --quiet "$remote" "HEAD:refs/heads/$branch" 2> /dev/null; then
+        upstream=$(git rev-parse HEAD)
+        break
+      fi
+      # Refused: another machine pushed first. Its branch is taken and the lock moved again
+      # on top, if it still needs moving.
+      tries=$((tries + 1))
+      if ((tries >= 3)); then
+        refuse "the lock move could not be pushed to $remote in $tries tries; not following"
+      fi
+      say "$remote moved first; taking its $branch and moving again"
+      git reset --quiet --soft HEAD~1
+      git restore --quiet --staged --worktree -- flake.lock
+      git fetch --quiet "$remote" "$branch"
+      upstream=$(git rev-parse FETCH_HEAD)
+      if ! git merge --quiet --ff-only "$upstream"; then
+        refuse "$branch cannot be brought up to $remote's without touching work in $flake; not following"
+      fi
+    done
 
     # The committed configuration, never the working tree.
     commit=$(git rev-parse HEAD)
@@ -203,6 +258,7 @@ pkgs.writeShellScriptBin "provable-follow-${name}" ''
       if [[ -x ${lib.escapeShellArg afterwards} ]]; then ${lib.escapeShellArg afterwards} 9>&-; fi
     ''}
     echo "$new" > "$state/${name}"
+    echo "$commit" > "$state/switched.configuration"
     # Kept where it was read, so the next move can be told to come after it.
     if [[ -z "$repository" ]]; then git -C "$holding" update-ref refs/provable/followed "$new"; fi
     rm -f "$state/${name}.refused"

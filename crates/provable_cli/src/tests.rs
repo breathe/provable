@@ -6638,6 +6638,259 @@ fn real_nix_a_follower_moves_a_consumer_to_the_channels_commit() {
     }
 }
 
+/// Real Nix and Git: two machines follow into one configuration through a remote both pull
+/// from and push to. A machine pushes its lock move; the other takes it, forward only, and
+/// switches without a commit of its own; a move a person pushed is switched to as well;
+/// when both move at once, the one refused takes the other's branch and does not commit
+/// twice; and commits a person has not pushed are never pushed for them.
+#[test]
+fn real_nix_two_machines_follow_into_one_configuration() {
+    use crate::channel::{Channel, Offer, System, publish};
+    let nixpkgs = std::env::var("PROVABLE_TEST_NIXPKGS")
+        .expect("PROVABLE_TEST_NIXPKGS names a nixpkgs source; the development shell sets it");
+    let helpers = Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("Cargo and nextest set it when a test runs"))
+        .join("../../nix")
+        .canonicalize()
+        .unwrap();
+    let system = NixCli.system().unwrap();
+    let all = tempfile::tempdir().unwrap();
+    let root = all.path().canonicalize().unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    let publisher = root.join("publisher");
+    fs::create_dir(&publisher).unwrap();
+    let ids = commits(&publisher, &["one"]);
+    let mut stored = vec![];
+    // Each call moves the channel to an offer that says `said`.
+    let mut offer = |said: &str| {
+        let made = tempfile::tempdir().unwrap();
+        fs::write(made.path().join("greeting"), format!("{said} {}", std::process::id())).unwrap();
+        let path = NixCli.add_to_store("release-outputs", made.path()).unwrap();
+        let channel = Channel {
+            target: "main".into(),
+            commit: ids[0].clone(),
+            systems: [(
+                system.clone(),
+                System {
+                    offers: [(
+                        "app".to_owned(),
+                        Offer::Check {
+                            check: "release".into(),
+                            nar_hash: NixCli.nar_hash(&path).unwrap(),
+                            path: path.clone(),
+                            pass: "verdicts/0.json".into(),
+                        },
+                    )]
+                    .into(),
+                },
+            )]
+            .into(),
+        };
+        publish(
+            &NixCli,
+            &publisher,
+            cache.path(),
+            &channel,
+            "published",
+            &Default::default(),
+        )
+        .unwrap();
+        stored.push(path);
+    };
+    offer("first");
+
+    // The configuration: one repository on a remote, a checkout of it on each machine.
+    run_in(
+        &root,
+        "git",
+        &["init", "-q", "--bare", "-b", "main", "configuration.git"],
+    );
+    let remote = root.join("configuration.git");
+    let (a, b) = (root.join("a"), root.join("b"));
+    fs::create_dir(&a).unwrap();
+    fs::write(
+        a.join("flake.nix"),
+        format!(
+            r#"{{
+  inputs.nixpkgs.url = "path:{nixpkgs}";
+  inputs.app.url = "git+file://{publisher}?ref=refs/provable/channel/main";
+  outputs = {{ self, nixpkgs, app }}:
+    let pkgs = nixpkgs.legacyPackages.{system:?}; in {{
+      homeConfigurations.me.activationPackage = pkgs.writeTextFile {{
+        name = "generation";
+        destination = "/activate";
+        executable = true;
+        text = ''
+          #!/bin/sh
+          cat ${{app.packages.{system:?}.app}}/greeting > "$HOME/activated"
+        '';
+      }};
+    }};
+}}
+"#,
+            publisher = publisher.display()
+        ),
+    )
+    .unwrap();
+    let identity = ["-c", "user.name=someone", "-c", "user.email=someone@example.invalid"];
+    let git = |dir: &Path, args: &[&str]| run_in(dir, "git", &[&identity[..], args].concat()).trim().to_owned();
+    git(&a, &["init", "-q", "-b", "main"]);
+    git(&a, &["add", "-A"]);
+    run_in(
+        &a,
+        "nix",
+        &["--extra-experimental-features", "nix-command flakes", "flake", "lock"],
+    );
+    git(&a, &["add", "-A"]);
+    git(&a, &["commit", "-qm", "a configuration"]);
+    git(&a, &["remote", "add", "origin", remote.to_str().unwrap()]);
+    git(&a, &["push", "-q", "origin", "main"]);
+    git(&root, &["clone", "-q", remote.to_str().unwrap(), "b"]);
+
+    let program = |flake: &Path| {
+        let expression = format!(
+            r#"let pkgs = import {nixpkgs} {{ system = {system:?}; }}; in
+               import {helpers}/follower.nix {{ inherit pkgs; lib = pkgs.lib; }} {{
+                 name = "app"; flake = "{flake}"; homeConfiguration = "me"; repository = "{publisher}";
+                 remote = "origin";
+               }}"#,
+            helpers = helpers.display(),
+            flake = flake.display(),
+            publisher = publisher.display()
+        );
+        let built = run_in(
+            &root,
+            "nix",
+            &[
+                "--extra-experimental-features",
+                "nix-command flakes",
+                "build",
+                "--impure",
+                "--no-link",
+                "--print-out-paths",
+                "--expr",
+                &expression,
+            ],
+        );
+        Path::new(built.trim()).join("bin/provable-follow-app")
+    };
+    let (follow_a, follow_b) = (program(&a), program(&b));
+    let (home_a, home_b) = (root.join("home_a"), root.join("home_b"));
+    fs::create_dir(&home_a).unwrap();
+    fs::create_dir(&home_b).unwrap();
+    let follow = |program: &Path, home: &Path| {
+        let output = std::process::Command::new(program)
+            .env("HOME", home)
+            .env("GIT_AUTHOR_NAME", "follower")
+            .env("GIT_AUTHOR_EMAIL", "follower@example.invalid")
+            .env("GIT_COMMITTER_NAME", "follower")
+            .env("GIT_COMMITTER_EMAIL", "follower@example.invalid")
+            .output()
+            .unwrap();
+        let said = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(output.status.success(), "{said}");
+        said
+    };
+    let activated = |home: &Path| fs::read_to_string(home.join("activated")).unwrap_or_default();
+    let says = |said: &str| format!("{said} {}", std::process::id());
+    let head = |dir: &Path| git(dir, &["rev-parse", "HEAD"]);
+    let on_remote = || git(&remote, &["rev-parse", "main"]);
+    let moves = |dir: &Path| {
+        git(dir, &["log", "--format=%s"])
+            .lines()
+            .filter(|subject| subject.starts_with("Follow app"))
+            .count()
+    };
+
+    // The channel moves; machine A follows, and its lock move reaches the remote.
+    follow(&follow_a, &home_a);
+    offer("second");
+    let said = follow(&follow_a, &home_a);
+    assert!(said.contains("moving app to"), "{said}");
+    assert_eq!(activated(&home_a), says("second"));
+    assert_eq!((moves(&a), on_remote()), (1, head(&a)));
+
+    // Machine B takes that move from the remote: no commit of its own, and it switches.
+    let said = follow(&follow_b, &home_b);
+    assert!(
+        said.contains("brought main up to origin's") && !said.contains("moving"),
+        "{said}"
+    );
+    assert_eq!(activated(&home_b), says("second"));
+    assert_eq!((head(&b), moves(&b)), (head(&a), 1));
+    assert_eq!(follow(&follow_b, &home_b), "");
+
+    // A person changes the configuration and pushes it: each machine switches to it,
+    // though no channel moved.
+    fs::write(a.join("note"), "by hand\n").unwrap();
+    git(&a, &["add", "note"]);
+    git(&a, &["commit", "-qm", "by hand"]);
+    git(&a, &["push", "-q", "origin", "main"]);
+    let said = follow(&follow_b, &home_b);
+    assert!(
+        said.contains("brought main up to") && said.contains("switching to"),
+        "{said}"
+    );
+    assert_eq!(head(&b), head(&a));
+    assert!(follow(&follow_a, &home_a).contains("switching to"));
+    assert_eq!(follow(&follow_a, &home_a), "");
+
+    // Both move at once: as A pushes its lock move, B has pushed its own first. A takes
+    // B's branch and finds the lock where it would put it: one move in the history, not two.
+    offer("third");
+    let hook = a.join(".git/hooks/pre-push");
+    fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    fs::write(
+        &hook,
+        format!(
+            "#!/bin/sh\nif [ ! -e {mark} ]; then\n  touch {mark}\n  HOME={home} {program} > {log} 2>&1\nfi\n",
+            mark = root.join("raced").display(),
+            home = home_b.display(),
+            program = follow_b.display(),
+            log = root.join("b.log").display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let said = follow(&follow_a, &home_a);
+    assert!(
+        said.contains("origin moved first; taking its main and moving again"),
+        "{said}"
+    );
+    assert!(
+        root.join("raced").exists(),
+        "{}",
+        fs::read_to_string(root.join("b.log")).unwrap_or_default()
+    );
+    assert_eq!((activated(&home_a), activated(&home_b)), (says("third"), says("third")));
+    assert_eq!((head(&a), head(&b)), (on_remote(), on_remote()));
+    assert_eq!((moves(&a), moves(&b)), (2, 2));
+    assert_eq!(git(&a, &["status", "--porcelain"]), "");
+    fs::remove_file(&hook).unwrap();
+
+    // A commit a person made here and has not pushed is theirs to push: the lock move after
+    // it is made and switched to, and stays here.
+    fs::write(a.join("note"), "not pushed\n").unwrap();
+    git(&a, &["commit", "-qam", "not pushed"]);
+    let before = on_remote();
+    offer("fourth");
+    let said = follow(&follow_a, &home_a);
+    assert!(
+        said.contains("has commits origin has not; the lock move is not pushed"),
+        "{said}"
+    );
+    assert_eq!(activated(&home_a), says("fourth"));
+    assert_eq!(on_remote(), before);
+
+    fs::remove_dir_all(cache.path().join("roots")).unwrap();
+    for path in stored {
+        let _ = NixCli.delete(&path);
+    }
+}
+
 /// Real Nix: a follower fetches a build entry its channel offers from the binary cache the
 /// record names when the path is not in the store. Here the cache's key is not one this
 /// machine's Nix trusts, as on a machine not set up for it: the follower says so and moves

@@ -1057,9 +1057,11 @@ refused. Not built: a check's outputs are not pushed to a binary cache, so an of
 them installs only where the check ran. A NixOS machine follows with its own configuration (`nixosModules.follow`): the follower
 and the deployments run as one user in that user's systemd units, and that user may run one
 command as root, which switches to a system Nix already built. It has followed a real
-channel move on one machine. Not built: two machines that follow into one configuration
-repository each commit their lock moves in their own checkout, and nothing brings those
-together. Also not built: deployments across machines, and going back when a deployment does not
+channel move on one machine. Several machines may follow into one configuration: with a
+remote named for the configuration's checkout, a follower takes the remote's branch
+forward before it moves a lock, pushes its lock move, redoes it on top when another
+machine pushed first, and switches when another's move arrives. It never rewrites or
+pushes what a person committed. Also not built: deployments across machines, and going back when a deployment does not
 qualify.
 
 ## Per-crate builds (crane): how provable leaves room

@@ -94,7 +94,7 @@ let
     follower {
       inherit name;
       flake = cfg.flake.path;
-      inherit (cfg.flake) branch homeConfiguration;
+      inherit (cfg.flake) branch homeConfiguration remote;
       inherit (follow)
         repository
         target
@@ -121,6 +121,11 @@ in
         type = lib.types.str;
         default = "main";
         description = "Follow only while that checkout is on this branch.";
+      };
+      remote = lib.mkOption {
+        type = lib.types.nullOr lib.types.str;
+        default = null;
+        description = "A Git remote of that checkout, by name or URL, shared by every machine that follows into this configuration. The follower brings the branch up to it (forward only) before a move, pushes its lock moves to it, and switches when another machine's move arrives; it then also runs every `interval` seconds. `null`: lock moves stay in this checkout.";
       };
       homeConfiguration = lib.mkOption {
         type = lib.types.str;
@@ -159,7 +164,8 @@ in
             ${if follow.repository != null then "WatchPaths" else null} = [
               (watched follow)
             ];
-            ${if follow.repository == null then "StartInterval" else null} = follow.interval;
+            ${if follow.repository == null || cfg.flake.remote != null then "StartInterval" else null} =
+              follow.interval;
             RunAtLoad = true;
             ProcessType = "Background";
             StandardOutPath = "${config.home.homeDirectory}/Library/Logs/provable-follow-${name}.log";
