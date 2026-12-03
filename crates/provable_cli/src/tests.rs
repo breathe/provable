@@ -7065,9 +7065,141 @@ fn real_nix_two_machines_follow_into_one_configuration() {
     assert_eq!(activated(&home_a), says("fourth"));
     assert_eq!(on_remote(), before);
 
+    // As the machine's one follower runs it: `--together` follows up to the switch and leaves
+    // what it would switch for; `--switch` then switches, and records it for the channel.
+    offer("fifth");
+    let shared = root.join("shared");
+    fs::create_dir(&shared).unwrap();
+    let with = |word: &str| {
+        let output = std::process::Command::new(&follow_a)
+            .args([word, shared.to_str().unwrap()])
+            .env("HOME", &home_a)
+            .env("GIT_AUTHOR_NAME", "follower")
+            .env("GIT_AUTHOR_EMAIL", "follower@example.invalid")
+            .env("GIT_COMMITTER_NAME", "follower")
+            .env("GIT_COMMITTER_EMAIL", "follower@example.invalid")
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8_lossy(&output.stdout).into_owned()
+    };
+    let recorded = || fs::read_to_string(home_a.join(".local/state/provable-follow/app")).unwrap();
+    let before = recorded();
+    let said = with("--together");
+    assert!(
+        said.contains("moving app to") && !said.contains("switching to"),
+        "{said}"
+    );
+    assert_eq!(activated(&home_a), says("fourth"));
+    assert_eq!(recorded(), before);
+    let waiting = fs::read_to_string(shared.join("next/app")).unwrap();
+    assert!(shared.join("upstream").exists());
+    let said = with("--switch");
+    assert!(said.contains("switching to") && said.contains("done"), "{said}");
+    assert_eq!(activated(&home_a), says("fifth"));
+    assert_eq!(recorded(), waiting);
+
     fs::remove_dir_all(cache.path().join("roots")).unwrap();
     for path in stored {
         let _ = NixCli.delete(&path);
+    }
+}
+
+/// Real Nix: the machine's one follower runs every channel's program up to the switch, under
+/// one lock, and then switches once if any of them came to one. A program that fails does
+/// not hold the others back; nothing to switch for is no switch; and a switch that fails is
+/// said for each channel that waited on it.
+#[test]
+fn real_nix_the_one_follower_switches_once_for_every_channel() {
+    let nixpkgs = std::env::var("PROVABLE_TEST_NIXPKGS")
+        .expect("PROVABLE_TEST_NIXPKGS names a nixpkgs source; the development shell sets it");
+    let helpers = Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("Cargo and nextest set it when a test runs"))
+        .join("../../nix")
+        .canonicalize()
+        .unwrap();
+    let system = NixCli.system().unwrap();
+    let here = tempfile::tempdir().unwrap();
+    let dir = here.path().canonicalize().unwrap();
+    let calls = dir.join("calls");
+    // A channel's program, stood in for: it says how it was called, and with `--together`
+    // leaves what `comes` says: a commit to switch for, nothing, or a failure.
+    let program = |name: &str, comes: &str| {
+        let file = dir.join(name);
+        let body = match comes {
+            "fails" => "exit 3".to_owned(),
+            "nothing" => "exit 0".to_owned(),
+            commit => format!("mkdir -p \"$2/next\"; echo {commit} > \"$2/next/{name}\""),
+        };
+        fs::write(
+            &file,
+            format!(
+                "#!/bin/sh\necho \"{name} $1\" >> {calls}\nif [ \"$1\" = --switch ]; then\n  ls \"$2/next\" | tr '\\n' ' ' >> {calls}; echo >> {calls}\n  exit \"$(cat {dir}/switch 2> /dev/null || echo 0)\"\nfi\n{body}\n",
+                calls = calls.display(),
+                dir = dir.display()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&file, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        format!("{{ name = \"{name}\"; program = \"{}\"; }}", file.display())
+    };
+    let built = |programs: &[String]| {
+        let expression = format!(
+            "let pkgs = import {nixpkgs} {{ system = {system:?}; }}; in
+             import {}/follow_all.nix {{ inherit pkgs; lib = pkgs.lib; }} {{ programs = [ {} ]; }}",
+            helpers.display(),
+            programs.join(" ")
+        );
+        let out = run_in(
+            &dir,
+            "nix",
+            &[
+                "--extra-experimental-features",
+                "nix-command flakes",
+                "build",
+                "--impure",
+                "--no-link",
+                "--print-out-paths",
+                "--expr",
+                &expression,
+            ],
+        );
+        Path::new(out.trim()).join("bin/provable-follow")
+    };
+    let home = dir.join("home");
+    fs::create_dir(&home).unwrap();
+    let run = |follower: &Path| {
+        let _ = fs::remove_file(&calls);
+        let status = std::process::Command::new(follower)
+            .env("HOME", &home)
+            .status()
+            .unwrap();
+        (status.success(), fs::read_to_string(&calls).unwrap_or_default())
+    };
+
+    // Three channels: one fails, two come to a switch. Each is run, then one switch, by the
+    // first channel's program, for both that wait on it.
+    let all = built(&[program("app", "c1"), program("broken", "fails"), program("tool", "c2")]);
+    let (ok, called) = run(&all);
+    assert!(ok);
+    assert_eq!(
+        called,
+        "app --together\nbroken --together\ntool --together\napp --switch\napp tool \n"
+    );
+    // The folder they shared is gone, and the machine's lock is there.
+    assert!(home.join(".local/state/provable-follow/lock").exists());
+
+    // Nothing to switch for: no switch.
+    let quiet = built(&[program("app", "nothing"), program("tool", "nothing")]);
+    assert_eq!(run(&quiet), (true, "app --together\ntool --together\n".to_owned()));
+
+    // A switch that fails is said for each channel that waited on it.
+    fs::write(dir.join("switch"), "1").unwrap();
+    let failing = built(&[program("app", "c1"), program("tool", "c2")]);
+    let (ok, _) = run(&failing);
+    assert!(!ok);
+    for name in ["app", "tool"] {
+        let refused = fs::read_to_string(home.join(format!(".local/state/provable-follow/{name}.refused"))).unwrap();
+        assert!(refused.contains("the switch failed"), "{refused}");
     }
 }
 
@@ -7323,6 +7455,7 @@ in {{
         serde_json::json!([
             "provable-switch",
             "provable-deploy-want",
+            "provable-follow",
             "provable-follow-app",
             "provable-follow-far",
             "provable-deploy-app"
@@ -7332,33 +7465,28 @@ in {{
     // Each unit is the one user's, and starts its program through the current system.
     let services = &declared["services"];
     for (name, start) in [
-        ("provable-follow-app", format!("{bin}/provable-follow-app")),
-        ("provable-follow-far", format!("{bin}/provable-follow-far")),
+        ("provable-follow", format!("{bin}/provable-follow")),
         ("provable-deploy-app", format!("{bin}/provable-deploy-app run --agent")),
         ("provable-deploy-want", format!("{bin}/provable-deploy-want")),
     ] {
         assert_eq!(services[name]["start"], start, "{name}");
         assert_eq!(services[name]["condition"], "me", "{name}");
     }
-    assert_eq!(services.as_object().unwrap().len(), 4, "{services:#}");
+    assert_eq!(services.as_object().unwrap().len(), 3, "{services:#}");
     // A channel published on this machine is followed when its ref's folder changes; one
     // published elsewhere is asked for on its interval.
     assert_eq!(
-        declared["paths"]["provable-follow-app"]["path"],
-        serde_json::json!({ "PathChanged": "/home/me/app/.git/refs/provable/channel" })
+        declared["paths"]["provable-follow"]["path"],
+        serde_json::json!({ "PathChanged": ["/home/me/app/.git/refs/provable/channel"] })
     );
-    assert!(declared["paths"].get("provable-follow-far").is_none());
+    // The one follower also runs once the user's manager has started and on the smallest
+    // interval any channel names, by a timer: no follower or deployment is part of the
+    // user's default target, which a switch waits for.
     assert_eq!(
-        declared["timers"]["provable-follow-far"]["timer"],
-        serde_json::json!({ "OnStartupSec": 5, "OnUnitActiveSec": 600 })
+        declared["timers"]["provable-follow"]["timer"],
+        serde_json::json!({ "OnStartupSec": 5, "OnUnitActiveSec": 30 })
     );
-    // Each also runs once the user's manager has started, by a timer: no follower or
-    // deployment is part of the user's default target, which a switch waits for.
-    assert_eq!(
-        declared["timers"]["provable-follow-app"]["timer"],
-        serde_json::json!({ "OnStartupSec": 5 })
-    );
-    for name in ["provable-follow-app", "provable-follow-far", "provable-deploy-app"] {
+    for name in ["provable-follow", "provable-deploy-app"] {
         assert_eq!(services[name]["wantedBy"], serde_json::json!([]), "{name}");
         assert_eq!(
             declared["timers"][name]["wantedBy"],
@@ -7531,32 +7659,30 @@ in {{
         ],
     );
     let declared: serde_json::Value = serde_json::from_str(&json).unwrap();
-    let agent = &declared["agents"]["provable-follow-app"];
+    // One follower for the machine, over every channel: started when any repository's ref
+    // folder changes (the qualified ref's, for one that follows what a deployment proved),
+    // and on the smallest interval any channel names; a channel published elsewhere has no
+    // folder to watch.
+    let agent = &declared["agents"]["provable-follow"];
     assert_eq!(
         agent["ProgramArguments"],
-        serde_json::json!(["/home/me/.nix-profile/bin/provable-follow-app"])
+        serde_json::json!(["/home/me/.nix-profile/bin/provable-follow"])
     );
     assert_eq!(
         agent["WatchPaths"],
-        serde_json::json!(["/publisher/.git/refs/provable/channel"])
+        serde_json::json!([
+            "/publisher/.git/refs/provable/channel",
+            "/publisher/.git/refs/provable/qualified/main",
+            "/other/.git/refs/provable/channel"
+        ])
     );
     assert_eq!(agent["RunAtLoad"], true);
-    assert_eq!(
-        declared["agents"]["provable-follow-tool"]["WatchPaths"],
-        serde_json::json!(["/other/.git/refs/provable/channel"])
-    );
-    // One that follows what a deployment qualified watches that ref's folder.
-    assert_eq!(
-        declared["agents"]["provable-follow-ring"]["WatchPaths"],
-        serde_json::json!(["/publisher/.git/refs/provable/qualified/main"])
-    );
-    // A channel with no repository on this machine is asked for on an interval.
-    let far = &declared["agents"]["provable-follow-far"];
-    assert_eq!(far["StartInterval"], 600);
-    assert!(far.get("WatchPaths").is_none() && agent.get("StartInterval").is_none());
+    assert_eq!(agent["StartInterval"], 30);
+    assert!(declared["agents"].get("provable-follow-app").is_none());
     assert_eq!(
         declared["programs"],
         serde_json::json!([
+            "provable-follow",
             "provable-follow-app",
             "provable-follow-far",
             "provable-follow-ring",
@@ -7638,7 +7764,7 @@ fn real_nix_the_follow_module_evaluates_in_home_manager() {
       provable.follow.app.deploy = {{ path = "/nix/store/x-app"; channel = {{ commit = "c0ffee"; }}; command = "/bin/install-app"; }};
     }} ];
   }};
-  agent = home.config.launchd.agents.provable-follow-app;
+  agent = home.config.launchd.agents.provable-follow;
   deployAgent = home.config.launchd.agents.provable-deploy-app;
 in {{
   generation = home.activationPackage.drvPath;
@@ -7676,7 +7802,7 @@ in {{
     );
     assert_eq!(
         home["programs"],
-        serde_json::json!(["provable-follow-app", "provable-deploy-app"])
+        serde_json::json!(["provable-follow", "provable-follow-app", "provable-deploy-app"])
     );
     assert_eq!(
         home["deployArguments"],
@@ -7684,7 +7810,7 @@ in {{
     );
     assert_eq!(
         home["ProgramArguments"],
-        serde_json::json!(["/Users/me/.nix-profile/bin/provable-follow-app"])
+        serde_json::json!(["/Users/me/.nix-profile/bin/provable-follow"])
     );
     assert_eq!(
         home["WatchPaths"],

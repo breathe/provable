@@ -31,8 +31,8 @@ lib.mkOption {
           };
           interval = lib.mkOption {
             type = lib.types.ints.positive;
-            default = 300;
-            description = "Seconds between looks at the input's source, when no `repository` is given.";
+            default = 30;
+            description = "Seconds between runs of the machine's follower, which asks every followed channel and the configuration's remote; the smallest any channel names is used.";
           };
           target = lib.mkOption {
             type = lib.types.str;

@@ -71,10 +71,26 @@ pkgs.writeShellScriptBin "provable-follow-${name}" ''
     }
     state="$HOME/.local/state/provable-follow"
     mkdir -p "$state"
+    # Run alone, it follows its channel and switches. Run by the machine's one follower
+    # (`follow_all.nix`) with every other channel's program, it is told a folder they share
+    # for the run: `--together DIR` follows up to the switch and leaves there what it would
+    # switch for, and `--switch DIR`, once for them all, switches.
+    together=""
+    switch_only=""
+    case "''${1:-}" in
+      --together) together=$2 ;;
+      --switch)
+        together=$2
+        switch_only=yes
+        ;;
+    esac
     # One follower at a time on this machine: two channels that move together take turns, so
     # neither reads a lock file the other is moving nor switches under the other's switch.
-    exec 9>"$state/lock"
-    flock 9
+    # The machine's one follower holds the lock for the programs it runs.
+    if [[ -z "$together" ]]; then
+      exec 9>"$state/lock"
+      flock 9
+    fi
     say() { echo "$(date '+%F %T') provable-follow-${name}: $*"; }
     # Why it would not follow, or failed to, for `provable deploy wait`; gone once it follows.
     refuse() {
@@ -94,6 +110,32 @@ pkgs.writeShellScriptBin "provable-follow-${name}" ''
     export AWS_CONFIG_FILE=/dev/null AWS_SHARED_CREDENTIALS_FILE=/dev/null AWS_EC2_METADATA_DISABLED=true
     cache_key=${lib.escapeShellArg (if cacheKeyFile == null then "" else cacheKeyFile)}
 
+    # Switch to the committed configuration, never the working tree, and say so for every
+    # channel that was followed up to it.
+    switch_to_head() {
+      local commit generation next
+      commit=$(git rev-parse HEAD)
+      say "switching to $commit"
+      generation=$(nix build --no-link --print-out-paths "git+file://$flake?rev=$commit#$attribute")
+      # Without the lock's descriptor: whatever the activation leaves running must not hold it.
+      ${
+        if activate == null then
+          ''"$generation/activate"''
+        else
+          "${lib.escapeShellArgs activate} \"$generation\""
+      } 9>&-
+      ${lib.optionalString (afterwards != null) ''
+        if [[ -x ${lib.escapeShellArg afterwards} ]]; then ${lib.escapeShellArg afterwards} 9>&-; fi
+      ''}
+      echo "$commit" > "$state/switched.configuration"
+      if [[ -n "$together" ]]; then
+        for next in "$together"/next/*; do
+          if [[ -e "$next" ]]; then cp "$next" "$state/$(basename "$next")"; fi
+        done
+        say "done"
+      fi
+    }
+
     # The channel's commit now; nothing to do without one, or when it is the one last
     # switched to.
     cd "$flake"
@@ -103,7 +145,15 @@ pkgs.writeShellScriptBin "provable-follow-${name}" ''
     # change.
     remote=${lib.escapeShellArg (if remote == null then "" else remote)}
     upstream=""
-    if [[ -n "$remote" && "$(git branch --show-current)" == "$branch" ]]; then
+    # What the remote's branch is, for the programs of one run: asked once between them.
+    remember() { if [[ -n "$together" ]]; then echo "$upstream" > "$together/upstream"; fi; }
+    if [[ -n "$switch_only" ]]; then
+      switch_to_head
+      exit 0
+    fi
+    if [[ -n "$together" && -e "$together/upstream" ]]; then
+      upstream=$(cat "$together/upstream")
+    elif [[ -n "$remote" && "$(git branch --show-current)" == "$branch" ]]; then
       if git fetch --quiet "$remote" "$branch" 2> /dev/null; then
         upstream=$(git rev-parse FETCH_HEAD)
         if [[ "$(git rev-parse HEAD)" != "$upstream" ]] && git merge-base --is-ancestor HEAD "$upstream"; then
@@ -115,6 +165,7 @@ pkgs.writeShellScriptBin "provable-follow-${name}" ''
       else
         say "$remote could not be fetched; following without it"
       fi
+      remember
     fi
     # The configuration itself moved when what the remote has is not what was last switched
     # to here: another machine's move is switched to as this one's own is.
@@ -243,6 +294,7 @@ pkgs.writeShellScriptBin "provable-follow-${name}" ''
       fi
       if git push --quiet "$remote" "HEAD:refs/heads/$branch" 2> /dev/null; then
         upstream=$(git rev-parse HEAD)
+        remember
         break
       fi
       # Refused: another machine pushed first. Its branch is taken and the lock moved again
@@ -261,24 +313,16 @@ pkgs.writeShellScriptBin "provable-follow-${name}" ''
       fi
     done
 
-    # The committed configuration, never the working tree.
-    commit=$(git rev-parse HEAD)
-    say "switching to $commit"
-    generation=$(nix build --no-link --print-out-paths "git+file://$flake?rev=$commit#$attribute")
-    # Without the lock's descriptor: whatever the activation leaves running must not hold it.
-    ${
-      if activate == null then
-        ''"$generation/activate"''
-      else
-        "${lib.escapeShellArgs activate} \"$generation\""
-    } 9>&-
-    ${lib.optionalString (afterwards != null) ''
-      if [[ -x ${lib.escapeShellArg afterwards} ]]; then ${lib.escapeShellArg afterwards} 9>&-; fi
-    ''}
-    echo "$new" > "$state/${name}"
-    echo "$commit" > "$state/switched.configuration"
     # Kept where it was read, so the next move can be told to come after it.
     if [[ -z "$repository" ]]; then git -C "$holding" update-ref refs/provable/followed "$new"; fi
     rm -f "$state/${name}.refused"
+    if [[ -n "$together" ]]; then
+      # The switch is made once for every channel of the run.
+      mkdir -p "$together/next"
+      echo "$new" > "$together/next/${name}"
+      exit 0
+    fi
+    switch_to_head
+    echo "$new" > "$state/${name}"
     say "done"
 ''

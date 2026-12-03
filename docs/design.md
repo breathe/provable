@@ -157,7 +157,14 @@ caller the environment to start one with. Some tools read the home folder with n
 to move them (`ssh` not started by Git, curl's `~/.netrc`): only another home folder keeps
 those from a child, and the table says so. provable's
 own `nix` calls take away only the S3 family's: Nix fetches a flake's inputs with the
-caller's Git and SSH credentials, which is the ambient credential that remains.
+caller's Git and SSH credentials, which is the ambient credential that remains. To come
+back to once hardware keys and sealed secrets are in use: the lock file lists every input
+and how it is fetched, so the hosts that need a credential can be derived; the catalogue
+would name an authority for each, provable would start Nix without the caller's Git and
+SSH and with that authority alone, refuse a fetch that needs one it was not given, and
+record which was used. It matters only when an input must be fetched: one already in the
+store needs none. A key the hardware holds reaches SSH only through an agent serving that
+one key, which is not written.
 
 ### Routes
 
@@ -1069,8 +1076,15 @@ is the advance, and the Nix store holds what is offered.
   for the consumer's side on macOS: an agent watches the repository's channel folder, and
   on a move updates the consumer flake's input, commits its lock file, and activates the
   committed configuration, never the working tree. It leaves a consumer alone whose
-  checkout is on another branch or whose lock file or index has changes of its own. One
-  follower runs at a time on a machine, so channels that move together take turns.
+  checkout is on another branch or whose lock file or index has changes of its own. A
+  machine has one follower for all its channels: each run asks every channel and the
+  configuration's remote, moves every lock that needs it, and switches once. It runs on
+  what is cheap to notice (a local ref's folder changing) and otherwise on a short
+  interval, since asking a remote what a ref names costs a fraction of a second and
+  following a channel never fetches the publisher's source: a channel's commits hold two
+  small files and descend only from each other. Not built: being told to look (a publisher
+  or another follower starting it over the network when it pushes), which would make the
+  interval a fallback.
 - **Deployed.** Following moves the configuration; a deployment converges the places it
   runs (an application folder, a set of phones) to what the configuration wants. This is
   the first, machine-local slice of Deploy (`provable-promote`, Planned): one machine, its

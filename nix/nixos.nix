@@ -41,6 +41,13 @@ let
       "${follow.repository}/.git/refs/provable/channel"
     else
       "${follow.repository}/.git/refs/provable/qualified/${follow.target}";
+  # The machine's one follower, over each channel's program in the current system.
+  all = import ./follow_all.nix { inherit pkgs lib; } {
+    programs = lib.mapAttrsToList (name: _: {
+      inherit name;
+      program = "${current}/provable-follow-${name}";
+    }) cfg.follow;
+  };
   program =
     name: follow:
     follower {
@@ -53,7 +60,7 @@ let
         "${current}/provable-switch"
       ];
       afterwards = "${current}/provable-deploy-want";
-      log = "journalctl --user --unit provable-follow-${name}";
+      log = "journalctl --user --unit provable-follow";
       inherit (follow)
         repository
         target
@@ -162,6 +169,7 @@ in
     environment.systemPackages = [
       switch
       want
+      all
     ]
     ++ lib.mapAttrsToList program cfg.follow
     ++ lib.mapAttrsToList deployProgram deployments;
@@ -184,57 +192,53 @@ in
     # deployments are started by their timers and path units only, never as part of the
     # user's `default.target`: a switch waits for that target to be reached again, and a
     # follower that the target waited for would wait for its own switch.
-    systemd.user.services =
-      lib.mapAttrs' (
-        name: _:
-        lib.nameValuePair "provable-follow-${name}" (
-          unit
-          // {
-            description = "Follow the provable channel ${name}";
-            serviceConfig = {
-              Type = "oneshot";
-              ExecStart = "${current}/provable-follow-${name}";
-            };
-          }
-        )
-      ) cfg.follow
-      // lib.mapAttrs' (
-        name: _:
-        lib.nameValuePair "provable-deploy-${name}" (
-          unit
-          // {
-            description = "Deploy what the provable channel ${name} offers";
-            # It starts again for as long as the deployment is pending, and paces itself.
-            unitConfig = unit.unitConfig // {
-              StartLimitIntervalSec = 0;
-            };
-            serviceConfig = {
-              Type = "oneshot";
-              ExecStart = "${current}/provable-deploy-${name} run --agent";
-            };
-          }
-        )
-      ) deployments
-      // lib.optionalAttrs (deployments != { }) {
-        provable-deploy-want = unit // {
-          description = "Record what this configuration's provable deployments want";
-          wantedBy = [ "default.target" ];
-          serviceConfig = {
-            Type = "oneshot";
-            ExecStart = "${current}/provable-deploy-want";
-          };
+    systemd.user.services = {
+      provable-follow = unit // {
+        description = "Follow the provable channels of this configuration";
+        serviceConfig = {
+          Type = "oneshot";
+          ExecStart = "${current}/provable-follow";
         };
       };
+    }
+    // lib.mapAttrs' (
+      name: _:
+      lib.nameValuePair "provable-deploy-${name}" (
+        unit
+        // {
+          description = "Deploy what the provable channel ${name} offers";
+          # It starts again for as long as the deployment is pending, and paces itself.
+          unitConfig = unit.unitConfig // {
+            StartLimitIntervalSec = 0;
+          };
+          serviceConfig = {
+            Type = "oneshot";
+            ExecStart = "${current}/provable-deploy-${name} run --agent";
+          };
+        }
+      )
+    ) deployments
+    // lib.optionalAttrs (deployments != { }) {
+      provable-deploy-want = unit // {
+        description = "Record what this configuration's provable deployments want";
+        wantedBy = [ "default.target" ];
+        serviceConfig = {
+          Type = "oneshot";
+          ExecStart = "${current}/provable-deploy-want";
+        };
+      };
+    };
 
     systemd.user.paths =
-      lib.mapAttrs' (
-        name: follow:
-        lib.nameValuePair "provable-follow-${name}" {
+      lib.optionalAttrs (lib.any (follow: follow.repository != null) (lib.attrValues cfg.follow)) {
+        provable-follow = {
           unitConfig.ConditionUser = cfg.user;
           wantedBy = [ "default.target" ];
-          pathConfig.PathChanged = watched follow;
-        }
-      ) (lib.filterAttrs (_: follow: follow.repository != null) cfg.follow)
+          pathConfig.PathChanged = lib.unique (
+            map watched (lib.filter (follow: follow.repository != null) (lib.attrValues cfg.follow))
+          );
+        };
+      }
       // lib.mapAttrs' (
         name: _:
         lib.nameValuePair "provable-deploy-${name}" {
@@ -244,33 +248,31 @@ in
         }
       ) deployments;
 
-    systemd.user.timers =
-      lib.mapAttrs' (
-        name: follow:
-        lib.nameValuePair "provable-follow-${name}" {
-          unitConfig.ConditionUser = cfg.user;
-          wantedBy = [ "default.target" ];
-          timerConfig = {
-            OnStartupSec = 5;
-          }
-          // lib.optionalAttrs (follow.repository == null || cfg.flake.remote != null) {
-            OnUnitActiveSec = follow.interval;
-          };
+    systemd.user.timers = {
+      provable-follow = {
+        unitConfig.ConditionUser = cfg.user;
+        wantedBy = [ "default.target" ];
+        timerConfig = {
+          OnStartupSec = 5;
+          OnUnitActiveSec = lib.foldl' lib.min 86400 (
+            lib.mapAttrsToList (_: follow: follow.interval) cfg.follow
+          );
+        };
+      };
+    }
+    // lib.mapAttrs' (
+      name: follow:
+      lib.nameValuePair "provable-deploy-${name}" {
+        unitConfig.ConditionUser = cfg.user;
+        wantedBy = [ "default.target" ];
+        timerConfig = {
+          OnStartupSec = 5;
         }
-      ) cfg.follow
-      // lib.mapAttrs' (
-        name: follow:
-        lib.nameValuePair "provable-deploy-${name}" {
-          unitConfig.ConditionUser = cfg.user;
-          wantedBy = [ "default.target" ];
-          timerConfig = {
-            OnStartupSec = 5;
-          }
-          // lib.optionalAttrs (follow.deploy.verify != null) {
-            OnUnitActiveSec = follow.deploy.verifyInterval;
-          };
-        }
-      ) deployments;
+        // lib.optionalAttrs (follow.deploy.verify != null) {
+          OnUnitActiveSec = follow.deploy.verifyInterval;
+        };
+      }
+    ) deployments;
 
     # The watched folder exists before the first publish, so there is something to watch.
     systemd.user.tmpfiles.users.${cfg.user}.rules = lib.mapAttrsToList (

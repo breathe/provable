@@ -414,7 +414,7 @@ channel, and a command that puts it into place everywhere it runs (its places), 
 | `provable.flake.remote` | `null` | A Git remote of the checkout, by name or URL, shared by every machine that follows into this configuration. The follower brings the branch up to it before a move, pushes its lock moves to it, and switches when another machine's move arrives (see the program, below); every follower then also runs each `interval` seconds. `null`: lock moves stay in this checkout. |
 | `provable.flake.homeConfiguration` | | The name under `homeConfigurations` to activate. |
 | `provable.follow.<name>.repository` | `null` | The repository on this machine whose gate publishes the channel: its main checkout, not a worktree. A move of its channel starts the follower at once. `null`: the channel is published elsewhere, and the follower asks the input's source instead. A deployment without one cannot publish what it qualifies, and its `wait --commit` knows only the commit itself. |
-| `provable.follow.<name>.interval` | `300` | Seconds between runs of the follower when there is no `repository`. |
+| `provable.follow.<name>.interval` | `30` | Seconds between runs of the machine's follower; the smallest any channel names is used. A run that finds nothing new asks each remote what one ref names and does nothing. |
 | `provable.follow.<name>.cacheKeyFile` | `null` | The file holding this machine's key to the binary cache that offered builds are fetched from: a shared credentials file, mode 600. The follower gives it to that one `nix copy` and uses nothing else the user has for an object store. `null`: the cache is asked with no credentials. |
 | `provable.follow.<name>.signedBy` | `[ ]` | SSH public keys, one of which must have signed the channel's commit for it to be followed (`git verify-commit` with only these as allowed signers). Empty: any commit the ref names is followed. |
 | `provable.follow.<name>.qualifiedBy` | `null` | A deployment's name: follow `refs/provable/qualified/<target>/<deployment>` (which the input then names) rather than the target's channel, so only what that deployment proved arrives here. `signedBy` is then that deployment's key. |
@@ -422,10 +422,17 @@ channel, and a command that puts it into place everywhere it runs (its places), 
 | `provable.follow.<name>.input` | `<name>` | The flake input that names the channel: `git+file://<repository>?ref=refs/provable/channel/<target>`, or the same ref wherever the gate pushes it (`channelRemote`), for example `git+https://host/owner/repository?ref=…`. A private remote needs credentials for the follower's question and Nix's fetch: an SSH key with a `git+ssh://` input, or for `git+https://` a Git credential helper or Nix's `access-tokens`. |
 | `provable.follow.<name>.deploy` | `null` | A deployment of what the channel offers (see Deployments, below). |
 
-For each followed channel it adds the program `provable-follow-<name>` to the profile and a
-launchd agent of the same name, which runs the program through the profile when the
-repository's `.git/refs/provable/channel` folder changes (without a `repository`, every
-`interval` seconds) and when the agent loads. The program (`nix/follower.nix`):
+For each followed channel it adds the program `provable-follow-<name>` to the profile, and
+for the machine one program, `provable-follow` (`nix/follow_all.nix`), with one launchd
+agent of that name. The agent runs when any followed repository's ref folder changes, when
+it loads, and every `interval` seconds (the smallest any channel names). `provable-follow`
+runs every channel's program up to its switch (`provable-follow-<name> --together DIR`, a
+folder they share for the run, in which the configuration's remote is asked once), then
+switches once if any came to a switch (`--switch DIR`): channels that move together, or a
+configuration that moved under all of them, cost one build and one switch. A channel that
+will not follow says so in its own refusal file and does not hold the others back. Run by
+itself, a channel's program follows that channel and switches. The program
+(`nix/follower.nix`):
 
 1. reads the channel's commit, from the repository's ref or, without a `repository`, by
    asking the source the lock file names for the input (`git ls-remote`); with none, or
@@ -470,8 +477,8 @@ With `provable.flake.remote`, several machines follow into one configuration:
   channel moved.
 
 It holds the lock `~/.local/state/provable-follow/lock` from before step 1 to its end, so
-one follower runs at a time on a machine and channels that move together are followed one
-after the other. It logs to `~/Library/Logs/provable-follow-<name>.log`. For a NixOS machine, see
+one follower runs at a time on a machine; `provable-follow` holds it for the programs it
+runs. It logs to `~/Library/Logs/provable-follow.log`. For a NixOS machine, see
 `nixosModules.follow`, below.
 
 macOS names a background item by the file its agent starts. Where home-manager has the
@@ -557,14 +564,14 @@ that a switch does not change the unit it runs under:
 
 | Unit | Starts | When |
 |---|---|---|
-| `provable-follow-<name>.service` | the follower (`nix/follower.nix`, as above) | a few seconds after the user's manager starts (`.timer`); when the repository's ref folder changes (`.path`, with a `repository`); every `interval` seconds (the timer, without one) |
+| `provable-follow.service` | `provable-follow`, the machine's one follower over every channel (as above) | a few seconds after the user's manager starts and every `interval` seconds (`.timer`); when a followed repository's ref folder changes (`.path`) |
 | `provable-deploy-<name>.service` | `provable-deploy-<name> run --agent` | a few seconds after the user's manager starts (`.timer`); while `~/.local/state/provable-deploy/<name>/pending` exists (`.path`); every `verifyInterval` seconds with a `verify` command (the timer) |
 | `provable-deploy-want.service` | `provable-deploy-want`: `provable deploy want` for each deployment | at login; the follower also runs it after each switch |
 
 The follower differs from the home-manager one in its last step only: it builds
 `nixosConfigurations.<name>.config.system.build.toplevel` of the checkout's committed HEAD,
 as the user, and runs `sudo provable-switch <built system>`. Its output is in the user's
-journal (`journalctl --user --unit provable-follow-<name>`).
+journal (`journalctl --user --unit provable-follow`).
 
 `provable-switch SYSTEM` (`nix/switch.nix`) is the one command the module lets the user run
 as root, without a password (a `sudo` rule naming that program alone). It takes the store
