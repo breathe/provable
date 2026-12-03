@@ -395,6 +395,10 @@ pub trait Nix {
         paths: &[String],
         with: Option<&Acquired>,
     ) -> Result<(), String>;
+    /// Add the signature of the secret key in `key` to `paths` and their closures as the
+    /// binary cache at `url` holds them: a path that was there before a push, from another
+    /// writer, is not written again by it and so has not that signature.
+    fn sign(&self, url: &str, key: &Path, paths: &[String], with: Option<&Acquired>) -> Result<(), String>;
     /// The public key of the secret key in `secret`, as `name:base64`.
     fn public_key(&self, secret: &Path) -> Result<String, String>;
 }
@@ -837,6 +841,14 @@ impl Nix for NixCli {
         let separator = if url.contains('?') { '&' } else { '?' };
         let to = format!("{url}{separator}secret-key={}", key.display());
         run(nix_to_cache(with).args(["copy", "--to", &to]).args(paths)).map(|_| ())
+    }
+
+    fn sign(&self, url: &str, key: &Path, paths: &[String], with: Option<&Acquired>) -> Result<(), String> {
+        run(nix_to_cache(with)
+            .args(["store", "sign", "--recursive", "--store", url, "--key-file"])
+            .arg(key)
+            .args(paths))
+        .map(|_| ())
     }
 
     fn public_key(&self, secret: &Path) -> Result<String, String> {

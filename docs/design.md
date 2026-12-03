@@ -875,7 +875,11 @@ believed to hold it, and a push to it is not skipped.
 Otherwise provable builds what is missing, pushes it with `nix copy`, which skips what the
 cache holds, and reads it back once: one batched query that every path of the closure is
 there with a signature that verifies against the cache's public key, named in the
-catalogue. That read-back is the evidence a push landed. Nothing repeats it: a later run
+catalogue. That read-back is the evidence a push landed. A cache
+several machines write to may already hold a path of the closure with another writer's
+signatures only, which a push skips; a read-back that fails is therefore followed by the
+key signing the closure where it lies and one more read-back, and the record says that
+happened. Nothing repeats it: a later run
 that finds the paths present has that as its evidence, and a deploy, which builds nothing,
 finds a missing path as a failed fetch.
 

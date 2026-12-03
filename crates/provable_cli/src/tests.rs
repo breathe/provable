@@ -31,6 +31,10 @@ struct FakeNix {
     /// The fake binary cache: the paths it holds, and whether their signatures verify.
     cached: RefCell<std::collections::BTreeSet<String>>,
     signatures_verify: std::cell::Cell<bool>,
+    /// What was signed where the cache holds it, and whether that makes signatures verify:
+    /// it does when they failed for lack of this key's signature, not for another reason.
+    signed: RefCell<Vec<String>>,
+    signing_cures: std::cell::Cell<bool>,
     /// What was built and pushed, in order.
     built: RefCell<Vec<String>>,
     pushed: RefCell<Vec<String>>,
@@ -57,6 +61,8 @@ impl FakeNix {
             evaluated_at: Default::default(),
             cached: Default::default(),
             signatures_verify: std::cell::Cell::new(true),
+            signed: Default::default(),
+            signing_cures: Default::default(),
             built: Default::default(),
             pushed: Default::default(),
             accessed: Default::default(),
@@ -172,6 +178,13 @@ impl Nix for FakeNix {
         }
         self.pushed.borrow_mut().extend(paths.iter().cloned());
         self.cached.borrow_mut().extend(paths.iter().cloned());
+        Ok(())
+    }
+    fn sign(&self, _: &str, _: &Path, paths: &[String], _: Option<&provable_trust::Acquired>) -> Result<(), String> {
+        self.signed.borrow_mut().extend(paths.iter().cloned());
+        if self.signing_cures.get() {
+            self.signatures_verify.set(true);
+        }
         Ok(())
     }
     fn public_key(&self, secret: &Path) -> Result<String, String> {
@@ -1753,6 +1766,18 @@ fn a_build_refuses_revision_readers_and_locks_only_a_whole_commit() {
     assert_eq!(app.cause.as_ref().unwrap().code, "read_back_failed", "{app:#?}");
     assert!(app.output.contains_key("read_back_before_push"));
     assert_eq!(nix.pushed.borrow().len(), pushes + 1);
+    // It was signed where the cache holds it and read back again before failing.
+    assert_eq!(*nix.signed.borrow(), ["/nix/store/app"]);
+    assert!(app.cause.as_ref().unwrap().details["before_signing"].is_string());
+
+    // A path another writer left in the cache without this key's signature: the push
+    // skips it, signing it where it lies cures it, and the record says so.
+    nix.signing_cures.set(true);
+    let cured = build(&nix, &options).unwrap();
+    let app = &cured.report.outcomes[0].record;
+    assert_eq!(app.state, State::Succeeded, "{app:#?}");
+    assert_eq!(app.output["signed_in_place"], true);
+    assert!(app.output.contains_key("read_back_after_push"));
 
     // A flake that declares no binary cache is refused before anything runs.
     let mut no_cache = builds(Some("c0ffee"), vec![entry("app", false)]);

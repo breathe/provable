@@ -95,7 +95,10 @@ An entry whose derivation changes when the source is given another revision and 
 `Failed` with `reads_revision`, and not built. An entry whose outputs the cache holds, every
 path of their closure signed by a declared key, is `Reused` with nothing built. Otherwise it
 is built, pushed (`push_failed`), and read back (`read_back_failed`); `Succeeded` means the
-cache holds it, signed. When every entry succeeded and the source is exactly a commit, the
+cache holds it, signed. A push writes only what the cache lacks, so a path of the closure
+that another writer left there has not this machine's signature: when the read-back fails,
+the signing key signs the closure where the cache holds it (`nix store sign`, recorded as
+`signed_in_place`) and it is read back once more before the entry fails. When every entry succeeded and the source is exactly a commit, the
 lock is written, or confirmed if the same one is there; a different one for that commit is
 refused. Exit status: 0 when every entry `Succeeded` or was `Reused` and no lock was
 refused, 1 otherwise, 2 when the entries could not be evaluated or the options are wrong.

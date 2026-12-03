@@ -341,13 +341,30 @@ fn one(
         );
     }
     record.output.insert("pushed".into(), true.into());
-    if let Err(error) = nix.read_back(&cache.url, &cache.public_keys, &outputs, cache.reads.as_ref()) {
-        let summary = format!("{name} was pushed to {} but could not be read back", cache.url);
-        return finish(
-            record,
-            State::Failed,
-            cause("read_back_failed", summary, json!({ "error": error }), vec![]),
-        );
+    if let Err(first) = nix.read_back(&cache.url, &cache.public_keys, &outputs, cache.reads.as_ref()) {
+        // A push writes only what the cache lacks. A path of the closure that another
+        // writer put there has that writer's signatures, not this key's: this key signs
+        // the closure where it lies, and it is read back once more.
+        let signed = nix.sign(&cache.url, key, &outputs, writes);
+        record
+            .output
+            .insert("read_back_after_push".into(), first.clone().into());
+        let again = signed
+            .clone()
+            .and_then(|()| nix.read_back(&cache.url, &cache.public_keys, &outputs, cache.reads.as_ref()));
+        if let Err(error) = again {
+            let summary = format!(
+                "{name} was pushed to {} but could not be read back, also after signing what the cache already held of it",
+                cache.url
+            );
+            let details = json!({ "error": error, "before_signing": first, "signing": signed.err() });
+            return finish(
+                record,
+                State::Failed,
+                cause("read_back_failed", summary, details, vec![]),
+            );
+        }
+        record.output.insert("signed_in_place".into(), true.into());
     }
     record.output.insert("read_back".into(), "verified".into());
     finish(record, State::Succeeded, None)
