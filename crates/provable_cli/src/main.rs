@@ -14,6 +14,7 @@
 //! provable deploy qualify NAME [--agent]
 //! provable deploy status NAME
 //! provable deploy wait NAME [--commit COMMIT] [--qualified] [--timeout SECONDS]
+//! provable deploy back NAME --flake DIR --input INPUT --channel-repository DIR [--branch BRANCH] [--remote REMOTE]
 //! ```
 //!
 //! `check` exits 0 when every check Succeeded or was Reused, 1 when any did not, 2 when the
@@ -27,14 +28,14 @@
 //! deployed (or nothing is wanted), 1 when not yet or failed (with `--agent`, always 0);
 //! `deploy qualify` exits 0 when the verify command says the deployed path qualifies, 1 when
 //! not (with `--agent`, always 0); `deploy status` and `deploy wait` exit 0 when deployed (with
-//! `--qualified`: and qualified), 1 when not; every `deploy` exits 2 when it could not be done.
+//! `--qualified`: and qualified), 1 when not; `deploy back` exits 0 when it went back; every `deploy` exits 2 when it could not be done.
 
 use provable_cli::admit::{AdmitOptions, Ended, Step, admit};
 use provable_cli::build::{BuildOptions, LockOutcome, build};
 use provable_cli::cache::{CacheConfig, DEFAULT_SLOT_LIMIT};
 use provable_cli::channel::Published;
 use provable_cli::check::{Options, Report, check};
-use provable_cli::deploy::{self, Deployment, Ran, RunOptions as DeployRunOptions, WaitOptions};
+use provable_cli::deploy::{self, BackOptions, Deployment, Ran, RunOptions as DeployRunOptions, WaitOptions};
 use provable_cli::gate::{GateOptions, gate};
 use provable_cli::nix::{CacheOverride, Nix, NixCli};
 use provable_cli::run::{
@@ -63,6 +64,7 @@ const USAGE: &str = "usage: provable check [--flake DIR] [--state DIR] [--cache 
        provable deploy qualify NAME [--agent]
        provable deploy status NAME
        provable deploy wait NAME [--commit COMMIT] [--qualified] [--timeout SECONDS]
+       provable deploy back NAME --flake DIR --input INPUT --channel-repository DIR [--branch BRANCH] [--remote REMOTE]
        provable --help";
 
 enum Request {
@@ -94,12 +96,13 @@ enum DeployRequest {
     Qualify(String, bool),
     Status(String),
     Wait(String, WaitOptions),
+    Back(String, BackOptions),
 }
 
 /// `provable deploy …`: its own words and options.
 fn parse_deploy(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
     let sub = args.next().ok_or(format!(
-        "provable deploy needs want, run, qualify, status or wait\n{USAGE}"
+        "provable deploy needs want, run, qualify, status, wait or back\n{USAGE}"
     ))?;
     let name = args
         .next()
@@ -114,7 +117,8 @@ fn parse_deploy(mut args: impl Iterator<Item = String>) -> Result<Request, Strin
                 "--repository" | "--target" | "--commit" | "--path" | "--command" | "--verify" | "--log" | "--timeout"
                 | "--retry-interval" | "--qualified-key" | "--qualified-remote",
             )
-            | ("wait", "--commit" | "--timeout") => {
+            | ("wait", "--commit" | "--timeout")
+            | ("back", "--flake" | "--branch" | "--input" | "--channel-repository" | "--remote") => {
                 let v = args.next().ok_or(format!("{arg} needs a value"))?;
                 value.insert(arg.trim_start_matches('-').to_owned(), v);
             }
@@ -157,6 +161,19 @@ fn parse_deploy(mut args: impl Iterator<Item = String>) -> Result<Request, Strin
         "run" => DeployRequest::Run(name, DeployRunOptions { agent, force }),
         "qualify" => DeployRequest::Qualify(name, agent),
         "status" => DeployRequest::Status(name),
+        "back" => {
+            let mut need = |key: &str| value.remove(key).ok_or(format!("provable deploy back needs --{key}"));
+            DeployRequest::Back(
+                name,
+                BackOptions {
+                    flake: PathBuf::from(need("flake")?),
+                    input: need("input")?,
+                    channel_repository: PathBuf::from(need("channel-repository")?),
+                    branch: value.remove("branch").unwrap_or_else(|| "main".into()),
+                    remote: value.remove("remote"),
+                },
+            )
+        }
         "wait" => DeployRequest::Wait(
             name,
             WaitOptions {
@@ -847,6 +864,22 @@ fn deploy_main(request: DeployRequest) -> ExitCode {
             Ok(true) => ExitCode::SUCCESS,
             Ok(false) if agent => ExitCode::SUCCESS,
             Ok(false) => ExitCode::from(1),
+            Err(message) => fail(message),
+        },
+        DeployRequest::Back(name, options) => match deploy::back(&root, &name, &options) {
+            Ok(went) => {
+                println!(
+                    "{} provable deploy {name}: {} held at {} (the channel's {}), the last commit that qualified; {} did not. Lock commit {}{}",
+                    now(),
+                    options.input,
+                    went.to,
+                    went.locked,
+                    went.from,
+                    went.commit,
+                    went.pushed.map(|r| format!(", pushed to {r}")).unwrap_or_default()
+                );
+                ExitCode::SUCCESS
+            }
             Err(message) => fail(message),
         },
         DeployRequest::Status(name) => match deploy::status(&root, &name) {

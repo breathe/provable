@@ -195,10 +195,28 @@ pkgs.writeShellScriptBin "provable-follow-${name}" ''
         '.systems[$system].offers // {} | to_entries[] | select(.value.of == "build") | [.key, .value.path, .value.binary_cache] | @tsv'
     )
 
+    # Whether an earlier commit of the lock file named $1 for the input.
+    was_locked() {
+      local earlier
+      for earlier in $(git log --format=%H -n 100 -- flake.lock); do
+        if git show "$earlier:flake.lock" 2> /dev/null \
+          | jq -e --arg i "$input" --arg r "$1" '.nodes[.nodes.root.inputs[$i]].locked.rev == $r' > /dev/null; then
+          return 0
+        fi
+      done
+      return 1
+    }
     tries=0
     while :; do
       locked=$(lock rev)
       if [[ "$locked" == "$new" ]]; then break; fi
+      # A commit the lock named before and was moved back from is held back from: someone
+      # went back on purpose (`provable deploy back`, or by hand), and the configuration's
+      # history says so on every machine. The next commit the channel names is followed.
+      if was_locked "$new"; then
+        say "$input was moved back from $new in this configuration's history; holding until the channel moves on"
+        break
+      fi
       # Only the lock file is committed, and only when that leaves the caller's own work
       # alone: the checkout on its branch, the lock file and the index clean.
       if [[ "$(git branch --show-current)" != "$branch" ]]; then

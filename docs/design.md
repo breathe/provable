@@ -1037,9 +1037,14 @@ is the advance, and the Nix store holds what is offered.
   proven commit, so it is followed exactly as a channel is. A consumer that follows it
   (`qualifiedBy`), pinning that deployment's key, receives only what was proven there:
   rings of consumers are deployments that follow one another, each admitting to the next
-  what it proved. Not built: going
-  back when it fails. A failure is recorded and reported, and what to do is the
-  operator's.
+  what it proved. A failure is recorded and reported, and nothing is undone by itself:
+  the build that failed stays where it can be looked at, and what was not proven is not
+  published, so nothing that follows the deployment receives it. Going back is one
+  deliberate act (`provable deploy back`): the consumer's lock is moved, in one commit, to
+  the last commit the deployment qualified, with the entry the lock held for it then.
+  Followers on every machine see in the configuration's history that the lock was moved
+  back and hold there; the next commit the channel names is followed as usual, so fixing
+  forward needs nothing but the fix.
 
 An offer is found through the channel's record, never by looking in the store: every
 store path has the same modification time, so "the newest outputs" cannot be told there.
@@ -1061,8 +1066,7 @@ channel move on one machine. Several machines may follow into one configuration:
 remote named for the configuration's checkout, a follower takes the remote's branch
 forward before it moves a lock, pushes its lock move, redoes it on top when another
 machine pushed first, and switches when another's move arrives. It never rewrites or
-pushes what a person committed. Also not built: deployments across machines, and going back when a deployment does not
-qualify.
+pushes what a person committed. Also not built: deployments across machines.
 
 ## Per-crate builds (crane): how provable leaves room
 

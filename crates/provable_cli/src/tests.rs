@@ -6005,6 +6005,166 @@ fn what_a_deployment_qualifies_is_published_signed() {
     assert!(reached(&ids[1]) && !reached(&ids[0]));
 }
 
+/// Going back: a deployment whose wanted commit does not qualify has its input locked again
+/// to the channel's commit that offered the last one it did qualify, as one commit of the
+/// lock file taken from the checkout's own history. With nothing earlier qualified, or work
+/// of the caller's in the lock file, nothing is changed.
+#[test]
+fn back_locks_the_input_to_the_last_commit_that_qualified() {
+    use crate::channel::{Channel, Offer, System, publish};
+    use crate::deploy::{BackOptions, Deployment, Proof, Qualified, RunOptions, STATE, back, qualify, run, want};
+    let home = tempfile::tempdir().unwrap();
+    let store = tempfile::tempdir().unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    let publisher = tempfile::tempdir().unwrap();
+    let consumer = tempfile::tempdir().unwrap();
+    let root = home.path().join(".local/state/provable-deploy");
+    let ids = commits(publisher.path(), &["one", "two"]);
+    let nix = FakeNix::new(store.path(), vec![]);
+    let identity = ["-c", "user.name=someone", "-c", "user.email=someone@example.invalid"];
+    let git = |dir: &Path, args: &[&str]| run_in(dir, "git", &[&identity[..], args].concat()).trim().to_owned();
+
+    // The channel offers a path at each commit; the consumer's lock names the channel's
+    // commit for each, one lock commit after the other, as a follower leaves them.
+    git(consumer.path(), &["init", "-q", "-b", "main"]);
+    // `back` commits as whoever the checkout says its user is.
+    git(consumer.path(), &["config", "user.name", "someone"]);
+    git(consumer.path(), &["config", "user.email", "someone@example.invalid"]);
+    let mut offered = vec![];
+    for (commit, name) in [(&ids[0], "app-1"), (&ids[1], "app-2")] {
+        let path = store.path().join(name);
+        fs::create_dir(&path).unwrap();
+        let path = path.display().to_string();
+        let offer = Offer::Check {
+            check: "release".into(),
+            path: path.clone(),
+            nar_hash: "sha256-x".into(),
+            pass: "verdicts/0.json".into(),
+        };
+        let channel = Channel {
+            target: "main".into(),
+            commit: commit.clone(),
+            systems: [(
+                "test-system".to_owned(),
+                System {
+                    offers: [("app".to_owned(), offer)].into(),
+                },
+            )]
+            .into(),
+        };
+        publish(
+            &nix,
+            publisher.path(),
+            cache.path(),
+            &channel,
+            "admitted",
+            &Default::default(),
+        )
+        .unwrap();
+        let at = git(publisher.path(), &["rev-parse", "refs/provable/channel/main"]);
+        let lock = serde_json::json!({
+            "nodes": {
+                "app": { "locked": { "rev": at, "narHash": format!("sha256-{name}"), "type": "git" }, "original": { "type": "git" } },
+                "root": { "inputs": { "app": "app" } },
+            },
+            "root": "root",
+            "version": 7,
+        });
+        fs::write(consumer.path().join("flake.lock"), format!("{lock:#}\n")).unwrap();
+        git(consumer.path(), &["add", "flake.lock"]);
+        git(
+            consumer.path(),
+            &["commit", "-qm", &format!("Follow app's provable channel to {name}")],
+        );
+        offered.push((path, at));
+    }
+
+    let script = |name: &str, code: i32| {
+        let file = home.path().join(name);
+        fs::write(&file, format!("#!/bin/sh\nexit {code}\n")).unwrap();
+        fs::set_permissions(&file, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        file.display().to_string()
+    };
+    let (pass, fail) = (script("pass", 0), script("fail", 1));
+    let wanting = |commit: &str, path: &str, verify: &str| Deployment {
+        name: "phones".into(),
+        repository: Some(publisher.path().display().to_string()),
+        target: "main".into(),
+        commit: commit.into(),
+        path: path.into(),
+        command: pass.clone(),
+        log: None,
+        timeout: None,
+        retry_interval: None,
+        verify: Some(verify.into()),
+        qualified_key: None,
+        qualified_remote: None,
+        state: STATE,
+    };
+    let by_hand = RunOptions {
+        agent: false,
+        force: false,
+    };
+    let proves = |wanted: Deployment| {
+        want(&root, &wanted).unwrap();
+        run(&root, "phones", &by_hand).unwrap();
+        match qualify(&root, "phones", false).unwrap() {
+            Qualified::Attempted { outcome, .. } => outcome,
+            other => panic!("{other:?}"),
+        }
+    };
+    let options = BackOptions {
+        flake: consumer.path().into(),
+        branch: "main".into(),
+        input: "app".into(),
+        channel_repository: publisher.path().into(),
+        remote: None,
+    };
+    let locked = || {
+        let lock: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(consumer.path().join("flake.lock")).unwrap()).unwrap();
+        lock["nodes"]["app"]["locked"].clone()
+    };
+
+    // Only the wanted commit has qualified: there is none to go back to.
+    assert_eq!(proves(wanting(&ids[0], &offered[0].0, &pass)), Proof::Qualified);
+    assert!(
+        back(&root, "phones", &options)
+            .unwrap_err()
+            .contains("none to go back to")
+    );
+
+    // The next commit is deployed and does not qualify: back locks the first again, with
+    // the entry the lock file held for it, in one commit that says why.
+    assert_eq!(proves(wanting(&ids[1], &offered[1].0, &fail)), Proof::Failed);
+    fs::write(consumer.path().join("flake.lock"), "{}\n").unwrap();
+    assert!(
+        back(&root, "phones", &options)
+            .unwrap_err()
+            .contains("uncommitted changes")
+    );
+    git(consumer.path(), &["checkout", "--", "flake.lock"]);
+    let went = back(&root, "phones", &options).unwrap();
+    assert_eq!(
+        (went.from.as_str(), went.to.as_str()),
+        (ids[1].as_str(), ids[0].as_str())
+    );
+    assert_eq!(went.locked, offered[0].1);
+    assert_eq!(
+        locked(),
+        serde_json::json!({ "rev": offered[0].1, "narHash": "sha256-app-1", "type": "git" })
+    );
+    assert_eq!(git(consumer.path(), &["rev-parse", "HEAD"]), went.commit);
+    assert_eq!(git(consumer.path(), &["status", "--porcelain"]), "");
+    let message = git(consumer.path(), &["log", "-1", "--format=%B"]);
+    assert!(
+        message.starts_with(&format!("Hold app at {}", &ids[0][..12])) && message.contains(&ids[1]),
+        "{message}"
+    );
+    assert_eq!(git(consumer.path(), &["log", "--format=%s"]).lines().count(), 3);
+    assert_eq!(went.pushed, None);
+}
+
 /// One more empty commit on the current branch of `repo`, and its id.
 fn commits_more(repo: &Path, subject: &str) -> String {
     run_in(
@@ -6870,6 +7030,26 @@ fn real_nix_two_machines_follow_into_one_configuration() {
     assert_eq!((moves(&a), moves(&b)), (2, 2));
     assert_eq!(git(&a, &["status", "--porcelain"]), "");
     fs::remove_file(&hook).unwrap();
+
+    // Someone goes back: the lock is moved to what it named before, and pushed. Each machine
+    // switches to that and holds there, moving the lock forward again only when the channel
+    // names another commit.
+    let earlier = git(&a, &["show", "HEAD~1:flake.lock"]);
+    fs::write(a.join("flake.lock"), format!("{earlier}\n")).unwrap();
+    git(&a, &["commit", "-qam", "Hold app at the one before"]);
+    git(&a, &["push", "-q", "origin", "main"]);
+    for (program, home, checkout) in [(&follow_a, &home_a, &a), (&follow_b, &home_b, &b)] {
+        let said = follow(program, home);
+        assert!(
+            said.contains("was moved back from") && said.contains("holding"),
+            "{said}"
+        );
+        assert!(!said.contains("moving app to"), "{said}");
+        assert_eq!(activated(home), says("second"));
+        assert_eq!(moves(checkout), 2);
+        assert_eq!(follow(program, home), "");
+    }
+    assert_eq!((head(&a), head(&b)), (on_remote(), on_remote()));
 
     // A commit a person made here and has not pushed is theirs to push: the lock move after
     // it is made and switched to, and stays here.

@@ -46,7 +46,7 @@
 # `provable-deploy-<name> run --agent` until the command exits 0, again every `retryInterval`
 # seconds while it does not. The profile gets that one-line program per deployment, not
 # provable itself (which the consumer may install too); it runs `provable.package` (which
-# provable's flake sets) as `provable deploy <run|status|wait> <name> …`, for an operator or a
+# provable's flake sets) as `provable deploy <run|qualify|status|wait|back> <name> …`, for an operator or a
 # script as much as for the agent.
 #
 # A deployment may also say how it is proven (the design's Qualify): `deploy.verify`, a command
@@ -81,14 +81,12 @@ let
   deployLog = name: "${home}/Library/Logs/provable-deploy-${name}.log";
   # `provable-deploy-<name> [run|qualify|status|wait] [OPTION …]`: provable deploy for this one deployment.
   deployProgram =
-    name:
-    pkgs.writeShellScriptBin "provable-deploy-${name}" ''
-      case "''${1:-}" in
-        run | qualify | status | wait) sub=$1; shift ;;
-        *) sub=run ;;
-      esac
-      exec ${cfg.package}/bin/provable deploy "$sub" ${lib.escapeShellArg name} "$@"
-    '';
+    name: follow:
+    import ./deploy_program.nix { inherit pkgs lib; } {
+      inherit name follow;
+      inherit (cfg) package flake;
+      follower = "${home}/.nix-profile/bin/provable-follow-${name}";
+    };
   program =
     name: follow:
     follower {
@@ -138,8 +136,7 @@ in
 
   config = lib.mkIf (cfg.follow != { }) {
     home.packages =
-      lib.mapAttrsToList program cfg.follow
-      ++ lib.mapAttrsToList (name: _: deployProgram name) deployments;
+      lib.mapAttrsToList program cfg.follow ++ lib.mapAttrsToList deployProgram deployments;
 
     # The agents run the programs through the profile, so their property lists do not change
     # when the program does: a switch the agent itself runs then does not reload, and so

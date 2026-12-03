@@ -64,14 +64,12 @@ let
         ;
     };
   deployProgram =
-    name:
-    pkgs.writeShellScriptBin "provable-deploy-${name}" ''
-      case "''${1:-}" in
-        run | qualify | status | wait) sub=$1; shift ;;
-        *) sub=run ;;
-      esac
-      exec ${cfg.package}/bin/provable deploy "$sub" ${lib.escapeShellArg name} "$@"
-    '';
+    name: follow:
+    import ./deploy_program.nix { inherit pkgs lib; } {
+      inherit name follow;
+      inherit (cfg) package flake;
+      follower = "${current}/provable-follow-${name}";
+    };
   # What each deployment wants, recorded as the user: after a switch and at login.
   want = pkgs.writeShellScriptBin "provable-deploy-want" (
     lib.concatStrings (
@@ -166,7 +164,7 @@ in
       want
     ]
     ++ lib.mapAttrsToList program cfg.follow
-    ++ lib.mapAttrsToList (name: _: deployProgram name) deployments;
+    ++ lib.mapAttrsToList deployProgram deployments;
 
     # The whole of what the user may do as root for this: switch to a built system.
     security.sudo.extraRules = [

@@ -936,3 +936,215 @@ fn is_ancestor(repository: &str, commit: &str, of: &str) -> Result<bool, String>
         .map_err(|e| format!("git: {e}"))?;
     Ok(status.success())
 }
+
+/// Where `back` moves a deployment's input back: the consumer's flake and the input that
+/// names the channel, and where the channel's commits can be read.
+pub struct BackOptions {
+    /// The checkout of the flake that holds the configuration.
+    pub flake: PathBuf,
+    /// The branch it must be on.
+    pub branch: String,
+    /// The flake input that names the channel.
+    pub input: String,
+    /// A repository that holds the channel's commits: the publisher's, or the follower's own.
+    pub channel_repository: PathBuf,
+    /// The remote the configuration's branch is shared through, when it is.
+    pub remote: Option<String>,
+}
+
+/// What `back` did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WentBack {
+    /// The admitted commit the configuration wanted, and the one it goes back to: the last
+    /// one this deployment's verify command qualified.
+    pub from: String,
+    pub to: String,
+    /// The channel's commit the input is locked to now.
+    pub locked: String,
+    /// The lock commit made in the flake's checkout.
+    pub commit: String,
+    pub pushed: Option<String>,
+}
+
+fn git_in(dir: &Path, arguments: &[&str]) -> Result<String, String> {
+    let output = std::process::Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(arguments)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .map_err(|e| format!("git {}: {e}", arguments.join(" ")))?;
+    if !output.status.success() {
+        return Err(format!(
+            "git {} in {} ended with {}: {}",
+            arguments.join(" "),
+            dir.display(),
+            output.status,
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+}
+
+/// The lock file's entry for `input`, by the key the root names it with, and its locked commit.
+fn locked_input(lock: &serde_json::Value, input: &str) -> Option<(String, serde_json::Value, String)> {
+    let key = lock["nodes"]["root"]["inputs"][input].as_str()?.to_owned();
+    let node = lock["nodes"][&key].clone();
+    let rev = node["locked"]["rev"].as_str()?.to_owned();
+    Some((key, node, rev))
+}
+
+/// Go back: lock the deployment's input, in the consumer's flake, to the channel's commit
+/// that offered the last path this deployment's verify command qualified, as one commit of
+/// the lock file. The entry is the one the lock file held then, taken from the checkout's
+/// history, so nothing is fetched or evaluated. A follower then holds there (the lock's
+/// history says it was moved back) until the channel names another commit.
+///
+/// Nothing is undone in the places themselves: the switch that follows deploys the earlier
+/// path as any wanted path is deployed.
+pub fn back(root: &Path, name: &str, options: &BackOptions) -> Result<WentBack, String> {
+    let dir = folder(root, name)?;
+    let Some(wanted) = read_wanted(&dir)? else {
+        return Err(format!(
+            "nothing is wanted for {name} yet, so there is nothing to go back from"
+        ));
+    };
+    // Every commit whose path this deployment proved, newest record first.
+    let mut records: Vec<PathBuf> = match fs::read_dir(dir.join("qualifications")) {
+        Ok(entries) => entries.filter_map(|e| e.ok().map(|e| e.path())).collect(),
+        Err(_) => vec![],
+    };
+    records.sort();
+    let mut qualified: Vec<String> = vec![];
+    for record in records.iter().rev() {
+        let bytes = fs::read(record).map_err(|e| format!("{}: {e}", record.display()))?;
+        let Ok(proof) = provable_records::decode::<QualifyRecord>(&bytes) else {
+            continue;
+        };
+        if proof.outcome == Proof::Qualified && proof.commit != wanted.commit && !qualified.contains(&proof.commit) {
+            qualified.push(proof.commit);
+        }
+    }
+    if qualified.is_empty() {
+        return Err(format!(
+            "{name} has qualified no commit other than the one wanted now ({}), so there is none to go back to",
+            wanted.commit
+        ));
+    }
+
+    // One follower or one `back` at a time on a machine.
+    let state = follow_state(root);
+    fs::create_dir_all(&state).map_err(|e| format!("{}: {e}", state.display()))?;
+    let held = File::create(state.join("lock")).map_err(|e| format!("{}: {e}", state.display()))?;
+    held.lock().map_err(|e| format!("lock {}: {e}", state.display()))?;
+
+    let flake = &options.flake;
+    if git_in(flake, &["branch", "--show-current"])? != options.branch {
+        return Err(format!(
+            "{} is not on {}; not going back",
+            flake.display(),
+            options.branch
+        ));
+    }
+    let clean = |arguments: &[&str]| {
+        std::process::Command::new("git")
+            .arg("-C")
+            .arg(flake)
+            .args(arguments)
+            .status()
+            .is_ok_and(|status| status.success())
+    };
+    if !clean(&["diff", "--quiet", "--", "flake.lock"]) || !clean(&["diff", "--cached", "--quiet"]) {
+        return Err("flake.lock or the index has uncommitted changes; not going back".into());
+    }
+    // With a shared remote, from its branch: forward only, as a follower takes it.
+    let mut upstream = None;
+    if let Some(remote) = &options.remote {
+        git_in(flake, &["fetch", "--quiet", remote, &options.branch])?;
+        let theirs = git_in(flake, &["rev-parse", "FETCH_HEAD"])?;
+        if git_in(flake, &["rev-parse", "HEAD"])? != theirs && clean(&["merge-base", "--is-ancestor", "HEAD", &theirs])
+        {
+            git_in(flake, &["merge", "--quiet", "--ff-only", &theirs])?;
+        }
+        upstream = Some(theirs);
+    }
+
+    let read_lock = |at: &str| -> Result<serde_json::Value, String> {
+        let text = git_in(flake, &["show", &format!("{at}:flake.lock")])?;
+        serde_json::from_str(&text).map_err(|e| format!("flake.lock at {at}: {e}"))
+    };
+    let mut lock = read_lock("HEAD")?;
+    let Some((key, _, now)) = locked_input(&lock, &options.input) else {
+        return Err(format!("flake.lock locks no input {:?} to a Git commit", options.input));
+    };
+    // The lock file's earlier entries for the input, newest first: the first whose channel
+    // commit offered a commit this deployment qualified.
+    let history = git_in(flake, &["log", "--format=%H", "-n", "200", "--", "flake.lock"])?;
+    let mut found = None;
+    let mut seen = vec![now.clone()];
+    for at in history.lines() {
+        let Some((_, node, rev)) = read_lock(at).ok().and_then(|lock| locked_input(&lock, &options.input)) else {
+            continue;
+        };
+        if seen.contains(&rev) {
+            continue;
+        }
+        seen.push(rev.clone());
+        let Ok(record) = git_in(&options.channel_repository, &["show", &format!("{rev}:channel.json")]) else {
+            continue;
+        };
+        let Ok(record) = serde_json::from_str::<serde_json::Value>(&record) else {
+            continue;
+        };
+        let commit = record["commit"].as_str().unwrap_or_default();
+        if qualified.iter().any(|q| q == commit) {
+            found = Some((node, rev, commit.to_owned()));
+            break;
+        }
+    }
+    let Some((node, rev, commit)) = found else {
+        return Err(format!(
+            "none of the commits {name} qualified ({}) was locked for {:?} in the last 200 changes of flake.lock, or its channel commit is not in {}",
+            qualified.join(", "),
+            options.input,
+            options.channel_repository.display()
+        ));
+    };
+
+    lock["nodes"][&key] = node;
+    let mut text = serde_json::to_string_pretty(&lock).map_err(|e| e.to_string())?;
+    text.push('\n');
+    fs::write(flake.join("flake.lock"), text).map_err(|e| format!("{}/flake.lock: {e}", flake.display()))?;
+    let short = |commit: &str| commit.chars().take(12).collect::<String>();
+    let message = format!(
+        "Hold {} at {}, the last that qualified for {name}\n\n{} is wanted and does not qualify. Going back to the channel's commit {rev},\nwhich offered {commit}. Followers hold there until the channel names another commit.",
+        options.input,
+        short(&commit),
+        wanted.commit
+    );
+    git_in(flake, &["commit", "--quiet", "-m", &message, "--", "flake.lock"])?;
+    let made = git_in(flake, &["rev-parse", "HEAD"])?;
+    // Pushed when it is the one commit the remote lacks, as a follower pushes a lock move.
+    let mut pushed = None;
+    if let (Some(remote), Some(theirs)) = (&options.remote, &upstream)
+        && clean(&["merge-base", "--is-ancestor", "HEAD~1", theirs])
+    {
+        git_in(
+            flake,
+            &[
+                "push",
+                "--quiet",
+                remote,
+                &format!("HEAD:refs/heads/{}", options.branch),
+            ],
+        )?;
+        pushed = Some(remote.clone());
+    }
+    Ok(WentBack {
+        from: wanted.commit,
+        to: commit,
+        locked: rev,
+        commit: made,
+        pushed,
+    })
+}

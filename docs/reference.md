@@ -178,7 +178,7 @@ commit. What the target requires on another system is not made here; the gate sa
 missing. Exit status: 0 admitted, 1 when a check, a build or the gate did not let it be, 2
 when it could not be tried, 130 when it was interrupted.
 
-### `provable deploy want|run|qualify|status|wait NAME …`
+### `provable deploy want|run|qualify|status|wait|back NAME …`
 
 A machine's deployments of what followed channels offer: the first, machine-local slice of
 the design's Deploy. `homeManagerModules.follow` declares them and runs `want` and `run`
@@ -207,6 +207,7 @@ nothing. provable records its answer and undoes nothing when it fails.
 | `provable deploy qualify NAME [--agent]` | Calls the verify command with the wanted path, when one is declared and that path is deployed; otherwise it says why not. It calls it every time, since a place can change after it was proven, and writes a record only when the answer for the path changes (see Files). Never while the deploy command runs. `--agent`: print only when a record is written, and exit 0. |
 | `provable deploy status NAME` | One JSON line: `name`, `wanted` (what `want` recorded), `deployed` (`path`, `commit`, `record`), `pending`, `attempts` (the current run of identical outcomes: `path`, `command`, `commit`, `outcome`, `exit`, `attempts`, `first_attempt`, `last_attempt`, `record`), `done`: the wanted path is deployed and nothing is pending, `qualification` (what the verify command last said: `path`, `commit`, `command`, `outcome`, `exit`, `attempts`, `first_attempt`, `last_attempt`, `record`), and `qualified`: `done`, and that last answer was for the wanted path and was `qualified`. |
 | `provable deploy wait NAME [--commit COMMIT] [--qualified] [--timeout SECONDS]` | Returns once the wanted path is deployed; with `--qualified`, once it is also qualified, ending early when the verify command failed for it or none is declared, and waiting on while it cannot tell. With `--commit`, once what is wanted comes from that commit or a later one (Git, in the channel's repository) and is deployed; for a deployment with no repository on the machine, once what is wanted comes from exactly that commit: after `gate`, it covers the follower, the switch and the deployment without a race. It ends early when the command failed for the wanted path, or, with `--commit`, when the follower says why it would not follow (`~/.local/state/provable-follow/<NAME>.refused`). `--timeout` defaults to 900 seconds. |
+| `provable deploy back NAME --flake DIR --input INPUT --channel-repository DIR [--branch BRANCH] [--remote REMOTE]` | Goes back to the last commit this deployment's verify command qualified, other than the one wanted now. In the flake at `--flake` (on `--branch`, default `main`, with the lock file and the index clean), it gives the input `--input` the lock entry it had for the channel commit that offered that commit, taken from the earlier versions of `flake.lock` in the checkout's history (the last 200), and commits the lock file alone, saying which commit did not qualify. The channel's commits are read from `--channel-repository` (the publisher's repository, or a follower's own `<name>.git`). With `--remote` the branch is first brought up to the remote's, forward only, and the commit pushed when it is the one commit the remote lacks. Nothing is fetched or evaluated, and no place is touched: the switch that follows deploys the earlier path as any wanted path, and followers hold there until the channel names another commit. It is refused when no other commit has qualified. |
 
 Exit status: `run` 0 when deployed (or nothing is wanted), 1 when not yet or failed, and with
 `--agent` always 0; `qualify` 0 when it qualifies, 1 when not (or nothing was verified), and
@@ -413,7 +414,10 @@ repository's `.git/refs/provable/channel` folder changes (without a `repository`
    sets) and be able to reach the cache;
 2. when the lock file names another commit: stops unless the checkout is on its branch
    with the lock file and the index clean, then runs `nix flake update --refresh <input>`
-   and commits `flake.lock` alone. When the input then does not name the channel's commit
+   and commits `flake.lock` alone. A commit that an earlier version of `flake.lock` in the
+   checkout's history (the last 100) named for the input, and that the lock was moved back
+   from, is not moved to again: someone went back on purpose, and the follower holds,
+   saying so, until the channel names another commit. When the input then does not name the channel's commit
    (the repository's channel is not pushed to where the input fetches from), it restores
    the lock file and stops, saying so;
 3. builds `homeConfigurations.<name>.activationPackage` of the checkout's committed HEAD,
@@ -471,7 +475,7 @@ Each switch runs `provable deploy want <name>` for each deployment (activation e
 `provableDeploy`, before `setupLaunchAgents`), with the path, the channel's commit, the
 repository, the target, the command and the log. For each deployment the module adds
 the program `provable-deploy-<name>` to the profile, which runs `provable.package` as
-`provable deploy <run|qualify|status|wait> <name> …` (`run` when no word is given), and a
+`provable deploy <run|qualify|status|wait> <name> …` (`run` when no word is given; `provable-deploy-<name> back` is `provable deploy back` with this configuration's flake, input and channel repository, followed by the follower), and a
 launchd agent of the same name, named as above, which runs `provable-deploy-<name> run
 --agent` at login and, while the deployment is pending (`pending` exists), again every
 `retryInterval` seconds. launchd starts the agent whenever `pending` exists
