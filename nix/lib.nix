@@ -57,8 +57,12 @@ rec {
       src,
       shell,
       cargoLock ? src + "/Cargo.lock",
-      # For git dependencies, as nixpkgs' importCargoLock takes them.
+      # For git dependencies, as nixpkgs' importCargoLock takes them: the hash of each, or
+      # `allowBuiltinFetchGit` for ones only the caller's own Git can fetch (a private
+      # repository), which are then fetched when the flake is evaluated, at the commit
+      # `Cargo.lock` names.
       outputHashes ? { },
+      allowBuiltinFetchGit ? false,
       # The kept slot `clippy` and `compile` share.
       slot ? "workspace",
       # What the tests read when they run, as a store path laid out as the workspace is
@@ -69,14 +73,22 @@ rec {
     }:
     let
       vendor = pkgs.rustPlatform.importCargoLock (
-        { lockFile = cargoLock; } // lib.optionalAttrs (outputHashes != { }) { inherit outputHashes; }
+        {
+          lockFile = cargoLock;
+          inherit allowBuiltinFetchGit;
+        }
+        // lib.optionalAttrs (outputHashes != { }) { inherit outputHashes; }
       );
+      # Where Cargo finds every source the lock names, crates.io's and each git
+      # dependency's: the configuration nixpkgs writes beside the vendored crates, with
+      # the folder it stands for written out.
+      sources = pkgs.runCommand "provable-cargo-sources.toml" { } ''
+        sed 's|directory = "cargo-vendor-dir"|directory = "${vendor}"|' ${vendor}/.cargo/config.toml > $out
+      '';
       # The crates come from Nix, never the network.
       replaced = [
         "--config"
-        ''source.crates-io.replace-with="vendored"''
-        "--config"
-        ''source.vendored.directory="${vendor}"''
+        "${sources}"
         "--offline"
       ];
       vendored = replaced ++ [ "--workspace" ];
