@@ -59,7 +59,8 @@ Later, designed for now so they need no record changes:
 
 - No ambient credentials and no default environment. Nothing reads `~/.aws`, application
   default credentials or inherited cloud variables.
-- No long-lived static keys except bootstrap keys named in the catalogue.
+- No long-lived static keys except roots named in the catalogue, and no key kept in a file
+  (see Chains, roots and domains).
 - A person acts as a role only through their own federated sign-in, and the audit names
   them.
 - One request per acquisition, with no hidden retry.
@@ -91,6 +92,51 @@ Later, designed for now so they need no record changes:
   the broker checks the uid it sees. Where a socket cannot be shared (Docker Desktop on
   macOS), the step writes a short-lived token file into the container's mount: one use, no
   refresh. A container that is itself a host runs its own broker.
+
+### Chains, roots and domains (direction; not built)
+
+An authority is never had from nowhere. Each is the end of a chain: a cloud credential
+acquires a network credential, which acquires what the network's policy grants.
+
+- **Chains are explicit.** In each environment an authority has exactly one parent: another
+  authority, or a root. A route says "minted from this parent by this exchange". The
+  catalogue names the parent; nothing has a source credential the catalogue does not name.
+- **Links only narrow.** A child is good for less than its parent, or for less time, never
+  for more. What an authority may do at the end of its chain is still a grant, held where
+  grants are held (the cloud, the network's policy), not a link of the chain.
+- **Roots are few, and each belongs to one domain.** A domain is a set of roots and the
+  authorities derived from them: one party's. A root is never shared between domains, so
+  work for one party cannot act as another through a chain; cutting a party off is revoking
+  its roots. An authority's name is unique across a machine and its domain is part of what
+  the catalogue says of it, so two domains' credentials for one service are two authorities.
+- **Records carry the chain,** root first, by name: which root a use stood on is answerable
+  from the record of the step that made it.
+- **No key in a file.** A route has one of two forms:
+  - a **hardware key** (a Secure Enclave, a TPM): it signs and is never read. Every root is
+    one, and so is a key that only ever signs, where the hardware has its algorithm. A Secure
+    Enclave signs with NIST P-256 only, and a TPM commonly the same, not Ed25519: an SSH
+    signature can be made by one, a Nix signing key cannot (to be confirmed on each
+    machine);
+  - a **sealed secret**: encrypted to the machine's hardware key, unsealed at use, and handed
+    to the one child that needs it by a file descriptor or a private file that exists only
+    while that child runs. For what a third party issued as a static secret, and for keys a
+    tool must read as bytes.
+  Sealing protects what is on the disk and in its backups. Once unsealed for a tool, a
+  secret can be read by anything running as that user; only separate users or a sandbox
+  for each domain make a boundary on the machine, and the grant remains the boundary beyond
+  it.
+- **Refresh under a running child.** A credential that expires is delivered in a form its
+  tool reads again (a credentials file, a configuration folder, a helper the tool calls),
+  never as a value captured when the child started, so a long-running child outlives its
+  first token.
+
+Built today is the step before this: a route is a key file only its owner can read, named
+by the machine (`--authority`), with no parent and no domain; `provable-trust` delivers it
+to one child and removes what is ambient. The file route goes when the two forms above
+exist. `provable-trust` is a library other programs may use for the same model: what a
+machine has (routes) is apart from how a tool is given it (a delivery, one of a few kinds
+for each family of tools), and one entry point starts a child with every known family's
+ambient credentials neutralised and the authorities it was given.
 
 ### Routes
 
