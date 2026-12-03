@@ -61,6 +61,8 @@ let
       ];
       afterwards = "${current}/provable-deploy-want";
       log = "journalctl --user --unit provable-follow";
+      inherit (cfg) routes;
+      provable = cfg.package;
       inherit (follow)
         repository
         target
@@ -68,6 +70,7 @@ let
         signedBy
         qualifiedBy
         cacheKeyFile
+        cacheAuthority
         ;
     };
   deployProgram =
@@ -161,6 +164,11 @@ in
         defaultText = lib.literalExpression "config.networking.hostName";
         description = "The name under nixosConfigurations to switch to.";
       };
+    };
+    routes = lib.mkOption {
+      type = lib.types.nullOr lib.types.str;
+      default = null;
+      description = "The machine's routes file (`provable.routes.v1`): how it has each authority. A background service has no login shell to name it, so the followers are told here.";
     };
     follow = import ./follow_options.nix { inherit lib; };
   };

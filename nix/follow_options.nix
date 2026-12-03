@@ -29,6 +29,11 @@ lib.mkOption {
             default = null;
             description = "The file holding this machine's key to the binary cache that offered builds are fetched from (a shared credentials file, mode 600): the cache's read authority as this machine has it. Nothing else the user has for an object store is used. `null`: the cache is asked with no credentials.";
           };
+          cacheAuthority = lib.mkOption {
+            type = lib.types.nullOr lib.types.str;
+            default = null;
+            description = "The name of the authority that reads the binary cache offered builds are fetched from, as the machine's routes file (`provable.routes`) has it: a sealed secret or a file. In place of `cacheKeyFile`.";
+          };
           interval = lib.mkOption {
             type = lib.types.ints.positive;
             default = 30;

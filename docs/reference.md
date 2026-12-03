@@ -217,7 +217,7 @@ option, an unreadable state file, a state folder a newer provable wrote).
 
 `-h` and `--help` print the usage of every command.
 
-### `provable authority seal|make-key [--helper PROGRAM] --out FILE`
+### `provable authority seal|make-key [--helper PROGRAM] --out FILE`, `provable authority with NAME [--routes FILE] -- COMMAND ...`
 
 Makes what a route keeps on this machine (see The routes file), with the machine's helper
 program: `--helper`, or the `helper` of the routes file `PROVABLE_AUTHORITIES` names.
@@ -231,6 +231,12 @@ program: `--helper`, or the `helper` of the routes file `PROVABLE_AUTHORITIES` n
 The last line printed is the route's `form` and `source` as JSON, to put in the routes file
 under the authority's name with its `domain` and `parent`. The secret itself is written
 nowhere but into the box. Exit status: 0 when the file was made, 2 when not.
+
+`with` runs `COMMAND` as the authority `NAME`, as the machine's routes have it (`--routes`,
+or what `PROVABLE_AUTHORITIES` holds or names): the command gets it as its only credentials
+for an S3-compatible store, as provable's own calls to a binary cache do, and a sealed
+secret is there for as long as the command runs. The follower fetches offered builds this
+way (`cacheAuthority`). Exit status: the command's, or 2 when the authority is not had.
 
 ## Environment variables
 
@@ -430,10 +436,12 @@ channel, and a command that puts it into place everywhere it runs (its places), 
 | `provable.flake.path` | | The checkout of the flake holding the home configuration, where lock commits go. |
 | `provable.flake.branch` | `main` | The checkout is moved only while it is on this branch. |
 | `provable.flake.remote` | `null` | A Git remote of the checkout, by name or URL, shared by every machine that follows into this configuration. The follower brings the branch up to it before a move, pushes its lock moves to it, and switches when another machine's move arrives (see the program, below); every follower then also runs each `interval` seconds. `null`: lock moves stay in this checkout. |
+| `provable.routes` | `null` | The machine's routes file (The routes file): a background service has no login shell to name it in `PROVABLE_AUTHORITIES`, so the followers are told here. |
 | `provable.flake.homeConfiguration` | | The name under `homeConfigurations` to activate. |
 | `provable.follow.<name>.repository` | `null` | The repository on this machine whose gate publishes the channel: its main checkout, not a worktree. A move of its channel starts the follower at once. `null`: the channel is published elsewhere, and the follower asks the input's source instead. A deployment without one cannot publish what it qualifies, and its `wait --commit` knows only the commit itself. |
 | `provable.follow.<name>.interval` | `30` | Seconds between runs of the machine's follower; the smallest any channel names is used. A run that finds nothing new asks each remote what one ref names and does nothing. |
 | `provable.follow.<name>.cacheKeyFile` | `null` | The file holding this machine's key to the binary cache that offered builds are fetched from: a shared credentials file, mode 600. The follower gives it to that one `nix copy` and uses nothing else the user has for an object store. `null`: the cache is asked with no credentials. |
+| `provable.follow.<name>.cacheAuthority` | `null` | The name of the authority that reads that cache, as the machine's routes file (`provable.routes`) has it, a sealed secret as well as a file; in place of `cacheKeyFile`. The follower runs the one `nix copy` through `provable authority with`. |
 | `provable.follow.<name>.signedBy` | `[ ]` | SSH public keys, one of which must have signed the channel's commit for it to be followed (`git verify-commit` with only these as allowed signers). Empty: any commit the ref names is followed. |
 | `provable.follow.<name>.qualifiedBy` | `null` | A deployment's name: follow `refs/provable/qualified/<target>/<deployment>` (which the input then names) rather than the target's channel, so only what that deployment proved arrives here. `signedBy` is then that deployment's key. |
 | `provable.follow.<name>.target` | `main` | The target whose channel to follow. |

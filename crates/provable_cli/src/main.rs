@@ -16,6 +16,7 @@
 //! provable deploy wait NAME [--commit COMMIT] [--qualified] [--timeout SECONDS]
 //! provable deploy back NAME --flake DIR --input INPUT --channel-repository DIR [--branch BRANCH] [--remote REMOTE]
 //! provable authority seal|make-key [--helper PROGRAM] --out FILE
+//! provable authority with NAME [--routes FILE] -- COMMAND ...
 //! ```
 //!
 //! `check` exits 0 when every check Succeeded or was Reused, 1 when any did not, 2 when the
@@ -29,7 +30,7 @@
 //! deployed (or nothing is wanted), 1 when not yet or failed (with `--agent`, always 0);
 //! `deploy qualify` exits 0 when the verify command says the deployed path qualifies, 1 when
 //! not (with `--agent`, always 0); `deploy status` and `deploy wait` exit 0 when deployed (with
-//! `--qualified`: and qualified), 1 when not; `deploy back` exits 0 when it went back; `authority` exits 0 when the file was made, 2 when not; every `deploy` exits 2 when it could not be done.
+//! `--qualified`: and qualified), 1 when not; `deploy back` exits 0 when it went back; `authority seal` and `make-key` exit 0 when the file was made, 2 when not; `authority with` exits with its command's status, or 2 when the authority is not had; every `deploy` exits 2 when it could not be done.
 
 use provable_cli::admit::{AdmitOptions, Ended, Step, admit};
 use provable_cli::build::{BuildOptions, LockOutcome, build};
@@ -67,6 +68,7 @@ const USAGE: &str = "usage: provable check [--flake DIR] [--state DIR] [--cache 
        provable deploy wait NAME [--commit COMMIT] [--qualified] [--timeout SECONDS]
        provable deploy back NAME --flake DIR --input INPUT --channel-repository DIR [--branch BRANCH] [--remote REMOTE]
        provable authority seal|make-key [--helper PROGRAM] --out FILE
+       provable authority with NAME [--routes FILE] -- COMMAND ...
        provable --help";
 
 enum Request {
@@ -75,6 +77,12 @@ enum Request {
         make_key: bool,
         helper: Option<PathBuf>,
         out: PathBuf,
+    },
+    /// Run a command as an authority of the binary cache's kind, and as nothing else of it.
+    AuthorityWith {
+        name: String,
+        routes: Option<PathBuf>,
+        command: Vec<String>,
     },
     Check(Options),
     Build(BuildOptions),
@@ -112,7 +120,30 @@ fn parse_authority(mut args: impl Iterator<Item = String>) -> Result<Request, St
     let make_key = match args.next().as_deref() {
         Some("seal") => false,
         Some("make-key") => true,
-        _ => return Err(format!("provable authority needs seal or make-key\n{USAGE}")),
+        Some("with") => {
+            let name = args
+                .next()
+                .filter(|name| !name.starts_with('-'))
+                .ok_or(format!("provable authority with needs an authority's name\n{USAGE}"))?;
+            let mut routes = None;
+            loop {
+                match args.next().as_deref() {
+                    Some("--routes") => routes = Some(PathBuf::from(args.next().ok_or("--routes needs a file")?)),
+                    Some("--") => break,
+                    _ => {
+                        return Err(format!(
+                            "provable authority with NAME [--routes FILE] -- COMMAND\n{USAGE}"
+                        ));
+                    }
+                }
+            }
+            let command: Vec<String> = args.collect();
+            if command.is_empty() {
+                return Err(format!("-- needs a command\n{USAGE}"));
+            }
+            return Ok(Request::AuthorityWith { name, routes, command });
+        }
+        _ => return Err(format!("provable authority needs seal, make-key or with\n{USAGE}")),
     };
     let (mut helper, mut out) = (None, None);
     while let Some(arg) = args.next() {
@@ -166,6 +197,36 @@ fn authority(make_key: bool, helper: Option<PathBuf>, out: &std::path::Path) -> 
     };
     println!("{}", serde_json::json!({ "form": form, "source": out }));
     Ok(())
+}
+
+/// This machine's routes: the file given, or what the variable holds or names.
+fn machine_routes(file: Option<PathBuf>) -> Result<provable_trust::Routes, String> {
+    let named = match file {
+        Some(file) => file.display().to_string(),
+        None => std::env::var(AUTHORITIES_VARIABLE).unwrap_or_default(),
+    };
+    if named.starts_with('/') && !named.contains('=') {
+        provable_trust::Routes::read(std::path::Path::new(&named))
+    } else {
+        provable_trust::Routes::parse(&named).map_err(|e| format!("{AUTHORITIES_VARIABLE}: {e}"))
+    }
+}
+
+/// Run `command` with the authority `name` as its only credentials for an S3-compatible
+/// store, had for as long as the command runs; its exit status.
+fn authority_with(name: &str, routes: Option<PathBuf>, command: &[String]) -> Result<ExitCode, String> {
+    let acquired = machine_routes(routes)?
+        .acquire(name)
+        .map_err(|refusal| refusal.to_string())?;
+    let mut child = std::process::Command::new(&command[0]);
+    child.args(&command[1..]);
+    provable_trust::deliver(&mut child, Some(&acquired));
+    let status = child.status().map_err(|e| format!("{}: {e}", command[0]))?;
+    // Held until here: a sealed secret is there for the command and gone after it.
+    drop(acquired);
+    use std::os::unix::process::ExitStatusExt;
+    let code = status.code().or(status.signal().map(|s| 128 + s)).unwrap_or(1);
+    Ok(ExitCode::from(u8::try_from(code).unwrap_or(1)))
 }
 
 /// `provable deploy …`: its own words and options.
@@ -630,6 +691,13 @@ fn main() -> ExitCode {
     };
     match request {
         Request::Deploy(request) => deploy_main(request),
+        Request::AuthorityWith { name, routes, command } => match authority_with(&name, routes, &command) {
+            Ok(code) => code,
+            Err(message) => {
+                eprintln!("provable authority: {message}");
+                ExitCode::from(2)
+            }
+        },
         Request::Authority { make_key, helper, out } => match authority(make_key, helper, &out) {
             Ok(()) => ExitCode::SUCCESS,
             Err(message) => {

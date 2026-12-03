@@ -39,6 +39,11 @@
   # The file that holds this machine's key to the binary cache offered builds are fetched
   # from, readable by its owner only; none: the cache is asked with no credentials.
   cacheKeyFile ? null,
+  # Or the cache's read authority by name, as the machine's routes file has it (a sealed
+  # secret as well as a file), with the provable command that has it for the one copy.
+  cacheAuthority ? null,
+  routes ? null,
+  provable ? null,
   # The Git remote, by name or URL, that the flake's branch is brought up to before a move
   # and that lock moves are pushed to: one configuration that several machines follow into.
   remote ? null,
@@ -238,9 +243,24 @@ pkgs.writeShellScriptBin "provable-follow-${name}" ''
           refuse "the binary cache's key file $cache_key has mode $mode: others than its owner can read it (chmod 600)"
         fi
       fi
-      if ! AWS_SHARED_CREDENTIALS_FILE="''${cache_key:-/dev/null}" nix copy --from "$from" "$path"; then
-        refuse "$path, which $ref offers as $offer, is not in this machine's store and could not be copied from $from; this machine's Nix must trust a key that signed it there (trusted-public-keys) and be able to reach it, with the key cacheKeyFile names if the cache asks for one"
-      fi
+      ${
+        if cacheAuthority == null then
+          ''
+            if ! AWS_SHARED_CREDENTIALS_FILE="''${cache_key:-/dev/null}" nix copy --from "$from" "$path"; then
+              refuse "$path, which $ref offers as $offer, is not in this machine's store and could not be copied from $from; this machine's Nix must trust a key that signed it there (trusted-public-keys) and be able to reach it, with the key cacheKeyFile names if the cache asks for one"
+            fi
+          ''
+        else
+          # The cache's read authority, as the machine's routes have it: provable has it for
+          # this one copy, unsealing it if it is sealed.
+          ''
+            if ! ${lib.escapeShellArg "${provable}/bin/provable"} authority with ${lib.escapeShellArg cacheAuthority} \
+              --routes ${lib.escapeShellArg routes} -- \
+              nix --extra-experimental-features "nix-command flakes" copy --from "$from" "$path"; then
+              refuse "$path, which $ref offers as $offer, is not in this machine's store and could not be copied from $from as the authority ${cacheAuthority}; this machine's Nix must trust a key that signed it there (trusted-public-keys), be able to reach it, and have that authority (${routes})"
+            fi
+          ''
+      }
     done < <(
       git -C "$holding" show "$new:channel.json" | jq -r --arg system ${lib.escapeShellArg pkgs.stdenv.hostPlatform.system} \
         '.systems[$system].offers // {} | to_entries[] | select(.value.of == "build") | [.key, .value.path, .value.binary_cache] | @tsv'

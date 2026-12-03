@@ -7504,6 +7504,54 @@ fn real_nix_a_follower_fetches_a_build_offer_or_says_why_it_cannot() {
     );
     assert!(!Path::new(&path).exists());
     assert!(!home.path().join(".local/state/provable-follow/app").exists());
+
+    // With the cache's read authority named, the follower has provable run that one copy as
+    // it: a sealed secret is then served as a file is. (provable is stood in for: it says
+    // how it was called and runs the command.)
+    let stand_in = home.path().join("provable/bin");
+    fs::create_dir_all(&stand_in).unwrap();
+    let called = home.path().join("called");
+    fs::write(
+        stand_in.join("provable"),
+        format!(
+            "#!/bin/sh\necho \"$1 $2 $3 $4 $5 $6 $7\" > {}\nshift 6\nexec \"$@\"\n",
+            called.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(
+        stand_in.join("provable"),
+        std::os::unix::fs::PermissionsExt::from_mode(0o755),
+    )
+    .unwrap();
+    let by_authority = nix(
+        &consumer_dir,
+        &[
+            "build",
+            "--impure",
+            "--no-link",
+            "--print-out-paths",
+            "--expr",
+            &expression.replace(
+                &format!("cacheKeyFile = \"{}\";", cache_key.display()),
+                &format!(
+                    "cacheAuthority = \"cache-read\"; routes = \"/machine/routes.json\"; provable = \"{}\";",
+                    stand_in.parent().unwrap().display()
+                ),
+            ),
+        ],
+    );
+    let output = std::process::Command::new(Path::new(by_authority.trim()).join("bin/provable-follow-app"))
+        .env("HOME", home.path())
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        fs::read_to_string(&called).unwrap().trim(),
+        "authority with cache-read --routes /machine/routes.json -- nix"
+    );
+    let refused = fs::read_to_string(home.path().join(".local/state/provable-follow/app.refused")).unwrap();
+    assert!(refused.contains("as the authority cache-read"), "{refused}");
 }
 
 /// Real Nix: the NixOS module evaluates in a NixOS configuration, for a Linux machine. The

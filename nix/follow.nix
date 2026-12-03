@@ -102,6 +102,8 @@ let
       log = "~/Library/Logs/provable-follow.log";
       flake = cfg.flake.path;
       inherit (cfg.flake) branch homeConfiguration remote;
+      inherit (cfg) routes;
+      provable = cfg.package;
       inherit (follow)
         repository
         target
@@ -109,6 +111,7 @@ let
         signedBy
         qualifiedBy
         cacheKeyFile
+        cacheAuthority
         ;
     };
 in
@@ -140,6 +143,11 @@ in
       };
     };
 
+    routes = lib.mkOption {
+      type = lib.types.nullOr lib.types.str;
+      default = null;
+      description = "The machine's routes file (`provable.routes.v1`): how it has each authority. A background service has no login shell to name it, so the followers are told here.";
+    };
     follow = import ./follow_options.nix { inherit lib; };
   };
 
