@@ -25,5 +25,13 @@ pkgs.writeShellScriptBin "provable-switch" ''
     exit 2
   fi
   ${pkgs.nix}/bin/nix-env --profile /nix/var/nix/profiles/system --set "$system"
-  exec "$system/bin/switch-to-configuration" switch
+  if [[ "$(${pkgs.coreutils}/bin/realpath /run/current-system)" == "$system" ]]; then
+    echo "provable-switch: $system is the running system already"
+    exit 0
+  fi
+  # In a unit of the system's own, as nixos-rebuild does it: the switch restarts and waits
+  # on the managers of the users logged in, and must not be a child of one of them.
+  exec /run/current-system/systemd/bin/systemd-run --collect --no-ask-password --pipe --quiet \
+    --service-type=exec --unit=provable-switch-to-configuration --wait \
+    "$system/bin/switch-to-configuration" switch
 ''

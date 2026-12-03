@@ -6917,9 +6917,22 @@ in {{
     assert!(declared["paths"].get("provable-follow-far").is_none());
     assert_eq!(
         declared["timers"]["provable-follow-far"]["timer"],
-        serde_json::json!({ "OnUnitActiveSec": 600 })
+        serde_json::json!({ "OnStartupSec": 5, "OnUnitActiveSec": 600 })
     );
-    assert!(declared["timers"].get("provable-follow-app").is_none());
+    // Each also runs once the user's manager has started, by a timer: no follower or
+    // deployment is part of the user's default target, which a switch waits for.
+    assert_eq!(
+        declared["timers"]["provable-follow-app"]["timer"],
+        serde_json::json!({ "OnStartupSec": 5 })
+    );
+    for name in ["provable-follow-app", "provable-follow-far", "provable-deploy-app"] {
+        assert_eq!(services[name]["wantedBy"], serde_json::json!([]), "{name}");
+        assert_eq!(
+            declared["timers"][name]["wantedBy"],
+            serde_json::json!(["default.target"]),
+            "{name}"
+        );
+    }
     assert_eq!(
         declared["tmpfiles"],
         serde_json::json!(["d /home/me/app/.git/refs/provable/channel - - - -"])
@@ -6931,7 +6944,7 @@ in {{
     );
     assert_eq!(
         declared["timers"]["provable-deploy-app"]["timer"],
-        serde_json::json!({ "OnUnitActiveSec": 7200 })
+        serde_json::json!({ "OnStartupSec": 5, "OnUnitActiveSec": 7200 })
     );
     let want = declared["want"].as_str().unwrap();
     assert!(

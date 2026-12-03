@@ -177,7 +177,10 @@ in
     ];
 
     # The units start the programs through the current system, so a switch the follower
-    # itself runs does not change the unit it is running under.
+    # itself runs does not change the unit it is running under. The follower and the
+    # deployments are started by their timers and path units only, never as part of the
+    # user's `default.target`: a switch waits for that target to be reached again, and a
+    # follower that the target waited for would wait for its own switch.
     systemd.user.services =
       lib.mapAttrs' (
         name: _:
@@ -185,7 +188,6 @@ in
           unit
           // {
             description = "Follow the provable channel ${name}";
-            wantedBy = [ "default.target" ];
             serviceConfig = {
               Type = "oneshot";
               ExecStart = "${current}/provable-follow-${name}";
@@ -199,7 +201,6 @@ in
           unit
           // {
             description = "Deploy what the provable channel ${name} offers";
-            wantedBy = [ "default.target" ];
             # It starts again for as long as the deployment is pending, and paces itself.
             unitConfig = unit.unitConfig // {
               StartLimitIntervalSec = 0;
@@ -246,17 +247,27 @@ in
         lib.nameValuePair "provable-follow-${name}" {
           unitConfig.ConditionUser = cfg.user;
           wantedBy = [ "default.target" ];
-          timerConfig.OnUnitActiveSec = follow.interval;
+          timerConfig = {
+            OnStartupSec = 5;
+          }
+          // lib.optionalAttrs (follow.repository == null) {
+            OnUnitActiveSec = follow.interval;
+          };
         }
-      ) (lib.filterAttrs (_: follow: follow.repository == null) cfg.follow)
+      ) cfg.follow
       // lib.mapAttrs' (
         name: follow:
         lib.nameValuePair "provable-deploy-${name}" {
           unitConfig.ConditionUser = cfg.user;
           wantedBy = [ "default.target" ];
-          timerConfig.OnUnitActiveSec = follow.deploy.verifyInterval;
+          timerConfig = {
+            OnStartupSec = 5;
+          }
+          // lib.optionalAttrs (follow.deploy.verify != null) {
+            OnUnitActiveSec = follow.deploy.verifyInterval;
+          };
         }
-      ) (lib.filterAttrs (_: follow: follow.deploy.verify != null) deployments);
+      ) deployments;
 
     # The watched folder exists before the first publish, so there is something to watch.
     systemd.user.tmpfiles.users.${cfg.user}.rules = lib.mapAttrsToList (

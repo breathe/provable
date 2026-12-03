@@ -507,8 +507,8 @@ that a switch does not change the unit it runs under:
 
 | Unit | Starts | When |
 |---|---|---|
-| `provable-follow-<name>.service` | the follower (`nix/follower.nix`, as above) | at login; when the repository's ref folder changes (`.path`, with a `repository`); every `interval` seconds (`.timer`, without one) |
-| `provable-deploy-<name>.service` | `provable-deploy-<name> run --agent` | at login; while `~/.local/state/provable-deploy/<name>/pending` exists (`.path`); every `verifyInterval` seconds with a `verify` command (`.timer`) |
+| `provable-follow-<name>.service` | the follower (`nix/follower.nix`, as above) | a few seconds after the user's manager starts (`.timer`); when the repository's ref folder changes (`.path`, with a `repository`); every `interval` seconds (the timer, without one) |
+| `provable-deploy-<name>.service` | `provable-deploy-<name> run --agent` | a few seconds after the user's manager starts (`.timer`); while `~/.local/state/provable-deploy/<name>/pending` exists (`.path`); every `verifyInterval` seconds with a `verify` command (the timer) |
 | `provable-deploy-want.service` | `provable-deploy-want`: `provable deploy want` for each deployment | at login; the follower also runs it after each switch |
 
 The follower differs from the home-manager one in its last step only: it builds
@@ -520,9 +520,14 @@ journal (`journalctl --user --unit provable-follow-<name>`).
 as root, without a password (a `sudo` rule naming that program alone). It takes the store
 path of a built NixOS system, exactly as Nix names it (no link, nothing after it), with a
 `bin/switch-to-configuration`; makes it the system profile's generation; and switches to
-it. It reads no checkout and evaluates nothing. Whoever may run it can make the machine any
+it in a unit of the system's own (`systemd-run`, as `nixos-rebuild` does), since a switch
+restarts and waits on the managers of the users logged in and must not be a child of one.
+A system that is already the running one is not switched to again. For the same reason no
+follower or deployment is part of the user's `default.target`, which a switch waits for:
+they are started by their timers and path units only. It reads no checkout and evaluates nothing. Whoever may run it can make the machine any
 system they can build: that is what following a configuration unattended means, and no
 narrower rule does it. Exit status: 2 when it refuses its argument, else the switch's.
 
-Not run on a NixOS machine yet: the module's evaluation and the programs are tested, the
-units under systemd are not.
+On a NixOS machine the units, the deployments and the `sudo` rule have run; the follower's
+own switch has not yet completed there (its first form waited on itself, which the above
+corrects). The module's evaluation and the programs' refusals are tested here.
