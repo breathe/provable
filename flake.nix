@@ -261,6 +261,8 @@
             # A post-quantum signature is checked with it (ML-DSA, from OpenSSL 3.5), as a
             # follower checks one; the tests' stand-in for a hardware key signs with it.
             pkgs.openssl
+            # What a vault keeps is asked for over HTTP with it; the test's server answers.
+            pkgs.curl
           ];
           # provable's tests build a fixture flake's shell from the same nixpkgs.
           PROVABLE_TEST_NIXPKGS = "${nixpkgs}";

@@ -566,3 +566,214 @@ fn a_secret_is_sealed_and_a_key_made_into_new_files() {
         ("aGFuZGxl/Zm9v".to_owned(), "ecdsa-sha2-nistp256 AAAA".to_owned())
     );
 }
+
+/// One answer of a server that stands for a vault: the status and the body.
+type Answer = (u16, String);
+
+/// What answers one request: given its first line, its headers and its body.
+type Answering = Box<dyn Fn(&str, &str, &str) -> Answer + Send>;
+
+/// A server on this machine that answers each request in turn with what `answers` gives
+/// for it (the request's first line, its headers and its body), then ends. Its address.
+fn serve(answers: Vec<Answering>) -> (String, std::thread::JoinHandle<()>) {
+    use std::io::{BufRead, BufReader, Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("http://{}", listener.local_addr().unwrap());
+    let served = std::thread::spawn(move || {
+        for answer in answers {
+            let (stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream);
+            let mut first = String::new();
+            reader.read_line(&mut first).unwrap();
+            let (mut headers, mut length) = (String::new(), 0usize);
+            loop {
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                if line.trim().is_empty() {
+                    break;
+                }
+                if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                    length = value.trim().parse().unwrap();
+                }
+                headers.push_str(&line);
+            }
+            let mut body = vec![0; length];
+            reader.read_exact(&mut body).unwrap();
+            let (status, said) = answer(first.trim(), &headers, &String::from_utf8_lossy(&body));
+            let mut stream = reader.into_inner();
+            write!(
+                stream,
+                "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{said}",
+                said.len()
+            )
+            .unwrap();
+        }
+    });
+    (address, served)
+}
+
+/// A secret a vault keeps is had from the route's parent, a key the hardware holds: that key
+/// signs a token good for a few minutes, the vault's token service exchanges it for an
+/// access token, and that reads the secret, into a private file that goes with the use.
+/// Nothing but where the secret is lies on the machine. A step that fails says which, with
+/// the service's own answer.
+#[test]
+fn a_secret_a_vault_keeps_is_had_by_a_token_the_hardware_key_signs() {
+    let dir = tempfile::tempdir().unwrap();
+    // A hardware key's public half, as a real one is written, and a helper that "signs".
+    let made = Command::new("ssh-keygen")
+        .args(["-q", "-t", "ecdsa", "-b", "256", "-N", "", "-C", "", "-f"])
+        .arg(dir.path().join("root"))
+        .status()
+        .unwrap();
+    assert!(made.success());
+    let public = fs::read_to_string(dir.path().join("root.pub"))
+        .unwrap()
+        .trim()
+        .to_owned();
+    let helper = dir.path().join("helper");
+    fs::write(
+        &helper,
+        format!("#!/bin/sh\ncase \"$1\" in\n  public) echo '{public}' ;;\n  sign) cat > /dev/null; printf 'S%.0s' $(seq 64) ;;\n  *) exit 2 ;;\nesac\n"),
+    )
+    .unwrap();
+    fs::set_permissions(&helper, fs::Permissions::from_mode(0o755)).unwrap();
+    let handle = dir.path().join("root.handle");
+    fs::write(&handle, "a handle").unwrap();
+
+    // What the provider is given of the key: its two coordinates, and the name tokens use.
+    let key = vault::jwk(&public).unwrap();
+    assert_eq!((key["kty"].as_str(), key["crv"].as_str()), (Some("EC"), Some("P-256")));
+    assert_eq!(vault::unbase64(key["x"].as_str().unwrap()).unwrap().len(), 32);
+    assert_eq!(vault::unbase64(key["y"].as_str().unwrap()).unwrap().len(), 32);
+    let kid = vault::key_id(&public);
+    assert_eq!(key["kid"].as_str(), Some(kid.as_str()));
+
+    let audience = "//iam.googleapis.com/projects/1/locations/global/workloadIdentityPools/machines/providers/keys";
+    let routes_with = |address: &str| {
+        let kept = dir.path().join("kept.json");
+        fs::write(
+            &kept,
+            serde_json::json!({
+                "schema": "provable.vault.v1",
+                "kind": "gcp-secret-manager",
+                "issuer": "https://machines.invalid",
+                "subject": "machine-1",
+                "audience": audience,
+                "secret": "projects/p/secrets/s/versions/latest",
+                "token_endpoint": format!("{address}/v1/token"),
+                "secrets_endpoint": format!("{address}/v1"),
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let written = dir.path().join("routes.json");
+        fs::write(
+            &written,
+            serde_json::json!({
+                "schema": "provable.routes.v1",
+                "helper": helper,
+                "authorities": {
+                    "root": { "domain": "home", "parent": null, "form": "hardware", "source": handle },
+                    "kept": { "domain": "home", "parent": "root", "form": "vault", "source": kept },
+                    "loose": { "domain": "home", "parent": null, "form": "vault", "source": kept },
+                },
+            })
+            .to_string(),
+        )
+        .unwrap();
+        Routes::read(&written).unwrap()
+    };
+
+    // The exchange, as the token service sees it, and the read, as the secrets service does.
+    let expected_kid = kid.clone();
+    let exchange = move |first: &str, _: &str, body: &str| -> Answer {
+        assert_eq!(first, "POST /v1/token HTTP/1.1");
+        let field = |name: &str| {
+            body.split('&')
+                .find_map(|pair| pair.strip_prefix(&format!("{name}=")))
+                .unwrap_or_else(|| panic!("no {name} in {body}"))
+                .to_owned()
+        };
+        assert_eq!(
+            field("grant_type"),
+            "urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Atoken-exchange"
+        );
+        assert!(field("audience").ends_with("providers%2Fkeys"));
+        assert_eq!(
+            field("subject_token_type"),
+            "urn%3Aietf%3Aparams%3Aoauth%3Atoken-type%3Ajwt"
+        );
+        let token = field("subject_token");
+        let parts: Vec<&str> = token.split('.').collect();
+        assert_eq!(parts.len(), 3, "{token}");
+        let json =
+            |part: &str| -> serde_json::Value { serde_json::from_slice(&vault::unbase64(part).unwrap()).unwrap() };
+        let (header, claims) = (json(parts[0]), json(parts[1]));
+        assert_eq!(
+            (header["alg"].as_str(), header["kid"].as_str()),
+            (Some("ES256"), Some(expected_kid.as_str()))
+        );
+        assert_eq!(claims["iss"], "https://machines.invalid");
+        assert_eq!(claims["sub"], "machine-1");
+        assert_eq!(claims["aud"], format!("https:{audience}"));
+        assert_eq!(claims["exp"].as_u64().unwrap() - claims["iat"].as_u64().unwrap(), 300);
+        // The signature is what the hardware key gave, over the first two parts.
+        assert_eq!(vault::unbase64(parts[2]).unwrap(), [b'S'; 64]);
+        (
+            200,
+            serde_json::json!({ "access_token": "minted", "expires_in": 3600 }).to_string(),
+        )
+    };
+    let read = |first: &str, headers: &str, _: &str| -> Answer {
+        assert_eq!(first, "GET /v1/projects/p/secrets/s/versions/latest:access HTTP/1.1");
+        assert!(headers.contains("Authorization: Bearer minted"), "{headers}");
+        // "the secret\n"
+        (
+            200,
+            serde_json::json!({ "payload": { "data": "dGhlIHNlY3JldAo=" } }).to_string(),
+        )
+    };
+    let (address, served) = serve(vec![Box::new(exchange), Box::new(read)]);
+    let routes = routes_with(&address);
+    let acquired = routes.acquire("kept").unwrap();
+    served.join().unwrap();
+    assert_eq!(fs::read_to_string(&acquired.file).unwrap(), "the secret\n");
+    assert_eq!(
+        fs::metadata(&acquired.file).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    // The record names the chain and where the secret is kept, not the secret.
+    assert_eq!(acquired.chain, ["root", "kept"]);
+    let used = acquired.used();
+    assert!(
+        used.contains("home: root > kept") && used.contains("vault") && !used.contains("the secret"),
+        "{used}"
+    );
+    let folder = acquired.file.parent().unwrap().to_path_buf();
+    drop(acquired);
+    assert!(!folder.exists());
+
+    // The vault refuses the exchange: the refusal says which step and what it answered.
+    let (address, served) = serve(vec![Box::new(|_: &str, _: &str, _: &str| -> Answer {
+        (
+            403,
+            r#"{"error":"invalid_grant","error_description":"the key is not one the provider has"}"#.into(),
+        )
+    })]);
+    let refusal = routes_with(&address).acquire("kept").unwrap_err().to_string();
+    served.join().unwrap();
+    assert!(
+        refusal.contains("exchanging this machine's token")
+            && refusal.contains("answered 403")
+            && refusal.contains("not one the provider has"),
+        "{refusal}"
+    );
+
+    // What a vault keeps is had from a hardware key, and from nothing else.
+    let refusal = routes_with("http://127.0.0.1:9").acquire("loose").unwrap_err();
+    assert!(
+        matches!(&refusal, Refusal::Chain { why, .. } if why.contains("a key the hardware holds")),
+        "{refusal}"
+    );
+}

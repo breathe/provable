@@ -164,6 +164,7 @@ pub fn audit(
             Form::File => "file",
             Form::Sealed => "sealed",
             Form::Hardware => "hardware",
+            Form::Vault => "vault",
         };
         if route.form == Form::Hardware && had.is_ok() {
             match public(name) {

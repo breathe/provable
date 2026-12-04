@@ -19,6 +19,7 @@
 //! provable authority seal|make-key [--helper PROGRAM] [--algorithm NAME] --out FILE
 //! provable authority with NAME [--routes FILE] -- COMMAND ...
 //! provable authority audit [--routes FILE] [--flake DIR] [--state DIR]
+//! provable authority jwk NAME [--routes FILE]
 //! ```
 //!
 //! `check` exits 0 when every check Succeeded or was Reused, 1 when any did not, 2 when the
@@ -75,6 +76,7 @@ const USAGE: &str = "usage: provable check [--flake DIR] [--state DIR] [--cache 
        provable authority seal|make-key [--helper PROGRAM] [--algorithm NAME] --out FILE
        provable authority with NAME [--routes FILE] -- COMMAND ...
        provable authority audit [--routes FILE] [--flake DIR] [--state DIR]
+       provable authority jwk NAME [--routes FILE]
        provable --help";
 
 enum Request {
@@ -85,6 +87,11 @@ enum Request {
         algorithm: Option<String>,
         helper: Option<PathBuf>,
         out: PathBuf,
+    },
+    /// Print a hardware key's public half as a JSON Web Key, for a vault's provider.
+    AuthorityJwk {
+        name: String,
+        routes: Option<PathBuf>,
     },
     /// Report what this machine can act as beside what the flake asks for; change nothing.
     AuthorityAudit {
@@ -145,6 +152,18 @@ fn parse_authority(mut args: impl Iterator<Item = String>) -> Result<Request, St
     let make_key = match args.next().as_deref() {
         Some("seal") => false,
         Some("make-key") => true,
+        Some("jwk") => {
+            let name = args
+                .next()
+                .filter(|name| !name.starts_with('-'))
+                .ok_or(format!("provable authority jwk needs an authority's name\n{USAGE}"))?;
+            let routes = match args.next().as_deref() {
+                None => None,
+                Some("--routes") => Some(PathBuf::from(args.next().ok_or("--routes needs a file")?)),
+                Some(other) => return Err(format!("provable authority jwk: unexpected {other:?}\n{USAGE}")),
+            };
+            return Ok(Request::AuthorityJwk { name, routes });
+        }
         Some("audit") => {
             let (mut routes, mut flake, mut state) = (None, PathBuf::from("."), None);
             while let Some(arg) = args.next() {
@@ -184,7 +203,7 @@ fn parse_authority(mut args: impl Iterator<Item = String>) -> Result<Request, St
         }
         _ => {
             return Err(format!(
-                "provable authority needs seal, make-key, with or audit\n{USAGE}"
+                "provable authority needs seal, make-key, with, audit or jwk\n{USAGE}"
             ));
         }
     };
@@ -884,6 +903,21 @@ fn main() -> ExitCode {
                 ExitCode::from(2)
             }
         },
+        Request::AuthorityJwk { name, routes } => {
+            let key = machine_routes(routes)
+                .and_then(|routes| routes.public_key(&name))
+                .and_then(|public| provable_trust::vault::jwk(&public));
+            match key {
+                Ok(key) => {
+                    println!("{}", serde_json::json!({ "keys": [key] }));
+                    ExitCode::SUCCESS
+                }
+                Err(message) => {
+                    eprintln!("provable authority jwk: {message}");
+                    ExitCode::from(2)
+                }
+            }
+        }
         Request::AuthorityAudit { routes, flake, state } => match authority_audit(routes, &flake, state) {
             Ok(()) => ExitCode::SUCCESS,
             Err(message) => {

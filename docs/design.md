@@ -170,8 +170,20 @@ but the chip is checked against a TPM stood in for, and the same test passes on 
 TPM 2.0. With both programs in use, a build key and a cache's credentials have been sealed
 to each machine's chip and had by name, on a Mac and on a NixOS machine, and a channel
 signed by a key a Secure Enclave holds; the key files they replaced are gone. A parent is named and
-checked to be there; nothing is minted from it yet. The file route goes when the two forms
-exist. `provable-trust` is a library other programs may use for the same model, and this much of
+checked to be there, and one kind of authority is had from its parent by an exchange: a
+secret a vault keeps (the `vault` form). The route keeps only where the secret is. To
+have it, the parent, a key the hardware holds, signs a token that says which machine this
+is and is good for five minutes; the vault's token service, which was given that key's
+public half once, exchanges it for an access token; and that reads the secret, into the
+same private file a sealed secret is unsealed into. So nothing lies on the machine between
+uses, a machine with no secret of its own to seal (or none it may keep) has its
+credentials all the same, and the vault's own log has every use. The first vault is
+Google Cloud's Secret Manager, spoken to over its token and secret endpoints by `curl`,
+one request each, with no cloud command or library; a test's server stands for it. Not
+built: a job's own token in place of the hardware key's (a hosted runner, which has no
+hardware key), a key the vault holds and signs with, and caching a minted token for more
+than the one use. The file route goes when the forms that replace it exist everywhere it
+is used. `provable-trust` is a library other programs may use for the same model, and this much of
 that is built: what a machine has (routes) is apart from how a tool is given it (a
 delivery, one of a few kinds); each family of tools (S3-compatible stores, GitHub, Google
 Cloud, Kubernetes, Git, SSH) says what is ambient for it, the variables to remove and the

@@ -21,6 +21,7 @@ use std::process::Command;
 
 pub mod algorithms;
 pub mod hardware;
+pub mod vault;
 
 #[cfg(test)]
 mod tests;
@@ -60,6 +61,9 @@ pub enum Form {
     Sealed,
     /// A key this machine's hardware holds: it signs and is never read.
     Hardware,
+    /// A secret a vault keeps, had from the route's parent, a hardware key, by an exchange
+    /// for the one use (see [`vault`]).
+    Vault,
 }
 
 /// A machine's routes as it writes them down: `provable.routes.v1`.
@@ -112,6 +116,7 @@ impl Acquired {
             Form::File => "key file",
             Form::Sealed => "sealed in",
             Form::Hardware => "hardware key",
+            Form::Vault => "kept by the vault named in",
         };
         format!("{domain}{} ({kept} {})", self.chain.join(" > "), self.source.display())
     }
@@ -294,6 +299,10 @@ impl Routes {
                 let opened = self.unseal(authority, &route.source)?;
                 (opened.folder.join("secret"), Some(std::sync::Arc::new(opened)))
             }
+            Form::Vault => {
+                let opened = self.kept_by_vault(authority, route)?;
+                (opened.folder.join("secret"), Some(std::sync::Arc::new(opened)))
+            }
             // A hardware key is never read: it signs where it is.
             Form::Hardware => {
                 return Err(Refusal::NotBuilt {
@@ -316,9 +325,6 @@ impl Routes {
     /// Unseal what `sealed` holds, with the machine's helper, into a file of a new folder
     /// that only this user can enter.
     fn unseal(&self, authority: &str, sealed: &Path) -> Result<Opened, Refusal> {
-        use std::io::Write;
-        use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
-        static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
         let refused = |error: String| Refusal::Unreadable {
             authority: authority.to_owned(),
             file: sealed.to_path_buf(),
@@ -333,6 +339,47 @@ impl Routes {
             program: helper.clone(),
         };
         let secret = helper.open(sealed).map_err(refused)?;
+        Self::private(&secret).map_err(refused)
+    }
+
+    /// The secret a vault keeps for `authority`, had by its parent's hardware key, into a
+    /// file of a new folder that only this user can enter.
+    fn kept_by_vault(&self, authority: &str, route: &Route) -> Result<Opened, Refusal> {
+        let refused = |error: String| Refusal::Unreadable {
+            authority: authority.to_owned(),
+            file: route.source.clone(),
+            error,
+        };
+        let parent = route.parent.as_ref().and_then(|parent| self.routes.get(parent));
+        let Some(parent) = parent.filter(|parent| parent.form == Form::Hardware) else {
+            return Err(Refusal::Chain {
+                authority: authority.to_owned(),
+                why: "what a vault keeps is had from a parent that is a key the hardware holds, and it has none".into(),
+            });
+        };
+        let Some(helper) = &self.helper else {
+            return Err(refused(
+                "it is had by a hardware key, and the routes name no helper for this machine's hardware".into(),
+            ));
+        };
+        let helper = hardware::Helper {
+            program: helper.clone(),
+        };
+        let kept = vault::Kept::read(&route.source).map_err(|error| Refusal::Unreadable {
+            authority: authority.to_owned(),
+            file: route.source.clone(),
+            error,
+        })?;
+        let secret = vault::secret(&helper, &parent.source, &kept).map_err(&refused)?;
+        Self::private(&secret).map_err(refused)
+    }
+
+    /// `secret` in a file named `secret` of a new folder that only this user can enter.
+    fn private(secret: &[u8]) -> Result<Opened, String> {
+        use std::io::Write;
+        use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+        static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let refused = |error: String| error;
         let folder = std::env::temp_dir().join(format!(
             "provable-authority-{}-{}",
             std::process::id(),
@@ -349,7 +396,7 @@ impl Routes {
             .create_new(true)
             .mode(0o600)
             .open(opened.folder.join("secret"))
-            .and_then(|mut file| file.write_all(&secret));
+            .and_then(|mut file| file.write_all(secret));
         written.map_err(|e| refused(format!("{}: {e}", opened.folder.display())))?;
         Ok(opened)
     }

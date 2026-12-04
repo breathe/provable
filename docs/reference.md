@@ -253,7 +253,7 @@ option, an unreadable state file, a state folder a newer provable wrote).
 
 `-h` and `--help` print the usage of every command.
 
-### `provable authority seal|make-key [--helper PROGRAM] [--algorithm NAME] --out FILE`, `provable authority with NAME [--routes FILE] -- COMMAND ...`, `provable authority audit [--routes FILE] [--flake DIR] [--state DIR]`
+### `provable authority seal|make-key [--helper PROGRAM] [--algorithm NAME] --out FILE`, `provable authority with NAME [--routes FILE] -- COMMAND ...`, `provable authority audit [--routes FILE] [--flake DIR] [--state DIR]`, `provable authority jwk NAME [--routes FILE]`
 
 Makes what a route keeps on this machine (see The routes file), with the machine's helper
 program: `--helper`, or the `helper` of the routes file `PROVABLE_AUTHORITIES` names.
@@ -301,6 +301,11 @@ read are those under `--state` (default `<flake>/.provable`). It prints:
   variable set in the environment through which a family of tools would find credentials
   no route names.
 
+`jwk` prints the public half of the hardware key the authority `NAME` is, as a set of one
+JSON Web Key (`{"keys": [...]}`, P-256, with the `kid` its tokens name): what a vault's
+provider is given once, to know this machine's tokens by (The routes file, the `vault`
+form). Exit status: 0, or 2 when the authority is not a hardware key this machine has.
+
 It knows one flake: a route another project on the machine uses is reported as named by
 nothing here. Exit status: 0 when the report was made, whatever it found; 2 when it could
 not be (the routes or the flake could not be read).
@@ -323,7 +328,7 @@ environment.
 | `HOME` | The cache folder's parent (`$HOME/.cache`) when `XDG_CACHE_HOME` is not set. `provable deploy` keeps its state under `$HOME/.local/state/provable-deploy`. |
 | `TMPDIR` | Where scratch folders are made (`provable-<run>/<check>`, `provable-run-<time>-<pid>/<check>`). `/tmp` when unset. |
 | `AWS_*` | Not read, and not passed on: every `nix` provable starts has the static keys, session, profile and role variables removed, its shared credentials and configuration files pointed away from the user's (`/dev/null`) and the instance metadata service turned off, so a cache or a fetch gets credentials only as an authority (`--authority`). |
-| `PATH` | Only to find `nix`, `git` to publish a channel, `ssh-keygen` (which Git runs) to sign one, and, for `provable deploy wait --commit`, to order commits. |
+| `PATH` | Only to find `nix`, `git` to publish a channel, `ssh-keygen` (which Git runs) to sign one, `curl` to ask a vault for what it keeps, and, for `provable deploy wait --commit`, to order commits. |
 
 ### Set for a check's command
 
@@ -473,8 +478,33 @@ where each is, and is refused when others than its owner can write it.
 |---|---|
 | `domain` | The party the authority belongs to; optional. Every authority of a chain has the same one. |
 | `parent` | The authority it is had from; `null` or absent: a root. Its route must be in the file, and no authority is its own ancestor. |
-| `form` | `file`: a key in a file only its owner can read (mode 600), or a folder that with everything in it is its owner's alone (what a tool keeps its configuration in). `hardware`: a key the machine's hardware holds, by its handle (`provable authority make-key`); it signs a channel (`channelAuthority`) and is never read. `sealed`: a secret sealed to the machine's hardware (`provable authority seal`), unsealed by the `helper` for the one run that has it, into a file in a folder only this user can enter, removed when the run ends. |
+| `form` | `file`: a key in a file only its owner can read (mode 600), or a folder that with everything in it is its owner's alone (what a tool keeps its configuration in). `hardware`: a key the machine's hardware holds, by its handle (`provable authority make-key`); it signs a channel (`channelAuthority`) and is never read. `sealed`: a secret sealed to the machine's hardware (`provable authority seal`), unsealed by the `helper` for the one run that has it, into a file in a folder only this user can enter, removed when the run ends. `vault`: a secret a vault keeps, had from the route's parent for the one use (below). |
 | `source` | What the form keeps on this machine, by absolute path. |
+
+The `vault` form: a secret a vault keeps, had from the route's `parent`, which must be a
+`hardware` route, by an exchange for the one use. Its `source` is a file that says where
+the secret is and holds none:
+
+```json
+{
+  "schema": "provable.vault.v1",
+  "kind": "gcp-secret-manager",
+  "issuer": "https://machines.example",
+  "subject": "machine-1",
+  "audience": "//iam.googleapis.com/projects/<number>/locations/global/workloadIdentityPools/<pool>/providers/<provider>",
+  "secret": "projects/<project>/secrets/<name>/versions/latest"
+}
+```
+
+The parent's key signs a JSON Web Token (ES256) with that `issuer` and `subject`, for that
+provider (`aud` is `https:` and the `audience`), good for five minutes. It is exchanged at
+Google's Security Token Service for an access token (workload identity federation; the
+provider is an OIDC one given the key by `provable authority jwk`, and the secret is
+granted to the pool's subject), which reads the secret from Secret Manager into a private
+file, removed when the run that has it ends. Each of the two requests is made once, by
+`curl`, with the token on its standard input; one that fails is the refusal, with the step
+and what the service answered. `token_endpoint` and `secrets_endpoint` name other addresses
+for the two services, for a test.
 | `helper` | The program that speaks to the machine's hardware key store (`make-key`, `public`, `sign`, `seal`, `open`: for the Mac `enclave-key`, from `hardware/enclave_key.swift`, and for a machine with a TPM 2.0 `tpm-key`, from `hardware/tpm_key.sh`, both packages of provable's flake); needed for the `sealed` and `hardware` forms. |
 
 A use on a record names the domain and the chain, root first: `home: home-root > cache-writer
