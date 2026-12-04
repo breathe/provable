@@ -87,6 +87,28 @@ impl Schema for ChannelV2 {
 }
 
 impl Channel {
+    /// Whether this record and `other` are the same admission: the same target, commit and
+    /// offers, whatever each says of where things are fetched from. The binary cache's URL
+    /// and the source's are as the machine that gated spells them, so two machines that
+    /// gate one commit write records that differ there and nowhere else.
+    pub fn admits_as(&self, other: &Channel) -> bool {
+        let plain = |channel: &Channel| {
+            let mut channel = channel.clone();
+            for system in channel.systems.values_mut() {
+                for offer in system.offers.values_mut() {
+                    if let Offer::Build { binary_cache, .. } = offer {
+                        binary_cache.clear();
+                    }
+                }
+            }
+            if let Some(source) = &mut channel.source {
+                source.url.clear();
+            }
+            channel
+        };
+        plain(self) == plain(other)
+    }
+
     /// The record's bytes, as `channel.json` holds them.
     pub fn encode(&self) -> Result<Vec<u8>, String> {
         let Channel {
@@ -845,8 +867,10 @@ pub fn want(flake: &Path, target: &str, commit: &str, to: &Publication) -> Resul
 ///
 /// With a key, the channel's commit is signed with it, as Git signs a commit with an SSH key:
 /// what follows the channel can then require that signature, whoever can write the ref. A
-/// channel that names the commit already but is not signed by the key is published again,
-/// signed.
+/// channel that names the commit already but is not signed by a key the target pins (or,
+/// when it pins none, by this key) is published again, signed. One that is, is left: a
+/// second machine that gates the same commit moves nothing, though it would have spelled
+/// the cache's or the source's URL another way ([`Channel::admits_as`]).
 pub fn publish(
     nix: &dyn Nix,
     flake: &Path,
@@ -902,11 +926,22 @@ pub fn publish(
     };
     let before = current(flake, &channel.target)?;
     if let Some((at, named)) = &before {
+        // Signed by a key the target pins, whichever machine's: a target may pin the keys
+        // of several machines that gate, and what one of them published the others leave.
+        let pinned: Vec<String> = to.keys.iter().filter(|key| !cosigns(key)).cloned().collect();
         let signed = match &signing {
+            Some(_) if !pinned.is_empty() => signed_by(flake, at, &pinned)?,
             Some((_, public)) => signed_by(flake, at, std::slice::from_ref(public))?,
             None => true,
         };
-        if named == channel && signed && cosigned_by(at) {
+        let cosigned = match cosignature(flake, at) {
+            Some(held) if cosigner.is_some() => {
+                let by = format!("{} {}", held.algorithm, held.public);
+                to.keys.iter().any(|listed| bare(listed) == by)
+            }
+            _ => cosigned_by(at),
+        };
+        if named.admits_as(channel) && signed && cosigned {
             if let Some(remote) = remote {
                 carry(remote)?;
                 push(flake, remote, at, &reference)?;

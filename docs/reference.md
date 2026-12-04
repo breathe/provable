@@ -166,7 +166,11 @@ entry for another system is offered on the cache's word alone: a machine of that
 built and pushed it, and the offer's record names the cache a machine of that system
 fetches it from. When the commit is admitted the gate publishes it to the Git ref
 `refs/provable/channel/<TARGET>` of the flake's repository, unless the ref already names it
-or names a commit that this one is not after: the channel moves only forward. When the
+or names a commit that this one is not after: the channel moves only forward. A channel
+names it already when its record has this target, commit and offers and its commit is
+signed (and co-signed) by keys the target pins, whichever machine's: a second machine
+that gates the same commit leaves it, though it would have written the binary cache's or
+the source's URL another way. When the
 target names a remote (`channelRemote`), the gate first pushes that one ref to it (`git
 push <remote> <commit>:refs/provable/channel/<TARGET>`, never forced, with Git's own
 credentials) and moves the repository's ref only once the push succeeded, so the

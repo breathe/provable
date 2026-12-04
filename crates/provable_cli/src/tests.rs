@@ -6455,6 +6455,61 @@ fn a_channel_is_co_signed_by_a_post_quantum_key_the_hardware_holds() {
         &signature.signature
     ));
 
+    // A second machine that may gate, with keys of its own that the target pins too, and
+    // its own name for the binary cache: the channel names the commit already, signed and
+    // co-signed by pinned keys, so it leaves it as the first machine published it.
+    let (other_key, other_public) = ssh_key(keys.path(), "other-channel");
+    let (other_handle, other_cosigner) = made.make_key_of("mldsa65").unwrap();
+    let other_kept = keys.path().join("other-cosigner.handle");
+    fs::write(&other_kept, other_handle).unwrap();
+    fs::set_permissions(&other_kept, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
+    let other_routes = keys.path().join("other-routes.json");
+    fs::write(
+        &other_routes,
+        serde_json::json!({
+            "schema": "provable.routes.v1",
+            "helper": helper,
+            "authorities": {
+                "channel": { "domain": "home", "form": "file", "source": other_key },
+                "channel-pq": { "domain": "home", "form": "hardware", "source": other_kept },
+            },
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let both = [&public, &cosigner, &other_public, &other_cosigner];
+    let Some(Ok(Published::Unchanged { at: stays, .. })) = gated(&second, &both, Some("channel-pq")).channel else {
+        panic!()
+    };
+    assert_eq!(stays, at);
+    let other_state = tempfile::tempdir().unwrap();
+    let elsewhere = gate(
+        &nix,
+        &GateOptions {
+            flake: repo.path().into(),
+            state: other_state.path().into(),
+            target: "main".into(),
+            commit: Some(second.clone()),
+            cache: CacheOverride {
+                url: Some("file:///the/same/cache/by/another/name".into()),
+                routes: provable_trust::Routes::read(&other_routes).unwrap(),
+                ..Default::default()
+            },
+            cache_root: cache.path().into(),
+            wait: Default::default(),
+            wait_poll: Default::default(),
+            hints: vec![],
+        },
+    )
+    .unwrap();
+    assert!(
+        matches!(&elsewhere.channel, Some(Ok(Published::Unchanged { at: stays, .. })) if *stays == at),
+        "{:#?} {:#?}",
+        elsewhere.channel,
+        elsewhere.admission.requirements
+    );
+    assert_eq!(cosignature(repo.path(), &at).unwrap().moves, 2);
+
     // A co-signer whose key the target does not pin does not co-sign.
     let third = commits_more(repo.path(), "three");
     let unpinned = gated(&third, &[&public], Some("channel-pq"));
@@ -7759,6 +7814,20 @@ fn real_nix_a_channel_with_a_source_gives_the_commits_own_flake() {
     // nothing is fetched for it; another output says where it looked; and the same commit
     // read from a place that has it gives the output.
     let nowhere = format!("git+file://{}/nowhere", repo.display());
+    // Published again as it is, it changes nothing: a channel that names the commit stays,
+    // however another machine would have written where its source is. So the channel is
+    // begun anew to hold the record that names the wrong place.
+    let again = publish(
+        &NixCli,
+        &repo,
+        cache.path(),
+        &channel(&nowhere),
+        "main at one, elsewhere",
+        &Default::default(),
+    )
+    .unwrap();
+    assert!(matches!(again, Published::Unchanged { .. }), "{again:?}");
+    run_in(&repo, "git", &["update-ref", "-d", "refs/provable/channel/main"]);
     let published = publish(
         &NixCli,
         &repo,

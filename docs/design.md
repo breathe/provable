@@ -1202,8 +1202,14 @@ matter to another machine, and it already reaches the cache and the hardware.
 Shared passes are small records, one for each key a gate judged and one manifest for each
 set of outputs; nothing removes them, as nothing removes a pass from a state folder.
 
-It has run between two machines: the Mac gated and shared its passes, and a NixOS
-machine, which cannot run a check of the Mac's, gated the same commit on them. Not built: a
+It has run between two machines: a Mac gated provable and shared its eleven passes in an
+object store, each signed by its Secure Enclave, and a NixOS machine, which cannot run a
+check of the Mac's, gated the same commit on them from a fresh clone, building and running
+nothing. That first run also moved the channel a second time for the one commit: the second
+machine spelled the source's URL its own way and signed with its own key, and a channel
+counted as naming a commit only when this machine's key had signed that exact record. A
+channel now names a commit when keys the target pins signed the same admission, whoever
+wrote it. Not built: a
 machine that is asked to run another system's checks as it is asked for a build (a gate
 takes only passes that are already shared, so the machine of the other system gates or
 checks first); a shared pass's outputs fetched to a machine that offers them on a channel;
