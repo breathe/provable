@@ -9540,6 +9540,7 @@ fn real_nix_the_follow_module_declares_an_agent_for_each_channel() {
   lib = pkgs.lib // {{ hm.dag = {{
     entryBefore = before: data: {{ inherit before data; }};
     entryBetween = before: after: data: {{ inherit before after data; }};
+    entryAfter = after: data: {{ inherit after data; }};
   }}; }};
   any = lib.mkOption {{ type = lib.types.attrsOf lib.types.anything; default = {{ }}; }};
   home = {{
@@ -9574,6 +9575,23 @@ in {{
     specialArgs = {{ inherit pkgs lib; }};
     modules = [ home {helpers}/follow.nix {{ home.homeDirectory = "/home/me"; }} ];
   }}).config.launchd.agents;
+  # The same agents, installed by provable under their own names.
+  named = let
+    own = (lib.evalModules {{
+      specialArgs = {{ inherit pkgs lib; }};
+      modules = [ home {helpers}/follow.nix {{
+        home.homeDirectory = "/home/me";
+        provable.flake = {{ path = "/consumer"; homeConfiguration = "me@host"; }};
+        provable.follow.app.repository = "/publisher";
+        provable.package = pkgs.writeShellScriptBin "provable" "";
+        provable.hint.listen = "127.0.0.1:7411";
+        provable.namedAgents = true;
+      }} ];
+    }}).config;
+  in {{
+    agents = builtins.attrNames own.launchd.agents;
+    inherit (own.home.activation.provableAgents) after data;
+  }};
 }}"#,
         helpers = helpers.display()
     );
@@ -9665,6 +9683,76 @@ in {{
     );
     // Without a followed channel the module declares nothing.
     assert_eq!(declared["none"], serde_json::json!({}));
+
+    // Asked to (`provable.namedAgents`), where this home-manager would start them through
+    // `/bin/sh`, provable installs the agents itself: none is home-manager's, and each
+    // starts a file named after itself, which is what macOS shows.
+    let named = &declared["named"];
+    assert_eq!(named["agents"], serde_json::json!([]));
+    assert_eq!(named["after"], serde_json::json!(["setupLaunchAgents"]));
+    let script = named["data"].as_str().unwrap();
+    assert!(
+        script.contains("launchctl bootstrap") && script.contains("launchctl bootout"),
+        "{script}"
+    );
+    // What it installs, built: a program and a property list for each agent.
+    let built = run_in(
+        Path::new("/"),
+        "nix",
+        &[
+            "--extra-experimental-features",
+            "nix-command flakes",
+            "build",
+            "--impure",
+            "--no-link",
+            "--print-out-paths",
+            "--expr",
+            &format!(
+                r#"let pkgs = import {nixpkgs} {{ system = {system:?}; }}; in
+                   (import {}/named_agents.nix {{ inherit pkgs; lib = pkgs.lib; }} {{
+                     home = "/home/me";
+                     agents = {{
+                       provable-follow = {{
+                         ProgramArguments = [ "/home/me/.nix-profile/bin/provable-follow" ];
+                         WatchPaths = [ "/publisher/.git/refs/provable/channel" ];
+                         RunAtLoad = true;
+                       }};
+                       provable-follow-hint = {{
+                         ProgramArguments = [ "/bin/provable" "hint" "listen" "127.0.0.1:7411" ];
+                         KeepAlive = true;
+                       }};
+                     }};
+                   }}).declared"#,
+                helpers.display()
+            ),
+        ],
+    );
+    let installed = built.trim();
+    let names = |folder: &str| {
+        let mut names: Vec<String> = fs::read_dir(Path::new(installed).join(folder))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    };
+    assert_eq!(names("entries"), ["provable-follow", "provable-follow-hint"]);
+    assert_eq!(
+        names("plists"),
+        ["provable.provable-follow-hint.plist", "provable.provable-follow.plist"]
+    );
+    let plist = fs::read_to_string(Path::new(installed).join("plists/provable.provable-follow.plist")).unwrap();
+    assert!(
+        plist.contains("<string>provable.provable-follow</string>")
+            && plist.contains("<string>/home/me/Library/Application Support/provable/agents/provable-follow</string>")
+            && plist.contains("WatchPaths"),
+        "{plist}"
+    );
+    let entry = fs::read_to_string(Path::new(installed).join("entries/provable-follow")).unwrap();
+    assert!(
+        entry.contains("/bin/wait4path /nix/store && exec /home/me/.nix-profile/bin/provable-follow"),
+        "{entry}"
+    );
 }
 
 /// Real Nix and real home-manager, the one provable's flake locks: a home configuration that imports

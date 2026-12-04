@@ -102,6 +102,12 @@ let
       inherit (cfg) routes;
       provable = cfg.package;
     };
+  # The agents shown under their own names where home-manager would show them as "sh".
+  ownAgents = cfg.namedAgents && !named;
+  namedAgents = import ./named_agents.nix { inherit pkgs lib; } {
+    agents = lib.mapAttrs (_: agent: agent.config) cfg.agents;
+    inherit home;
+  };
   # The machine's one follower, over each channel's program in the profile.
   all = import ./follow_all.nix { inherit pkgs lib; } {
     builders = lib.mapAttrsToList (
@@ -166,6 +172,17 @@ in
       description = "The machine's routes file (`provable.routes.v1`): how it has each authority. A background service has no login shell to name it, so the followers are told here.";
     };
     follow = import ./follow_options.nix { inherit lib; };
+    namedAgents = lib.mkOption {
+      type = lib.types.bool;
+      default = false;
+      description = "Whether provable installs its background agents itself where this home-manager would start them through `/bin/sh`, so that macOS shows each under its own name (`provable-follow`, `provable-follow-hint`, `provable-deploy-<name>`) and not as \"sh\". They are then `provable.<name>` in `~/Library/LaunchAgents`, and no `launchd.agents.provable-*` is declared. With a home-manager that can name an agent itself it changes nothing.";
+    };
+    agents = lib.mkOption {
+      type = lib.types.attrsOf lib.types.attrs;
+      default = { };
+      internal = true;
+      description = "The module's background agents, as `launchd.agents` takes them.";
+    };
     hint.listen = lib.mkOption {
       type = lib.types.nullOr lib.types.str;
       default = null;
@@ -198,7 +215,7 @@ in
     # stops this one: the follower runs its switch in a process group of its own, which
     # that does not reach, so the switch is finished and the agent started again
     # (`follower.nix`).
-    launchd.agents = {
+    provable.agents = {
       # One follower for the machine: started when any followed repository's ref folder
       # changes, at login, and every `interval` seconds (the smallest any channel names).
       provable-follow = {
@@ -271,6 +288,13 @@ in
         };
       }
     ) deployments;
+
+    # Where home-manager would start them through `/bin/sh` and the configuration asks for
+    # their own names (`provable.namedAgents`), provable installs them itself.
+    launchd.agents = lib.mkIf (!ownAgents) cfg.agents;
+    home.activation.provableAgents = lib.mkIf ownAgents (
+      lib.hm.dag.entryAfter [ "setupLaunchAgents" ] namedAgents.activation
+    );
 
     # Each switch records what each deployment wants; `provable deploy want` marks it pending
     # when the path or the command changed, and records a newer commit offering the same path

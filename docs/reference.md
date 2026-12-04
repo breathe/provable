@@ -553,6 +553,7 @@ channel, and a command that puts it into place everywhere it runs (its places), 
 | `provable.flake.remote` | `null` | A Git remote of the checkout, by name or URL, shared by every machine that follows into this configuration. The follower brings the branch up to it before a move, pushes its lock moves to it, and switches when another machine's move arrives (see the program, below); every follower then also runs each `interval` seconds. `null`: lock moves stay in this checkout. |
 | `provable.routes` | `null` | The machine's routes file (The routes file): a background service has no login shell to name it in `PROVABLE_AUTHORITIES`, so the followers are told here. |
 | `provable.hint.listen` | `null` | Where this machine listens to be told to look (`HOST:PORT`): a service (`provable-follow-hint`: a launchd agent, or a systemd user unit) runs `provable hint listen` there and, on a hint, the machine's one follower (which also runs its builders), at once. `null`: the interval alone. |
+| `provable.namedAgents` | `false` | Whether provable installs its background agents itself where this home-manager would start them through `/bin/sh`, so that macOS shows each under its own name and not as "sh" (below). With a home-manager that names agents itself it changes nothing. |
 | `provable.flake.homeConfiguration` | | The name under `homeConfigurations` to activate. |
 | `provable.follow.<name>.repository` | `null` | The repository on this machine whose gate publishes the channel: its main checkout, not a worktree. A move of its channel starts the follower at once. `null`: the channel is published elsewhere, and the follower asks the input's source instead. A deployment without one cannot publish what it qualifies, and its `wait --commit` knows only the commit itself. |
 | `provable.follow.<name>.interval` | `30` | Seconds between runs of the machine's follower; the smallest any channel names is used. A run that finds nothing new asks each remote what one ref names and does nothing. |
@@ -638,9 +639,17 @@ runs. It logs to `~/Library/Logs/provable-follow.log`. For a NixOS machine, see
 
 macOS names a background item by the file its agent starts. Where home-manager has the
 agent option `waitForNixStore`, the module turns it off, so the agent starts through
-home-manager's launcher and is shown as `provable-follow-<name>`; with an older
-home-manager it starts through `/bin/sh` and is shown as "sh". Started at login before the
-Nix store is there, the named agent fails once and runs again when the channel next moves.
+home-manager's launcher and is shown under its own name; started at login before the Nix
+store is there, that agent fails once and runs again when the channel next moves. With an
+older home-manager an agent starts through `/bin/sh` and is shown as "sh", which tells a
+person nothing. `provable.namedAgents = true` has provable install its agents itself there
+(`nix/named_agents.nix`): each is `provable.<name>` in `~/Library/LaunchAgents` and starts
+`~/Library/Application Support/provable/agents/<name>`, a small file named after the agent
+that waits for the Nix store and runs the agent's program, so macOS shows `provable-follow`,
+`provable-follow-hint` and `provable-deploy-<name>`. An activation step
+(`provableAgents`) installs them, loads again only those that changed, and unloads and
+removes those no longer declared (`…/provable/installed` lists what it installed); no
+`launchd.agents.provable-*` is then declared.
 
 #### Deployments
 
