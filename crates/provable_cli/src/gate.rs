@@ -597,21 +597,20 @@ pub fn gate(nix: &dyn Nix, options: &GateOptions) -> Result<GateReport, String> 
 /// The keys a gate signs with, as this machine has them: the authority the target names (a key file, a key its hardware holds, or a sealed key,
 /// unsealed until this value goes), and the co-signer the target names.
 struct Signers {
-    key: Option<PathBuf>,
-    hardware: Option<(PathBuf, PathBuf)>,
+    /// The channel's authority; a sealed key stays unsealed for as long as this is.
+    held: Option<crate::channel::Held>,
     cosign: Option<(PathBuf, PathBuf)>,
-    /// A sealed key, unsealed: its private file is there for as long as this is.
-    _opened: Option<provable_trust::Acquired>,
 }
 
 impl Signers {
     fn publication<'a>(&'a self, target: &'a crate::nix::Target) -> Publication<'a> {
         Publication {
             remote: target.channel_remote.as_deref(),
-            key: self.key.as_deref(),
+            key: self.held.as_ref().and_then(|held| held.key.as_deref()),
             hardware: self
-                .hardware
+                .held
                 .as_ref()
+                .and_then(|held| held.hardware.as_ref())
                 .map(|(helper, handle)| (helper.as_path(), handle.as_path())),
             keys: &target.channel_keys,
             cosign: self
@@ -625,43 +624,10 @@ impl Signers {
 fn signers(options: &GateOptions, target: &crate::nix::Target) -> Result<Signers, String> {
     use provable_trust::Form;
     let routes = &options.cache.routes;
-    let had = match &target.channel_authority {
-        Some(authority) => Some(routes.check(authority).map_err(|refusal| {
-            format!("the channel's authority: {refusal}; name the machine's routes with PROVABLE_AUTHORITIES")
-        })?),
+    let held = match &target.channel_authority {
+        Some(authority) => Some(crate::channel::Held::of(routes, authority, "the channel's authority")?),
         None => None,
     };
-    let hardware = match (&had, &routes.helper) {
-        (Some(had), Some(helper)) if had.form == Form::Hardware => Some((helper.clone(), had.source.clone())),
-        _ => None,
-    };
-    // A sealed key is unsealed for this one gate, into a private file that is gone when it
-    // is: a key no hardware can hold (an algorithm it has not) is kept this way, and signs
-    // as a key file does.
-    let opened = match &had {
-        Some(had) if had.form == Form::Sealed => Some(
-            routes
-                .acquire(&had.authority)
-                .map_err(|refusal| format!("the channel's authority: {refusal}"))?,
-        ),
-        _ => None,
-    };
-    let file = match &had {
-        Some(had) if had.form == Form::File => Some(had.source.clone()),
-        _ => opened.as_ref().map(|opened| opened.file.clone()),
-    };
-    if let Some(had) = had.as_ref().filter(|_| hardware.is_none() && file.is_none()) {
-        return Err(format!(
-            "the channel's authority {:?} is {:?} on this machine, which cannot sign a channel{}",
-            had.authority,
-            had.form,
-            if had.form == Form::Hardware {
-                ": the routes name no helper"
-            } else {
-                ""
-            }
-        ));
-    }
     // The co-signer the target names, as this machine has it: a key its hardware holds.
     let cosign = match &target.channel_cosigner {
         None => None,
@@ -680,10 +646,5 @@ fn signers(options: &GateOptions, target: &crate::nix::Target) -> Result<Signers
             }
         },
     };
-    Ok(Signers {
-        key: file,
-        hardware,
-        cosign,
-        _opened: opened,
-    })
+    Ok(Signers { held, cosign })
 }

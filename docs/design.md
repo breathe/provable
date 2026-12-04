@@ -1143,7 +1143,7 @@ read, which is the one long-lived key the rules allow, a bootstrap key named in 
 catalogue. `provable-trust` hands that file to the one `nix` call that reads the cache or
 pushes to it, as its only credentials file, and starts every `nix` without what the
 caller's environment or home folder holds for an object store; a build's record names the
-authorities it used. A follower has the cache's read key the same way (`cacheKeyFile`). So
+authorities it used. A follower has the cache's read key the same way, by name (`cacheAuthority`). So
 nothing reaches a cache as whoever happens to run provable. Not built: an authority that
 is minted for a short time rather than kept in a file, the broker, and the audit's events;
 a use is a line on the step's record, not yet an event of its own.

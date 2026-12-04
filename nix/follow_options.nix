@@ -24,15 +24,10 @@ lib.mkOption {
             default = null;
             description = "A deployment's name: follow what that deployment proved (its ref `refs/provable/qualified/<target>/<deployment>`, which the input then names) rather than everything the gate admitted. `signedBy` is then that deployment's key.";
           };
-          cacheKeyFile = lib.mkOption {
-            type = lib.types.nullOr lib.types.str;
-            default = null;
-            description = "The file holding this machine's key to the binary cache that offered builds are fetched from (a shared credentials file, mode 600): the cache's read authority as this machine has it. Nothing else the user has for an object store is used. `null`: the cache is asked with no credentials.";
-          };
           cacheAuthority = lib.mkOption {
             type = lib.types.nullOr lib.types.str;
             default = null;
-            description = "The name of the authority that reads the binary cache offered builds are fetched from, as the machine's routes file (`provable.routes`) has it: a sealed secret or a file. In place of `cacheKeyFile`.";
+            description = "The name of the authority that reads the binary cache offered builds are fetched from, as the machine's routes file (`provable.routes`) has it: a sealed secret, one a vault keeps, or a file. `null`: the cache is asked with no credentials.";
           };
           interval = lib.mkOption {
             type = lib.types.ints.positive;
@@ -82,10 +77,10 @@ lib.mkOption {
                     default = null;
                     description = "An executable called with the path once it is deployed, to prove it: exit 0 every place runs it, 75 it cannot tell now, anything else one does not. It has the same time limit as `command`.";
                   };
-                  qualifiedKey = lib.mkOption {
+                  qualifiedAuthority = lib.mkOption {
                     type = lib.types.nullOr lib.types.str;
                     default = null;
-                    description = "An SSH secret key file without a passphrase. With one, each path `verify` proves is published, signed with it, on `refs/provable/qualified/<target>/<name>` of the repository, for others to follow.";
+                    description = "The name of the authority whose key signs what this deployment proved, as the machine's routes file (`provable.routes`) has it: a key the hardware holds, a sealed SSH key, or one in a file. With one, each path `verify` proves is published, signed with it, on `refs/provable/qualified/<target>/<name>` of the repository, for others to follow.";
                   };
                   qualifiedRemote = lib.mkOption {
                     type = lib.types.nullOr lib.types.str;

@@ -77,10 +77,15 @@ pub struct Deployment {
     /// command is; with none, nothing qualifies it.
     #[serde(default)]
     pub verify: Option<String>,
-    /// The SSH secret key that signs what this deployment qualified; with one, each path
-    /// its verify command proves is published on the deployment's qualified ref.
+    /// The authority whose key signs what this deployment qualified, as the machine's
+    /// routes have it; with one, each path its verify command proves is published on the
+    /// deployment's qualified ref.
     #[serde(default)]
-    pub qualified_key: Option<String>,
+    pub qualified_authority: Option<String>,
+    /// The machine's routes file, for that authority; none: what `PROVABLE_AUTHORITIES`
+    /// holds or names.
+    #[serde(default)]
+    pub routes: Option<String>,
     /// The Git remote, by name or URL, that ref is pushed to.
     #[serde(default)]
     pub qualified_remote: Option<String>,
@@ -88,6 +93,19 @@ pub struct Deployment {
     /// refused, never misread.
     #[serde(default = "first_state")]
     pub state: u32,
+}
+
+/// This machine's routes: the file named, or what `PROVABLE_AUTHORITIES` holds or names.
+fn machine_routes(file: Option<&str>) -> Result<provable_trust::Routes, String> {
+    let named = match file {
+        Some(file) => file.to_owned(),
+        None => std::env::var("PROVABLE_AUTHORITIES").unwrap_or_default(),
+    };
+    if named.starts_with('/') && !named.contains('=') {
+        provable_trust::Routes::read(Path::new(&named))
+    } else {
+        provable_trust::Routes::parse(&named).map_err(|e| format!("PROVABLE_AUTHORITIES: {e}"))
+    }
 }
 
 /// The version of the state files this provable reads and writes.
@@ -685,20 +703,33 @@ pub fn qualify(root: &Path, name: &str, agent: bool) -> Result<Qualified, String
     )?;
     // What qualifies is published, signed, for those who follow what was proven here. Each
     // time, since an earlier push may have failed; a ref that names it already stays.
-    let published = match (&wanted.qualified_key, outcome) {
-        (Some(key), Proof::Qualified) => Some(match &wanted.repository {
-            Some(repository) => crate::channel::publish_qualified(
-                Path::new(repository),
-                &crate::channel::Proved {
-                    target: &wanted.target,
-                    commit: &wanted.commit,
-                    path: &wanted.path,
-                    deployment: name,
-                    record: &proven,
-                },
-                Path::new(key),
-                wanted.qualified_remote.as_deref(),
-            ),
+    let published = match (&wanted.qualified_authority, outcome) {
+        (Some(authority), Proof::Qualified) => Some(match &wanted.repository {
+            // The key is had by name, for this one publication.
+            Some(repository) => machine_routes(wanted.routes.as_deref())
+                .and_then(|routes| crate::channel::Held::of(&routes, authority, "the deployment's qualified authority"))
+                .and_then(|held| {
+                    crate::channel::publish_qualified(
+                        Path::new(repository),
+                        &crate::channel::Proved {
+                            target: &wanted.target,
+                            commit: &wanted.commit,
+                            path: &wanted.path,
+                            deployment: name,
+                            record: &proven,
+                        },
+                        &crate::channel::Publication {
+                            remote: wanted.qualified_remote.as_deref(),
+                            key: held.key.as_deref(),
+                            hardware: held
+                                .hardware
+                                .as_ref()
+                                .map(|(helper, handle)| (helper.as_path(), handle.as_path())),
+                            keys: &[],
+                            cosign: None,
+                        },
+                    )
+                }),
             None => Err(
                 "the channel's repository is not on this machine, and what is qualified is published to a ref of it"
                     .into(),

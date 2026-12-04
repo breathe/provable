@@ -7037,7 +7037,21 @@ fn what_a_deployment_qualifies_is_published_signed() {
         timeout: None,
         retry_interval: None,
         verify: Some(pass.display().to_string()),
-        qualified_key: key.map(|key| key.display().to_string()),
+        // The key is had by name: the machine has it as a key file.
+        qualified_authority: key.map(|_| "ring".to_owned()),
+        routes: key.map(|key| {
+            let written = key.with_extension("routes.json");
+            fs::write(
+                &written,
+                serde_json::json!({
+                    "schema": "provable.routes.v1",
+                    "authorities": { "ring": { "form": "file", "source": key } },
+                })
+                .to_string(),
+            )
+            .unwrap();
+            written.display().to_string()
+        }),
         qualified_remote: remote.map(|remote| remote.display().to_string()),
         state: STATE,
     };
@@ -7242,7 +7256,8 @@ fn back_locks_the_input_to_the_last_commit_that_qualified() {
         timeout: None,
         retry_interval: None,
         verify: Some(verify.into()),
-        qualified_key: None,
+        qualified_authority: None,
+        routes: None,
         qualified_remote: None,
         state: STATE,
     };
@@ -9186,17 +9201,13 @@ fn real_nix_a_follower_fetches_a_build_offer_or_says_why_it_cannot() {
     git(&["add", "-A"]);
     let identity = ["-c", "user.name=test", "-c", "user.email=test@example.invalid"];
     git(&[&identity[..], &["commit", "-qm", "a consumer"]].concat());
-    // This machine's key to the cache, as its configuration names it.
-    let cache_key = home.path().join("cache.key");
-    fs::write(&cache_key, "").unwrap();
-    let mode = |mode: u32| fs::set_permissions(&cache_key, std::os::unix::fs::PermissionsExt::from_mode(mode)).unwrap();
+    // A cache that asks for no credentials first; then one read as a named authority.
     let expression = format!(
         r#"let pkgs = import {nixpkgs} {{ system = {system:?}; }}; in
            import {helpers}/follower.nix {{ inherit pkgs; lib = pkgs.lib; }} {{
              name = "app"; flake = "{consumer}"; homeConfiguration = "me"; repository = "{publisher}";
-             cacheKeyFile = "{cache_key}";
+             # how the cache is read
            }}"#,
-        cache_key = cache_key.display(),
         helpers = helpers.display(),
         consumer = consumer_dir.display(),
         publisher = publisher_dir.display()
@@ -9222,14 +9233,6 @@ fn real_nix_a_follower_fetches_a_build_offer_or_says_why_it_cannot() {
             .output()
             .unwrap()
     };
-    // A key file others can read is not used.
-    mode(0o644);
-    let exposed = String::from_utf8_lossy(&follow().stdout).into_owned();
-    assert!(
-        exposed.contains("has mode 644") && exposed.contains("chmod 600"),
-        "{exposed}"
-    );
-    mode(0o600);
     let output = follow();
     let said = format!(
         "{}{}",
@@ -9275,7 +9278,7 @@ fn real_nix_a_follower_fetches_a_build_offer_or_says_why_it_cannot() {
             "--print-out-paths",
             "--expr",
             &expression.replace(
-                &format!("cacheKeyFile = \"{}\";", cache_key.display()),
+                "# how the cache is read",
                 &format!(
                     "cacheAuthority = \"cache-read\"; routes = \"/machine/routes.json\"; provable = \"{}\";",
                     stand_in.parent().unwrap().display()
@@ -9559,7 +9562,7 @@ fn real_nix_the_follow_module_declares_an_agent_for_each_channel() {
       provable.follow.app.deploy = {{
         path = "/nix/store/x-app"; channel = {{ commit = "c0ffee"; }}; command = "/bin/install-app"; retryInterval = 900;
         verify = "/bin/verify-app"; verifyInterval = 7200;
-        qualifiedKey = "/keys/ring"; qualifiedRemote = "origin";
+        qualifiedAuthority = "ring"; qualifiedRemote = "origin";
       }};
       provable.follow.tool = {{ repository = "/other"; target = "release"; input = "tool-channel"; }};
       provable.follow.far = {{ interval = 600; }};
@@ -9669,7 +9672,7 @@ in {{
             && data.contains("--log /home/me/Library/Logs/provable-deploy-app.log")
             && data.contains("--timeout 3600")
             && data.contains("--retry-interval 900")
-            && data.contains("--verify /bin/verify-app --qualified-key /keys/ring --qualified-remote origin"),
+            && data.contains("--verify /bin/verify-app --qualified-authority ring --qualified-remote origin"),
         "{data}"
     );
     let activation = &declared["activation"];
@@ -9895,7 +9898,8 @@ fn the_agent_waits_between_attempts_but_not_for_a_new_want() {
         timeout: None,
         retry_interval: Some(retry),
         verify: None,
-        qualified_key: None,
+        qualified_authority: None,
+        routes: None,
         qualified_remote: None,
         state: STATE,
     };
@@ -10005,7 +10009,8 @@ fn a_deployed_path_is_qualified_by_its_verify_command() {
         timeout: None,
         verify: verify.map(str::to_owned),
         retry_interval: None,
-        qualified_key: None,
+        qualified_authority: None,
+        routes: None,
         qualified_remote: None,
         state: STATE,
     };
@@ -10176,7 +10181,8 @@ fn a_deployment_converges_records_changes_and_waits_for_a_commit() {
         timeout: None,
         verify: None,
         retry_interval: None,
-        qualified_key: None,
+        qualified_authority: None,
+        routes: None,
         qualified_remote: None,
         state: crate::deploy::STATE,
     };

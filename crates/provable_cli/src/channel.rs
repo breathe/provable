@@ -651,6 +651,60 @@ fn push(flake: &Path, remote: &str, at: &str, reference: &str) -> Result<(), Str
         .map_err(|error| format!("{reference} could not be pushed to {remote}: {error}"))
 }
 
+/// An authority that signs, as a machine has it: a key in a file (one that is kept so, or a
+/// sealed one, unsealed for as long as this value is), or a key its hardware holds.
+pub struct Held {
+    pub key: Option<PathBuf>,
+    /// The helper program and the key's handle.
+    pub hardware: Option<(PathBuf, PathBuf)>,
+    _opened: Option<provable_trust::Acquired>,
+}
+
+impl Held {
+    /// How `routes` have `authority`, which signs `what` (for what a refusal says).
+    pub fn of(routes: &provable_trust::Routes, authority: &str, what: &str) -> Result<Held, String> {
+        use provable_trust::Form;
+        let had = routes
+            .check(authority)
+            .map_err(|refusal| format!("{what}: {refusal}; name the machine's routes with PROVABLE_AUTHORITIES"))?;
+        let hardware = match &routes.helper {
+            Some(helper) if had.form == Form::Hardware => Some((helper.clone(), had.source.clone())),
+            _ => None,
+        };
+        // A sealed key is unsealed for this one use, into a private file that is gone when it
+        // is: a key no hardware can hold (an algorithm it has not) is kept this way, and
+        // signs as a key file does.
+        let opened = match had.form {
+            Form::Sealed | Form::Vault => Some(
+                routes
+                    .acquire(authority)
+                    .map_err(|refusal| format!("{what}: {refusal}"))?,
+            ),
+            _ => None,
+        };
+        let key = match had.form {
+            Form::File => Some(had.source.clone()),
+            _ => opened.as_ref().map(|opened| opened.file.clone()),
+        };
+        if hardware.is_none() && key.is_none() {
+            return Err(format!(
+                "{what} {authority:?} is {:?} on this machine, which cannot sign{}",
+                had.form,
+                if had.form == Form::Hardware {
+                    ": the routes name no helper"
+                } else {
+                    ""
+                }
+            ));
+        }
+        Ok(Held {
+            key,
+            hardware,
+            _opened: opened,
+        })
+    }
+}
+
 /// What signs `reference` with what `to` gives, and its public key; none when no key was
 /// given and the target pins none. A key the target does not pin does not sign.
 fn signer_for(to: &Publication, reference: &str) -> Result<Option<(Signer, String)>, String> {
@@ -1073,12 +1127,8 @@ const QUALIFIED_SEARCH: usize = 200;
 /// that commit (so the ref is followed as a channel is) with `qualification.json`, in a
 /// commit signed with `key`, after the ref's last and the channel's commit. Forward only,
 /// pushed to `remote` first when one is given, as a channel is.
-pub fn publish_qualified(
-    repository: &Path,
-    proved: &Proved,
-    key: &Path,
-    remote: Option<&str>,
-) -> Result<QualifiedRef, String> {
+pub fn publish_qualified(repository: &Path, proved: &Proved, to: &Publication) -> Result<QualifiedRef, String> {
+    let remote = to.remote;
     let Proved {
         target,
         commit,
@@ -1087,8 +1137,15 @@ pub fn publish_qualified(
         record,
     } = *proved;
     let reference = qualified_reference(target, deployment);
-    let key = key.canonicalize().map_err(|e| format!("{}: {e}", key.display()))?;
-    let public = public_of(&key)?;
+    // The key is had by name, as a channel's is: a key file, a sealed key, or one the
+    // machine's hardware holds.
+    let signing = signer_for(to, &reference)?;
+    let Some((_, public)) = &signing else {
+        return Err(format!(
+            "{reference} is published signed, and this deployment has no key to sign it with"
+        ));
+    };
+    let public = public.clone();
     let read = |at: &str| -> Result<Channel, String> {
         let record = git(repository, &["show", &format!("{at}:channel.json")], None)?;
         Channel::decode(record.as_bytes()).map_err(|e| format!("{at}: {e}"))
@@ -1160,15 +1217,9 @@ pub fn publish_qualified(
     let listed = git(repository, &["ls-tree", &offered], None)?;
     let tree = format!("{listed}\n100644 blob {blob}\tqualification.json\n");
     let tree = git(repository, &["mktree"], Some(tree.as_bytes()))?;
-    let signer = format!("user.signingkey={}", key.display());
     let message = format!("{target} at {commit}, qualified by {deployment}\n\nProven by {record}.");
-    let mut made = vec!["-c", "gpg.format=ssh", "-c", signer.as_str()];
-    made.extend(["commit-tree", tree.as_str(), "-S", "-m", message.as_str()]);
-    if let Some(at) = &before {
-        made.extend(["-p", at.as_str()]);
-    }
-    made.extend(["-p", offered.as_str()]);
-    let at = git(repository, &made, None)?;
+    let parents: Vec<&str> = before.iter().map(String::as_str).chain([offered.as_str()]).collect();
+    let at = commit_signed(repository, &tree, &message, &parents, &signing)?;
     if let Some(remote) = remote {
         push(repository, remote, &at, &reference)?;
     }

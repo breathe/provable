@@ -36,11 +36,9 @@
   signedBy ? [ ],
   # A deployment's name: follow what that deployment qualified, not all the gate admitted.
   qualifiedBy ? null,
-  # The file that holds this machine's key to the binary cache offered builds are fetched
-  # from, readable by its owner only; none: the cache is asked with no credentials.
-  cacheKeyFile ? null,
-  # Or the cache's read authority by name, as the machine's routes file has it (a sealed
-  # secret as well as a file), with the provable command that has it for the one copy.
+  # The read authority of the binary cache offered builds are fetched from, by name, as the
+  # machine's routes file has it, with the provable command that has it for the one copy;
+  # none: the cache is asked with no credentials.
   cacheAuthority ? null,
   routes ? null,
   provable ? null,
@@ -126,7 +124,6 @@ pkgs.writeShellScriptBin "provable-follow-${name}" ''
       AWS_ROLE_ARN AWS_WEB_IDENTITY_TOKEN_FILE AWS_CONTAINER_CREDENTIALS_RELATIVE_URI \
       AWS_CONTAINER_CREDENTIALS_FULL_URI
     export AWS_CONFIG_FILE=/dev/null AWS_SHARED_CREDENTIALS_FILE=/dev/null AWS_EC2_METADATA_DISABLED=true
-    cache_key=${lib.escapeShellArg (if cacheKeyFile == null then "" else cacheKeyFile)}
 
     # Activate the built configuration $1 of the commit $2 and record it, with each channel
     # followed up to it ($3 on: `<name>=<the channel's commit>`).
@@ -361,17 +358,11 @@ pkgs.writeShellScriptBin "provable-follow-${name}" ''
       if [[ -n "$same" ]]; then break; fi
       if nix path-info "$path" > /dev/null 2>&1; then continue; fi
       say "fetching $offer ($path) from $from"
-      if [[ -n "$cache_key" ]]; then
-        mode=$(stat -c %a "$cache_key" 2> /dev/null) || refuse "the binary cache's key file $cache_key (cacheKeyFile) is not there"
-        if [[ "$mode" != ?00 ]]; then
-          refuse "the binary cache's key file $cache_key has mode $mode: others than its owner can read it (chmod 600)"
-        fi
-      fi
       ${
         if cacheAuthority == null then
           ''
-            if ! AWS_SHARED_CREDENTIALS_FILE="''${cache_key:-/dev/null}" nix copy --from "$from" "$path"; then
-              refuse "$path, which $ref offers as $offer, is not in this machine's store and could not be copied from $from; this machine's Nix must trust a key that signed it there (trusted-public-keys) and be able to reach it, with the key cacheKeyFile names if the cache asks for one"
+            if ! nix copy --from "$from" "$path"; then
+              refuse "$path, which $ref offers as $offer, is not in this machine's store and could not be copied from $from; this machine's Nix must trust a key that signed it there (trusted-public-keys) and be able to reach it, as the authority cacheAuthority names if the cache asks for credentials"
             fi
           ''
         else

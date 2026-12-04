@@ -10,7 +10,7 @@
 //! provable build [--flake DIR] [--state DIR] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [ENTRY ...]
 //! provable gate [--flake DIR] [--state DIR] [--cache DIR] [--rev COMMIT] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--wait SECONDS] [--hint HOST:PORT ...] TARGET
 //! provable admit [--flake DIR] [--state DIR] [--cache DIR] [--cache-budget SIZE] [--cache-slot-limit SIZE] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--wait SECONDS] [--hint HOST:PORT ...] TARGET
-//! provable deploy want NAME [--repository DIR] --target TARGET --commit COMMIT --path PATH --command PROGRAM [--verify PROGRAM] [--qualified-key FILE] [--qualified-remote REMOTE] [--log FILE] [--timeout SECONDS] [--retry-interval SECONDS]
+//! provable deploy want NAME [--repository DIR] --target TARGET --commit COMMIT --path PATH --command PROGRAM [--verify PROGRAM] [--qualified-authority NAME] [--routes FILE] [--qualified-remote REMOTE] [--log FILE] [--timeout SECONDS] [--retry-interval SECONDS]
 //! provable deploy run NAME [--force] [--agent]
 //! provable deploy qualify NAME [--agent]
 //! provable deploy status NAME
@@ -70,7 +70,7 @@ const USAGE: &str = "usage: provable check [--flake DIR] [--state DIR] [--cache 
        provable build [--flake DIR] [--state DIR] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [ENTRY ...]
        provable gate [--flake DIR] [--state DIR] [--cache DIR] [--rev COMMIT] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--wait SECONDS] [--hint HOST:PORT ...] TARGET
        provable admit [--flake DIR] [--state DIR] [--cache DIR] [--cache-budget SIZE] [--cache-slot-limit SIZE] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--wait SECONDS] [--hint HOST:PORT ...] TARGET
-       provable deploy want NAME [--repository DIR] --target TARGET --commit COMMIT --path PATH --command PROGRAM [--verify PROGRAM] [--qualified-key FILE] [--qualified-remote REMOTE] [--log FILE] [--timeout SECONDS] [--retry-interval SECONDS]
+       provable deploy want NAME [--repository DIR] --target TARGET --commit COMMIT --path PATH --command PROGRAM [--verify PROGRAM] [--qualified-authority NAME] [--routes FILE] [--qualified-remote REMOTE] [--log FILE] [--timeout SECONDS] [--retry-interval SECONDS]
        provable deploy run NAME [--force] [--agent]
        provable deploy qualify NAME [--agent]
        provable deploy status NAME
@@ -425,8 +425,18 @@ fn parse_deploy(mut args: impl Iterator<Item = String>) -> Result<Request, Strin
         match (sub.as_str(), arg.as_str()) {
             (
                 "want",
-                "--repository" | "--target" | "--commit" | "--path" | "--command" | "--verify" | "--log" | "--timeout"
-                | "--retry-interval" | "--qualified-key" | "--qualified-remote",
+                "--repository"
+                | "--target"
+                | "--commit"
+                | "--path"
+                | "--command"
+                | "--verify"
+                | "--log"
+                | "--timeout"
+                | "--retry-interval"
+                | "--qualified-authority"
+                | "--routes"
+                | "--qualified-remote",
             )
             | ("wait", "--commit" | "--timeout")
             | ("back", "--flake" | "--branch" | "--input" | "--channel-repository" | "--remote") => {
@@ -449,7 +459,8 @@ fn parse_deploy(mut args: impl Iterator<Item = String>) -> Result<Request, Strin
             path: take("path")?,
             command: take("command")?,
             verify: value.remove("verify"),
-            qualified_key: value.remove("qualified-key"),
+            qualified_authority: value.remove("qualified-authority"),
+            routes: value.remove("routes"),
             qualified_remote: value.remove("qualified-remote"),
             retry_interval: match value.remove("retry-interval") {
                 Some(t) => Some(

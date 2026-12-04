@@ -133,7 +133,6 @@ let
         input
         signedBy
         qualifiedBy
-        cacheKeyFile
         cacheAuthority
         ;
     };
@@ -335,9 +334,13 @@ in
                     "--verify"
                     follow.deploy.verify
                   ]
-                  ++ lib.optionals (follow.deploy.qualifiedKey != null) [
-                    "--qualified-key"
-                    follow.deploy.qualifiedKey
+                  ++ lib.optionals (follow.deploy.qualifiedAuthority != null) [
+                    "--qualified-authority"
+                    follow.deploy.qualifiedAuthority
+                  ]
+                  ++ lib.optionals (follow.deploy.qualifiedAuthority != null && cfg.routes != null) [
+                    "--routes"
+                    cfg.routes
                   ]
                   ++ lib.optionals (follow.deploy.qualifiedRemote != null) [
                     "--qualified-remote"
