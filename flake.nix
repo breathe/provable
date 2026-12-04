@@ -6,12 +6,18 @@
       channel = builtins.fromJSON (builtins.readFile ./channel.json);
       source = channel.source or null;
       offers = builtins.mapAttrs (system: of: builtins.mapAttrs (offer system) of.offers) channel.systems;
-      # A hash in a URL's query: the characters of base64 that a query reads otherwise.
-      quoted = builtins.replaceStrings [ "+" "/" "=" ] [ "%2B" "%2F" "%3D" ];
       from =
         url:
         let
-          admitted = builtins.getFlake "${url}?ref=${source.ref}&rev=${channel.commit}&narHash=${quoted source.nar_hash}";
+          # Fetched by the commit, and then held to the hash of the admitted source. (The
+          # hash is not put in the address: for an https remote Nix sends an address's
+          # other parameters on to the server.)
+          fetched = builtins.getFlake "${url}?ref=${source.ref}&rev=${channel.commit}";
+          admitted =
+            assert
+              fetched.sourceInfo.narHash == source.nar_hash
+              || throw "provable channel: ${url} gave a source for ${channel.commit} with the hash ${fetched.sourceInfo.narHash}, and ${source.nar_hash} was admitted";
+            fetched;
           packages =
             builtins.mapAttrs (
               system: _:
