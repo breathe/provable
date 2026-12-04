@@ -126,7 +126,7 @@ lock is written, or confirmed if the same one is there; a different one for that
 refused. Exit status: 0 when every entry `Succeeded` or was `Reused` and no lock was
 refused, 1 otherwise, 2 when the entries could not be evaluated or the options are wrong.
 
-### `provable gate [--flake DIR] [--state DIR] [--cache DIR] [--rev COMMIT] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--channel-key FILE] TARGET`
+### `provable gate [--flake DIR] [--state DIR] [--cache DIR] [--rev COMMIT] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--channel-key FILE] [--wait SECONDS] TARGET`
 
 Judges whether a commit meets a target, from evidence alone: it evaluates the flake at the
 commit and runs and builds nothing.
@@ -136,6 +136,7 @@ commit and runs and builds nothing.
 | `--flake DIR` | `.` | The flake, in a Git repository. |
 | `--state DIR` | `<flake>/.provable` | Where passes are read and admissions and locks written. |
 | `--rev COMMIT` | the repository's HEAD | The commit to judge. |
+| `--wait SECONDS` | `0` | How long to wait for a required build of a system this machine is not, when the binary cache lacks it. The gate first asks for it where the target's channel is published (`channelRemote`): it pushes, forced, a commit to `refs/provable/wanted/<TARGET>` that holds `wanted.json` (`provable.wanted.v1`: the target and the commit), has the commit to build as its parent, and is signed as the channel's commits are; a machine that builds for that repository (`provable.build`, below) answers it. It then looks at the cache every 5 seconds for the output paths its own evaluation names, and judges when they are there or the time is up. A target with no `channelRemote`, or that pins no SSH key in `channelKeys`, asks no one, and the gate still waits. The record's `build` requirement says that it waited, how long and for which system; the gate prints a `waited:` line. `0`: judge at once. |
 | `--cache DIR` | as for `check` | Where the roots that hold a channel's offers are. |
 | `--channel-key FILE` | `PROVABLE_CHANNEL_KEY` | An SSH secret key without a passphrase (`ssh-keygen -t ed25519 -N "" -f FILE`) that signs the channel's commit when it moves, as Git signs a commit with an SSH key. Required when the target lists `channelKeys`, and then one of them. |
 | `PROVABLE_AUTHORITIES` | How this machine has each authority, when `--authority` does not say: `NAME=FILE`, several separated by commas, or the absolute path of the machine's routes file (below). A machine's own, like its cache, so no flake attribute names it; no file is looked for that it does not name. Unset or empty: none. |
@@ -198,7 +199,7 @@ pinned keys that is not yet all post-quantum (the target's `channelKeys`, the ca
 Exit status: 0 admitted, 1 refused or the channel could not be published, 2 when the commit
 could not be judged (not a Git repository, an unknown target, an evaluation error).
 
-### `provable admit [--flake DIR] [--state DIR] [--cache DIR] [--cache-budget SIZE] [--cache-slot-limit SIZE] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--signing-key FILE] [--channel-key FILE] TARGET`
+### `provable admit [--flake DIR] [--state DIR] [--cache DIR] [--cache-budget SIZE] [--cache-slot-limit SIZE] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--signing-key FILE] [--channel-key FILE] [--wait SECONDS] TARGET`
 
 Takes the repository's HEAD to a target in one step: what `check`, `build` and `gate` do,
 in that order, with their options, their records and their output.
@@ -439,6 +440,7 @@ not starting with `.`:
 | `<cache>/roots/lock-<system>-<hash>/` | `build` | Holds the newest lock's outputs (`lock-<commit>`, `lock-<commit>-1`, …); a later commit's lock replaces them. `<hash>` names the flake's absolute path. |
 | `<cache>/roots/outputs-*/bytes` | `check` | The size of the outputs that root holds, counted toward `--cache-budget`. |
 | `refs/provable/channel/<target>` in the flake's repository | `gate` | The target's channel: one commit for each move, holding `channel.json` (`provable.channel.v2`, or with `channelSource` `provable.channel.v3`, which has `source` too: `url`, `ref`, `nar_hash`, `code`, `outputs` and `packages`, each system's packages by name with their derivations; a channel last published as `provable.channel.v1`, where every offer was a check's outputs, is still read and moved on from), the generated `flake.nix`, and with `channelCosigner` `channel.sig` (`provable.cosignature.v1`: `algorithm`, `public`, `moves` and `signature`). Written with Git's own commands; the working tree and the branches are not touched. |
+| `refs/provable/wanted/<target>` in the flake's repository | `gate --wait` | The commit whose builds a gate is waiting on: a signed commit holding `wanted.json`, after the commit to build. The newest request replaces the one before (the ref is pushed forced, and is no history). |
 | `refs/provable/source/<target>` in the flake's repository | `gate` | With `channelSource`: the admitted commit the channel names, which the channel's flake fetches the source by. It moves with the channel, and is pushed to the channel's remote before the channel is. No branch. |
 | `refs/provable/qualified/<target>/<deployment>` in the channel's repository | `deploy run`, `deploy qualify` | What a deployment with a `--qualified-key` proved: one signed commit for each commit of the target it qualified, holding the channel's `channel.json` and `flake.nix` for that commit and `qualification.json` (`provable.qualified.v1`: the target, the commit, the path, the deployment, its record of the proof, and the channel's commit). Its parents are the ref's commit before and the channel's commit. Forward only, and pushed to `--qualified-remote` before it moves, as a channel is. |
 | `<cache>/roots/channel-<target>-<repository hash>/` | `gate` | Holds what a target's channel names now for this machine's system (`current-<system>-<offer>`) and named before its last move (`previous-…`), links Nix registers as roots, and `used`. Another system's offers are not in this store and are not held. When the channel moves, the offers it no longer holds are deleted from the store unless another root holds them. Removed, with its offers, when no gate has published to it for 30 days (`output.roots.expired`, with `offers`). |
@@ -681,6 +683,33 @@ The follower writes `~/.local/state/provable-follow/<name>.refused` with its rea
 will not follow (the checkout on another branch, uncommitted lock changes) or fails (a build
 or an activation that fails: "following failed (exit N)", naming its log), and removes it
 once it follows; `provable deploy wait --commit` reads it.
+
+#### Building what a gate asks for
+
+`provable.build.<name>` (both modules) makes the machine build for a repository whose gate
+asks (`provable gate --wait`): the builds for this machine's system that another machine's
+gate requires and cannot make.
+
+| Option | Default | Meaning |
+|---|---|---|
+| `provable.build.<name>.url` | | The Git repository the requests are published in, as Git reaches it from this machine: where the target's channel is pushed. |
+| `provable.build.<name>.target` | `main` | The target whose requests are built: `refs/provable/wanted/<target>`. |
+| `provable.build.<name>.signedBy` | | SSH public keys, one of which must have signed a request: the target's channel keys. A request no named key signed is refused; a list with no SSH key is an evaluation error. |
+| `provable.build.<name>.binaryCache` | `null` | This machine's binary cache for these builds (`PROVABLE_BINARY_CACHE`), over the one the repository's flake declares. |
+| `provable.build.<name>.interval` | `30` | Seconds between looks; the machine's one follower runs at the smallest interval any channel or build names. |
+
+It adds the program `provable-build-<name>` (`nix/builder.nix`), which the machine's one
+follower runs after the followers, without their lock. The program asks the repository
+what `refs/provable/wanted/<target>` names and stops when that is a request it has
+answered. Otherwise it fetches the request into `~/.local/state/provable-build/<name>.git`,
+refuses one not signed by a named key or whose record does not name its parent, checks
+that parent out into `~/.local/state/provable-build/<name>.checkout` (made for the build
+and removed after it), and runs `provable.package` there as `provable build --flake
+<checkout> --state ~/.local/state/provable-build/<name>.records`, with `provable.routes`
+as `PROVABLE_AUTHORITIES`. It records the request in `<name>.built`, or, when the build
+failed or the request was refused, in `<name>.failed` with the reason in `<name>.refused`:
+a failed request is not tried again until another is made. Only the newest request is
+ever built.
 
 ### `nixosModules.follow`
 

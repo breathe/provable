@@ -23,6 +23,9 @@ struct FakeNix {
     builds: RefCell<Option<crate::nix::Builds>>,
     /// The targets, the repository's HEAD, and each reference evaluated, in order.
     targets: RefCell<std::collections::BTreeMap<String, crate::nix::Target>>,
+    /// A path that reaches the fake binary cache once it has been asked this many more
+    /// times: a build another machine finishes while a gate waits.
+    arrives: std::cell::Cell<Option<(usize, String)>>,
     /// What the flake at a commit gives, for a channel with a source.
     outputs: RefCell<crate::nix::Outputs>,
     head: RefCell<Option<String>>,
@@ -58,6 +61,7 @@ impl FakeNix {
             builds: Default::default(),
             targets: Default::default(),
             outputs: Default::default(),
+            arrives: Default::default(),
             head: Default::default(),
             dirty: Default::default(),
             homes: Default::default(),
@@ -167,6 +171,13 @@ impl Nix for FakeNix {
         self.accessed
             .borrow_mut()
             .push(("ask", with.map(|a| a.authority.clone())));
+        match self.arrives.take() {
+            Some((0, path)) => {
+                self.cached.borrow_mut().insert(path);
+            }
+            Some((asks, path)) => self.arrives.set(Some((asks - 1, path))),
+            None => {}
+        }
         let cached = self.cached.borrow();
         Ok(paths.iter().filter(|p| !cached.contains(*p)).cloned().collect())
     }
@@ -2029,6 +2040,8 @@ fn the_gate_admits_a_commit_on_evidence_alone() {
         cache: Default::default(),
         cache_root: PathBuf::from("/nonexistent/provable-cache"),
         channel_key: None,
+        wait: Default::default(),
+        wait_poll: Default::default(),
     };
     let why = |report: &crate::gate::GateReport, name: &str| {
         let r = report.admission.requirements.iter().find(|r| r.name == name).unwrap();
@@ -2137,6 +2150,7 @@ fn admit_checks_builds_and_gates_in_one_step() {
         binary_cache: Default::default(),
         signing_key: Some(key),
         channel_key: None,
+        wait: Default::default(),
         interrupted: Default::default(),
     };
     let run = || {
@@ -2311,6 +2325,8 @@ fn the_binary_cache_is_reached_as_named_authorities() {
                 cache: with(&[&reader]),
                 cache_root: PathBuf::from("/nonexistent/provable-cache"),
                 channel_key: None,
+                wait: Default::default(),
+                wait_poll: Default::default(),
             },
         )
         .unwrap()
@@ -2417,6 +2433,8 @@ fn the_binary_cache_is_reached_as_named_authorities() {
             cache: with(&[&reader]),
             cache_root: PathBuf::from("/nonexistent/provable-cache"),
             channel_key: None,
+            wait: Default::default(),
+            wait_poll: Default::default(),
         },
     )
     .unwrap();
@@ -2544,6 +2562,8 @@ fn real_nix_gate_admits_a_commit_from_work_done_before_it() {
         cache: Default::default(),
         cache_root: PathBuf::from("/nonexistent/provable-cache"),
         channel_key: None,
+        wait: Default::default(),
+        wait_poll: Default::default(),
     };
     let admitted = gate(&NixCli, &options).unwrap();
     assert_eq!(admitted.admission.commit, head);
@@ -2854,6 +2874,8 @@ fn a_binary_cache_given_for_a_run_stands_over_the_flakes() {
         cache: Default::default(),
         cache_root: PathBuf::from("/nonexistent/provable-cache"),
         channel_key: None,
+        wait: Default::default(),
+        wait_poll: Default::default(),
     };
     let refused = gate(&nix, &judged).unwrap();
     assert!(!refused.admission.admitted);
@@ -3110,6 +3132,8 @@ fn real_nix_a_project_from_the_template_is_checked_and_admitted() {
             cache: Default::default(),
             cache_root: PathBuf::from("/nonexistent/provable-cache"),
             channel_key: None,
+            wait: Default::default(),
+            wait_poll: Default::default(),
         },
     )
     .unwrap();
@@ -3821,6 +3845,8 @@ fn a_check_consumes_another_checks_outputs_and_runs_again_only_when_they_differ(
         cache: Default::default(),
         cache_root: PathBuf::from("/nonexistent/provable-cache"),
         channel_key: None,
+        wait: Default::default(),
+        wait_poll: Default::default(),
     };
     let realised = nix.realised.borrow().len();
     let admitted = gate(&nix, &gate_options).unwrap();
@@ -4216,6 +4242,8 @@ fn a_family_is_one_step_for_each_item_and_each_runs_again_only_when_its_item_dif
         cache: Default::default(),
         cache_root: PathBuf::from("/nonexistent/provable-cache"),
         channel_key: None,
+        wait: Default::default(),
+        wait_poll: Default::default(),
     };
     let realised = nix.realised.borrow().len();
     let admitted = gate(&nix, &gate_options).unwrap();
@@ -4793,6 +4821,8 @@ fn generated_content_must_be_what_is_committed_and_update_writes_it() {
         cache: Default::default(),
         cache_root: PathBuf::from("/nonexistent/provable-cache"),
         channel_key: None,
+        wait: Default::default(),
+        wait_poll: Default::default(),
     };
     assert!(gate(&nix, &gate_options).unwrap().admission.admitted);
 
@@ -5312,6 +5342,8 @@ fn an_admitted_commit_moves_the_targets_channel_forward() {
                 cache: Default::default(),
                 cache_root: cache.path().into(),
                 channel_key: None,
+                wait: Default::default(),
+                wait_poll: Default::default(),
             },
         )
         .unwrap()
@@ -5507,6 +5539,8 @@ fn a_channel_offers_a_build_entry_the_target_requires() {
                 cache: Default::default(),
                 cache_root: cache.path().into(),
                 channel_key: None,
+                wait: Default::default(),
+                wait_poll: Default::default(),
             },
         )
         .unwrap()
@@ -5609,6 +5643,8 @@ fn a_channel_offers_another_systems_build_entry_from_the_cache() {
                 cache: Default::default(),
                 cache_root: cache.path().into(),
                 channel_key: None,
+                wait: Default::default(),
+                wait_poll: Default::default(),
             },
         )
         .unwrap()
@@ -5752,6 +5788,8 @@ fn the_gate_pushes_the_channel_to_its_remote_before_moving_it() {
                 cache: Default::default(),
                 cache_root: cache.path().into(),
                 channel_key: None,
+                wait: Default::default(),
+                wait_poll: Default::default(),
             },
         )
         .unwrap()
@@ -5864,6 +5902,8 @@ fn the_gate_signs_the_channel_with_one_of_the_targets_keys() {
                 cache: Default::default(),
                 cache_root: cache.path().into(),
                 channel_key: with.map(Path::to_path_buf),
+                wait: Default::default(),
+                wait_poll: Default::default(),
             },
         )
         .unwrap()
@@ -6005,6 +6045,8 @@ fn a_channel_moves_to_a_post_quantum_key_a_step_at_a_time() {
                 },
                 cache_root: cache.path().into(),
                 channel_key: None,
+                wait: Default::default(),
+                wait_poll: Default::default(),
             },
         )
         .unwrap()
@@ -6202,6 +6244,8 @@ fn a_channel_is_co_signed_by_a_post_quantum_key_the_hardware_holds() {
                 },
                 cache_root: cache.path().into(),
                 channel_key: Some(key.clone()),
+                wait: Default::default(),
+                wait_poll: Default::default(),
             },
         )
         .unwrap()
@@ -6518,6 +6562,310 @@ fn real_nix_a_follower_requires_the_channels_co_signature() {
     assert_eq!(activated(), greeting("third"));
     let refused = fs::read_to_string(home.path().join(".local/state/provable-follow/app.refused")).unwrap();
     assert!(refused.contains("does not verify"), "{refused}");
+}
+
+/// A required build for a system this machine is not is made elsewhere. Told how long to
+/// wait, the gate asks for it where the channel is published (a signed request that names
+/// the commit and carries its source), waits for the output paths its evaluation names,
+/// and then judges: admitted when they arrive, refused when they do not, and either way
+/// its record says it waited and for what. Without a wait it judges at once, as before.
+#[test]
+fn the_gate_asks_for_and_waits_for_another_systems_builds() {
+    use crate::channel::{Wanted, signed_by};
+    use crate::gate::{GateOptions, gate};
+    use crate::nix::Target;
+    let store = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    let repo = tempfile::tempdir().unwrap();
+    let elsewhere = tempfile::tempdir().unwrap();
+    let keys = tempfile::tempdir().unwrap();
+    let remote = elsewhere.path().join("remote.git");
+    run_in(elsewhere.path(), "git", &["init", "-q", "--bare", "remote.git"]);
+    let (key, public) = ssh_key(keys.path(), "channel");
+    let ids = commits(repo.path(), &["one", "two"]);
+    let nix = FakeNix::new(store.path(), vec![]);
+    let tool = entry("tool", false);
+    let out = tool.outputs["out"].clone();
+    let gated = |commit: &str, pinned: &[&String], wait: u64| {
+        *nix.builds.borrow_mut() = Some(builds(Some(commit), vec![tool.clone()]));
+        let target = Target {
+            // The machine is test-system: this build is another system's.
+            builds: [("other-system".to_owned(), vec!["tool".to_owned()])].into(),
+            channel_remote: Some(remote.display().to_string()),
+            channel_keys: pinned.iter().map(|key| key.to_string()).collect(),
+            ..Default::default()
+        };
+        nix.targets.borrow_mut().insert("main".into(), target);
+        gate(
+            &nix,
+            &GateOptions {
+                flake: repo.path().into(),
+                state: state.path().into(),
+                target: "main".into(),
+                commit: Some(commit.into()),
+                cache: Default::default(),
+                cache_root: cache.path().into(),
+                channel_key: Some(key.clone()),
+                wait: std::time::Duration::from_millis(wait),
+                wait_poll: std::time::Duration::from_millis(10),
+            },
+        )
+        .unwrap()
+    };
+    let wanted = || {
+        let output = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&remote)
+            .args(["rev-parse", "--verify", "--quiet", "refs/provable/wanted/main"])
+            .output()
+            .unwrap();
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    };
+    let build = |report: &crate::gate::GateReport| {
+        report
+            .admission
+            .requirements
+            .iter()
+            .find(|r| r.kind == "build")
+            .unwrap()
+            .clone()
+    };
+
+    // No wait: refused at once, and no one is asked.
+    let report = gated(&ids[0], &[&public], 0);
+    assert!(!report.admission.admitted && report.waited.is_empty());
+    assert_eq!(wanted(), "");
+
+    // A wait, and the build arrives during it: the request is where the channel is
+    // published, signed by the channel's key, naming the commit and carrying it; the
+    // commit is admitted, and the record says what was waited for.
+    nix.arrives.set(Some((3, out.clone())));
+    let report = gated(&ids[0], &[&public], 30_000);
+    assert!(report.admission.admitted, "{:#?}", report.admission);
+    let [waited] = &report.waited[..] else {
+        panic!("{:#?}", report.waited)
+    };
+    assert!(waited.held && waited.system == "other-system", "{waited:?}");
+    let asked = waited.asked.clone().unwrap();
+    assert_eq!(wanted(), asked);
+    assert!(signed_by(&remote, &asked, std::slice::from_ref(&public)).unwrap());
+    let parent = run_in(&remote, "git", &["rev-parse", &format!("{asked}^")]);
+    assert_eq!(parent.trim(), ids[0]);
+    let record = run_in(&remote, "git", &["show", &format!("{asked}:wanted.json")]);
+    let record: Wanted = provable_records::decode(record.as_bytes()).unwrap();
+    assert_eq!(
+        (record.target.as_str(), record.commit.as_str()),
+        ("main", ids[0].as_str())
+    );
+    let evidence = build(&report).evidence.unwrap();
+    assert!(
+        evidence.contains("after waiting") && evidence.contains("other-system"),
+        "{evidence}"
+    );
+    // Held now: the same gate again waits for nothing.
+    assert!(gated(&ids[0], &[&public], 30_000).waited.is_empty());
+
+    // The next commit's build never arrives: the wait ends, the commit is refused, and the
+    // newest request has taken the place of the one before.
+    nix.cached.borrow_mut().clear();
+    let report = gated(&ids[1], &[&public], 60);
+    assert!(!report.admission.admitted);
+    assert!(!report.waited[0].held);
+    let why = build(&report).why.unwrap();
+    assert!(why.contains("lacks") && why.contains("after waiting"), "{why}");
+    assert_ne!(wanted(), asked);
+    let parent = run_in(&remote, "git", &["rev-parse", &format!("{}^", wanted())]);
+    assert_eq!(parent.trim(), ids[1]);
+
+    // A target that pins no key asks no one: nothing would tell a builder who asked. It
+    // still waits, for a machine told another way, and says no request was made.
+    let before = wanted();
+    let report = gated(&ids[1], &[], 60);
+    let refused = report.waited[0].asked.clone().unwrap_err();
+    assert!(refused.contains("is not asked unsigned"), "{refused}");
+    assert_eq!(wanted(), before);
+    assert!(build(&report).why.unwrap().contains("none was asked"));
+}
+
+/// Real Nix and Git: the program that builds what a gate elsewhere waits on. It builds the
+/// commit a signed request names, from a checkout of its own, once; builds only the newest
+/// request; does not try again one whose build failed; and builds nothing that a key the
+/// configuration names did not ask for.
+#[test]
+fn real_nix_a_builder_builds_what_a_signed_request_asks_for() {
+    use crate::channel::{Publication, want};
+    let nixpkgs = std::env::var("PROVABLE_TEST_NIXPKGS")
+        .expect("PROVABLE_TEST_NIXPKGS names a nixpkgs source; the development shell sets it");
+    let helpers = Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("Cargo and nextest set it when a test runs"))
+        .join("../../nix")
+        .canonicalize()
+        .unwrap();
+    let system = NixCli.system().unwrap();
+    let publisher = tempfile::tempdir().unwrap();
+    let elsewhere = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let keys = tempfile::tempdir().unwrap();
+    let stub = tempfile::tempdir().unwrap();
+    let remote = elsewhere.path().canonicalize().unwrap().join("remote.git");
+    run_in(elsewhere.path(), "git", &["init", "-q", "--bare", "remote.git"]);
+    let (key, public) = ssh_key(keys.path(), "channel");
+    let (other, _) = ssh_key(keys.path(), "other");
+    let ids = commits(publisher.path(), &["one", "two", "three", "four"]);
+    let pinned = [public.clone()];
+    let ask = |commit: &str, with: &Path| {
+        let to = Publication {
+            remote: Some(remote.to_str().unwrap()),
+            key: Some(with),
+            keys: if with == key { &pinned } else { &[] },
+            ..Default::default()
+        };
+        // A request by a key the target does not pin is one only a forger makes: made here
+        // by hand, as whoever can write the ref could.
+        match want(publisher.path(), "main", commit, &to) {
+            Ok(at) => at,
+            Err(_) => {
+                let git = |args: &[&str]| run_in(publisher.path(), "git", args).trim().to_owned();
+                let signer = format!("user.signingkey={}", with.display());
+                let tree = git(&["rev-parse", "refs/provable/wanted/main^{tree}"]);
+                let at = git(&[
+                    "-c",
+                    "user.name=test",
+                    "-c",
+                    "user.email=test@example.invalid",
+                    "-c",
+                    "gpg.format=ssh",
+                    "-c",
+                    &signer,
+                    "commit-tree",
+                    &tree,
+                    "-S",
+                    "-m",
+                    "forged",
+                    "-p",
+                    commit,
+                ]);
+                git(&[
+                    "push",
+                    "--quiet",
+                    "--force",
+                    remote.to_str().unwrap(),
+                    &format!("{at}:refs/provable/wanted/main"),
+                ]);
+                at
+            }
+        }
+    };
+
+    // What stands for provable: it says what it was asked to build and from which commit,
+    // and ends as it is told to.
+    fs::create_dir(stub.path().join("bin")).unwrap();
+    let calls = stub.path().join("calls");
+    fs::write(
+        stub.path().join("bin/provable"),
+        format!(
+            "#!/bin/sh\necho \"$1 $2 $(git -C \"$3\" rev-parse HEAD) $4 routes=$PROVABLE_AUTHORITIES cache=$PROVABLE_BINARY_CACHE\" >> {calls}\nexit \"$(cat {status} 2>/dev/null || echo 0)\"\n",
+            calls = calls.display(),
+            status = stub.path().join("status").display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(
+        stub.path().join("bin/provable"),
+        std::os::unix::fs::PermissionsExt::from_mode(0o755),
+    )
+    .unwrap();
+    let expression = format!(
+        r#"let pkgs = import {nixpkgs} {{ system = {system:?}; }}; in
+           import {helpers}/builder.nix {{ inherit pkgs; lib = pkgs.lib; }} {{
+             name = "app"; url = "{remote}"; signedBy = [ "{public} someone" ];
+             provable = "{stub}"; routes = "/routes.json"; binaryCache = "file:///cache";
+           }}"#,
+        helpers = helpers.display(),
+        remote = remote.display(),
+        stub = stub.path().display()
+    );
+    let program = run_in(
+        publisher.path(),
+        "nix",
+        &[
+            "--extra-experimental-features",
+            "nix-command flakes",
+            "build",
+            "--impure",
+            "--no-link",
+            "--print-out-paths",
+            "--expr",
+            &expression,
+        ],
+    );
+    let program = Path::new(program.trim()).join("bin/provable-build-app");
+    let build = || {
+        let output = std::process::Command::new(&program)
+            .env("HOME", home.path())
+            .output()
+            .unwrap();
+        let said = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(output.status.success(), "{said}");
+        said
+    };
+    let state = home.path().join(".local/state/provable-build");
+    let read = |file: &str| fs::read_to_string(state.join(file)).map(|text| text.trim().to_owned());
+    let called = || fs::read_to_string(&calls).unwrap_or_default();
+
+    // Nothing asked for: nothing said, nothing built.
+    assert_eq!(build(), "");
+    assert_eq!(called(), "");
+
+    // Two requests before the builder looks: only the newest is built, from a checkout of
+    // that commit that is gone afterwards, as this machine (its routes, its cache).
+    ask(&ids[0], &key);
+    let second = ask(&ids[1], &key);
+    let said = build();
+    assert!(
+        said.contains(&format!("building {}", ids[1])) && said.contains("built"),
+        "{said}"
+    );
+    let line = called();
+    assert_eq!(line.lines().count(), 1, "{line}");
+    assert!(line.starts_with(&format!("build --flake {} --state", ids[1])), "{line}");
+    assert!(line.contains("routes=/routes.json cache=file:///cache"), "{line}");
+    assert_eq!(read("app.built").unwrap(), second);
+    assert!(!state.join("app.checkout").exists());
+    // Answered: nothing more is done for it.
+    assert_eq!(build(), "");
+    assert_eq!(called().lines().count(), 1);
+
+    // A build that fails is said, with where its records are, and not tried again until
+    // something else is asked for.
+    fs::write(stub.path().join("status"), "1").unwrap();
+    let third = ask(&ids[2], &key);
+    let said = build();
+    assert!(said.contains("ended with 1"), "{said}");
+    assert_eq!(read("app.failed").unwrap(), third);
+    assert!(read("app.refused").unwrap().contains("app.records"));
+    assert_eq!(build(), "");
+    assert_eq!(called().lines().count(), 2);
+    fs::remove_file(stub.path().join("status")).unwrap();
+
+    // A request another key signed is not built, whoever could write the ref.
+    ask(&ids[3], &other);
+    let said = build();
+    assert!(
+        said.contains("is not signed by a key this configuration names"),
+        "{said}"
+    );
+    assert_eq!(called().lines().count(), 2);
+    // The same commit asked for by the channel's key is.
+    let fourth = ask(&ids[3], &key);
+    let said = build();
+    assert!(said.contains(&format!("built {}", ids[3])), "{said}");
+    assert_eq!(read("app.built").unwrap(), fourth);
+    assert!(read("app.refused").is_err());
 }
 
 /// A deployment with a key publishes what its verify command proved: a signed ref of its
@@ -6986,6 +7334,8 @@ fn a_channel_gives_the_admitted_commits_own_outputs() {
                 cache: Default::default(),
                 cache_root: cache.path().into(),
                 channel_key: None,
+                wait: Default::default(),
+                wait_poll: Default::default(),
             },
         )
         .unwrap();
@@ -9243,6 +9593,8 @@ fn real_nix_the_follow_module_evaluates_in_home_manager() {
       provable.follow.app.repository = "/publisher";
       provable.package = pkgs.writeShellScriptBin "provable" "";
       provable.follow.app.deploy = {{ path = "/nix/store/x-app"; channel = {{ commit = "c0ffee"; }}; command = "/bin/install-app"; }};
+      # And builds for one whose gate asks, when it does.
+      provable.build.tool = {{ url = "/srv/git/tool"; signedBy = [ "ssh-ed25519 AAAA someone" ]; }};
     }} ];
   }};
   agent = home.config.launchd.agents.provable-follow;
@@ -9283,7 +9635,12 @@ in {{
     );
     assert_eq!(
         home["programs"],
-        serde_json::json!(["provable-follow", "provable-follow-app", "provable-deploy-app"])
+        serde_json::json!([
+            "provable-follow",
+            "provable-follow-app",
+            "provable-build-tool",
+            "provable-deploy-app"
+        ])
     );
     assert_eq!(
         home["deployArguments"],

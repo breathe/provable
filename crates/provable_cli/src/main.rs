@@ -8,8 +8,8 @@
 //! provable shell-hook bash|fish|zsh [--cache DIR] DIR ...
 //! provable shell [--flake DIR] [--cache DIR] [SHELL] [-- COMMAND ...]
 //! provable build [--flake DIR] [--state DIR] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--signing-key FILE] [ENTRY ...]
-//! provable gate [--flake DIR] [--state DIR] [--cache DIR] [--rev COMMIT] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--channel-key FILE] TARGET
-//! provable admit [--flake DIR] [--state DIR] [--cache DIR] [--cache-budget SIZE] [--cache-slot-limit SIZE] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--signing-key FILE] [--channel-key FILE] TARGET
+//! provable gate [--flake DIR] [--state DIR] [--cache DIR] [--rev COMMIT] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--channel-key FILE] [--wait SECONDS] TARGET
+//! provable admit [--flake DIR] [--state DIR] [--cache DIR] [--cache-budget SIZE] [--cache-slot-limit SIZE] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--signing-key FILE] [--channel-key FILE] [--wait SECONDS] TARGET
 //! provable deploy want NAME [--repository DIR] --target TARGET --commit COMMIT --path PATH --command PROGRAM [--verify PROGRAM] [--qualified-key FILE] [--qualified-remote REMOTE] [--log FILE] [--timeout SECONDS] [--retry-interval SECONDS]
 //! provable deploy run NAME [--force] [--agent]
 //! provable deploy qualify NAME [--agent]
@@ -65,8 +65,8 @@ const USAGE: &str = "usage: provable check [--flake DIR] [--state DIR] [--cache 
        provable shell-hook bash|fish|zsh [--cache DIR] DIR ...
        provable shell [--flake DIR] [--cache DIR] [SHELL] [-- COMMAND ...]
        provable build [--flake DIR] [--state DIR] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--signing-key FILE] [ENTRY ...]
-       provable gate [--flake DIR] [--state DIR] [--cache DIR] [--rev COMMIT] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--channel-key FILE] TARGET
-       provable admit [--flake DIR] [--state DIR] [--cache DIR] [--cache-budget SIZE] [--cache-slot-limit SIZE] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--signing-key FILE] [--channel-key FILE] TARGET
+       provable gate [--flake DIR] [--state DIR] [--cache DIR] [--rev COMMIT] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--channel-key FILE] [--wait SECONDS] TARGET
+       provable admit [--flake DIR] [--state DIR] [--cache DIR] [--cache-budget SIZE] [--cache-slot-limit SIZE] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--signing-key FILE] [--channel-key FILE] [--wait SECONDS] TARGET
        provable deploy want NAME [--repository DIR] --target TARGET --commit COMMIT --path PATH --command PROGRAM [--verify PROGRAM] [--qualified-key FILE] [--qualified-remote REMOTE] [--log FILE] [--timeout SECONDS] [--retry-interval SECONDS]
        provable deploy run NAME [--force] [--agent]
        provable deploy qualify NAME [--agent]
@@ -503,6 +503,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
     let (mut flake, mut state, mut words, mut rest) = (PathBuf::from("."), None, vec![], vec![]);
     let (mut cache_root, mut budget, mut signing_key, mut rev) = (None, None, None, None);
     let mut channel_key = None;
+    let mut wait = std::time::Duration::ZERO;
     let (mut format, mut within, mut deferred) = (None, vec![], false);
     let mut given_routes: Vec<String> = vec![];
     let mut slot_limit = DEFAULT_SLOT_LIMIT;
@@ -534,6 +535,14 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
                 channel_key = Some(PathBuf::from(args.next().ok_or("--channel-key needs a file")?))
             }
             "--rev" if command == "gate" => rev = Some(args.next().ok_or("--rev needs a commit")?),
+            "--wait" if matches!(command.as_str(), "gate" | "admit") => {
+                let seconds = args.next().ok_or("--wait needs a number of seconds")?;
+                wait = std::time::Duration::from_secs(
+                    seconds
+                        .parse()
+                        .map_err(|_| format!("--wait {seconds:?} is not a number of seconds"))?,
+                );
+            }
             "--cache"
                 if matches!(
                     command.as_str(),
@@ -631,6 +640,8 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
                 cache: binary_cache,
                 cache_root: cache.root,
                 channel_key,
+                wait,
+                wait_poll: std::time::Duration::from_secs(5),
             })),
             Err(_) => Err(format!("provable gate takes one target\n{USAGE}")),
         },
@@ -643,6 +654,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
                 binary_cache,
                 signing_key,
                 channel_key,
+                wait,
                 interrupted: Default::default(),
             })),
             Err(_) => Err(format!("provable admit takes one target\n{USAGE}")),
@@ -874,6 +886,22 @@ fn say_gated(report: &provable_cli::gate::GateReport, state: &std::path::Path) -
             false
         }
     };
+    for waited in &report.waited {
+        println!(
+            "waited: {}s for a machine of {} to build what the binary cache lacked: {}{}",
+            waited.seconds,
+            waited.system,
+            if waited.held {
+                "it holds it now"
+            } else {
+                "it still lacks it"
+            },
+            match &waited.asked {
+                Ok(at) => format!(" (asked by refs/provable/wanted/{} at {at})", report.admission.target),
+                Err(why) => format!(" (no machine was asked: {why})"),
+            }
+        );
+    }
     // Said at every gate, whatever it judged: where the pinned keys are on their way to
     // post-quantum ones, and the next step.
     for next in &report.trust {

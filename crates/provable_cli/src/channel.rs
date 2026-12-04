@@ -651,30 +651,9 @@ fn push(flake: &Path, remote: &str, at: &str, reference: &str) -> Result<(), Str
         .map_err(|error| format!("{reference} could not be pushed to {remote}: {error}"))
 }
 
-/// Publish `channel` to its ref in the repository holding `flake`, unless the ref names the
-/// same already or a commit that `channel`'s is not after; then hold what the channel names
-/// now and named before under `cache`, and delete what it no longer holds. `message` is the
-/// commit's.
-///
-/// With `remote`, the ref is pushed there first, and moves here only once that succeeded:
-/// what follows the remote's ref is woken by this one, so this one never names what the
-/// remote does not yet have. A channel that already names the commit is pushed again, which
-/// does nothing when the remote has it.
-///
-/// With a key, the channel's commit is signed with it, as Git signs a commit with an SSH key:
-/// what follows the channel can then require that signature, whoever can write the ref. A
-/// channel that names the commit already but is not signed by the key is published again,
-/// signed.
-pub fn publish(
-    nix: &dyn Nix,
-    flake: &Path,
-    cache: &Path,
-    channel: &Channel,
-    message: &str,
-    to: &Publication,
-) -> Result<Published, String> {
-    let remote = to.remote;
-    let reference = reference(&channel.target);
+/// What signs `reference` with what `to` gives, and its public key; none when no key was
+/// given and the target pins none. A key the target does not pin does not sign.
+fn signer_for(to: &Publication, reference: &str) -> Result<Option<(Signer, String)>, String> {
     // The keys the commit itself may be signed by: every pinned key but the co-signing ones.
     let ssh_keys: Vec<&String> = to.keys.iter().filter(|key| !cosigns(key)).collect();
     let signer = match (to.key, to.hardware) {
@@ -706,7 +685,125 @@ pub fn publish(
             signer.named()
         ));
     }
-    let signing = signer;
+    Ok(signer)
+}
+
+/// A commit of `tree` after `parents`, signed by `signing` when there is one: a key file
+/// signs as Git signs with one; a hardware key signs the commit Git made.
+fn commit_signed(
+    flake: &Path,
+    tree: &str,
+    message: &str,
+    parents: &[&str],
+    signing: &Option<(Signer, String)>,
+) -> Result<String, String> {
+    let signer = match signing {
+        Some((Signer::Key(key), _)) => Some(format!("user.signingkey={}", key.display())),
+        _ => None,
+    };
+    let mut commit = vec![];
+    if let Some(signer) = &signer {
+        commit.extend(["-c", "gpg.format=ssh", "-c", signer.as_str()]);
+    }
+    commit.extend(["commit-tree", tree, "-m", message]);
+    if signer.is_some() {
+        commit.push("-S");
+    }
+    for parent in parents {
+        commit.extend(["-p", parent]);
+    }
+    let mut at = git(flake, &commit, None)?;
+    if let Some((Signer::Hardware(helper, handle), _)) = signing {
+        at = sign_commit(flake, &at, helper, handle)?;
+    }
+    Ok(at)
+}
+
+/// The ref that names the commit a target's gate is waiting on builds for.
+pub fn wanted_reference(target: &str) -> String {
+    format!("refs/provable/wanted/{target}")
+}
+
+/// What a gate wants built: `wanted.json` on the wanted ref.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Wanted {
+    pub target: String,
+    /// The commit whose builds are wanted.
+    pub commit: String,
+}
+
+impl Schema for Wanted {
+    const SCHEMA: &'static str = "provable.wanted.v1";
+}
+
+/// Say, where the channel of `target` is published, that `commit`'s builds are wanted: a
+/// commit on `refs/provable/wanted/<target>` that holds the record, has `commit` as its
+/// parent (so pushing it carries the source), and is signed as the channel's commits are.
+/// A machine that builds for a system this one cannot is thereby asked, by whoever may
+/// sign the channel and by no one else, to build that commit and no other; the newest
+/// request replaces the one before. The ref moves here too. Its commit.
+pub fn want(flake: &Path, target: &str, commit: &str, to: &Publication) -> Result<String, String> {
+    let reference = wanted_reference(target);
+    let Some(remote) = to.remote else {
+        return Err(format!(
+            "{reference} has nowhere to be asked: the target names no channelRemote"
+        ));
+    };
+    let signing = signer_for(to, &reference)?;
+    if signing.is_none() || !to.keys.iter().any(|key| !cosigns(key)) {
+        return Err(format!(
+            "{reference} is not asked unsigned: the target pins no channelKeys, so nothing would tell a builder who asked"
+        ));
+    }
+    let wanted = Wanted {
+        target: target.to_owned(),
+        commit: commit.to_owned(),
+    };
+    let record = provable_records::encode(&wanted).map_err(|e| e.to_string())?;
+    let blob = git(flake, &["hash-object", "-w", "--stdin"], Some(&record))?;
+    let tree = git(
+        flake,
+        &["mktree"],
+        Some(format!("100644 blob {blob}\twanted.json\n").as_bytes()),
+    )?;
+    let message = format!("{target}: builds wanted for {commit}");
+    let at = commit_signed(flake, &tree, &message, &[commit], &signing)?;
+    // The newest request stands in place of the one before: this ref is no history.
+    git(
+        flake,
+        &["push", "--quiet", "--force", remote, &format!("{at}:{reference}")],
+        None,
+    )
+    .map_err(|error| format!("{reference} could not be pushed to {remote}: {error}"))?;
+    git(flake, &["update-ref", &reference, &at], None)?;
+    Ok(at)
+}
+
+/// Publish `channel` to its ref in the repository holding `flake`, unless the ref names the
+/// same already or a commit that `channel`'s is not after; then hold what the channel names
+/// now and named before under `cache`, and delete what it no longer holds. `message` is the
+/// commit's.
+///
+/// With `remote`, the ref is pushed there first, and moves here only once that succeeded:
+/// what follows the remote's ref is woken by this one, so this one never names what the
+/// remote does not yet have. A channel that already names the commit is pushed again, which
+/// does nothing when the remote has it.
+///
+/// With a key, the channel's commit is signed with it, as Git signs a commit with an SSH key:
+/// what follows the channel can then require that signature, whoever can write the ref. A
+/// channel that names the commit already but is not signed by the key is published again,
+/// signed.
+pub fn publish(
+    nix: &dyn Nix,
+    flake: &Path,
+    cache: &Path,
+    channel: &Channel,
+    message: &str,
+    to: &Publication,
+) -> Result<Published, String> {
+    let remote = to.remote;
+    let reference = reference(&channel.target);
+    let signing = signer_for(to, &reference)?;
     // The co-signer: a hardware key of the kind the target pins, or, when it pins one and
     // none was given, no publication.
     let cosigner = match to.cosign {
@@ -815,26 +912,8 @@ pub fn publish(
         tree = format!("100644 blob {}\tchannel.sig\n{tree}", blob(&json)?);
     }
     let tree = git(flake, &["mktree"], Some(tree.as_bytes()))?;
-    // A key file signs as Git signs with one; a hardware key signs the commit Git made.
-    let signer = match &signing {
-        Some((Signer::Key(key), _)) => Some(format!("user.signingkey={}", key.display())),
-        _ => None,
-    };
-    let mut commit = vec![];
-    if let Some(signer) = &signer {
-        commit.extend(["-c", "gpg.format=ssh", "-c", signer.as_str()]);
-    }
-    commit.extend(["commit-tree", tree.as_str(), "-m", message]);
-    if signer.is_some() {
-        commit.push("-S");
-    }
-    if let Some((at, _)) = &before {
-        commit.extend(["-p", at.as_str()]);
-    }
-    let mut at = git(flake, &commit, None)?;
-    if let Some((Signer::Hardware(helper, handle), _)) = &signing {
-        at = sign_commit(flake, &at, helper, handle)?;
-    }
+    let parents: Vec<&str> = before.iter().map(|(at, _)| at.as_str()).collect();
+    let at = commit_signed(flake, &tree, message, &parents, &signing)?;
     if let Some(remote) = remote {
         carry(remote)?;
         push(flake, remote, &at, &reference)?;

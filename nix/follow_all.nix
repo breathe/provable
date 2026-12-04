@@ -11,6 +11,8 @@
 {
   # Each channel's name and its program, as the machine finds it.
   programs,
+  # Each program that builds what a gate elsewhere asked for (`builder.nix`).
+  builders ? [ ],
 }:
 pkgs.writeShellScriptBin "provable-follow" ''
   set -euo pipefail
@@ -39,4 +41,11 @@ pkgs.writeShellScriptBin "provable-follow" ''
       exit 1
     fi
   fi
+  # Then what is asked of this machine is built: after the followers and without their
+  # lock, so that a long build holds no follower back. The machine's one follower is one
+  # run at a time, so builds are too.
+  exec 9>&-
+  ${lib.concatMapStrings (builder: ''
+    ${lib.escapeShellArg builder} || true
+  '') builders}
 ''

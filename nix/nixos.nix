@@ -41,8 +41,23 @@ let
       "${follow.repository}/.git/refs/provable/channel"
     else
       "${follow.repository}/.git/refs/provable/qualified/${follow.target}";
+  # Each repository this machine builds for when asked (`builder.nix`).
+  buildProgram =
+    name: build:
+    import ./builder.nix { inherit pkgs lib; } {
+      inherit name;
+      inherit (build)
+        url
+        target
+        signedBy
+        binaryCache
+        ;
+      inherit (cfg) routes;
+      provable = cfg.package;
+    };
   # The machine's one follower, over each channel's program in the current system.
   all = import ./follow_all.nix { inherit pkgs lib; } {
+    builders = lib.mapAttrsToList (name: _: "${current}/provable-build-${name}") cfg.build;
     programs = lib.mapAttrsToList (name: _: {
       inherit name;
       program = "${current}/provable-follow-${name}";
@@ -171,15 +186,17 @@ in
       description = "The machine's routes file (`provable.routes.v1`): how it has each authority. A background service has no login shell to name it, so the followers are told here.";
     };
     follow = import ./follow_options.nix { inherit lib; };
+    build = import ./build_options.nix { inherit lib; };
   };
 
-  config = lib.mkIf (cfg.follow != { }) {
+  config = lib.mkIf (cfg.follow != { } || cfg.build != { }) {
     environment.systemPackages = [
       switch
       want
       all
     ]
     ++ lib.mapAttrsToList program cfg.follow
+    ++ lib.mapAttrsToList buildProgram cfg.build
     ++ lib.mapAttrsToList deployProgram deployments;
 
     # The whole of what the user may do as root for this: switch to a built system.
@@ -264,6 +281,7 @@ in
           OnStartupSec = 5;
           OnUnitActiveSec = lib.foldl' lib.min 86400 (
             lib.mapAttrsToList (_: follow: follow.interval) cfg.follow
+            ++ lib.mapAttrsToList (_: build: build.interval) cfg.build
           );
         };
       };

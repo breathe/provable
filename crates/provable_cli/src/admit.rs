@@ -27,6 +27,8 @@ pub struct AdmitOptions {
     pub signing_key: Option<PathBuf>,
     /// The SSH secret key that signs the target's channel.
     pub channel_key: Option<PathBuf>,
+    /// How long the gate waits for another system's builds (see `GateOptions::wait`).
+    pub wait: std::time::Duration,
     pub interrupted: Arc<AtomicBool>,
 }
 
@@ -121,6 +123,8 @@ pub fn admit(nix: &dyn Nix, options: &AdmitOptions, said: &mut dyn FnMut(Step)) 
             cache: options.binary_cache.clone(),
             cache_root: options.cache.root.clone(),
             channel_key: options.channel_key.clone(),
+            wait: options.wait,
+            wait_poll: std::time::Duration::from_secs(5),
         },
     )?;
     said(Step::Gated(&report));

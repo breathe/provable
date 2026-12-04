@@ -1149,6 +1149,26 @@ Two different things run work elsewhere, and provable keeps them apart.
   runner is `provable check` run on that machine; bringing its records into a shared record
   store comes with `provable-records`' remote stores, and handing out work unattended
   (claims, leases, a pool) with `provable-control`.
+- **A build another system must make** is the first work a runner takes unattended. A
+  target may require a build for a system the gating machine is not, and the gate builds
+  nothing: before, someone ran `provable build` on the other machine by hand, and a gate
+  run too soon refused. Now the gate, told how long it may wait (`--wait`), asks and
+  waits. It asks where the target's channel is published: a ref of its own,
+  `refs/provable/wanted/<target>`, holding a commit signed as the channel's are, whose
+  parent is the commit to build, so the request carries its source and says who made it.
+  A machine that builds (`provable.build.<name>` in the modules that follow) asks that
+  ref what it names, as a follower asks a channel, and builds the commit in a checkout of
+  its own, as itself, with its own routes. Nothing reaches into the building machine and
+  it holds no credential of the asking one; it builds only what a key it names asked
+  for, so whoever can write the ref cannot make it build. The request is one commit, the
+  newest: three commits asked for while a build runs are one more build, of the last,
+  and what the abandoned ones finished is in the store for it. The gate waits for the
+  output paths its own evaluation names, so no build of another commit ends its wait,
+  and its record says it waited, how long, and for what. Not built: being told to look
+  (a builder asks every interval, 30 seconds by default, as a follower does: the one
+  mechanism serves both and is still polling); stopping a build under way when a newer
+  request arrives; a build's records brought back to the asking machine; and a builder
+  on a machine that follows nothing being started by anything but its interval.
 
 ### A target's channel
 
@@ -1395,6 +1415,7 @@ it is itself recorded.
 |---|---|---|
 | Evidence | step records, verdicts | Kept. A verdict that a lock or a pin depends on is never removed. Optional pruning by age. |
 | Logs | `logs/*.log` | Kept for N days or within a size budget. |
+| A builder's checkout | `~/.local/state/provable-build/<name>.checkout` | One for each repository a machine builds for, made for a build and removed when it ends; the build's records beside it are evidence, and what it built is the binary cache's and Nix's to keep. |
 | Scratch | a check's scratch folder | Removed on a pass, with its run's folder. On a failure, kept until that check's next step, or 7 days when it never runs again: one per check. `provable run` keeps one per check the same way. |
 | Caches | a check's kept target folder and source tree (see Kept trees and caches), a Cargo registry | An explicit cache: slots unused for 7 days removed, a slot over its limit emptied, and the whole held to a budget relative to free space. Never part of a key, so it cannot change a result. |
 | Nix store | shells, inputs, runners, locks | provable holds GC roots, with an expiry, only for what it needs (each loaded development shell, each check's shell, current locks), and leaves collection to Nix. |

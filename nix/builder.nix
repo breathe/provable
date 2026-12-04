@@ -1,0 +1,114 @@
+# The program that builds what a gate elsewhere is waiting on: a machine that can build for
+# its system makes the builds another machine cannot, when asked, and pushes them to the
+# binary cache as itself.
+#
+# A gate that finds a required build of another system missing asks for it where its
+# channel is published: `refs/provable/wanted/<target>`, a commit signed as the channel's
+# are, whose parent is the commit to build (`provable gate --wait`). This program asks that
+# ref what it names; when that is a request it has not answered, signed by a key this
+# configuration names, it checks the commit out by itself (no checkout anyone pushed to)
+# and runs `provable build` there, with this machine's routes. Nothing reaches into this
+# machine: it asks, as a follower does, and what it builds is only what a signer of the
+# channel asked for.
+#
+# The newest request is the only one: commits asked for and replaced before this machine
+# looked are never built, since no gate waits for them, and whatever an abandoned build
+# finished is in the store for the next. A request whose build failed is not tried again
+# until another is made.
+#
+# Run by the machine's one follower (`follow_all.nix`) after the followers, under its lock.
+{ pkgs, lib }:
+{
+  # Names the program (`provable-build-<name>`) and its state.
+  name,
+  # The repository the requests are published in: where the target's channel is pushed.
+  url,
+  target ? "main",
+  # SSH public keys, one of which must have signed a request for it to be built.
+  signedBy,
+  # The provable command that builds, and this machine's routes file and binary cache.
+  provable,
+  routes ? null,
+  binaryCache ? null,
+}:
+assert lib.assertMsg (
+  lib.filter (key: !lib.hasPrefix "mldsa65 " key) signedBy != [ ]
+) "provable.build.${name}.signedBy names no SSH key: a request nobody signed is not built";
+pkgs.writeShellScriptBin "provable-build-${name}" ''
+  set -euo pipefail
+  export PATH="${
+    lib.makeBinPath [
+      pkgs.coreutils
+      pkgs.gitMinimal
+      pkgs.jq
+      # Git checks a commit's SSH signature with ssh-keygen.
+      pkgs.openssh
+    ]
+  }:$PATH:/nix/var/nix/profiles/default/bin"
+  url=${lib.escapeShellArg url}
+  ref=${lib.escapeShellArg "refs/provable/wanted/${target}"}
+  state="$HOME/.local/state/provable-build"
+  mkdir -p "$state"
+  say() { echo "$(date '+%F %T') provable-build-${name}: $*"; }
+  # Why a request was not built, for whoever waits on it; gone once one is.
+  refuse() {
+    say "$1"
+    echo "$1" > "$state/${name}.refused"
+    echo "$wanted" > "$state/${name}.failed"
+    exit 0
+  }
+
+  wanted=$(git ls-remote "$url" "$ref" 2> /dev/null | cut -f1) || {
+    say "$url could not be asked what it wants built"
+    exit 0
+  }
+  if [[ -z "$wanted" ]]; then exit 0; fi
+  # Answered already, one way or the other.
+  if [[ "$(cat "$state/${name}.built" 2> /dev/null || true)" == "$wanted" ]]; then exit 0; fi
+  if [[ "$(cat "$state/${name}.failed" 2> /dev/null || true)" == "$wanted" ]]; then exit 0; fi
+
+  holding="$state/${name}.git"
+  [[ -d "$holding" ]] || git init --quiet --bare "$holding"
+  git -C "$holding" fetch --quiet "$url" "+$ref:$ref"
+  if [[ "$(git -C "$holding" rev-parse "$ref")" != "$wanted" ]]; then
+    say "$ref moved while it was being read; next time"
+    exit 0
+  fi
+  # Only what a key this configuration names asked for is built, whoever can write the ref.
+  signers=${
+    pkgs.writeText "provable-build-${name}-signers" (
+      lib.concatMapStrings (key: "provable ${key}\n") (
+        lib.filter (key: !lib.hasPrefix "mldsa65 " key) signedBy
+      )
+    )
+  }
+  if ! git -C "$holding" -c gpg.format=ssh -c gpg.ssh.allowedSignersFile="$signers" verify-commit "$wanted" 2> /dev/null; then
+    refuse "$ref names $wanted, which is not signed by a key this configuration names (signedBy); not building"
+  fi
+  commit=$(git -C "$holding" rev-parse "$wanted^")
+  if [[ "$(git -C "$holding" show "$wanted:wanted.json" | jq -r .commit)" != "$commit" ]]; then
+    refuse "$ref names $wanted, whose record does not name its parent $commit; not building"
+  fi
+
+  # The commit, checked out by this program for this build and removed after it: one
+  # checkout for each name, never one a person works in.
+  checkout="$state/${name}.checkout"
+  rm -rf "$checkout"
+  git -C "$holding" worktree prune
+  git -C "$holding" worktree add --quiet --detach --force "$checkout" "$commit"
+  say "building $commit, which $ref asks for"
+  ${lib.optionalString (routes != null) "export PROVABLE_AUTHORITIES=${lib.escapeShellArg routes}"}
+  ${lib.optionalString (
+    binaryCache != null
+  ) "export PROVABLE_BINARY_CACHE=${lib.escapeShellArg binaryCache}"}
+  status=0
+  ${lib.escapeShellArg "${provable}/bin/provable"} build --flake "$checkout" --state "$state/${name}.records" || status=$?
+  rm -rf "$checkout"
+  git -C "$holding" worktree prune
+  if ((status != 0)); then
+    refuse "provable build of $commit ended with $status; its records are in $state/${name}.records. Not tried again until another commit is asked for"
+  fi
+  rm -f "$state/${name}.refused" "$state/${name}.failed"
+  echo "$wanted" > "$state/${name}.built"
+  say "built $commit"
+''

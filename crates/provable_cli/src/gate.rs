@@ -10,7 +10,7 @@
 //! same evaluation.
 
 use crate::build::{LockOutcome, write_lock};
-use crate::channel::{Channel, Offer, Publication, Published, Source, publish, source_reference, source_url};
+use crate::channel::{Channel, Offer, Publication, Published, Source, publish, source_reference, source_url, want};
 use crate::check::run_id;
 use crate::check::{consumed_from_passes, member_spec, members_from_passes, named, order};
 use crate::nix::{CacheOverride, Nix, Offered, at_commit};
@@ -37,6 +37,11 @@ pub struct GateOptions {
     pub cache_root: PathBuf,
     /// The SSH secret key that signs the target's channel, when it moves.
     pub channel_key: Option<PathBuf>,
+    /// How long to wait for a required build of another system that the binary cache
+    /// lacks, once the machines that build it have been asked; none: judge at once.
+    pub wait: std::time::Duration,
+    /// How long between looks at the cache while waiting.
+    pub wait_poll: std::time::Duration,
 }
 
 /// One thing a target requires, and whether the commit meets it.
@@ -84,6 +89,19 @@ pub struct GateReport {
     /// The next step of each list of pinned keys on its way to post-quantum keys (see
     /// `provable_trust::algorithms`): said at every gate until there is none.
     pub trust: Vec<String>,
+    /// Each wait for another system's builds: see [`Waited`].
+    pub waited: Vec<Waited>,
+}
+
+/// A wait for the builds of a system this machine is not.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Waited {
+    pub system: String,
+    pub seconds: u64,
+    /// The request that asked for them (its commit on the wanted ref), or why none was made.
+    pub asked: Result<String, String>,
+    /// Whether the cache held them all when the wait ended.
+    pub held: bool,
 }
 
 pub fn gate(nix: &dyn Nix, options: &GateOptions) -> Result<GateReport, String> {
@@ -233,6 +251,8 @@ pub fn gate(nix: &dyn Nix, options: &GateOptions) -> Result<GateReport, String> 
     }
 
     let mut locks = vec![];
+    let mut waits = vec![];
+    let local_system = nix.system()?;
     let mut build_requirements = vec![];
     // The keys a required build must be signed by, for what is said of their algorithms.
     let mut pinned_for_builds: Vec<String> = vec![];
@@ -264,6 +284,57 @@ pub fn gate(nix: &dyn Nix, options: &GateOptions) -> Result<GateReport, String> 
                 pinned_for_builds.push(key.clone());
             }
         }
+        // A required build for a system this machine is not is made on a machine of that
+        // system, which is asked (a signed request where the channel is published) and
+        // waited for, when the gate was told how long: nothing reaches out to that machine,
+        // and what is waited for is the output paths this evaluation names, so no build
+        // of another commit ends the wait.
+        let mut waiting = None;
+        if *system != local_system && !options.wait.is_zero() {
+            let needed: Vec<String> = builds
+                .entries
+                .iter()
+                .filter(|entry| names.contains(&entry.name) && entry.drv == entry.drv_without_revision)
+                .flat_map(|entry| entry.outputs.values().cloned())
+                .collect();
+            let lacks = || {
+                nix.cache_missing(&cache.url, &needed, cache.reads.as_ref())
+                    .is_ok_and(|missing| !missing.is_empty())
+            };
+            if lacks() {
+                let asked = signers(options, target)
+                    .and_then(|signers| want(&options.flake, &options.target, &commit, &signers.publication(target)));
+                let began = std::time::Instant::now();
+                let mut held = false;
+                while began.elapsed() < options.wait {
+                    std::thread::sleep(options.wait_poll.min(options.wait));
+                    if !lacks() {
+                        held = true;
+                        break;
+                    }
+                }
+                let waited = Waited {
+                    system: system.clone(),
+                    seconds: began.elapsed().as_secs(),
+                    asked,
+                    held,
+                };
+                waiting = Some(waited.clone());
+                waits.push(waited);
+            }
+        }
+        let waited_for = |said: String| match &waiting {
+            Some(waited) => format!(
+                "{said}, after waiting {}s for a machine of {} to build it{}",
+                waited.seconds,
+                waited.system,
+                match &waited.asked {
+                    Ok(_) => String::new(),
+                    Err(why) => format!(" (none was asked: {why})"),
+                }
+            ),
+            None => said,
+        };
         // Every declared entry is looked at, so the lock can be written when all are held.
         let mut held = std::collections::BTreeMap::new();
         for entry in &builds.entries {
@@ -309,14 +380,14 @@ pub fn gate(nix: &dyn Nix, options: &GateOptions) -> Result<GateReport, String> 
                 ),
                 Some(Ok(())) => (
                     true,
-                    Some(format!(
+                    Some(waited_for(format!(
                         "{} holds it, signed by one of {}",
                         cache.url,
                         cache.public_keys.join(", ")
-                    )),
+                    ))),
                     None,
                 ),
-                Some(Err(why)) => (false, None, Some(why.clone())),
+                Some(Err(why)) => (false, None, Some(waited_for(why.clone()))),
             };
             build_requirements.push(Requirement {
                 kind: "build",
@@ -449,113 +520,31 @@ pub fn gate(nix: &dyn Nix, options: &GateOptions) -> Result<GateReport, String> 
     // An admitted commit moves the target's channel, forward only.
     let channel = (admitted && !target.channel.is_empty()).then(|| {
         let message = format!("{} at {commit}\n\nAdmitted by {record}.", options.target);
-        // The key given for this run, or the authority the target names, as this machine
-        // has it: a key file, or a key its hardware holds.
-        let routes = &options.cache.routes;
-        let had = match (&options.channel_key, &target.channel_authority) {
-            (None, Some(authority)) => Some(routes.check(authority).map_err(|refusal| {
-                format!("the channel's authority: {refusal}; name the machine's routes with PROVABLE_AUTHORITIES")
-            })),
-            _ => None,
+        let signers = signers(options, target)?;
+        let to = signers.publication(target);
+        // The commit's own outputs, when the channel gives them: named and fingerprinted
+        // from one more evaluation of the commit, nothing built.
+        let source = match &target.channel_source {
+            None => Ok(None),
+            Some(declared) => source_url(&options.flake, to.remote).and_then(|url| {
+                let given = nix.outputs_at(&at_commit(&resolved.reference, &commit))?;
+                Ok(Some(Source {
+                    url,
+                    reference: source_reference(&options.target),
+                    code: declared.code.clone().unwrap_or_else(|| given.nar_hash.clone()),
+                    nar_hash: given.nar_hash,
+                    outputs: given.names,
+                    packages: given.packages,
+                }))
+            }),
         };
-        match had.transpose() {
-            Err(refused) => Err(refused),
-            Ok(had) => {
-                let hardware = match (&had, &routes.helper) {
-                    (Some(had), Some(helper)) if had.form == provable_trust::Form::Hardware => {
-                        Some((helper.as_path(), had.source.as_path()))
-                    }
-                    _ => None,
-                };
-                // A sealed key is unsealed for this one publication, into a private file that
-                // is gone when it is: a key no hardware can hold (an algorithm it has not)
-                // is kept this way, and signs as a key file does.
-                let opened = had
-                    .as_ref()
-                    .filter(|had| had.form == provable_trust::Form::Sealed)
-                    .map(|had| routes.acquire(&had.authority));
-                let (opened, unsealed) = match opened {
-                    Some(Ok(opened)) => (Some(opened), Ok(())),
-                    Some(Err(refusal)) => (None, Err(format!("the channel's authority: {refusal}"))),
-                    None => (None, Ok(())),
-                };
-                let file = had
-                    .as_ref()
-                    .filter(|had| had.form == provable_trust::Form::File)
-                    .map(|had| had.source.as_path())
-                    .or(opened.as_ref().map(|opened| opened.file.as_path()));
-                let unusable = had.as_ref().filter(|_| hardware.is_none() && file.is_none());
-                // The co-signer the target names, as this machine has it: a key its hardware holds.
-                let cosigner = match &target.channel_cosigner {
-                    None => Ok(None),
-                    Some(name) => match (routes.check(name), &routes.helper) {
-                        (Ok(had), Some(helper)) if had.form == provable_trust::Form::Hardware => {
-                            Ok(Some((helper.clone(), had.source)))
-                        }
-                        (Ok(had), _) => Err(format!(
-                            "the channel's co-signer {name:?} is {:?} on this machine: only a key the hardware holds co-signs, through the routes' helper",
-                            had.form
-                        )),
-                        (Err(refusal), _) => Err(format!(
-                            "the channel's co-signer: {refusal}; name the machine's routes with PROVABLE_AUTHORITIES"
-                        )),
-                    },
-                };
-                let unsealed = unsealed.and(cosigner.clone().map(|_| ()));
-                let cosigner = cosigner.ok().flatten();
-                match (unsealed, unusable) {
-                    (Err(refused), _) => Err(refused),
-                    (Ok(()), Some(had)) => Err(format!(
-                        "the channel's authority {:?} is {:?} on this machine, which cannot sign a channel{}",
-                        had.authority,
-                        had.form,
-                        if had.form == provable_trust::Form::Hardware {
-                            ": the routes name no helper"
-                        } else {
-                            ""
-                        }
-                    )),
-                    (Ok(()), None) => {
-                        let to = Publication {
-                            remote: target.channel_remote.as_deref(),
-                            key: options.channel_key.as_deref().or(file),
-                            hardware,
-                            keys: &target.channel_keys,
-                            cosign: cosigner
-                                .as_ref()
-                                .map(|(helper, handle)| (helper.as_path(), handle.as_path())),
-                        };
-                        // The commit's own outputs, when the channel gives them: named and
-                        // fingerprinted from one more evaluation of the commit, nothing built.
-                        let source = match &target.channel_source {
-                            None => Ok(None),
-                            Some(declared) => source_url(&options.flake, to.remote).and_then(|url| {
-                                let given = nix.outputs_at(&at_commit(&resolved.reference, &commit))?;
-                                Ok(Some(Source {
-                                    url,
-                                    reference: source_reference(&options.target),
-                                    code: declared.code.clone().unwrap_or_else(|| given.nar_hash.clone()),
-                                    nar_hash: given.nar_hash,
-                                    outputs: given.names,
-                                    packages: given.packages,
-                                }))
-                            }),
-                        };
-                        source
-                            .map_err(|why| {
-                                format!("the commit's own outputs (channelSource) could not be named: {why}")
-                            })
-                            .and_then(|source| {
-                                let channel = Channel {
-                                    source,
-                                    ..channel.clone()
-                                };
-                                publish(nix, &options.flake, &options.cache_root, &channel, &message, &to)
-                            })
-                    }
-                }
-            }
-        }
+        let source =
+            source.map_err(|why| format!("the commit's own outputs (channelSource) could not be named: {why}"))?;
+        let channel = Channel {
+            source,
+            ..channel.clone()
+        };
+        publish(nix, &options.flake, &options.cache_root, &channel, &message, &to)
     });
     let algorithms =
         |keys: &[String]| -> Vec<String> { keys.iter().map(|key| crate::audit::algorithm_of(key)).collect() };
@@ -574,5 +563,101 @@ pub fn gate(nix: &dyn Nix, options: &GateOptions) -> Result<GateReport, String> 
         locks,
         channel,
         trust,
+        waited: waits,
+    })
+}
+
+/// The keys a gate signs with, as this machine has them: the key given for this run, or the
+/// authority the target names (a key file, a key its hardware holds, or a sealed key,
+/// unsealed until this value goes), and the co-signer the target names.
+struct Signers {
+    key: Option<PathBuf>,
+    hardware: Option<(PathBuf, PathBuf)>,
+    cosign: Option<(PathBuf, PathBuf)>,
+    /// A sealed key, unsealed: its private file is there for as long as this is.
+    _opened: Option<provable_trust::Acquired>,
+}
+
+impl Signers {
+    fn publication<'a>(&'a self, target: &'a crate::nix::Target) -> Publication<'a> {
+        Publication {
+            remote: target.channel_remote.as_deref(),
+            key: self.key.as_deref(),
+            hardware: self
+                .hardware
+                .as_ref()
+                .map(|(helper, handle)| (helper.as_path(), handle.as_path())),
+            keys: &target.channel_keys,
+            cosign: self
+                .cosign
+                .as_ref()
+                .map(|(helper, handle)| (helper.as_path(), handle.as_path())),
+        }
+    }
+}
+
+fn signers(options: &GateOptions, target: &crate::nix::Target) -> Result<Signers, String> {
+    use provable_trust::Form;
+    let routes = &options.cache.routes;
+    let had = match (&options.channel_key, &target.channel_authority) {
+        (None, Some(authority)) => Some(routes.check(authority).map_err(|refusal| {
+            format!("the channel's authority: {refusal}; name the machine's routes with PROVABLE_AUTHORITIES")
+        })?),
+        _ => None,
+    };
+    let hardware = match (&had, &routes.helper) {
+        (Some(had), Some(helper)) if had.form == Form::Hardware => Some((helper.clone(), had.source.clone())),
+        _ => None,
+    };
+    // A sealed key is unsealed for this one gate, into a private file that is gone when it
+    // is: a key no hardware can hold (an algorithm it has not) is kept this way, and signs
+    // as a key file does.
+    let opened = match &had {
+        Some(had) if had.form == Form::Sealed => Some(
+            routes
+                .acquire(&had.authority)
+                .map_err(|refusal| format!("the channel's authority: {refusal}"))?,
+        ),
+        _ => None,
+    };
+    let file = match &had {
+        Some(had) if had.form == Form::File => Some(had.source.clone()),
+        _ => opened.as_ref().map(|opened| opened.file.clone()),
+    };
+    if let Some(had) = had.as_ref().filter(|_| hardware.is_none() && file.is_none()) {
+        return Err(format!(
+            "the channel's authority {:?} is {:?} on this machine, which cannot sign a channel{}",
+            had.authority,
+            had.form,
+            if had.form == Form::Hardware {
+                ": the routes name no helper"
+            } else {
+                ""
+            }
+        ));
+    }
+    // The co-signer the target names, as this machine has it: a key its hardware holds.
+    let cosign = match &target.channel_cosigner {
+        None => None,
+        Some(name) => match (routes.check(name), &routes.helper) {
+            (Ok(had), Some(helper)) if had.form == Form::Hardware => Some((helper.clone(), had.source)),
+            (Ok(had), _) => {
+                return Err(format!(
+                    "the channel's co-signer {name:?} is {:?} on this machine: only a key the hardware holds co-signs, through the routes' helper",
+                    had.form
+                ));
+            }
+            (Err(refusal), _) => {
+                return Err(format!(
+                    "the channel's co-signer: {refusal}; name the machine's routes with PROVABLE_AUTHORITIES"
+                ));
+            }
+        },
+    };
+    Ok(Signers {
+        key: options.channel_key.clone().or(file),
+        hardware,
+        cosign,
+        _opened: opened,
     })
 }

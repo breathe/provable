@@ -1,0 +1,36 @@
+# The repositories a machine builds for when asked, as `provable.build`: the option the
+# home-manager module (`follow.nix`) and the NixOS module (`nixos.nix`) both declare.
+{ lib }:
+lib.mkOption {
+  default = { };
+  description = "Repositories whose gates this machine builds for: each asks, where its target's channel is published, for a commit's builds (`provable gate --wait`), and this machine makes the ones for its system and pushes them to the binary cache.";
+  type = lib.types.attrsOf (
+    lib.types.submodule {
+      options = {
+        url = lib.mkOption {
+          type = lib.types.str;
+          description = "The Git repository the requests are published in, as Git reaches it from this machine: where the target's channel is pushed (`channelRemote`).";
+        };
+        target = lib.mkOption {
+          type = lib.types.str;
+          default = "main";
+          description = "The target whose requests are built: `refs/provable/wanted/<target>`.";
+        };
+        signedBy = lib.mkOption {
+          type = lib.types.listOf lib.types.str;
+          description = "SSH public keys, one of which must have signed a request for it to be built: the target's channel keys. A request no named key signed is refused, whoever can write the ref.";
+        };
+        binaryCache = lib.mkOption {
+          type = lib.types.nullOr lib.types.str;
+          default = null;
+          description = "This machine's binary cache for these builds (`PROVABLE_BINARY_CACHE`), over the one the repository's flake declares. `null`: the flake's.";
+        };
+        interval = lib.mkOption {
+          type = lib.types.int;
+          default = 30;
+          description = "Seconds between looks at what is asked for: the machine's one follower runs at the smallest interval any channel or build names.";
+        };
+      };
+    }
+  );
+}
