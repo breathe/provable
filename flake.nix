@@ -203,6 +203,10 @@
         channelKeys = [
           "ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBOYT7AVBWVlgO/7MUmGjg5Pgk7legTAQPoj7EXoaIJv8D4aAApEvX22RL72UZyhCcL42E6pDXymDjkRtWONNYq0="
           (lib.removeSuffix "\n" (builtins.readFile ./keys/channel_mldsa65.pub))
+          # A second machine that may gate: the key its TPM holds, and its co-signing key,
+          # which the TPM seals (a TPM has no post-quantum signature of its own).
+          "ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBJ6ZO3ipIHNeDd0tdZFD1/pO2HhR0JHYCb2V9fUh2kf8s74Pu+e5lXcVY0ySl6oG6z3b8gJtX+AWFs0GlCUPA/Y="
+          (lib.removeSuffix "\n" (builtins.readFile ./keys/channel_mldsa65_2.pub))
         ];
       };
 
