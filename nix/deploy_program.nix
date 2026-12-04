@@ -1,5 +1,6 @@
-# `provable-deploy-<name> [run|qualify|status|wait|back] [OPTION …]`: provable deploy for one
-# deployment of a followed channel, as the home-manager and NixOS modules both install it.
+# `provable-deploy-<name> [run|qualify|status|wait|back|approve|bless|confirm|revoke] [OPTION …]`:
+# provable deploy for one deployment of a followed channel, as the home-manager and NixOS
+# modules both install it.
 #
 # `back` goes back to the last commit the deployment qualified: it locks the channel's input
 # to it in the configuration's flake (`provable deploy back`, which knows the flake, the
@@ -17,8 +18,12 @@
   follower,
 }:
 pkgs.writeShellScriptBin "provable-deploy-${name}" ''
+  ${
+    # What checks an approval's signature, where the deployment pins who may approve.
+    lib.optionalString (follow.deploy.approvedBy != [ ]) ''export PATH="${pkgs.openssl}/bin:$PATH"''
+  }
   case "''${1:-}" in
-    run | qualify | status | wait) sub=$1; shift ;;
+    run | qualify | status | wait | approve | bless | confirm | revoke) sub=$1; shift ;;
     back)
       shift
       state="$HOME/.local/state/provable-follow"

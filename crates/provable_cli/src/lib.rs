@@ -11,6 +11,7 @@ pub mod confine;
 pub mod deploy;
 pub mod gate;
 pub mod hint;
+pub mod hold;
 pub mod hook;
 pub mod nix;
 pub mod objects;

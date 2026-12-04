@@ -339,13 +339,23 @@ in
                     "--qualified-authority"
                     follow.deploy.qualifiedAuthority
                   ]
-                  ++ lib.optionals (follow.deploy.qualifiedAuthority != null && cfg.routes != null) [
+                  ++ lib.optionals (
+  (follow.deploy.qualifiedAuthority != null || follow.deploy.approveAuthority != null) && cfg.routes != null
+) [
                     "--routes"
                     cfg.routes
                   ]
                   ++ lib.optionals (follow.deploy.qualifiedRemote != null) [
                     "--qualified-remote"
                     follow.deploy.qualifiedRemote
+                  ]
+                  ++ lib.concatMap (key: [
+                    "--approved-by"
+                    key
+                  ]) follow.deploy.approvedBy
+                  ++ lib.optionals (follow.deploy.approveAuthority != null) [
+                    "--approve-authority"
+                    follow.deploy.approveAuthority
                   ]
                 )
               }

@@ -1136,6 +1136,7 @@ general "may deploy".
 | Cache write access | each machine that builds | add paths to the cache | add paths; none is used, since no build key signed them and no channel names them |
 | Build key (a Nix signing key) | each machine that builds | "this machine built this path from this derivation" | sign a path of its choosing; it is installed only where a gate then admits it or a machine substitutes outside provable |
 | Pass key (an ML-DSA-65 key the hardware holds) | each machine whose checks a gate elsewhere relies on | "this machine saw this check pass under this key" | have a gate that pins it admit a commit whose checks did not pass; the builds it offers are still only ones a build key signed |
+| Approval key (an ML-DSA-65 key the hardware holds) | each person who may approve what a deployment holds | "act on exactly this", or "act on what is within these bounds, once confirmed", for a day or a week at most | have a deployment that pins it act on anything its command would do; nothing the command would not do, and nothing on a deployment that does not pin it |
 | Channel key (an SSH key) | the machine that gates a target | "this target's gate admitted this commit, offering these paths" | move the channel to a record of its choosing, naming only paths a trusted build key signed; where consumers take the commit's own outputs from the channel (`channelSource`), also any source for them, whose modules they then evaluate and whose packages they build |
 | Qualified key (an SSH key) | a deployment | "this deployment proved this path of that admitted commit" | declare an admitted commit proven for those who follow that deployment |
 | Write access to the channel's Git remote | whoever may push there | carry the channel's commits and the source a record names | withhold a move or a source (a source is pinned by a hash in the signed record, so another cannot be put in its place), or offer an older signed commit to a machine that has not followed the channel before; a follower goes only forward from what it last followed, and follows nothing unsigned where `signedBy` is set |
@@ -1393,7 +1394,7 @@ is the advance, and the Nix store holds what is offered.
   or failed (anything else). The command runs as a check's does, in its own process group
   with a time limit, so a hung install is stopped, recorded and tried again rather than
   holding the deployment. Each change of outcome for the wanted path is a create-only
-  record (`provable.deploy.v1`), with the attempts so far and what the command reported
+  record (`provable.deploy.v2`), with the attempts so far and what the command reported
   about each place, so a run of retries is one record, not one each. `provable deploy wait
   --commit C` returns once what is wanted comes from C or a later commit and is deployed,
   so `gate` followed by `wait` confirms the whole chain (follow, switch, deployment)
@@ -1423,6 +1424,38 @@ is the advance, and the Nix store holds what is offered.
   Followers on every machine see in the configuration's history that the lock was moved
   back and hold there; the next commit the channel names is followed as usual, so fixing
   forward needs nothing but the fix.
+- **Held.** Some deployments should not act on their own: one whose command changes
+  infrastructure, where what it would do is worth a person's look each time. Such a
+  command says so. Instead of acting it answers held (77) and names, in its report,
+  exactly what it would do (an id only it can read, which should cover everything the
+  act depends on), a line for a person, and optionally the bounds it judged that against
+  and whether it is within them. The deployment is then held: recorded, not pending, not
+  done, and its agent does not call the command again, so nothing is worked out afresh
+  every interval and nothing waits in a process. Two things authorize a held id. An
+  **approval** is of that one id for the wanted path, and lasts at most a day. A
+  **blessing** is of a scope, lasts at most a week, and covers an id only when the command
+  said it is within that scope and someone **confirmed** the id, which is not signed and
+  records who looked: a person signs once for a period, and whoever does the work in it
+  looks at each act. Both are signed by a key the deployment pins (`approvedBy`), an
+  ML-DSA-65 key the hardware holds, like a channel's co-signer; both are judged when the
+  command is started; and a revocation voids all that were signed before it. The command
+  is then given the id and must work out again what it would do: it acts only if that
+  still has the id, and otherwise holds for the new one, so what is approved is what is
+  done or nothing is. The record of the run names what authorized it. provable reads
+  neither the id nor the scope. What they mean is the command's, which is why the command
+  must come from somewhere trusted (a followed channel's offer, or the configuration
+  itself). A hold is of what the command would do as the world was when it was asked: when
+  only the world changes, the approved run answers held again with a new id, and a run by
+  hand is how a stale hold is refreshed.
+
+  What this does not yet do. A key the hardware holds signs without asking, so a process
+  in the approver's account can approve: the hold records who authorized what and stops
+  an act nobody signed for, and it is a boundary against such a process only once the
+  approving key asks for its holder's presence at each signature (not built). An approval
+  is a file in the deployment's folder, so it is made on the machine that deploys; carrying
+  one from another machine is not built. And the command reaches its credentials as it
+  did before: giving the authority that acts only to an approved run is direction, and
+  worth little until nothing else in the account can reach that credential.
 
 An offer is found through the channel's record, never by looking in the store: every
 store path has the same modification time, so "the newest outputs" cannot be told there.

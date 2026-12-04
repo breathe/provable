@@ -16,13 +16,17 @@
 //! State, under `<root>/<name>/` (`root` is `~/.local/state/provable-deploy`):
 //! `deployment.json` (what is wanted; written by `want` alone), `pending` (present until the
 //! wanted path is deployed), `deployed.json`, `attempts.json` (the current run of identical
-//! outcomes), `lock`, and `records/`, one create-only `provable.deploy.v1` record each time the
+//! outcomes), `lock`, and `records/`, one create-only `provable.deploy.v2` record each time the
 //! outcome for the wanted path changes, never one per retry.
 //!
 //! A deployment may declare a verify command, the first slice of the design's Qualify: `qualify`
 //! calls it with the deployed path to prove the deployment by looking at each place. Its answer
 //! is kept in `qualification.json` and, each time it changes, as a create-only
 //! `provable.qualify.v1` record under `qualifications/`. Nothing is undone when it fails.
+//!
+//! A command may instead answer that it holds (77) and name what it would do: the deployment
+//! then waits for an approval of exactly that ([`crate::hold`]), and the command is called
+//! with what was approved.
 
 use provable_records::{DirectoryStore, Name, Schema};
 use provable_steps::timestamp;
@@ -89,6 +93,13 @@ pub struct Deployment {
     /// The Git remote, by name or URL, that ref is pushed to.
     #[serde(default)]
     pub qualified_remote: Option<String>,
+    /// The keys that may approve what the command holds (`mldsa65 <base64>`); with none,
+    /// nothing can authorize a hold.
+    #[serde(default)]
+    pub approved_by: Vec<String>,
+    /// The authority whose key signs an approval made on this machine, as its routes have it.
+    #[serde(default)]
+    pub approve_authority: Option<String>,
     /// The version of the state folder's files (`STATE`). A folder a newer provable wrote is
     /// refused, never misread.
     #[serde(default = "first_state")]
@@ -96,7 +107,7 @@ pub struct Deployment {
 }
 
 /// This machine's routes: the file named, or what `PROVABLE_AUTHORITIES` holds or names.
-fn machine_routes(file: Option<&str>) -> Result<provable_trust::Routes, String> {
+pub(crate) fn machine_routes(file: Option<&str>) -> Result<provable_trust::Routes, String> {
     let named = match file {
         Some(file) => file.to_owned(),
         None => std::env::var("PROVABLE_AUTHORITIES").unwrap_or_default(),
@@ -135,6 +146,8 @@ pub enum Outcome {
     Deployed,
     NotYet,
     Failed,
+    /// The command will not act until what it named is approved.
+    Held,
 }
 
 impl Outcome {
@@ -142,6 +155,7 @@ impl Outcome {
         match exit {
             Some(0) => Outcome::Deployed,
             Some(NOT_YET) => Outcome::NotYet,
+            Some(crate::hold::HELD) => Outcome::Held,
             _ => Outcome::Failed,
         }
     }
@@ -176,10 +190,14 @@ pub struct DeployRecord {
     pub output_tail: Vec<String>,
     /// Lines of the output, or the end of a line, were left out to keep the tail small.
     pub output_cut: bool,
+    /// What the command said it is held for, when it said so.
+    pub held: Option<crate::hold::Hold>,
+    /// What authorized the id the command was given to act on, when it was given one.
+    pub authorized: Option<crate::hold::Authorized>,
 }
 
 impl Schema for DeployRecord {
-    const SCHEMA: &'static str = "provable.deploy.v1";
+    const SCHEMA: &'static str = "provable.deploy.v2";
 }
 
 /// The current run of identical outcomes, updated in place on each attempt.
@@ -192,6 +210,9 @@ pub struct Attempts {
     pub commit: String,
     pub outcome: Outcome,
     pub exit: Option<i32>,
+    /// The id the command said it is held for, when that was its outcome.
+    #[serde(default)]
+    pub held: Option<String>,
     /// Attempts for this path, and the first and the latest one's start.
     pub attempts: u64,
     pub first_attempt: String,
@@ -232,7 +253,7 @@ fn folder(root: &Path, name: &str) -> Result<PathBuf, String> {
     Ok(root.join(name))
 }
 
-fn read_json<T: for<'de> Deserialize<'de>>(path: &Path) -> Result<Option<T>, String> {
+pub(crate) fn read_json<T: for<'de> Deserialize<'de>>(path: &Path) -> Result<Option<T>, String> {
     match fs::read(path) {
         Ok(bytes) => serde_json::from_slice(&bytes)
             .map(Some)
@@ -269,6 +290,8 @@ pub fn want(root: &Path, wanted: &Deployment) -> Result<bool, String> {
     // Pending before the new want is written: in between, `status` must not say done.
     if changed {
         mark_pending(&dir)?;
+        // A hold was for the path and command wanted then.
+        let _ = fs::remove_file(dir.join("held.json"));
     }
     write_json(&dir.join("deployment.json"), wanted)?;
     Ok(changed)
@@ -304,7 +327,10 @@ fn until_retry(dir: &Path) -> Result<Option<Duration>, String> {
     let attempts = dir.join("attempts.json");
     let last: Option<Attempts> = read_json(&attempts)?;
     let same = last.is_some_and(|a| {
-        a.path == wanted.path && a.command.as_deref() == Some(wanted.command.as_str()) && a.outcome != Outcome::Deployed
+        // (A held deployment that is pending again was approved: due at once.)
+        a.path == wanted.path
+            && a.command.as_deref() == Some(wanted.command.as_str())
+            && matches!(a.outcome, Outcome::NotYet | Outcome::Failed)
     });
     if !same {
         return Ok(None);
@@ -322,11 +348,15 @@ fn until_retry(dir: &Path) -> Result<Option<Duration>, String> {
 
 /// What `run` did.
 #[derive(Debug, Clone, PartialEq)]
+#[allow(clippy::large_enum_variant)]
 pub enum Ran {
     /// Nothing is wanted yet.
     NothingWanted,
     /// The wanted path is deployed and nothing is pending: the command was not called.
     AlreadyDeployed,
+    /// The deployment is held and nothing authorizes what it holds: as the agent, the
+    /// command was not called.
+    Held(Box<crate::hold::Held>, Vec<String>),
     /// The command was called.
     Attempted {
         outcome: Outcome,
@@ -335,6 +365,10 @@ pub enum Ran {
         record: Option<String>,
         /// The end of what the command printed.
         output: String,
+        /// What the command is held for now, when that was its outcome.
+        held: Option<crate::hold::Hold>,
+        /// What authorized the id it was given to act on.
+        authorized: Option<crate::hold::Authorized>,
     },
 }
 
@@ -365,9 +399,25 @@ pub fn run(root: &Path, name: &str, options: &RunOptions) -> Result<Ran, String>
     }
     let deployed: Option<Deployed> = read_json(&dir.join("deployed.json"))?;
     let pending = dir.join("pending").exists();
-    if !options.force && !pending && deployed.as_ref().is_some_and(|d| d.path == wanted.path) {
+    // A held deployment: the command is given the id it may act on when something
+    // authorizes it (judged now, as the command is started). Without that the agent leaves
+    // it be; a person's run calls the command again, which says afresh what it would do.
+    let holding = crate::hold::current(&dir, &wanted)?;
+    let mut authorized = None;
+    if let Some(held) = &holding {
+        let found = crate::hold::authorization(&dir, &wanted, held, SystemTime::now(), &crate::shared::verifies);
+        if found.by.is_none() && options.agent && !options.force {
+            let _ = fs::remove_file(dir.join("pending"));
+            return Ok(Ran::Held(Box::new(held.clone()), found.not));
+        }
+        authorized = found.by;
+    } else if !options.force && !pending && deployed.as_ref().is_some_and(|d| d.path == wanted.path) {
         return Ok(Ran::AlreadyDeployed);
     }
+    let approved = authorized
+        .as_ref()
+        .and(holding.as_ref())
+        .map(|held| held.hold.id.clone());
 
     let Called {
         started,
@@ -377,12 +427,37 @@ pub fn run(root: &Path, name: &str, options: &RunOptions) -> Result<Ran, String>
         output,
         places,
         places_cut,
-    } = call(&dir, &wanted.command, &wanted, REPORT_VARIABLE);
-    let outcome = if stopped.is_some() {
+    } = call(&dir, &wanted.command, &wanted, REPORT_VARIABLE, approved.as_deref());
+    let mut output = output;
+    let mut outcome = if stopped.is_some() {
         Outcome::Failed
     } else {
         Outcome::of(exit)
     };
+    // Held is an answer only with what is held: the id to approve.
+    let mut held = None;
+    if outcome == Outcome::Held {
+        match crate::hold::Hold::of(places.as_ref()) {
+            Ok(hold) if approved.as_deref() == Some(hold.id.as_str()) => {
+                outcome = Outcome::Failed;
+                output.push_str(&format!(
+                    "{}: it said it is held (exit {}) for {}, the id it was given as approved\n",
+                    wanted.command,
+                    crate::hold::HELD,
+                    hold.id
+                ));
+            }
+            Ok(hold) => held = Some(hold),
+            Err(why) => {
+                outcome = Outcome::Failed;
+                output.push_str(&format!(
+                    "{}: it said it is held (exit {}), but {why}\n",
+                    wanted.command,
+                    crate::hold::HELD
+                ));
+            }
+        }
+    }
     let (output_tail, output_cut) = tail(&output);
 
     // Records only when the outcome changes; a repeat only counts.
@@ -390,7 +465,9 @@ pub fn run(root: &Path, name: &str, options: &RunOptions) -> Result<Ran, String>
     let same_path = previous.as_ref().filter(|p| p.path == wanted.path);
     let attempts = same_path.map_or(0, |p| p.attempts) + 1;
     let first_attempt = same_path.map_or_else(|| timestamp(started), |p| p.first_attempt.clone());
-    let repeat = same_path.is_some_and(|p| p.outcome == outcome && p.exit == exit) && !options.force;
+    let held_id = held.as_ref().map(|hold| hold.id.clone());
+    let repeat =
+        same_path.is_some_and(|p| p.outcome == outcome && p.exit == exit && p.held == held_id) && !options.force;
     let record = if repeat {
         None
     } else {
@@ -413,6 +490,8 @@ pub fn run(root: &Path, name: &str, options: &RunOptions) -> Result<Ran, String>
             places_cut,
             output_tail,
             output_cut,
+            held: held.clone(),
+            authorized: authorized.clone().filter(|_| approved.is_some()),
         };
         let file = format!("{id}.json");
         let store = DirectoryStore::new(dir.join("records"));
@@ -432,13 +511,38 @@ pub fn run(root: &Path, name: &str, options: &RunOptions) -> Result<Ran, String>
             commit: wanted.commit.clone(),
             outcome,
             exit,
+            held: held_id,
             attempts,
             first_attempt,
             last_attempt: timestamp(started),
             record: began.clone(),
         },
     )?;
-    if outcome == Outcome::Deployed {
+    match &held {
+        // The hold the agent then waits on. An id named before keeps when it was first named.
+        Some(hold) => {
+            let before = holding.as_ref().filter(|before| before.hold.id == hold.id);
+            write_json(
+                &dir.join("held.json"),
+                &crate::hold::Held {
+                    path: wanted.path.clone(),
+                    command: wanted.command.clone(),
+                    commit: wanted.commit.clone(),
+                    hold: hold.clone(),
+                    since: before.map_or_else(|| timestamp(started), |before| before.since.clone()),
+                    record: before.map_or_else(|| began.clone(), |before| before.record.clone()),
+                },
+            )?;
+        }
+        None if outcome == Outcome::Deployed => {
+            let _ = fs::remove_file(dir.join("held.json"));
+        }
+        None => {}
+    }
+    if outcome == Outcome::Held {
+        // Nothing to try again until someone approves, which marks it pending.
+        let _ = fs::remove_file(dir.join("pending"));
+    } else if outcome == Outcome::Deployed {
         write_json(
             &dir.join("deployed.json"),
             &Deployed {
@@ -456,6 +560,8 @@ pub fn run(root: &Path, name: &str, options: &RunOptions) -> Result<Ran, String>
         exit,
         record,
         output,
+        held,
+        authorized: authorized.filter(|_| approved.is_some()),
     })
 }
 
@@ -474,7 +580,7 @@ struct Called {
 /// Call `command` with the wanted path, `report` naming the file for its per-place report. As a
 /// check's command: in its own process group, every process of it stopped on the timeout, so a
 /// hung command neither holds the lock nor runs forever.
-fn call(dir: &Path, command: &str, wanted: &Deployment, report_variable: &str) -> Called {
+fn call(dir: &Path, command: &str, wanted: &Deployment, report_variable: &str, approved: Option<&str>) -> Called {
     let report = dir.join("report.json");
     let _ = fs::remove_file(&report);
     let output_file = dir.join("output.log");
@@ -484,9 +590,13 @@ fn call(dir: &Path, command: &str, wanted: &Deployment, report_variable: &str) -
         program
             .arg(&wanted.path)
             .env(report_variable, &report)
+            .env_remove(crate::hold::APPROVED_VARIABLE)
             .stdin(std::process::Stdio::null())
             .stdout(out.try_clone()?)
             .stderr(out);
+        if let Some(id) = approved {
+            program.env(crate::hold::APPROVED_VARIABLE, id);
+        }
         let limits = provable_supervise::Limits {
             timeout: Some(wanted.timeout.map_or(DEFAULT_TIMEOUT, Duration::from_secs)),
             ..Default::default()
@@ -640,7 +750,7 @@ pub fn qualify(root: &Path, name: &str, agent: bool) -> Result<Qualified, String
         output,
         places,
         places_cut,
-    } = call(&dir, verify, &wanted, QUALIFY_REPORT_VARIABLE);
+    } = call(&dir, verify, &wanted, QUALIFY_REPORT_VARIABLE, None);
     let outcome = match (&stopped, exit) {
         (None, Some(0)) => Proof::Qualified,
         (None, Some(NOT_YET)) => Proof::NotYet,
@@ -818,6 +928,16 @@ pub struct Status {
     pub qualification: Option<Qualification>,
     /// `done`, and the verify command's latest answer for the wanted path was that it qualifies.
     pub qualified: bool,
+    /// What the command holds for what is wanted now, and whether anything authorizes it.
+    pub held: Option<HeldStatus>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct HeldStatus {
+    #[serde(flatten)]
+    pub held: crate::hold::Held,
+    #[serde(flatten)]
+    pub authorization: crate::hold::Authorization,
 }
 
 pub fn status(root: &Path, name: &str) -> Result<Status, String> {
@@ -825,7 +945,15 @@ pub fn status(root: &Path, name: &str) -> Result<Status, String> {
     let wanted = read_wanted(&dir)?;
     let deployed: Option<Deployed> = read_json(&dir.join("deployed.json"))?;
     let pending = dir.join("pending").exists();
-    let done = !pending && matches!((&wanted, &deployed), (Some(w), Some(d)) if w.path == d.path);
+    let held = match &wanted {
+        Some(w) => crate::hold::current(&dir, w)?.map(|held| HeldStatus {
+            authorization: crate::hold::authorization(&dir, w, &held, SystemTime::now(), &crate::shared::verifies),
+            held,
+        }),
+        None => None,
+    };
+    // A command that holds says the places are not as the path would have them.
+    let done = !pending && held.is_none() && matches!((&wanted, &deployed), (Some(w), Some(d)) if w.path == d.path);
     let qualification: Option<Qualification> = read_json(&dir.join("qualification.json"))?;
     let qualified = done
         && matches!((&wanted, &qualification), (Some(w), Some(q)) if q.path == w.path && q.outcome == Proof::Qualified);
@@ -838,6 +966,7 @@ pub fn status(root: &Path, name: &str) -> Result<Status, String> {
         deployed,
         pending,
         done,
+        held,
     })
 }
 
@@ -851,6 +980,8 @@ pub enum NotDeployed {
     NotFollowing(String),
     /// Deployed, but it does not qualify: the verify command failed, or none is declared.
     NotQualified(String),
+    /// The command holds, and nothing authorizes what it holds.
+    Held(String),
 }
 
 impl std::fmt::Display for NotDeployed {
@@ -859,6 +990,7 @@ impl std::fmt::Display for NotDeployed {
             NotDeployed::TimedOut(why)
             | NotDeployed::Failed(why)
             | NotDeployed::NotFollowing(why)
+            | NotDeployed::Held(why)
             | NotDeployed::NotQualified(why) => f.write_str(why),
         }
     }
@@ -927,6 +1059,16 @@ pub fn wait(root: &Path, name: &str, options: &WaitOptions) -> Result<Result<Sta
                 ))));
             }
         }
+        if commit_reached
+            && let Some(held) = &now.held
+            && held.authorization.by.is_none()
+        {
+            return Ok(Err(NotDeployed::Held(said_held(
+                name,
+                &held.held,
+                &held.authorization.not,
+            ))));
+        }
         if !commit_reached && let Ok(reason) = fs::read_to_string(&refused) {
             return Ok(Err(NotDeployed::NotFollowing(format!(
                 "the follower is not following: {}",
@@ -963,6 +1105,71 @@ pub fn wait(root: &Path, name: &str, options: &WaitOptions) -> Result<Result<Sta
         }
         std::thread::sleep(options.poll);
     }
+}
+
+/// What is said of a hold nothing authorizes: what is held, how to approve it, and why
+/// what was looked at does not.
+pub fn said_held(name: &str, held: &crate::hold::Held, not: &[String]) -> String {
+    let mut said = format!(
+        "held since {}, waiting for approval of {}: {}. To approve: provable deploy approve {name} --id {}",
+        held.since, held.hold.id, held.hold.summary, held.hold.id
+    );
+    for why in not {
+        said.push_str(&format!("\n  {why}"));
+    }
+    said
+}
+
+/// The deployment's folder and what it wants, for what acts on a hold.
+fn holding(root: &Path, name: &str) -> Result<(PathBuf, Deployment), String> {
+    let dir = folder(root, name)?;
+    let wanted = read_wanted(&dir)?.ok_or(format!("nothing is wanted for {name} yet, so nothing is held"))?;
+    Ok((dir, wanted))
+}
+
+/// Approve the id `name` is held for: see [`crate::hold::approve`]. The deployment is
+/// pending again, so its agent runs.
+pub fn approve(
+    root: &Path,
+    name: &str,
+    id: &str,
+    seconds: Option<u64>,
+    signing: &crate::hold::Signing,
+) -> Result<(String, String, crate::hold::Held), String> {
+    let (dir, wanted) = holding(root, name)?;
+    let approved = crate::hold::approve(&dir, &wanted, id, seconds, signing)?;
+    mark_pending(&dir)?;
+    Ok(approved)
+}
+
+/// Bless what `name`'s command says is within `scope`: see [`crate::hold::bless`].
+pub fn bless(
+    root: &Path,
+    name: &str,
+    scope: &str,
+    seconds: Option<u64>,
+    signing: &crate::hold::Signing,
+) -> Result<(String, String), String> {
+    let (dir, wanted) = holding(root, name)?;
+    let blessed = crate::hold::bless(&dir, &wanted, scope, seconds, signing)?;
+    if crate::hold::current(&dir, &wanted)?.is_some() {
+        mark_pending(&dir)?;
+    }
+    Ok(blessed)
+}
+
+/// Record that `by` looked at what `name` is held for: see [`crate::hold::confirm`].
+pub fn confirm(root: &Path, name: &str, id: &str, by: &str) -> Result<(String, crate::hold::Held), String> {
+    let (dir, wanted) = holding(root, name)?;
+    let confirmed = crate::hold::confirm(&dir, &wanted, id, by)?;
+    mark_pending(&dir)?;
+    Ok(confirmed)
+}
+
+/// Void every approval and blessing of `name` signed so far: see [`crate::hold::revoke`].
+pub fn revoke(root: &Path, name: &str, by: &str) -> Result<usize, String> {
+    let (dir, wanted) = holding(root, name)?;
+    crate::hold::revoke(&dir, &wanted, by)
 }
 
 /// Whether `commit` is `of` or an ancestor of it, in `repository`. A commit Git doesn't know

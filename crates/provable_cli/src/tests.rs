@@ -1482,6 +1482,7 @@ fn the_reference_names_every_option_variable_and_attribute() {
         include_str!("cache.rs"),
         include_str!("nix.rs"),
         include_str!("deploy.rs"),
+        include_str!("hold.rs"),
     ]
     .concat();
     let option = |c: char| c.is_ascii_lowercase() || c == '-';
@@ -7143,6 +7144,8 @@ fn what_a_deployment_qualifies_is_published_signed() {
             written.display().to_string()
         }),
         qualified_remote: remote.map(|remote| remote.display().to_string()),
+        approved_by: vec![],
+        approve_authority: None,
         state: STATE,
     };
     let by_hand = RunOptions {
@@ -7349,6 +7352,8 @@ fn back_locks_the_input_to_the_last_commit_that_qualified() {
         qualified_authority: None,
         routes: None,
         qualified_remote: None,
+        approved_by: vec![],
+        approve_authority: None,
         state: STATE,
     };
     let by_hand = RunOptions {
@@ -10036,6 +10041,8 @@ fn the_agent_waits_between_attempts_but_not_for_a_new_want() {
         qualified_authority: None,
         routes: None,
         qualified_remote: None,
+        approved_by: vec![],
+        approve_authority: None,
         state: STATE,
     };
     let agent = RunOptions {
@@ -10147,6 +10154,8 @@ fn a_deployed_path_is_qualified_by_its_verify_command() {
         qualified_authority: None,
         routes: None,
         qualified_remote: None,
+        approved_by: vec![],
+        approve_authority: None,
         state: STATE,
     };
     let by_hand = RunOptions {
@@ -10319,6 +10328,8 @@ fn a_deployment_converges_records_changes_and_waits_for_a_commit() {
         qualified_authority: None,
         routes: None,
         qualified_remote: None,
+        approved_by: vec![],
+        approve_authority: None,
         state: crate::deploy::STATE,
     };
     let by_hand = RunOptions {
@@ -11450,4 +11461,370 @@ fn the_hints_waiting_on_a_handed_over_socket_are_taken_at_once() {
     // It still listens: the next hint waits for the next start.
     assert!(send(std::slice::from_ref(&address))[0].1.is_ok());
     assert_eq!(drain(&listener), 1);
+}
+
+/// Real commands and real signatures: a deploy command that will not act on its own exits 77
+/// and names what it would do, and the deployment is held. The agent does not call it again
+/// until something authorizes that id: an approval a pinned key signed, or a blessing of the
+/// scope the command judged it within together with a confirmation. The command is then
+/// given the id, and what it does is recorded with what authorized it. An approval of another
+/// id, by another key, changed after it was signed, expired or revoked authorizes nothing,
+/// and `status` says why.
+#[test]
+fn a_held_deployment_waits_for_an_approval_a_pinned_key_signed() {
+    use crate::deploy::{
+        Deployment, NotDeployed, Outcome, Ran, RunOptions, WaitOptions, approve, bless, confirm, revoke, run, status,
+        wait, want,
+    };
+    use crate::hold::{Kind, Signing};
+    let home = tempfile::tempdir().unwrap();
+    let root = home.path().join("state/provable-deploy");
+    let keys = tempfile::tempdir().unwrap();
+    let helper = post_quantum_helper(keys.path());
+    let made = provable_trust::hardware::Helper {
+        program: helper.clone(),
+    };
+    // A person's key, as their machine's routes have it; and one the deployment does not pin.
+    let person = |name: &str| {
+        let (handle, public) = made.make_key_of("mldsa65").unwrap();
+        let kept = keys.path().join(format!("{name}.handle"));
+        fs::write(&kept, handle).unwrap();
+        fs::set_permissions(&kept, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
+        let routes = keys.path().join(format!("{name}.json"));
+        fs::write(
+            &routes,
+            serde_json::json!({
+                "schema": "provable.routes.v1",
+                "helper": helper,
+                "authorities": { "approver": { "domain": "home", "form": "hardware", "source": kept } },
+            })
+            .to_string(),
+        )
+        .unwrap();
+        (routes.display().to_string(), public)
+    };
+    let (routes, pinned) = person("owner");
+    let (other_routes, other) = person("other");
+
+    // The command: holds for the id in `plan` until it is given that id as approved, then
+    // has nothing left to do. It notes what it was given each time it is called.
+    let bin = home.path().join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    let command = bin.join("apply");
+    fs::write(
+        &command,
+        "#!/bin/sh\nd=$(dirname \"$0\")\necho \"${PROVABLE_DEPLOY_APPROVED:-none}\" >> \"$d/calls\"\n\
+         id=$(cat \"$d/plan\")\n\
+         if [ \"$id\" = none ]; then exit 0; fi\n\
+         if [ \"${PROVABLE_DEPLOY_APPROVED:-}\" = \"$id\" ] && [ ! -e \"$d/stubborn\" ]; then\n\
+           echo \"applied $id\"; echo none > \"$d/plan\"; exit 0\n\
+         fi\n\
+         cat \"$d/report\" > \"$PROVABLE_DEPLOY_REPORT\"\nexit 77\n",
+    )
+    .unwrap();
+    fs::set_permissions(&command, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let plans = |id: &str, within: bool| {
+        fs::write(bin.join("plan"), id).unwrap();
+        fs::write(
+            bin.join("report"),
+            serde_json::json!({ "held": {
+                "id": id, "summary": format!("{id}: 2 to add"), "scope": "bounds-1", "within_scope": within,
+            }})
+            .to_string(),
+        )
+        .unwrap();
+    };
+    let calls = || -> Vec<String> {
+        fs::read_to_string(bin.join("calls"))
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_owned)
+            .collect()
+    };
+    let wanting = |path: &str, key: &str, routes: &str| Deployment {
+        name: "stack".into(),
+        repository: None,
+        target: "main".into(),
+        commit: "c1".into(),
+        path: path.into(),
+        command: command.display().to_string(),
+        log: None,
+        timeout: None,
+        verify: None,
+        retry_interval: None,
+        qualified_authority: None,
+        routes: Some(routes.into()),
+        qualified_remote: None,
+        approved_by: vec![key.into()],
+        approve_authority: Some("approver".into()),
+        state: crate::deploy::STATE,
+    };
+    let wanted = wanting("/nix/store/one", &pinned, &routes);
+    let (by_hand, forced, agent) = (
+        RunOptions {
+            agent: false,
+            force: false,
+        },
+        RunOptions {
+            agent: false,
+            force: true,
+        },
+        RunOptions {
+            agent: true,
+            force: false,
+        },
+    );
+    let signing = Signing {
+        authority: None,
+        routes: None,
+    };
+    let dir = root.join("stack");
+    let now = std::time::SystemTime::now;
+
+    // Held: recorded with what is held, not pending, not done.
+    plans("plan-1", true);
+    assert!(want(&root, &wanted).unwrap());
+    let Ran::Attempted {
+        outcome: Outcome::Held,
+        record: Some(first),
+        held: Some(hold),
+        authorized: None,
+        ..
+    } = run(&root, "stack", &by_hand).unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(
+        (hold.id.as_str(), hold.scope.as_deref(), hold.within_scope),
+        ("plan-1", Some("bounds-1"), true)
+    );
+    let record: serde_json::Value =
+        serde_json::from_slice(&fs::read(dir.join("records").join(&first)).unwrap()).unwrap();
+    assert_eq!(
+        (&record["schema"], &record["outcome"], &record["held"]["id"]),
+        (
+            &serde_json::json!("provable.deploy.v2"),
+            &serde_json::json!("held"),
+            &serde_json::json!("plan-1")
+        )
+    );
+    let said = status(&root, "stack").unwrap();
+    let held = said.held.clone().unwrap();
+    assert!(!said.done && !said.pending, "{said:?}");
+    assert_eq!(
+        (held.held.record.as_str(), &held.authorization.by),
+        (first.as_str(), &None)
+    );
+
+    // The agent leaves it be, and a wait ends at once saying what to approve.
+    let Ran::Held(_, not) = run(&root, "stack", &agent).unwrap() else {
+        panic!()
+    };
+    assert!(not.is_empty(), "{not:?}");
+    assert_eq!(calls(), ["none"]);
+    let waiting = WaitOptions {
+        commit: None,
+        qualified: false,
+        timeout: std::time::Duration::from_secs(30),
+        poll: std::time::Duration::from_millis(20),
+    };
+    let Err(NotDeployed::Held(why)) = wait(&root, "stack", &waiting).unwrap() else {
+        panic!()
+    };
+    assert!(
+        why.contains("plan-1: 2 to add") && why.contains("provable deploy approve stack --id plan-1"),
+        "{why}"
+    );
+
+    // Only the id held now is approved, and only by a key the deployment pins.
+    let refused = approve(&root, "stack", "plan-0", None, &signing).unwrap_err();
+    assert!(refused.contains("is held for plan-1"), "{refused}");
+    let refused = approve(
+        &root,
+        "stack",
+        "plan-1",
+        None,
+        &Signing {
+            authority: None,
+            routes: Some(&other_routes),
+        },
+    )
+    .unwrap_err();
+    assert!(refused.contains("not among the deployment's approvedBy"), "{refused}");
+    let refused = approve(&root, "stack", "plan-1", Some(2 * 86_400), &signing).unwrap_err();
+    assert!(refused.contains("at most 86400 seconds"), "{refused}");
+    // An approval the other key did sign (for a deployment that pinned it) authorizes nothing here.
+    crate::hold::approve(
+        &dir,
+        &wanting("/nix/store/one", &other, &other_routes),
+        "plan-1",
+        None,
+        &signing,
+    )
+    .unwrap();
+    let Ran::Held(_, not) = run(&root, "stack", &agent).unwrap() else {
+        panic!()
+    };
+    assert!(
+        not.len() == 1 && not[0].contains("which the deployment's approvedBy does not pin"),
+        "{not:?}"
+    );
+
+    // Approved: pending again, so the agent runs.
+    let (approval, _, _) = approve(&root, "stack", "plan-1", Some(3600), &signing).unwrap();
+    assert!(status(&root, "stack").unwrap().pending);
+    // The same approval with a later end, which nobody signed, and one read after it ended.
+    let mut changed: serde_json::Value =
+        serde_json::from_slice(&fs::read(dir.join("approvals").join(&approval)).unwrap()).unwrap();
+    changed["expires"] = serde_json::json!(changed["expires"].as_u64().unwrap() + 60);
+    fs::write(dir.join("approvals/zz-changed.json"), changed.to_string()).unwrap();
+    let held = crate::hold::current(&dir, &wanted).unwrap().unwrap();
+    let found = crate::hold::authorization(&dir, &wanted, &held, now(), &crate::shared::verifies);
+    assert_eq!(
+        found.by.as_ref().map(|by| (by.kind, by.token.as_str())),
+        Some((Kind::Approval, approval.as_str()))
+    );
+    assert!(
+        found
+            .not
+            .iter()
+            .any(|why| why.contains("zz-changed.json") && why.contains("does not verify")),
+        "{:?}",
+        found.not
+    );
+    let later = now() + std::time::Duration::from_secs(2 * 86_400);
+    assert_eq!(
+        crate::hold::authorization(&dir, &wanted, &held, later, &crate::shared::verifies).by,
+        None
+    );
+    fs::remove_file(dir.join("approvals/zz-changed.json")).unwrap();
+
+    // The command is given the id, acts, and the record names the approval.
+    let Ran::Attempted {
+        outcome: Outcome::Deployed,
+        record: Some(applied),
+        authorized: Some(by),
+        output,
+        ..
+    } = run(&root, "stack", &agent).unwrap()
+    else {
+        panic!()
+    };
+    assert!(output.contains("applied plan-1"), "{output}");
+    assert_eq!((by.kind, by.token.as_str()), (Kind::Approval, approval.as_str()));
+    assert_eq!(calls(), ["none", "plan-1"]);
+    let record: serde_json::Value =
+        serde_json::from_slice(&fs::read(dir.join("records").join(&applied)).unwrap()).unwrap();
+    assert_eq!(record["authorized"]["token"], serde_json::json!(approval));
+    let said = status(&root, "stack").unwrap();
+    assert!(said.done && said.held.is_none(), "{said:?}");
+
+    // What was approved is not what the command would do by the time it runs: it is given
+    // the approved id, does nothing, and holds for the new one, which that approval is not of.
+    plans("plan-2", true);
+    assert!(matches!(
+        run(&root, "stack", &forced).unwrap(),
+        Ran::Attempted {
+            outcome: Outcome::Held,
+            ..
+        }
+    ));
+    assert!(!status(&root, "stack").unwrap().done);
+    approve(&root, "stack", "plan-2", None, &signing).unwrap();
+    plans("plan-3", true);
+    let Ran::Attempted {
+        outcome: Outcome::Held,
+        held: Some(hold),
+        ..
+    } = run(&root, "stack", &agent).unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(hold.id, "plan-3");
+    assert_eq!(calls().last().unwrap(), "plan-2");
+    assert_eq!(fs::read_to_string(bin.join("plan")).unwrap(), "plan-3");
+
+    // A blessing of the scope covers it once someone confirms it.
+    bless(&root, "stack", "bounds-1", None, &signing).unwrap();
+    let Ran::Held(_, not) = run(&root, "stack", &agent).unwrap() else {
+        panic!()
+    };
+    assert!(
+        not.iter()
+            .any(|why| why.contains("provable deploy confirm stack --id plan-3"))
+            && not
+                .iter()
+                .any(|why| why.contains("is of plan-2, and what is held now is plan-3")),
+        "{not:?}"
+    );
+    assert!(confirm(&root, "stack", "plan-2", "a reviewer").is_err());
+    confirm(&root, "stack", "plan-3", "a reviewer").unwrap();
+    let Ran::Attempted {
+        outcome: Outcome::Deployed,
+        authorized: Some(by),
+        ..
+    } = run(&root, "stack", &agent).unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(
+        (by.kind, by.confirmed_by.as_deref()),
+        (Kind::Blessing, Some("a reviewer"))
+    );
+    assert_eq!(calls().last().unwrap(), "plan-3");
+
+    // What the command says is outside the scope is not covered, confirmed or not.
+    plans("plan-4", false);
+    run(&root, "stack", &forced).unwrap();
+    confirm(&root, "stack", "plan-4", "a reviewer").unwrap();
+    let Ran::Held(_, not) = run(&root, "stack", &agent).unwrap() else {
+        panic!()
+    };
+    assert!(
+        not.iter().any(|why| why.contains("the command says this is not")),
+        "{not:?}"
+    );
+
+    // Revoked: the blessing covers nothing, though the command now says it is within it.
+    // (Four were unexpired: three approvals and the blessing.)
+    assert_eq!(revoke(&root, "stack", "the owner").unwrap(), 4);
+    plans("plan-4", true);
+    run(&root, "stack", &by_hand).unwrap();
+    let Ran::Held(_, not) = run(&root, "stack", &agent).unwrap() else {
+        panic!()
+    };
+    assert!(not.is_empty(), "{not:?}");
+    let before = calls().len();
+
+    // A command that holds for the very id it was given as approved has failed.
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    approve(&root, "stack", "plan-4", None, &signing).unwrap();
+    fs::write(bin.join("stubborn"), "").unwrap();
+    let Ran::Attempted {
+        outcome: Outcome::Failed,
+        output,
+        ..
+    } = run(&root, "stack", &agent).unwrap()
+    else {
+        panic!()
+    };
+    assert!(output.contains("the id it was given as approved"), "{output}");
+    assert_eq!(calls().len(), before + 1);
+    // As has one that says it is held and names nothing.
+    fs::write(bin.join("plan"), "plan-5").unwrap();
+    fs::write(bin.join("report"), "{}").unwrap();
+    let Ran::Attempted {
+        outcome: Outcome::Failed,
+        output,
+        ..
+    } = run(&root, "stack", &by_hand).unwrap()
+    else {
+        panic!()
+    };
+    assert!(output.contains("its report names nothing held"), "{output}");
+
+    // Another wanted path ends the hold: it was for the path wanted then.
+    assert!(status(&root, "stack").unwrap().held.is_some());
+    assert!(want(&root, &wanting("/nix/store/two", &pinned, &routes)).unwrap());
+    assert!(status(&root, "stack").unwrap().held.is_none());
 }

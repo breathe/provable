@@ -87,6 +87,16 @@ lib.mkOption {
                     default = null;
                     description = "A Git remote of the repository, by name or URL, that ref is pushed to.";
                   };
+                  approvedBy = lib.mkOption {
+                    type = lib.types.listOf lib.types.str;
+                    default = [ ];
+                    description = "The public keys that may approve what `command` holds (it exits 77 and names what it would do), each as `mldsa65 <base64>`. A held deployment is not acted on until one of them signed an approval of exactly that (`provable-deploy-<name> approve --id ID`), or a blessing of the scope the command judged it within, which someone then confirmed. With none, nothing can authorize a hold.";
+                  };
+                  approveAuthority = lib.mkOption {
+                    type = lib.types.nullOr lib.types.str;
+                    default = null;
+                    description = "The name of the authority whose key signs an approval or a blessing made on this machine, as the machine's routes file (`provable.routes`) has it: an `mldsa65` key the hardware holds, one of `approvedBy`. Without it, `approve` and `bless` are given `--authority`.";
+                  };
                   verifyInterval = lib.mkOption {
                     type = lib.types.ints.positive;
                     default = 3600;

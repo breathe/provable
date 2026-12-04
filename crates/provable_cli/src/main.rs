@@ -10,8 +10,12 @@
 //! provable build [--flake DIR] [--state DIR] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [ENTRY ...]
 //! provable gate [--flake DIR] [--state DIR] [--cache DIR] [--rev COMMIT] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--wait SECONDS] [--hint HOST:PORT ...] TARGET
 //! provable admit [--flake DIR] [--state DIR] [--cache DIR] [--cache-budget SIZE] [--cache-slot-limit SIZE] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--wait SECONDS] [--hint HOST:PORT ...] TARGET
-//! provable deploy want NAME [--repository DIR] --target TARGET --commit COMMIT --path PATH --command PROGRAM [--verify PROGRAM] [--qualified-authority NAME] [--routes FILE] [--qualified-remote REMOTE] [--log FILE] [--timeout SECONDS] [--retry-interval SECONDS]
+//! provable deploy want NAME [--repository DIR] --target TARGET --commit COMMIT --path PATH --command PROGRAM [--verify PROGRAM] [--qualified-authority NAME] [--routes FILE] [--qualified-remote REMOTE] [--approved-by KEY ...] [--approve-authority NAME] [--log FILE] [--timeout SECONDS] [--retry-interval SECONDS]
 //! provable deploy run NAME [--force] [--agent]
+//! provable deploy approve NAME --id ID [--for SECONDS] [--authority NAME] [--routes FILE]
+//! provable deploy bless NAME --scope SCOPE [--for SECONDS] [--authority NAME] [--routes FILE]
+//! provable deploy confirm NAME --id ID [--by WHO]
+//! provable deploy revoke NAME [--by WHO]
 //! provable deploy qualify NAME [--agent]
 //! provable deploy status NAME
 //! provable deploy wait NAME [--commit COMMIT] [--qualified] [--timeout SECONDS]
@@ -34,7 +38,8 @@
 //! refused, 2 when it could not be judged. `admit` exits 0 when the commit is admitted, 1 when
 //! a check, a build or the gate did not let it be, 2 when it could not be tried, 130 when it
 //! was interrupted. `deploy run` exits 0 when the wanted path is
-//! deployed (or nothing is wanted), 1 when not yet or failed (with `--agent`, always 0);
+//! deployed (or nothing is wanted), 1 when not yet, held or failed (with `--agent`, always 0);
+//! `deploy approve`, `bless`, `confirm` and `revoke` exit 0 when their record was written;
 //! `deploy qualify` exits 0 when the verify command says the deployed path qualifies, 1 when
 //! not (with `--agent`, always 0); `deploy status` and `deploy wait` exit 0 when deployed (with
 //! `--qualified`: and qualified), 1 when not; `deploy back` exits 0 when it went back; `authority seal` and `make-key` exit 0 when the file was made, 2 when not; `authority with` exits with its command's status, or 2 when the authority is not had; every `deploy` exits 2 when it could not be done.
@@ -71,8 +76,12 @@ const USAGE: &str = "usage: provable check [--flake DIR] [--state DIR] [--cache 
        provable build [--flake DIR] [--state DIR] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [ENTRY ...]
        provable gate [--flake DIR] [--state DIR] [--cache DIR] [--rev COMMIT] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--wait SECONDS] [--hint HOST:PORT ...] TARGET
        provable admit [--flake DIR] [--state DIR] [--cache DIR] [--cache-budget SIZE] [--cache-slot-limit SIZE] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--wait SECONDS] [--hint HOST:PORT ...] TARGET
-       provable deploy want NAME [--repository DIR] --target TARGET --commit COMMIT --path PATH --command PROGRAM [--verify PROGRAM] [--qualified-authority NAME] [--routes FILE] [--qualified-remote REMOTE] [--log FILE] [--timeout SECONDS] [--retry-interval SECONDS]
+       provable deploy want NAME [--repository DIR] --target TARGET --commit COMMIT --path PATH --command PROGRAM [--verify PROGRAM] [--qualified-authority NAME] [--routes FILE] [--qualified-remote REMOTE] [--approved-by KEY ...] [--approve-authority NAME] [--log FILE] [--timeout SECONDS] [--retry-interval SECONDS]
        provable deploy run NAME [--force] [--agent]
+       provable deploy approve NAME --id ID [--for SECONDS] [--authority NAME] [--routes FILE]
+       provable deploy bless NAME --scope SCOPE [--for SECONDS] [--authority NAME] [--routes FILE]
+       provable deploy confirm NAME --id ID [--by WHO]
+       provable deploy revoke NAME [--by WHO]
        provable deploy qualify NAME [--agent]
        provable deploy status NAME
        provable deploy wait NAME [--commit COMMIT] [--qualified] [--timeout SECONDS]
@@ -156,6 +165,7 @@ enum Request {
     HintDrain,
 }
 
+#[allow(clippy::large_enum_variant)]
 enum DeployRequest {
     Want(Deployment),
     Run(String, DeployRunOptions),
@@ -163,6 +173,22 @@ enum DeployRequest {
     Status(String),
     Wait(String, WaitOptions),
     Back(String, BackOptions),
+    /// An approval of the held id, or a blessing of a scope: the id or scope, for how long,
+    /// and what signs it.
+    Authorize {
+        name: String,
+        blessing: bool,
+        covers: String,
+        seconds: Option<u64>,
+        authority: Option<String>,
+        routes: Option<String>,
+    },
+    Confirm {
+        name: String,
+        id: String,
+        by: Option<String>,
+    },
+    Revoke(String, Option<String>),
 }
 
 /// `provable authority seal|make-key [--helper PROGRAM] --out FILE`.
@@ -426,7 +452,7 @@ fn authority_audit(routes: Option<PathBuf>, flake: &std::path::Path, state: Opti
 /// `provable deploy …`: its own words and options.
 fn parse_deploy(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
     let sub = args.next().ok_or(format!(
-        "provable deploy needs want, run, qualify, status, wait or back\n{USAGE}"
+        "provable deploy needs want, run, qualify, status, wait, back, approve, bless, confirm or revoke\n{USAGE}"
     ))?;
     let name = args
         .next()
@@ -434,8 +460,10 @@ fn parse_deploy(mut args: impl Iterator<Item = String>) -> Result<Request, Strin
         .ok_or(format!("provable deploy {sub} needs a deployment name\n{USAGE}"))?;
     let mut value = std::collections::BTreeMap::<String, String>::new();
     let (mut force, mut agent, mut qualified) = (false, false, false);
+    let mut approved_by = vec![];
     while let Some(arg) = args.next() {
         match (sub.as_str(), arg.as_str()) {
+            ("want", "--approved-by") => approved_by.push(args.next().ok_or("--approved-by needs a key")?),
             (
                 "want",
                 "--repository"
@@ -449,8 +477,13 @@ fn parse_deploy(mut args: impl Iterator<Item = String>) -> Result<Request, Strin
                 | "--retry-interval"
                 | "--qualified-authority"
                 | "--routes"
+                | "--approve-authority"
                 | "--qualified-remote",
             )
+            | ("approve", "--id" | "--for" | "--authority" | "--routes")
+            | ("bless", "--scope" | "--for" | "--authority" | "--routes")
+            | ("confirm", "--id" | "--by")
+            | ("revoke", "--by")
             | ("wait", "--commit" | "--timeout")
             | ("back", "--flake" | "--branch" | "--input" | "--channel-repository" | "--remote") => {
                 let v = args.next().ok_or(format!("{arg} needs a value"))?;
@@ -475,6 +508,8 @@ fn parse_deploy(mut args: impl Iterator<Item = String>) -> Result<Request, Strin
             qualified_authority: value.remove("qualified-authority"),
             routes: value.remove("routes"),
             qualified_remote: value.remove("qualified-remote"),
+            approved_by,
+            approve_authority: value.remove("approve-authority"),
             retry_interval: match value.remove("retry-interval") {
                 Some(t) => Some(
                     t.parse()
@@ -496,6 +531,32 @@ fn parse_deploy(mut args: impl Iterator<Item = String>) -> Result<Request, Strin
         "run" => DeployRequest::Run(name, DeployRunOptions { agent, force }),
         "qualify" => DeployRequest::Qualify(name, agent),
         "status" => DeployRequest::Status(name),
+        "approve" | "bless" => {
+            let blessing = sub == "bless";
+            let key = if blessing { "scope" } else { "id" };
+            DeployRequest::Authorize {
+                covers: value
+                    .remove(key)
+                    .ok_or(format!("provable deploy {sub} needs --{key}"))?,
+                seconds: match value.remove("for") {
+                    Some(t) => Some(
+                        t.parse()
+                            .map_err(|_| format!("--for {t:?} is not a number of seconds"))?,
+                    ),
+                    None => None,
+                },
+                authority: value.remove("authority"),
+                routes: value.remove("routes"),
+                blessing,
+                name,
+            }
+        }
+        "confirm" => DeployRequest::Confirm {
+            id: value.remove("id").ok_or("provable deploy confirm needs --id")?,
+            by: value.remove("by"),
+            name,
+        },
+        "revoke" => DeployRequest::Revoke(name, value.remove("by")),
         "back" => {
             let mut need = |key: &str| value.remove(key).ok_or(format!("provable deploy back needs --{key}"));
             DeployRequest::Back(
@@ -1454,18 +1515,52 @@ fn deploy_main(request: DeployRequest) -> ExitCode {
                     Err(message) => fail(message),
                 }
             }
+            Ok(Ran::Held(held, not)) => {
+                if !options.agent {
+                    println!("provable deploy {name}: {}", deploy::said_held(&name, &held, &not));
+                }
+                ExitCode::SUCCESS
+            }
             Ok(Ran::Attempted {
                 outcome,
                 exit,
                 record,
                 output,
+                held,
+                authorized,
             }) => {
                 // The agent's output is its log: there only what changed, never every retry.
                 if !options.agent || record.is_some() {
                     print!("{output}");
                     let code = exit.map_or("a signal".into(), |e| e.to_string());
                     let record = record.map(|r| format!("; record {r}")).unwrap_or_default();
-                    println!("{} provable deploy {name}: {outcome:?} (exit {code}){record}", now());
+                    let by = authorized
+                        .map(|by| match by.confirmed_by {
+                            Some(who) => format!(
+                                "; acting on the blessing {} by {}, confirmed by {who}",
+                                by.token, by.key
+                            ),
+                            None => format!("; acting on the approval {} by {}", by.token, by.key),
+                        })
+                        .unwrap_or_default();
+                    println!(
+                        "{} provable deploy {name}: {outcome:?} (exit {code}){record}{by}",
+                        now()
+                    );
+                    if let Some(hold) = held {
+                        println!(
+                            "{} provable deploy {name}: held, waiting for approval of {}: {}{}. To approve: provable deploy approve {name} --id {}",
+                            now(),
+                            hold.id,
+                            hold.summary,
+                            match (&hold.scope, hold.within_scope) {
+                                (Some(scope), true) => format!(" (within the scope {scope})"),
+                                (Some(scope), false) => format!(" (outside the scope {scope})"),
+                                (None, _) => String::new(),
+                            },
+                            hold.id
+                        );
+                    }
                 }
                 if outcome == deploy::Outcome::Deployed
                     && let Err(message) = qualify_and_say(&root, &name, options.agent, false)
@@ -1502,6 +1597,71 @@ fn deploy_main(request: DeployRequest) -> ExitCode {
             }
             Err(message) => fail(message),
         },
+        DeployRequest::Authorize {
+            name,
+            blessing,
+            covers,
+            seconds,
+            authority,
+            routes,
+        } => {
+            let signing = provable_cli::hold::Signing {
+                authority: authority.as_deref(),
+                routes: routes.as_deref(),
+            };
+            let made = if blessing {
+                deploy::bless(&root, &name, &covers, seconds, &signing).map(|(file, until)| {
+                    format!(
+                        "blessed whatever its command says is within the scope {covers}, once confirmed, until {until}; approvals/{file}"
+                    )
+                })
+            } else {
+                deploy::approve(&root, &name, &covers, seconds, &signing).map(|(file, until, held)| {
+                    format!(
+                        "approved {covers} ({}) until {until}; approvals/{file}",
+                        held.hold.summary
+                    )
+                })
+            };
+            match made {
+                Ok(said) => {
+                    println!("{} provable deploy {name}: {said}", now());
+                    ExitCode::SUCCESS
+                }
+                Err(message) => fail(message),
+            }
+        }
+        DeployRequest::Confirm { name, id, by } => {
+            let by = by
+                .or_else(|| std::env::var("USER").ok())
+                .unwrap_or_else(|| "someone".into());
+            match deploy::confirm(&root, &name, &id, &by) {
+                Ok((file, held)) => {
+                    println!(
+                        "{} provable deploy {name}: {by} confirmed {id} ({}); confirmations/{file}",
+                        now(),
+                        held.hold.summary
+                    );
+                    ExitCode::SUCCESS
+                }
+                Err(message) => fail(message),
+            }
+        }
+        DeployRequest::Revoke(name, by) => {
+            let by = by
+                .or_else(|| std::env::var("USER").ok())
+                .unwrap_or_else(|| "someone".into());
+            match deploy::revoke(&root, &name, &by) {
+                Ok(live) => {
+                    println!(
+                        "{} provable deploy {name}: revoked: {live} approval(s) or blessing(s) were in force, and none is now",
+                        now()
+                    );
+                    ExitCode::SUCCESS
+                }
+                Err(message) => fail(message),
+            }
+        }
         DeployRequest::Status(name) => match deploy::status(&root, &name) {
             Ok(status) => {
                 println!("{}", serde_json::to_string(&status).unwrap_or_default());
