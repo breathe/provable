@@ -334,6 +334,7 @@ fn authority_audit(routes: Option<PathBuf>, flake: &std::path::Path, state: Opti
         for (authority, by) in [
             (target.channel_authority, "channelAuthority"),
             (target.channel_cosigner, "channelCosigner"),
+            (target.pass_authority, "passAuthority"),
         ] {
             if let Some(authority) = authority {
                 declared.authorities.push(Use {
@@ -351,6 +352,10 @@ fn authority_audit(routes: Option<PathBuf>, flake: &std::path::Path, state: Opti
         declared
             .keys
             .extend(target.channel_keys.into_iter().map(|key| (list.clone(), key)));
+        let list = format!("provable.targets.{name}.passKeys");
+        declared
+            .keys
+            .extend(target.pass_keys.into_iter().map(|key| (list.clone(), key)));
     }
     if let Some(cache) = nix.builds(&reference, &nix.system()?)?.binary_cache {
         let uses = [
@@ -971,6 +976,20 @@ fn say_gated(report: &provable_cli::gate::GateReport, state: &std::path::Path) -
                 Err(why) => format!(" (no machine was asked: {why})"),
             }
         );
+    }
+    if report.taken > 0 {
+        println!(
+            "passes: {} read here were made on another machine, which shared them signed",
+            report.taken
+        );
+    }
+    match &report.shared {
+        Some(Ok(shared)) if shared.written + shared.there > 0 => println!(
+            "passes: of those this machine made, {} shared now in {} and {} there already",
+            shared.written, shared.url, shared.there
+        ),
+        Some(Ok(_)) | None => {}
+        Some(Err(why)) => println!("passes: not shared: {why}"),
     }
     // Said at every gate, whatever it judged: where the pinned keys are on their way to
     // post-quantum ones, and the next step.

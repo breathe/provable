@@ -1135,6 +1135,7 @@ general "may deploy".
 | Cache read access | each machine that follows or gates | fetch what the cache holds | read the builds; change nothing |
 | Cache write access | each machine that builds | add paths to the cache | add paths; none is used, since no build key signed them and no channel names them |
 | Build key (a Nix signing key) | each machine that builds | "this machine built this path from this derivation" | sign a path of its choosing; it is installed only where a gate then admits it or a machine substitutes outside provable |
+| Pass key (an ML-DSA-65 key the hardware holds) | each machine whose checks a gate elsewhere relies on | "this machine saw this check pass under this key" | have a gate that pins it admit a commit whose checks did not pass; the builds it offers are still only ones a build key signed |
 | Channel key (an SSH key) | the machine that gates a target | "this target's gate admitted this commit, offering these paths" | move the channel to a record of its choosing, naming only paths a trusted build key signed; where consumers take the commit's own outputs from the channel (`channelSource`), also any source for them, whose modules they then evaluate and whose packages they build |
 | Qualified key (an SSH key) | a deployment | "this deployment proved this path of that admitted commit" | declare an admitted commit proven for those who follow that deployment |
 | Write access to the channel's Git remote | whoever may push there | carry the channel's commits and the source a record names | withhold a move or a source (a source is pinned by a hash in the signed record, so another cannot be put in its place), or offer an older signed commit to a machine that has not followed the channel before; a follower goes only forward from what it last followed, and follows nothing unsigned where `signedBy` is set |
@@ -1156,6 +1157,57 @@ authorities it used. A follower has the cache's read key the same way, by name (
 nothing reaches a cache as whoever happens to run provable. Not built: an authority that
 is minted for a short time rather than kept in a file, the broker, and the audit's events;
 a use is a line on the step's record, not yet an event of its own.
+
+### Passes shared between machines
+
+A pass is made where its check ran, and a gate reads the passes in its own state folder.
+That is enough while one machine runs every check a target requires. It stops being enough
+when a target requires checks of two systems, each run on a machine of its own system, or
+when more than one machine may gate: the machine that gates has to read a pass it did not
+make.
+
+So a target may pin the keys of the machines that may say a check passed (`passKeys`) and
+name the authority a machine signs with (`passAuthority`). A gate then does two things
+beyond judging. What it read from its own folder it shares: each pass, as a record
+(`provable.shared_pass.v1`) that holds the pass byte for byte and the machine's signature
+over its key and the hash of those bytes, written beside the builds, in the binary cache's
+folder or object store, under `provable/passes/<key>.json`. And what it does not find in
+its own folder it takes from there, when a pinned key signed it. Sharing happens at the
+gate and not at the check: a check runs anywhere, offline and in a sandbox that hides the
+hardware, and most passes are of trees no commit holds; the gate is where a pass starts to
+matter to another machine, and it already reaches the cache and the hardware.
+
+- **One store, read through.** The gate's records are its folder first and what is shared
+  second, behind one interface, so everything it learns from a pass (a check's key, the
+  outputs a check consumes, the members of a family, which the manifest of a producer's
+  outputs names) it learns the same way from another machine's. A manifest is shared
+  unsigned, since its name is the hash of its bytes. Nothing taken is written to the
+  gate's own folder: each judgement says again which passes were another machine's, where
+  they are shared and which key signed them.
+- **Post-quantum from the start.** The signature is ML-DSA-65 by a key the hardware holds,
+  the kind that co-signs a channel: a new signature has no reason to begin on an algorithm
+  that is on its way out, so the list of pass keys has no migration to make, and the audit
+  reports a key of another algorithm there as one that signs nothing.
+- **A refusal, never a silent miss.** A shared pass that does not verify, that another key
+  signed, or that is kept under another key than its own is said, as the reason the check
+  is not met. Only an object that is not there reads as no pass.
+- **What it costs to be wrong.** A pass key says a check passed; it moves no channel and
+  signs no build. Whoever holds one can have a gate admit a commit whose checks did not
+  pass, on the gate's own machine, whose channel key then signs the move. It is a smaller
+  thing than a channel key and is listed beside it (Who is trusted with what).
+- **No cloud library.** An object store is asked with a GET and a PUT that `curl` signs
+  with the credentials of the authority the cache is read or written as, given on its
+  standard input. A signature is checked with `openssl`, as a follower checks a channel's.
+
+Shared passes are small records, one for each key a gate judged and one manifest for each
+set of outputs; nothing removes them, as nothing removes a pass from a state folder.
+
+It has run between two machines: the Mac gated and shared its passes, and a NixOS
+machine, which cannot run a check of the Mac's, gated the same commit on them. Not built: a
+machine that is asked to run another system's checks as it is asked for a build (a gate
+takes only passes that are already shared, so the machine of the other system gates or
+checks first); a shared pass's outputs fetched to a machine that offers them on a channel;
+and passes shared by anything but a gate.
 
 ### Nix builders and runners
 
@@ -1193,10 +1245,9 @@ Two different things run work elsewhere, and provable keeps them apart.
   the other machine. provable gates itself so: its target requires the command for both
   kinds of machine, the Mac builds the Mac's, a NixOS machine builds its own in eight
   seconds when asked, each signs with its own key into one cache, and the machine that
-  follows compiles nothing. A gate on the second machine finds every build and offer met
-  and refuses for the checks alone, which are the first system's to pass: passes made on
-  one machine are not read on another, which is what keeps a machine of one system from
-  gating a target that requires another's checks. A builder that is told to look
+  follows compiles nothing. A gate on the second machine finds every build and offer met;
+  the checks are the first system's to pass, and it takes their passes from those the
+  first machine shared (Passes shared between machines, below). A builder that is told to look
   (above, with followers) starts within a second of the request, where its interval
   alone is 30 seconds by default. Not built: stopping a build under way when a newer
   request arrives; a build's records brought back to the asking machine; and a builder

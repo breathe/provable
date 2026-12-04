@@ -207,7 +207,9 @@ On Linux, the same `provable check` runs on every push to `main` in GitHub Actio
 Before a commit lands, the gate judges it against the target `main`: its checks passed on
 the Mac, and the `provable` command built for the Mac and for Linux in a binary cache both
 kinds of machine reach. The gating machine builds its own system's; a machine of the other
-system builds the rest when the gate asks (`provable admit main --wait SECONDS`). To build
+system builds the rest when the gate asks (`provable admit main --wait SECONDS`). Either
+machine may gate: each gate shares the passes it made in that cache, signed by a
+post-quantum key its hardware holds, and takes the ones the other shared (`passKeys`). To build
 and check on one machine, a cache in a folder and a key of your own are enough, made once:
 
 ```bash

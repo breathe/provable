@@ -1,0 +1,384 @@
+//! Passes shared between machines.
+//!
+//! A pass is made where its check ran, and a gate reads the passes in its own state folder.
+//! A target that is checked on more than one machine (a check of each system, each run on a
+//! machine of that system) is gated on one of them, which then has to read the passes of the
+//! others. So a gate shares what it read: each pass it found in its own folder is kept
+//! beside the builds, in the binary cache's folder or object store, signed by a key this
+//! machine's hardware holds; and a gate that finds no pass in its own folder takes one from
+//! there when a key the target pins (`passKeys`) signed it.
+//!
+//! The signature is ML-DSA-65, by the same kind of key that co-signs a channel: a shared
+//! pass is a new thing, so it starts on an algorithm a quantum computer does not break. It
+//! is over [`signed`]: the key and the SHA-256 of the pass record, so a pass cannot be kept
+//! under another key than its own. A manifest is shared unsigned: its name is the SHA-256
+//! of its bytes, which whoever reads it checks.
+//!
+//! [`Shared`] is the gate's record store: its own folder first, then what is shared. What
+//! a gate learns of a check from another machine's pass it learns through the same code as
+//! from its own.
+
+use crate::objects::Objects;
+use provable_records::{Created, Error, Name, Schema, Store};
+use provable_trust::Acquired;
+use provable_trust::algorithms::COSIGN;
+use provable_trust::hardware::{Helper, base64};
+use provable_verdict::Pass;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest as _, Sha256};
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::PathBuf;
+use std::process::Command;
+
+/// A pass as it is shared: the record a machine made, and that machine's signature.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SharedPass {
+    /// The key the pass is under.
+    pub key: String,
+    /// The pass record, byte for byte as the machine that made it keeps it.
+    pub record: String,
+    /// The signing key's algorithm: `mldsa65`.
+    pub algorithm: String,
+    /// The public key, in base64, as the key's line has it.
+    pub public: String,
+    /// The signature over [`signed`], in base64.
+    pub signature: String,
+}
+
+impl Schema for SharedPass {
+    const SCHEMA: &'static str = "provable.shared_pass.v1";
+}
+
+fn hex(bytes: &[u8]) -> String {
+    Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// What a shared pass's signature is over: the key and the SHA-256 of the pass record, each
+/// on a line.
+pub fn signed(key: &str, record: &[u8]) -> Vec<u8> {
+    format!("provable-pass-v1\n{key}\n{}\n", hex(record)).into_bytes()
+}
+
+/// The object a record of this folder is shared as, when it is one that is shared: a pass
+/// (`verdicts/<key>.json`) or a manifest (`manifests/<sha256>.json`).
+fn object(name: &Name) -> Option<(String, bool, String)> {
+    let text = name.to_string();
+    let hash = |rest: &str| {
+        rest.strip_suffix(".json")
+            .filter(|h| h.len() == 64 && h.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()))
+            .map(str::to_owned)
+    };
+    if let Some(key) = text.strip_prefix("verdicts/").and_then(hash) {
+        return Some((format!("provable/passes/{key}.json"), true, key));
+    }
+    let digest = text.strip_prefix("manifests/").and_then(hash)?;
+    Some((format!("provable/manifests/{digest}.json"), false, digest))
+}
+
+/// The DER header of an ML-DSA-65 public key, which the raw key follows.
+const SPKI: [u8; 22] = [
+    0x30, 0x82, 0x07, 0xb2, 0x30, 0x0b, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x03, 0x12, 0x03, 0x82,
+    0x07, 0xa1, 0x00,
+];
+
+/// Whether `signature` is the ML-DSA-65 signature of `message` by the key `public` (both
+/// base64), as OpenSSL judges it (3.5 or later): the tool a follower checks a channel's
+/// co-signature with.
+pub fn verifies(public: &str, message: &[u8], signature: &str) -> Result<bool, String> {
+    use std::os::unix::fs::DirBuilderExt as _;
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or_default();
+    let folder = crate::scratch::temporary().join(format!("provable-verify-{}-{nanos}", std::process::id()));
+    fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&folder)
+        .map_err(|e| format!("{}: {e}", folder.display()))?;
+    let judged = (|| {
+        let mut key = SPKI.to_vec();
+        key.extend(provable_trust::vault::unbase64(public)?);
+        let write = |name: &str, bytes: &[u8]| fs::write(folder.join(name), bytes).map_err(|e| format!("{name}: {e}"));
+        write("public.der", &key)?;
+        write("message", message)?;
+        write("signature", &provable_trust::vault::unbase64(signature)?)?;
+        let output = Command::new("openssl")
+            .args([
+                "pkeyutl",
+                "-verify",
+                "-pubin",
+                "-inkey",
+                "public.der",
+                "-keyform",
+                "DER",
+            ])
+            .args(["-rawin", "-in", "message", "-sigfile", "signature"])
+            .current_dir(&folder)
+            .output()
+            .map_err(|e| format!("openssl, which checks an ML-DSA signature, could not be run: {e}"))?;
+        let said = String::from_utf8_lossy(&output.stderr);
+        // An OpenSSL before 3.5 does not know the key, which is not a signature that fails.
+        if !output.status.success() && (said.contains("unsupported") || said.contains("Unsupported")) {
+            return Err(format!(
+                "openssl could not read an ML-DSA-65 key (it needs OpenSSL 3.5 or later): {}",
+                said.trim()
+            ));
+        }
+        Ok(output.status.success())
+    })();
+    let _ = fs::remove_dir_all(&folder);
+    judged
+}
+
+/// Where passes are shared, and whose are taken.
+#[derive(Debug, Clone)]
+pub struct Place {
+    pub objects: Objects,
+    /// The binary cache's URL, as a record names it.
+    pub url: String,
+    /// The authority the cache is read as, when it asks for one.
+    pub reads: Option<Acquired>,
+    /// The keys a shared pass must be signed by, one of them: `mldsa65 <base64>` lines.
+    pub keys: Vec<String>,
+}
+
+impl Place {
+    /// The pinned key that is `public`, when one is.
+    fn pinned(&self, public: &str) -> bool {
+        self.keys.iter().any(|line| {
+            let mut words = line.split_whitespace();
+            words.next() == Some(COSIGN) && words.next() == Some(public)
+        })
+    }
+
+    /// The record `name` as it is shared, checked: a pass by its signature and its key, a
+    /// manifest by its name. None when nothing is shared under the name.
+    fn take(&self, name: &Name) -> Result<Option<Taken>, String> {
+        let Some((object, pass, hash)) = object(name) else {
+            return Ok(None);
+        };
+        let Some(bytes) = self.objects.get(&object, self.reads.as_ref())? else {
+            return Ok(None);
+        };
+        let at = self.objects.named(&object);
+        if !pass {
+            return if hex(&bytes) == hash {
+                Ok(Some((bytes, None)))
+            } else {
+                Err(format!(
+                    "{at} is not the manifest its name says: its bytes have another SHA-256"
+                ))
+            };
+        }
+        let shared: SharedPass =
+            provable_records::decode(&bytes).map_err(|e| format!("{at} is not a shared pass: {e}"))?;
+        if shared.algorithm != COSIGN || !self.pinned(&shared.public) {
+            return Err(format!(
+                "{at} is signed by {} {}, which is not among the target's passKeys",
+                shared.algorithm,
+                short(&shared.public)
+            ));
+        }
+        if shared.key != hash {
+            return Err(format!("{at} holds a pass for another key, {}", shared.key));
+        }
+        if !verifies(
+            &shared.public,
+            &signed(&shared.key, shared.record.as_bytes()),
+            &shared.signature,
+        )? {
+            return Err(format!(
+                "{at}: its signature by {COSIGN} {} does not verify",
+                short(&shared.public)
+            ));
+        }
+        Ok(Some((shared.record.into_bytes(), Some(shared.public))))
+    }
+}
+
+/// The start of a public key, to say which one.
+pub fn short(public: &str) -> String {
+    let start: String = public.chars().take(12).collect();
+    format!("{start}…")
+}
+
+/// A gate's records: its own folder, then what is shared (see the module).
+pub struct Shared<'a> {
+    local: &'a dyn Store,
+    place: Option<&'a Place>,
+    /// Each pass read from this machine's own folder, by its record's name.
+    own: RefCell<Vec<Name>>,
+    /// Each pass taken from what is shared, by its record's name, and the key that signed it.
+    taken: RefCell<BTreeMap<String, String>>,
+}
+
+impl<'a> Shared<'a> {
+    pub fn new(local: &'a dyn Store, place: Option<&'a Place>) -> Shared<'a> {
+        Shared {
+            local,
+            place,
+            own: Default::default(),
+            taken: Default::default(),
+        }
+    }
+
+    /// The key that signed the pass `name`, when it was taken from what is shared.
+    pub fn taken(&self, name: &Name) -> Option<String> {
+        self.taken.borrow().get(&name.to_string()).cloned()
+    }
+
+    /// How many passes were taken from what is shared.
+    pub fn takes(&self) -> usize {
+        self.taken.borrow().len()
+    }
+
+    /// The passes read from this machine's own folder.
+    pub fn own(&self) -> Vec<Name> {
+        let mut own = self.own.borrow().clone();
+        own.sort_by_key(Name::to_string);
+        own.dedup();
+        own
+    }
+}
+
+impl Store for Shared<'_> {
+    fn create(&self, name: &Name, bytes: &[u8]) -> Result<Created, Error> {
+        self.local.create(name, bytes)
+    }
+
+    fn read(&self, name: &Name) -> Result<Option<Vec<u8>>, Error> {
+        if let Some(bytes) = self.local.read(name)? {
+            if name.to_string().starts_with("verdicts/") {
+                self.own.borrow_mut().push(name.clone());
+            }
+            return Ok(Some(bytes));
+        }
+        let Some(place) = self.place else {
+            return Ok(None);
+        };
+        match place.take(name) {
+            Ok(None) => Ok(None),
+            Ok(Some((bytes, signer))) => {
+                if let Some(signer) = signer {
+                    self.taken.borrow_mut().insert(name.to_string(), signer);
+                }
+                Ok(Some(bytes))
+            }
+            // Something shared that cannot be taken is said, never read as nothing shared.
+            Err(why) => Err(Error::Io {
+                op: "take the shared record",
+                path: PathBuf::from(name.to_string()),
+                source: std::io::Error::other(why),
+            }),
+        }
+    }
+
+    fn list(&self, prefix: &Name) -> Result<Vec<Name>, Error> {
+        self.local.list(prefix)
+    }
+}
+
+/// What sharing a gate's own passes did.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Sharing {
+    /// Where they are shared.
+    pub url: String,
+    /// How many passes were signed and written now.
+    pub written: usize,
+    /// How many were there already.
+    pub there: usize,
+}
+
+/// The key a machine signs the passes it shares with: the hardware's helper and the key's
+/// handle.
+pub struct Signer {
+    pub helper: Helper,
+    pub handle: PathBuf,
+}
+
+/// Share the passes `names` of `local`: each one that is not there is signed and written,
+/// after the manifest of its outputs, which a gate reads to learn a family's members.
+/// `writes` is the authority the cache is written as, when it asks for one.
+pub fn share(
+    local: &dyn Store,
+    place: &Place,
+    writes: Option<&Acquired>,
+    signer: &Signer,
+    names: &[Name],
+) -> Result<Sharing, String> {
+    let mut sharing = Sharing {
+        url: place.url.clone(),
+        ..Default::default()
+    };
+    // The key is asked for once, and only when there is something to sign.
+    let mut public: Option<String> = None;
+    for name in names {
+        let Some((to, true, key)) = object(name) else {
+            continue;
+        };
+        if place.objects.get(&to, place.reads.as_ref())?.is_some() {
+            sharing.there += 1;
+            continue;
+        }
+        let record = local
+            .read(name)
+            .map_err(|e| format!("{name}: {e}"))?
+            .ok_or(format!("{name} is no longer in this machine's records"))?;
+        let pass: Pass = provable_records::decode(&record).map_err(|e| format!("{name}: {e}"))?;
+        if pass.key.as_str() != key {
+            return Err(format!("{name} holds a pass for another key, {}", pass.key));
+        }
+        if let Some(outputs) = &pass.outputs {
+            let manifest = Name::new(outputs.manifest.clone()).map_err(|e| e.to_string())?;
+            if let (Some((to, _, _)), Some(bytes)) = (
+                object(&manifest),
+                local.read(&manifest).map_err(|e| format!("{manifest}: {e}"))?,
+            ) {
+                place.objects.put(&to, &bytes, writes)?;
+            }
+        }
+        let public = match &public {
+            Some(public) => public.clone(),
+            None => {
+                let line = signer.helper.public(&signer.handle)?;
+                let mut words = line.split_whitespace();
+                let (algorithm, key) = (words.next().unwrap_or_default(), words.next().unwrap_or_default());
+                if algorithm != COSIGN {
+                    return Err(format!(
+                        "the key that signs shared passes is {algorithm:?}: only an {COSIGN} key signs one"
+                    ));
+                }
+                if !place.pinned(key) {
+                    return Err(format!(
+                        "this machine's key ({COSIGN} {}) is not among the target's passKeys, so no gate would take a pass it signed",
+                        short(key)
+                    ));
+                }
+                public.insert(key.to_owned()).clone()
+            }
+        };
+        let text = String::from_utf8(record).map_err(|e| format!("{name}: {e}"))?;
+        let signature = signer
+            .helper
+            .sign_bytes(&signer.handle, &signed(&key, text.as_bytes()))?;
+        let shared = SharedPass {
+            key,
+            record: text,
+            algorithm: COSIGN.into(),
+            public,
+            signature: base64(&signature),
+        };
+        let bytes = provable_records::encode(&shared).map_err(|e| e.to_string())?;
+        if place.objects.put(&to, &bytes, writes)? {
+            sharing.written += 1;
+        } else {
+            sharing.there += 1;
+        }
+    }
+    Ok(sharing)
+}
+
+/// A shared record's bytes, and for a pass the key that signed it.
+type Taken = (Vec<u8>, Option<String>);

@@ -14,6 +14,7 @@ use crate::channel::{Channel, Offer, Publication, Published, Source, publish, so
 use crate::check::run_id;
 use crate::check::{consumed_from_passes, member_spec, members_from_passes, named, order};
 use crate::nix::{CacheOverride, Nix, Offered, at_commit};
+use crate::shared::{Place, Shared, Sharing, Signer, share, short};
 use provable_records::{DirectoryStore, Name, Schema};
 use provable_steps::timestamp;
 use provable_trust::algorithms::{Surface, migration};
@@ -94,6 +95,12 @@ pub struct GateReport {
     pub waited: Vec<Waited>,
     /// Each machine told to look, and whether the hint reached it.
     pub hinted: Vec<(String, Result<(), String>)>,
+    /// How many of the passes this judgement read were taken from those other machines
+    /// shared (see `shared`).
+    pub taken: usize,
+    /// What sharing this machine's own passes did, or why they were not shared, when the
+    /// target names keys for shared passes.
+    pub shared: Option<Result<Sharing, String>>,
 }
 
 /// A wait for the builds of a system this machine is not.
@@ -158,6 +165,35 @@ pub fn gate(nix: &dyn Nix, options: &GateOptions) -> Result<GateReport, String> 
 
     let mut requirements = vec![];
     let local_system = nix.system()?;
+    // Each system's builds are evaluated once, whoever asks.
+    let evaluated: std::cell::RefCell<BTreeMap<String, Result<crate::nix::Builds, String>>> = Default::default();
+    let builds_of = |system: &str| -> Result<crate::nix::Builds, String> {
+        evaluated
+            .borrow_mut()
+            .entry(system.to_owned())
+            .or_insert_with(|| nix.builds(&at, system))
+            .clone()
+    };
+    // Where passes are shared, when the target pins keys for them: beside the builds, in the
+    // binary cache this run has. A gate that cannot reach it judges from its own passes and
+    // says why.
+    let sharing = (!target.pass_keys.is_empty()).then(|| {
+        let declared = builds_of(&local_system).ok().and_then(|builds| builds.binary_cache);
+        let applied = options.cache.apply(declared, nix)?;
+        let place = Place {
+            objects: crate::objects::Objects::of(&applied.cache.url)?,
+            url: applied.cache.url.clone(),
+            reads: applied.cache.reads.clone(),
+            keys: target.pass_keys.clone(),
+        };
+        Ok::<_, String>((place, applied.cache.writes))
+    });
+    let place = sharing
+        .as_ref()
+        .and_then(|sharing| sharing.as_ref().ok())
+        .map(|(place, _)| place);
+    // The passes: this machine's own, then those shared.
+    let records = Shared::new(&store, place);
     // The pass of each required check that is no family, with its outputs: what the
     // channel may offer.
     let mut passed: BTreeMap<(String, String), (String, Option<provable_verdict::Outputs>)> = BTreeMap::new();
@@ -185,11 +221,11 @@ pub fn gate(nix: &dyn Nix, options: &GateOptions) -> Result<GateReport, String> 
             // manifest lists: nothing runs to learn either. A family is required member by
             // member.
             let known = ordered.clone().and_then(|_| {
-                let consumed = consumed_from_passes(&store, nix.store(), &specs, system, declared)?;
+                let consumed = consumed_from_passes(&records, nix.store(), &specs, system, declared)?;
                 if declared.each.is_empty() {
                     return Ok((consumed, vec![(declared.clone(), None)]));
                 }
-                let members: Vec<_> = members_from_passes(&store, nix.store(), &specs, system, declared)?
+                let members: Vec<_> = members_from_passes(&records, nix.store(), &specs, system, declared)?
                     .into_iter()
                     .filter(|member| item.is_none_or(|item| member.item.name == item))
                     .map(|member| (member_spec(declared, &member), Some(member.item)))
@@ -219,14 +255,23 @@ pub fn gate(nix: &dyn Nix, options: &GateOptions) -> Result<GateReport, String> 
                         continue;
                     }
                 };
-                match find_pass(&store, &key) {
+                match find_pass(&records, &key) {
                     Ok(Some(pass)) => {
                         requirement.met = true;
                         if item.is_none() {
                             let named = (pass_name(&key).to_string(), pass.outputs.clone());
                             passed.insert((system.clone(), spec.name.clone()), named);
                         }
-                        requirement.evidence = Some(format!("{} (run {})", pass_name(&key), pass.run));
+                        requirement.evidence = Some(match (records.taken(&pass_name(&key)), place) {
+                            (Some(signer), Some(place)) => format!(
+                                "{} (run {}), made on another machine: shared in {}, signed by mldsa65 {}",
+                                pass_name(&key),
+                                pass.run,
+                                place.url,
+                                short(&signer)
+                            ),
+                            _ => format!("{} (run {})", pass_name(&key), pass.run),
+                        });
                     }
                     Ok(None) => {
                         // The gate builds nothing, so inputs that are a derivation's output may
@@ -240,8 +285,21 @@ pub fn gate(nix: &dyn Nix, options: &GateOptions) -> Result<GateReport, String> 
                         requirement.why = Some(match explained {
                             // A check of another system has its passes made on a machine of that
                             // system: none here does not say it never passed anywhere.
-                            Ok(Reuse::FirstRun) if *system != local_system => format!(
-                                "no pass here: a check of {system} passes on a machine of that system, and this gate reads the passes in its own state folder only"
+                            Ok(Reuse::FirstRun) if *system != local_system => match (place, &sharing) {
+                                (Some(place), _) => format!(
+                                    "no pass here, and none shared in {}: a check of {system} passes on a machine of that system, which shares its passes when it gates",
+                                    place.url
+                                ),
+                                (None, Some(Err(why))) => format!(
+                                    "no pass here: a check of {system} passes on a machine of that system, and the passes machines share could not be read: {why}"
+                                ),
+                                _ => format!(
+                                    "no pass here: a check of {system} passes on a machine of that system, and this gate reads the passes in its own state folder only"
+                                ),
+                            },
+                            Ok(Reuse::FirstRun) if place.is_some() => format!(
+                                "no pass: it has never passed here, and none is shared in {}",
+                                place.map(|place| place.url.as_str()).unwrap_or_default()
                             ),
                             Ok(Reuse::FirstRun) => "no pass: it has never passed".into(),
                             Ok(reuse) => {
@@ -268,7 +326,7 @@ pub fn gate(nix: &dyn Nix, options: &GateOptions) -> Result<GateReport, String> 
     // Each declared entry the binary cache holds, with that cache: what the channel may offer.
     let mut built: BTreeMap<(String, String), Result<(crate::nix::Entry, String), String>> = BTreeMap::new();
     for (system, names) in &target.builds {
-        let builds = nix.builds(&at, system)?;
+        let builds = builds_of(system)?;
         let cache = match options.cache.apply(builds.binary_cache.clone(), nix) {
             Ok(applied) => applied.cache,
             Err(why) => {
@@ -588,7 +646,27 @@ pub fn gate(nix: &dyn Nix, options: &GateOptions) -> Result<GateReport, String> 
         trust
             .extend(migration(Surface::Build, &algorithms(&pinned_for_builds)).next("provable.binaryCache.publicKeys"));
     }
+    // What this gate read from its own folder is shared, whatever it judged: a pass is true
+    // of its key, and the machine that gates this commit next may be another.
+    let shared = match (&sharing, &target.pass_authority) {
+        (None, Some(authority)) => Some(Err(format!(
+            "the target names {authority:?} to sign shared passes (passAuthority) and pins no key for them (passKeys), so no gate would take one"
+        ))),
+        (None, None) | (Some(Ok(_)), None) => None,
+        (Some(Err(why)), _) => Some(Err(why.clone())),
+        (Some(Ok((place, writes))), Some(authority)) => Some(pass_signer(options, authority).and_then(|signer| {
+            let own = records.own();
+            let writes = match (writes, own.is_empty()) {
+                (_, true) => None,
+                (Ok(writes), _) => writes.clone(),
+                (Err(why), _) => return Err(why.clone()),
+            };
+            share(&store, place, writes.as_ref(), &signer, &own)
+        })),
+    };
     Ok(GateReport {
+        taken: records.takes(),
+        shared,
         admission,
         record,
         locks,
@@ -652,4 +730,26 @@ fn signers(options: &GateOptions, target: &crate::nix::Target) -> Result<Signers
         },
     };
     Ok(Signers { held, cosign })
+}
+
+/// The key this machine signs shared passes with: the authority the target names, as a key
+/// its hardware holds.
+fn pass_signer(options: &GateOptions, authority: &str) -> Result<Signer, String> {
+    use provable_trust::Form;
+    let routes = &options.cache.routes;
+    match (routes.check(authority), &routes.helper) {
+        (Ok(had), Some(helper)) if had.form == Form::Hardware => Ok(Signer {
+            helper: provable_trust::hardware::Helper {
+                program: helper.clone(),
+            },
+            handle: had.source,
+        }),
+        (Ok(had), _) => Err(format!(
+            "the authority that signs shared passes, {authority:?}, is {:?} on this machine: only a key the hardware holds signs one, through the routes' helper",
+            had.form
+        )),
+        (Err(refusal), _) => Err(format!(
+            "the authority that signs shared passes: {refusal}; name the machine's routes with PROVABLE_AUTHORITIES"
+        )),
+    }
 }

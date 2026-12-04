@@ -359,6 +359,14 @@ pub struct Target {
     /// hardware holds.
     #[serde(default, rename = "channelCosigner")]
     pub channel_cosigner: Option<String>,
+    /// The post-quantum public keys (`mldsa65 …`) whose shared passes a gate takes for a
+    /// check it has no pass of its own for: the machines that may say a check passed.
+    #[serde(default, rename = "passKeys")]
+    pub pass_keys: Vec<String>,
+    /// The authority that signs the passes a gate shares, by name: a post-quantum key the
+    /// machine's hardware holds.
+    #[serde(default, rename = "passAuthority")]
+    pub pass_authority: Option<String>,
     /// With it, the channel also gives the commit's own flake outputs, read from its source.
     #[serde(default, rename = "channelSource")]
     pub channel_source: Option<ChannelSource>,

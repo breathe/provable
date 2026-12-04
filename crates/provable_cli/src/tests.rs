@@ -1579,7 +1579,9 @@ fn the_reference_names_every_option_variable_and_attribute() {
             "provable.targets.<name>.channelKeys",
             "provable.targets.<name>.channelAuthority",
             "provable.targets.<name>.channelCosigner",
-            "provable.targets.<name>.channelSource"
+            "provable.targets.<name>.channelSource",
+            "provable.targets.<name>.passKeys",
+            "provable.targets.<name>.passAuthority"
         ]
     );
     assert!(nix.contains("rename = \"channelRemote\"") && nix.contains("rename = \"channelSource\""));
@@ -10981,4 +10983,352 @@ fn a_machine_told_to_look_looks_once_for_a_burst_of_hints() {
     settled(3);
     // A channel that did not move tells no one.
     assert!(gated().hinted.is_empty());
+}
+
+/// A gate shares the passes it read from its own folder, signed by a post-quantum key its
+/// hardware holds, beside the builds; and a gate on another machine, which never ran the
+/// checks, takes them when the target pins that key: a producer's pass, the manifest of its
+/// outputs (which names a family's members) and each member's pass. A shared pass that was
+/// changed, or that a key the target does not pin signed, is refused and said to be, never
+/// read as no pass.
+#[test]
+fn a_gate_takes_the_passes_another_machine_shared_signed() {
+    use crate::gate::{GateOptions, gate};
+    use crate::nix::{CacheOverride, Target};
+    let store = tempfile::tempdir().unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    let shared = tempfile::tempdir().unwrap();
+    let keys = tempfile::tempdir().unwrap();
+    let helper = post_quantum_helper(keys.path());
+    let made = provable_trust::hardware::Helper {
+        program: helper.clone(),
+    };
+    // Each machine's routes: its own key under the one name the target gives.
+    let machine = |name: &str| {
+        let (handle, public) = made.make_key_of("mldsa65").unwrap();
+        let kept = keys.path().join(format!("{name}.handle"));
+        fs::write(&kept, handle).unwrap();
+        fs::set_permissions(&kept, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
+        let routes = keys.path().join(format!("{name}.json"));
+        fs::write(
+            &routes,
+            serde_json::json!({
+                "schema": "provable.routes.v1",
+                "helper": helper,
+                "authorities": { "passes": { "domain": "home", "form": "hardware", "source": kept } },
+            })
+            .to_string(),
+        )
+        .unwrap();
+        (provable_trust::Routes::read(&routes).unwrap(), public)
+    };
+    let (first_routes, first_key) = machine("first");
+    let (second_routes, second_key) = machine("second");
+
+    let src = store.path().join("src");
+    fs::create_dir(&src).unwrap();
+    fs::write(src.join("a.txt"), "one\n").unwrap();
+    fs::write(src.join("b.txt"), "two\n").unwrap();
+    let data = store.path().join("data");
+    fs::create_dir(&data).unwrap();
+    let compile = script(
+        store.path(),
+        "compile",
+        r#"for f in *.txt; do read line < "$f" && echo "$line" > "$OUT/${f%.txt}" || exit 1; done"#,
+    );
+    let test = script(store.path(), "test", r#"read line < "$BINARY""#);
+    let nix = FakeNix::new(
+        store.path(),
+        vec![
+            Spec {
+                each: [("BINARY".to_owned(), "compile".to_owned())].into(),
+                ..spec("tests", &test, &data)
+            },
+            Spec {
+                outputs: Some("OUT".into()),
+                ..spec("compile", &compile, &src)
+            },
+        ],
+    );
+    *nix.head.borrow_mut() = Some("c0ffee".into());
+    let target = |pinned: &[&String], authority: Option<&str>| Target {
+        checks: [("test-system".to_owned(), vec!["compile".to_owned(), "tests".to_owned()])].into(),
+        pass_keys: pinned.iter().map(|key| key.to_string()).collect(),
+        pass_authority: authority.map(str::to_owned),
+        ..Default::default()
+    };
+    let gated = |state: &Path, routes: &provable_trust::Routes, target: Target| {
+        nix.targets.borrow_mut().insert("main".into(), target);
+        gate(
+            &nix,
+            &GateOptions {
+                flake: PathBuf::from("."),
+                state: state.into(),
+                target: "main".into(),
+                commit: None,
+                cache: CacheOverride {
+                    url: Some(format!("file://{}", shared.path().display())),
+                    public_keys: vec!["test-1:key".into()],
+                    routes: routes.clone(),
+                },
+                cache_root: cache.path().into(),
+                wait: Default::default(),
+                wait_poll: Default::default(),
+                hints: vec![],
+            },
+        )
+        .unwrap()
+    };
+    let passes = || {
+        let mut names: Vec<_> = fs::read_dir(shared.path().join("provable/passes"))
+            .map(|entries| entries.map(|e| e.unwrap().path()).collect())
+            .unwrap_or_default();
+        names.sort();
+        names
+    };
+
+    // The first machine runs the checks and gates: admitted on its own passes, which it
+    // shares, each signed by its key, with the manifest of the producer's outputs.
+    let first = tempfile::tempdir().unwrap();
+    let ran = check(
+        &nix,
+        &Options {
+            flake: PathBuf::from("."),
+            state: first.path().into(),
+            only: vec![],
+            cache: CacheConfig {
+                root: cache.path().into(),
+                budget: Some(1 << 30),
+                slot_limit: crate::cache::DEFAULT_SLOT_LIMIT,
+            },
+            interrupted: Default::default(),
+        },
+    )
+    .unwrap();
+    assert!(ran.all_passed(), "{ran:#?}");
+    let both = [&first_key, &second_key];
+    let report = gated(first.path(), &first_routes, target(&both, Some("passes")));
+    assert!(report.admission.admitted, "{:#?}", report.admission);
+    assert_eq!(report.taken, 0);
+    let sharing = report.shared.unwrap().unwrap();
+    assert_eq!((sharing.written, sharing.there), (3, 0), "{sharing:?}");
+    assert_eq!(passes().len(), 3);
+    assert_eq!(
+        fs::read_dir(shared.path().join("provable/manifests")).unwrap().count(),
+        1
+    );
+    let one: crate::shared::SharedPass = provable_records::decode(&fs::read(&passes()[0]).unwrap()).unwrap();
+    assert_eq!(format!("mldsa65 {}", one.public), first_key);
+    assert!(ml_dsa_verifies(
+        keys.path(),
+        &one.public,
+        &crate::shared::signed(&one.key, one.record.as_bytes()),
+        &one.signature
+    ));
+    // Gated again: nothing is signed or written a second time.
+    let again = gated(first.path(), &first_routes, target(&both, Some("passes")));
+    let sharing = again.shared.unwrap().unwrap();
+    assert_eq!((sharing.written, sharing.there), (0, 3), "{sharing:?}");
+
+    // The second machine has run nothing. Without the keys it reads its own folder only.
+    let second = tempfile::tempdir().unwrap();
+    let alone = gated(second.path(), &second_routes, target(&[], None));
+    assert!(!alone.admission.admitted && alone.shared.is_none());
+    // With them it is admitted on the first machine's passes, and says whose they are.
+    let report = gated(second.path(), &second_routes, target(&both, Some("passes")));
+    assert!(report.admission.admitted, "{:#?}", report.admission);
+    assert_eq!(report.taken, 3);
+    let names: Vec<_> = report.admission.requirements.iter().map(|r| r.name.as_str()).collect();
+    assert_eq!(names, ["compile", "tests.a", "tests.b"]);
+    for requirement in &report.admission.requirements {
+        let evidence = requirement.evidence.clone().unwrap();
+        assert!(
+            evidence.contains("made on another machine") && evidence.contains("signed by mldsa65"),
+            "{evidence}"
+        );
+    }
+    // It made no pass, so it shares none; and its own folder holds none still.
+    assert_eq!(
+        report.shared,
+        Some(Ok(crate::shared::Sharing {
+            url: format!("file://{}", shared.path().display()),
+            written: 0,
+            there: 0,
+        }))
+    );
+    assert!(!second.path().join("verdicts").exists());
+
+    // A target that pins only another key takes none of them, and says which key signed.
+    let unpinned = gated(second.path(), &second_routes, target(&[&second_key], Some("passes")));
+    assert!(!unpinned.admission.admitted);
+    let why = unpinned.admission.requirements[0].why.clone().unwrap();
+    assert!(why.contains("not among the target's passKeys"), "{why}");
+
+    // A machine whose key the target does not pin signs nothing, and says so: no gate would
+    // take what it signed. Once the target pins it, the pass that was missing is shared.
+    fs::remove_file(&passes()[0]).unwrap();
+    let stranger = gated(first.path(), &first_routes, target(&[&second_key], Some("passes")));
+    assert!(stranger.admission.admitted);
+    let Some(Err(why)) = stranger.shared else {
+        panic!("{:?}", stranger.shared)
+    };
+    assert!(why.contains("is not among the target's passKeys"), "{why}");
+    assert_eq!(passes().len(), 2);
+    let sharing = gated(first.path(), &first_routes, target(&both, Some("passes")))
+        .shared
+        .unwrap()
+        .unwrap();
+    assert_eq!((sharing.written, sharing.there), (1, 2), "{sharing:?}");
+
+    // A shared pass that was changed after it was signed does not verify: refused, and said.
+    for path in passes() {
+        let text = fs::read_to_string(&path).unwrap();
+        let mut pass: crate::shared::SharedPass = provable_records::decode(text.as_bytes()).unwrap();
+        pass.record = pass.record.replace("\"run\":\"", "\"run\":\"x");
+        fs::write(&path, provable_records::encode(&pass).unwrap()).unwrap();
+    }
+    let changed = gated(second.path(), &second_routes, target(&both, Some("passes")));
+    assert!(!changed.admission.admitted);
+    let why = changed.admission.requirements[0].why.clone().unwrap();
+    assert!(why.contains("does not verify"), "{why}");
+}
+
+/// What is kept beside a binary cache in an object store is read and written by a GET and a
+/// PUT that `curl` signs with the key and secret of the authority's profile, as the store's
+/// URL names it: an object that is not there is none, one that is there is not written
+/// again, and a store that refuses says what it answered and to which authority.
+#[test]
+fn objects_beside_a_cache_are_read_and_written_with_signed_requests() {
+    use crate::objects::Objects;
+    use std::io::{BufRead as _, Read as _, Write as _};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap().to_string();
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let requests = seen.clone();
+    // The store: it answers a request signed with the key it knows, and no other.
+    std::thread::spawn(move || {
+        let mut kept = std::collections::BTreeMap::<String, Vec<u8>>::new();
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let mut reader = std::io::BufReader::new(stream.try_clone().unwrap());
+            let mut head = String::new();
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
+                    break;
+                }
+                head.push_str(&line);
+            }
+            let header = |name: &str| {
+                head.lines().find_map(|l| {
+                    l.to_ascii_lowercase()
+                        .starts_with(name)
+                        .then(|| l[name.len()..].trim().to_owned())
+                })
+            };
+            let mut body = vec![0; header("content-length:").and_then(|n| n.parse().ok()).unwrap_or(0)];
+            reader.read_exact(&mut body).unwrap();
+            requests.lock().unwrap().push(head.clone());
+            let mut words = head.split_whitespace();
+            let (method, path) = (words.next().unwrap().to_owned(), words.next().unwrap().to_owned());
+            let signed = header("authorization:")
+                .is_some_and(|a| a.starts_with("AWS4-HMAC-SHA256 Credential=AKEY/") && a.contains("/eu-test-1/s3/"));
+            let (status, answer) = match (signed, method.as_str()) {
+                (false, _) => ("403 Forbidden", b"<Code>AccessDenied</Code>".to_vec()),
+                (true, "PUT") => {
+                    kept.insert(path, body);
+                    ("200 OK", vec![])
+                }
+                (true, _) => match kept.get(&path) {
+                    Some(bytes) => ("200 OK", bytes.clone()),
+                    None => ("404 Not Found", b"<Code>NoSuchKey</Code>".to_vec()),
+                },
+            };
+            write!(
+                stream,
+                "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                answer.len()
+            )
+            .unwrap();
+            stream.write_all(&answer).unwrap();
+        }
+    });
+
+    let keys = tempfile::tempdir().unwrap();
+    let credentials = |name: &str, key: &str| {
+        let file = keys.path().join(name);
+        fs::write(
+            &file,
+            format!("[default]\naws_access_key_id = OTHER\naws_secret_access_key = other\n\n[cache]\naws_access_key_id = {key}\naws_secret_access_key = a-secret-word\n"),
+        )
+        .unwrap();
+        fs::set_permissions(&file, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
+        provable_trust::Routes::parse(&format!("{name}={}", file.display()))
+            .unwrap()
+            .acquire(name)
+            .unwrap()
+    };
+    let writer = credentials("writer", "AKEY");
+    let stranger = credentials("stranger", "ZKEY");
+    let objects = Objects::of(&format!(
+        "s3://bucket?endpoint=http://{address}&region=eu-test-1&profile=cache"
+    ))
+    .unwrap();
+    let name = "provable/passes/abc.json";
+    assert_eq!(objects.named(name), format!("http://{address}/bucket/{name}"));
+
+    assert_eq!(objects.get(name, Some(&writer)), Ok(None));
+    assert_eq!(objects.put(name, b"{\"a\":1}\n", Some(&writer)), Ok(true));
+    assert_eq!(objects.get(name, Some(&writer)), Ok(Some(b"{\"a\":1}\n".to_vec())));
+    // It is there: left as it is.
+    assert_eq!(objects.put(name, b"other", Some(&writer)), Ok(false));
+    assert_eq!(objects.get(name, Some(&writer)), Ok(Some(b"{\"a\":1}\n".to_vec())));
+    // The body's hash is what the request was signed over, and the secret is in none.
+    let seen = seen.lock().unwrap().clone();
+    let put = seen.iter().find(|head| head.starts_with("PUT ")).unwrap();
+    use sha2::Digest as _;
+    let digest: String = sha2::Sha256::digest(b"{\"a\":1}\n")
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    assert!(
+        put.to_ascii_lowercase()
+            .contains(&format!("x-amz-content-sha256: {digest}")),
+        "{put}"
+    );
+    assert!(seen.iter().all(|head| !head.contains("a-secret-word")), "{seen:?}");
+
+    // Refused: what the store answered, and to whom; with no credentials, said so.
+    let refused = objects.get(name, Some(&stranger)).unwrap_err();
+    assert!(
+        refused.contains("answered 403 to the authority stranger") && refused.contains("AccessDenied"),
+        "{refused}"
+    );
+    let refused = objects.put("provable/passes/new.json", b"x", None).unwrap_err();
+    assert!(
+        refused.contains("answered 403 to a request with no credentials"),
+        "{refused}"
+    );
+    // An authority whose file has no such profile: said, and nothing is asked.
+    let other = Objects::of(&format!("s3://bucket?endpoint=http://{address}&profile=absent")).unwrap();
+    let refused = other.get(name, Some(&writer)).unwrap_err();
+    assert!(
+        refused.contains("no key and secret for the profile \"absent\""),
+        "{refused}"
+    );
+
+    // Other shapes of URL: a folder, a store with no endpoint, and a kind that keeps none.
+    assert_eq!(
+        Objects::of("file:///srv/cache?x=1"),
+        Ok(Objects::Folder("/srv/cache".into()))
+    );
+    assert_eq!(
+        Objects::of("s3://b?region=eu-west-1").unwrap().named("n"),
+        "https://b.s3.eu-west-1.amazonaws.com/n"
+    );
+    assert!(
+        Objects::of("https://cache.example")
+            .unwrap_err()
+            .contains("neither a folder")
+    );
 }

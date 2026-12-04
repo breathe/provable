@@ -208,6 +208,14 @@
           "ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBJ6ZO3ipIHNeDd0tdZFD1/pO2HhR0JHYCb2V9fUh2kf8s74Pu+e5lXcVY0ySl6oG6z3b8gJtX+AWFs0GlCUPA/Y="
           (lib.removeSuffix "\n" (builtins.readFile ./keys/channel_mldsa65_2.pub))
         ];
+        # Either machine may gate, and neither can run the other's checks: a gate shares the
+        # passes it made beside the builds, signed by its post-quantum key, and takes the
+        # ones the other shared, when one of these keys signed them.
+        passAuthority = "provable-channel-pq";
+        passKeys = [
+          (lib.removeSuffix "\n" (builtins.readFile ./keys/channel_mldsa65.pub))
+          (lib.removeSuffix "\n" (builtins.readFile ./keys/channel_mldsa65_2.pub))
+        ];
       };
 
       packages = forSystems (

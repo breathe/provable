@@ -248,6 +248,18 @@ pub fn audit(
             .filter(|list| !keys.iter().any(|key| key.list == **list)),
     );
     for list in lists {
+        // A shared pass is signed by one algorithm, which is post-quantum: its keys have no
+        // way to go, and a key of another algorithm among them signs nothing a gate takes.
+        if list.ends_with("passKeys") {
+            let signs = provable_trust::algorithms::COSIGN;
+            for key in keys.iter().filter(|key| key.list == *list && key.algorithm != signs) {
+                findings.push(format!(
+                    "{list} pins a key of {}: only an {signs} key signs a shared pass, so nothing this one signs is taken; remove it",
+                    key.algorithm
+                ));
+            }
+            continue;
+        }
         let surface = if list.ends_with("channelKeys") {
             Surface::Channel
         } else {
@@ -278,6 +290,20 @@ pub fn audit(
         {
             findings.push(format!(
                 "{}: the flake names it to sign a channel, and its public key ({public}) is in no channelKeys",
+                authority.name
+            ));
+        }
+    }
+    // And one it names to sign shared passes is one of the keys a gate takes them from.
+    for authority in &authorities {
+        let signs = authority.named_by.iter().any(|by| by.ends_with("passAuthority"));
+        if let (true, Some(public)) = (signs, &authority.public_key)
+            && !keys
+                .iter()
+                .any(|key| key.list.ends_with("passKeys") && key.key == *public)
+        {
+            findings.push(format!(
+                "{}: the flake names it to sign shared passes, and its public key ({public}) is in no passKeys, so no gate takes what it signs",
                 authority.name
             ));
         }

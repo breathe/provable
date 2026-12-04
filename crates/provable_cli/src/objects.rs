@@ -1,0 +1,259 @@
+//! Small objects kept where a binary cache is: a folder, or an object store.
+//!
+//! A binary cache is reached through Nix, which reads and writes store paths there and
+//! nothing else. What provable keeps beside them (passes shared between machines) is read
+//! and written here: in a folder (`file://`) as files, and in an object store (`s3://`) by
+//! the two requests that takes, a GET and a PUT, sent with `curl`, which signs them with the
+//! credentials of the authority the cache is read or written as. No cloud command or
+//! library. An object is written once: one that is there is left as it is.
+
+use provable_trust::Acquired;
+use std::fs;
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+/// Where objects are kept: what a binary cache's URL names.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Objects {
+    Folder(PathBuf),
+    /// `base` is where an object's name is appended (`https://host/bucket`).
+    Store {
+        base: String,
+        region: String,
+        profile: String,
+    },
+}
+
+/// The key and secret an object store's requests are signed with.
+struct Credentials {
+    key: String,
+    secret: String,
+    token: Option<String>,
+}
+
+/// A folder of this process's own, which only this user can enter, removed with the value.
+struct Private(PathBuf);
+
+impl Private {
+    fn new() -> Result<Private, String> {
+        use std::os::unix::fs::DirBuilderExt as _;
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or_default();
+        let folder = crate::scratch::temporary().join(format!("provable-objects-{}-{nanos}", std::process::id()));
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&folder)
+            .map_err(|e| format!("{}: {e}", folder.display()))?;
+        Ok(Private(folder))
+    }
+}
+
+impl Drop for Private {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// A value inside a `curl` configuration's double quotes.
+fn quoted(value: &str) -> String {
+    value.replace('\\', "\\\\").replace('"', "\\\"")
+}
+
+impl Objects {
+    /// What `url`, a binary cache's, names. Another kind of store than a folder or an
+    /// object store keeps no objects of provable's.
+    pub fn of(url: &str) -> Result<Objects, String> {
+        let (base, query) = url.split_once('?').unwrap_or((url, ""));
+        let parameter = |name: &str| {
+            query
+                .split('&')
+                .find_map(|p| p.strip_prefix(name).and_then(|rest| rest.strip_prefix('=')))
+                .map(str::to_owned)
+        };
+        if let Some(folder) = base.strip_prefix("file://") {
+            return Ok(Objects::Folder(PathBuf::from(folder)));
+        }
+        if let Some(bucket) = base.strip_prefix("s3://") {
+            let region = parameter("region").unwrap_or_else(|| "us-east-1".into());
+            let base = match parameter("endpoint") {
+                Some(endpoint) if endpoint.contains("://") => format!("{}/{bucket}", endpoint.trim_end_matches('/')),
+                Some(endpoint) => format!(
+                    "{}://{}/{bucket}",
+                    parameter("scheme").unwrap_or_else(|| "https".into()),
+                    endpoint.trim_end_matches('/')
+                ),
+                None => format!("https://{bucket}.s3.{region}.amazonaws.com"),
+            };
+            return Ok(Objects::Store {
+                base,
+                region,
+                profile: parameter("profile").unwrap_or_else(|| "default".into()),
+            });
+        }
+        Err(format!(
+            "{url} is neither a folder (file://) nor an object store (s3://), so nothing but store paths is kept there"
+        ))
+    }
+
+    /// Where the object `name` is, as a person would find it.
+    pub fn named(&self, name: &str) -> String {
+        match self {
+            Objects::Folder(folder) => folder.join(name).display().to_string(),
+            Objects::Store { base, .. } => format!("{base}/{name}"),
+        }
+    }
+
+    /// The credentials `with` gives for this store's profile: an authority of an object
+    /// store is a credentials file, as Nix reads one.
+    fn credentials(&self, with: Option<&Acquired>) -> Result<Option<Credentials>, String> {
+        let (Objects::Store { profile, .. }, Some(with)) = (self, with) else {
+            return Ok(None);
+        };
+        let text = fs::read_to_string(&with.file).map_err(|e| format!("the authority {}: {e}", with.authority))?;
+        let mut inside = false;
+        let mut found = std::collections::BTreeMap::new();
+        for line in text.lines().map(str::trim) {
+            if let Some(section) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
+                inside = section.trim() == profile;
+            } else if let (true, Some((name, value))) = (inside, line.split_once('=')) {
+                found.insert(name.trim().to_owned(), value.trim().to_owned());
+            }
+        }
+        match (found.remove("aws_access_key_id"), found.remove("aws_secret_access_key")) {
+            (Some(key), Some(secret)) => Ok(Some(Credentials {
+                key,
+                secret,
+                token: found.remove("aws_session_token"),
+            })),
+            _ => Err(format!(
+                "the authority {} holds no key and secret for the profile {profile:?}, which the store's URL names",
+                with.authority
+            )),
+        }
+    }
+
+    /// One request to an object store: the status it answered with, and the body, which is
+    /// read from `folder`. The credentials are told to `curl` on its standard input, never
+    /// as an argument.
+    fn request(&self, name: &str, with: Option<&Acquired>, sends: Option<&[u8]>) -> Result<(String, Vec<u8>), String> {
+        let Objects::Store { region, .. } = self else {
+            unreachable!("a folder is read as files");
+        };
+        let what = self.named(name);
+        let private = Private::new()?;
+        let answer = private.0.join("answer");
+        let mut config = format!(
+            "url = \"{}\"\noutput = \"{}\"\n",
+            quoted(&what),
+            quoted(&answer.display().to_string())
+        );
+        if let Some(credentials) = self.credentials(with)? {
+            config.push_str(&format!(
+                "user = \"{}:{}\"\naws-sigv4 = \"aws:amz:{}:s3\"\n",
+                quoted(&credentials.key),
+                quoted(&credentials.secret),
+                quoted(region)
+            ));
+            if let Some(token) = credentials.token {
+                config.push_str(&format!("header = \"x-amz-security-token: {}\"\n", quoted(&token)));
+            }
+        }
+        if let Some(bytes) = sends {
+            use sha2::Digest as _;
+            let body = private.0.join("body");
+            fs::write(&body, bytes).map_err(|e| format!("{}: {e}", body.display()))?;
+            let digest: String = sha2::Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect();
+            config.push_str(&format!(
+                "request = \"PUT\"\ndata-binary = \"@{}\"\nheader = \"Content-Type: application/json\"\nheader = \"x-amz-content-sha256: {digest}\"\n",
+                quoted(&body.display().to_string())
+            ));
+        }
+        let mut child = Command::new("curl")
+            .args(["--silent", "--show-error", "--max-time", "30", "--config", "-"])
+            .args(["--write-out", "%{http_code}"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            // Nothing of the caller's reaches it: no proxy's credentials, no netrc.
+            .env_remove("CURL_HOME")
+            .spawn()
+            .map_err(|e| format!("{what}: curl: {e}"))?;
+        if let Some(mut stdin) = child.stdin.take() {
+            stdin
+                .write_all(config.as_bytes())
+                .map_err(|e| format!("{what}: curl: {e}"))?;
+        }
+        let output = child.wait_with_output().map_err(|e| format!("{what}: curl: {e}"))?;
+        if !output.status.success() {
+            return Err(format!(
+                "{what}: the request could not be made: {}",
+                String::from_utf8_lossy(&output.stderr).trim()
+            ));
+        }
+        let status = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+        Ok((status, fs::read(&answer).unwrap_or_default()))
+    }
+
+    /// What a store said when it refused, cut short: it names the reason and holds no secret.
+    fn refused(&self, name: &str, with: Option<&Acquired>, status: &str, body: &[u8]) -> String {
+        let said: String = String::from_utf8_lossy(body).chars().take(400).collect();
+        format!(
+            "{} answered {status}{}: {}",
+            self.named(name),
+            match with {
+                Some(with) => format!(" to the authority {}", with.authority),
+                None => " to a request with no credentials".into(),
+            },
+            said.trim()
+        )
+    }
+
+    /// The object `name`, or none when there is no such object.
+    pub fn get(&self, name: &str, with: Option<&Acquired>) -> Result<Option<Vec<u8>>, String> {
+        match self {
+            Objects::Folder(folder) => match fs::read(folder.join(name)) {
+                Ok(bytes) => Ok(Some(bytes)),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+                Err(error) => Err(format!("{}: {error}", self.named(name))),
+            },
+            Objects::Store { .. } => {
+                let (status, body) = self.request(name, with, None)?;
+                match status.as_str() {
+                    "200" => Ok(Some(body)),
+                    "404" => Ok(None),
+                    _ => Err(self.refused(name, with, &status, &body)),
+                }
+            }
+        }
+    }
+
+    /// Keep `bytes` as the object `name`, unless there is one: whether it was written.
+    pub fn put(&self, name: &str, bytes: &[u8], with: Option<&Acquired>) -> Result<bool, String> {
+        if self.get(name, with)?.is_some() {
+            return Ok(false);
+        }
+        match self {
+            Objects::Folder(folder) => {
+                let to = folder.join(name);
+                let write = |to: &Path| -> std::io::Result<()> {
+                    fs::create_dir_all(to.parent().expect("an object's name has a folder"))?;
+                    // Whole or not there: written beside its name, then given it.
+                    let beside = to.with_extension(format!("{}.part", std::process::id()));
+                    fs::write(&beside, bytes)?;
+                    fs::rename(&beside, to)
+                };
+                write(&to).map_err(|e| format!("{}: {e}", to.display()))?;
+            }
+            Objects::Store { .. } => {
+                let (status, body) = self.request(name, with, Some(bytes))?;
+                if status != "200" {
+                    return Err(self.refused(name, with, &status, &body));
+                }
+            }
+        }
+        Ok(true)
+    }
+}
