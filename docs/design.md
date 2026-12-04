@@ -1375,7 +1375,10 @@ is the advance, and the Nix store holds what is offered.
   waited. The follower is handed the listening socket and takes whatever hints wait on it
   before it looks, so a burst is one run, and one that comes while it runs starts it once
   more when it ends (measured on a Mac: three hints during a run were one more run, begun
-  as the first ended). An address the machine does not have when the socket is made (a
+  as the first ended). Under systemd a socket cannot be started while the unit it starts is running,
+  and a switch the follower makes is where a new socket would be started: the first such
+  switch left a machine with no socket and nothing to retry it, so each run of the unit
+  ends by starting its socket. An address the machine does not have when the socket is made (a
   private network still coming up at login) costs the hints and not the follower, whose
   interval runs all the same; which address is reachable by whom is the machine's to say,
   and provable binds what it is given.

@@ -230,6 +230,16 @@ in
     systemd.user.services = {
       provable-follow = unit // {
         description = "Follow the provable channels of this configuration";
+        # The socket that starts this unit cannot itself be started while the unit runs
+        # (systemd refuses it: "already active"), and a switch this unit makes is where a
+        # new or changed socket would be started. So each run ends by starting it, when
+        # the unit is no longer active: a socket that is listening is left as it is.
+        unitConfig =
+          unit.unitConfig
+          // lib.optionalAttrs (cfg.hint.listen != null) {
+            OnSuccess = [ "provable-follow.socket" ];
+            OnFailure = [ "provable-follow.socket" ];
+          };
         serviceConfig = {
           Type = "oneshot";
           ExecStart = "${current}/provable-follow";

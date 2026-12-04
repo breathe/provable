@@ -9442,6 +9442,7 @@ fn real_nix_the_nixos_module_follows_as_one_user_with_one_root_command() {
   config = evaluated.config;
   unit = u: {{
     condition = u.unitConfig.ConditionUser or null;
+    after = [ (u.unitConfig.OnSuccess or null) (u.unitConfig.OnFailure or null) ];
     start = u.serviceConfig.ExecStart or null;
     path = u.pathConfig or null;
     timer = u.timerConfig or null;
@@ -9496,6 +9497,12 @@ in {{
         } })
     );
     assert!(declared["services"].get("provable-follow-hint").is_none());
+    // The socket cannot be started while its unit runs, which is when a switch the unit
+    // makes would start it: each run of the unit ends by starting it.
+    assert_eq!(
+        declared["services"]["provable-follow"]["after"],
+        serde_json::json!([["provable-follow.socket"], ["provable-follow.socket"]])
+    );
     let all = declared["all"].as_str().unwrap();
     assert!(
         all.contains("LISTEN_FDS") && all.contains("hint drain <&3") && all.find("hint drain") < all.find("flock 9"),
