@@ -1163,6 +1163,12 @@ is the advance, and the Nix store holds what is offered.
   outputs read that `code` leaves out is a change followers do not see until something
   else moves. Not built: a narrower comparison (only the outputs a consumer names), and
   skipping a move that changes a package the consumer does not use.
+  In use: one configuration of a Mac and a NixOS machine takes provable itself this way,
+  from provable's own channel. The Mac's command is the offered path, with nothing built;
+  the NixOS machine, which the channel has no build for, builds it from the admitted
+  source; and both take the follow modules from that source. Such a consumer reaches the
+  repository another way than the gate pushes to it, so it names the address once more
+  (`sourceFrom`), beside its input.
 
 - **Followed.** provable's flake gives a home-manager module (`homeManagerModules.follow`)
   for the consumer's side on macOS: an agent watches the repository's channel folder, and
