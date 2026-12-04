@@ -6903,7 +6903,16 @@ fn real_nix_a_follower_leaves_the_lock_when_a_move_gives_it_nothing_new() {
     let two = published_at("two");
     offer(&two, "first", "/nix/store/code-1");
     assert_ne!(channel_commit(), first_channel);
+    // It is the committed lock that is compared, as it is the committed configuration that
+    // is switched to: a lock file changed in the working tree does not enter into it.
+    let committed = fs::read_to_string(consumer_dir.join("flake.lock")).unwrap();
+    fs::write(
+        consumer_dir.join("flake.lock"),
+        committed.replace(&first_channel, &"0".repeat(40)),
+    )
+    .unwrap();
     let said = follow();
+    fs::write(consumer_dir.join("flake.lock"), committed).unwrap();
     assert!(said.contains("the lock stays") && !said.contains("moving"), "{said}");
     assert_eq!(lock_commits(), 1);
     assert_eq!(activated_at(), first_switch);

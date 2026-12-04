@@ -532,7 +532,7 @@ itself, a channel's program follows that channel and switches. The program
    stops, saying so: the machine's Nix must trust a key that signed the path there
    (`trusted-public-keys` in the machine's Nix configuration, which only its administrator
    sets) and be able to reach the cache;
-   When the channel's record has a `source` and the commit the lock file names gives this
+   When the channel's record has a `source` and the commit the committed lock file names gives this
    machine's system the same (the same offers, the same derivation for each package, the
    same `code`, output names and source address), the move has nothing for this machine:
    the follower says so, leaves the lock file, fetches and switches nothing, records the

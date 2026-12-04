@@ -281,7 +281,9 @@ pkgs.writeShellScriptBin "provable-follow-${name}" ''
         }'
     }
     same=""
-    locked=$(lock rev)
+    # The commit the committed lock names: a switch builds the committed configuration,
+    # whatever the working tree's lock file holds.
+    locked=$(git show HEAD:flake.lock 2> /dev/null | jq -r --arg i "$input" '.nodes[.nodes.root.inputs[$i]].locked.rev // empty' || true)
     if [[ -n "$locked" && "$locked" != "$new" ]]; then
       now=$(gives "$new" || true)
       if [[ -n "$now" && "$(gives "$locked" || true)" == "$now" ]]; then same=yes; fi
