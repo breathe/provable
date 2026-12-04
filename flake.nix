@@ -89,6 +89,8 @@
       # The workspace formatted, linted and compiled, then each test binary run alone, in the
       # development shell: `fmt`, `clippy`, `compile`, and one `tests.<binary>` for each
       # binary `compile` made, each with its own time and result.
+      # And `proofs`: Lean checks what provable's rules are stated to rest on (proofs/), so a
+      # commit that breaks a theorem is not admitted.
       provable.checks = forSystems (
         pkgs:
         self.lib.cargo {
@@ -97,6 +99,16 @@
           inherit data;
           shell = self.devShells.${pkgs.stdenv.hostPlatform.system}.default;
           cargoLock = ./Cargo.lock;
+        }
+        // {
+          proofs = {
+            shell = self.devShells.${pkgs.stdenv.hostPlatform.system}.default;
+            inputs = ./proofs;
+            command = [
+              "lean"
+              "reuse.lean"
+            ];
+          };
         }
       );
 
@@ -145,6 +157,7 @@
           "clippy"
           "compile"
           "tests"
+          "proofs"
         ];
         builds.aarch64-darwin = [
           "provable"
@@ -298,6 +311,8 @@
             pkgs.openssl
             # What a vault keeps is asked for over HTTP with it; the test's server answers.
             pkgs.curl
+            # Checks the proofs of what provable's rules rest on (proofs/).
+            pkgs.lean4
           ];
           # provable's tests build a fixture flake's shell from the same nixpkgs.
           PROVABLE_TEST_NIXPKGS = "${nixpkgs}";

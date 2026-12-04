@@ -441,6 +441,39 @@ attribute and file. provable sets and reads as few variables as it can and has n
 configuration file: a project declares in its flake, a run says what it does in its
 flags.
 
+### What reuse assumes
+
+A pass under a key is reused without running anything. Whether that is right is a claim
+about every check and every later commit, so it is stated and proved, in Lean
+([proofs/reuse.lean](../proofs/reuse.lean)), and provable's own `proofs` check holds the
+proof to each commit. The proof is a few lines. What it is for is the list it forces: the
+things reuse rests on, each of which provable enforces or does not.
+
+The statement: a check's command asks questions of the world it runs in (what a file
+holds, whether a path exists, what is on `PATH`, what time it is, what an address answers)
+and ends with a result. If a run asked only questions whose answers the key fixes, then in
+any world with the same key the command asks the same questions and ends the same way.
+The file also shows the condition cannot be dropped: one question outside the key, and
+two worlds with one key end differently.
+
+| Assumption | For provable | Held by |
+|---|---|---|
+| (A) The command is a function of the answers it gets. | Its next step depends on what it read, not on how its own threads happened to interleave. | Nothing. A test that races is a test that fails sometimes, and its pass means "passed once". |
+| (B) The key fixes the answers to what it covers. | A store path names one content: the inputs' tree (so every file, absence and listing in it), each word of the command, the shell's tools, the outputs it consumes; and the system. | Nix, for a path made from content (the inputs). For a built path (a tool), one machine's store holds one content under it; two machines agree only as far as the build repeats. A pass shared between machines rests on that. |
+| (C) The run asked nothing the key does not cover. | The command read nothing but its inputs, its tools and what it consumes. | In part. **Enforced:** the working folder is a copy of the inputs and nothing else; the environment is the shell's variables, with `HOME` and `TMPDIR` in the scratch folder, and nothing of the caller's. **Not enforced:** a read of an absolute path outside the store; the network (No network unless declared, not built); the clock and random numbers; a kept cache folder (assumed to change how long a check takes and not how it ends); the machine beyond its system (its kernel, its hardware). A host check says in its key and record that its tools are the machine's. |
+
+Nothing records what a command read, so (C) is not observed for a run: it is what the
+confinement allows, and each line under "not enforced" is a way a reused pass can be
+wrong. They are the work this names: cut the network, confine reads to the store and the
+scratch folder, and say what a kept cache may hold.
+
+What the proof is not. It is of this statement, not of the Rust that computes a key: the
+two agree only as far as the table's middle column is true of the code. Admission (an
+admitted commit has a pass for every required check and a signed build for every required
+entry), a channel that only moves forward, and a hold released only by a pinned key are
+not yet stated; nor is a second decision, written in Lean and run on the same records as
+the gate, which first needs the gate's decision to be a function of records alone.
+
 ### Stopping a check
 
 `provable-supervise` runs a check's command as the leader of its own process group and

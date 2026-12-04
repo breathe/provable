@@ -193,7 +193,8 @@ and so on), each with its own time and result, run in the development shell, off
 the crates in `Cargo.lock` fetched by Nix. `clippy` and `compile` share one kept target
 folder. A test binary runs again only when its own bytes or the data the tests read
 change, so editing one crate runs the binaries built from it and reuses the rest, and
-editing this README reuses everything.
+editing this README reuses everything. A fifth check, `proofs`, has Lean check what that
+reuse is stated to rest on (`proofs/`; docs/design.md, What reuse assumes).
 
 ```bash
 nix develop --command cargo run --bin provable -- check
