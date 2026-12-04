@@ -114,18 +114,30 @@
         // lib.optionalAttrs pkgs.stdenv.hostPlatform.isDarwin {
           enclave-key = self.packages.${pkgs.stdenv.hostPlatform.system}.enclave-key;
         }
+        // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
+          tpm-key = self.packages.${pkgs.stdenv.hostPlatform.system}.tpm-key;
+        }
       );
 
-      # What a commit of provable must meet before it lands, on the Mac where it runs today:
-      # its checks passed, and the provable command in the binary cache given to the gate.
-      # Linux joins once a pass made on a Linux runner can be read here.
-      # Who signs what is pushed there: an authority, which the maintainer's machine has sealed
-      # to its hardware, and that key's public half. Another machine gives its own key for a
-      # run (`--signing-key`, or `secret-key` in the cache's URL), which stands over this.
+      # The binary cache the builds go to is shared by the machines that build provable, each
+      # for its own system; where it is belongs to a machine (`PROVABLE_BINARY_CACHE`). It is
+      # read and written as these authorities, which a machine has by a route, and each machine
+      # signs what it built with its own key under the one name `provable-build`: the public
+      # halves are these. A cache given for a run as a folder needs neither of the first two.
       provable.binaryCache = {
+        readAuthority = "nix-cache-read";
+        writeAuthority = "nix-cache-write";
         signAuthority = "provable-build";
-        publicKeys = [ "provable-local-1:ljfb3MN8IoTJ8puUmznalOMFpmuOzR4qwQX5sdN3G0Q=" ];
+        publicKeys = [
+          "provable-local-1:ljfb3MN8IoTJ8puUmznalOMFpmuOzR4qwQX5sdN3G0Q="
+          "provable-local-2:HkF5haUDszTqAmrzpYJ+LNJ+pWkPrmuV4Ic/4xdlFb0="
+        ];
       };
+
+      # What a commit of provable must meet before it lands: its checks passed on the Mac,
+      # where it is gated, and the provable command built for the Mac and for Linux. The
+      # gating machine builds its own system's; the other system's is built by a machine of
+      # that system when the gate asks (`provable admit --wait`).
 
       provable.targets.main = {
         checks.aarch64-darwin = [
@@ -138,6 +150,10 @@
           "provable"
           "enclave-key"
         ];
+        builds.x86_64-linux = [
+          "provable"
+          "tpm-key"
+        ];
         # The channel of admitted commits offers that command: a machine follows provable as
         # it follows anything provable gates.
         channel.aarch64-darwin.provable = {
@@ -146,6 +162,13 @@
         # And the Mac's hardware key program, which a machine's routes file names.
         channel.aarch64-darwin.enclave-key = {
           build = "enclave-key";
+        };
+        # The same for a Linux machine: the command, and the hardware key program for a TPM.
+        channel.x86_64-linux.provable = {
+          build = "provable";
+        };
+        channel.x86_64-linux.tpm-key = {
+          build = "tpm-key";
         };
         # The channel is pushed to where the repository is published, and each of its commits
         # is signed by a key the gating machine's hardware holds: a follower names this
