@@ -2073,7 +2073,6 @@ fn the_gate_admits_a_commit_on_evidence_alone() {
         commit: None,
         cache: Default::default(),
         cache_root: PathBuf::from("/nonexistent/provable-cache"),
-        channel_key: None,
         wait: Default::default(),
         wait_poll: Default::default(),
         hints: vec![],
@@ -2184,7 +2183,6 @@ fn admit_checks_builds_and_gates_in_one_step() {
         cache: no_cache(),
         binary_cache: Default::default(),
         signing_key: Some(key),
-        channel_key: None,
         wait: Default::default(),
         hints: vec![],
         interrupted: Default::default(),
@@ -2360,7 +2358,6 @@ fn the_binary_cache_is_reached_as_named_authorities() {
                 commit: None,
                 cache: with(&[&reader]),
                 cache_root: PathBuf::from("/nonexistent/provable-cache"),
-                channel_key: None,
                 wait: Default::default(),
                 wait_poll: Default::default(),
                 hints: vec![],
@@ -2469,7 +2466,6 @@ fn the_binary_cache_is_reached_as_named_authorities() {
             commit: None,
             cache: with(&[&reader]),
             cache_root: PathBuf::from("/nonexistent/provable-cache"),
-            channel_key: None,
             wait: Default::default(),
             wait_poll: Default::default(),
             hints: vec![],
@@ -2599,7 +2595,6 @@ fn real_nix_gate_admits_a_commit_from_work_done_before_it() {
         commit: None,
         cache: Default::default(),
         cache_root: PathBuf::from("/nonexistent/provable-cache"),
-        channel_key: None,
         wait: Default::default(),
         wait_poll: Default::default(),
         hints: vec![],
@@ -2912,7 +2907,6 @@ fn a_binary_cache_given_for_a_run_stands_over_the_flakes() {
         commit: None,
         cache: Default::default(),
         cache_root: PathBuf::from("/nonexistent/provable-cache"),
-        channel_key: None,
         wait: Default::default(),
         wait_poll: Default::default(),
         hints: vec![],
@@ -3171,7 +3165,6 @@ fn real_nix_a_project_from_the_template_is_checked_and_admitted() {
             commit: None,
             cache: Default::default(),
             cache_root: PathBuf::from("/nonexistent/provable-cache"),
-            channel_key: None,
             wait: Default::default(),
             wait_poll: Default::default(),
             hints: vec![],
@@ -3885,7 +3878,6 @@ fn a_check_consumes_another_checks_outputs_and_runs_again_only_when_they_differ(
         commit: None,
         cache: Default::default(),
         cache_root: PathBuf::from("/nonexistent/provable-cache"),
-        channel_key: None,
         wait: Default::default(),
         wait_poll: Default::default(),
         hints: vec![],
@@ -4283,7 +4275,6 @@ fn a_family_is_one_step_for_each_item_and_each_runs_again_only_when_its_item_dif
         commit: None,
         cache: Default::default(),
         cache_root: PathBuf::from("/nonexistent/provable-cache"),
-        channel_key: None,
         wait: Default::default(),
         wait_poll: Default::default(),
         hints: vec![],
@@ -4863,7 +4854,6 @@ fn generated_content_must_be_what_is_committed_and_update_writes_it() {
         commit: None,
         cache: Default::default(),
         cache_root: PathBuf::from("/nonexistent/provable-cache"),
-        channel_key: None,
         wait: Default::default(),
         wait_poll: Default::default(),
         hints: vec![],
@@ -5385,7 +5375,6 @@ fn an_admitted_commit_moves_the_targets_channel_forward() {
                 commit: Some(commit.into()),
                 cache: Default::default(),
                 cache_root: cache.path().into(),
-                channel_key: None,
                 wait: Default::default(),
                 wait_poll: Default::default(),
                 hints: vec![],
@@ -5583,7 +5572,6 @@ fn a_channel_offers_a_build_entry_the_target_requires() {
                 commit: Some(ids[0].clone()),
                 cache: Default::default(),
                 cache_root: cache.path().into(),
-                channel_key: None,
                 wait: Default::default(),
                 wait_poll: Default::default(),
                 hints: vec![],
@@ -5688,7 +5676,6 @@ fn a_channel_offers_another_systems_build_entry_from_the_cache() {
                 commit: Some(ids[0].clone()),
                 cache: Default::default(),
                 cache_root: cache.path().into(),
-                channel_key: None,
                 wait: Default::default(),
                 wait_poll: Default::default(),
                 hints: vec![],
@@ -5834,7 +5821,6 @@ fn the_gate_pushes_the_channel_to_its_remote_before_moving_it() {
                 commit: Some(ids[0].clone()),
                 cache: Default::default(),
                 cache_root: cache.path().into(),
-                channel_key: None,
                 wait: Default::default(),
                 wait_poll: Default::default(),
                 hints: vec![],
@@ -5938,8 +5924,15 @@ fn the_gate_signs_the_channel_with_one_of_the_targets_keys() {
         channel_keys: keys.iter().map(|key| format!("{key} someone@somewhere")).collect(),
         ..Default::default()
     };
+    // A key signs by name: the target's authority, which the machine has as a key file.
     let gated = |keys: &[&String], with: Option<&Path>| {
-        nix.targets.borrow_mut().insert("main".into(), target(keys));
+        let mut declared = target(keys);
+        declared.channel_authority = with.map(|_| "channel".to_owned());
+        let routes = match with {
+            Some(key) => provable_trust::Routes::parse(&format!("channel={}", key.display())).unwrap(),
+            None => Default::default(),
+        };
+        nix.targets.borrow_mut().insert("main".into(), declared);
         gate(
             &nix,
             &GateOptions {
@@ -5947,9 +5940,11 @@ fn the_gate_signs_the_channel_with_one_of_the_targets_keys() {
                 state: state.path().into(),
                 target: "main".into(),
                 commit: Some(ids[0].clone()),
-                cache: Default::default(),
+                cache: crate::nix::CacheOverride {
+                    routes,
+                    ..Default::default()
+                },
                 cache_root: cache.path().into(),
-                channel_key: with.map(Path::to_path_buf),
                 wait: Default::default(),
                 wait_poll: Default::default(),
                 hints: vec![],
@@ -5979,7 +5974,7 @@ fn the_gate_signs_the_channel_with_one_of_the_targets_keys() {
     let Some(Err(why)) = &report.channel else {
         panic!("{:#?}", report.channel)
     };
-    assert!(why.contains("--channel-key"), "{why}");
+    assert!(why.contains("channelAuthority"), "{why}");
     let Some(Err(why)) = &gated(&[&public], Some(&other)).channel else {
         panic!("another's key signed")
     };
@@ -6093,7 +6088,6 @@ fn a_channel_moves_to_a_post_quantum_key_a_step_at_a_time() {
                     ..Default::default()
                 },
                 cache_root: cache.path().into(),
-                channel_key: None,
                 wait: Default::default(),
                 wait_poll: Default::default(),
                 hints: vec![],
@@ -6252,7 +6246,10 @@ fn a_channel_is_co_signed_by_a_post_quantum_key_the_hardware_holds() {
         serde_json::json!({
             "schema": "provable.routes.v1",
             "helper": helper,
-            "authorities": { "channel-pq": { "domain": "home", "form": "hardware", "source": kept } },
+            "authorities": {
+                "channel": { "domain": "home", "form": "file", "source": key },
+                "channel-pq": { "domain": "home", "form": "hardware", "source": kept },
+            },
         })
         .to_string(),
     )
@@ -6277,6 +6274,7 @@ fn a_channel_is_co_signed_by_a_post_quantum_key_the_hardware_holds() {
             )]
             .into(),
             channel_keys: pinned.iter().map(|key| key.to_string()).collect(),
+            channel_authority: Some("channel".into()),
             channel_cosigner: cosigner.map(str::to_owned),
             ..Default::default()
         };
@@ -6293,7 +6291,6 @@ fn a_channel_is_co_signed_by_a_post_quantum_key_the_hardware_holds() {
                     ..Default::default()
                 },
                 cache_root: cache.path().into(),
-                channel_key: Some(key.clone()),
                 wait: Default::default(),
                 wait_poll: Default::default(),
                 hints: vec![],
@@ -6645,6 +6642,7 @@ fn the_gate_asks_for_and_waits_for_another_systems_builds() {
             builds: [("other-system".to_owned(), vec!["tool".to_owned()])].into(),
             channel_remote: Some(remote.display().to_string()),
             channel_keys: pinned.iter().map(|key| key.to_string()).collect(),
+            channel_authority: Some("channel".into()),
             ..Default::default()
         };
         nix.targets.borrow_mut().insert("main".into(), target);
@@ -6655,9 +6653,11 @@ fn the_gate_asks_for_and_waits_for_another_systems_builds() {
                 state: state.path().into(),
                 target: "main".into(),
                 commit: Some(commit.into()),
-                cache: Default::default(),
+                cache: crate::nix::CacheOverride {
+                    routes: provable_trust::Routes::parse(&format!("channel={}", key.display())).unwrap(),
+                    ..Default::default()
+                },
                 cache_root: cache.path().into(),
-                channel_key: Some(key.clone()),
                 wait: std::time::Duration::from_millis(wait),
                 wait_poll: std::time::Duration::from_millis(10),
                 hints: vec![],
@@ -7385,7 +7385,6 @@ fn a_channel_gives_the_admitted_commits_own_outputs() {
                 commit: Some(commit.into()),
                 cache: Default::default(),
                 cache_root: cache.path().into(),
-                channel_key: None,
                 wait: Default::default(),
                 wait_poll: Default::default(),
                 hints: vec![],
@@ -10765,7 +10764,6 @@ fn a_machine_told_to_look_looks_once_for_a_burst_of_hints() {
                 commit: Some(ids[0].clone()),
                 cache: Default::default(),
                 cache_root: cache.path().into(),
-                channel_key: None,
                 wait: Default::default(),
                 wait_poll: Default::default(),
                 hints: vec![address.clone(), "127.0.0.1:9".to_owned()],

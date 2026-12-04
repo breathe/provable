@@ -8,8 +8,8 @@
 //! provable shell-hook bash|fish|zsh [--cache DIR] DIR ...
 //! provable shell [--flake DIR] [--cache DIR] [SHELL] [-- COMMAND ...]
 //! provable build [--flake DIR] [--state DIR] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--signing-key FILE] [ENTRY ...]
-//! provable gate [--flake DIR] [--state DIR] [--cache DIR] [--rev COMMIT] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--channel-key FILE] [--wait SECONDS] [--hint HOST:PORT ...] TARGET
-//! provable admit [--flake DIR] [--state DIR] [--cache DIR] [--cache-budget SIZE] [--cache-slot-limit SIZE] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--signing-key FILE] [--channel-key FILE] [--wait SECONDS] [--hint HOST:PORT ...] TARGET
+//! provable gate [--flake DIR] [--state DIR] [--cache DIR] [--rev COMMIT] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--wait SECONDS] [--hint HOST:PORT ...] TARGET
+//! provable admit [--flake DIR] [--state DIR] [--cache DIR] [--cache-budget SIZE] [--cache-slot-limit SIZE] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--signing-key FILE] [--wait SECONDS] [--hint HOST:PORT ...] TARGET
 //! provable deploy want NAME [--repository DIR] --target TARGET --commit COMMIT --path PATH --command PROGRAM [--verify PROGRAM] [--qualified-key FILE] [--qualified-remote REMOTE] [--log FILE] [--timeout SECONDS] [--retry-interval SECONDS]
 //! provable deploy run NAME [--force] [--agent]
 //! provable deploy qualify NAME [--agent]
@@ -56,8 +56,6 @@ use std::path::PathBuf;
 const BINARY_CACHE_VARIABLE: &str = "PROVABLE_BINARY_CACHE";
 /// The variable naming how this machine has each authority: `NAME=FILE`, comma-separated.
 const AUTHORITIES_VARIABLE: &str = "PROVABLE_AUTHORITIES";
-/// The variable naming the SSH secret key that signs the channels `gate` and `admit` move.
-const CHANNEL_KEY_VARIABLE: &str = "PROVABLE_CHANNEL_KEY";
 /// The variable naming the machines this one tells to look when its gate asks for a build
 /// or moves a channel: `host:port`, comma-separated.
 const HINTS_VARIABLE: &str = "PROVABLE_HINTS";
@@ -70,8 +68,8 @@ const USAGE: &str = "usage: provable check [--flake DIR] [--state DIR] [--cache 
        provable shell-hook bash|fish|zsh [--cache DIR] DIR ...
        provable shell [--flake DIR] [--cache DIR] [SHELL] [-- COMMAND ...]
        provable build [--flake DIR] [--state DIR] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--signing-key FILE] [ENTRY ...]
-       provable gate [--flake DIR] [--state DIR] [--cache DIR] [--rev COMMIT] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--channel-key FILE] [--wait SECONDS] [--hint HOST:PORT ...] TARGET
-       provable admit [--flake DIR] [--state DIR] [--cache DIR] [--cache-budget SIZE] [--cache-slot-limit SIZE] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--signing-key FILE] [--channel-key FILE] [--wait SECONDS] [--hint HOST:PORT ...] TARGET
+       provable gate [--flake DIR] [--state DIR] [--cache DIR] [--rev COMMIT] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--wait SECONDS] [--hint HOST:PORT ...] TARGET
+       provable admit [--flake DIR] [--state DIR] [--cache DIR] [--cache-budget SIZE] [--cache-slot-limit SIZE] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--signing-key FILE] [--wait SECONDS] [--hint HOST:PORT ...] TARGET
        provable deploy want NAME [--repository DIR] --target TARGET --commit COMMIT --path PATH --command PROGRAM [--verify PROGRAM] [--qualified-key FILE] [--qualified-remote REMOTE] [--log FILE] [--timeout SECONDS] [--retry-interval SECONDS]
        provable deploy run NAME [--force] [--agent]
        provable deploy qualify NAME [--agent]
@@ -542,7 +540,6 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
     };
     let (mut flake, mut state, mut words, mut rest) = (PathBuf::from("."), None, vec![], vec![]);
     let (mut cache_root, mut budget, mut signing_key, mut rev) = (None, None, None, None);
-    let mut channel_key = None;
     let mut wait = std::time::Duration::ZERO;
     let mut hints: Vec<String> = vec![];
     let (mut format, mut within, mut deferred) = (None, vec![], false);
@@ -571,9 +568,6 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
                 .push(args.next().ok_or("--public-key needs a key, name:base64")?),
             "--authority" if matches!(command.as_str(), "build" | "gate" | "admit") => {
                 given_routes.push(args.next().ok_or("--authority needs NAME=FILE")?)
-            }
-            "--channel-key" if command == "gate" || command == "admit" => {
-                channel_key = Some(PathBuf::from(args.next().ok_or("--channel-key needs a file")?))
             }
             "--rev" if command == "gate" => rev = Some(args.next().ok_or("--rev needs a commit")?),
             "--hint" if matches!(command.as_str(), "gate" | "admit") => {
@@ -651,10 +645,6 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
             .map(str::to_owned)
             .collect();
     }
-    let channel_key = channel_key.or_else(|| {
-        let named = std::env::var_os(CHANNEL_KEY_VARIABLE).filter(|key| !key.is_empty());
-        named.map(PathBuf::from)
-    });
     let cache = match cache_root.or_else(CacheConfig::default_root) {
         Some(root) => CacheConfig {
             root,
@@ -693,7 +683,6 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
                 commit: rev,
                 cache: binary_cache,
                 cache_root: cache.root,
-                channel_key,
                 wait,
                 wait_poll: std::time::Duration::from_secs(5),
                 hints,
@@ -708,7 +697,6 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
                 cache,
                 binary_cache,
                 signing_key,
-                channel_key,
                 wait,
                 hints,
                 interrupted: Default::default(),

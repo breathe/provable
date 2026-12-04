@@ -660,7 +660,7 @@ fn signer_for(to: &Publication, reference: &str) -> Result<Option<(Signer, Strin
         (None, None) if ssh_keys.is_empty() => None,
         (None, None) => {
             return Err(format!(
-                "{reference} is signed (the target's channelKeys) and no key was given: --channel-key FILE, PROVABLE_CHANNEL_KEY, or the target's channelAuthority"
+                "{reference} is signed (the target's channelKeys) and the target names no channelAuthority that this machine has: a key signs a channel by name, through a route"
             ));
         }
         (Some(key), _) => {

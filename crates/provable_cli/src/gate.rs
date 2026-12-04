@@ -35,8 +35,6 @@ pub struct GateOptions {
     pub cache: CacheOverride,
     /// The cache folder, where the roots that hold a channel's offers are.
     pub cache_root: PathBuf,
-    /// The SSH secret key that signs the target's channel, when it moves.
-    pub channel_key: Option<PathBuf>,
     /// How long to wait for a required build of another system that the binary cache
     /// lacks, once the machines that build it have been asked; none: judge at once.
     pub wait: std::time::Duration,
@@ -596,8 +594,7 @@ pub fn gate(nix: &dyn Nix, options: &GateOptions) -> Result<GateReport, String> 
     })
 }
 
-/// The keys a gate signs with, as this machine has them: the key given for this run, or the
-/// authority the target names (a key file, a key its hardware holds, or a sealed key,
+/// The keys a gate signs with, as this machine has them: the authority the target names (a key file, a key its hardware holds, or a sealed key,
 /// unsealed until this value goes), and the co-signer the target names.
 struct Signers {
     key: Option<PathBuf>,
@@ -628,11 +625,11 @@ impl Signers {
 fn signers(options: &GateOptions, target: &crate::nix::Target) -> Result<Signers, String> {
     use provable_trust::Form;
     let routes = &options.cache.routes;
-    let had = match (&options.channel_key, &target.channel_authority) {
-        (None, Some(authority)) => Some(routes.check(authority).map_err(|refusal| {
+    let had = match &target.channel_authority {
+        Some(authority) => Some(routes.check(authority).map_err(|refusal| {
             format!("the channel's authority: {refusal}; name the machine's routes with PROVABLE_AUTHORITIES")
         })?),
-        _ => None,
+        None => None,
     };
     let hardware = match (&had, &routes.helper) {
         (Some(had), Some(helper)) if had.form == Form::Hardware => Some((helper.clone(), had.source.clone())),
@@ -684,7 +681,7 @@ fn signers(options: &GateOptions, target: &crate::nix::Target) -> Result<Signers
         },
     };
     Ok(Signers {
-        key: options.channel_key.clone().or(file),
+        key: file,
         hardware,
         cosign,
         _opened: opened,
