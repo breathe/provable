@@ -4,6 +4,30 @@
     { self }:
     let
       channel = builtins.fromJSON (builtins.readFile ./channel.json);
+      source = channel.source or null;
+      offers = builtins.mapAttrs (system: of: builtins.mapAttrs (offer system) of.offers) channel.systems;
+      # A hash in a URL's query: the characters of base64 that a query reads otherwise.
+      quoted = builtins.replaceStrings [ "+" "/" "=" ] [ "%2B" "%2F" "%3D" ];
+      from =
+        url:
+        let
+          admitted = builtins.getFlake "${url}?ref=${source.ref}&rev=${channel.commit}&narHash=${quoted source.nar_hash}";
+          packages =
+            builtins.mapAttrs (
+              system: _:
+              builtins.mapAttrs (name: _: admitted.packages.${system}.${name}) (source.packages.${system} or { })
+              // (offers.${system} or { })
+            ) (source.packages // offers);
+        in
+        builtins.listToAttrs (
+          map (name: {
+            inherit name;
+            value = admitted.${name};
+          }) source.outputs
+        )
+        // {
+          inherit channel packages;
+        };
       built =
         system: offer:
         let
@@ -41,8 +65,11 @@
         assert made.outPath == offer.path || throw "provable channel: ${name} names ${offer.path}, which its hash does not give";
         made;
     in
-    {
-      inherit channel;
-      packages = builtins.mapAttrs (system: of: builtins.mapAttrs (offer system) of.offers) channel.systems;
-    };
+    if source == null then
+      {
+        inherit channel;
+        packages = offers;
+      }
+    else
+      from source.url // { sourceFrom = from; };
 }
