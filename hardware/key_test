@@ -106,4 +106,34 @@ head -c 40 box > cut; $k open cut 2> /dev/null && { echo "a cut box opened" >&2;
 sed 's/"data":"./"data":"A/' box > changed
 if ! cmp -s box changed; then $k open changed > /dev/null 2>&1 && { echo "a changed box opened" >&2; exit 1; }; fi
 echo nonsense > bad; $k sign bad < message 2> /dev/null && { echo "nonsense signed" >&2; exit 1; }
-echo "$k: signs for ssh-keygen, seals and opens, refuses what it should"
+
+# A post-quantum key, where the program makes one (the Mac's, from macOS 26): the key is had
+# again from its handle, and its signature of the bytes themselves is ML-DSA-65's, which an
+# OpenSSL that knows the algorithm (3.5 or later) verifies with nothing of provable's. With
+# no such OpenSSL on the PATH only the signature's size is checked, and that is said.
+cosigns="makes no ML-DSA key"
+if $k make-key mldsa65 > pq.json 2> /dev/null; then
+  sed -n 's/.*"handle": *"\([^"]*\)".*/\1/p' pq.json | sed 's#\\/#/#g' > pq.handle
+  sed -n 's/.*"public": *"\([^"]*\)".*/\1/p' pq.json | sed 's#\\/#/#g' > pq.public
+  case "$(cat pq.handle)" in mldsa65:*) ;; *) echo "an ML-DSA handle does not say its kind" >&2; exit 1 ;; esac
+  [ "$($k public pq.handle)" = "$(cat pq.public)" ] || { echo "public does not give the ML-DSA key make-key gave" >&2; exit 1; }
+  printf 'provable-channel-v1\nmain\n1\n' > pq.message
+  $k sign pq.handle < pq.message > pq.signature
+  [ "$(wc -c < pq.signature | tr -d ' ')" = 3309 ] || { echo "an ML-DSA-65 signature is 3309 bytes, not $(wc -c < pq.signature)" >&2; exit 1; }
+  if openssl list -signature-algorithms 2> /dev/null | grep -qi 'ml-dsa-65'; then
+    # The key as OpenSSL reads one: the fixed start of an ML-DSA-65 public key, then the key.
+    {
+      printf '308207b2300b0609608648016503040312038207a100' | unhex
+      cut -d' ' -f2 pq.public | base64 -d
+    } > pq.der
+    openssl pkeyutl -verify -pubin -inkey pq.der -keyform DER -rawin -in pq.message -sigfile pq.signature > /dev/null \
+      || { echo "OpenSSL does not verify the ML-DSA signature" >&2; exit 1; }
+    printf 'another message\n' > pq.other
+    openssl pkeyutl -verify -pubin -inkey pq.der -keyform DER -rawin -in pq.other -sigfile pq.signature > /dev/null 2>&1 \
+      && { echo "an ML-DSA signature verified for another message" >&2; exit 1; }
+    cosigns="co-signs with ML-DSA-65 for OpenSSL"
+  else
+    cosigns="makes an ML-DSA-65 signature (not verified: no OpenSSL here knows the algorithm)"
+  fi
+fi
+echo "$k: signs for ssh-keygen, seals and opens, refuses what it should, $cosigns"

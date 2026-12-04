@@ -165,6 +165,9 @@ pub struct Session {
     shell: ShellEnv,
     /// Each tool home the flake declares (`provable.homes`) and its folder.
     homes: Vec<(String, PathBuf)>,
+    /// Each variable the flake says names a path under the caller's home folder
+    /// (`provable.underHome`), and the path from it.
+    under_home: Vec<(String, String)>,
     /// The value of `PROVABLE_SHELL`.
     loaded: String,
 }
@@ -177,6 +180,10 @@ impl Session {
         let mut lines = self.shell.exports();
         for (variable, home) in &self.homes {
             lines.push_str(&format!("export {variable}={}\n", quote(&home.display().to_string())));
+        }
+        // Under the home of whoever evaluates the lines, which is theirs to say.
+        for (variable, under) in &self.under_home {
+            lines.push_str(&format!("export {variable}=\"$HOME\"/{}\n", quote(under)));
         }
         lines.push_str(&format!("export {SHELL_VARIABLE}={}\n", quote(&self.loaded)));
         lines
@@ -201,6 +208,10 @@ impl Session {
         set.push(("NIX_BUILD_TOP".into(), top));
         for (variable, home) in &self.homes {
             set.push((variable.clone(), home.display().to_string()));
+        }
+        let home = caller("HOME").unwrap_or_default();
+        for (variable, under) in &self.under_home {
+            set.push((variable.clone(), format!("{home}/{under}")));
         }
         set.push((SHELL_VARIABLE.into(), self.loaded.clone()));
         set
@@ -232,6 +243,8 @@ struct Remembered {
     loaded: String,
     variables: std::collections::BTreeMap<String, String>,
     homes: Vec<(String, PathBuf)>,
+    #[serde(default)]
+    under_home: Vec<(String, String)>,
 }
 
 /// The session `root` remembers under `key`, while Nix still holds its shell: the store has
@@ -252,6 +265,7 @@ fn remembered(root: &Path, key: &str) -> Option<Session> {
             variables: kept.variables,
         },
         homes: kept.homes,
+        under_home: kept.under_home,
         loaded: kept.loaded,
     })
 }
@@ -264,6 +278,7 @@ fn remember(root: &Path, key: &str, session: &Session) -> Result<(), String> {
         loaded: session.loaded.clone(),
         variables: session.shell.variables.clone(),
         homes: session.homes.clone(),
+        under_home: session.under_home.clone(),
     };
     let file = root.join(SESSION_FILE);
     let new = root.join(format!("{SESSION_FILE}.{}", std::process::id()));
@@ -316,7 +331,8 @@ pub(crate) fn session_keyed(
     // Tool homes: each declared variable names a folder of the session's own, in the shell's
     // root, so a tool reads nothing from the caller's home through it.
     let mut homes = vec![];
-    for variable in nix.homes(flake)? {
+    let declared = nix.homes(flake)?;
+    for variable in declared.homes {
         if !crate::check::settable(&variable) || env.variables.contains_key(&variable) {
             return Err(format!(
                 "provable.homes: {variable:?} cannot be a tool home; a home is an upper-case variable that \
@@ -327,10 +343,34 @@ pub(crate) fn session_keyed(
         fs::create_dir_all(&home).map_err(|e| format!("{}: {e}", home.display()))?;
         homes.push((variable, home));
     }
+    // Paths under the caller's home folder: the flake says the path, the session says the
+    // home, so a shell names a place in whoever's home it is loaded in without a hook.
+    let mut under_home = vec![];
+    for (variable, under) in declared.under_home {
+        let taken = env.variables.contains_key(&variable) || homes.iter().any(|(home, _)| *home == variable);
+        if !crate::check::settable(&variable) || taken {
+            return Err(format!(
+                "provable.underHome: {variable:?} cannot be set; it is an upper-case variable that neither \
+                 provable nor the shell sets, and no tool home"
+            ));
+        }
+        let inside = !under.is_empty()
+            && !under.starts_with('/')
+            && under
+                .split('/')
+                .all(|part| !part.is_empty() && part != "." && part != "..");
+        if !inside || under.chars().any(char::is_control) {
+            return Err(format!(
+                "provable.underHome: {variable} names {under:?}, which is no path under a home folder (relative, with no `.` or `..`)"
+            ));
+        }
+        under_home.push((variable, under));
+    }
     let session = Session {
         loaded: format!("{} {}#{attribute}", shell.path, flake.display()),
         shell: env,
         homes,
+        under_home,
     };
     if let Some(key) = &key {
         remember(&root, key, &session)?;

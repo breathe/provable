@@ -32,6 +32,7 @@ struct FakeNix {
     /// Whether the working tree differs from HEAD.
     dirty: std::cell::Cell<bool>,
     homes: RefCell<Vec<String>>,
+    under_home: RefCell<std::collections::BTreeMap<String, String>>,
     evaluated_at: RefCell<Vec<String>>,
     /// The fake binary cache: the paths it holds, and whether their signatures verify.
     cached: RefCell<std::collections::BTreeSet<String>>,
@@ -65,6 +66,7 @@ impl FakeNix {
             head: Default::default(),
             dirty: Default::default(),
             homes: Default::default(),
+            under_home: Default::default(),
             evaluated_at: Default::default(),
             cached: Default::default(),
             signatures_verify: std::cell::Cell::new(true),
@@ -123,8 +125,11 @@ impl Nix for FakeNix {
         }
         Ok(json)
     }
-    fn homes(&self, _: &Path) -> Result<Vec<String>, String> {
-        Ok(self.homes.borrow().clone())
+    fn homes(&self, _: &Path) -> Result<crate::nix::Sessions, String> {
+        Ok(crate::nix::Sessions {
+            homes: self.homes.borrow().clone(),
+            under_home: self.under_home.borrow().clone(),
+        })
     }
     fn resolve(&self, _: &Path) -> Result<crate::nix::Resolved, String> {
         Ok(crate::nix::Resolved {
@@ -924,6 +929,35 @@ fn shell_env_exports_the_shell_and_run_reproduces_a_check() {
     }
     nix.homes.borrow_mut().clear();
 
+    // A variable may name a path under the home of whoever loads the shell
+    // (`provable.underHome`): the flake says the path, the session's caller the home, so a
+    // shell needs no hook, and names nobody's home, to say "my configuration is there".
+    nix.under_home
+        .borrow_mut()
+        .insert("TOOL_CONFIG".into(), ".config/tool".into());
+    let lines = shell_env(&nix, flake.path(), None, cache.path()).unwrap();
+    assert!(
+        lines.contains("export TOOL_CONFIG=\"$HOME\"/'.config/tool'\n"),
+        "{lines}"
+    );
+    let session = crate::run::session(&nix, flake.path(), None, cache.path()).unwrap();
+    let set = session.resolved(|name| (name == "HOME").then(|| "/home/someone".to_owned()));
+    assert!(
+        set.contains(&("TOOL_CONFIG".to_owned(), "/home/someone/.config/tool".to_owned())),
+        "{set:?}"
+    );
+    // A path that leaves the home folder, or a variable the shell sets, is refused.
+    for (variable, under) in [
+        ("TOOL_CONFIG", "../elsewhere"),
+        ("TOOL_CONFIG", "/etc/tool"),
+        ("GREETING", "x"),
+    ] {
+        *nix.under_home.borrow_mut() = [(variable.to_owned(), under.to_owned())].into();
+        let error = shell_env(&nix, flake.path(), None, cache.path()).unwrap_err();
+        assert!(error.contains("provable.underHome"), "{error}");
+    }
+    nix.under_home.borrow_mut().clear();
+
     // The check's own command, then another one, each in a kept scratch folder.
     let run_cache = tempfile::tempdir().unwrap();
     let mut options = RunOptions {
@@ -1545,8 +1579,8 @@ fn the_reference_names_every_option_variable_and_attribute() {
         .filter_map(|l| l.strip_prefix("| `"))
         .filter_map(|l| l.split('`').next())
         .collect();
-    assert_eq!(rows, ["provable.homes"]);
-    assert!(nix.contains(".provable or {{ }}).homes or [ ]"));
+    assert_eq!(rows, ["provable.homes", "provable.underHome"]);
+    assert!(nix.contains("declared.homes or [ ]") && nix.contains("declared.underHome or {{ }}"));
 }
 
 /// A pass holds nothing in the Nix store: its inputs may be collected, and a later miss still

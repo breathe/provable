@@ -382,6 +382,17 @@ pub struct Outputs {
     pub packages: BTreeMap<String, BTreeMap<String, String>>,
 }
 
+/// What a flake declares for a session.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
+pub struct Sessions {
+    /// Variables that are tool homes: each is given a folder of the session's own.
+    #[serde(default)]
+    pub homes: Vec<String>,
+    /// Variables that name a path under the caller's home folder, each with the path from it.
+    #[serde(default, rename = "underHome")]
+    pub under_home: BTreeMap<String, String>,
+}
+
 /// What a channel's offer is declared as: `"<check>"`, the outputs of a check, or
 /// `{ build = "<entry>"; }`, the output `out` of a build entry.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -422,8 +433,8 @@ pub trait Nix {
     fn delete(&self, path: &str) -> Result<bool, String>;
     /// The hash of the store path `path`'s archive, as Nix writes it (`sha256-…`).
     fn nar_hash(&self, path: &str) -> Result<String, String>;
-    /// The variables `flake` declares as tool homes: `provable.homes`.
-    fn homes(&self, flake: &Path) -> Result<Vec<String>, String>;
+    /// What `flake` declares for a session: `provable.homes` and `provable.underHome`.
+    fn homes(&self, flake: &Path) -> Result<Sessions, String>;
     /// The flake directory as Nix resolves it, and its repository's HEAD.
     fn resolve(&self, flake: &Path) -> Result<Resolved, String>;
     /// The checks the flake at `reference` declares for `system`, sorted by name.
@@ -708,11 +719,11 @@ impl Nix for NixCli {
         Ok(run(nix().args(["hash", "path", "--sri", path]))?.trim().to_owned())
     }
 
-    fn homes(&self, flake: &Path) -> Result<Vec<String>, String> {
+    fn homes(&self, flake: &Path) -> Result<Sessions, String> {
         // By getFlake, as for targets: `<flake>#provable` would find a package named provable.
         let reference = self.resolve(flake)?.reference;
         let expression = format!(
-            "((builtins.getFlake {}).provable or {{ }}).homes or [ ]",
+            "let declared = (builtins.getFlake {}).provable or {{ }}; in {{ homes = declared.homes or [ ]; underHome = declared.underHome or {{ }}; }}",
             nix_string(&reference)
         );
         let json = run_locked(

@@ -434,6 +434,7 @@ not starting with `.`:
 | Attribute | Required | Meaning |
 |---|---|---|
 | `provable.homes` | no | Upper-case variable names that are tool homes, for example `[ "CARGO_HOME" ]`. `provable shell-env` sets each to a folder of its own in the shell's root, so in a session the tool reads nothing from the caller's home through it (a stale `~/.cargo/bin`, a `~/.cargo/config.toml`). Not a variable provable or the shell sets: that is refused. A check needs none: its `HOME` is its scratch folder. |
+| `provable.underHome` | no | Variables that name a path under the home folder of whoever loads the shell: an attribute set from an upper-case variable name to a path from that folder, for example `{ TOOL_CONFIG = ".config/tool"; }`. `provable shell-env` sets each to that path under the caller's `HOME`, so a shell says where a tool's own configuration is without a hook (which is refused) and without writing anyone's home folder into the flake. The path is relative, with no `.` or `..`; the variable is not one provable or the shell sets, nor a tool home. Nothing is created there. A check has none: its `HOME` is its scratch folder. |
 
 ## Files
 

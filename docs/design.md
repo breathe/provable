@@ -377,6 +377,14 @@ of its own in the shell's root, so the session's tool sees nothing of the caller
 develop` cannot do this (it is Nix's command, and a shell hook is refused), so it stays
 the unprotected convenience. Not built yet: these folders count toward no budget.
 
+The other way round, a shell may need to name a place in the caller's home: where a tool
+keeps a configuration that is the person's, not the session's. Nix cannot say "the home of
+whoever loads this", and a hook that works it out is refused. So a flake names such
+variables with the path from the home folder (`provable.underHome = { TOOL_CONFIG =
+".config/tool"; };`) and `shell-env` sets each under the caller's `HOME`: the flake says the
+path, the session says the home, and a repository that several people clone writes no
+one's home folder down.
+
 `provable shell [--flake DIR] [--cache DIR] [SHELL] [-- COMMAND ...]` starts the caller's
 own shell, or a command, with exactly what `shell-env` prints, over the caller's
 environment: one rule builds the check's environment, an agent's session and a person's
