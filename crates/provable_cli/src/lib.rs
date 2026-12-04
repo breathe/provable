@@ -9,11 +9,13 @@ pub mod check;
 pub mod confine;
 pub mod deploy;
 pub mod gate;
+pub mod hook;
 pub mod nix;
 pub mod roots;
 pub mod run;
 pub mod scratch;
 pub mod shell;
+pub mod tree;
 
 #[cfg(test)]
 mod tests;

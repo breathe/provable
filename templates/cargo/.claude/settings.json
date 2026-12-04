@@ -25,7 +25,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "cd \"$CLAUDE_PROJECT_DIR\" && nix --extra-experimental-features 'nix-command flakes' run --inputs-from . provable#provable -- shell-env >> \"$CLAUDE_ENV_FILE\" || echo 'provable: the development shell could not be loaded; commands run without it' >&2"
+            "command": "cd \"$CLAUDE_PROJECT_DIR\" && nix --extra-experimental-features 'nix-command flakes' run --inputs-from . provable#provable -- shell-env --deferred > \"$CLAUDE_ENV_FILE.new\" && mv \"$CLAUDE_ENV_FILE.new\" \"$CLAUDE_ENV_FILE\" || { rm -f \"$CLAUDE_ENV_FILE.new\"; echo 'provable: the line that loads the development shell could not be written; commands load it as before, if they did' >&2; }"
           }
         ]
       }

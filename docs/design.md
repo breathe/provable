@@ -40,7 +40,7 @@ only once it exists and is tested.
 | `provable-verdict` | Keys, the verdict store, targets, the gate, explain. | Keys, passes, explain; targets and the gate are in `provable-cli` (`provable gate`) |
 | `provable-build` | Catalogue entries built at a commit, pushed to a binary cache and read back; build records; locks. | First slice, in `provable-cli` (`provable build`): entries, revision check, local cache, read-back, lock |
 | `provable-promote` | `land`, `check`, `deploy`, `qualify`, `publish`; switching through a plugin. | Planned. A first, machine-local slice of `deploy` and `qualify` exists: `provable deploy want/run/qualify/status/wait` (see A target's channel, Deployed and Qualified) |
-| `provable-cli` | The one `provable` binary. | `check`, `run`, `shell-env`, `shell`, `build`, `gate` |
+| `provable-cli` | The one `provable` binary. | `check`, `run`, `shell-env`, `shell`, `shell-hook`, `build`, `gate` |
 
 Later, designed for now so they need no record changes:
 - `provable-graph`: steps as a dependency graph with a parallelism bound. Until it has a
@@ -280,7 +280,7 @@ one, in exactly the check's environment and a fresh copy of its inputs, with the
 attached. It records nothing, keeps the scratch folder and prints its path. This is how a
 person reproduces a check that fails as a check and passes for them.
 
-`provable shell-env [--flake DIR] [--cache DIR] [SHELL]` prints a development shell's variables as
+`provable shell-env [--flake DIR] [--cache DIR] [SHELL]` (its other options are below) prints a development shell's variables as
 `export` lines, by the same rule, with `PATH` put before the caller's: an agent's session
 loads the shell this way, without `nix develop`. `SHELL` is an attribute of the flake,
 `devShells.<system>.default` by default. It also exports `PROVABLE_SHELL` (the shell's
@@ -301,9 +301,43 @@ the unprotected convenience. Not built yet: these folders count toward no budget
 `provable shell [--flake DIR] [--cache DIR] [SHELL] [-- COMMAND ...]` starts the caller's
 own shell, or a command, with exactly what `shell-env` prints, over the caller's
 environment: one rule builds the check's environment, an agent's session and a person's
-shell, so "works in my shell, fails as a check" has fewer causes. Not built yet: loading
-it on entering a directory and reloading when the flake changes (what direnv does); until
-then an `.envrc` may evaluate `shell-env`'s output.
+shell, so "works in my shell, fails as a check" has fewer causes.
+
+**A session has the shell its project has now.** A shell loaded once is right until the
+flake, its lock or anything else the shell is made from changes, and then every command
+runs in the wrong one without saying so. So the shell is loaded again whenever it may have
+changed, which needs the answer "has it?" to cost far less than loading it:
+
+- *One evaluation for each state of the tracked files.* Nix evaluates a flake in a Git
+  repository from its tracked files as they are in the working tree. `shell-env` digests
+  what Git says of them (the commit, each tracked file that differs from it, that file's
+  size and time of change) into a key, and the shell's root remembers the session it
+  evaluated under that key. The same key is the same files, so the same shell: the session
+  is read from the root. Another key says only "evaluate again", and the answer is usually
+  the same shell. On provable's own repository a remembered session takes 13 ms (one `git
+  status`, one file) against 0.9 s evaluated; asking Nix its system, when no shell attribute
+  is given, adds 35 ms. The key holds every tracked file because nothing says which ones a
+  shell reads: an edit to a source file costs the next command one evaluation.
+- *A person's shell* evaluates, once, what `provable shell-hook bash|fish|zsh DIR ...`
+  prints. Before each prompt it then asks `provable shell-env --within DIR`, which prints
+  nothing while the session has the shell of the project it is in, and otherwise the lines
+  that load it, load the changed one, or put back what was there before on leaving. What
+  was there before travels in `PROVABLE_SHELL_BEFORE`, so a changed shell is loaded over
+  the session's own environment and not over the old shell (a `PATH` holds one shell
+  however often it changed), and a shell started from the session can unload it too. Only
+  projects in a folder the person named are loaded, since a shell's programs run in place
+  of their own. A shell that cannot be loaded leaves the session as it is and says why once.
+- *An agent's session* keeps one line where its harness keeps what runs before every
+  command: what `provable shell-env --deferred` prints, which calls `shell-env` then. Each
+  command gets the shell the project has at that moment, and a failure to load it is on
+  that command's standard error. The line never grows, where the variables themselves,
+  appended by a hook that ran again, once made a command line too long to start (case 14
+  in [time_to_explain.md](time_to_explain.md)).
+
+Not built: a shell loaded another way (`provable shell`, or inherited without
+`PROVABLE_SHELL_BEFORE`) is not reloaded, only warned about by `check` and `run`; harnesses
+other than one that evaluates a file before each command; and a key narrower than every
+tracked file.
 
 [docs/reference.md](reference.md) catalogues every option, environment variable, flake
 attribute and file. provable sets and reads as few variables as it can and has no
@@ -1269,7 +1303,10 @@ by any check's step once 7 days old; the step records what it removed and what i
 (`output.scratch`).
 Nix store roots are folders under `<cache>/roots/`, each with a `used` time:
 - `provable shell-env` holds the shell it prints as a Nix profile, one per flake and shell
-  attribute; a newer shell replaces the older generation.
+  attribute; a newer shell replaces the older generation. The same root folder holds the
+  session it remembers (one file, replaced by each evaluation), the key of a failed load,
+  and for a deferred line the `provable` it names (one link, replaced by a newer one); all
+  go with the folder.
 - A check holds its shell the same way. A pass holds none of its inputs: explain reads
   its manifest. A reused check marks its root used.
 - A check that declares outputs holds the latest ones in a root folder of its own, named

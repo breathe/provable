@@ -31,6 +31,7 @@ longer be got wrong, say how and keep it as a record of why.
 | 11 | 2026-11-26 | The first run of provable's own `tests` under the sandbox that confines a check's writes: two real-Nix tests failed, "creating temporary file '/tmp/nix-anonymous.…': Operation not permitted" | under a minute | The denied write named its path, in the step's log. Nix on macOS leaves a `TMPDIR` under `/var/folders/` for `/tmp`, so those tests had always written outside their check's folders and nothing had said so | The scratch folder's path is resolved (`/private/var/folders/…`), which Nix keeps to (S2, S6) |
 | 12 | 2026-11-27 | `a_daemon_that_calls_setsid_is_followed_and_stopped` failed twice in about eight runs: "strays: false, outside: []" | about 3 minutes | The assertion printed the whole supervision, which showed the daemon was never seen; `follow_macos` names that race (a process that forks and exits before it is watched), and the test's starters exited at once, so it held only when the supervisor won | The starters stay 0.3 s after their fork, as the test's own description said (S2) |
 | 13 | 2026-12-02 | The first `provable build` against an S3-compatible object store: the entry `Failed` in 0.1 s, "the binary cache … could not be asked" (`cache_unreadable`), with a good credential | under a minute, by another session reading the step record | The record held the whole `nix` call (what was removed from its environment, the one credentials file, every argument) and Nix's own words, "error: path … is not valid", so it was plain that the cache had been asked and had answered "I lack it" by failing, where a folder answers `null` and succeeds. Nothing had to be run again to see it | `cache_missing` reads that failure as lacking and asks each path alone; the gate's reason for a lacking path names the authority, since a store that refuses a key says the same words |
+| 14 | 2026-12-03 | In a long agent session every command stopped starting, first the sandboxed ones: the command line was past the operating system's limit | under a minute once asked why, after several minutes of commands failing with no cause given | Nothing of provable's failed, so nothing was recorded; the cause was in a file of the harness's, which held about a dozen copies of the shell's variables (1,485 lines against 60). The session hook appended `provable shell-env`'s output and was assumed to run once a session; it runs again after each compaction, and nobody had counted | The hook writes one line, `provable shell-env --deferred`, replacing what was there; the shell is loaded by each command, in 13 ms while the project's files are the same (S4) |
 
 ## Strategies
 
@@ -52,7 +53,7 @@ explanation from reading code is a guess until it is measured. Count what arrive
 paths, bytes) rather than assume it; probe the tool's behaviour in isolation before code
 depends on it; and measure where the claim will hold (under `provable check`, not only
 under the bare tool), since the caller's caches and settings are not the check's. (Cases 6,
-7, 9.)
+7, 9, 14.)
 
 **S5. Do what the reference tool does, and say so.** Where provable stands in for a step a
 person would run by hand (`nix develop`, `nix build`), it follows that tool's behaviour,

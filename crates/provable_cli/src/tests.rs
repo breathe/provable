@@ -1410,6 +1410,7 @@ fn the_reference_names_every_option_variable_and_attribute() {
         include_str!("check.rs"),
         include_str!("run.rs"),
         include_str!("shell.rs"),
+        include_str!("hook.rs"),
         include_str!("cache.rs"),
         include_str!("nix.rs"),
         include_str!("deploy.rs"),
@@ -8510,4 +8511,307 @@ fn a_deployment_converges_records_changes_and_waits_for_a_commit() {
         kept.len() <= 500 && kept.starts_with("line ") && kept.ends_with("line 0199\n"),
         "{kept}"
     );
+}
+
+/// A Git repository at `dir` with one commit of what is there.
+fn committed(dir: &Path) {
+    let identity = ["-c", "user.name=test", "-c", "user.email=test@example.invalid"];
+    run_in(dir, "git", &["init", "-q", "-b", "main"]);
+    run_in(dir, "git", &["add", "-A"]);
+    run_in(dir, "git", &[&identity[..], &["commit", "-q", "-m", "first"]].concat());
+}
+
+/// A flake's key is the same while its tracked files are, and another when one changes, is
+/// committed or is staged; a file Git does not track, which Nix does not read, changes
+/// nothing. A flake in no repository has no key.
+#[test]
+fn a_tree_key_follows_the_tracked_files() {
+    use crate::tree::key;
+    let plain = tempfile::tempdir().unwrap();
+    assert_eq!(key(plain.path()), None);
+
+    let repo = tempfile::tempdir().unwrap();
+    fs::create_dir(repo.path().join("sub dir")).unwrap();
+    fs::write(repo.path().join("flake.nix"), "{ }").unwrap();
+    fs::write(repo.path().join("sub dir/a file"), "one").unwrap();
+    committed(repo.path());
+    let first = key(repo.path()).unwrap();
+    assert_eq!(key(repo.path()).unwrap(), first);
+    // From a folder inside the repository it is the same repository's.
+    assert_eq!(key(&repo.path().join("sub dir")).unwrap(), first);
+    fs::write(repo.path().join("untracked"), "x").unwrap();
+    assert_eq!(key(repo.path()).unwrap(), first);
+
+    fs::write(repo.path().join("sub dir/a file"), "two").unwrap();
+    let changed = key(repo.path()).unwrap();
+    assert_ne!(changed, first);
+    // Changed again, to another size: Git's line for the file is the same, the file is not.
+    fs::write(repo.path().join("sub dir/a file"), "three").unwrap();
+    let again = key(repo.path()).unwrap();
+    assert_ne!(again, changed);
+    run_in(repo.path(), "git", &["add", "untracked"]);
+    let staged = key(repo.path()).unwrap();
+    assert_ne!(staged, again);
+    let identity = ["-c", "user.name=test", "-c", "user.email=test@example.invalid"];
+    run_in(
+        repo.path(),
+        "git",
+        &[&identity[..], &["commit", "-q", "-a", "-m", "second"]].concat(),
+    );
+    let second = key(repo.path()).unwrap();
+    assert!(![&first, &changed, &again, &staged].contains(&&second));
+}
+
+/// A flake in a Git repository with a fake shell `shell.drv` of these variables, and the
+/// fake Nix that has it.
+fn project_with_shell(store: &Path, flake: &Path, variables: &[(&str, &str)]) -> (FakeNix, ShellRef) {
+    fs::write(flake.join("flake.nix"), "{ }").unwrap();
+    committed(flake);
+    let shell = ShellRef {
+        path: store.join("shell").to_str().unwrap().into(),
+        drv: "shell.drv".into(),
+    };
+    let nix = FakeNix::new(store, vec![]);
+    nix.dev_envs
+        .borrow_mut()
+        .insert("shell.drv".into(), dev_env(variables, ""));
+    nix.shells
+        .borrow_mut()
+        .insert("devShells.test-system.default".into(), shell.clone());
+    (nix, shell)
+}
+
+/// A session is evaluated once for each state of its project's tracked files: while they are
+/// the same it is read from the shell's root and Nix is not asked for the shell, and a
+/// changed file evaluates again. Without the root's hold on the shell nothing is remembered.
+#[test]
+fn a_session_is_remembered_until_a_tracked_file_changes() {
+    let store = tempfile::tempdir().unwrap();
+    let flake = tempfile::tempdir().unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    let (nix, shell) = project_with_shell(store.path(), flake.path(), &[("PATH", "/shell/bin"), ("A", "1")]);
+    *nix.homes.borrow_mut() = vec!["TOOL_HOME".into()];
+    let first = shell_env(&nix, flake.path(), None, cache.path()).unwrap();
+    assert!(
+        first.contains("export A='1'\n") && first.contains("/homes/TOOL_HOME'\n"),
+        "{first}"
+    );
+
+    // Nix now has another shell there, and is not asked: the files are the same.
+    let other = ShellRef {
+        path: store.path().join("other").to_str().unwrap().into(),
+        drv: "other.drv".into(),
+    };
+    nix.dev_envs
+        .borrow_mut()
+        .insert("other.drv".into(), dev_env(&[("PATH", "/other/bin"), ("A", "2")], ""));
+    nix.shells
+        .borrow_mut()
+        .insert("devShells.test-system.default".into(), other.clone());
+    assert_eq!(shell_env(&nix, flake.path(), None, cache.path()).unwrap(), first);
+
+    fs::write(flake.path().join("flake.nix"), "{ a = 1; }").unwrap();
+    let second = shell_env(&nix, flake.path(), None, cache.path()).unwrap();
+    assert!(second.contains("export A='2'\n"), "{second}");
+    assert!(
+        second.contains(&format!("export PROVABLE_SHELL='{} ", other.path)),
+        "{second}"
+    );
+
+    // The root no longer holds the shell: what it remembers is not used.
+    nix.shells
+        .borrow_mut()
+        .insert("devShells.test-system.default".into(), shell.clone());
+    let flake_path = flake.path().canonicalize().unwrap();
+    let root = crate::roots::shell_root(cache.path(), &flake_path, "devShells.test-system.default");
+    fs::remove_file(root.join(crate::roots::SHELL_PROFILE)).unwrap();
+    assert!(
+        shell_env(&nix, flake.path(), None, cache.path())
+            .unwrap()
+            .contains("export A='1'\n")
+    );
+}
+
+/// Before each prompt a session gets the shell of the project it is in: loaded on entering,
+/// nothing while it is current, loaded again over what was there before when the project's
+/// shell changes, and taken away on leaving. A project in no named folder, and a shell
+/// loaded another way, are left alone. A shell that cannot be loaded is said once.
+#[test]
+fn a_prompt_loads_reloads_and_unloads_a_projects_shell() {
+    use crate::hook::{BEFORE_VARIABLE, Format, Prompt, prompt};
+    use std::collections::BTreeMap;
+    let store = tempfile::tempdir().unwrap();
+    let flake = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    let (nix, shell) = project_with_shell(store.path(), flake.path(), &[("PATH", "/shell/bin"), ("A", "it's")]);
+    let flake_path = flake.path().canonicalize().unwrap();
+    fs::create_dir(flake_path.join("deep")).unwrap();
+    let within = [flake_path.clone()];
+    // A session's variables, changed by evaluating what a prompt prints (POSIX lines).
+    let session: RefCell<BTreeMap<String, String>> = RefCell::new(BTreeMap::from([
+        ("PATH".into(), "/usr/bin".into()),
+        ("A".into(), "mine".into()),
+        ("TMPDIR".into(), "/tmp/t".into()),
+    ]));
+    let at = |directory: &Path, within: &[PathBuf], format: Format| {
+        prompt(&nix, directory, within, None, cache.path(), format, &|name| {
+            session.borrow().get(name).cloned()
+        })
+    };
+    let evaluate = |lines: &str| {
+        for line in lines.lines() {
+            let mut session = session.borrow_mut();
+            if let Some(name) = line.strip_prefix("unset ") {
+                session.remove(name);
+            } else {
+                let (name, value) = line.strip_prefix("export ").unwrap().split_once('=').unwrap();
+                let value = value.strip_prefix('\'').unwrap().strip_suffix('\'').unwrap();
+                session.insert(name.into(), value.replace(r"'\''", "'"));
+            }
+        }
+    };
+    let loaded = format!("{} {}#devShells.test-system.default", shell.path, flake_path.display());
+
+    // Not in a named folder: nothing, whatever is there.
+    assert_eq!(
+        at(&flake_path, &[outside.path().into()], Format::Posix),
+        Prompt::default()
+    );
+    assert_eq!(at(outside.path(), &within, Format::Posix), Prompt::default());
+
+    // Entering, from a folder inside the project.
+    let entered = at(&flake_path.join("deep"), &within, Format::Posix);
+    assert!(
+        entered.said.as_ref().unwrap().contains("loaded the shell of"),
+        "{entered:?}"
+    );
+    evaluate(&entered.evaluate);
+    assert_eq!(session.borrow()["PATH"], "/shell/bin:/usr/bin");
+    assert_eq!(session.borrow()["A"], "it's");
+    assert_eq!(session.borrow()["NIX_BUILD_TOP"], "/tmp/t");
+    assert_eq!(session.borrow()["PROVABLE_SHELL"], loaded);
+    let before: BTreeMap<String, Option<String>> = serde_json::from_str(&session.borrow()[BEFORE_VARIABLE]).unwrap();
+    assert_eq!(before["A"], Some("mine".into()));
+    assert_eq!(before["PROVABLE_SHELL"], None);
+    // Current: nothing, and the same for fish.
+    assert_eq!(at(&flake_path, &within, Format::Posix), Prompt::default());
+    assert_eq!(at(&flake_path, &within, Format::Fish), Prompt::default());
+
+    // The project's shell changes: the new one is loaded over what was there before the old,
+    // so PATH holds one shell, and a variable only the old shell set is gone.
+    let other = ShellRef {
+        path: store.path().join("other").to_str().unwrap().into(),
+        drv: "other.drv".into(),
+    };
+    nix.dev_envs
+        .borrow_mut()
+        .insert("other.drv".into(), dev_env(&[("PATH", "/other/bin"), ("B", "2")], ""));
+    nix.shells
+        .borrow_mut()
+        .insert("devShells.test-system.default".into(), other.clone());
+    assert_eq!(
+        at(&flake_path, &within, Format::Posix),
+        Prompt::default(),
+        "the files are the same"
+    );
+    fs::write(flake_path.join("flake.nix"), "{ a = 1; }").unwrap();
+    let changed = at(&flake_path, &within, Format::Posix);
+    assert!(
+        changed.said.as_ref().unwrap().contains("changed, loaded again"),
+        "{changed:?}"
+    );
+    evaluate(&changed.evaluate);
+    assert_eq!(session.borrow()["PATH"], "/other/bin:/usr/bin");
+    assert_eq!(session.borrow()["A"], "mine");
+    assert_eq!(session.borrow()["B"], "2");
+    assert!(session.borrow()["PROVABLE_SHELL"].starts_with(&other.path));
+
+    // In fish's words the same change would read so.
+    let fish = {
+        let was = session.borrow().clone();
+        *session.borrow_mut() = BTreeMap::from([("PATH".into(), "/usr/bin".into())]);
+        let fish = at(&flake_path, &within, Format::Fish).evaluate;
+        *session.borrow_mut() = was;
+        fish
+    };
+    assert!(fish.contains("set -gx --path PATH '/other/bin:/usr/bin'\n"), "{fish}");
+    assert!(fish.contains("set -gx B '2'\n"), "{fish}");
+
+    // A shell that cannot be loaded leaves the session as it is, and is said once for each
+    // state of the files.
+    nix.shells.borrow_mut().clear();
+    fs::write(flake_path.join("flake.nix"), "{ a = 2; }").unwrap();
+    let failed = at(&flake_path, &within, Format::Posix);
+    assert_eq!(failed.evaluate, "");
+    assert!(
+        failed.said.as_ref().unwrap().contains("could not be loaded: no shell"),
+        "{failed:?}"
+    );
+    assert_eq!(at(&flake_path, &within, Format::Posix), Prompt::default());
+    fs::write(flake_path.join("flake.nix"), "{ a = 33; }").unwrap();
+    assert!(at(&flake_path, &within, Format::Posix).said.is_some());
+    assert!(session.borrow()["PROVABLE_SHELL"].starts_with(&other.path));
+
+    // Leaving: everything is as it was before any shell.
+    let left = at(outside.path(), &within, Format::Posix);
+    assert!(left.said.as_ref().unwrap().contains("unloaded"), "{left:?}");
+    evaluate(&left.evaluate);
+    assert_eq!(
+        *session.borrow(),
+        BTreeMap::from([
+            ("PATH".into(), "/usr/bin".into()),
+            ("A".into(), "mine".into()),
+            ("TMPDIR".into(), "/tmp/t".into()),
+        ])
+    );
+
+    // A shell loaded another way has no record of what was before it: it is left alone,
+    // inside the project and outside.
+    session
+        .borrow_mut()
+        .insert("PROVABLE_SHELL".into(), "/nix/store/x /elsewhere#shell".into());
+    assert_eq!(at(&flake_path, &within, Format::Posix), Prompt::default());
+    assert_eq!(at(outside.path(), &within, Format::Posix), Prompt::default());
+}
+
+/// The lines `provable shell-hook` and `provable shell-env --deferred` print name the command
+/// and every folder as one quoted word each.
+#[test]
+fn a_hook_and_a_deferred_line_name_the_command_and_folders() {
+    use crate::hook::{Shell, deferred, script};
+    let provable = Path::new("/opt/pro vable");
+    let within = [PathBuf::from("/work/it's")];
+    let fish = script(Shell::Fish, provable, &within, "devShells.s.default", Path::new("/c"));
+    assert_eq!(
+        fish,
+        "function __provable_shell --on-event fish_prompt\n    '/opt/pro vable' shell-env --format fish \
+         --cache '/c' --within '/work/it\\'s' 'devShells.s.default' | source\nend\n"
+    );
+    let call = "'/opt/pro vable' shell-env --format posix --cache '/c' --within '/work/it'\\''s' 'devShells.s.default'";
+    let zsh = script(Shell::Zsh, provable, &within, "devShells.s.default", Path::new("/c"));
+    assert!(zsh.contains(&format!("eval \"$({call})\"")) && zsh.contains("add-zsh-hook precmd __provable_shell\n"));
+    let bash = script(Shell::Bash, provable, &within, "devShells.s.default", Path::new("/c"));
+    assert!(bash.contains(&format!("eval \"$({call})\"")) && bash.contains("PROMPT_COMMAND=\"__provable_shell"));
+
+    // The deferred line; a provable in the store is held in the shell's root.
+    let store = tempfile::tempdir().unwrap();
+    let flake = tempfile::tempdir().unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    let nix = FakeNix::new(store.path(), vec![]);
+    let package = store.path().join("abc-provable");
+    fs::create_dir_all(package.join("bin")).unwrap();
+    let line = deferred(&nix, &package.join("bin/provable"), flake.path(), None, cache.path()).unwrap();
+    let flake_path = flake.path().canonicalize().unwrap();
+    assert_eq!(
+        line,
+        format!(
+            "eval \"$('{}' shell-env --flake '{}' --cache '{}' 'devShells.test-system.default')\"\n",
+            package.join("bin/provable").display(),
+            flake_path.display(),
+            cache.path().display()
+        )
+    );
+    let root = crate::roots::shell_root(cache.path(), &flake_path, "devShells.test-system.default");
+    assert_eq!(fs::read_link(root.join(crate::hook::COMMAND_LINK)).unwrap(), package);
 }

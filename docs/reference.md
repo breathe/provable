@@ -55,7 +55,7 @@ check that does not declare it is refused. `--flake`, `--state` and `--cache` ar
 `check`. Exit status: 0, or 2 when a check could not be run, ended with a failure, or
 generated no file, in which case nothing of it is written.
 
-### `provable shell-env [--flake DIR] [--cache DIR] [SHELL]`
+### `provable shell-env [--flake DIR] [--cache DIR] [--format FORMAT] [--within DIR ...] [--deferred] [SHELL]`
 
 Prints a development shell's variables as POSIX `export` lines, by the rule a check's
 environment uses, with `PATH` put before the caller's, then `NIX_BUILD_TOP` (the session's own,
@@ -66,6 +66,29 @@ holds the shell's environment by a garbage-collection root under `--cache` (as f
 `check`); when the root cannot be made it prints nothing and fails, naming the root folder. Exit
 status: 0, or 2 when the shell cannot be evaluated, has a `shellHook`, or cannot be held by its
 root.
+
+A flake in a Git repository is evaluated once for each state of its tracked files. The
+shell's root remembers the session (`session.json`) with a key of what Git says of those
+files: the commit, each tracked file that differs from it, and that file's size and time of
+change. While the key is the same the session is read from the root and Nix is asked only its
+system, or nothing when `SHELL` is given; a changed, staged or committed file evaluates again.
+A flake in no repository is evaluated every time.
+
+| Option | Meaning |
+|---|---|
+| `--format FORMAT` | `posix` or `fish`: the lines' language. With it every value is written out over the caller's environment (`PATH` with the caller's after it), as `export NAME='value'` or `set -gx NAME 'value'`. |
+| `--within DIR` | A prompt: print what the caller's shell evaluates to have the shell of the project it is in, when that project is in a `DIR` (repeatable). The project is the nearest folder at or above the current directory holding a `flake.nix`; `--flake` is not read. Nothing is printed while the session has that project's shell as it is now. Otherwise the lines load it, load it again over what was there before when it changed, or put back what was there before on leaving the project; one line on standard error says which. A shell loaded another way (no `PROVABLE_SHELL_BEFORE`) is left alone. A shell that cannot be loaded leaves the session as it is and is said once for each state of the project's files. Always exits 0. |
+| `--deferred` | Print one line for a POSIX shell, `eval "$(<provable> shell-env --flake <DIR> --cache <DIR> <SHELL>)"`, with each written out. A harness that evaluates a file before every command keeps this line there: each command then gets the shell the project has at that moment, and the file does not grow. A `provable` in the Nix store is first held by the shell's root. Takes neither `--format` nor `--within`. |
+
+### `provable shell-hook bash|fish|zsh [--cache DIR] DIR ...`
+
+Prints lines for a person's shell to evaluate once, in its startup file: `provable shell-hook
+fish ~/work | source`, or `eval "$(provable shell-hook zsh ~/work)"`. They make the shell
+evaluate `provable shell-env --within DIR ...` before each prompt, with this `provable`, the
+cache folder and the default shell attribute written out, so a prompt starts one program and
+one `git status`. A project outside every `DIR` is never loaded: a shell's programs run in
+place of the person's own, so the folders are named by the person. Exit status: 0, or 2 when
+a `DIR` does not exist or Nix cannot say its system.
 
 ### `provable shell [--flake DIR] [--cache DIR] [SHELL] [-- COMMAND ...]`
 
@@ -249,6 +272,7 @@ environment.
 | Variable | Meaning |
 |---|---|
 | `PROVABLE_SHELL` | The shell this session loaded, as `provable shell-env` wrote it: `<store path> <flake directory>#<attribute>`. `check` and `run` warn when that attribute now evaluates to another path. Unset or malformed: no warning. |
+| `PROVABLE_SHELL_BEFORE` | What the session had before `provable shell-env --within` loaded a shell into it: a JSON object of each variable the shell set and the value it had, `null` for none. A prompt puts these back on leaving the project or before loading a changed shell, and replaces or removes only a shell that has it. It is a variable so that a shell started from the session can do the same; `--within` sets it and nothing else does. |
 | `PROVABLE_BINARY_CACHE` | This machine's binary cache for `build` and `gate` when `--binary-cache` is not given: a Nix store URL, over the flake's `provable.binaryCache.url`. It may carry the signing key as Nix store URLs do, `file:///path/to/cache?secret-key=/path/to/key.sec`: that key signs what `build` pushes, and its public key (derived by Nix) is one to read back with. The key's path is never recorded. Unset or empty: none. |
 | `PROVABLE_CHANNEL_KEY` | The SSH secret key that signs the channels `gate` and `admit` move, when `--channel-key` is not given. A key belongs to a machine, so no flake attribute names it. Unset or empty: none. |
 | `XDG_CACHE_HOME` | The cache folder's parent, when set and not empty. |
@@ -358,7 +382,7 @@ not starting with `.`:
 | `<state>/locks/<commit>/<system>.json` | `build`, `gate` | The lock (`provable.lock.v1`): for one commit and system, each entry's derivation and output paths, the source's store path and the binary cache. Created once; the same lock again is confirmed. |
 | `<state>/.gitignore` | `check`, `build`, `gate` | `*`, so the state folder is never source. |
 | `<cache>/<slot>-<shell hash>-<flake hash>/` | `check`, `run` | A slot, one per slot name, shell and checkout (the flake's folder): `lock`, `used` (last use), `checkout` (the flake's folder), `tree/` (the kept inputs) and `cache/<VARIABLE>/`. Removed whole when its checkout's folder no longer exists, when unused for 7 days, or by the budget; its `tree/` and `cache/` emptied when it holds more than its limit. Each is recorded in the step's `output.cache`. |
-| `<cache>/roots/shell-<hash>/` | `shell-env` | Holds a development shell's environment from Nix's garbage collection: `shell` (a Nix profile) and its one generation `shell-<n>-link`, which Nix registers as a root, and `homes/<VARIABLE>/`, the session's tool homes (`provable.homes`). `<hash>` names the flake's absolute path and the shell attribute. `used` is its last use. |
+| `<cache>/roots/shell-<hash>/` | `shell-env` | Holds a development shell's environment from Nix's garbage collection: `shell` (a Nix profile) and its one generation `shell-<n>-link`, which Nix registers as a root, and `homes/<VARIABLE>/`, the session's tool homes (`provable.homes`). `session.json` is the session last evaluated and the key of the tracked files it was evaluated from, replaced by each evaluation; `failed` is the key of the files a prompt last failed to load the shell from; `provable` holds the command a `--deferred` line names. `<hash>` names the flake's absolute path and the shell attribute. `used` is its last use. |
 | `<cache>/roots/check-<check>-<hash>/` | `check`, `run` | Holds a check's shell the same way (`shell`). `<hash>` names the flake's absolute path. |
 | `<cache>/roots/outputs-<check>-<flake hash>/` | `check` | Holds the latest outputs of one check of one flake, or of one member of a family (`outputs`, a link Nix registers as a root). A pass or a hit points it at that pass's outputs; the outputs it held before are deleted from the store (`nix store delete`), unless another root holds them. When the store no longer has a pass's outputs, the pass still stands; the check runs to make them (`output.reuse.outcome` is `outputs_gone`) only when a check that consumes them may run or the check is named on the command line. |
 | `<cache>/roots/lock-<system>-<hash>/` | `build` | Holds the newest lock's outputs (`lock-<commit>`, `lock-<commit>-1`, …); a later commit's lock replaces them. `<hash>` names the flake's absolute path. |
@@ -378,7 +402,7 @@ check` on Linux on every push and keeps `.provable/` as the run's artifact; prov
 read it.
 
 Files a repository may hold for agents, not read by provable: `.claude/settings.json`, whose
-session hook runs `provable shell-env` and whose sandbox allows `~/.cache/nix` and
+session hook writes the line `provable shell-env --deferred` prints, so every command loads the shell the project has then, and whose sandbox allows `~/.cache/nix` and
 `~/.cache/provable`, which holds the session's tool homes.
 
 ### The routes file

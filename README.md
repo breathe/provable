@@ -139,6 +139,14 @@ homes (`provable.homes = [ "CARGO_HOME" ];`): `shell-env` points each at a folde
 own, so a session's Cargo reads nothing from `~/.cargo`. `provable shell` starts your own
 shell, or a command, with the same variables. `nix develop` does none of this.
 
+A session keeps the shell its project has now. `provable shell-hook fish ~/work | source`
+(or `eval "$(provable shell-hook zsh ~/work)"`, or `bash`) in your shell's startup file
+loads a project's shell when you enter a project under `~/work`, loads it again when the
+flake changes it, and puts your own environment back when you leave. A flake in a Git
+repository is evaluated once for each state of its tracked files, so a prompt costs one
+`git status`. An agent's harness keeps the one line `provable shell-env --deferred` prints,
+which loads the shell before each command.
+
 ## provable build
 
 A flake declares what may be built and pushed, and where:

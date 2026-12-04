@@ -5,6 +5,7 @@
 use crate::check::{Prepared, prepare};
 use crate::nix::{Nix, ShellRef};
 use crate::shell::{ShellEnv, quote};
+use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -181,40 +182,129 @@ impl Session {
         lines
     }
 
-    /// The same variables set on `command`, over the environment it inherits from `caller`
-    /// (a lookup of the caller's variables).
-    pub fn apply(&self, command: &mut Command, caller: impl Fn(&str) -> Option<String>) {
+    /// Each variable the session sets and its value over `caller`'s environment (a lookup of
+    /// the caller's variables): the shell's with `PATH` put before the caller's, the build
+    /// folder as [`ShellEnv::exports`] gives it, each tool home, then `PROVABLE_SHELL`.
+    pub fn resolved(&self, caller: impl Fn(&str) -> Option<String>) -> Vec<(String, String)> {
+        let mut set = vec![];
         for (name, value) in &self.shell.variables {
             match caller("PATH").filter(|path| name == "PATH" && !path.is_empty()) {
-                Some(path) => command.env(name, format!("{value}:{path}")),
-                None => command.env(name, value),
-            };
+                Some(path) => set.push((name.clone(), format!("{value}:{path}"))),
+                None => set.push((name.clone(), value.clone())),
+            }
         }
-        // As `ShellEnv::exports` gives it: the caller's own, else its temporary folder.
+        // The caller's own, else its temporary folder.
         let top = caller("NIX_BUILD_TOP")
             .or_else(|| caller("TMPDIR"))
             .filter(|dir| !dir.is_empty())
             .unwrap_or_else(|| "/tmp".into());
-        command.env("NIX_BUILD_TOP", top);
+        set.push(("NIX_BUILD_TOP".into(), top));
         for (variable, home) in &self.homes {
-            command.env(variable, home);
+            set.push((variable.clone(), home.display().to_string()));
         }
-        command.env(SHELL_VARIABLE, &self.loaded);
+        set.push((SHELL_VARIABLE.into(), self.loaded.clone()));
+        set
     }
+
+    /// The same variables set on `command`, over the environment it inherits from `caller`.
+    pub fn apply(&self, command: &mut Command, caller: impl Fn(&str) -> Option<String>) {
+        for (name, value) in self.resolved(caller) {
+            command.env(name, value);
+        }
+    }
+
+    /// The value of `PROVABLE_SHELL`: the shell's store path, then where it came from.
+    pub fn loaded(&self) -> &str {
+        &self.loaded
+    }
+}
+
+/// The file, in a shell's root, that remembers the session last loaded from it and the key
+/// ([`crate::tree::key`]) of the files it was evaluated from. One per root, replaced by each
+/// evaluation and removed with the root.
+pub const SESSION_FILE: &str = "session.json";
+const SESSION_SCHEMA: &str = "provable.session.v1";
+
+#[derive(Serialize, Deserialize)]
+struct Remembered {
+    schema: String,
+    key: String,
+    loaded: String,
+    variables: std::collections::BTreeMap<String, String>,
+    homes: Vec<(String, PathBuf)>,
+}
+
+/// The session `root` remembers under `key`, while Nix still holds its shell: the store has
+/// the shell's environment and the root's profile names it.
+fn remembered(root: &Path, key: &str) -> Option<Session> {
+    let text = fs::read_to_string(root.join(SESSION_FILE)).ok()?;
+    let kept: Remembered = serde_json::from_str(&text).ok()?;
+    if kept.schema != SESSION_SCHEMA || kept.key != key {
+        return None;
+    }
+    fs::metadata(root.join(crate::roots::SHELL_PROFILE)).ok()?;
+    for (_, home) in &kept.homes {
+        fs::create_dir_all(home).ok()?;
+    }
+    crate::roots::mark_used(root).ok()?;
+    Some(Session {
+        shell: ShellEnv {
+            variables: kept.variables,
+        },
+        homes: kept.homes,
+        loaded: kept.loaded,
+    })
+}
+
+/// Remember `session` in `root` under `key`, replacing what was remembered.
+fn remember(root: &Path, key: &str, session: &Session) -> Result<(), String> {
+    let kept = Remembered {
+        schema: SESSION_SCHEMA.into(),
+        key: key.into(),
+        loaded: session.loaded.clone(),
+        variables: session.shell.variables.clone(),
+        homes: session.homes.clone(),
+    };
+    let file = root.join(SESSION_FILE);
+    let new = root.join(format!("{SESSION_FILE}.{}", std::process::id()));
+    let text = serde_json::to_string(&kept).expect("a session is JSON");
+    fs::write(&new, text)
+        .and_then(|()| fs::rename(&new, &file))
+        .map_err(|error| format!("{}: {error}", file.display()))
 }
 
 /// The shell at `attribute` of `flake` (the default shell when `None`) loaded for a session.
 /// The shell's whole environment is first held by a root under `cache`, so a garbage
 /// collection cannot take the tools from a session using it; a shell that cannot be held is
 /// an error. Each tool home is a folder in that root.
+///
+/// A flake in a Git repository is evaluated once for each state of its tracked files: the
+/// root remembers the session and the files' key, and while the key is the same the session
+/// is read from there, with Nix asked only its system.
 pub fn session(nix: &dyn Nix, flake: &Path, attribute: Option<&str>, cache: &Path) -> Result<Session, String> {
+    let flake = flake.canonicalize().map_err(|e| format!("{}: {e}", flake.display()))?;
+    // Read before evaluating: a file changed meanwhile then gives another key next time.
+    let key = crate::tree::key(&flake);
+    session_keyed(nix, &flake, attribute, cache, key)
+}
+
+/// [`session`] of `flake`, a resolved path, whose files have `key`.
+pub(crate) fn session_keyed(
+    nix: &dyn Nix,
+    flake: &Path,
+    attribute: Option<&str>,
+    cache: &Path,
+    key: Option<String>,
+) -> Result<Session, String> {
     let attribute = match attribute {
         Some(attribute) => attribute.to_owned(),
         None => default_shell(&nix.system()?),
     };
-    let flake = flake.canonicalize().map_err(|e| format!("{}: {e}", flake.display()))?;
-    let shell = nix.shell(&flake, &attribute)?;
-    let root = crate::roots::shell_root(cache, &flake, &attribute);
+    let root = crate::roots::shell_root(cache, flake, &attribute);
+    if let Some(session) = key.as_deref().and_then(|key| remembered(&root, key)) {
+        return Ok(session);
+    }
+    let shell = nix.shell(flake, &attribute)?;
     let json = crate::roots::rooted_dev_env(nix, &shell, &root).map_err(|error| match error {
         crate::roots::DevEnvError::Unrooted(error) => format!(
             "the shell could not be held from garbage collection under {}: {error}",
@@ -226,7 +316,7 @@ pub fn session(nix: &dyn Nix, flake: &Path, attribute: Option<&str>, cache: &Pat
     // Tool homes: each declared variable names a folder of the session's own, in the shell's
     // root, so a tool reads nothing from the caller's home through it.
     let mut homes = vec![];
-    for variable in nix.homes(&flake)? {
+    for variable in nix.homes(flake)? {
         if !crate::check::settable(&variable) || env.variables.contains_key(&variable) {
             return Err(format!(
                 "provable.homes: {variable:?} cannot be a tool home; a home is an upper-case variable that \
@@ -237,11 +327,15 @@ pub fn session(nix: &dyn Nix, flake: &Path, attribute: Option<&str>, cache: &Pat
         fs::create_dir_all(&home).map_err(|e| format!("{}: {e}", home.display()))?;
         homes.push((variable, home));
     }
-    Ok(Session {
+    let session = Session {
         loaded: format!("{} {}#{attribute}", shell.path, flake.display()),
         shell: env,
         homes,
-    })
+    };
+    if let Some(key) = &key {
+        remember(&root, key, &session)?;
+    }
+    Ok(session)
 }
 
 /// What `provable shell-env` prints: [`Session::exports`].

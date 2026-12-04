@@ -225,6 +225,10 @@
             pkgs.gitMinimal
             # Git signs and checks a channel's commit with ssh-keygen.
             pkgs.openssh
+            # The shells `provable shell-hook` writes for; its test runs each (bash is the
+            # shell's own).
+            pkgs.fish
+            pkgs.zsh
           ];
           # provable's tests build a fixture flake's shell from the same nixpkgs.
           PROVABLE_TEST_NIXPKGS = "${nixpkgs}";

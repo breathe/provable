@@ -4,7 +4,8 @@
 //! provable check [--flake DIR] [--state DIR] [--cache DIR] [--cache-budget SIZE] [--cache-slot-limit SIZE] [CHECK ...]
 //! provable run [--flake DIR] [--state DIR] [--cache DIR] CHECK [-- COMMAND ...]
 //! provable update [--flake DIR] [--state DIR] [--cache DIR] [CHECK ...]
-//! provable shell-env [--flake DIR] [--cache DIR] [SHELL]
+//! provable shell-env [--flake DIR] [--cache DIR] [--format FORMAT] [--within DIR ...] [--deferred] [SHELL]
+//! provable shell-hook bash|fish|zsh [--cache DIR] DIR ...
 //! provable shell [--flake DIR] [--cache DIR] [SHELL] [-- COMMAND ...]
 //! provable build [--flake DIR] [--state DIR] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--signing-key FILE] [ENTRY ...]
 //! provable gate [--flake DIR] [--state DIR] [--cache DIR] [--rev COMMIT] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--channel-key FILE] TARGET
@@ -21,8 +22,9 @@
 //!
 //! `check` exits 0 when every check Succeeded or was Reused, 1 when any did not, 2 when the
 //! checks could not be run at all, 130 when it was interrupted. `run` exits with the command's status, or 2 when it could
-//! not start. `shell-env` exits 0, or 2 when the shell cannot be used; `shell` exits with its
-//! command's status, or 2 likewise. `build` exits as
+//! not start. `shell-env` exits 0, or 2 when the shell cannot be used (with `--within`, always 0);
+//! `shell-hook` exits 0, or 2 when it cannot write its lines; `shell` exits with its
+//! command's status, or 2 when the shell cannot be used. `build` exits as
 //! `check` does, for its entries. `gate` exits 0 when the commit is admitted, 1 when it is
 //! refused, 2 when it could not be judged. `admit` exits 0 when the commit is admitted, 1 when
 //! a check, a build or the gate did not let it be, 2 when it could not be tried, 130 when it
@@ -39,6 +41,7 @@ use provable_cli::channel::Published;
 use provable_cli::check::{Options, Report, check};
 use provable_cli::deploy::{self, BackOptions, Deployment, Ran, RunOptions as DeployRunOptions, WaitOptions};
 use provable_cli::gate::{GateOptions, gate};
+use provable_cli::hook::{self, Format};
 use provable_cli::nix::{CacheOverride, Nix, NixCli};
 use provable_cli::run::{
     RunOptions, SHELL_VARIABLE, prepare_run, session, shell_env, stale_shell, start, start_session, update,
@@ -56,7 +59,8 @@ use std::process::ExitCode;
 const USAGE: &str = "usage: provable check [--flake DIR] [--state DIR] [--cache DIR] [--cache-budget SIZE] [--cache-slot-limit SIZE] [CHECK ...]
        provable run [--flake DIR] [--state DIR] [--cache DIR] CHECK [-- COMMAND ...]
        provable update [--flake DIR] [--state DIR] [--cache DIR] [CHECK ...]
-       provable shell-env [--flake DIR] [--cache DIR] [SHELL]
+       provable shell-env [--flake DIR] [--cache DIR] [--format FORMAT] [--within DIR ...] [--deferred] [SHELL]
+       provable shell-hook bash|fish|zsh [--cache DIR] DIR ...
        provable shell [--flake DIR] [--cache DIR] [SHELL] [-- COMMAND ...]
        provable build [--flake DIR] [--state DIR] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--signing-key FILE] [ENTRY ...]
        provable gate [--flake DIR] [--state DIR] [--cache DIR] [--rev COMMIT] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--channel-key FILE] TARGET
@@ -94,6 +98,17 @@ enum Request {
     ShellEnv {
         flake: PathBuf,
         attribute: Option<String>,
+        cache: PathBuf,
+        /// The language of the lines; POSIX `export` lines when `None`.
+        format: Option<Format>,
+        /// The folders whose projects a prompt loads the shell of; not a prompt when empty.
+        within: Vec<PathBuf>,
+        /// Print one line that loads the shell each time it is evaluated.
+        deferred: bool,
+    },
+    ShellHook {
+        shell: provable_cli::hook::Shell,
+        within: Vec<PathBuf>,
         cache: PathBuf,
     },
     Shell {
@@ -328,7 +343,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
         Some(c)
             if matches!(
                 c.as_str(),
-                "check" | "build" | "gate" | "admit" | "run" | "update" | "shell-env" | "shell"
+                "check" | "build" | "gate" | "admit" | "run" | "update" | "shell-env" | "shell" | "shell-hook"
             ) =>
         {
             c
@@ -342,6 +357,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
     let (mut flake, mut state, mut words, mut rest) = (PathBuf::from("."), None, vec![], vec![]);
     let (mut cache_root, mut budget, mut signing_key, mut rev) = (None, None, None, None);
     let mut channel_key = None;
+    let (mut format, mut within, mut deferred) = (None, vec![], false);
     let mut given_routes: Vec<String> = vec![];
     let mut slot_limit = DEFAULT_SLOT_LIMIT;
     let mut binary_cache = CacheOverride::default();
@@ -375,7 +391,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
             "--cache"
                 if matches!(
                     command.as_str(),
-                    "check" | "gate" | "admit" | "run" | "update" | "shell-env" | "shell"
+                    "check" | "gate" | "admit" | "run" | "update" | "shell-env" | "shell" | "shell-hook"
                 ) =>
             {
                 cache_root = Some(PathBuf::from(args.next().ok_or("--cache needs a directory")?))
@@ -386,6 +402,14 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
             "--cache-slot-limit" if command == "check" || command == "admit" => {
                 slot_limit = size(&args.next().ok_or("--cache-slot-limit needs a size")?)?
             }
+            "--format" if command == "shell-env" => {
+                let name = args.next().ok_or("--format needs posix or fish")?;
+                format = Some(Format::named(&name).ok_or(format!("--format {name:?} is not posix or fish"))?)
+            }
+            "--within" if command == "shell-env" => {
+                within.push(PathBuf::from(args.next().ok_or("--within needs a directory")?))
+            }
+            "--deferred" if command == "shell-env" => deferred = true,
             "--" if command == "run" || command == "shell" => {
                 rest = args.by_ref().collect();
                 if rest.is_empty() {
@@ -497,7 +521,24 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
             },
             words,
         )),
+        "shell-hook" => {
+            if words.len() < 2 {
+                return Err(format!(
+                    "provable shell-hook takes a shell and the folders whose projects it loads\n{USAGE}"
+                ));
+            }
+            let name = words.remove(0);
+            Ok(Request::ShellHook {
+                shell: provable_cli::hook::Shell::named(&name)
+                    .ok_or(format!("provable shell-hook knows bash, fish and zsh, not {name:?}"))?,
+                within: words.into_iter().map(PathBuf::from).collect(),
+                cache: cache.root,
+            })
+        }
         _ if words.len() > 1 => Err(format!("provable {command} takes at most one shell\n{USAGE}")),
+        "shell-env" if deferred && (format.is_some() || !within.is_empty()) => Err(format!(
+            "--deferred prints one line for a POSIX shell; it takes neither --format nor --within\n{USAGE}"
+        )),
         "shell" => Ok(Request::Shell {
             flake,
             attribute: words.pop(),
@@ -508,6 +549,9 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
             flake,
             attribute: words.pop(),
             cache: cache.root,
+            format,
+            within,
+            deferred,
         }),
     }
 }
@@ -835,19 +879,89 @@ fn main() -> ExitCode {
             }
         }
         Request::ShellEnv {
+            flake: _,
+            attribute,
+            cache,
+            format,
+            within,
+            deferred: _,
+        } if !within.is_empty() => {
+            // A prompt: where the session is decides the project, and a shell that cannot be
+            // loaded is said, never a reason for the prompt to fail.
+            let here = match std::env::current_dir() {
+                Ok(here) => here,
+                Err(error) => {
+                    eprintln!("provable shell-env: the current directory: {error}");
+                    return ExitCode::from(2);
+                }
+            };
+            let prompt = hook::prompt(
+                &NixCli,
+                &here,
+                &within,
+                attribute.as_deref(),
+                &cache,
+                format.unwrap_or(Format::Posix),
+                &|name| std::env::var(name).ok(),
+            );
+            if let Some(said) = prompt.said {
+                eprintln!("{said}");
+            }
+            print!("{}", prompt.evaluate);
+            ExitCode::SUCCESS
+        }
+        Request::ShellEnv {
             flake,
             attribute,
             cache,
-        } => match shell_env(&NixCli, &flake, attribute.as_deref(), &cache) {
-            Ok(lines) => {
-                print!("{lines}");
-                ExitCode::SUCCESS
+            format,
+            within: _,
+            deferred,
+        } => {
+            let lines = if deferred {
+                std::env::current_exe()
+                    .map_err(|error| format!("provable's own path: {error}"))
+                    .and_then(|provable| hook::deferred(&NixCli, &provable, &flake, attribute.as_deref(), &cache))
+            } else {
+                match format {
+                    None => shell_env(&NixCli, &flake, attribute.as_deref(), &cache),
+                    Some(format) => session(&NixCli, &flake, attribute.as_deref(), &cache)
+                        .map(|session| hook::exports(&session, format, |name| std::env::var(name).ok())),
+                }
+            };
+            match lines {
+                Ok(lines) => {
+                    print!("{lines}");
+                    ExitCode::SUCCESS
+                }
+                Err(message) => {
+                    eprintln!("provable shell-env: {message}");
+                    ExitCode::from(2)
+                }
             }
-            Err(message) => {
-                eprintln!("provable shell-env: {message}");
-                ExitCode::from(2)
+        }
+        Request::ShellHook { shell, within, cache } => {
+            let script = std::env::current_exe()
+                .map_err(|error| format!("provable's own path: {error}"))
+                .and_then(|provable| {
+                    let mut folders = vec![];
+                    for dir in &within {
+                        folders.push(dir.canonicalize().map_err(|e| format!("{}: {e}", dir.display()))?);
+                    }
+                    let attribute = provable_cli::run::default_shell(&NixCli.system()?);
+                    Ok(hook::script(shell, &provable, &folders, &attribute, &cache))
+                });
+            match script {
+                Ok(script) => {
+                    print!("{script}");
+                    ExitCode::SUCCESS
+                }
+                Err(message) => {
+                    eprintln!("provable shell-hook: {message}");
+                    ExitCode::from(2)
+                }
             }
-        },
+        }
         Request::Shell {
             flake,
             attribute,

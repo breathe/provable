@@ -9,13 +9,15 @@
   same commit; a test holds the lists to the code. Add an environment variable only when no
   flag or flake attribute will do, and prefer one variable to two.
 - Commands run in the flake's development shell. In Claude Code this is automatic: the
-  `SessionStart` hook in `.claude/settings.json` writes the shell's exported variables
-  (`nix run .#provable -- shell-env`) to `CLAUDE_ENV_FILE`, which runs before every Bash
-  command, so `cargo` and `nix` are the flake's. It keeps the caller's `HOME`, `TMPDIR` and
-  time zone, and sets `CARGO_HOME` (the flake's `provable.homes`) to a folder under
-  `~/.cache/provable`, so nothing in `~/.cargo` reaches a session.
-  After changing `flake.nix` or `flake.lock`, run `/clear` or start a new session to load
-  the new shell. Elsewhere, use `nix develop --command <command>`.
+  `SessionStart` hook in `.claude/settings.json` writes one line to `CLAUDE_ENV_FILE`
+  (`nix run .#provable -- shell-env --deferred`), which runs before every Bash command and
+  loads the shell the flake has at that moment, so `cargo` and `nix` are the flake's and a
+  change to `flake.nix` or `flake.lock` reaches the next command. It keeps the caller's
+  `HOME`, `TMPDIR` and time zone, and sets `CARGO_HOME` (the flake's `provable.homes`) to a
+  folder under `~/.cache/provable`, so nothing in `~/.cargo` reaches a session. The
+  `provable` that line calls is the one built when the session started. A person's shell
+  does the same on entering the folder with `provable shell-hook`. Elsewhere, use
+  `provable shell -- <command>` or `nix develop --command <command>`.
 - `.claude/settings.json` also lets sandboxed commands use Nix and Cargo: `~/.cache/nix`
   and `~/.cache/provable` (which holds the session's `CARGO_HOME`) are writable, `~/.cargo`
   is not, the Nix daemon's socket is reachable, and the hosts Nix and Cargo fetch from are
