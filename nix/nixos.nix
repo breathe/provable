@@ -253,7 +253,7 @@ in
       # Told to look, the follower's own unit is started now and waited for, so hints that
       # come while it runs are one more run after it. It is no oneshot, so the user's
       # `default.target` does not wait on it.
-      provable-hint = unit // {
+      provable-follow-hint = unit // {
         description = "Start the provable follower when another machine says to look";
         wantedBy = [ "default.target" ];
         serviceConfig = {

@@ -223,7 +223,7 @@ in
     // lib.optionalAttrs (cfg.hint.listen != null) {
       # Told to look, the machine's one follower runs now: the same program, under the same
       # locks, as the interval's.
-      provable-hint = {
+      provable-follow-hint = {
         enable = true;
         ${if named then "waitForNixStore" else null} = false;
         config = {

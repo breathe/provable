@@ -770,6 +770,28 @@ fn a_secret_a_vault_keeps_is_had_by_a_token_the_hardware_key_signs() {
         "{refusal}"
     );
 
+    // A token whose key the provider was not given is answered as if the issuer could not
+    // be reached: the refusal says what that answer means here.
+    let (address, served) = serve(vec![Box::new(|_: &str, _: &str, _: &str| -> Answer {
+        (
+            400,
+            r#"{"error":"invalid_grant","error_description":"Error connecting to the given credential's issuer."}"#
+                .into(),
+        )
+    })]);
+    let refusal = routes_with(&address).acquire("kept").unwrap_err().to_string();
+    served.join().unwrap();
+    assert!(
+        refusal.contains("answered 400")
+            && refusal.contains("whose key it was not given")
+            && refusal.contains("authority jwk"),
+        "{refusal}"
+    );
+    assert!(
+        refusal.starts_with("what this machine keeps for the authority"),
+        "{refusal}"
+    );
+
     // What a vault keeps is had from a hardware key, and from nothing else.
     let refusal = routes_with("http://127.0.0.1:9").acquire("loose").unwrap_err();
     assert!(

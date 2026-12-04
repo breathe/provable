@@ -205,7 +205,14 @@ fn request(what: &str, config: &str) -> Result<Vec<u8>, String> {
     if status != "200" {
         // What the service said, cut short: it names the reason, and holds no secret.
         let said: String = String::from_utf8_lossy(body).chars().take(600).collect();
-        return Err(format!("{what}: answered {status}: {}", said.trim()));
+        // A provider that was given its keys, asked about a token whose key is not among
+        // them, says it could not reach the issuer: which reads as a fault of the network.
+        let hint = if said.contains("Error connecting to the given credential's issuer") {
+            " (a provider that was given its keys answers this for a token whose key it was not given: give it this machine's key, which provable authority jwk prints)"
+        } else {
+            ""
+        };
+        return Err(format!("{what}: answered {status}: {}{hint}", said.trim()));
     }
     Ok(body.to_vec())
 }

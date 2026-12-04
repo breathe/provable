@@ -155,7 +155,7 @@ impl fmt::Display for Refusal {
             ),
             Refusal::Unreadable { authority, file, error } => write!(
                 f,
-                "the key file of the authority {authority:?}, {}, cannot be used: {error}",
+                "what this machine keeps for the authority {authority:?}, {}, cannot be used: {error}",
                 file.display()
             ),
             Refusal::Exposed { authority, file, mode } => write!(

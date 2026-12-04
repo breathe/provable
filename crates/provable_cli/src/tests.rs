@@ -9660,7 +9660,7 @@ in {{
   inherit (agent.config) Label ProgramArguments WatchPaths;
   programs = builtins.filter (name: pkgs.lib.hasPrefix "provable" name)
     (map (package: package.name) home.config.home.packages);
-  hint = home.config.launchd.agents.provable-hint.config.ProgramArguments;
+  hint = home.config.launchd.agents.provable-follow-hint.config.ProgramArguments;
   deployWait = deployAgent.waitForNixStore;
   deployArguments = deployAgent.config.ProgramArguments;
   activation = home.config.home.activation.provableFollowWatchPaths.before;
