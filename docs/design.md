@@ -181,8 +181,9 @@ credentials all the same, and the vault's own log has every use. The first vault
 Google Cloud's Secret Manager, spoken to over its token and secret endpoints by `curl`,
 one request each, with no cloud command or library; a test's server stands for it, and
 it has run against the real service: a Mac read a secret through a token its Secure
-Enclave signed, with nothing of Google's installed and no credential on its disk (the
-provider is given a P-256 key directly, and its issuer need not be reachable). Not
+Enclave signed, and a NixOS machine the same secret through one its TPM signed, each with
+nothing of Google's installed and no credential on its disk (the provider is given each
+machine's P-256 key directly, and its issuer need not be reachable). Not
 built: a job's own token in place of the hardware key's (a hosted runner, which has no
 hardware key), a key the vault holds and signs with, and caching a minted token for more
 than the one use. The file route goes when the forms that replace it exist everywhere it
