@@ -249,7 +249,7 @@ option, an unreadable state file, a state folder a newer provable wrote).
 
 `-h` and `--help` print the usage of every command.
 
-### `provable authority seal|make-key [--helper PROGRAM] --out FILE`, `provable authority with NAME [--routes FILE] -- COMMAND ...`
+### `provable authority seal|make-key [--helper PROGRAM] --out FILE`, `provable authority with NAME [--routes FILE] -- COMMAND ...`, `provable authority audit [--routes FILE] [--flake DIR] [--state DIR]`
 
 Makes what a route keeps on this machine (see The routes file), with the machine's helper
 program: `--helper`, or the `helper` of the routes file `PROVABLE_AUTHORITIES` names.
@@ -269,6 +269,30 @@ or what `PROVABLE_AUTHORITIES` holds or names): the command gets it as its only 
 for an S3-compatible store, as provable's own calls to a binary cache do, and a sealed
 secret is there for as long as the command runs. The follower fetches offered builds this
 way (`cacheAuthority`). Exit status: the command's, or 2 when the authority is not had.
+
+`audit` reports what this machine can act as, beside what the flake asks for and what its
+records say was used, and changes nothing. Its routes are `--routes`, or what
+`PROVABLE_AUTHORITIES` holds or names; the flake is `--flake` (default `.`), and the steps
+read are those under `--state` (default `<flake>/.provable`). It prints:
+
+- each authority the machine has a route for: its form, the algorithm it signs with where
+  that can be told (a hardware key's own type, asked of the helper for the key's public half
+  only; for another form what its use says: a build's signing key is a Nix key, Ed25519),
+  its domain and chain, what in the flake names it (`provable.binaryCache.readAuthority`,
+  `writeAuthority`, `signAuthority`, a target's `channelAuthority`), and when it was last
+  used: by the newest step whose record names it, or, for a channel's authority, by the
+  channel's newest commit when its key signed that;
+- each key the flake pins (`channelKeys`, `binaryCache.publicKeys`): its algorithm, and the
+  hardware key of this machine that it is, if one is. A sealed key is not opened to compare;
+- findings, one line each: an authority that cannot be had and why, a key in a file, a
+  route nothing in this flake names, an authority the flake names that the machine has no
+  route for, a channel's hardware signer whose public key is in no `channelKeys`, and a
+  variable set in the environment through which a family of tools would find credentials
+  no route names.
+
+It knows one flake: a route another project on the machine uses is reported as named by
+nothing here. Exit status: 0 when the report was made, whatever it found; 2 when it could
+not be (the routes or the flake could not be read).
 
 ## Environment variables
 

@@ -2,6 +2,7 @@
 //! run the same code as the binary.
 
 pub mod admit;
+pub mod audit;
 pub mod build;
 pub mod cache;
 pub mod channel;

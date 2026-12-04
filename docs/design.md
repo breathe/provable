@@ -35,7 +35,7 @@ only once it exists and is tested.
 | `provable-records` | Create-only record stores: a local directory now; S3, GCS and Azure Blob through the same interface. | Directory store |
 | `provable-steps` | A sequence declared as a plain Rust function over typed steps; one record per declared step, reached or not; reuse of stored passes. The replacement for shell scripts. | Step record |
 | `provable-supervise` | Children as process groups (cgroup v2 on Linux, kqueue on macOS); a whole tree stopped and proven gone; every process journalled into its step. | Process groups: timeout, interrupt, strays; macOS follows processes out of the group (best effort) |
-| `provable-trust` | Authority catalogue, `acquire`, routes, audit. | A first slice: an authority had by name through a machine's route (a key file only its owner reads), delivered to one child, with every child started without ambient credentials. Used for the binary cache. Minted credentials, the broker and the audit are planned. |
+| `provable-trust` | Authority catalogue, `acquire`, routes, audit. | A first slice: an authority had by name through a machine's route (a key file only its owner reads), delivered to one child, with every child started without ambient credentials. Used for the binary cache. A first report of what a machine can act as (`provable authority audit`). Minted credentials, the broker and the audit's events are planned. |
 | `provable-broker` | The credential broker daemon (separate small binary, own system user). | Planned |
 | `provable-verdict` | Keys, the verdict store, targets, the gate, explain. | Keys, passes, explain; targets and the gate are in `provable-cli` (`provable gate`) |
 | `provable-build` | Catalogue entries built at a commit, pushed to a binary cache and read back; build records; locks. | First slice, in `provable-cli` (`provable build`): entries, revision check, local cache, read-back, lock |
@@ -146,7 +146,16 @@ it, and the signed commit is written as Git writes one, so what verifies it need
 nothing of hardware. A `sealed` route is unsealed by the helper for the one run that has it, into a private
 file that is gone when the run ends: the cache's credentials and the key that signs a build
 (`signAuthority`) can be sealed, so no third party's secret and no signing key lies
-readable on the disk. `provable authority` seals a secret or makes a hardware key. For
+readable on the disk. `provable authority` seals a secret or makes a hardware key. It also reports
+(`provable authority audit`) what the machine can act as beside what a flake asks for and
+what its records say was used: each authority's form and algorithm, what names it, when a
+step or a channel's commit last used it, the keys the flake pins and which of them this
+machine's hardware holds, and what to act on (a key in a file, a route nothing names, a
+credential in the environment that no route names). A build's record says what its key
+signed with, so which records stand on which algorithm is answered from records. Not
+built of that: removing what a rule says may go, a list of the algorithms a flake accepts
+(so that moving to another is adding a key, signing with both, and dropping the old one
+from the list), and one audit over every project of a machine. For
 what is not built of this: a file descriptor in place of the private file where a tool
 takes one, and a folder a tool writes back into. That program exists
 for the Mac (`hardware/enclave_key.swift`, a package of provable's flake that links only

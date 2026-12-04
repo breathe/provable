@@ -2372,7 +2372,10 @@ fn the_binary_cache_is_reached_as_named_authorities() {
     assert!(by_authority.report.all_passed(), "{by_authority:#?}");
     let trust = &by_authority.report.outcomes[0].record.trust;
     assert!(
-        trust.contains(&format!("home: build-key (sealed in {})", sealed.display())),
+        trust.contains(&format!(
+            "home: build-key (sealed in {}), signing with ed25519",
+            sealed.display()
+        )),
         "{trust:?}"
     );
     // The fake pushed with a key it could read where it was unsealed; nothing is left there.
@@ -9447,4 +9450,142 @@ fn a_hook_and_a_deferred_line_name_the_command_and_folders() {
     );
     let root = crate::roots::shell_root(cache.path(), &flake_path, "devShells.test-system.default");
     assert_eq!(fs::read_link(root.join(crate::hook::COMMAND_LINK)).unwrap(), package);
+}
+
+/// The audit sets a machine's routes beside what a flake asks for and what records say was
+/// used, and names what to act on: a key in a file, a route nothing names, an authority the
+/// flake names that the machine lacks, a channel signer whose key is not pinned, and a
+/// credential in the environment that no route names. It reads; it changes nothing.
+#[test]
+fn the_audit_names_what_a_machine_can_act_as_and_what_to_act_on() {
+    use crate::audit::{Declared, Use, algorithm_of, audit, last_uses};
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let kept = |name: &str| {
+        let file = dir.path().join(name);
+        fs::write(&file, "kept").unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+        file
+    };
+    let (plain, sealed, handle, stray) = (kept("plain"), kept("sealed"), kept("handle"), kept("stray"));
+    let routes = dir.path().join("routes.json");
+    fs::write(
+        &routes,
+        serde_json::json!({
+            "schema": "provable.routes.v1",
+            "authorities": {
+                "cache-writer": { "domain": "home", "form": "file", "source": plain },
+                "build-key": { "domain": "home", "form": "sealed", "source": sealed },
+                "channel-key": { "domain": "home", "form": "hardware", "source": handle },
+                "left-over": { "domain": "home", "form": "sealed", "source": stray },
+                "gone": { "domain": "home", "form": "sealed", "source": dir.path().join("missing") },
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let routes = provable_trust::Routes::read(&routes).unwrap();
+    let named = |authority: &str, by: &str, algorithm: Option<&str>| Use {
+        authority: authority.into(),
+        by: by.into(),
+        algorithm: algorithm.map(str::to_owned),
+    };
+    let pinned = "ecdsa-sha2-nistp256 AAAApinned";
+    let declared = Declared {
+        authorities: vec![
+            named("cache-writer", "provable.binaryCache.writeAuthority", None),
+            named(
+                "build-key",
+                "provable.binaryCache.signAuthority",
+                Some("ed25519 (a Nix signing key)"),
+            ),
+            named("channel-key", "provable.targets.main.channelAuthority", None),
+            named("gone", "provable.binaryCache.readAuthority", None),
+            named("cache-reader", "provable.binaryCache.readAuthority", None),
+        ],
+        keys: vec![
+            (
+                "provable.targets.main.channelKeys".into(),
+                format!("{pinned} a comment"),
+            ),
+            ("provable.binaryCache.publicKeys".into(), "builder-1:AAAA".into()),
+        ],
+    };
+    // A step that used the build key, as `provable build` records one.
+    let state = dir.path().join("state");
+    fs::create_dir_all(state.join("runs/r1/steps")).unwrap();
+    fs::write(
+        state.join("runs/r1/steps/01_tool.json"),
+        serde_json::json!({
+            "ended": "2026-01-02T03:04:05.000Z",
+            "trust": ["home: build-key (sealed in /somewhere), signing with ed25519"],
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let uses = last_uses(&state);
+    assert_eq!(uses.keys().collect::<Vec<_>>(), ["build-key"]);
+
+    let report = |public: &str| {
+        let public = public.to_owned();
+        audit(
+            &routes,
+            &declared,
+            &uses,
+            &["PATH".to_owned(), "AWS_PROFILE".to_owned()],
+            &move |_| Ok(public.clone()),
+        )
+    };
+    let audited = report(pinned);
+    let of = |name: &str| audited.authorities.iter().find(|a| a.name == name).unwrap().clone();
+    // Each authority: its form, its algorithm where one can be told, what names it, its use.
+    assert_eq!(of("channel-key").algorithm.as_deref(), Some("ecdsa-sha2-nistp256"));
+    assert_eq!(
+        of("build-key").algorithm.as_deref(),
+        Some("ed25519 (a Nix signing key)")
+    );
+    assert_eq!(of("cache-writer").algorithm, None);
+    assert_eq!(of("build-key").named_by, ["provable.binaryCache.signAuthority"]);
+    assert_eq!(
+        of("build-key").last_used,
+        Some(("2026-01-02T03:04:05.000Z".into(), "runs/r1/steps/01_tool.json".into()))
+    );
+    assert_eq!(of("cache-writer").last_used, None);
+    assert!(of("gone").refusal.is_some());
+    // The pinned keys: their algorithms, and the hardware key of this machine that is one.
+    assert_eq!(audited.keys[0].held_by.as_deref(), Some("channel-key"));
+    assert_eq!(audited.keys[0].algorithm, "ecdsa-sha2-nistp256");
+    assert_eq!(audited.keys[1].algorithm, "ed25519 (a Nix signing key)");
+    assert_eq!(algorithm_of("ssh-ed25519 AAAA someone"), "ssh-ed25519");
+    // What to act on, and nothing about what is in order.
+    let found = |words: &[&str]| {
+        audited
+            .findings
+            .iter()
+            .any(|finding| words.iter().all(|word| finding.contains(word)))
+    };
+    assert!(found(&["cache-writer", "a key in a file"]), "{:#?}", audited.findings);
+    assert!(found(&["left-over", "nothing this flake declares names it"]));
+    assert!(found(&["gone:", "missing"]));
+    assert!(found(&["cache-reader", "no route"]));
+    assert!(found(&["AWS_PROFILE", "aws"]));
+    assert_eq!(audited.findings.len(), 5, "{:#?}", audited.findings);
+    assert_eq!(audited.ambient.len(), 1);
+    // A channel signer whose key the flake does not pin is one more.
+    let other = report("ecdsa-sha2-nistp256 AAAAother");
+    assert!(
+        other
+            .findings
+            .iter()
+            .any(|finding| finding.contains("channel-key") && finding.contains("is in no channelKeys")),
+        "{:#?}",
+        other.findings
+    );
+    assert_eq!(other.keys[0].held_by, None);
+    // It prints as it found it.
+    let printed = audited.to_string();
+    assert!(
+        printed.contains("authorities of this machine: 5") && printed.contains("findings: 5"),
+        "{printed}"
+    );
 }

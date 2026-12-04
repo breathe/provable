@@ -321,7 +321,9 @@ fn one(
         );
     };
     if let Some(signs) = signs {
-        record.trust.push(signs.used());
+        // What it signs with is said too: which records stand on which algorithm is then
+        // answered from the records.
+        record.trust.push(format!("{}, signing with ed25519", signs.used()));
     }
     let installables = vec![format!("{}^*", entry.drv)];
     match nix.build(&installables, &links.join(name)) {

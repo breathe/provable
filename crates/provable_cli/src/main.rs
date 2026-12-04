@@ -18,6 +18,7 @@
 //! provable deploy back NAME --flake DIR --input INPUT --channel-repository DIR [--branch BRANCH] [--remote REMOTE]
 //! provable authority seal|make-key [--helper PROGRAM] --out FILE
 //! provable authority with NAME [--routes FILE] -- COMMAND ...
+//! provable authority audit [--routes FILE] [--flake DIR] [--state DIR]
 //! ```
 //!
 //! `check` exits 0 when every check Succeeded or was Reused, 1 when any did not, 2 when the
@@ -73,6 +74,7 @@ const USAGE: &str = "usage: provable check [--flake DIR] [--state DIR] [--cache 
        provable deploy back NAME --flake DIR --input INPUT --channel-repository DIR [--branch BRANCH] [--remote REMOTE]
        provable authority seal|make-key [--helper PROGRAM] --out FILE
        provable authority with NAME [--routes FILE] -- COMMAND ...
+       provable authority audit [--routes FILE] [--flake DIR] [--state DIR]
        provable --help";
 
 enum Request {
@@ -81,6 +83,12 @@ enum Request {
         make_key: bool,
         helper: Option<PathBuf>,
         out: PathBuf,
+    },
+    /// Report what this machine can act as beside what the flake asks for; change nothing.
+    AuthorityAudit {
+        routes: Option<PathBuf>,
+        flake: PathBuf,
+        state: Option<PathBuf>,
     },
     /// Run a command as an authority of the binary cache's kind, and as nothing else of it.
     AuthorityWith {
@@ -135,6 +143,20 @@ fn parse_authority(mut args: impl Iterator<Item = String>) -> Result<Request, St
     let make_key = match args.next().as_deref() {
         Some("seal") => false,
         Some("make-key") => true,
+        Some("audit") => {
+            let (mut routes, mut flake, mut state) = (None, PathBuf::from("."), None);
+            while let Some(arg) = args.next() {
+                let mut value = |what: &str| args.next().map(PathBuf::from).ok_or(format!("{arg} needs {what}"));
+                match arg.as_str() {
+                    "--routes" => routes = Some(value("a file")?),
+                    "--flake" => flake = value("a folder")?,
+                    "--state" => state = Some(value("a folder")?),
+                    "-h" | "--help" => return Err(USAGE.into()),
+                    other => return Err(format!("provable authority audit: unexpected {other:?}\n{USAGE}")),
+                }
+            }
+            return Ok(Request::AuthorityAudit { routes, flake, state });
+        }
         Some("with") => {
             let name = args
                 .next()
@@ -158,7 +180,11 @@ fn parse_authority(mut args: impl Iterator<Item = String>) -> Result<Request, St
             }
             return Ok(Request::AuthorityWith { name, routes, command });
         }
-        _ => return Err(format!("provable authority needs seal, make-key or with\n{USAGE}")),
+        _ => {
+            return Err(format!(
+                "provable authority needs seal, make-key, with or audit\n{USAGE}"
+            ));
+        }
     };
     let (mut helper, mut out) = (None, None);
     while let Some(arg) = args.next() {
@@ -242,6 +268,90 @@ fn authority_with(name: &str, routes: Option<PathBuf>, command: &[String]) -> Re
     use std::os::unix::process::ExitStatusExt;
     let code = status.code().or(status.signal().map(|s| 128 + s)).unwrap_or(1);
     Ok(ExitCode::from(u8::try_from(code).unwrap_or(1)))
+}
+
+/// What this machine can act as, beside what the flake at `flake` asks for and what the steps
+/// recorded under `state` used: printed, and nothing changed.
+fn authority_audit(routes: Option<PathBuf>, flake: &std::path::Path, state: Option<PathBuf>) -> Result<(), String> {
+    use provable_cli::audit::{Declared, Use, audit, last_uses};
+    use provable_cli::nix::Nix;
+    let routes = machine_routes(routes)?;
+    let nix = provable_cli::nix::NixCli;
+    let reference = nix.resolve(flake)?.reference;
+    let mut declared = Declared::default();
+    for (name, target) in nix.targets(&reference)? {
+        if let Some(authority) = target.channel_authority {
+            declared.authorities.push(Use {
+                authority,
+                by: format!("provable.targets.{name}.channelAuthority"),
+                algorithm: None,
+            });
+        }
+        let list = format!("provable.targets.{name}.channelKeys");
+        declared
+            .keys
+            .extend(target.channel_keys.into_iter().map(|key| (list.clone(), key)));
+    }
+    if let Some(cache) = nix.builds(&reference, &nix.system()?)?.binary_cache {
+        let uses = [
+            (cache.read_authority, "readAuthority", None),
+            (cache.write_authority, "writeAuthority", None),
+            (
+                cache.sign_authority,
+                "signAuthority",
+                Some("ed25519 (a Nix signing key)"),
+            ),
+        ];
+        for (authority, by, algorithm) in uses {
+            if let Some(authority) = authority {
+                declared.authorities.push(Use {
+                    authority,
+                    by: format!("provable.binaryCache.{by}"),
+                    algorithm: algorithm.map(str::to_owned),
+                });
+            }
+        }
+        let list = "provable.binaryCache.publicKeys".to_owned();
+        declared
+            .keys
+            .extend(cache.public_keys.into_iter().map(|key| (list.clone(), key)));
+    }
+    let state = state.unwrap_or_else(|| flake.join(".provable"));
+    let mut uses = last_uses(&state);
+    // A channel's signature is on the channel's own commit, not on a step: the newest commit
+    // of each channel says whether its authority signed it, and when.
+    for (name, target) in nix.targets(&reference)? {
+        let Some(authority) = &target.channel_authority else {
+            continue;
+        };
+        let Ok(public) = routes.public_key(authority) else {
+            continue;
+        };
+        let Ok(Some((at, _))) = provable_cli::channel::current(flake, &name) else {
+            continue;
+        };
+        if provable_cli::channel::signed_by(flake, &at, &[public]).unwrap_or(false) {
+            let when = std::process::Command::new("git")
+                .arg("-C")
+                .arg(flake)
+                .args(["log", "-1", "--format=%cI", &at])
+                .output()
+                .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_owned())
+                .unwrap_or_default();
+            uses.insert(
+                authority.clone(),
+                (when, format!("{} at {at}", provable_cli::channel::reference(&name))),
+            );
+        }
+    }
+    let variables: Vec<String> = std::env::vars_os()
+        .filter_map(|(name, _)| name.into_string().ok())
+        .collect();
+    let report = audit(&routes, &declared, &uses, &variables, &|authority| {
+        routes.public_key(authority)
+    });
+    print!("{report}");
+    Ok(())
 }
 
 /// `provable deploy …`: its own words and options.
@@ -743,6 +853,13 @@ fn main() -> ExitCode {
             Ok(code) => code,
             Err(message) => {
                 eprintln!("provable authority: {message}");
+                ExitCode::from(2)
+            }
+        },
+        Request::AuthorityAudit { routes, flake, state } => match authority_audit(routes, &flake, state) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(message) => {
+                eprintln!("provable authority audit: {message}");
                 ExitCode::from(2)
             }
         },
