@@ -329,13 +329,17 @@ It knows one flake: a route another project on the machine uses is reported as n
 nothing here. Exit status: 0 when the report was made, whatever it found; 2 when it could
 not be (the routes or the flake could not be read). With `--check`: 1 when a replaceable mechanism is still in use.
 
-### `provable hint listen HOST:PORT -- COMMAND ...`, `provable hint send HOST:PORT ...`
+### `provable hint listen HOST:PORT -- COMMAND ...`, `provable hint send HOST:PORT ...`, `provable hint drain`
 
 Being told to look. `listen` binds the address and runs `COMMAND` once for each hint, to
 its end, and once more for however many came while it ran; a command that fails is said
 on standard error and the next hint is still heard. It runs until it is stopped, and
 exits 2 when the address cannot be bound. `send` connects to each address, prints what
-became of each hint, and exits 0 when all were delivered, 1 otherwise. A hint is the
+became of each hint, and exits 0 when all were delivered, 1 otherwise. `drain` is for a
+machine whose service manager owns the socket and starts the follower on a connection
+(the modules' `provable.hint.listen`): it takes every hint waiting on the listening socket
+it was started with as its standard input, closes each, says how many when there were
+any, and exits 0; a standard input that is no listening socket has none. A hint is the
 connection alone: it carries no data and no credential, so what listens should be
 reachable only by machines trusted to make this one look (a private network's address).
 What is then done is what the interval does: a ref is read, and only what a named key
@@ -574,7 +578,7 @@ channel, and a command that puts it into place everywhere it runs (its places), 
 | `provable.flake.branch` | `main` | The checkout is moved only while it is on this branch. |
 | `provable.flake.remote` | `null` | A Git remote of the checkout, by name or URL, shared by every machine that follows into this configuration. The follower brings the branch up to it before a move, pushes its lock moves to it, and switches when another machine's move arrives (see the program, below); every follower then also runs each `interval` seconds. `null`: lock moves stay in this checkout. |
 | `provable.routes` | `null` | The machine's routes file (The routes file): a background service has no login shell to name it in `PROVABLE_AUTHORITIES`, so the followers are told here. |
-| `provable.hint.listen` | `null` | Where this machine listens to be told to look (`HOST:PORT`): a service (`provable-follow-hint`: a launchd agent, or a systemd user unit) runs `provable hint listen` there and, on a hint, the machine's one follower (which also runs its builders), at once. `null`: the interval alone. |
+| `provable.hint.listen` | `null` | Where this machine listens to be told to look (`HOST:PORT`): the machine's service manager owns the socket (launchd's `Sockets` on the follower's own agent, with `inetdCompatibility`; a systemd user socket unit `provable-follow.socket`, bound with `FreeBind`) and starts the machine's one follower (which also runs its builders) on a connection, at once. No process of provable's waits: the follower takes the hints that are waiting as it starts (`provable hint drain`), and one that comes while it runs starts it once more. launchd binds when the agent is loaded, so an address that is not there at login gets no hints until the agent is loaded again: give a Mac one that always is (`127.0.0.1`, with whatever the machine uses to make that port reachable). `null`: the interval alone. |
 | `provable.namedAgents` | `false` | Whether provable installs its background agents itself where this home-manager would start them through `/bin/sh`, so that macOS shows each under its own name and not as "sh" (below). With a home-manager that names agents itself it changes nothing. |
 | `provable.flake.homeConfiguration` | | The name under `homeConfigurations` to activate. |
 | `provable.follow.<name>.repository` | `null` | The repository on this machine whose gate publishes the channel: its main checkout, not a worktree. A move of its channel starts the follower at once. `null`: the channel is published elsewhere, and the follower asks the input's source instead. A deployment without one cannot publish what it qualifies, and its `wait --commit` knows only the commit itself. |
@@ -666,10 +670,10 @@ older home-manager an agent starts through `/bin/sh` and is shown as "sh", which
 person nothing. `provable.namedAgents = true` has provable install its agents itself there
 (`nix/named_agents.nix`): each is `provable.<name>` in `~/Library/LaunchAgents` and starts
 `~/Library/Application Support/provable/agents/<name>`, a small file named after the agent
-that waits for the Nix store and runs the agent's program, so macOS shows `provable-follow`,
-`provable-follow-hint` and `provable-deploy-<name>`. An activation step
-(`provableAgents`) installs them, loads again only those that changed, and unloads and
-removes those no longer declared (`…/provable/installed` lists what it installed); no
+that waits for the Nix store and runs the agent's program, so macOS shows `provable-follow`
+and `provable-deploy-<name>`. An activation step
+(`provableAgents`) unloads and removes those no longer declared, then installs the rest
+and loads again only those that changed (`…/provable/installed` lists what it installed); no
 `launchd.agents.provable-*` is then declared.
 
 #### Deployments

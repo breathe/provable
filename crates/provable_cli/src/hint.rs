@@ -61,3 +61,28 @@ pub fn listen(listener: TcpListener, mut look: impl FnMut()) {
         look();
     }
 }
+
+/// Take every hint that is waiting on `listener` and close it: how many there were. For a
+/// machine whose service manager owns the socket and starts the follower when a hint
+/// comes: nothing of provable's then stays running to listen. The follower takes what is
+/// waiting as it starts, so its run answers them all; a hint that comes while it runs
+/// waits, and the service manager starts it once more for however many did.
+pub fn drain(listener: &TcpListener) -> usize {
+    if listener.set_nonblocking(true).is_err() {
+        return 0;
+    }
+    // Whatever was sent is not read: a connection is the whole hint. The first error ends
+    // it: nothing more is waiting, or this is no listening socket at all.
+    std::iter::from_fn(|| listener.accept().ok()).count()
+}
+
+/// [`drain`] the listening socket this process was started with as its standard input, as
+/// a service manager hands one over (launchd's `inetdCompatibility`, or a systemd socket
+/// given as input). A standard input that is no such socket has no hints waiting.
+pub fn drain_standard_input() -> usize {
+    use std::os::fd::AsFd as _;
+    match std::io::stdin().as_fd().try_clone_to_owned() {
+        Ok(socket) => drain(&TcpListener::from(socket)),
+        Err(_) => 0,
+    }
+}

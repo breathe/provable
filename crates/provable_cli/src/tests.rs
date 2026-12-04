@@ -9435,6 +9435,7 @@ fn real_nix_the_nixos_module_follows_as_one_user_with_one_root_command() {
           }};
         }};
         provable.follow.far = {{ interval = 600; }};
+        provable.hint.listen = "100.64.0.7:7411";
       }})
     ];
   }};
@@ -9454,6 +9455,12 @@ in {{
   services = ours (named config.systemd.user.services);
   paths = ours (named config.systemd.user.paths);
   timers = ours (named config.systemd.user.timers);
+  sockets = builtins.mapAttrs (_: socket: {{
+    inherit (socket) listenStreams wantedBy;
+    free = socket.socketConfig.FreeBind;
+    condition = socket.unitConfig.ConditionUser;
+  }}) (named config.systemd.user.sockets);
+  all = (package "provable-follow").text;
   sudo = builtins.filter (rule: rule.users == [ "me" ]) config.security.sudo.extraRules;
   inherit programs;
   want = (package "provable-deploy-want").text;
@@ -9478,6 +9485,22 @@ in {{
     let declared: serde_json::Value = serde_json::from_str(&json).unwrap();
     let bin = "/run/current-system/sw/bin";
 
+    // Told to look, the follower's own unit starts: the socket of its name is the user's
+    // service manager's, bound whether or not the address is there yet, and no unit of
+    // provable's runs to listen. The follower takes what waits on the descriptor it is
+    // handed, before it looks.
+    assert_eq!(
+        declared["sockets"],
+        serde_json::json!({ "provable-follow": {
+            "listenStreams": ["100.64.0.7:7411"], "wantedBy": ["default.target"], "free": true, "condition": "me",
+        } })
+    );
+    assert!(declared["services"].get("provable-follow-hint").is_none());
+    let all = declared["all"].as_str().unwrap();
+    assert!(
+        all.contains("LISTEN_FDS") && all.contains("hint drain <&3") && all.find("hint drain") < all.find("flock 9"),
+        "{all}"
+    );
     // One command as root, and no other: the program that switches to a built system.
     assert_eq!(
         declared["sudo"],
@@ -9824,8 +9847,8 @@ in {{
                          WatchPaths = [ "/publisher/.git/refs/provable/channel" ];
                          RunAtLoad = true;
                        }};
-                       provable-follow-hint = {{
-                         ProgramArguments = [ "/bin/provable" "hint" "listen" "127.0.0.1:7411" ];
+                       provable-deploy-app = {{
+                         ProgramArguments = [ "/home/me/.nix-profile/bin/provable-deploy-app" "run" ];
                          KeepAlive = true;
                        }};
                      }};
@@ -9843,10 +9866,10 @@ in {{
         names.sort();
         names
     };
-    assert_eq!(names("entries"), ["provable-follow", "provable-follow-hint"]);
+    assert_eq!(names("entries"), ["provable-deploy-app", "provable-follow"]);
     assert_eq!(
         names("plists"),
-        ["provable.provable-follow-hint.plist", "provable.provable-follow.plist"]
+        ["provable.provable-deploy-app.plist", "provable.provable-follow.plist"]
     );
     let plist = fs::read_to_string(Path::new(installed).join("plists/provable.provable-follow.plist")).unwrap();
     assert!(
@@ -9904,7 +9927,11 @@ in {{
   inherit (agent.config) Label ProgramArguments WatchPaths;
   programs = builtins.filter (name: pkgs.lib.hasPrefix "provable" name)
     (map (package: package.name) home.config.home.packages);
-  hint = home.config.launchd.agents.provable-follow-hint.config.ProgramArguments;
+  hint = {{ inherit (agent.config) Sockets inetdCompatibility; }};
+  agents = builtins.filter (name: pkgs.lib.hasPrefix "provable-follow" name)
+    (builtins.attrNames home.config.launchd.agents);
+  follower = builtins.readFile "${{pkgs.lib.findFirst (package: package.name == "provable-follow") null
+    home.config.home.packages}}/bin/provable-follow";
   deployWait = deployAgent.waitForNixStore;
   deployArguments = deployAgent.config.ProgramArguments;
   activation = home.config.home.activation.provableFollowWatchPaths.before;
@@ -9941,22 +9968,19 @@ in {{
             "provable-deploy-app"
         ])
     );
-    let hint: Vec<&str> = home["hint"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|word| word.as_str().unwrap())
-        .collect();
+    // Told to look, the one follower's own agent starts: the socket is launchd's, handed
+    // to the agent as its standard input, and no second agent waits on it. The follower
+    // takes the hints that are waiting before it looks.
+    let socket = &home["hint"]["Sockets"]["hint"];
     assert_eq!(
-        hint[1..],
-        [
-            "hint",
-            "listen",
-            "127.0.0.1:7411",
-            "--",
-            "/Users/me/.nix-profile/bin/provable-follow"
-        ]
+        (&socket["SockNodeName"], &socket["SockServiceName"], &socket["SockType"]),
+        (&"127.0.0.1".into(), &"7411".into(), &"stream".into())
     );
+    assert_eq!(home["hint"]["inetdCompatibility"]["Wait"], true);
+    assert_eq!(home["agents"], serde_json::json!(["provable-follow"]));
+    let follower = home["follower"].as_str().unwrap();
+    let (drains, locks) = (follower.find("hint drain").unwrap(), follower.find("flock 9").unwrap());
+    assert!(drains < locks && follower.contains("exec < /dev/null"), "{follower}");
     assert_eq!(
         home["deployArguments"],
         serde_json::json!(["/Users/me/.nix-profile/bin/provable-deploy-app", "run", "--agent"])
@@ -11400,4 +11424,23 @@ fn objects_beside_a_cache_are_read_and_written_with_signed_requests() {
             .unwrap_err()
             .contains("neither a folder")
     );
+}
+
+/// Where a service manager owns the socket, the follower takes the hints that are waiting
+/// when it starts, however many, and a socket with none waiting gives none: nothing of
+/// provable's stays running to listen.
+#[test]
+fn the_hints_waiting_on_a_handed_over_socket_are_taken_at_once() {
+    use crate::hint::{drain, send};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap().to_string();
+    assert_eq!(drain(&listener), 0);
+    for _ in 0..3 {
+        assert!(send(std::slice::from_ref(&address))[0].1.is_ok());
+    }
+    assert_eq!(drain(&listener), 3);
+    assert_eq!(drain(&listener), 0);
+    // It still listens: the next hint waits for the next start.
+    assert!(send(std::slice::from_ref(&address))[0].1.is_ok());
+    assert_eq!(drain(&listener), 1);
 }

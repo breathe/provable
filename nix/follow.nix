@@ -108,8 +108,18 @@ let
     agents = lib.mapAttrs (_: agent: agent.config) cfg.agents;
     inherit home;
   };
+  # `HOST:PORT`, apart: the port is what follows the last colon.
+  hintAt =
+    let
+      parts = lib.splitString ":" cfg.hint.listen;
+    in
+    {
+      host = lib.removeSuffix "]" (lib.removePrefix "[" (lib.concatStringsSep ":" (lib.init parts)));
+      port = lib.last parts;
+    };
   # The machine's one follower, over each channel's program in the profile.
   all = import ./follow_all.nix { inherit pkgs lib; } {
+    hinted = if cfg.hint.listen != null then cfg.package else null;
     builders = lib.mapAttrsToList (
       name: _: "${home}/.nix-profile/bin/provable-build-${name}"
     ) cfg.build;
@@ -233,31 +243,22 @@ in
           ProcessType = "Background";
           StandardOutPath = "${home}/Library/Logs/provable-follow.log";
           StandardErrorPath = "${home}/Library/Logs/provable-follow.log";
-        };
-      };
-    }
-    // lib.optionalAttrs (cfg.hint.listen != null) {
-      # Told to look, the machine's one follower runs now: the same program, under the same
-      # locks, as the interval's.
-      provable-follow-hint = {
-        enable = true;
-        ${if named then "waitForNixStore" else null} = false;
-        config = {
-          ProgramArguments = [
-            "${cfg.package}/bin/provable"
-            "hint"
-            "listen"
-            cfg.hint.listen
-            "--"
-            "${home}/.nix-profile/bin/provable-follow"
-          ];
-          RunAtLoad = true;
-          # An address that is not there yet (a private network still coming up) ends it;
-          # it is started again.
-          KeepAlive = true;
-          ProcessType = "Background";
-          StandardOutPath = "${home}/Library/Logs/provable-follow.log";
-          StandardErrorPath = "${home}/Library/Logs/provable-follow.log";
+        }
+        # Told to look, the same agent runs now: launchd owns the socket, listens while
+        # nothing of provable's runs, and starts the agent on a connection, handing it the
+        # listening socket as its standard input (its output still goes to the log). So
+        # there is one background item, and no process that only waits. A connection that
+        # comes while the agent runs starts it once more when it ends. An address this
+        # machine does not have when the agent is loaded (a private network still coming
+        # up at login) leaves the agent loaded and its interval running: give it one that
+        # is always there.
+        // lib.optionalAttrs (cfg.hint.listen != null) {
+          Sockets.hint = {
+            SockNodeName = hintAt.host;
+            SockServiceName = hintAt.port;
+            SockType = "stream";
+          };
+          inetdCompatibility.Wait = true;
         };
       };
     }

@@ -57,6 +57,7 @@ let
     };
   # The machine's one follower, over each channel's program in the current system.
   all = import ./follow_all.nix { inherit pkgs lib; } {
+    hinted = if cfg.hint.listen != null then cfg.package else null;
     builders = lib.mapAttrsToList (name: _: "${current}/provable-build-${name}") cfg.build;
     programs = lib.mapAttrsToList (name: _: {
       inherit name;
@@ -252,21 +253,7 @@ in
         }
       )
     ) deployments
-    // lib.optionalAttrs (cfg.hint.listen != null) {
-      # Told to look, the follower's own unit is started now and waited for, so hints that
-      # come while it runs are one more run after it. It is no oneshot, so the user's
-      # `default.target` does not wait on it.
-      provable-follow-hint = unit // {
-        description = "Start the provable follower when another machine says to look";
-        wantedBy = [ "default.target" ];
-        serviceConfig = {
-          ExecStart = "${cfg.package}/bin/provable hint listen ${cfg.hint.listen} -- ${pkgs.systemd}/bin/systemctl --user start provable-follow.service";
-          # An address that is not there yet (a private network still coming up) ends it.
-          Restart = "always";
-          RestartSec = 5;
-        };
-      };
-    }
+
     // lib.optionalAttrs (deployments != { }) {
       provable-deploy-want = unit // {
         description = "Record what this configuration's provable deployments want";
@@ -296,6 +283,21 @@ in
           pathConfig.PathExists = "%h/.local/state/provable-deploy/${name}/pending";
         }
       ) deployments;
+
+    # Told to look, the follower's own unit runs now: the user's service manager owns the
+    # socket, listens while nothing of provable's runs, and starts the unit of the socket's
+    # name on a connection, handing it the listening socket. A connection that comes while
+    # the unit runs starts it once more when it ends. The address may be one that is not
+    # there yet (a private network still coming up): the socket is bound all the same.
+    systemd.user.sockets = lib.optionalAttrs (cfg.hint.listen != null) {
+      provable-follow = {
+        description = "Start the provable follower when another machine says to look";
+        unitConfig.ConditionUser = cfg.user;
+        wantedBy = [ "default.target" ];
+        listenStreams = [ cfg.hint.listen ];
+        socketConfig.FreeBind = true;
+      };
+    };
 
     systemd.user.timers = {
       provable-follow = {

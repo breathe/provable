@@ -58,6 +58,17 @@ in
     loaded="$HOME/Library/LaunchAgents"
     domain="gui/$UID"
     mkdir -p "$folder/agents" "$loaded"
+    # What an earlier activation installed and this one does not declare goes, before
+    # anything is loaded: an agent that is loaded below may listen where one that goes did.
+    if [ -e "$folder/installed" ]; then
+      while read -r name; do
+        [ -n "$name" ] || continue
+        if [ ! -e "$declared/entries/$name" ]; then
+          /bin/launchctl bootout "$domain/provable.$name" 2> /dev/null || true
+          rm -f "$loaded/provable.$name.plist" "$folder/agents/$name"
+        fi
+      done < "$folder/installed"
+    fi
     # The programs first: an agent loaded below starts the current one.
     for entry in "$declared"/entries/*; do
       [ -e "$entry" ] || continue
@@ -81,16 +92,6 @@ in
       /bin/launchctl bootstrap "$domain" "$loaded/$file" \
         || echo "provable: the agent ''${file%.plist} could not be loaded" >&2
     done
-    # What an earlier activation installed and this one does not declare goes.
-    if [ -e "$folder/installed" ]; then
-      while read -r name; do
-        [ -n "$name" ] || continue
-        if [ ! -e "$declared/entries/$name" ]; then
-          /bin/launchctl bootout "$domain/provable.$name" 2> /dev/null || true
-          rm -f "$loaded/provable.$name.plist" "$folder/agents/$name"
-        fi
-      done < "$folder/installed"
-    fi
     ls "$declared/entries" > "$folder/installed"
   '';
 }

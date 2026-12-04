@@ -22,6 +22,7 @@
 //! provable authority jwk NAME [--routes FILE]
 //! provable hint listen HOST:PORT -- COMMAND ...
 //! provable hint send HOST:PORT ...
+//! provable hint drain
 //! ```
 //!
 //! `check` exits 0 when every check Succeeded or was Reused, 1 when any did not, 2 when the
@@ -82,6 +83,7 @@ const USAGE: &str = "usage: provable check [--flake DIR] [--state DIR] [--cache 
        provable authority jwk NAME [--routes FILE]
        provable hint listen HOST:PORT -- COMMAND ...
        provable hint send HOST:PORT ...
+       provable hint drain
        provable --help";
 
 enum Request {
@@ -150,6 +152,8 @@ enum Request {
         at: String,
         command: Vec<String>,
     },
+    /// Take the hints waiting on the socket this was started with.
+    HintDrain,
 }
 
 enum DeployRequest {
@@ -538,7 +542,9 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
         Some(c) if c == "authority" => return parse_authority(args),
         Some(c) if c == "hint" => {
             let wrong = || {
-                format!("provable hint listen HOST:PORT -- COMMAND ..., or provable hint send HOST:PORT ...\n{USAGE}")
+                format!(
+                    "provable hint listen HOST:PORT -- COMMAND ..., provable hint send HOST:PORT ..., or provable hint drain\n{USAGE}"
+                )
             };
             return match args.next().as_deref() {
                 Some("send") => {
@@ -559,6 +565,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
                     }
                     Ok(Request::HintListen { at, command })
                 }
+                Some("drain") if args.next().is_none() => Ok(Request::HintDrain),
                 _ => Err(wrong()),
             };
         }
@@ -1025,6 +1032,14 @@ fn main() -> ExitCode {
                 }
             }
             if reached { ExitCode::SUCCESS } else { ExitCode::from(1) }
+        }
+        Request::HintDrain => {
+            match provable_cli::hint::drain_standard_input() {
+                0 => {}
+                1 => println!("provable hint: told to look"),
+                hints => println!("provable hint: told to look, {hints} times"),
+            }
+            ExitCode::SUCCESS
         }
         Request::HintListen { at, command } => match std::net::TcpListener::bind(&at) {
             Err(error) => {

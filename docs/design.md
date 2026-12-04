@@ -1368,7 +1368,17 @@ is the advance, and the Nix store holds what is offered.
   that moved a channel, or asked for a build, says so (`--hint`). A hint is a connection
   and nothing else: it carries nothing and decides nothing, so it needs no credential,
   one that is lost costs an interval, and the interval remains what correctness stands
-  on.
+  on. Nothing of provable's waits for one. The socket belongs to the machine's service
+  manager (launchd, or the user's systemd), which listens while nothing runs and starts
+  the one follower on a connection, as it starts it on its interval: one background item
+  with two reasons to start, where there were two and one of them a process that only
+  waited. The follower is handed the listening socket and takes whatever hints wait on it
+  before it looks, so a burst is one run, and one that comes while it runs starts it once
+  more when it ends (measured on a Mac: three hints during a run were one more run, begun
+  as the first ended). An address the machine does not have when the socket is made (a
+  private network still coming up at login) costs the hints and not the follower, whose
+  interval runs all the same; which address is reachable by whom is the machine's to say,
+  and provable binds what it is given.
 - **Deployed.** Following moves the configuration; a deployment converges the places it
   runs (an application folder, a set of phones) to what the configuration wants. This is
   the first, machine-local slice of Deploy (`provable-promote`, Planned): one machine, its

@@ -13,6 +13,9 @@
   programs,
   # Each program that builds what a gate elsewhere asked for (`builder.nix`).
   builders ? [ ],
+  # The provable command, when this follower may be started by a hint: by a connection to
+  # a socket the service manager owns and hands it (`provable.hint.listen`).
+  hinted ? null,
 }:
 pkgs.writeShellScriptBin "provable-follow" ''
   set -euo pipefail
@@ -24,6 +27,21 @@ pkgs.writeShellScriptBin "provable-follow" ''
   }:$PATH"
   state="$HOME/.local/state/provable-follow"
   mkdir -p "$state"
+  ${lib.optionalString (hinted != null) ''
+    # Told to look: the hints that are waiting are taken before anything is looked at, so
+    # this run answers them all, and one that comes from here on starts the follower once
+    # more when this run ends. The socket is the service manager's, which listens while
+    # nothing of provable's runs: launchd hands it over as the standard input, systemd as
+    # the first descriptor after the standard ones. Started any other way (the interval, a
+    # watched folder, by hand) there is none, or none is waiting.
+    if [[ -n "''${LISTEN_FDS:-}" ]]; then
+      ${lib.escapeShellArg "${hinted}/bin/provable"} hint drain <&3 || true
+      exec 3<&-
+    else
+      ${lib.escapeShellArg "${hinted}/bin/provable"} hint drain || true
+    fi
+    exec < /dev/null
+  ''}
   # One follower at a time on this machine; the programs run under this lock.
   exec 9>"$state/lock"
   flock 9
