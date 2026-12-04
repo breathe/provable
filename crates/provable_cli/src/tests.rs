@@ -10806,6 +10806,19 @@ fn the_audit_names_what_a_machine_can_act_as_and_what_to_act_on() {
     ]));
     assert!(found(&["provable.binaryCache.publicKeys", "Nothing to do now"]));
     assert_eq!(audited.findings.len(), 7, "{:#?}", audited.findings);
+    // Of those, the ones with a replacement that is built: the key in a file, and the
+    // channel's keys, which have a key to add. The build's keys wait on a replacement nobody
+    // has built, and are not among them: these are what must be none before refusal is
+    // turned on, and what `--check` fails for.
+    assert_eq!(audited.replaceable.len(), 2, "{:#?}", audited.replaceable);
+    assert!(
+        audited
+            .replaceable
+            .iter()
+            .any(|found| found.contains("a key in a file"))
+    );
+    assert!(audited.replaceable.iter().any(|found| found.contains("Step 1 of 3")));
+    assert!(audited.to_string().contains("replaceable and still in use: 2"));
     assert_eq!(audited.ambient.len(), 1);
     // A channel signer whose key the flake does not pin is one more.
     let other = report("ecdsa-sha2-nistp256 AAAAother");

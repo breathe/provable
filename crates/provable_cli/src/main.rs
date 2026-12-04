@@ -18,7 +18,7 @@
 //! provable deploy back NAME --flake DIR --input INPUT --channel-repository DIR [--branch BRANCH] [--remote REMOTE]
 //! provable authority seal|make-key [--helper PROGRAM] [--algorithm NAME] --out FILE
 //! provable authority with NAME [--routes FILE] -- COMMAND ...
-//! provable authority audit [--routes FILE] [--flake DIR] [--state DIR]
+//! provable authority audit [--routes FILE] [--flake DIR] [--state DIR] [--check]
 //! provable authority jwk NAME [--routes FILE]
 //! provable hint listen HOST:PORT -- COMMAND ...
 //! provable hint send HOST:PORT ...
@@ -78,7 +78,7 @@ const USAGE: &str = "usage: provable check [--flake DIR] [--state DIR] [--cache 
        provable deploy back NAME --flake DIR --input INPUT --channel-repository DIR [--branch BRANCH] [--remote REMOTE]
        provable authority seal|make-key [--helper PROGRAM] [--algorithm NAME] --out FILE
        provable authority with NAME [--routes FILE] -- COMMAND ...
-       provable authority audit [--routes FILE] [--flake DIR] [--state DIR]
+       provable authority audit [--routes FILE] [--flake DIR] [--state DIR] [--check]
        provable authority jwk NAME [--routes FILE]
        provable hint listen HOST:PORT -- COMMAND ...
        provable hint send HOST:PORT ...
@@ -103,6 +103,8 @@ enum Request {
         routes: Option<PathBuf>,
         flake: PathBuf,
         state: Option<PathBuf>,
+        /// Fail when a replaceable mechanism is still in use.
+        check: bool,
     },
     /// Run a command as an authority of the binary cache's kind, and as nothing else of it.
     AuthorityWith {
@@ -177,10 +179,11 @@ fn parse_authority(mut args: impl Iterator<Item = String>) -> Result<Request, St
             return Ok(Request::AuthorityJwk { name, routes });
         }
         Some("audit") => {
-            let (mut routes, mut flake, mut state) = (None, PathBuf::from("."), None);
+            let (mut routes, mut flake, mut state, mut check) = (None, PathBuf::from("."), None, false);
             while let Some(arg) = args.next() {
                 let mut value = |what: &str| args.next().map(PathBuf::from).ok_or(format!("{arg} needs {what}"));
                 match arg.as_str() {
+                    "--check" => check = true,
                     "--routes" => routes = Some(value("a file")?),
                     "--flake" => flake = value("a folder")?,
                     "--state" => state = Some(value("a folder")?),
@@ -188,7 +191,12 @@ fn parse_authority(mut args: impl Iterator<Item = String>) -> Result<Request, St
                     other => return Err(format!("provable authority audit: unexpected {other:?}\n{USAGE}")),
                 }
             }
-            return Ok(Request::AuthorityAudit { routes, flake, state });
+            return Ok(Request::AuthorityAudit {
+                routes,
+                flake,
+                state,
+                check,
+            });
         }
         Some("with") => {
             let name = args
@@ -315,7 +323,7 @@ fn authority_with(name: &str, routes: Option<PathBuf>, command: &[String]) -> Re
 
 /// What this machine can act as, beside what the flake at `flake` asks for and what the steps
 /// recorded under `state` used: printed, and nothing changed.
-fn authority_audit(routes: Option<PathBuf>, flake: &std::path::Path, state: Option<PathBuf>) -> Result<(), String> {
+fn authority_audit(routes: Option<PathBuf>, flake: &std::path::Path, state: Option<PathBuf>) -> Result<usize, String> {
     use provable_cli::audit::{Declared, Use, audit, last_uses};
     use provable_cli::nix::Nix;
     let routes = machine_routes(routes)?;
@@ -399,7 +407,7 @@ fn authority_audit(routes: Option<PathBuf>, flake: &std::path::Path, state: Opti
         routes.public_key(authority)
     });
     print!("{report}");
-    Ok(())
+    Ok(report.replaceable.len())
 }
 
 /// `provable deploy …`: its own words and options.
@@ -1024,8 +1032,14 @@ fn main() -> ExitCode {
                 }
             }
         }
-        Request::AuthorityAudit { routes, flake, state } => match authority_audit(routes, &flake, state) {
-            Ok(()) => ExitCode::SUCCESS,
+        Request::AuthorityAudit {
+            routes,
+            flake,
+            state,
+            check,
+        } => match authority_audit(routes, &flake, state) {
+            Ok(replaceable) if check && replaceable > 0 => ExitCode::from(1),
+            Ok(_) => ExitCode::SUCCESS,
             Err(message) => {
                 eprintln!("provable authority audit: {message}");
                 ExitCode::from(2)

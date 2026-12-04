@@ -254,7 +254,7 @@ option, an unreadable state file, a state folder a newer provable wrote).
 
 `-h` and `--help` print the usage of every command.
 
-### `provable authority seal|make-key [--helper PROGRAM] [--algorithm NAME] --out FILE`, `provable authority with NAME [--routes FILE] -- COMMAND ...`, `provable authority audit [--routes FILE] [--flake DIR] [--state DIR]`, `provable authority jwk NAME [--routes FILE]`
+### `provable authority seal|make-key [--helper PROGRAM] [--algorithm NAME] --out FILE`, `provable authority with NAME [--routes FILE] -- COMMAND ...`, `provable authority audit [--routes FILE] [--flake DIR] [--state DIR] [--check]`, `provable authority jwk NAME [--routes FILE]`
 
 Makes what a route keeps on this machine (see The routes file), with the machine's helper
 program: `--helper`, or the `helper` of the routes file `PROVABLE_AUTHORITIES` names.
@@ -307,9 +307,16 @@ JSON Web Key (`{"keys": [...]}`, P-256, with the `kid` its tokens name): what a 
 provider is given once, to know this machine's tokens by (The routes file, the `vault`
 form). Exit status: 0, or 2 when the authority is not a hardware key this machine has.
 
+Its last line counts the findings that are a mechanism still in use which has a
+replacement that is built: a key in a file, and pinned keys with a step of their
+migration left (not those waiting on a replacement nobody has built). With `--check` the
+command exits 1 while there is any. That is the question refusal waits on: a system where
+`--check` passes for every flake uses nothing that a provable which refuses the
+replaceable would refuse.
+
 It knows one flake: a route another project on the machine uses is reported as named by
 nothing here. Exit status: 0 when the report was made, whatever it found; 2 when it could
-not be (the routes or the flake could not be read).
+not be (the routes or the flake could not be read). With `--check`: 1 when a replaceable mechanism is still in use.
 
 ### `provable hint listen HOST:PORT -- COMMAND ...`, `provable hint send HOST:PORT ...`
 

@@ -257,8 +257,9 @@ stands and what the next step away from a failing algorithm is.
   the gate and in a follower, every mechanism the table says is replaceable, so that from
   that version on only the replacements are used. Before it is turned on, the same table
   is run over a system as a check that passes only when nothing replaceable is still in
-  use (the audit with no migration step left to give), so the switch finds nothing to
-  break. Not built.
+  use, so the switch finds nothing to break: `provable authority audit --check`, which
+  is built, and which provable's own flake passes on the machine that gates it. The
+  refusal itself is not built.
 
 ### Routes
 

@@ -84,6 +84,10 @@ pub struct Audit {
     pub ambient: Vec<Ambient>,
     /// What to act on, one line each.
     pub findings: Vec<String>,
+    /// Those of the findings that are a mechanism still in use which has a replacement that
+    /// is built: a key in a file, or pinned keys with a step of their migration left to
+    /// take. None of these is what refusal waits for: see `--check`.
+    pub replaceable: Vec<String>,
 }
 
 /// The algorithm of a pinned key, from how it is written: an SSH public key line says its
@@ -155,6 +159,7 @@ pub fn audit(
     public: &dyn Fn(&str) -> Result<String, String>,
 ) -> Audit {
     let mut findings = vec![];
+    let mut replaceable = vec![];
     let mut authorities = vec![];
     for (name, route) in routes.named() {
         let had = routes.check(name);
@@ -181,10 +186,12 @@ pub fn audit(
             findings.push(format!("{name}: {refusal}"));
         }
         if route.form == Form::File {
-            findings.push(format!(
+            let found = format!(
                 "{name}: a key in a file ({}); seal it to this machine (provable authority seal) or make it a key the hardware holds (provable authority make-key)",
                 route.source.display()
-            ));
+            );
+            replaceable.push(found.clone());
+            findings.push(found);
         }
         if named.is_empty() {
             findings.push(format!(
@@ -241,7 +248,14 @@ pub fn audit(
             .filter(|key| key.list == *list)
             .map(|key| key.algorithm.clone())
             .collect();
-        findings.extend(migration(surface, &algorithms).next(list));
+        let step = migration(surface, &algorithms);
+        if let Some(next) = step.next(list) {
+            // A list that waits on a replacement nobody has built is not one to clear.
+            if !matches!(step, provable_trust::algorithms::Migration::Waiting { .. }) {
+                replaceable.push(next.clone());
+            }
+            findings.push(next);
+        }
     }
     // A hardware key the flake names as a channel's signer is one of that channel's keys.
     for authority in &authorities {
@@ -284,6 +298,7 @@ pub fn audit(
         keys,
         ambient,
         findings,
+        replaceable,
     }
 }
 
@@ -343,6 +358,16 @@ impl std::fmt::Display for Audit {
         for finding in &self.findings {
             writeln!(f, "  {finding}")?;
         }
+        writeln!(
+            f,
+            "replaceable and still in use: {}{}",
+            self.replaceable.len(),
+            if self.replaceable.is_empty() {
+                " (nothing here would be refused were refusal turned on)"
+            } else {
+                " (each is among the findings above)"
+            }
+        )?;
         Ok(())
     }
 }
