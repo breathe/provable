@@ -191,6 +191,10 @@ check's outputs and the path for a build entry. A consumer names the ref as a fl
 input (`git+file:///path/to/repository?ref=refs/provable/channel/<TARGET>`) and moves to the
 newest admitted commit by updating that input.
 
+After its judgement, admitted or not, the gate prints one `trust:` line for each list of
+pinned keys that is not yet all post-quantum (the target's `channelKeys`, the cache's
+`publicKeys`): the next step of its migration, as `provable authority audit` gives it.
+
 Exit status: 0 admitted, 1 refused or the channel could not be published, 2 when the commit
 could not be judged (not a Git repository, an unknown target, an evaluation error).
 
@@ -284,6 +288,13 @@ read are those under `--state` (default `<flake>/.provable`). It prints:
   channel's newest commit when its key signed that;
 - each key the flake pins (`channelKeys`, `binaryCache.publicKeys`): its algorithm, and the
   hardware key of this machine that it is, if one is. A sealed key is not opened to compare;
+- for each pinned key, where its algorithm stands against a quantum computer
+  (`post-quantum`, `quantum-vulnerable`, `unknown`), and among the findings the next step
+  of each list's migration: with only vulnerable keys pinned, to pin a post-quantum key
+  beside them (for a channel `ssh-mldsa44-ed25519`, which OpenSSH 10.6 and later make and
+  verify) or, where nothing can replace them yet (a build's key: Nix signs with Ed25519
+  alone), to wait, saying why; with both pinned, to sign with the new one and then drop
+  the others; with only post-quantum keys, nothing;
 - findings, one line each: an authority that cannot be had and why, a key in a file, a
   route nothing in this flake names, an authority the flake names that the machine has no
   route for, a channel's hardware signer whose public key is in no `channelKeys`, and a
@@ -394,7 +405,7 @@ not starting with `.`:
 | `provable.targets.<name>.channel.<system>` | no | What the target's channel offers on that system: an attribute set of an offer's name and what it is. `"<check>"` is the outputs of a check, for example `{ app = "release"; }`: the check is one the target requires there, and declares `outputs`. `{ build = "<entry>"; }` is the output `out` of a build entry, for example `{ tool = { build = "tool"; }; }`: the entry is one the target requires there. See `provable gate`. |
 | `provable.targets.<name>.channelRemote` | no | A Git remote of the gating checkout, by name (`"origin"`) or URL, that the channel's ref is pushed to before it moves. Consumers may then fetch the channel from there (`git+https://host/owner/repository?ref=refs/provable/channel/<name>`). Only the ref and the channel's own commits are pushed, no branch; the offers' store paths are not, so the channel still installs only where they are. |
 | `provable.targets.<name>.channelKeys` | no | SSH public keys (`ssh-ed25519 AAAA…`, a comment after it is ignored). With any, the gate signs the channel's commit with one of them (`--channel-key`) or does not publish it, so a channel is never moved unsigned by a run that forgot the key. A consumer pins the same keys (`provable.follow.<name>.signedBy`). |
-| `provable.targets.<name>.channelAuthority` | no | The name of the authority that signs the channel's commits; the machine's routes (`PROVABLE_AUTHORITIES`) say how it has it. A `hardware` route signs with a key the machine's hardware holds, through the routes' `helper`: Git makes the commit, the helper signs it, and provable writes the signed commit as Git would (an SSH signature by an `ecdsa-sha2-nistp256` key, which `git verify-commit` and a follower's `signedBy` accept as any other). A `file` route signs as `--channel-key` does. A key given with `--channel-key` stands over it. |
+| `provable.targets.<name>.channelAuthority` | no | The name of the authority that signs the channel's commits; the machine's routes (`PROVABLE_AUTHORITIES`) say how it has it. A `hardware` route signs with a key the machine's hardware holds, through the routes' `helper`: Git makes the commit, the helper signs it, and provable writes the signed commit as Git would (an SSH signature by an `ecdsa-sha2-nistp256` key, which `git verify-commit` and a follower's `signedBy` accept as any other). A `file` route signs as `--channel-key` does, and so does a `sealed` one, unsealed for the one publication: how a key of an algorithm no hardware holds as an SSH key (`ssh-mldsa44-ed25519`) signs a channel. What verifies it, a follower's Git, needs an OpenSSH that knows the key's type. A key given with `--channel-key` stands over it. |
 | `provable.targets.<name>.channelSource` | no | With it, the channel also gives the admitted commit's own flake outputs (its modules, its library, the packages the channel does not offer), read from the commit's source: `{ }`, or `{ code = <store path>; }`. The gate then names in the channel's record where the source is fetched from (the `channelRemote`, by its URL, or without one the repository on this machine), the hash of its archive, the name of every output, the derivation of each package, and what stands for the outputs other than packages: `code`, a store path holding everything they are made of (for example `lib.fileset.toSource` of the flake's own files and its Nix helpers), or without it the whole source, which is different at every commit. The commit is pushed to `refs/provable/source/<name>` of the remote before the channel names it, so its source is there whether or not its branch was pushed: with `channelSource`, the remote receives the repository's history up to that commit. A follower leaves its lock where it is when a move gives its system the same offers, packages and code (see the follower, below), so `code` must name every file those outputs read: one left out is a change a follower does not see until something else moves. |
 
 ### Sessions

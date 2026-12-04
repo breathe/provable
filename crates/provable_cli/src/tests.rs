@@ -5916,6 +5916,142 @@ fn the_gate_signs_the_channel_with_one_of_the_targets_keys() {
     assert_eq!(tip(), *at);
 }
 
+/// The way from a quantum-vulnerable channel key to a post-quantum one, a step at a time.
+/// The gate says the next step at every judgement: with only the old key pinned, to add a
+/// post-quantum one beside it; with both pinned, to sign with the new one, which it does
+/// with a key kept sealed (no hardware holds that algorithm as an SSH key) and Git verifies;
+/// with only the new one pinned, nothing more.
+#[test]
+fn a_channel_moves_to_a_post_quantum_key_a_step_at_a_time() {
+    use crate::channel::{Published, public_of, signed_by};
+    use crate::gate::{GateOptions, gate};
+    use crate::nix::{CacheOverride, Offered, Target};
+    use provable_trust::algorithms::SSH_POST_QUANTUM;
+    let store = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    let repo = tempfile::tempdir().unwrap();
+    let keys = tempfile::tempdir().unwrap();
+    let (_, old_public) = ssh_key(keys.path(), "old");
+    // The new key, as `ssh-keygen -t mldsa44-ed25519` makes one, kept "sealed": the helper
+    // that stands in for the machine's hardware opens the box by handing back what is in it.
+    let sealed = keys.path().join("channel.sealed");
+    run_in(
+        keys.path(),
+        "ssh-keygen",
+        &[
+            "-q",
+            "-t",
+            "mldsa44-ed25519",
+            "-N",
+            "",
+            "-C",
+            "",
+            "-f",
+            sealed.to_str().unwrap(),
+        ],
+    );
+    let new_public = public_of(&sealed).unwrap();
+    assert!(new_public.starts_with(SSH_POST_QUANTUM), "{new_public}");
+    let helper = keys.path().join("helper");
+    fs::write(&helper, "#!/bin/sh\n[ \"$1\" = open ] || exit 2\ncat \"$2\"\n").unwrap();
+    fs::set_permissions(&helper, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let written = keys.path().join("routes.json");
+    fs::write(
+        &written,
+        serde_json::json!({
+            "schema": "provable.routes.v1",
+            "helper": helper,
+            "authorities": { "channel-key": { "domain": "home", "form": "sealed", "source": sealed } },
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let ids = commits(repo.path(), &["one"]);
+    let nix = FakeNix::new(store.path(), vec![]);
+    let out = store.path().join("tool-out").display().to_string();
+    fs::create_dir(&out).unwrap();
+    nix.cached.borrow_mut().insert(out.clone());
+    let tool = crate::nix::Entry {
+        outputs: [("out".to_owned(), out)].into(),
+        ..entry("tool", false)
+    };
+    *nix.builds.borrow_mut() = Some(builds(Some(&ids[0]), vec![tool]));
+    let gated = |pinned: &[&String], authority: Option<&str>| {
+        let target = Target {
+            builds: [("test-system".to_owned(), vec!["tool".to_owned()])].into(),
+            channel: [(
+                "test-system".to_owned(),
+                [("tool".to_owned(), Offered::Build { build: "tool".into() })].into(),
+            )]
+            .into(),
+            channel_keys: pinned.iter().map(|key| key.to_string()).collect(),
+            channel_authority: authority.map(str::to_owned),
+            ..Default::default()
+        };
+        nix.targets.borrow_mut().insert("main".into(), target);
+        gate(
+            &nix,
+            &GateOptions {
+                flake: repo.path().into(),
+                state: state.path().into(),
+                target: "main".into(),
+                commit: Some(ids[0].clone()),
+                cache: CacheOverride {
+                    routes: provable_trust::Routes::read(&written).unwrap(),
+                    ..Default::default()
+                },
+                cache_root: cache.path().into(),
+                channel_key: None,
+            },
+        )
+        .unwrap()
+    };
+    let said = |report: &crate::gate::GateReport, words: &str| report.trust.iter().any(|next| next.contains(words));
+
+    // Only the old key pinned: the gate says to add a post-quantum one beside it. (No key
+    // is given, so nothing is published; what it says of the keys does not wait on that.)
+    let first = gated(&[&old_public], None);
+    assert!(
+        said(&first, "Step 1 of 3") && said(&first, "provable.targets.main.channelKeys"),
+        "{:#?}",
+        first.trust
+    );
+    // A build's key has nothing to move to yet, and the gate says that too.
+    assert!(said(&first, "provable.binaryCache.publicKeys") && said(&first, "Nothing to do now"));
+
+    // Both pinned, and the authority the sealed new key: the channel's commit is signed
+    // with it, Git verifies that, and the next step is to drop the old one.
+    let second = gated(&[&old_public, &new_public], Some("channel-key"));
+    let Some(Ok(Published::Moved { at, signed, .. })) = &second.channel else {
+        panic!("{:#?}", second.channel)
+    };
+    assert_eq!(signed.as_deref(), Some(new_public.as_str()));
+    assert!(signed_by(repo.path(), at, std::slice::from_ref(&new_public)).unwrap());
+    assert!(!signed_by(repo.path(), at, std::slice::from_ref(&old_public)).unwrap());
+    assert!(said(&second, "Step 2 of 3"), "{:#?}", second.trust);
+    // The key was unsealed for that publication only.
+    let left: Vec<_> = fs::read_dir(std::env::temp_dir())
+        .unwrap()
+        .flatten()
+        .filter(|entry| {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            name.starts_with(&format!("provable-authority-{}-", std::process::id()))
+        })
+        .collect();
+    assert!(left.is_empty(), "{left:?}");
+
+    // Only the new key pinned: nothing more is said of the channel's keys.
+    let third = gated(&[&new_public], Some("channel-key"));
+    assert!(
+        matches!(third.channel, Some(Ok(Published::Unchanged { .. }))),
+        "{:#?}",
+        third.channel
+    );
+    assert!(!said(&third, "channelKeys"), "{:#?}", third.trust);
+}
+
 /// A deployment with a key publishes what its verify command proved: a signed ref of its
 /// own that holds the channel's record for that commit and the proof, moves only forward,
 /// and is pushed where it is told to. Nothing is published for what the channel never
@@ -9627,7 +9763,16 @@ fn the_audit_names_what_a_machine_can_act_as_and_what_to_act_on() {
     assert!(found(&["gone:", "missing"]));
     assert!(found(&["cache-reader", "no route"]));
     assert!(found(&["AWS_PROFILE", "aws"]));
-    assert_eq!(audited.findings.len(), 5, "{:#?}", audited.findings);
+    // And the way to post-quantum keys, a step at a time: a channel's keys have a key to
+    // add beside them, a build's have nothing to move to yet.
+    assert_eq!(audited.keys[0].standing, "quantum-vulnerable");
+    assert!(found(&[
+        "provable.targets.main.channelKeys",
+        "Step 1 of 3",
+        "mldsa44-ed25519"
+    ]));
+    assert!(found(&["provable.binaryCache.publicKeys", "Nothing to do now"]));
+    assert_eq!(audited.findings.len(), 7, "{:#?}", audited.findings);
     assert_eq!(audited.ambient.len(), 1);
     // A channel signer whose key the flake does not pin is one more.
     let other = report("ecdsa-sha2-nistp256 AAAAother");
@@ -9643,7 +9788,7 @@ fn the_audit_names_what_a_machine_can_act_as_and_what_to_act_on() {
     // It prints as it found it.
     let printed = audited.to_string();
     assert!(
-        printed.contains("authorities of this machine: 5") && printed.contains("findings: 5"),
+        printed.contains("authorities of this machine: 5") && printed.contains("findings: 7"),
         "{printed}"
     );
 }

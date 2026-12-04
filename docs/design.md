@@ -190,6 +190,44 @@ record which was used. It matters only when an input must be fetched: one alread
 store needs none. A key the hardware holds reaches SSH only through an agent serving that
 one key, which is not written.
 
+### Algorithms do not last
+
+A pinned key is trusted for what its algorithm is worth, and that changes: the signatures
+in use today (elliptic curves, RSA) are broken by a large quantum computer, and the
+standards bodies have set dates after which they are deprecated and then disallowed. A
+system that only asks "is this key pinned" stays on an algorithm until someone remembers
+to ask. So using provable's trust is also being told, each time, where each trusted key
+stands and what the next step away from a failing algorithm is.
+
+- **One table** (`provable_trust::algorithms`) says how each algorithm stands
+  (post-quantum, quantum-vulnerable, unknown) and what can replace it for each use, since a
+  replacement is only one that what verifies can read: Git verifies a channel's commit, Nix
+  a build. An algorithm the table does not know is not taken for a safe one. The table is
+  versioned with provable, so a machine that follows provable's channel gets a newer table
+  with a newer provable and nothing has to be remembered.
+- **Steps that never break what verifies today.** A list of pinned keys is at one of three
+  steps, told from the list itself: only vulnerable keys (pin a new one beside them);
+  both (sign with the new one, and when every verifier pins it, drop the others); only
+  new ones (done). Each step is a commit to a flake, judged by the gate as any change is.
+- **Said where trust is used, not only when asked.** `provable gate` prints the next step
+  for the keys its target pins at every judgement, admitted or not, until there is none;
+  `provable authority audit` lists it among its findings, with each key's algorithm and
+  standing.
+- **What can move today.** A channel's key: OpenSSH 10.6 and later make and verify a
+  hybrid of ML-DSA-44 and Ed25519 (`ssh-mldsa44-ed25519`), which Git signs a commit with,
+  and a hybrid is broken only when both halves are. No hardware holds that key type, so it
+  is kept sealed and unsealed for the one publication (a `sealed` route may sign a
+  channel); that trades a key that cannot be read for one that a quantum computer cannot
+  forge, and the trade is the flake's to make, a step at a time.
+- **What cannot yet.** A build's key: Nix signs and verifies a binary cache with Ed25519
+  alone, so the table says to wait, and says why. Not built: a second signature of
+  provable's own over a channel's record by a post-quantum key the hardware holds (the
+  Secure Enclave has ML-DSA keys, which SSH has no key type for), so that a channel need
+  not choose between a key that cannot be read and one that cannot be forged; the sealing
+  itself, which is to a classical hardware key; an algorithm's standing recorded on every
+  admission; and a date after which the gate refuses a vulnerable key that has a
+  replacement.
+
 ### Routes
 
 Each route and store speaks a few HTTP endpoints itself. provable depends on no cloud CLI

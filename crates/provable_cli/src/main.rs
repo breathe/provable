@@ -832,6 +832,11 @@ fn say_gated(report: &provable_cli::gate::GateReport, state: &std::path::Path) -
             false
         }
     };
+    // Said at every gate, whatever it judged: where the pinned keys are on their way to
+    // post-quantum ones, and the next step.
+    for next in &report.trust {
+        println!("trust: {next}");
+    }
     if admission.admitted && published {
         ExitCode::SUCCESS
     } else {

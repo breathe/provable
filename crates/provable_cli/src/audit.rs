@@ -9,6 +9,7 @@
 //! ambient: variables in this environment through which a tool would find credentials no
 //! route names. Under them, the findings: each line something to act on.
 
+use provable_trust::algorithms::{Surface, migration, standing};
 use provable_trust::{FAMILIES, Form, Routes};
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -62,6 +63,9 @@ pub struct Key {
     pub list: String,
     pub key: String,
     pub algorithm: String,
+    /// Where the algorithm stands against a quantum computer: `post-quantum`,
+    /// `quantum-vulnerable` or `unknown`.
+    pub standing: String,
     /// The authority of this machine that holds it.
     pub held_by: Option<String>,
 }
@@ -217,8 +221,26 @@ pub fn audit(
             list: list.clone(),
             key: bare(key),
             algorithm: algorithm_of(key),
+            standing: standing(&algorithm_of(key)).said().to_owned(),
             held_by,
         });
+    }
+    // Each list of pinned keys is at some step of its way to post-quantum keys: the next
+    // step is a finding until there is none.
+    let mut lists: Vec<&String> = keys.iter().map(|key| &key.list).collect();
+    lists.dedup();
+    for list in lists {
+        let surface = if list.ends_with("channelKeys") {
+            Surface::Channel
+        } else {
+            Surface::Build
+        };
+        let algorithms: Vec<String> = keys
+            .iter()
+            .filter(|key| key.list == *list)
+            .map(|key| key.algorithm.clone())
+            .collect();
+        findings.extend(migration(surface, &algorithms).next(list));
     }
     // A hardware key the flake names as a channel's signer is one of that channel's keys.
     for authority in &authorities {
@@ -299,9 +321,10 @@ impl std::fmt::Display for Audit {
         for key in &self.keys {
             writeln!(
                 f,
-                "  {}  {}  {}",
+                "  {}  {} ({})  {}",
                 key.list,
                 key.algorithm,
+                key.standing,
                 key.held_by
                     .as_ref()
                     .map(|by| format!("held here as {by}"))

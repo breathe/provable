@@ -16,6 +16,7 @@ use crate::check::{consumed_from_passes, member_spec, members_from_passes, named
 use crate::nix::{CacheOverride, Nix, Offered, at_commit};
 use provable_records::{DirectoryStore, Name, Schema};
 use provable_steps::timestamp;
+use provable_trust::algorithms::{Surface, migration};
 use provable_verdict::{Manifest, Reuse, explain, find_pass, pass_name};
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -80,6 +81,9 @@ pub struct GateReport {
     /// What publishing the target's channel did, or why it could not be published, when
     /// the target declares one and the commit is admitted.
     pub channel: Option<Result<Published, String>>,
+    /// The next step of each list of pinned keys on its way to post-quantum keys (see
+    /// `provable_trust::algorithms`): said at every gate until there is none.
+    pub trust: Vec<String>,
 }
 
 pub fn gate(nix: &dyn Nix, options: &GateOptions) -> Result<GateReport, String> {
@@ -230,6 +234,8 @@ pub fn gate(nix: &dyn Nix, options: &GateOptions) -> Result<GateReport, String> 
 
     let mut locks = vec![];
     let mut build_requirements = vec![];
+    // The keys a required build must be signed by, for what is said of their algorithms.
+    let mut pinned_for_builds: Vec<String> = vec![];
     // Each declared entry the binary cache holds, with that cache: what the channel may offer.
     let mut built: BTreeMap<(String, String), Result<(crate::nix::Entry, String), String>> = BTreeMap::new();
     for (system, names) in &target.builds {
@@ -253,6 +259,11 @@ pub fn gate(nix: &dyn Nix, options: &GateOptions) -> Result<GateReport, String> 
                 continue;
             }
         };
+        for key in &cache.public_keys {
+            if !pinned_for_builds.contains(key) {
+                pinned_for_builds.push(key.clone());
+            }
+        }
         // Every declared entry is looked at, so the lock can be written when all are held.
         let mut held = std::collections::BTreeMap::new();
         for entry in &builds.entries {
@@ -456,13 +467,27 @@ pub fn gate(nix: &dyn Nix, options: &GateOptions) -> Result<GateReport, String> 
                     }
                     _ => None,
                 };
+                // A sealed key is unsealed for this one publication, into a private file that
+                // is gone when it is: a key no hardware can hold (an algorithm it has not)
+                // is kept this way, and signs as a key file does.
+                let opened = had
+                    .as_ref()
+                    .filter(|had| had.form == provable_trust::Form::Sealed)
+                    .map(|had| routes.acquire(&had.authority));
+                let (opened, unsealed) = match opened {
+                    Some(Ok(opened)) => (Some(opened), Ok(())),
+                    Some(Err(refusal)) => (None, Err(format!("the channel's authority: {refusal}"))),
+                    None => (None, Ok(())),
+                };
                 let file = had
                     .as_ref()
                     .filter(|had| had.form == provable_trust::Form::File)
-                    .map(|had| had.source.as_path());
+                    .map(|had| had.source.as_path())
+                    .or(opened.as_ref().map(|opened| opened.file.as_path()));
                 let unusable = had.as_ref().filter(|_| hardware.is_none() && file.is_none());
-                match unusable {
-                    Some(had) => Err(format!(
+                match (unsealed, unusable) {
+                    (Err(refused), _) => Err(refused),
+                    (Ok(()), Some(had)) => Err(format!(
                         "the channel's authority {:?} is {:?} on this machine, which cannot sign a channel{}",
                         had.authority,
                         had.form,
@@ -472,7 +497,7 @@ pub fn gate(nix: &dyn Nix, options: &GateOptions) -> Result<GateReport, String> 
                             ""
                         }
                     )),
-                    None => {
+                    (Ok(()), None) => {
                         let to = Publication {
                             remote: target.channel_remote.as_deref(),
                             key: options.channel_key.as_deref().or(file),
@@ -511,10 +536,22 @@ pub fn gate(nix: &dyn Nix, options: &GateOptions) -> Result<GateReport, String> 
             }
         }
     });
+    let algorithms =
+        |keys: &[String]| -> Vec<String> { keys.iter().map(|key| crate::audit::algorithm_of(key)).collect() };
+    let mut trust = vec![];
+    if !target.channel.is_empty() {
+        let list = format!("provable.targets.{}.channelKeys", options.target);
+        trust.extend(migration(Surface::Channel, &algorithms(&target.channel_keys)).next(&list));
+    }
+    if !pinned_for_builds.is_empty() {
+        trust
+            .extend(migration(Surface::Build, &algorithms(&pinned_for_builds)).next("provable.binaryCache.publicKeys"));
+    }
     Ok(GateReport {
         admission,
         record,
         locks,
         channel,
+        trust,
     })
 }
