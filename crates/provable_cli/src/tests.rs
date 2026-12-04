@@ -674,12 +674,13 @@ fn a_check_runs_in_its_shell_and_a_shell_hook_is_refused() {
     fs::write(src.join("a.txt"), "one").unwrap();
     let bin = store.path().join("tool/bin");
     fs::create_dir_all(&bin).unwrap();
-    let ran = store.path().join("ran");
     script(
         &bin,
         "tool",
         &format!(
-            r#"echo ran >> {ran:?}
+            // What ran says so on its own output, which is its log: a check may write nowhere
+            // else but its own folders.
+            r#"echo ran
 test "$1" = arg && test "$GREETING" = hi && test -z "$LOCAL_ONLY$buildInputs$TZ$NIX_ENFORCE_PURITY" \
   && test "$NIX_BUILD_TOP" = "$TMPDIR" \
   && test "$HOME" -ef .. && test "$PATH" = {bin:?} && echo two > a.txt && echo ok"#
@@ -755,7 +756,15 @@ test "$1" = arg && test "$GREETING" = hi && test -z "$LOCAL_ONLY$buildInputs$TZ$
     assert_eq!(second.outcomes[0].record.output["reuse_summary"], "ran: shell changed");
 
     // A shellHook, and a program the shell does not have, fail before anything runs.
-    fs::remove_file(&ran).unwrap();
+    let nothing_ran = |report: &crate::check::Report| {
+        fs::read_dir(report.run_dir.join("logs"))
+            .map(|logs| {
+                logs.flatten()
+                    .all(|log| !fs::read_to_string(log.path()).unwrap_or_default().contains("ran"))
+            })
+            .unwrap_or(true)
+    };
+    assert!(!nothing_ran(&second), "the command's output is its log");
     let hooked = ShellRef {
         path: store.path().join("hooked").to_str().unwrap().into(),
         drv: "hooked.drv".into(),
@@ -781,7 +790,7 @@ test "$1" = arg && test "$GREETING" = hi && test -z "$LOCAL_ONLY$buildInputs$TZ$
         third.outcomes[0].record.cause.as_ref().unwrap().details["shell_hook"],
         "echo hello"
     );
-    assert!(!ran.exists(), "nothing ran");
+    assert!(nothing_ran(&third), "nothing ran");
 
     // A shell that cannot be held from garbage collection fails the step, naming where its
     // root would have been; it is never used without its root.
@@ -800,7 +809,7 @@ test "$1" = arg && test "$GREETING" = hi && test -z "$LOCAL_ONLY$buildInputs$TZ$
             .contains("/nonexistent/provable-cache/roots/check-unheld-"),
         "{cause:#?}"
     );
-    assert!(!ran.exists(), "nothing ran");
+    assert!(nothing_ran(&fourth), "nothing ran");
 }
 
 /// `provable shell-env` prints the shell's variables by the same rule, with PATH before the
@@ -1348,18 +1357,17 @@ fn checks_are_supervised_timeout_interrupt_and_strays() {
     let state = tempfile::tempdir().unwrap();
     let src = store.path().join("src");
     fs::create_dir(&src).unwrap();
-    let pids = store.path().join("pids");
-    fs::create_dir(&pids).unwrap();
-    // Each leaves a background sleep and records its pid, then waits or exits.
+    // Each leaves a background sleep and says its pid on its own output (its log, the one
+    // place besides its folders a check may write), then waits or exits.
     let hang = script(
         store.path(),
         "hang",
-        &format!(r#"sleep 100 & echo $! > {:?}/"$(basename "$HOME")"; sleep 100"#, pids),
+        r#"sleep 100 > /dev/null 2>&1 & echo "pid $!"; sleep 100"#,
     );
     let leave = script(
         store.path(),
         "leave",
-        &format!(r#"sleep 100 & echo $! > {:?}/"$(basename "$HOME")"; exit 0"#, pids),
+        r#"sleep 100 > /dev/null 2>&1 & echo "pid $!"; exit 0"#,
     );
     let timed = |name: &str, program: &str, timeout: Option<u64>| Spec {
         timeout,
@@ -1376,8 +1384,13 @@ fn checks_are_supervised_timeout_interrupt_and_strays() {
         cache: no_cache(),
         interrupted: Default::default(),
     };
-    let gone = |name: &str| {
-        let pid: i32 = fs::read_to_string(pids.join(name)).unwrap().trim().parse().unwrap();
+    let gone = |report: &crate::check::Report, name: &str| {
+        let log = fs::read_to_string(report.run_dir.join(format!("logs/{name}.log"))).unwrap();
+        let said = log
+            .lines()
+            .find_map(|line| line.strip_prefix("pid "))
+            .expect("the command says its job's pid");
+        let pid: i32 = said.trim().parse().unwrap();
         let started = std::time::Instant::now();
         while started.elapsed() < std::time::Duration::from_secs(2) {
             if std::process::Command::new("/bin/kill")
@@ -1407,10 +1420,13 @@ fn checks_are_supervised_timeout_interrupt_and_strays() {
     // alone elsewhere.
     let containment = if cfg!(target_os = "macos") { "followed" } else { "group" };
     assert_eq!(slow.output["supervision"]["containment"], containment);
-    assert!(gone("a_slow"), "the timed-out check's background job is stopped");
+    assert!(
+        gone(&first, "a_slow"),
+        "the timed-out check's background job is stopped"
+    );
     let strays = &first.outcomes[1].record;
     assert_eq!(strays.output["supervision"]["strays"], true);
-    assert!(gone("b_strays"), "a passing check's stray is stopped");
+    assert!(gone(&first, "b_strays"), "a passing check's stray is stopped");
     assert!(!first.interrupted);
 
     // An interrupt while the first check runs: it fails, the next is not started.
@@ -1431,7 +1447,7 @@ fn checks_are_supervised_timeout_interrupt_and_strays() {
         codes,
         [(State::Failed, "interrupted"), (State::NotStarted, "interrupted")]
     );
-    assert!(gone("a_slow"));
+    assert!(gone(&second, "a_slow"));
 }
 
 /// Each `prefix`-started word in `text`: the prefix and the characters `allowed` accepts after it.
