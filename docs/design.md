@@ -229,7 +229,9 @@ stands and what the next step away from a failing algorithm is.
   breaks the classical key can neither change what a channel offers nor, since the count
   only goes up, offer again an earlier record that was co-signed. A list that pins a
   co-signing key has nowhere further to migrate. The signature verifies with a general
-  tool (OpenSSL's ML-DSA), which a test holds.
+  tool (OpenSSL's ML-DSA), which a test holds. In use: provable's own channel is signed
+  so by one Mac's Secure Enclave, and a Mac and a NixOS machine that follow it name both
+  keys.
 - **What cannot yet.** A build's key: Nix signs and verifies a binary cache with Ed25519
   alone, so the table says to wait, and says why. Not built: a co-signing key on a
   machine whose hardware is a TPM; the sealing itself, which is to a classical hardware
