@@ -352,6 +352,30 @@ pub struct Target {
     /// The authority that signs the channel, by name; a machine says how it has it.
     #[serde(default, rename = "channelAuthority")]
     pub channel_authority: Option<String>,
+    /// With it, the channel also gives the commit's own flake outputs, read from its source.
+    #[serde(default, rename = "channelSource")]
+    pub channel_source: Option<ChannelSource>,
+}
+
+/// `provable.targets.<name>.channelSource`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
+pub struct ChannelSource {
+    /// A store path holding everything the flake's outputs other than its packages are made
+    /// of; without it, the whole source.
+    #[serde(default)]
+    pub code: Option<String>,
+}
+
+/// What the flake at one commit gives: its source's hash, the names of its outputs, and the
+/// derivation of each package.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
+pub struct Outputs {
+    /// The hash of the source's archive, as Nix writes it (`sha256-…`).
+    pub nar_hash: String,
+    /// Every output but `packages`, by name.
+    pub names: Vec<String>,
+    /// `packages.<system>.<name>`: each one's derivation.
+    pub packages: BTreeMap<String, BTreeMap<String, String>>,
 }
 
 /// What a channel's offer is declared as: `"<check>"`, the outputs of a check, or
@@ -402,6 +426,8 @@ pub trait Nix {
     fn checks_at(&self, reference: &str, system: &str) -> Result<Vec<Spec>, String>;
     /// The targets the flake at `reference` declares.
     fn targets(&self, reference: &str) -> Result<BTreeMap<String, Target>, String>;
+    /// What the flake at `reference` gives: see [`Outputs`]. Nothing is built.
+    fn outputs_at(&self, reference: &str) -> Result<Outputs, String>;
     /// The build entries the flake at `reference` declares for `system`, evaluated twice
     /// from one snapshot of its source: with its own revision and time, and with another.
     fn builds(&self, reference: &str, system: &str) -> Result<Builds, String>;
@@ -428,6 +454,28 @@ pub trait Nix {
     /// The public key of the secret key in `secret`, as `name:base64`.
     fn public_key(&self, secret: &Path) -> Result<String, String>;
 }
+
+/// Applied to a flake: what [`Outputs`] holds. A package is named with its derivation, which
+/// is evaluated and not built; one that does not evaluate for a system (a package that
+/// system does not have) is left out, so the channel does not give it.
+const OUTPUTS: &str = r#"
+flake:
+let
+  derived = package:
+    let tried = builtins.tryEval (
+      if (package.type or null) == "derivation"
+      then builtins.unsafeDiscardStringContext package.drvPath
+      else null);
+    in if tried.success then tried.value else null;
+  kept = builtins.mapAttrs (system: of:
+    let all = builtins.mapAttrs (name: derived) of; in
+    builtins.removeAttrs all (builtins.filter (name: all.${name} == null) (builtins.attrNames all)));
+in {
+  nar_hash = flake.sourceInfo.narHash;
+  names = builtins.filter (name: name != "packages") (builtins.attrNames flake.outputs);
+  packages = kept (flake.outputs.packages or { });
+}
+"#;
 
 /// The `nix` command on the PATH.
 pub struct NixCli;
@@ -736,6 +784,21 @@ impl Nix for NixCli {
             &expression,
         ]))?;
         serde_json::from_str(&json).map_err(|e| format!("the targets of {reference} evaluated to: {e}"))
+    }
+
+    fn outputs_at(&self, reference: &str) -> Result<Outputs, String> {
+        let expression = format!("({OUTPUTS}) (builtins.getFlake {})", nix_string(reference));
+        let json = run(nix().args([
+            "eval",
+            "--json",
+            "--impure",
+            "--option",
+            "flake-registry",
+            "",
+            "--expr",
+            &expression,
+        ]))?;
+        serde_json::from_str(&json).map_err(|e| format!("the outputs of {reference} evaluated to: {e}"))
     }
 
     fn builds(&self, reference: &str, system: &str) -> Result<Builds, String> {

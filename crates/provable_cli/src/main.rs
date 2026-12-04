@@ -696,6 +696,7 @@ fn say_gated(report: &provable_cli::gate::GateReport, state: &std::path::Path) -
             at,
             pushed,
             signed,
+            source,
             ..
         })) => {
             let signed = if signed.is_some() { ", signed" } else { "" };
@@ -703,6 +704,9 @@ fn say_gated(report: &provable_cli::gate::GateReport, state: &std::path::Path) -
                 "channel: {reference} now names this commit ({at}){signed}{}",
                 to(pushed)
             );
+            if let Some(source) = source {
+                println!("channel: it gives the commit's own outputs, from its source at {source}");
+            }
             true
         }
         Some(Ok(Published::Unchanged { reference, pushed, .. })) => {

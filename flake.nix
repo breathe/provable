@@ -151,6 +151,25 @@
         # is signed by a key the gating machine's hardware holds: a follower names this
         # public key (`signedBy`) and takes nothing another key signed.
         channelRemote = "origin";
+        # The channel gives this flake's own outputs too, from the admitted commit: the follow
+        # modules, `lib`, and the packages it has no build to offer for. Everything this flake
+        # reads is what they are made of, so a commit that changes none of it (a document, an
+        # agent's instructions) moves no follower's lock.
+        channelSource.code = lib.fileset.toSource {
+          root = ./.;
+          fileset = lib.fileset.unions [
+            ./flake.nix
+            ./flake.lock
+            ./Cargo.toml
+            ./Cargo.lock
+            ./rustfmt.toml
+            ./crates
+            ./docs/reference.md
+            ./hardware
+            ./nix
+            ./templates
+          ];
+        };
         channelAuthority = "provable-channel";
         channelKeys = [
           "ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBOYT7AVBWVlgO/7MUmGjg5Pgk7legTAQPoj7EXoaIJv8D4aAApEvX22RL72UZyhCcL42E6pDXymDjkRtWONNYq0="

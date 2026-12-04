@@ -26,16 +26,113 @@ use std::process::{Command, Stdio};
 
 /// What a channel names: one commit of a target, and what it offers on each system. The
 /// same commit gives the same record, so publishing it again changes nothing.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Channel {
     pub target: String,
     /// The admitted commit.
     pub commit: String,
     pub systems: BTreeMap<String, System>,
+    /// The admitted commit's own source and what its flake gives, when the target's channel
+    /// gives that too (`channelSource`).
+    pub source: Option<Source>,
 }
 
-impl Schema for Channel {
+/// The admitted commit's source, pinned by its hash, and what its flake gives: the channel's
+/// flake reads each output from it, with the offers laid over its packages. The fingerprints
+/// say what a move changes without fetching anything: a follower that finds the same ones
+/// for its system has nothing to move for.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Source {
+    /// Where the commit is fetched from: a Git repository as a flake names one
+    /// (`git+https://…`, `git+ssh://…`, `git+file://…`), without a query.
+    pub url: String,
+    /// The ref there that holds the commit: `refs/provable/source/<target>`.
+    #[serde(rename = "ref")]
+    pub reference: String,
+    /// The hash of the source's archive, as Nix writes it (`sha256-…`).
+    pub nar_hash: String,
+    /// What stands for every output but the packages: the store path the target says they
+    /// are made of (`channelSource.code`), or, without one, the source's hash.
+    pub code: String,
+    /// The flake's outputs other than `packages`, by name.
+    pub outputs: Vec<String>,
+    /// `packages.<system>.<name>`: the derivation of each.
+    pub packages: BTreeMap<String, BTreeMap<String, String>>,
+}
+
+/// The record with a source. One without is written as it was before a channel could give
+/// one, so what reads channels and knows nothing of sources reads those unchanged.
+#[derive(Serialize, Deserialize)]
+struct ChannelV3 {
+    target: String,
+    commit: String,
+    systems: BTreeMap<String, System>,
+    source: Source,
+}
+
+impl Schema for ChannelV3 {
+    const SCHEMA: &'static str = "provable.channel.v3";
+}
+
+/// The record without a source.
+#[derive(Serialize, Deserialize)]
+struct ChannelV2 {
+    target: String,
+    commit: String,
+    systems: BTreeMap<String, System>,
+}
+
+impl Schema for ChannelV2 {
     const SCHEMA: &'static str = "provable.channel.v2";
+}
+
+impl Channel {
+    /// The record's bytes, as `channel.json` holds them.
+    pub fn encode(&self) -> Result<Vec<u8>, String> {
+        let Channel {
+            target,
+            commit,
+            systems,
+            source,
+        } = self.clone();
+        match source {
+            Some(source) => provable_records::encode(&ChannelV3 {
+                target,
+                commit,
+                systems,
+                source,
+            }),
+            None => provable_records::encode(&ChannelV2 {
+                target,
+                commit,
+                systems,
+            }),
+        }
+        .map_err(|e| e.to_string())
+    }
+
+    /// The channel `bytes` record, in any version a channel was published as.
+    pub fn decode(bytes: &[u8]) -> Result<Channel, String> {
+        let newest = provable_records::decode::<ChannelV3>(bytes).map(|record| Channel {
+            target: record.target,
+            commit: record.commit,
+            systems: record.systems,
+            source: Some(record.source),
+        });
+        let earlier = |_| {
+            provable_records::decode::<ChannelV2>(bytes).map(|record| Channel {
+                target: record.target,
+                commit: record.commit,
+                systems: record.systems,
+                source: None,
+            })
+        };
+        let first = |_| provable_records::decode::<ChannelV1>(bytes).map(Channel::from);
+        // What is said of a record no version reads is what the newest version found.
+        newest
+            .or_else(|error| earlier(()).or_else(first).map_err(|_| error))
+            .map_err(|e| e.to_string())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -129,6 +226,7 @@ impl From<ChannelV1> for Channel {
             target: old.target,
             commit: old.commit,
             systems: old.systems.into_iter().map(system).collect(),
+            source: None,
         }
     }
 }
@@ -136,6 +234,61 @@ impl From<ChannelV1> for Channel {
 /// The ref a target's channel is published to.
 pub fn reference(target: &str) -> String {
     format!("refs/provable/channel/{target}")
+}
+
+/// The ref that holds the commit a target's channel names, where the channel is published:
+/// what the channel's flake fetches the admitted source by. No branch, as the channel's is
+/// none, so the source is there whether or not the commit's branch was pushed.
+pub fn source_reference(target: &str) -> String {
+    format!("refs/provable/source/{target}")
+}
+
+/// A Git repository's address as a flake names one (`git+https://…`, `git+ssh://…`,
+/// `git+file://…`), from what Git calls it: a URL, `user@host:path`, or a folder.
+pub fn flake_url(address: &str) -> Result<String, String> {
+    let address = address.trim();
+    if let Some(rest) = address.strip_prefix("git+") {
+        return Ok(format!("git+{rest}"));
+    }
+    if ["https://", "http://", "ssh://", "file://"]
+        .iter()
+        .any(|scheme| address.starts_with(scheme))
+    {
+        return Ok(format!("git+{address}"));
+    }
+    if address.starts_with('/') {
+        return Ok(format!("git+file://{address}"));
+    }
+    // What Git reads as `ssh://user@host/path`.
+    if let Some((host, path)) = address.split_once(':')
+        && !host.is_empty()
+        && !host.contains('/')
+        && !path.is_empty()
+    {
+        return Ok(format!("git+ssh://{host}/{}", path.trim_start_matches('/')));
+    }
+    Err(format!(
+        "{address:?} is no Git repository's address that a flake can name"
+    ))
+}
+
+/// Where the source of a channel of the repository holding `flake` is fetched from: the
+/// remote the channel is pushed to, by its URL, or, without one, the repository itself on
+/// this machine (its main checkout, which every worktree shares).
+pub fn source_url(flake: &Path, remote: Option<&str>) -> Result<String, String> {
+    let Some(remote) = remote else {
+        let common = git(
+            flake,
+            &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+            None,
+        )?;
+        return flake_url(common.strip_suffix("/.git").unwrap_or(&common));
+    };
+    // A remote's name, or the address itself.
+    match git(flake, &["remote", "get-url", remote], None) {
+        Ok(address) => flake_url(&address),
+        Err(_) => flake_url(remote),
+    }
 }
 
 /// What publishing did.
@@ -154,6 +307,8 @@ pub enum Published {
         pushed: Option<String>,
         /// The public key the channel's commit is signed with, when a key was given.
         signed: Option<String>,
+        /// Where the commit's source is fetched from, when the channel gives its outputs.
+        source: Option<String>,
     },
     /// The channel already named this commit and these offers.
     Unchanged {
@@ -174,12 +329,45 @@ pub enum Published {
 /// uses it depends on it: a set shaped as a package, with no derivation of its own, so the
 /// source need not be evaluated again. A path that is gone fails when something is built
 /// from it, Nix naming the path.
+///
+/// A channel with a source (`channel.source`) gives the admitted commit's own flake outputs
+/// too: each is read from that commit's flake, fetched from where the record says and pinned
+/// by the commit and the hash of its source, so what is read is what was admitted wherever
+/// it is fetched from. The offers lie over its packages: a package the channel offers is
+/// the admitted store path, and one it does not offer is built from the admitted source.
+/// The record names every output, so nothing is fetched until one that is not an offer is
+/// used. `sourceFrom URL` gives the same outputs with the source fetched from another place
+/// that has the commit (the repository as this machine reaches it).
 pub const FLAKE: &str = r#"# Generated by provable: the channel of one target. channel.json is the record.
 {
   outputs =
     { self }:
     let
       channel = builtins.fromJSON (builtins.readFile ./channel.json);
+      source = channel.source or null;
+      offers = builtins.mapAttrs (system: of: builtins.mapAttrs (offer system) of.offers) channel.systems;
+      # A hash in a URL's query: the characters of base64 that a query reads otherwise.
+      quoted = builtins.replaceStrings [ "+" "/" "=" ] [ "%2B" "%2F" "%3D" ];
+      from =
+        url:
+        let
+          admitted = builtins.getFlake "${url}?ref=${source.ref}&rev=${channel.commit}&narHash=${quoted source.nar_hash}";
+          packages =
+            builtins.mapAttrs (
+              system: _:
+              builtins.mapAttrs (name: _: admitted.packages.${system}.${name}) (source.packages.${system} or { })
+              // (offers.${system} or { })
+            ) (source.packages // offers);
+        in
+        builtins.listToAttrs (
+          map (name: {
+            inherit name;
+            value = admitted.${name};
+          }) source.outputs
+        )
+        // {
+          inherit channel packages;
+        };
       built =
         system: offer:
         let
@@ -217,10 +405,13 @@ pub const FLAKE: &str = r#"# Generated by provable: the channel of one target. c
         assert made.outPath == offer.path || throw "provable channel: ${name} names ${offer.path}, which its hash does not give";
         made;
     in
-    {
-      inherit channel;
-      packages = builtins.mapAttrs (system: of: builtins.mapAttrs (offer system) of.offers) channel.systems;
-    };
+    if source == null then
+      {
+        inherit channel;
+        packages = offers;
+      }
+    else
+      from source.url // { sourceFrom = from; };
 }
 "#;
 
@@ -264,13 +455,7 @@ pub fn current(flake: &Path, target: &str) -> Result<Option<(String, Channel)>, 
     };
     let record = git(flake, &["show", &format!("{at}:channel.json")], None)?;
     // A channel last published by an earlier provable holds the record as it was then.
-    let channel = provable_records::decode::<Channel>(record.as_bytes())
-        .or_else(|error| {
-            provable_records::decode::<ChannelV1>(record.as_bytes())
-                .map(Channel::from)
-                .map_err(|_| error)
-        })
-        .map_err(|e| format!("{reference} at {at}: {e}"))?;
+    let channel = Channel::decode(record.as_bytes()).map_err(|e| format!("{reference} at {at}: {e}"))?;
     Ok(Some((at, channel)))
 }
 
@@ -459,6 +644,12 @@ pub fn publish(
         ));
     }
     let signing = signer;
+    // A channel that gives its source has the admitted commit where the channel is, on a ref
+    // of its own, before the channel names it: what follows the channel can then fetch it.
+    let carry = |remote: &str| match &channel.source {
+        Some(source) => push(flake, remote, &channel.commit, &source.reference),
+        None => Ok(()),
+    };
     let before = current(flake, &channel.target)?;
     if let Some((at, named)) = &before {
         let signed = match &signing {
@@ -467,6 +658,7 @@ pub fn publish(
         };
         if named == channel && signed {
             if let Some(remote) = remote {
+                carry(remote)?;
                 push(flake, remote, at, &reference)?;
             }
             return Ok(Published::Unchanged {
@@ -489,7 +681,7 @@ pub fn publish(
             });
         }
     }
-    let record = provable_records::encode(channel).map_err(|e| e.to_string())?;
+    let record = channel.encode()?;
     let blob = |bytes: &[u8]| git(flake, &["hash-object", "-w", "--stdin"], Some(bytes));
     let tree = format!(
         "100644 blob {}\tchannel.json\n100644 blob {}\tflake.nix\n",
@@ -518,7 +710,15 @@ pub fn publish(
         at = sign_commit(flake, &at, helper, handle)?;
     }
     if let Some(remote) = remote {
+        carry(remote)?;
         push(flake, remote, &at, &reference)?;
+    }
+    if channel.source.is_some() {
+        git(
+            flake,
+            &["update-ref", &source_reference(&channel.target), &channel.commit],
+            None,
+        )?;
     }
     // Only from the commit that was read: another gate that moved the ref meanwhile wins.
     let zero = "0".repeat(40);
@@ -544,6 +744,7 @@ pub fn publish(
         released,
         pushed: remote.map(str::to_owned),
         signed: signing.map(|(_, public)| public),
+        source: channel.source.as_ref().map(|source| source.url.clone()),
     })
 }
 
@@ -684,13 +885,7 @@ pub fn publish_qualified(
     let public = public_of(&key)?;
     let read = |at: &str| -> Result<Channel, String> {
         let record = git(repository, &["show", &format!("{at}:channel.json")], None)?;
-        provable_records::decode::<Channel>(record.as_bytes())
-            .or_else(|error| {
-                provable_records::decode::<ChannelV1>(record.as_bytes())
-                    .map(Channel::from)
-                    .map_err(|_| error)
-            })
-            .map_err(|e| format!("{at}: {e}"))
+        Channel::decode(record.as_bytes()).map_err(|e| format!("{at}: {e}"))
     };
 
     // The channel's commit that offered the path at that commit: the newest such.

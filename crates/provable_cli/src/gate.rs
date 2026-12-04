@@ -10,7 +10,7 @@
 //! same evaluation.
 
 use crate::build::{LockOutcome, write_lock};
-use crate::channel::{Channel, Offer, Publication, Published, publish};
+use crate::channel::{Channel, Offer, Publication, Published, Source, publish, source_reference, source_url};
 use crate::check::run_id;
 use crate::check::{consumed_from_passes, member_spec, members_from_passes, named, order};
 use crate::nix::{CacheOverride, Nix, Offered, at_commit};
@@ -332,6 +332,7 @@ pub fn gate(nix: &dyn Nix, options: &GateOptions) -> Result<GateReport, String> 
         target: options.target.clone(),
         commit: commit.clone(),
         systems: BTreeMap::new(),
+        source: None,
     };
     for (system, offers) in &target.channel {
         for (name, offered) in offers {
@@ -478,7 +479,33 @@ pub fn gate(nix: &dyn Nix, options: &GateOptions) -> Result<GateReport, String> 
                             hardware,
                             keys: &target.channel_keys,
                         };
-                        publish(nix, &options.flake, &options.cache_root, &channel, &message, &to)
+                        // The commit's own outputs, when the channel gives them: named and
+                        // fingerprinted from one more evaluation of the commit, nothing built.
+                        let source = match &target.channel_source {
+                            None => Ok(None),
+                            Some(declared) => source_url(&options.flake, to.remote).and_then(|url| {
+                                let given = nix.outputs_at(&at_commit(&resolved.reference, &commit))?;
+                                Ok(Some(Source {
+                                    url,
+                                    reference: source_reference(&options.target),
+                                    code: declared.code.clone().unwrap_or_else(|| given.nar_hash.clone()),
+                                    nar_hash: given.nar_hash,
+                                    outputs: given.names,
+                                    packages: given.packages,
+                                }))
+                            }),
+                        };
+                        source
+                            .map_err(|why| {
+                                format!("the commit's own outputs (channelSource) could not be named: {why}")
+                            })
+                            .and_then(|source| {
+                                let channel = Channel {
+                                    source,
+                                    ..channel.clone()
+                                };
+                                publish(nix, &options.flake, &options.cache_root, &channel, &message, &to)
+                            })
                     }
                 }
             }

@@ -848,6 +848,9 @@ pub struct WaitOptions {
 pub fn wait(root: &Path, name: &str, options: &WaitOptions) -> Result<Result<Status, NotDeployed>, String> {
     let began = Instant::now();
     let refused = follow_state(root).join(format!("{name}.refused"));
+    // The admitted commit the follower found to give this machine nothing that the commit
+    // its lock names does not: the lock stayed, and what is wanted stands for that commit too.
+    let same = follow_state(root).join(format!("{name}.same"));
     loop {
         let now = status(root, name)?;
         let commit_reached = match (&options.commit, &now.wanted) {
@@ -855,10 +858,19 @@ pub fn wait(root: &Path, name: &str, options: &WaitOptions) -> Result<Result<Sta
             (Some(_), None) => false,
             // Without the channel's repository here Git cannot say which commit came first:
             // only the commit itself is known to have been reached.
-            (Some(c), Some(w)) => match &w.repository {
-                Some(repository) => is_ancestor(repository, c, &w.commit)?,
-                None => *c == w.commit,
-            },
+            (Some(c), Some(w)) => {
+                let stands_for = fs::read_to_string(&same).ok();
+                let reached = [Some(w.commit.as_str()), stands_for.as_deref().map(str::trim)];
+                let mut is = false;
+                for at in reached.into_iter().flatten() {
+                    is = is
+                        || match &w.repository {
+                            Some(repository) => is_ancestor(repository, c, at)?,
+                            None => c == at,
+                        };
+                }
+                is
+            }
         };
         if commit_reached && now.done && (!options.qualified || now.qualified) {
             return Ok(Ok(now));

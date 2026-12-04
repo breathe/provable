@@ -232,9 +232,38 @@ pkgs.writeShellScriptBin "provable-follow-${name}" ''
     fi
   ''}
 
+    # A channel that gives its source says, in its record, what each of its commits gives
+    # this system: the offers, the derivation of each package, and what stands for the rest
+    # of the flake's outputs. When the commit the lock names gives the same, this move has
+    # nothing for this machine, and the lock stays: no fetch, no lock commit, no switch, and
+    # nothing in the configuration's checks runs again for it.
+    system=${lib.escapeShellArg pkgs.stdenv.hostPlatform.system}
+    gives() {
+      git -C "$holding" show "$1:channel.json" 2> /dev/null | jq -cS --arg system "$system" '
+        select(.source != null) | {
+          offers: (.systems[$system].offers // {}),
+          packages: (.source.packages[$system] // {}),
+          code: .source.code, outputs: .source.outputs, url: .source.url, ref: .source.ref
+        }'
+    }
+    same=""
+    locked=$(lock rev)
+    if [[ -n "$locked" && "$locked" != "$new" ]]; then
+      now=$(gives "$new" || true)
+      if [[ -n "$now" && "$(gives "$locked" || true)" == "$now" ]]; then same=yes; fi
+    fi
+    if [[ -n "$same" ]]; then
+      say "$ref names $new, which gives $system nothing that $locked, the commit the lock names, does not; the lock stays"
+      # The admitted commit this machine is thereby at, for `provable deploy wait --commit`.
+      git -C "$holding" show "$new:channel.json" | jq -r .commit > "$state/${name}.same"
+    else
+      rm -f "$state/${name}.same"
+    fi
+
     # A build entry the channel offers for this system is fetched from the binary cache its
     # record names when it is not here: built on another machine, it is not made again.
     while IFS=$'\t' read -r offer path from; do
+      if [[ -n "$same" ]]; then break; fi
       if nix path-info "$path" > /dev/null 2>&1; then continue; fi
       say "fetching $offer ($path) from $from"
       if [[ -n "$cache_key" ]]; then
@@ -262,7 +291,7 @@ pkgs.writeShellScriptBin "provable-follow-${name}" ''
           ''
       }
     done < <(
-      git -C "$holding" show "$new:channel.json" | jq -r --arg system ${lib.escapeShellArg pkgs.stdenv.hostPlatform.system} \
+      git -C "$holding" show "$new:channel.json" | jq -r --arg system "$system" \
         '.systems[$system].offers // {} | to_entries[] | select(.value.of == "build") | [.key, .value.path, .value.binary_cache] | @tsv'
     )
 
@@ -279,6 +308,7 @@ pkgs.writeShellScriptBin "provable-follow-${name}" ''
     }
     tries=0
     while :; do
+      if [[ -n "$same" ]]; then break; fi
       locked=$(lock rev)
       if [[ "$locked" == "$new" ]]; then break; fi
       # A commit the lock named before and was moved back from is held back from: someone
@@ -336,6 +366,11 @@ pkgs.writeShellScriptBin "provable-follow-${name}" ''
     # Kept where it was read, so the next move can be told to come after it.
     if [[ -z "$repository" ]]; then git -C "$holding" update-ref refs/provable/followed "$new"; fi
     rm -f "$state/${name}.refused"
+    # Nothing to switch to when the lock stayed and the configuration did not move either.
+    if [[ -n "$same" && -z "$moved" ]]; then
+      echo "$new" > "$state/${name}"
+      exit 0
+    fi
     if [[ -n "$together" ]]; then
       # The switch is made once for every channel of the run.
       mkdir -p "$together/next"

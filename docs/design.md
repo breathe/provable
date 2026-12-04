@@ -1034,9 +1034,9 @@ general "may deploy".
 | Cache read access | each machine that follows or gates | fetch what the cache holds | read the builds; change nothing |
 | Cache write access | each machine that builds | add paths to the cache | add paths; none is used, since no build key signed them and no channel names them |
 | Build key (a Nix signing key) | each machine that builds | "this machine built this path from this derivation" | sign a path of its choosing; it is installed only where a gate then admits it or a machine substitutes outside provable |
-| Channel key (an SSH key) | the machine that gates a target | "this target's gate admitted this commit, offering these paths" | move the channel to a record of its choosing, naming only paths a trusted build key signed |
+| Channel key (an SSH key) | the machine that gates a target | "this target's gate admitted this commit, offering these paths" | move the channel to a record of its choosing, naming only paths a trusted build key signed; where consumers take the commit's own outputs from the channel (`channelSource`), also any source for them, whose modules they then evaluate and whose packages they build |
 | Qualified key (an SSH key) | a deployment | "this deployment proved this path of that admitted commit" | declare an admitted commit proven for those who follow that deployment |
-| Write access to the channel's Git remote | whoever may push there | carry the channel's commits | withhold a move, or offer an older signed commit to a machine that has not followed the channel before; a follower goes only forward from what it last followed, and follows nothing unsigned where `signedBy` is set |
+| Write access to the channel's Git remote | whoever may push there | carry the channel's commits and the source a record names | withhold a move or a source (a source is pinned by a hash in the signed record, so another cannot be put in its place), or offer an older signed commit to a machine that has not followed the channel before; a follower goes only forward from what it last followed, and follows nothing unsigned where `signedBy` is set |
 
 So a consumer's two pins are the keys, not the places: the build keys its machine's Nix
 trusts, and the channel or qualified keys its follower requires. Cache and remote access
@@ -1120,6 +1120,40 @@ is the advance, and the Nix store holds what is offered.
 - **Held.** The channel holds what it names now and what it named before its last move
   (see Resources and cleanup), so a check's rule of keeping only its latest outputs does
   not delete what the channel points at.
+- **The commit's own outputs.** Offers are finished store paths, and a consumer usually
+  needs more of a project than those: its modules, its library, a package for a system the
+  channel has no build for. Taking the project's branch as a second input gives them, but
+  nothing then ties what the consumer evaluates to a commit the gate admitted. A target may
+  say its channel gives them too (`channelSource`). The record then names the admitted
+  commit's source: where it is fetched from, and the hash of its archive, which is what
+  pins it. The channel's flake reads each output of the commit's own flake from that
+  source, with the offers laid over its packages, so one input is the whole project at an
+  admitted commit, under the channel's signature: prebuilt where the channel offers a
+  build, built from the admitted source where it does not. The commit's inputs are the
+  ones its own lock file names, so a package is the derivation the gate saw. The gate
+  carries the commit to a ref of its own beside the channel's
+  (`refs/provable/source/<target>`) before the channel names it: the source is where the
+  channel is, whether or not its branch was pushed. Nothing is fetched for an offer; the
+  source is fetched when another output is used.
+- **What a move changes.** A channel moves once for each admitted commit, and most commits
+  change little of what a given consumer uses: a commit to a document moves the channel
+  and changes nothing. A consumer that took every move would commit a lock, switch, and
+  run again every check of its own that reads its lock file, each time, for nothing. So a
+  record with a source carries fingerprints, made by the gate from the evaluation it does
+  anyway, of what the commit gives: for each package of each system its derivation, which
+  is exact (the same derivation is the same build); and for every other output one value,
+  `code`. Modules and functions are code, not derivations, and Nix does not say which
+  files evaluating one reads, so the flake says what they are made of
+  (`channelSource.code`, a store path as a check's `inputs` is one); without that, `code`
+  is the source's own hash, which differs at every commit, so every move is taken. A
+  follower compares what the commit its lock names gives its system with what the new one
+  does, and when the offers, the packages and `code` are the same it leaves the lock where
+  it is: nothing is fetched, committed or switched, and it writes down which admitted
+  commit the lock thereby stands for, so that waiting for a commit (`provable deploy wait
+  --commit`) is met by it. The declaration is not checked, and cannot be: a file the
+  outputs read that `code` leaves out is a change followers do not see until something
+  else moves. Not built: a narrower comparison (only the outputs a consumer names), and
+  skipping a move that changes a package the consumer does not use.
 
 - **Followed.** provable's flake gives a home-manager module (`homeManagerModules.follow`)
   for the consumer's side on macOS: an agent watches the repository's channel folder, and
@@ -1130,8 +1164,9 @@ is the advance, and the Nix store holds what is offered.
   configuration's remote, moves every lock that needs it, and switches once. It runs on
   what is cheap to notice (a local ref's folder changing) and otherwise on a short
   interval, since asking a remote what a ref names costs a fraction of a second and
-  following a channel never fetches the publisher's source: a channel's commits hold two
-  small files and descend only from each other. Not built: being told to look (a publisher
+  following a channel does not fetch the publisher's source: a channel's commits hold two
+  small files and descend only from each other, and the source a record may name is
+  fetched only by a consumer that uses more than the offers. Not built: being told to look (a publisher
   or another follower starting it over the network when it pushes), which would make the
   interval a fallback.
 - **Deployed.** Following moves the configuration; a deployment converges the places it
