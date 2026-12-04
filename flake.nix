@@ -166,13 +166,20 @@
             ./crates
             ./docs/reference.md
             ./hardware
+            ./keys
             ./nix
             ./templates
           ];
         };
         channelAuthority = "provable-channel";
+        # And co-signed by a post-quantum key the same hardware holds (ML-DSA-65), over the
+        # record, the generated flake and the count of the channel's moves: the commit's own
+        # signature is of an algorithm a quantum computer breaks, and this one is not. A
+        # follower that names both keys requires both.
+        channelCosigner = "provable-channel-pq";
         channelKeys = [
           "ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBOYT7AVBWVlgO/7MUmGjg5Pgk7legTAQPoj7EXoaIJv8D4aAApEvX22RL72UZyhCcL42E6pDXymDjkRtWONNYq0="
+          (lib.removeSuffix "\n" (builtins.readFile ./keys/channel_mldsa65.pub))
         ];
       };
 
