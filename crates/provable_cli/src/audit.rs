@@ -244,7 +244,10 @@ pub fn audit(
     }
     // A hardware key the flake names as a channel's signer is one of that channel's keys.
     for authority in &authorities {
-        let signs = authority.named_by.iter().any(|by| by.ends_with("channelAuthority"));
+        let signs = authority
+            .named_by
+            .iter()
+            .any(|by| by.ends_with("channelAuthority") || by.ends_with("channelCosigner"));
         if let (true, Some(public)) = (signs, &authority.public_key)
             && !keys.iter().any(|key| key.key == *public)
         {

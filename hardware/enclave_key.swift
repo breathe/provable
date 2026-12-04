@@ -7,6 +7,7 @@
 // ssh-keygen.
 //
 //   enclave-key make-key            -> {"handle": "<base64>", "public": "ecdsa-sha2-nistp256 <base64>"}
+//   enclave-key make-key mldsa65    -> {"handle": "mldsa65:<base64>", "public": "mldsa65 <base64>"}
 //   enclave-key public HANDLE_FILE                              -> the key's SSH public key line
 //   enclave-key sign HANDLE_FILE    stdin: the bytes to sign    -> the signature, r||s, 64 bytes
 //   enclave-key seal                stdin: the secret           -> the sealed box
@@ -14,7 +15,10 @@
 //
 // A handle is what `make-key` printed as "handle", in a file. It and a sealed box are useless
 // on any other machine: only this machine's enclave can use them. `sign` is ECDSA with P-256
-// over the SHA-256 of the bytes given. Nothing is kept anywhere but in the files the caller
+// over the SHA-256 of the bytes given. A key made as `mldsa65` is an ML-DSA-65 key (FIPS 204,
+// secure against a quantum computer), which the enclave holds from macOS 26: its public key
+// is the raw key, its handle says its kind, and `sign` gives the ML-DSA signature of the
+// bytes themselves, with no context, 3309 bytes. Nothing is kept anywhere but in the files the caller
 // names; no Keychain, no prompt, so a background process can use it.
 //
 // A sealed box holds its own enclave key: "NCSB1", then three length-prefixed parts (the
@@ -73,17 +77,44 @@ func signingKey(_ path: String) throws -> SecureEnclave.P256.Signing.PrivateKey 
     return try SecureEnclave.P256.Signing.PrivateKey(dataRepresentation: handle)
 }
 
+/// The ML-DSA-65 key a handle file names, when the handle says it is one.
+@available(macOS 26.0, *)
+func postQuantumKey(_ path: String) throws -> SecureEnclave.MLDSA65.PrivateKey? {
+    let text = String(decoding: try file(path), as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+    guard text.hasPrefix("mldsa65:") else { return nil }
+    guard let handle = Data(base64Encoded: String(text.dropFirst("mldsa65:".count))) else {
+        throw Failure(description: "\(path): not a handle")
+    }
+    return try SecureEnclave.MLDSA65.PrivateKey(dataRepresentation: handle)
+}
+
 func run(_ args: [String]) throws {
     guard SecureEnclave.isAvailable else { throw Failure(description: "this machine has no Secure Enclave") }
     switch args.first {
+    case "make-key" where args.count == 2 && args[1] == "mldsa65":
+        guard #available(macOS 26.0, *) else { throw Failure(description: "an ML-DSA key needs macOS 26 or later") }
+        let key = try SecureEnclave.MLDSA65.PrivateKey()
+        let json = [
+            "handle": "mldsa65:" + key.dataRepresentation.base64EncodedString(),
+            "public": "mldsa65 " + key.publicKey.rawRepresentation.base64EncodedString(),
+        ]
+        output(try JSONSerialization.data(withJSONObject: json, options: [.sortedKeys]) + Data("\n".utf8))
     case "make-key" where args.count == 1:
         let key = try SecureEnclave.P256.Signing.PrivateKey()
         let json = ["handle": key.dataRepresentation.base64EncodedString(), "public": sshPublic(key.publicKey)]
         output(try JSONSerialization.data(withJSONObject: json, options: [.sortedKeys]) + Data("\n".utf8))
     case "sign" where args.count == 2:
-        output(try signingKey(args[1]).signature(for: input()).rawRepresentation)
+        if #available(macOS 26.0, *), let key = try postQuantumKey(args[1]) {
+            output(try key.signature(for: input()))
+        } else {
+            output(try signingKey(args[1]).signature(for: input()).rawRepresentation)
+        }
     case "public" where args.count == 2:
-        output(Data((sshPublic(try signingKey(args[1]).publicKey) + "\n").utf8))
+        if #available(macOS 26.0, *), let key = try postQuantumKey(args[1]) {
+            output(Data(("mldsa65 " + key.publicKey.rawRepresentation.base64EncodedString() + "\n").utf8))
+        } else {
+            output(Data((sshPublic(try signingKey(args[1]).publicKey) + "\n").utf8))
+        }
     case "seal" where args.count == 1:
         let key = try SecureEnclave.P256.KeyAgreement.PrivateKey()
         let once = P256.KeyAgreement.PrivateKey()
@@ -99,7 +130,7 @@ func run(_ args: [String]) throws {
         let shared = try key.sharedSecretFromKeyAgreement(with: try P256.KeyAgreement.PublicKey(x963Representation: p[1]))
         output(try AES.GCM.open(try AES.GCM.SealedBox(combined: p[2]), using: wrapKey(shared, p[1])))
     default:
-        throw Failure(description: "usage: enclave-key make-key | public HANDLE_FILE | sign HANDLE_FILE | seal | open SEALED_FILE")
+        throw Failure(description: "usage: enclave-key make-key [mldsa65] | public HANDLE_FILE | sign HANDLE_FILE | seal | open SEALED_FILE")
     }
 }
 

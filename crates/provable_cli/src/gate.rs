@@ -485,6 +485,24 @@ pub fn gate(nix: &dyn Nix, options: &GateOptions) -> Result<GateReport, String> 
                     .map(|had| had.source.as_path())
                     .or(opened.as_ref().map(|opened| opened.file.as_path()));
                 let unusable = had.as_ref().filter(|_| hardware.is_none() && file.is_none());
+                // The co-signer the target names, as this machine has it: a key its hardware holds.
+                let cosigner = match &target.channel_cosigner {
+                    None => Ok(None),
+                    Some(name) => match (routes.check(name), &routes.helper) {
+                        (Ok(had), Some(helper)) if had.form == provable_trust::Form::Hardware => {
+                            Ok(Some((helper.clone(), had.source)))
+                        }
+                        (Ok(had), _) => Err(format!(
+                            "the channel's co-signer {name:?} is {:?} on this machine: only a key the hardware holds co-signs, through the routes' helper",
+                            had.form
+                        )),
+                        (Err(refusal), _) => Err(format!(
+                            "the channel's co-signer: {refusal}; name the machine's routes with PROVABLE_AUTHORITIES"
+                        )),
+                    },
+                };
+                let unsealed = unsealed.and(cosigner.clone().map(|_| ()));
+                let cosigner = cosigner.ok().flatten();
                 match (unsealed, unusable) {
                     (Err(refused), _) => Err(refused),
                     (Ok(()), Some(had)) => Err(format!(
@@ -503,6 +521,9 @@ pub fn gate(nix: &dyn Nix, options: &GateOptions) -> Result<GateReport, String> 
                             key: options.channel_key.as_deref().or(file),
                             hardware,
                             keys: &target.channel_keys,
+                            cosign: cosigner
+                                .as_ref()
+                                .map(|(helper, handle)| (helper.as_path(), handle.as_path())),
                         };
                         // The commit's own outputs, when the channel gives them: named and
                         // fingerprinted from one more evaluation of the commit, nothing built.

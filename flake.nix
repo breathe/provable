@@ -207,6 +207,9 @@
             src = ./hardware/enclave_key.swift;
             dontUnpack = true;
             nativeBuildInputs = [ pkgs.swift ];
+            # The interface of the Secure Enclave's ML-DSA keys, which macOS has from 26; on an
+            # earlier system the program still runs, and says so when asked for one.
+            buildInputs = [ pkgs.apple-sdk_26 ];
             buildPhase = "swiftc -O $src -o enclave-key";
             installPhase = "mkdir -p $out/bin && cp enclave-key $out/bin/";
             meta.mainProgram = "enclave-key";
@@ -248,6 +251,9 @@
             # shell's own).
             pkgs.fish
             pkgs.zsh
+            # A post-quantum signature is checked with it (ML-DSA, from OpenSSL 3.5), as a
+            # follower checks one; the tests' stand-in for a hardware key signs with it.
+            pkgs.openssl
           ];
           # provable's tests build a fixture flake's shell from the same nixpkgs.
           PROVABLE_TEST_NIXPKGS = "${nixpkgs}";

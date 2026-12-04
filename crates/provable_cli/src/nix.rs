@@ -352,6 +352,10 @@ pub struct Target {
     /// The authority that signs the channel, by name; a machine says how it has it.
     #[serde(default, rename = "channelAuthority")]
     pub channel_authority: Option<String>,
+    /// The authority that co-signs the channel, by name: a post-quantum key the machine's
+    /// hardware holds.
+    #[serde(default, rename = "channelCosigner")]
+    pub channel_cosigner: Option<String>,
     /// With it, the channel also gives the commit's own flake outputs, read from its source.
     #[serde(default, rename = "channelSource")]
     pub channel_source: Option<ChannelSource>,

@@ -47,12 +47,18 @@ pub enum Surface {
 /// make and verify, and so what Git signs a commit with.
 pub const SSH_POST_QUANTUM: &str = "ssh-mldsa44-ed25519";
 
+/// ML-DSA-65 (FIPS 204), as a key that co-signs: a channel that pins one is signed by it as
+/// well as by an SSH key, and what follows it requires both signatures. Hardware holds
+/// such keys where it holds no post-quantum SSH key, so a channel so signed stands on a key
+/// that cannot be read and on one that a quantum computer cannot forge, at once.
+pub const COSIGN: &str = "mldsa65";
+
 /// Where `algorithm` stands: a key type as an SSH public key line names it, or what
 /// provable calls a Nix signing key.
 pub fn standing(algorithm: &str) -> Standing {
     let name = algorithm.split_whitespace().next().unwrap_or_default();
     match name {
-        SSH_POST_QUANTUM => Standing::PostQuantum,
+        SSH_POST_QUANTUM | COSIGN => Standing::PostQuantum,
         "ssh-ed25519" | "ssh-rsa" | "ssh-dss" | "ed25519" => Standing::Classical,
         _ if name.starts_with("ecdsa-sha2-")
             || name.starts_with("rsa-sha2-")
@@ -101,7 +107,10 @@ pub fn migration(surface: Surface, algorithms: &[String]) -> Migration {
         .filter(|algorithm| standing(algorithm) != Standing::PostQuantum)
         .cloned()
         .collect();
-    if vulnerable.is_empty() {
+    // A co-signing key is required beside the others, not in their place: what is signed
+    // by both is forged only by breaking both.
+    let cosigned = surface == Surface::Channel && algorithms.iter().any(|algorithm| algorithm == COSIGN);
+    if vulnerable.is_empty() || cosigned {
         return Migration::Done;
     }
     if vulnerable.len() < algorithms.len() {
@@ -119,7 +128,7 @@ impl Migration {
         match self {
             Migration::Done | Migration::Unpinned => None,
             Migration::Add { algorithm } => Some(format!(
-                "{list} pins only quantum-vulnerable keys. Step 1 of 3: make a key of {algorithm} (ssh-keygen -t {}, with OpenSSH 10.6 or later), keep it sealed to this machine (provable authority seal), and add its public key to {list} beside the present one and to each follower's signedBy. Nothing that verifies today stops verifying",
+                "{list} pins only quantum-vulnerable keys. Step 1 of 3, where this machine's hardware holds ML-DSA keys: make one (provable authority make-key --algorithm {COSIGN}), name its authority as the target's channelCosigner, and add its public key to {list} and to each follower's signedBy; the channel is then signed by both keys and a follower requires both, which is the end of it. Without such hardware: make a key of {algorithm} (ssh-keygen -t {}, with OpenSSH 10.6 or later), keep it sealed to this machine (provable authority seal), and add its public key to {list} beside the present one and to each follower's signedBy. Nothing that verifies today stops verifying",
                 algorithm.trim_start_matches("ssh-")
             )),
             Migration::Drop { vulnerable } => Some(format!(
@@ -176,5 +185,11 @@ mod tests {
             Migration::Add { .. }
         ));
         assert_eq!(migration(Surface::Channel, &[]), Migration::Unpinned);
+        // A co-signing key beside a vulnerable one is the end: both sign, and both are required.
+        assert_eq!(
+            migration(Surface::Channel, &keys(&["ecdsa-sha2-nistp256", COSIGN])),
+            Migration::Done
+        );
+        assert_eq!(standing("mldsa65 AAAA"), Standing::PostQuantum);
     }
 }

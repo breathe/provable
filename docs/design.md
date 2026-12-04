@@ -219,14 +219,29 @@ stands and what the next step away from a failing algorithm is.
   is kept sealed and unsealed for the one publication (a `sealed` route may sign a
   channel); that trades a key that cannot be read for one that a quantum computer cannot
   forge, and the trade is the flake's to make, a step at a time.
+- **Both at once, where hardware allows.** A Secure Enclave holds ML-DSA-65 keys, which
+  SSH has no key type for, so such a key cannot sign a commit as Git does. It co-signs
+  instead (`channelCosigner`): the channel's commit keeps its SSH signature by the
+  hardware's classical key, and holds a second signature, by the hardware's post-quantum
+  key, over the record, the generated flake and the count of the channel's moves. A
+  follower that names both keys requires both. So a channel stands on keys that cannot be
+  read and on one a quantum computer cannot forge, with no choice between them: whoever
+  breaks the classical key can neither change what a channel offers nor, since the count
+  only goes up, offer again an earlier record that was co-signed. A list that pins a
+  co-signing key has nowhere further to migrate. The signature verifies with a general
+  tool (OpenSSL's ML-DSA), which a test holds.
 - **What cannot yet.** A build's key: Nix signs and verifies a binary cache with Ed25519
-  alone, so the table says to wait, and says why. Not built: a second signature of
-  provable's own over a channel's record by a post-quantum key the hardware holds (the
-  Secure Enclave has ML-DSA keys, which SSH has no key type for), so that a channel need
-  not choose between a key that cannot be read and one that cannot be forged; the sealing
-  itself, which is to a classical hardware key; an algorithm's standing recorded on every
-  admission; and a date after which the gate refuses a vulnerable key that has a
-  replacement.
+  alone, so the table says to wait, and says why. Not built: a co-signing key on a
+  machine whose hardware is a TPM; the sealing itself, which is to a classical hardware
+  key; and an algorithm's standing recorded on every admission.
+- **Refusal comes last, and all at once.** Today the table advises. Once every use has a
+  replacement that is built and in use (a channel has; a build, sealing and what a
+  credential is minted from have not), refusal is turned on: a provable that refuses, at
+  the gate and in a follower, every mechanism the table says is replaceable, so that from
+  that version on only the replacements are used. Before it is turned on, the same table
+  is run over a system as a check that passes only when nothing replaceable is still in
+  use (the audit with no migration step left to give), so the switch finds nothing to
+  break. Not built.
 
 ### Routes
 

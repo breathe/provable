@@ -16,7 +16,7 @@
 //! provable deploy status NAME
 //! provable deploy wait NAME [--commit COMMIT] [--qualified] [--timeout SECONDS]
 //! provable deploy back NAME --flake DIR --input INPUT --channel-repository DIR [--branch BRANCH] [--remote REMOTE]
-//! provable authority seal|make-key [--helper PROGRAM] --out FILE
+//! provable authority seal|make-key [--helper PROGRAM] [--algorithm NAME] --out FILE
 //! provable authority with NAME [--routes FILE] -- COMMAND ...
 //! provable authority audit [--routes FILE] [--flake DIR] [--state DIR]
 //! ```
@@ -72,7 +72,7 @@ const USAGE: &str = "usage: provable check [--flake DIR] [--state DIR] [--cache 
        provable deploy status NAME
        provable deploy wait NAME [--commit COMMIT] [--qualified] [--timeout SECONDS]
        provable deploy back NAME --flake DIR --input INPUT --channel-repository DIR [--branch BRANCH] [--remote REMOTE]
-       provable authority seal|make-key [--helper PROGRAM] --out FILE
+       provable authority seal|make-key [--helper PROGRAM] [--algorithm NAME] --out FILE
        provable authority with NAME [--routes FILE] -- COMMAND ...
        provable authority audit [--routes FILE] [--flake DIR] [--state DIR]
        provable --help";
@@ -81,6 +81,8 @@ enum Request {
     /// Make what a route keeps on this machine: seal a secret, or make a hardware key.
     Authority {
         make_key: bool,
+        /// For `make-key`: the kind of key, when not the hardware's first kind.
+        algorithm: Option<String>,
         helper: Option<PathBuf>,
         out: PathBuf,
     },
@@ -186,17 +188,19 @@ fn parse_authority(mut args: impl Iterator<Item = String>) -> Result<Request, St
             ));
         }
     };
-    let (mut helper, mut out) = (None, None);
+    let (mut helper, mut out, mut algorithm) = (None, None, None);
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--helper" => helper = Some(PathBuf::from(args.next().ok_or("--helper needs a program")?)),
             "--out" => out = Some(PathBuf::from(args.next().ok_or("--out needs a file")?)),
+            "--algorithm" if make_key => algorithm = Some(args.next().ok_or("--algorithm needs a name")?),
             "-h" | "--help" => return Err(USAGE.into()),
             other => return Err(format!("provable authority: unexpected {other:?}\n{USAGE}")),
         }
     }
     Ok(Request::Authority {
         make_key,
+        algorithm,
         helper,
         out: out.ok_or("provable authority needs --out FILE")?,
     })
@@ -205,7 +209,12 @@ fn parse_authority(mut args: impl Iterator<Item = String>) -> Result<Request, St
 /// Seal the secret on standard input into `out`, or make a hardware key and keep its handle
 /// there, with the machine's helper: the one given, or the one its routes file names. What
 /// to write in the routes file for it is printed.
-fn authority(make_key: bool, helper: Option<PathBuf>, out: &std::path::Path) -> Result<(), String> {
+fn authority(
+    make_key: bool,
+    algorithm: Option<&str>,
+    helper: Option<PathBuf>,
+    out: &std::path::Path,
+) -> Result<(), String> {
     use std::io::Read;
     let program = match helper {
         Some(program) => program,
@@ -224,7 +233,10 @@ fn authority(make_key: bool, helper: Option<PathBuf>, out: &std::path::Path) -> 
     let helper = provable_trust::hardware::Helper { program };
     let out = std::path::absolute(out).map_err(|e| format!("{}: {e}", out.display()))?;
     let form = if make_key {
-        let (handle, public) = helper.make_key()?;
+        let (handle, public) = match algorithm {
+            Some(algorithm) => helper.make_key_of(algorithm)?,
+            None => helper.make_key()?,
+        };
         provable_trust::hardware::keep(&out, handle.as_bytes())?;
         println!("{public}");
         "hardware"
@@ -280,12 +292,17 @@ fn authority_audit(routes: Option<PathBuf>, flake: &std::path::Path, state: Opti
     let reference = nix.resolve(flake)?.reference;
     let mut declared = Declared::default();
     for (name, target) in nix.targets(&reference)? {
-        if let Some(authority) = target.channel_authority {
-            declared.authorities.push(Use {
-                authority,
-                by: format!("provable.targets.{name}.channelAuthority"),
-                algorithm: None,
-            });
+        for (authority, by) in [
+            (target.channel_authority, "channelAuthority"),
+            (target.channel_cosigner, "channelCosigner"),
+        ] {
+            if let Some(authority) = authority {
+                declared.authorities.push(Use {
+                    authority,
+                    by: format!("provable.targets.{name}.{by}"),
+                    algorithm: None,
+                });
+            }
         }
         let list = format!("provable.targets.{name}.channelKeys");
         declared
@@ -806,10 +823,16 @@ fn say_gated(report: &provable_cli::gate::GateReport, state: &std::path::Path) -
             at,
             pushed,
             signed,
+            cosigned,
             source,
             ..
         })) => {
-            let signed = if signed.is_some() { ", signed" } else { "" };
+            let signed = match (signed, cosigned) {
+                (Some(_), Some(_)) => ", signed and co-signed",
+                (Some(_), None) => ", signed",
+                (None, Some(_)) => ", co-signed",
+                (None, None) => "",
+            };
             println!(
                 "channel: {reference} now names this commit ({at}){signed}{}",
                 to(pushed)
@@ -868,7 +891,12 @@ fn main() -> ExitCode {
                 ExitCode::from(2)
             }
         },
-        Request::Authority { make_key, helper, out } => match authority(make_key, helper, &out) {
+        Request::Authority {
+            make_key,
+            algorithm,
+            helper,
+            out,
+        } => match authority(make_key, algorithm.as_deref(), helper, &out) {
             Ok(()) => ExitCode::SUCCESS,
             Err(message) => {
                 eprintln!("provable authority: {message}");

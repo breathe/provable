@@ -307,6 +307,8 @@ pub enum Published {
         pushed: Option<String>,
         /// The public key the channel's commit is signed with, when a key was given.
         signed: Option<String>,
+        /// The public key the channel is co-signed with, when it is.
+        cosigned: Option<String>,
         /// Where the commit's source is fetched from, when the channel gives its outputs.
         source: Option<String>,
     },
@@ -482,8 +484,61 @@ pub struct Publication<'a> {
     /// Or a key the machine's hardware holds: its helper program and the key's handle.
     pub hardware: Option<(&'a Path, &'a Path)>,
     /// The public keys the target says its channel is signed by: with any, the commit is
-    /// signed by one of them or not published.
+    /// signed by one of them or not published. A co-signing key among them (`mldsa65 …`)
+    /// asks for the second signature too.
     pub keys: &'a [String],
+    /// The key that co-signs the channel, which the machine's hardware holds: its helper
+    /// program and the key's handle.
+    pub cosign: Option<(&'a Path, &'a Path)>,
+}
+
+/// A channel's second signature, by a post-quantum key: `channel.sig` beside the record. It
+/// is over [`cosigned`], so over the record, the generated flake, and how many times the
+/// channel has moved. A commit's own signature is by an SSH key, which today is of an
+/// algorithm a quantum computer breaks wherever hardware holds it; this one is by a key of
+/// an algorithm it does not break, which hardware also holds. What follows a channel that
+/// pins both requires both, and takes no record whose count of moves is not past the last
+/// it followed: whoever broke the first key cannot make the second signature, and cannot
+/// offer again an earlier record that has one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Cosignature {
+    /// The key's algorithm: `mldsa65`.
+    pub algorithm: String,
+    /// The public key, in base64, as the key's line has it.
+    pub public: String,
+    /// How many times the channel has moved, this move counted.
+    pub moves: u64,
+    /// The signature, in base64.
+    pub signature: String,
+}
+
+impl Schema for Cosignature {
+    const SCHEMA: &'static str = "provable.cosignature.v1";
+}
+
+/// Whether a pinned key is one that co-signs.
+fn cosigns(key: &str) -> bool {
+    key.split_whitespace().next() == Some(provable_trust::algorithms::COSIGN)
+}
+
+/// What a channel's co-signature is over: the target, the count of moves, and the SHA-256
+/// of `channel.json` and of `flake.nix`, each on a line. A follower makes the same bytes
+/// from the commit it was offered.
+pub fn cosigned(target: &str, moves: u64, record: &[u8], flake: &[u8]) -> Vec<u8> {
+    use sha2::Digest as _;
+    let hex = |bytes: &[u8]| -> String { sha2::Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect() };
+    format!(
+        "provable-channel-v1\n{target}\n{moves}\n{}\n{}\n",
+        hex(record),
+        hex(flake)
+    )
+    .into_bytes()
+}
+
+/// The co-signature the channel's commit `at` holds, if it holds one.
+pub fn cosignature(flake: &Path, at: &str) -> Option<Cosignature> {
+    let json = git(flake, &["show", &format!("{at}:channel.sig")], None).ok()?;
+    provable_records::decode(json.as_bytes()).ok()
 }
 
 /// What signs a channel's commit.
@@ -620,8 +675,10 @@ pub fn publish(
 ) -> Result<Published, String> {
     let remote = to.remote;
     let reference = reference(&channel.target);
+    // The keys the commit itself may be signed by: every pinned key but the co-signing ones.
+    let ssh_keys: Vec<&String> = to.keys.iter().filter(|key| !cosigns(key)).collect();
     let signer = match (to.key, to.hardware) {
-        (None, None) if to.keys.is_empty() => None,
+        (None, None) if ssh_keys.is_empty() => None,
         (None, None) => {
             return Err(format!(
                 "{reference} is signed (the target's channelKeys) and no key was given: --channel-key FILE, PROVABLE_CHANNEL_KEY, or the target's channelAuthority"
@@ -641,8 +698,8 @@ pub fn publish(
         }
     };
     if let Some((signer, public)) = &signer
-        && !to.keys.is_empty()
-        && !to.keys.iter().any(|listed| bare(listed) == *public)
+        && !ssh_keys.is_empty()
+        && !ssh_keys.iter().any(|listed| bare(listed) == *public)
     {
         return Err(format!(
             "{} ({public}) is not one of the target's channelKeys, so it does not sign {reference}",
@@ -650,6 +707,42 @@ pub fn publish(
         ));
     }
     let signing = signer;
+    // The co-signer: a hardware key of the kind the target pins, or, when it pins one and
+    // none was given, no publication.
+    let cosigner = match to.cosign {
+        Some((helper, handle)) => {
+            let helper = provable_trust::hardware::Helper {
+                program: helper.to_path_buf(),
+            };
+            let public = bare(&helper.public(handle)?);
+            if !cosigns(&public) {
+                return Err(format!(
+                    "the co-signer's key ({}) is not an {} key, so it does not co-sign {reference}",
+                    public.split_whitespace().next().unwrap_or_default(),
+                    provable_trust::algorithms::COSIGN
+                ));
+            }
+            if !to.keys.iter().any(|listed| bare(listed) == public) {
+                return Err(format!(
+                    "the co-signer's key ({public}) is not one of the target's channelKeys, so it does not co-sign {reference}"
+                ));
+            }
+            Some((helper, handle.to_path_buf(), public))
+        }
+        None if to.keys.iter().any(|key| cosigns(key)) => {
+            return Err(format!(
+                "{reference} is co-signed (a {} key in the target's channelKeys) and the target names no channelCosigner that this machine has",
+                provable_trust::algorithms::COSIGN
+            ));
+        }
+        None => None,
+    };
+    let cosigned_by = |at: &str| match &cosigner {
+        Some((_, _, public)) => {
+            cosignature(flake, at).is_some_and(|held| format!("{} {}", held.algorithm, held.public) == *public)
+        }
+        None => true,
+    };
     // A channel that gives its source has the admitted commit where the channel is, on a ref
     // of its own, before the channel names it: what follows the channel can then fetch it.
     let carry = |remote: &str| match &channel.source {
@@ -662,7 +755,7 @@ pub fn publish(
             Some((_, public)) => signed_by(flake, at, std::slice::from_ref(public))?,
             None => true,
         };
-        if named == channel && signed {
+        if named == channel && signed && cosigned_by(at) {
             if let Some(remote) = remote {
                 carry(remote)?;
                 push(flake, remote, at, &reference)?;
@@ -689,11 +782,38 @@ pub fn publish(
     }
     let record = channel.encode()?;
     let blob = |bytes: &[u8]| git(flake, &["hash-object", "-w", "--stdin"], Some(bytes));
-    let tree = format!(
+    let mut tree = format!(
         "100644 blob {}\tchannel.json\n100644 blob {}\tflake.nix\n",
         blob(&record)?,
         blob(FLAKE.as_bytes())?
     );
+    if let Some((helper, handle, public)) = &cosigner {
+        // One more than the channel's last move said, or than its commits number when it
+        // was not co-signed before.
+        let moves = match &before {
+            None => 1,
+            Some((at, _)) => match cosignature(flake, at) {
+                Some(held) => held.moves + 1,
+                None => {
+                    let count = git(flake, &["rev-list", "--count", at], None)?;
+                    count
+                        .parse::<u64>()
+                        .map_err(|e| format!("git rev-list --count {at}: {e}"))?
+                        + 1
+                }
+            },
+        };
+        let signature = helper.sign_bytes(handle, &cosigned(&channel.target, moves, &record, FLAKE.as_bytes()))?;
+        let (algorithm, key) = public.split_once(' ').unwrap_or((public.as_str(), ""));
+        let held = Cosignature {
+            algorithm: algorithm.to_owned(),
+            public: key.to_owned(),
+            moves,
+            signature: provable_trust::hardware::base64(&signature),
+        };
+        let json = provable_records::encode(&held).map_err(|e| e.to_string())?;
+        tree = format!("100644 blob {}\tchannel.sig\n{tree}", blob(&json)?);
+    }
     let tree = git(flake, &["mktree"], Some(tree.as_bytes()))?;
     // A key file signs as Git signs with one; a hardware key signs the commit Git made.
     let signer = match &signing {
@@ -750,6 +870,7 @@ pub fn publish(
         released,
         pushed: remote.map(str::to_owned),
         signed: signing.map(|(_, public)| public),
+        cosigned: cosigner.map(|(_, _, public)| public),
         source: channel.source.as_ref().map(|source| source.url.clone()),
     })
 }

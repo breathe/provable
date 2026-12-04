@@ -48,6 +48,26 @@ impl Helper {
         Ok(String::from_utf8_lossy(&line).trim().to_owned())
     }
 
+    /// The signature of the key `handle` names over `bytes`, as the helper gives it for
+    /// that key's kind: for an ML-DSA key, the ML-DSA signature of the bytes themselves.
+    pub fn sign_bytes(&self, handle: &Path, bytes: &[u8]) -> Result<Vec<u8>, String> {
+        self.run(&["sign".as_ref(), handle.as_os_str()], bytes)
+    }
+
+    /// A new key of `algorithm` that the hardware holds: its handle and its public key line.
+    pub fn make_key_of(&self, algorithm: &str) -> Result<(String, String), String> {
+        let made = self.run(&["make-key".as_ref(), algorithm.as_ref()], b"")?;
+        let made: serde_json::Value = serde_json::from_slice(&made)
+            .map_err(|e| format!("{} make-key {algorithm}: {e}", self.program.display()))?;
+        match (made["handle"].as_str(), made["public"].as_str()) {
+            (Some(handle), Some(public)) => Ok((handle.to_owned(), public.to_owned())),
+            _ => Err(format!(
+                "{} make-key {algorithm} gave no handle and public key",
+                self.program.display()
+            )),
+        }
+    }
+
     /// The raw signature, `r` then `s`, of the key `handle` names over `bytes`.
     pub fn sign(&self, handle: &Path, bytes: &[u8]) -> Result<[u8; 64], String> {
         let raw = self.run(&["sign".as_ref(), handle.as_os_str()], bytes)?;
@@ -96,7 +116,8 @@ impl Helper {
 
 const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
-fn base64(bytes: &[u8]) -> String {
+/// `bytes` in base64, padded.
+pub fn base64(bytes: &[u8]) -> String {
     let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
     for chunk in bytes.chunks(3) {
         let n = u32::from(chunk[0]) << 16

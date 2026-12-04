@@ -1517,6 +1517,7 @@ fn the_reference_names_every_option_variable_and_attribute() {
             "provable.targets.<name>.channelRemote",
             "provable.targets.<name>.channelKeys",
             "provable.targets.<name>.channelAuthority",
+            "provable.targets.<name>.channelCosigner",
             "provable.targets.<name>.channelSource"
         ]
     );
@@ -6050,6 +6051,473 @@ fn a_channel_moves_to_a_post_quantum_key_a_step_at_a_time() {
         third.channel
     );
     assert!(!said(&third, "channelKeys"), "{:#?}", third.trust);
+}
+
+/// A stand-in for a machine's hardware that holds ML-DSA-65 keys, as the Mac's helper does
+/// from the Secure Enclave: OpenSSL makes the key and signs, and the "handle" is the key
+/// itself. The words, the public key line and the signature are the real helper's.
+fn post_quantum_helper(dir: &Path) -> PathBuf {
+    let helper = dir.join("pq-helper");
+    fs::write(
+        &helper,
+        r#"#!/bin/sh
+set -eu
+public() { openssl pkey -pubout -outform DER | tail -c 1952 | base64 | tr -d '\n'; }
+case "$1" in
+  make-key)
+    [ "${2:-}" = mldsa65 ] || exit 2
+    pem=$(openssl genpkey -algorithm ML-DSA-65)
+    printf '{"handle":"mldsa65:%s","public":"mldsa65 %s"}\n' \
+      "$(printf '%s\n' "$pem" | base64 | tr -d '\n')" "$(printf '%s\n' "$pem" | public)"
+    ;;
+  public) printf 'mldsa65 %s\n' "$(sed 's/^mldsa65://' "$2" | base64 -d | public)" ;;
+  sign)
+    work=$(mktemp -d)
+    sed 's/^mldsa65://' "$2" | base64 -d > "$work/key"
+    cat > "$work/message"
+    openssl pkeyutl -sign -inkey "$work/key" -rawin -in "$work/message"
+    rm -rf "$work"
+    ;;
+  *) exit 2 ;;
+esac
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&helper, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    helper
+}
+
+/// Whether `signature` (base64) is the ML-DSA-65 signature of `message` by the key `public`
+/// (base64, raw), as OpenSSL judges it: what a follower runs.
+fn ml_dsa_verifies(dir: &Path, public: &str, message: &[u8], signature: &str) -> bool {
+    let decoded = |text: &str, to: &str| {
+        fs::write(dir.join("encoded"), text).unwrap();
+        let output = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(format!("base64 -d < encoded > {to}"))
+            .current_dir(dir)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        fs::read(dir.join(to)).unwrap()
+    };
+    let mut key = vec![
+        0x30, 0x82, 0x07, 0xb2, 0x30, 0x0b, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x03, 0x12, 0x03,
+        0x82, 0x07, 0xa1, 0x00,
+    ];
+    key.extend(decoded(public, "public.raw"));
+    fs::write(dir.join("public.der"), key).unwrap();
+    decoded(signature, "signature");
+    fs::write(dir.join("message"), message).unwrap();
+    std::process::Command::new("openssl")
+        .args([
+            "pkeyutl",
+            "-verify",
+            "-pubin",
+            "-inkey",
+            "public.der",
+            "-keyform",
+            "DER",
+            "-rawin",
+        ])
+        .args(["-in", "message", "-sigfile", "signature"])
+        .current_dir(dir)
+        .output()
+        .unwrap()
+        .status
+        .success()
+}
+
+/// A channel may be signed twice: its commit by an SSH key, as ever, and its record by a
+/// post-quantum key the machine's hardware holds (`channelCosigner`, an `mldsa65` key in
+/// `channelKeys`). The second signature is over the record, the generated flake and the
+/// count of the channel's moves, and verifies with a tool that knows nothing of provable.
+/// A target that pins such a key is not published without it, and with it the channel's
+/// keys have nowhere further to migrate.
+#[test]
+fn a_channel_is_co_signed_by_a_post_quantum_key_the_hardware_holds() {
+    use crate::channel::{Published, cosignature, cosigned};
+    use crate::gate::{GateOptions, gate};
+    use crate::nix::{CacheOverride, Offered, Target};
+    let store = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    let repo = tempfile::tempdir().unwrap();
+    let keys = tempfile::tempdir().unwrap();
+    let (key, public) = ssh_key(keys.path(), "channel");
+    let helper = post_quantum_helper(keys.path());
+    let made = provable_trust::hardware::Helper {
+        program: helper.clone(),
+    };
+    let (handle, cosigner) = made.make_key_of("mldsa65").unwrap();
+    assert!(cosigner.starts_with("mldsa65 "), "{cosigner}");
+    let kept = keys.path().join("cosigner.handle");
+    fs::write(&kept, handle).unwrap();
+    fs::set_permissions(&kept, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
+    let written = keys.path().join("routes.json");
+    fs::write(
+        &written,
+        serde_json::json!({
+            "schema": "provable.routes.v1",
+            "helper": helper,
+            "authorities": { "channel-pq": { "domain": "home", "form": "hardware", "source": kept } },
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let first = commits(repo.path(), &["one"])[0].clone();
+    let nix = FakeNix::new(store.path(), vec![]);
+    let out = store.path().join("tool-out").display().to_string();
+    fs::create_dir(&out).unwrap();
+    nix.cached.borrow_mut().insert(out.clone());
+    let tool = crate::nix::Entry {
+        outputs: [("out".to_owned(), out)].into(),
+        ..entry("tool", false)
+    };
+    let gated = |commit: &str, pinned: &[&String], cosigner: Option<&str>| {
+        *nix.builds.borrow_mut() = Some(builds(Some(commit), vec![tool.clone()]));
+        let target = Target {
+            builds: [("test-system".to_owned(), vec!["tool".to_owned()])].into(),
+            channel: [(
+                "test-system".to_owned(),
+                [("tool".to_owned(), Offered::Build { build: "tool".into() })].into(),
+            )]
+            .into(),
+            channel_keys: pinned.iter().map(|key| key.to_string()).collect(),
+            channel_cosigner: cosigner.map(str::to_owned),
+            ..Default::default()
+        };
+        nix.targets.borrow_mut().insert("main".into(), target);
+        gate(
+            &nix,
+            &GateOptions {
+                flake: repo.path().into(),
+                state: state.path().into(),
+                target: "main".into(),
+                commit: Some(commit.into()),
+                cache: CacheOverride {
+                    routes: provable_trust::Routes::read(&written).unwrap(),
+                    ..Default::default()
+                },
+                cache_root: cache.path().into(),
+                channel_key: Some(key.clone()),
+            },
+        )
+        .unwrap()
+    };
+    let held = |at: &str| {
+        let show = |file: &str| run_in(repo.path(), "git", &["show", &format!("{at}:{file}")]).into_bytes();
+        let signature = cosignature(repo.path(), at).unwrap();
+        let message = cosigned("main", signature.moves, &show("channel.json"), &show("flake.nix"));
+        (signature, message)
+    };
+
+    // A co-signing key is pinned and the target names no co-signer: not published.
+    let refused = gated(&first, &[&public, &cosigner], None);
+    assert!(
+        matches!(&refused.channel, Some(Err(why)) if why.contains("is co-signed") && why.contains("channelCosigner")),
+        "{:#?}",
+        refused.channel
+    );
+
+    // With the co-signer: both signatures, and the second verifies by OpenSSL alone.
+    let report = gated(&first, &[&public, &cosigner], Some("channel-pq"));
+    let Some(Ok(Published::Moved {
+        at,
+        signed,
+        cosigned: by,
+        ..
+    })) = &report.channel
+    else {
+        panic!("{:#?}", report.channel)
+    };
+    assert_eq!(
+        (signed.as_deref(), by.as_deref()),
+        (Some(public.as_str()), Some(cosigner.as_str()))
+    );
+    assert!(crate::channel::signed_by(repo.path(), at, std::slice::from_ref(&public)).unwrap());
+    let (signature, message) = held(at);
+    assert_eq!((signature.algorithm.as_str(), signature.moves), ("mldsa65", 1));
+    assert_eq!(format!("mldsa65 {}", signature.public), cosigner);
+    assert!(ml_dsa_verifies(
+        keys.path(),
+        &signature.public,
+        &message,
+        &signature.signature
+    ));
+    // Not over anything else: another count of moves, or another record, does not verify.
+    let other = cosigned("main", 2, b"another record", crate::channel::FLAKE.as_bytes());
+    assert!(!ml_dsa_verifies(
+        keys.path(),
+        &signature.public,
+        &other,
+        &signature.signature
+    ));
+    // Both kinds pinned, both required: the keys have nowhere further to go.
+    assert!(
+        !report.trust.iter().any(|next| next.contains("channelKeys")),
+        "{:#?}",
+        report.trust
+    );
+    // The same again changes nothing; the next move counts one more.
+    assert!(matches!(
+        gated(&first, &[&public, &cosigner], Some("channel-pq")).channel,
+        Some(Ok(Published::Unchanged { .. }))
+    ));
+    let second = commits_more(repo.path(), "two");
+    let Some(Ok(Published::Moved { at, .. })) = gated(&second, &[&public, &cosigner], Some("channel-pq")).channel
+    else {
+        panic!()
+    };
+    let (signature, message) = held(&at);
+    assert_eq!(signature.moves, 2);
+    assert!(ml_dsa_verifies(
+        keys.path(),
+        &signature.public,
+        &message,
+        &signature.signature
+    ));
+
+    // A co-signer whose key the target does not pin does not co-sign.
+    let third = commits_more(repo.path(), "three");
+    let unpinned = gated(&third, &[&public], Some("channel-pq"));
+    assert!(
+        matches!(&unpinned.channel, Some(Err(why)) if why.contains("is not one of the target's channelKeys")),
+        "{:#?}",
+        unpinned.channel
+    );
+}
+
+/// Real Nix and Git: a follower whose configuration names a co-signing key follows only a
+/// channel commit that key co-signed. One that is not co-signed, one whose files were
+/// changed under the signature, and an earlier co-signed record offered again are each
+/// refused, saying which.
+#[test]
+fn real_nix_a_follower_requires_the_channels_co_signature() {
+    use crate::channel::{Channel, Offer, Publication, System, publish};
+    let nixpkgs = std::env::var("PROVABLE_TEST_NIXPKGS")
+        .expect("PROVABLE_TEST_NIXPKGS names a nixpkgs source; the development shell sets it");
+    let helpers = Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("Cargo and nextest set it when a test runs"))
+        .join("../../nix")
+        .canonicalize()
+        .unwrap();
+    let system = NixCli.system().unwrap();
+    let publisher = tempfile::tempdir().unwrap();
+    let consumer = tempfile::tempdir().unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let keys = tempfile::tempdir().unwrap();
+    let publisher_dir = publisher.path().canonicalize().unwrap();
+    let consumer_dir = consumer.path().canonicalize().unwrap();
+    let ids = commits(&publisher_dir, &["one", "two", "three"]);
+    let helper = post_quantum_helper(keys.path());
+    let (handle, cosigner) = provable_trust::hardware::Helper {
+        program: helper.clone(),
+    }
+    .make_key_of("mldsa65")
+    .unwrap();
+    let kept = keys.path().join("cosigner.handle");
+    fs::write(&kept, handle).unwrap();
+
+    // Publish a commit of the publisher offering outputs that say `said`, co-signed or not.
+    let offer = |commit: &str, said: &str, cosign: bool| {
+        let made = tempfile::tempdir().unwrap();
+        fs::write(made.path().join("greeting"), format!("{said} {}", std::process::id())).unwrap();
+        let path = NixCli.add_to_store("release-outputs", made.path()).unwrap();
+        let channel = Channel {
+            target: "main".into(),
+            commit: commit.into(),
+            source: None,
+            systems: [(
+                system.clone(),
+                System {
+                    offers: [(
+                        "app".to_owned(),
+                        Offer::Check {
+                            check: "release".into(),
+                            nar_hash: NixCli.nar_hash(&path).unwrap(),
+                            path: path.clone(),
+                            pass: "verdicts/0.json".into(),
+                        },
+                    )]
+                    .into(),
+                },
+            )]
+            .into(),
+        };
+        let pinned = [cosigner.clone()];
+        let to = Publication {
+            cosign: cosign.then_some((helper.as_path(), kept.as_path())),
+            keys: if cosign { &pinned } else { &[] },
+            ..Default::default()
+        };
+        publish(&NixCli, &publisher_dir, cache.path(), &channel, "published", &to).unwrap();
+    };
+    offer(&ids[0], "first", true);
+
+    fs::write(
+        consumer_dir.join("flake.nix"),
+        format!(
+            r#"{{
+  inputs.nixpkgs.url = "path:{nixpkgs}";
+  inputs.app.url = "git+file://{publisher}?ref=refs/provable/channel/main";
+  outputs = {{ self, nixpkgs, app }}:
+    let pkgs = nixpkgs.legacyPackages.{system:?}; in {{
+      homeConfigurations.me.activationPackage = pkgs.writeTextFile {{
+        name = "generation";
+        destination = "/activate";
+        executable = true;
+        text = ''
+          #!/bin/sh
+          cat ${{app.packages.{system:?}.app}}/greeting > "$HOME/activated"
+        '';
+      }};
+    }};
+}}
+"#,
+            publisher = publisher_dir.display()
+        ),
+    )
+    .unwrap();
+    let git = |args: &[&str]| run_in(&consumer_dir, "git", args);
+    git(&["init", "-q", "-b", "main"]);
+    git(&["add", "-A"]);
+    run_in(
+        &consumer_dir,
+        "nix",
+        &["--extra-experimental-features", "nix-command flakes", "flake", "lock"],
+    );
+    git(&["add", "-A"]);
+    let identity = ["-c", "user.name=test", "-c", "user.email=test@example.invalid"];
+    git(&[&identity[..], &["commit", "-qm", "a consumer"]].concat());
+    let expression = format!(
+        r#"let pkgs = import {nixpkgs} {{ system = {system:?}; }}; in
+           import {helpers}/follower.nix {{ inherit pkgs; lib = pkgs.lib; }} {{
+             name = "app"; flake = "{consumer}"; homeConfiguration = "me"; repository = "{publisher}";
+             signedBy = [ "{cosigner} a comment" ];
+           }}"#,
+        helpers = helpers.display(),
+        consumer = consumer_dir.display(),
+        publisher = publisher_dir.display()
+    );
+    let program = run_in(
+        &consumer_dir,
+        "nix",
+        &[
+            "--extra-experimental-features",
+            "nix-command flakes",
+            "build",
+            "--impure",
+            "--no-link",
+            "--print-out-paths",
+            "--expr",
+            &expression,
+        ],
+    );
+    let program = Path::new(program.trim()).join("bin/provable-follow-app");
+    let follow = || {
+        let output = std::process::Command::new(&program)
+            .env("HOME", home.path())
+            .env("GIT_AUTHOR_NAME", "test")
+            .env("GIT_AUTHOR_EMAIL", "test@example.invalid")
+            .env("GIT_COMMITTER_NAME", "test")
+            .env("GIT_COMMITTER_EMAIL", "test@example.invalid")
+            .output()
+            .unwrap();
+        let said = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(output.status.success(), "{said}");
+        said
+    };
+    let activated = || fs::read_to_string(home.path().join("activated")).unwrap_or_default();
+    let greeting = |said: &str| format!("{said} {}", std::process::id());
+    let publisher_git = |args: &[&str]| run_in(&publisher_dir, "git", args).trim().to_owned();
+    let tip = || publisher_git(&["rev-parse", "refs/provable/channel/main"]);
+    // A channel commit made by whoever can write the ref: the tree given, after the tip.
+    let forged = |tree: &str| {
+        let made = publisher_git(&[&identity[..], &["commit-tree", tree, "-p", &tip(), "-m", "forged"]].concat());
+        publisher_git(&["update-ref", "refs/provable/channel/main", &made]);
+    };
+
+    // Co-signed by the key the configuration names: followed.
+    let said = follow();
+    assert!(said.contains("switching to"), "{said}");
+    assert_eq!(activated(), greeting("first"));
+    let first_move = tip();
+
+    // A move that is not co-signed: refused, and nothing activated.
+    offer(&ids[1], "unsigned", false);
+    let said = follow();
+    assert!(said.contains("is not co-signed"), "{said}");
+    assert_eq!(activated(), greeting("first"));
+
+    // Co-signed again: followed. Its count of moves is past the one followed before.
+    offer(&ids[2], "third", true);
+    let said = follow();
+    assert!(said.contains("moving app to"), "{said}");
+    assert_eq!(activated(), greeting("third"));
+    let third_move = tip();
+
+    // The first record offered again, signature and all, after the tip: its co-signature
+    // verifies, and its count says it is an earlier move.
+    forged(&publisher_git(&["rev-parse", &format!("{first_move}^{{tree}}")]));
+    let said = follow();
+    assert!(
+        said.contains("co-signed as move 1") && said.contains("was followed already"),
+        "{said}"
+    );
+    assert_eq!(activated(), greeting("third"));
+
+    // The newest record with another flake beside it, under the same signature: it no
+    // longer verifies.
+    let listed = publisher_git(&["ls-tree", &third_move]);
+    let other = {
+        let mut child = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&publisher_dir)
+            .args(["hash-object", "-w", "--stdin"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        use std::io::Write as _;
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(b"{ outputs = { self }: { }; }\n")
+            .unwrap();
+        String::from_utf8(child.wait_with_output().unwrap().stdout)
+            .unwrap()
+            .trim()
+            .to_owned()
+    };
+    let changed: String = listed
+        .lines()
+        .map(|line| {
+            if line.ends_with("\tflake.nix") {
+                format!("100644 blob {other}\tflake.nix\n")
+            } else {
+                format!("{line}\n")
+            }
+        })
+        .collect();
+    fs::write(keys.path().join("tree"), changed).unwrap();
+    let tree = run_in(
+        &publisher_dir,
+        "sh",
+        &["-c", &format!("git mktree < {}", keys.path().join("tree").display())],
+    );
+    forged(tree.trim());
+    let said = follow();
+    assert!(said.contains("co-signature does not verify"), "{said}");
+    assert_eq!(activated(), greeting("third"));
+    let refused = fs::read_to_string(home.path().join(".local/state/provable-follow/app.refused")).unwrap();
+    assert!(refused.contains("does not verify"), "{refused}");
 }
 
 /// A deployment with a key publishes what its verify command proved: a signed ref of its

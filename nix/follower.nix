@@ -48,6 +48,14 @@
   # and that lock moves are pushed to: one configuration that several machines follow into.
   remote ? null,
 }:
+let
+  # A key in signedBy is an SSH key, which must have signed the channel's commit, or a
+  # co-signing key (`mldsa65 …`), which must have co-signed the channel: with both kinds
+  # named, both signatures are required.
+  cosigning = key: lib.hasPrefix "mldsa65 " key;
+  sshKeys = lib.filter (key: !cosigning key) signedBy;
+  cosigners = lib.filter cosigning signedBy;
+in
 pkgs.writeShellScriptBin "provable-follow-${name}" ''
     set -euo pipefail
     # Its own tools first; `nix` from the caller's PATH or the machine's default profile.
@@ -59,6 +67,8 @@ pkgs.writeShellScriptBin "provable-follow-${name}" ''
         pkgs.jq
         # Git checks a commit's SSH signature with ssh-keygen.
         pkgs.openssh
+        # A co-signature is ML-DSA, which OpenSSL checks from 3.5.
+        pkgs.openssl
       ]
     }:$PATH:/nix/var/nix/profiles/default/bin"
     flake=${lib.escapeShellArg flake}
@@ -254,18 +264,65 @@ pkgs.writeShellScriptBin "provable-follow-${name}" ''
       && ! git -C "$holding" merge-base --is-ancestor "$last" "$new"; then
       refuse "$ref names $new, which does not come after $last, the commit last followed; not following (to follow it all the same, remove $state/${name})"
     fi
-  ${lib.optionalString (signedBy != [ ]) ''
+  ${lib.optionalString (sshKeys != [ ]) ''
 
     # Only a commit signed by a key this configuration names is followed, whoever moved the
     # ref.
     signers=${
       pkgs.writeText "provable-follow-${name}-signers" (
-        lib.concatMapStrings (key: "provable ${key}\n") signedBy
+        lib.concatMapStrings (key: "provable ${key}\n") sshKeys
       )
     }
     if ! git -C "$holding" -c gpg.format=ssh -c gpg.ssh.allowedSignersFile="$signers" verify-commit "$new" 2>/dev/null; then
       refuse "$ref names $new, which is not signed by a key this configuration names (signedBy); not following"
     fi
+  ''}
+  ${lib.optionalString (cosigners != [ ]) ''
+
+    # And only one co-signed by a post-quantum key this configuration names (an `mldsa65`
+    # key in signedBy): the commit's own signature is of an algorithm a quantum computer
+    # breaks, and this one is not. It is over the record, the generated flake and the count
+    # of the channel's moves, so whoever could forge the first signature can neither change
+    # what is offered nor offer again an earlier record that was co-signed.
+    cosigners=${
+      pkgs.writeText "provable-follow-${name}-cosigners" (
+        lib.concatMapStrings (
+          key: "${lib.concatStringsSep " " (lib.take 2 (lib.splitString " " key))}\n"
+        ) cosigners
+      )
+    }
+    cosignature=$(git -C "$holding" show "$new:channel.sig" 2> /dev/null) \
+      || refuse "$ref names $new, which is not co-signed (no channel.sig), and this configuration names a co-signing key (signedBy); not following"
+    if ! grep -qxF "$(jq -r '"\(.algorithm) \(.public)"' <<< "$cosignature")" "$cosigners"; then
+      refuse "$ref names $new, which is co-signed by a key this configuration does not name (signedBy); not following"
+    fi
+    moves=$(jq -r '.moves | tonumber' <<< "$cosignature")
+    checking=$(mktemp -d)
+    {
+      printf 'provable-channel-v1\n%s\n%s\n' ${lib.escapeShellArg target} "$moves"
+      git -C "$holding" show "$new:channel.json" | sha256sum | cut -d' ' -f1
+      git -C "$holding" show "$new:flake.nix" | sha256sum | cut -d' ' -f1
+    } > "$checking/message"
+    # The key as OpenSSL reads one: the fixed start of an ML-DSA-65 public key, then the key.
+    {
+      printf '\x30\x82\x07\xb2\x30\x0b\x06\x09\x60\x86\x48\x01\x65\x03\x04\x03\x12\x03\x82\x07\xa1\x00'
+      jq -r .public <<< "$cosignature" | base64 -d
+    } > "$checking/public.der"
+    jq -r .signature <<< "$cosignature" | base64 -d > "$checking/signature"
+    verified=yes
+    openssl pkeyutl -verify -pubin -inkey "$checking/public.der" -keyform DER -rawin \
+      -in "$checking/message" -sigfile "$checking/signature" > /dev/null 2>&1 || verified=""
+    rm -rf "$checking"
+    if [[ -z "$verified" ]]; then
+      refuse "$ref names $new, whose co-signature does not verify; not following"
+    fi
+    # Forward only by the co-signed count too: the count of the last commit accepted, which
+    # only that commit itself may have again.
+    read -r counted_at counted < <(cat "$state/${name}.moves" 2> /dev/null || echo "none 0")
+    if [[ "$counted_at" != "$new" ]] && ((moves <= counted)); then
+      refuse "$ref names $new, co-signed as move $moves of the channel, and move $counted was followed already; not following (to follow it all the same, remove $state/${name}.moves)"
+    fi
+    echo "$new $moves" > "$state/${name}.moves"
   ''}
 
     # A channel that gives its source says, in its record, what each of its commits gives
