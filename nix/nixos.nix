@@ -34,7 +34,11 @@ let
   switch = import ./switch.nix { inherit pkgs; };
   # As the user finds them after a switch, whatever was built before it.
   current = "/run/current-system/sw/bin";
-  deployments = lib.filterAttrs (_: follow: follow.deploy != null) cfg.follow;
+  own = import ./deployment_options.nix { inherit lib; };
+  # Every deployment: of what a followed channel offers, and of the configuration's own content.
+  deployments =
+    lib.filterAttrs (_: follow: follow.deploy != null) cfg.follow
+    // own.shaped cfg.flake cfg.deployments;
   watched =
     follow:
     if follow.qualifiedBy == null then
@@ -200,6 +204,7 @@ in
       description = "The machine's routes file (`provable.routes.v1`): how it has each authority. A background service has no login shell to name it, so the followers are told here.";
     };
     follow = import ./follow_options.nix { inherit lib; };
+    deployments = own.option;
     hint.listen = lib.mkOption {
       type = lib.types.nullOr lib.types.str;
       default = null;
@@ -209,7 +214,8 @@ in
     build = import ./build_options.nix { inherit lib; };
   };
 
-  config = lib.mkIf (cfg.follow != { } || cfg.build != { }) {
+  config = lib.mkIf (cfg.follow != { } || cfg.build != { } || cfg.deployments != { }) {
+    assertions = [ (own.clash cfg.follow cfg.deployments) ];
     environment.systemPackages = [
       switch
       want

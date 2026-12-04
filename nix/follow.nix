@@ -77,7 +77,11 @@ let
       "${follow.repository}/.git/refs/provable/channel"
     else
       "${follow.repository}/.git/refs/provable/qualified/${follow.target}";
-  deployments = lib.filterAttrs (_: follow: follow.deploy != null) cfg.follow;
+  own = import ./deployment_options.nix { inherit lib; };
+  # Every deployment: of what a followed channel offers, and of the configuration's own content.
+  deployments =
+    lib.filterAttrs (_: follow: follow.deploy != null) cfg.follow
+    // own.shaped cfg.flake cfg.deployments;
   deployState = name: "${home}/.local/state/provable-deploy/${name}";
   deployLog = name: "${home}/Library/Logs/provable-deploy-${name}.log";
   # `provable-deploy-<name> [run|qualify|status|wait] [OPTION …]`: provable deploy for this one deployment.
@@ -181,6 +185,7 @@ in
       description = "The machine's routes file (`provable.routes.v1`): how it has each authority. A background service has no login shell to name it, so the followers are told here.";
     };
     follow = import ./follow_options.nix { inherit lib; };
+    deployments = own.option;
     namedAgents = lib.mkOption {
       type = lib.types.bool;
       default = false;
@@ -201,7 +206,8 @@ in
     build = import ./build_options.nix { inherit lib; };
   };
 
-  config = lib.mkIf (cfg.follow != { } || cfg.build != { }) {
+  config = lib.mkIf (cfg.follow != { } || cfg.build != { } || cfg.deployments != { }) {
+    assertions = [ (own.clash cfg.follow cfg.deployments) ];
     home.packages = [
       all
     ]

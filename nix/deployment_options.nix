@@ -1,0 +1,72 @@
+# Deployments of the configuration's own content, as `provable.deployments`: the option the
+# home-manager module (`follow.nix`) and the NixOS module (`nixos.nix`) both declare, and
+# each one in the shape a followed channel's deployment has, which the modules read.
+#
+# A followed channel's deployment puts into place what another repository's gate admitted.
+# One of these puts into place something the configuration itself holds (a folder of it,
+# a package it builds), wanted by the configuration's own commit: no channel is underneath
+# and no gate has judged it. What decides whether it acts is its command, which may hold
+# until what it would do is approved (`approvedBy`).
+{ lib }:
+{
+  option = lib.mkOption {
+    default = { };
+    description = "Deployments of this configuration's own content, by name: each runs `command` with `path` until it succeeds, after every switch that changes either.";
+    type = lib.types.attrsOf (
+      lib.types.submodule {
+        options = {
+          path = lib.mkOption {
+            type = lib.types.str;
+            description = "The store path to deploy: something of this configuration's flake, such as `\"\${./stacks/dns}\"` or a package it builds.";
+          };
+          commit = lib.mkOption {
+            type = lib.types.str;
+            description = "The configuration's own commit, which wants the path: the flake's `self.rev`, which it has whenever it is built from a commit, as a follower builds it.";
+          };
+          target = lib.mkOption {
+            type = lib.types.str;
+            default = "main";
+            description = "What the deployment's records and approvals name as its target; the configuration's branch, by custom.";
+          };
+        }
+        // import ./deploy_options.nix { inherit lib; };
+      }
+    );
+  };
+  # Each as `provable.follow.<name>` with a `deploy`: its repository is the configuration's
+  # checkout, and it publishes nothing it proved, having no channel to publish under.
+  shaped =
+    flake: deployments:
+    lib.mapAttrs (_: deployment: {
+      inherit (deployment) target;
+      repository = flake.path;
+      own = true;
+      deploy = {
+        inherit (deployment)
+          path
+          command
+          timeout
+          retryInterval
+          verify
+          verifyInterval
+          approvedBy
+          approveAuthority
+          ;
+        channel.commit = deployment.commit;
+        qualifiedAuthority = null;
+        qualifiedRemote = null;
+      };
+    }) deployments;
+  # Why a name cannot be both.
+  clash =
+    follow: deployments:
+    let
+      both = lib.attrNames (
+        lib.filterAttrs (name: followed: followed.deploy != null && deployments ? ${name}) follow
+      );
+    in
+    {
+      assertion = both == [ ];
+      message = "provable: ${lib.concatStringsSep ", " both} is declared both as provable.deployments and as provable.follow with a deploy; a deployment has one name on a machine.";
+    };
+}

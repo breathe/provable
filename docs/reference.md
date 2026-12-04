@@ -732,6 +732,24 @@ deployed and only verifies it. provable itself is not added to the
 profile, so a `provable` the consumer installs does not collide with it. It logs to
 `~/Library/Logs/provable-deploy-<name>.log`, which `run` keeps under 1 MiB.
 
+A deployment may instead be of the configuration's own content: something its flake holds
+or builds, wanted by the configuration's own commit, with no channel underneath and no
+gate's judgement of it. `provable.deployments.<name>` declares one, in both modules. It
+has the same program, agent, state folder and records as a followed channel's, and what
+decides whether it acts is its command, which may hold until what it would do is approved.
+
+| Option | Default | Meaning |
+|---|---|---|
+| `provable.deployments.<name>.path` | | The store path to deploy: a folder of the flake (`"${./stacks/dns}"`) or a package it builds. |
+| `provable.deployments.<name>.commit` | | The configuration's own commit, which wants the path: the flake's `self.rev`, which it has whenever it is built from a commit, as a follower builds it. |
+| `provable.deployments.<name>.target` | `"main"` | What the deployment's records and approvals name as its target. |
+| `provable.deployments.<name>.command`, `timeout`, `retryInterval`, `verify`, `verifyInterval`, `approvedBy`, `approveAuthority` | as above | As for `provable.follow.<name>.deploy`. |
+
+Its repository is the configuration's checkout (`provable.flake.path`), so `provable deploy
+wait --commit` asks there which commit came first. It publishes nothing it proved, and
+`provable-deploy-<name> back` is refused: there is no channel to go back on, and going back
+is reverting the configuration's commit. A name is declared one way or the other, not both.
+
 There is no public binary cache for provable yet: a consumer builds `provable.package` with
 provable's toolchain on first use and on each update of its provable input.
 

@@ -9690,6 +9690,7 @@ fn real_nix_the_follow_module_declares_an_agent_for_each_channel() {
     options.home.homeDirectory = lib.mkOption {{ type = lib.types.str; }};
     options.home.activation = any;
     options.launchd.agents = any;
+    options.assertions = lib.mkOption {{ type = lib.types.listOf lib.types.anything; default = [ ]; }};
   }};
   config = (lib.evalModules {{
     specialArgs = {{ inherit pkgs lib; }};
@@ -9924,6 +9925,11 @@ fn real_nix_the_follow_module_evaluates_in_home_manager() {
       provable.follow.app.repository = "/publisher";
       provable.package = pkgs.writeShellScriptBin "provable" "";
       provable.follow.app.deploy = {{ path = "/nix/store/x-app"; channel = {{ commit = "c0ffee"; }}; command = "/bin/install-app"; }};
+      # And deploys something of its own, which holds until a pinned key approves.
+      provable.deployments.stack = {{
+        path = "/nix/store/x-stack"; commit = "abc123"; command = "/bin/apply-stack";
+        approvedBy = [ "mldsa65 AAAA" ]; approveAuthority = "approver";
+      }};
       # And builds for one whose gate asks, when it does.
       provable.build.tool = {{ url = "/srv/git/tool"; signedBy = [ "ssh-ed25519 AAAA someone" ]; }};
       # And is told to look, on an address of its own.
@@ -9946,6 +9952,10 @@ in {{
     home.config.home.packages}}/bin/provable-follow";
   deployWait = deployAgent.waitForNixStore;
   deployArguments = deployAgent.config.ProgramArguments;
+  stackArguments = home.config.launchd.agents.provable-deploy-stack.config.ProgramArguments;
+  wants = home.config.home.activation.provableDeploy.data;
+  stackProgram = builtins.readFile "${{pkgs.lib.findFirst (package: package.name == "provable-deploy-stack") null
+    home.config.home.packages}}/bin/provable-deploy-stack";
   activation = home.config.home.activation.provableFollowWatchPaths.before;
 }}"#,
         helpers = helpers.display()
@@ -9977,7 +9987,8 @@ in {{
             "provable-follow",
             "provable-follow-app",
             "provable-build-tool",
-            "provable-deploy-app"
+            "provable-deploy-app",
+            "provable-deploy-stack"
         ])
     );
     // Told to look, the one follower's own agent starts: the socket is launchd's, handed
@@ -10000,6 +10011,28 @@ in {{
     assert_eq!(
         home["ProgramArguments"],
         serde_json::json!(["/Users/me/.nix-profile/bin/provable-follow"])
+    );
+    // A deployment of the configuration's own content: wanted by its own commit, from its
+    // own checkout, with who may approve what its command holds; and nothing to go back on.
+    assert_eq!(
+        home["stackArguments"],
+        serde_json::json!(["/Users/me/.nix-profile/bin/provable-deploy-stack", "run", "--agent"])
+    );
+    let wants = home["wants"].as_str().unwrap();
+    assert!(
+        wants.contains(
+            "deploy want stack --target main --commit abc123 --path /nix/store/x-stack --command /bin/apply-stack"
+        ) && wants.contains("--repository /consumer")
+            && wants.contains("--approved-by 'mldsa65 AAAA' --approve-authority approver")
+            && !wants.contains("--qualified-authority"),
+        "{wants}"
+    );
+    let stack = home["stackProgram"].as_str().unwrap();
+    assert!(
+        stack.contains("no channel to go back on")
+            && stack.contains("openssl")
+            && stack.contains("approve | bless | confirm | revoke"),
+        "{stack}"
     );
     assert_eq!(
         home["WatchPaths"],

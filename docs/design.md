@@ -1399,7 +1399,10 @@ is the advance, and the Nix store holds what is offered.
   --commit C` returns once what is wanted comes from C or a later commit and is deployed,
   so `gate` followed by `wait` confirms the whole chain (follow, switch, deployment)
   before whatever depends on it, and ends early with the reason when the command failed
-  or the follower would not follow.
+  or the follower would not follow. A deployment may also be of the configuration's own
+  content (`provable.deployments`): a folder of its flake or something it builds, wanted
+  by the configuration's own commit. No gate has judged that, so it suits what is decided
+  when it is about to act and not before: a command that holds (Held, below).
 - **Qualified.** A deployment's record says what the command reported when it ran; it does
   not look again. A deployment may declare a second command that does (`deploy.verify`),
   the first, machine-local slice of Qualify: called with the deployed path, it looks at
