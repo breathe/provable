@@ -253,9 +253,13 @@ stands and what the next step away from a failing algorithm is.
   so by one Mac's Secure Enclave, and a Mac and a NixOS machine that follow it name both
   keys.
 - **What cannot yet.** A build's key: Nix signs and verifies a binary cache with Ed25519
-  alone, so the table says to wait, and says why. Not built: a co-signing key on a
-  machine whose hardware is a TPM; the sealing itself, which is to a classical hardware
-  key; and an algorithm's standing recorded on every admission.
+  alone, so the table says to wait, and says why. A TPM 2.0 has no post-quantum
+  signature either, so a machine with one co-signs with an ML-DSA-65 key that OpenSSL
+  makes and the TPM seals, opened for each signature: safe on the disk and in its
+  backups, and readable by what runs as that user while it signs, which a key the
+  hardware holds is not. It is what such a machine can have, and the handle says which
+  kind it is. Not built: the sealing itself, which is to a classical hardware key; and an
+  algorithm's standing recorded on every admission.
 - **Refusal comes last, and all at once.** Today the table advises. Once every use has a
   replacement that is built and in use (a channel has; a build, sealing and what a
   credential is minted from have not), refusal is turned on: a provable that refuses, at

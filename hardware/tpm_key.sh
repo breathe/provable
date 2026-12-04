@@ -3,6 +3,7 @@
 # names it as its `helper`.
 #
 #   tpm-key make-key            -> {"handle": "<base64>", "public": "ecdsa-sha2-nistp256 <base64>"}
+#   tpm-key make-key mldsa65    -> {"handle": "mldsa65:<base64>", "public": "mldsa65 <base64>"}
 #   tpm-key public HANDLE_FILE                              -> the key's SSH public key line
 #   tpm-key sign HANDLE_FILE    stdin: the bytes to sign    -> the signature, r||s, 64 bytes
 #   tpm-key seal                stdin: the secret           -> the sealed box
@@ -14,6 +15,13 @@
 # `make-key` printed as "handle", in a file. `sign` is ECDSA with P-256 over the SHA-256 of
 # the bytes given. Clearing the TPM changes the seed: handles and boxes made before are then
 # useless, and what they held is issued again.
+#
+# A TPM 2.0 has no post-quantum signature, so a key made as `mldsa65` (ML-DSA-65, FIPS 204)
+# is not one the TPM holds: OpenSSL makes it, and its handle is the key in a sealed box (as
+# `seal` makes one) with its public half beside it. `sign` opens the box for the one
+# signature, the ML-DSA signature of the bytes themselves, 3309 bytes. On the disk and in
+# its backups such a key is as a sealed secret is; while it signs, what runs as this user
+# could read it, which a key the TPM holds never allows.
 #
 # A TPM seals only a small object, so a box holds a random key sealed by the TPM and the
 # secret encrypted under it: AES-256 in counter mode, and an HMAC over what was encrypted
@@ -83,9 +91,67 @@ number() {
   printf '%s' "$n"
 }
 
+# The secret in $work/secret, sealed: the box, printed.
+seal_secret() {
+  local enc mac iv tag
+  primary
+  openssl rand 32 > "$work/key"
+  tpm2_create --quiet -C "$work/primary.ctx" -i "$work/key" -u "$work/seal.pub" -r "$work/seal.priv" \
+    > /dev/null 2> "$work/error" || fail "the TPM sealed nothing: $(tr '\n' ' ' < "$work/error")"
+  # Two keys from the one: to encrypt, and to say nothing was changed.
+  enc=$(printf 'enc' | openssl dgst -sha256 -mac HMAC -macopt "hexkey:$(hex < "$work/key")" -binary | hex)
+  mac=$(printf 'mac' | openssl dgst -sha256 -mac HMAC -macopt "hexkey:$(hex < "$work/key")" -binary | hex)
+  iv=$(openssl rand 16 | hex)
+  openssl enc -aes-256-ctr -K "$enc" -iv "$iv" -in "$work/secret" -out "$work/data"
+  tag=$({ printf '%s' "$iv" | tr 'a-f' 'A-F' | unhex; cat "$work/data"; } | openssl dgst -sha256 -mac HMAC -macopt "hexkey:$mac" -binary | hex)
+  jq -cn --arg box TPSB1 --argjson key "$(pack "$work/seal")" --arg iv "$iv" --arg tag "$tag" \
+    --arg data "$(base64 -w0 "$work/data")" '{box: $box, key: $key, iv: $iv, tag: $tag, data: $data}'
+}
+
+# The secret the sealed box $1 holds, printed.
+open_box() {
+  local enc mac iv tag found
+  [[ -r "$1" ]] || fail "$1: cannot be read"
+  [[ "$(jq -r '.box? // empty' "$1" 2> /dev/null)" == TPSB1 ]] || fail "$1: not a sealed box"
+  unpack "$(jq -c .key "$1")" "$work/seal" || fail "$1: sealed box cut short"
+  iv=$(jq -er .iv "$1") || fail "$1: sealed box cut short"
+  tag=$(jq -er .tag "$1") || fail "$1: sealed box cut short"
+  jq -er .data "$1" | base64 -d > "$work/data" 2> /dev/null || fail "$1: sealed box cut short"
+  primary
+  tpm2_load --quiet -C "$work/primary.ctx" -u "$work/seal.pub" -r "$work/seal.priv" -c "$work/seal.ctx" \
+    > /dev/null 2> "$work/error" || fail "$1: this TPM cannot open it: $(tr '\n' ' ' < "$work/error")"
+  tpm2_unseal --quiet -c "$work/seal.ctx" -o "$work/key" > /dev/null 2> "$work/error" \
+    || fail "$1: this TPM cannot open it: $(tr '\n' ' ' < "$work/error")"
+  enc=$(printf 'enc' | openssl dgst -sha256 -mac HMAC -macopt "hexkey:$(hex < "$work/key")" -binary | hex)
+  mac=$(printf 'mac' | openssl dgst -sha256 -mac HMAC -macopt "hexkey:$(hex < "$work/key")" -binary | hex)
+  found=$({ printf '%s' "$iv" | tr 'a-f' 'A-F' | unhex; cat "$work/data"; } | openssl dgst -sha256 -mac HMAC -macopt "hexkey:$mac" -binary | hex)
+  [[ "$found" == "$tag" ]] || fail "$1: the sealed box was changed"
+  openssl enc -d -aes-256-ctr -K "$enc" -iv "$iv" -in "$work/data"
+}
+
+# Whether the handle file $1 says it names a post-quantum key; then its parts (the public
+# half, the sealed box of the key) are in $work/pq.json.
+post_quantum() {
+  [[ -r "$1" ]] || fail "$1: cannot be read"
+  local text
+  text=$(tr -d '[:space:]' < "$1")
+  [[ "$text" == mldsa65:* ]] || return 1
+  printf '%s' "${text#mldsa65:}" | base64 -d > "$work/pq.json" 2> /dev/null || fail "$1: not a handle"
+  jq -e 'has("public") and has("box")' "$work/pq.json" > /dev/null 2>&1 || fail "$1: not a handle"
+}
+
 case "${1:-}" in
   make-key)
-    [[ $# -eq 1 ]] || fail "usage: tpm-key make-key"
+    if [[ $# -eq 2 && "$2" == mldsa65 ]]; then
+      openssl genpkey -algorithm ML-DSA-65 -out "$work/secret" 2> "$work/error" \
+        || fail "OpenSSL made no ML-DSA-65 key (it knows the algorithm from 3.5): $(tr '\n' ' ' < "$work/error")"
+      public=$(openssl pkey -in "$work/secret" -pubout -outform DER | tail -c 1952 | base64 -w0)
+      box=$(seal_secret)
+      handle=$(jq -cn --arg public "$public" --argjson box "$box" '{public: $public, box: $box}' | base64 -w0)
+      jq -cn --arg handle "mldsa65:$handle" --arg public "mldsa65 $public" '{handle: $handle, public: $public}'
+      exit 0
+    fi
+    [[ $# -eq 1 ]] || fail "usage: tpm-key make-key [mldsa65]"
     primary
     tpm2_create --quiet -C "$work/primary.ctx" -G ecc256:ecdsa -u "$work/sign.pub" -r "$work/sign.priv" \
       > /dev/null 2> "$work/error" || fail "the TPM made no key: $(tr '\n' ' ' < "$work/error")"
@@ -95,11 +161,24 @@ case "${1:-}" in
     ;;
   public)
     [[ $# -eq 2 ]] || fail "usage: tpm-key public HANDLE_FILE"
+    if post_quantum "$2"; then
+      printf 'mldsa65 %s\n' "$(jq -r .public "$work/pq.json")"
+      exit 0
+    fi
     load_key "$2"
     public_line
     ;;
   sign)
     [[ $# -eq 2 ]] || fail "usage: tpm-key sign HANDLE_FILE"
+    if post_quantum "$2"; then
+      # The key is opened for this one signature, of the bytes themselves.
+      cat > "$work/message"
+      jq -c .box "$work/pq.json" > "$work/pq.box"
+      open_box "$work/pq.box" > "$work/pq.pem"
+      openssl pkeyutl -sign -inkey "$work/pq.pem" -rawin -in "$work/message" 2> "$work/error" \
+        || fail "OpenSSL did not sign: $(tr '\n' ' ' < "$work/error")"
+      exit 0
+    fi
     load_key "$2"
     # The digest is made here and the TPM signs it: the bytes may be longer than a TPM takes.
     openssl dgst -sha256 -binary > "$work/digest"
@@ -113,39 +192,13 @@ case "${1:-}" in
   seal)
     [[ $# -eq 1 ]] || fail "usage: tpm-key seal"
     cat > "$work/secret"
-    primary
-    openssl rand 32 > "$work/key"
-    tpm2_create --quiet -C "$work/primary.ctx" -i "$work/key" -u "$work/seal.pub" -r "$work/seal.priv" \
-      > /dev/null 2> "$work/error" || fail "the TPM sealed nothing: $(tr '\n' ' ' < "$work/error")"
-    # Two keys from the one: to encrypt, and to say nothing was changed.
-    enc=$(printf 'enc' | openssl dgst -sha256 -mac HMAC -macopt "hexkey:$(hex < "$work/key")" -binary | hex)
-    mac=$(printf 'mac' | openssl dgst -sha256 -mac HMAC -macopt "hexkey:$(hex < "$work/key")" -binary | hex)
-    iv=$(openssl rand 16 | hex)
-    openssl enc -aes-256-ctr -K "$enc" -iv "$iv" -in "$work/secret" -out "$work/data"
-    tag=$({ printf '%s' "$iv" | tr 'a-f' 'A-F' | unhex; cat "$work/data"; } | openssl dgst -sha256 -mac HMAC -macopt "hexkey:$mac" -binary | hex)
-    jq -cn --arg box TPSB1 --argjson key "$(pack "$work/seal")" --arg iv "$iv" --arg tag "$tag" \
-      --arg data "$(base64 -w0 "$work/data")" '{box: $box, key: $key, iv: $iv, tag: $tag, data: $data}'
+    seal_secret
     ;;
   open)
     [[ $# -eq 2 ]] || fail "usage: tpm-key open SEALED_FILE"
-    [[ -r "$2" ]] || fail "$2: cannot be read"
-    [[ "$(jq -r '.box? // empty' "$2" 2> /dev/null)" == TPSB1 ]] || fail "$2: not a sealed box"
-    unpack "$(jq -c .key "$2")" "$work/seal" || fail "$2: sealed box cut short"
-    iv=$(jq -er .iv "$2") || fail "$2: sealed box cut short"
-    tag=$(jq -er .tag "$2") || fail "$2: sealed box cut short"
-    jq -er .data "$2" | base64 -d > "$work/data" 2> /dev/null || fail "$2: sealed box cut short"
-    primary
-    tpm2_load --quiet -C "$work/primary.ctx" -u "$work/seal.pub" -r "$work/seal.priv" -c "$work/seal.ctx" \
-      > /dev/null 2> "$work/error" || fail "$2: this TPM cannot open it: $(tr '\n' ' ' < "$work/error")"
-    tpm2_unseal --quiet -c "$work/seal.ctx" -o "$work/key" > /dev/null 2> "$work/error" \
-      || fail "$2: this TPM cannot open it: $(tr '\n' ' ' < "$work/error")"
-    enc=$(printf 'enc' | openssl dgst -sha256 -mac HMAC -macopt "hexkey:$(hex < "$work/key")" -binary | hex)
-    mac=$(printf 'mac' | openssl dgst -sha256 -mac HMAC -macopt "hexkey:$(hex < "$work/key")" -binary | hex)
-    found=$({ printf '%s' "$iv" | tr 'a-f' 'A-F' | unhex; cat "$work/data"; } | openssl dgst -sha256 -mac HMAC -macopt "hexkey:$mac" -binary | hex)
-    [[ "$found" == "$tag" ]] || fail "$2: the sealed box was changed"
-    openssl enc -d -aes-256-ctr -K "$enc" -iv "$iv" -in "$work/data"
+    open_box "$2"
     ;;
   *)
-    fail "usage: tpm-key make-key | public HANDLE_FILE | sign HANDLE_FILE | seal | open SEALED_FILE"
+    fail "usage: tpm-key make-key [mldsa65] | public HANDLE_FILE | sign HANDLE_FILE | seal | open SEALED_FILE"
     ;;
 esac

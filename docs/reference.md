@@ -262,7 +262,7 @@ program: `--helper`, or the `helper` of the routes file `PROVABLE_AUTHORITIES` n
 | Word | Does |
 |---|---|
 | `seal` | Seals the secret on standard input to this machine's hardware and writes the sealed box to `--out`. |
-| `make-key` | Makes a key the hardware holds, writes its handle to `--out`, and prints its SSH public key line (for `channelKeys` and `signedBy`). With `--algorithm mldsa65`, where the hardware has it (a Secure Enclave, from macOS 26): an ML-DSA-65 key, which co-signs a channel (`channelCosigner`); its public key line is `mldsa65 <base64>`. |
+| `make-key` | Makes a key the hardware holds, writes its handle to `--out`, and prints its SSH public key line (for `channelKeys` and `signedBy`). With `--algorithm mldsa65`, an ML-DSA-65 key, which co-signs a channel (`channelCosigner`); its public key line is `mldsa65 <base64>`. A Secure Enclave holds such a key itself (from macOS 26). A TPM 2.0 has no such algorithm: `tpm-key` makes the key with OpenSSL and keeps it sealed to the TPM, opened for each signature. |
 
 `--out` is a new file that only its owner can read; one that is there is not written over.
 The last line printed is the route's `form` and `source` as JSON, to put in the routes file
