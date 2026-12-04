@@ -2118,6 +2118,26 @@ fn the_gate_admits_a_commit_on_evidence_alone() {
     );
     let (met, reason) = why(&first, "unit");
     assert!(!met && reason.contains("no pass"), "{reason}");
+    assert!(reason.contains("it has never passed"), "{reason}");
+    // The same check required of a system this machine is not: its passes are made on a
+    // machine of that system, and the gate says so, not that it never passed.
+    let elsewhere = {
+        let mut targets = nix.targets.borrow_mut();
+        let kept = targets["main"].clone();
+        let mut other = kept.clone();
+        other.checks = [("other-system".to_owned(), vec!["unit".to_owned()])].into();
+        other.builds = Default::default();
+        targets.insert("main".into(), other);
+        drop(targets);
+        let report = gate(&nix, &options).unwrap();
+        nix.targets.borrow_mut().insert("main".into(), kept);
+        report
+    };
+    let (met, reason) = why(&elsewhere, "unit");
+    assert!(
+        !met && reason.contains("no pass here") && reason.contains("a machine of that system"),
+        "{reason}"
+    );
     let (met, reason) = why(&first, "app");
     assert!(!met && reason.contains("provable build"), "{reason}");
     assert_eq!(first.locks, [("test-system".to_owned(), LockOutcome::Incomplete)]);

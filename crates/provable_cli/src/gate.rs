@@ -157,6 +157,7 @@ pub fn gate(nix: &dyn Nix, options: &GateOptions) -> Result<GateReport, String> 
     let store = DirectoryStore::new(&state);
 
     let mut requirements = vec![];
+    let local_system = nix.system()?;
     // The pass of each required check that is no family, with its outputs: what the
     // channel may offer.
     let mut passed: BTreeMap<(String, String), (String, Option<provable_verdict::Outputs>)> = BTreeMap::new();
@@ -237,6 +238,11 @@ pub fn gate(nix: &dyn Nix, options: &GateOptions) -> Result<GateReport, String> 
                                     .map_err(|error| format!("earlier passes unreadable: {error}"))
                             });
                         requirement.why = Some(match explained {
+                            // A check of another system has its passes made on a machine of that
+                            // system: none here does not say it never passed anywhere.
+                            Ok(Reuse::FirstRun) if *system != local_system => format!(
+                                "no pass here: a check of {system} passes on a machine of that system, and this gate reads the passes in its own state folder only"
+                            ),
                             Ok(Reuse::FirstRun) => "no pass: it has never passed".into(),
                             Ok(reuse) => {
                                 let summary = reuse.summary();
@@ -256,7 +262,6 @@ pub fn gate(nix: &dyn Nix, options: &GateOptions) -> Result<GateReport, String> 
     let mut locks = vec![];
     let mut waits = vec![];
     let mut hinted = vec![];
-    let local_system = nix.system()?;
     let mut build_requirements = vec![];
     // The keys a required build must be signed by, for what is said of their algorithms.
     let mut pinned_for_builds: Vec<String> = vec![];
