@@ -2301,6 +2301,8 @@ fn the_binary_cache_is_reached_as_named_authorities() {
     let cache = declared.binary_cache.as_mut().unwrap();
     cache.read_authority = Some("cache-reader".into());
     cache.write_authority = Some("cache-writer".into());
+    // A store that asks for credentials: a folder asks for none (below).
+    cache.url = Some("s3://shared?endpoint=http://store.invalid".into());
     *nix.builds.borrow_mut() = Some(declared);
     // The key that signs is had by name too, on every machine here.
     fs::set_permissions(&signing, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
@@ -2317,6 +2319,16 @@ fn the_binary_cache_is_reached_as_named_authorities() {
         .unwrap(),
         ..Default::default()
     };
+    // A folder given for the run is reached with neither authority, on a machine that has
+    // neither: only the store the flake shares asks for them.
+    let shared = nix.builds.borrow().as_ref().unwrap().binary_cache.clone();
+    let folder = CacheOverride {
+        url: Some("file:///mine".into()),
+        ..Default::default()
+    }
+    .apply(shared, &nix)
+    .unwrap();
+    assert!(folder.cache.reads.is_none() && matches!(folder.cache.writes, Ok(None)));
     let building = |routes: &[&String]| {
         build(
             &nix,
@@ -2481,6 +2493,7 @@ fn the_binary_cache_is_reached_as_named_authorities() {
         let cache = again.binary_cache.as_mut().unwrap();
         cache.read_authority = Some("cache-reader".into());
         cache.write_authority = Some("cache-writer".into());
+        cache.url = Some("s3://shared?endpoint=http://store.invalid".into());
         again
     });
 

@@ -199,8 +199,16 @@ impl CacheOverride {
         // environment holds.
         let named = declared.clone().unwrap_or_default();
         let sign_authority = named.sign_authority.clone();
-        let read = named.read_authority.clone().or(named.write_authority.clone());
-        let write = named.write_authority.or(named.read_authority);
+        // A folder asks for no credentials: a cache given for the run as one (`file://`) is
+        // reached without the authorities the flake names for its shared cache, so a machine
+        // that has none of them still builds into a folder of its own.
+        let folder = url.starts_with("file://");
+        let read = named
+            .read_authority
+            .clone()
+            .or(named.write_authority.clone())
+            .filter(|_| !folder);
+        let write = named.write_authority.or(named.read_authority).filter(|_| !folder);
         let reads = match read {
             Some(authority) => Some(self.routes.acquire(&authority).map_err(said)?),
             None => None,
