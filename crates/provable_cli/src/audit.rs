@@ -24,6 +24,9 @@ pub struct Declared {
     pub authorities: Vec<Use>,
     /// Each key the flake pins, with the list it is in.
     pub keys: Vec<(String, String)>,
+    /// Each list of keys that is there to pin a channel's signer and pins none: a channel
+    /// published unsigned.
+    pub unpinned: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -237,6 +240,13 @@ pub fn audit(
     // step is a finding until there is none.
     let mut lists: Vec<&String> = keys.iter().map(|key| &key.list).collect();
     lists.dedup();
+    // A channel that pins no key has no step of a migration to take: it has a key to get.
+    lists.extend(
+        declared
+            .unpinned
+            .iter()
+            .filter(|list| !keys.iter().any(|key| key.list == **list)),
+    );
     for list in lists {
         let surface = if list.ends_with("channelKeys") {
             Surface::Channel

@@ -344,6 +344,10 @@ fn authority_audit(routes: Option<PathBuf>, flake: &std::path::Path, state: Opti
             }
         }
         let list = format!("provable.targets.{name}.channelKeys");
+        // A target that publishes a channel and pins no key for it publishes it unsigned.
+        if !target.channel.is_empty() && target.channel_keys.is_empty() {
+            declared.unpinned.push(list.clone());
+        }
         declared
             .keys
             .extend(target.channel_keys.into_iter().map(|key| (list.clone(), key)));

@@ -308,8 +308,9 @@ provider is given once, to know this machine's tokens by (The routes file, the `
 form). Exit status: 0, or 2 when the authority is not a hardware key this machine has.
 
 Its last line counts the findings that are a mechanism still in use which has a
-replacement that is built: a key in a file, and pinned keys with a step of their
-migration left (not those waiting on a replacement nobody has built). With `--check` the
+replacement that is built: a key in a file, pinned keys with a step of their migration
+left (not those waiting on a replacement nobody has built), and a channel that pins no
+key at all, which is published unsigned. With `--check` the
 command exits 1 while there is any. That is the question refusal waits on: a system where
 `--check` passes for every flake uses nothing that a provable which refuses the
 replaceable would refuse.

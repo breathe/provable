@@ -225,6 +225,10 @@ stands and what the next step away from a failing algorithm is.
   steps, told from the list itself: only vulnerable keys (pin a new one beside them);
   both (sign with the new one, and when every verifier pins it, drop the others); only
   new ones (done). Each step is a commit to a flake, judged by the gate as any change is.
+- **No key is the first thing to clear.** A channel whose target pins no key is published
+  unsigned: whoever can write its ref moves it, and a follower cannot tell. It has no
+  algorithm to migrate from, so a table of algorithms alone would pass over it; the gate
+  and the audit say it as they say a step, and the check fails for it.
 - **Said where trust is used, not only when asked.** `provable gate` prints the next step
   for the keys its target pins at every judgement, admitted or not, until there is none;
   `provable authority audit` lists it among its findings, with each key's algorithm and
