@@ -39,6 +39,7 @@ pkgs.writeShellScriptBin "provable-build-${name}" ''
   export PATH="${
     lib.makeBinPath [
       pkgs.coreutils
+      pkgs.flock
       pkgs.gitMinimal
       pkgs.jq
       # Git checks a commit's SSH signature with ssh-keygen.
@@ -50,6 +51,10 @@ pkgs.writeShellScriptBin "provable-build-${name}" ''
   state="$HOME/.local/state/provable-build"
   mkdir -p "$state"
   say() { echo "$(date '+%F %T') provable-build-${name}: $*"; }
+  # One build of a repository at a time on this machine: a run started by a hint while the
+  # interval's is building leaves it to that one.
+  exec 8> "$state/${name}.lock"
+  flock --nonblock 8 || exit 0
   # Why a request was not built, for whoever waits on it; gone once one is.
   refuse() {
     say "$1"

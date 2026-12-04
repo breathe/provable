@@ -29,6 +29,8 @@ pub struct AdmitOptions {
     pub channel_key: Option<PathBuf>,
     /// How long the gate waits for another system's builds (see `GateOptions::wait`).
     pub wait: std::time::Duration,
+    /// The machines the gate tells to look (see `GateOptions::hints`).
+    pub hints: Vec<String>,
     pub interrupted: Arc<AtomicBool>,
 }
 
@@ -124,6 +126,7 @@ pub fn admit(nix: &dyn Nix, options: &AdmitOptions, said: &mut dyn FnMut(Step)) 
             cache_root: options.cache.root.clone(),
             channel_key: options.channel_key.clone(),
             wait: options.wait,
+            hints: options.hints.clone(),
             wait_poll: std::time::Duration::from_secs(5),
         },
     )?;

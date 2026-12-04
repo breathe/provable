@@ -8,8 +8,8 @@
 //! provable shell-hook bash|fish|zsh [--cache DIR] DIR ...
 //! provable shell [--flake DIR] [--cache DIR] [SHELL] [-- COMMAND ...]
 //! provable build [--flake DIR] [--state DIR] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--signing-key FILE] [ENTRY ...]
-//! provable gate [--flake DIR] [--state DIR] [--cache DIR] [--rev COMMIT] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--channel-key FILE] [--wait SECONDS] TARGET
-//! provable admit [--flake DIR] [--state DIR] [--cache DIR] [--cache-budget SIZE] [--cache-slot-limit SIZE] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--signing-key FILE] [--channel-key FILE] [--wait SECONDS] TARGET
+//! provable gate [--flake DIR] [--state DIR] [--cache DIR] [--rev COMMIT] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--channel-key FILE] [--wait SECONDS] [--hint HOST:PORT ...] TARGET
+//! provable admit [--flake DIR] [--state DIR] [--cache DIR] [--cache-budget SIZE] [--cache-slot-limit SIZE] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--signing-key FILE] [--channel-key FILE] [--wait SECONDS] [--hint HOST:PORT ...] TARGET
 //! provable deploy want NAME [--repository DIR] --target TARGET --commit COMMIT --path PATH --command PROGRAM [--verify PROGRAM] [--qualified-key FILE] [--qualified-remote REMOTE] [--log FILE] [--timeout SECONDS] [--retry-interval SECONDS]
 //! provable deploy run NAME [--force] [--agent]
 //! provable deploy qualify NAME [--agent]
@@ -20,6 +20,8 @@
 //! provable authority with NAME [--routes FILE] -- COMMAND ...
 //! provable authority audit [--routes FILE] [--flake DIR] [--state DIR]
 //! provable authority jwk NAME [--routes FILE]
+//! provable hint listen HOST:PORT -- COMMAND ...
+//! provable hint send HOST:PORT ...
 //! ```
 //!
 //! `check` exits 0 when every check Succeeded or was Reused, 1 when any did not, 2 when the
@@ -56,6 +58,9 @@ const BINARY_CACHE_VARIABLE: &str = "PROVABLE_BINARY_CACHE";
 const AUTHORITIES_VARIABLE: &str = "PROVABLE_AUTHORITIES";
 /// The variable naming the SSH secret key that signs the channels `gate` and `admit` move.
 const CHANNEL_KEY_VARIABLE: &str = "PROVABLE_CHANNEL_KEY";
+/// The variable naming the machines this one tells to look when its gate asks for a build
+/// or moves a channel: `host:port`, comma-separated.
+const HINTS_VARIABLE: &str = "PROVABLE_HINTS";
 use std::process::ExitCode;
 
 const USAGE: &str = "usage: provable check [--flake DIR] [--state DIR] [--cache DIR] [--cache-budget SIZE] [--cache-slot-limit SIZE] [CHECK ...]
@@ -65,8 +70,8 @@ const USAGE: &str = "usage: provable check [--flake DIR] [--state DIR] [--cache 
        provable shell-hook bash|fish|zsh [--cache DIR] DIR ...
        provable shell [--flake DIR] [--cache DIR] [SHELL] [-- COMMAND ...]
        provable build [--flake DIR] [--state DIR] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--signing-key FILE] [ENTRY ...]
-       provable gate [--flake DIR] [--state DIR] [--cache DIR] [--rev COMMIT] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--channel-key FILE] [--wait SECONDS] TARGET
-       provable admit [--flake DIR] [--state DIR] [--cache DIR] [--cache-budget SIZE] [--cache-slot-limit SIZE] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--signing-key FILE] [--channel-key FILE] [--wait SECONDS] TARGET
+       provable gate [--flake DIR] [--state DIR] [--cache DIR] [--rev COMMIT] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--channel-key FILE] [--wait SECONDS] [--hint HOST:PORT ...] TARGET
+       provable admit [--flake DIR] [--state DIR] [--cache DIR] [--cache-budget SIZE] [--cache-slot-limit SIZE] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--signing-key FILE] [--channel-key FILE] [--wait SECONDS] [--hint HOST:PORT ...] TARGET
        provable deploy want NAME [--repository DIR] --target TARGET --commit COMMIT --path PATH --command PROGRAM [--verify PROGRAM] [--qualified-key FILE] [--qualified-remote REMOTE] [--log FILE] [--timeout SECONDS] [--retry-interval SECONDS]
        provable deploy run NAME [--force] [--agent]
        provable deploy qualify NAME [--agent]
@@ -77,6 +82,8 @@ const USAGE: &str = "usage: provable check [--flake DIR] [--state DIR] [--cache 
        provable authority with NAME [--routes FILE] -- COMMAND ...
        provable authority audit [--routes FILE] [--flake DIR] [--state DIR]
        provable authority jwk NAME [--routes FILE]
+       provable hint listen HOST:PORT -- COMMAND ...
+       provable hint send HOST:PORT ...
        provable --help";
 
 enum Request {
@@ -136,6 +143,13 @@ enum Request {
         command: Vec<String>,
     },
     Deploy(DeployRequest),
+    /// Tell machines to look.
+    HintSend(Vec<String>),
+    /// Run a command each time this machine is told to look.
+    HintListen {
+        at: String,
+        command: Vec<String>,
+    },
 }
 
 enum DeployRequest {
@@ -496,6 +510,32 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
         }
         Some(c) if c == "deploy" => return parse_deploy(args),
         Some(c) if c == "authority" => return parse_authority(args),
+        Some(c) if c == "hint" => {
+            let wrong = || {
+                format!("provable hint listen HOST:PORT -- COMMAND ..., or provable hint send HOST:PORT ...\n{USAGE}")
+            };
+            return match args.next().as_deref() {
+                Some("send") => {
+                    let to: Vec<String> = args.collect();
+                    if to.is_empty() || to.iter().any(|address| address.starts_with('-')) {
+                        return Err(wrong());
+                    }
+                    Ok(Request::HintSend(to))
+                }
+                Some("listen") => {
+                    let at = args.next().filter(|at| !at.starts_with('-')).ok_or_else(wrong)?;
+                    if args.next().as_deref() != Some("--") {
+                        return Err(wrong());
+                    }
+                    let command: Vec<String> = args.collect();
+                    if command.is_empty() {
+                        return Err(wrong());
+                    }
+                    Ok(Request::HintListen { at, command })
+                }
+                _ => Err(wrong()),
+            };
+        }
         Some(c) if c == "-h" || c == "--help" => return Err(USAGE.into()),
         None => return Err(USAGE.into()),
         Some(other) => return Err(format!("unknown command {other:?}\n{USAGE}")),
@@ -504,6 +544,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
     let (mut cache_root, mut budget, mut signing_key, mut rev) = (None, None, None, None);
     let mut channel_key = None;
     let mut wait = std::time::Duration::ZERO;
+    let mut hints: Vec<String> = vec![];
     let (mut format, mut within, mut deferred) = (None, vec![], false);
     let mut given_routes: Vec<String> = vec![];
     let mut slot_limit = DEFAULT_SLOT_LIMIT;
@@ -535,6 +576,9 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
                 channel_key = Some(PathBuf::from(args.next().ok_or("--channel-key needs a file")?))
             }
             "--rev" if command == "gate" => rev = Some(args.next().ok_or("--rev needs a commit")?),
+            "--hint" if matches!(command.as_str(), "gate" | "admit") => {
+                hints.push(args.next().ok_or("--hint needs HOST:PORT")?)
+            }
             "--wait" if matches!(command.as_str(), "gate" | "admit") => {
                 let seconds = args.next().ok_or("--wait needs a number of seconds")?;
                 wait = std::time::Duration::from_secs(
@@ -597,6 +641,16 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
                 .map_err(|e| format!("--authority: {e}"))?;
         }
     }
+    // The machines to tell: the flags', or without any the variable's.
+    if hints.is_empty() {
+        hints = std::env::var(HINTS_VARIABLE)
+            .unwrap_or_default()
+            .split(',')
+            .map(str::trim)
+            .filter(|hint| !hint.is_empty())
+            .map(str::to_owned)
+            .collect();
+    }
     let channel_key = channel_key.or_else(|| {
         let named = std::env::var_os(CHANNEL_KEY_VARIABLE).filter(|key| !key.is_empty());
         named.map(PathBuf::from)
@@ -642,6 +696,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
                 channel_key,
                 wait,
                 wait_poll: std::time::Duration::from_secs(5),
+                hints,
             })),
             Err(_) => Err(format!("provable gate takes one target\n{USAGE}")),
         },
@@ -655,6 +710,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
                 signing_key,
                 channel_key,
                 wait,
+                hints,
                 interrupted: Default::default(),
             })),
             Err(_) => Err(format!("provable admit takes one target\n{USAGE}")),
@@ -886,6 +942,14 @@ fn say_gated(report: &provable_cli::gate::GateReport, state: &std::path::Path) -
             false
         }
     };
+    for (machine, told) in &report.hinted {
+        match told {
+            Ok(()) => println!("hint: {machine} was told to look"),
+            Err(why) => {
+                println!("hint: {machine} could not be told to look ({why}); it looks by itself on its interval")
+            }
+        }
+    }
     for waited in &report.waited {
         println!(
             "waited: {}s for a machine of {} to build what the binary cache lacked: {}{}",
@@ -924,6 +988,37 @@ fn main() -> ExitCode {
     };
     match request {
         Request::Deploy(request) => deploy_main(request),
+        Request::HintSend(to) => {
+            let mut reached = true;
+            for (machine, told) in provable_cli::hint::send(&to) {
+                match told {
+                    Ok(()) => println!("{machine} was told to look"),
+                    Err(why) => {
+                        reached = false;
+                        println!("{machine} could not be told to look: {why}");
+                    }
+                }
+            }
+            if reached { ExitCode::SUCCESS } else { ExitCode::from(1) }
+        }
+        Request::HintListen { at, command } => match std::net::TcpListener::bind(&at) {
+            Err(error) => {
+                eprintln!("provable hint: {at} cannot be listened on: {error}");
+                ExitCode::from(2)
+            }
+            Ok(listener) => {
+                // Each look is the command, run to its end; one that fails is said and the
+                // next hint is still heard.
+                provable_cli::hint::listen(listener, || {
+                    match std::process::Command::new(&command[0]).args(&command[1..]).status() {
+                        Ok(status) if status.success() => {}
+                        Ok(status) => eprintln!("provable hint: {} ended with {status}", command[0]),
+                        Err(error) => eprintln!("provable hint: {}: {error}", command[0]),
+                    }
+                });
+                ExitCode::SUCCESS
+            }
+        },
         Request::AuthorityWith { name, routes, command } => match authority_with(&name, routes, &command) {
             Ok(code) => code,
             Err(message) => {

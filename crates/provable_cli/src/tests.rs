@@ -2042,6 +2042,7 @@ fn the_gate_admits_a_commit_on_evidence_alone() {
         channel_key: None,
         wait: Default::default(),
         wait_poll: Default::default(),
+        hints: vec![],
     };
     let why = |report: &crate::gate::GateReport, name: &str| {
         let r = report.admission.requirements.iter().find(|r| r.name == name).unwrap();
@@ -2151,6 +2152,7 @@ fn admit_checks_builds_and_gates_in_one_step() {
         signing_key: Some(key),
         channel_key: None,
         wait: Default::default(),
+        hints: vec![],
         interrupted: Default::default(),
     };
     let run = || {
@@ -2327,6 +2329,7 @@ fn the_binary_cache_is_reached_as_named_authorities() {
                 channel_key: None,
                 wait: Default::default(),
                 wait_poll: Default::default(),
+                hints: vec![],
             },
         )
         .unwrap()
@@ -2435,6 +2438,7 @@ fn the_binary_cache_is_reached_as_named_authorities() {
             channel_key: None,
             wait: Default::default(),
             wait_poll: Default::default(),
+            hints: vec![],
         },
     )
     .unwrap();
@@ -2564,6 +2568,7 @@ fn real_nix_gate_admits_a_commit_from_work_done_before_it() {
         channel_key: None,
         wait: Default::default(),
         wait_poll: Default::default(),
+        hints: vec![],
     };
     let admitted = gate(&NixCli, &options).unwrap();
     assert_eq!(admitted.admission.commit, head);
@@ -2876,6 +2881,7 @@ fn a_binary_cache_given_for_a_run_stands_over_the_flakes() {
         channel_key: None,
         wait: Default::default(),
         wait_poll: Default::default(),
+        hints: vec![],
     };
     let refused = gate(&nix, &judged).unwrap();
     assert!(!refused.admission.admitted);
@@ -3134,6 +3140,7 @@ fn real_nix_a_project_from_the_template_is_checked_and_admitted() {
             channel_key: None,
             wait: Default::default(),
             wait_poll: Default::default(),
+            hints: vec![],
         },
     )
     .unwrap();
@@ -3847,6 +3854,7 @@ fn a_check_consumes_another_checks_outputs_and_runs_again_only_when_they_differ(
         channel_key: None,
         wait: Default::default(),
         wait_poll: Default::default(),
+        hints: vec![],
     };
     let realised = nix.realised.borrow().len();
     let admitted = gate(&nix, &gate_options).unwrap();
@@ -4244,6 +4252,7 @@ fn a_family_is_one_step_for_each_item_and_each_runs_again_only_when_its_item_dif
         channel_key: None,
         wait: Default::default(),
         wait_poll: Default::default(),
+        hints: vec![],
     };
     let realised = nix.realised.borrow().len();
     let admitted = gate(&nix, &gate_options).unwrap();
@@ -4823,6 +4832,7 @@ fn generated_content_must_be_what_is_committed_and_update_writes_it() {
         channel_key: None,
         wait: Default::default(),
         wait_poll: Default::default(),
+        hints: vec![],
     };
     assert!(gate(&nix, &gate_options).unwrap().admission.admitted);
 
@@ -5344,6 +5354,7 @@ fn an_admitted_commit_moves_the_targets_channel_forward() {
                 channel_key: None,
                 wait: Default::default(),
                 wait_poll: Default::default(),
+                hints: vec![],
             },
         )
         .unwrap()
@@ -5541,6 +5552,7 @@ fn a_channel_offers_a_build_entry_the_target_requires() {
                 channel_key: None,
                 wait: Default::default(),
                 wait_poll: Default::default(),
+                hints: vec![],
             },
         )
         .unwrap()
@@ -5645,6 +5657,7 @@ fn a_channel_offers_another_systems_build_entry_from_the_cache() {
                 channel_key: None,
                 wait: Default::default(),
                 wait_poll: Default::default(),
+                hints: vec![],
             },
         )
         .unwrap()
@@ -5790,6 +5803,7 @@ fn the_gate_pushes_the_channel_to_its_remote_before_moving_it() {
                 channel_key: None,
                 wait: Default::default(),
                 wait_poll: Default::default(),
+                hints: vec![],
             },
         )
         .unwrap()
@@ -5904,6 +5918,7 @@ fn the_gate_signs_the_channel_with_one_of_the_targets_keys() {
                 channel_key: with.map(Path::to_path_buf),
                 wait: Default::default(),
                 wait_poll: Default::default(),
+                hints: vec![],
             },
         )
         .unwrap()
@@ -6047,6 +6062,7 @@ fn a_channel_moves_to_a_post_quantum_key_a_step_at_a_time() {
                 channel_key: None,
                 wait: Default::default(),
                 wait_poll: Default::default(),
+                hints: vec![],
             },
         )
         .unwrap()
@@ -6246,6 +6262,7 @@ fn a_channel_is_co_signed_by_a_post_quantum_key_the_hardware_holds() {
                 channel_key: Some(key.clone()),
                 wait: Default::default(),
                 wait_poll: Default::default(),
+                hints: vec![],
             },
         )
         .unwrap()
@@ -6609,6 +6626,7 @@ fn the_gate_asks_for_and_waits_for_another_systems_builds() {
                 channel_key: Some(key.clone()),
                 wait: std::time::Duration::from_millis(wait),
                 wait_poll: std::time::Duration::from_millis(10),
+                hints: vec![],
             },
         )
         .unwrap()
@@ -7336,6 +7354,7 @@ fn a_channel_gives_the_admitted_commits_own_outputs() {
                 channel_key: None,
                 wait: Default::default(),
                 wait_poll: Default::default(),
+                hints: vec![],
             },
         )
         .unwrap();
@@ -9595,6 +9614,8 @@ fn real_nix_the_follow_module_evaluates_in_home_manager() {
       provable.follow.app.deploy = {{ path = "/nix/store/x-app"; channel = {{ commit = "c0ffee"; }}; command = "/bin/install-app"; }};
       # And builds for one whose gate asks, when it does.
       provable.build.tool = {{ url = "/srv/git/tool"; signedBy = [ "ssh-ed25519 AAAA someone" ]; }};
+      # And is told to look, on an address of its own.
+      provable.hint.listen = "127.0.0.1:7411";
     }} ];
   }};
   agent = home.config.launchd.agents.provable-follow;
@@ -9606,6 +9627,7 @@ in {{
   inherit (agent.config) Label ProgramArguments WatchPaths;
   programs = builtins.filter (name: pkgs.lib.hasPrefix "provable" name)
     (map (package: package.name) home.config.home.packages);
+  hint = home.config.launchd.agents.provable-hint.config.ProgramArguments;
   deployWait = deployAgent.waitForNixStore;
   deployArguments = deployAgent.config.ProgramArguments;
   activation = home.config.home.activation.provableFollowWatchPaths.before;
@@ -9641,6 +9663,22 @@ in {{
             "provable-build-tool",
             "provable-deploy-app"
         ])
+    );
+    let hint: Vec<&str> = home["hint"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|word| word.as_str().unwrap())
+        .collect();
+    assert_eq!(
+        hint[1..],
+        [
+            "hint",
+            "listen",
+            "127.0.0.1:7411",
+            "--",
+            "/Users/me/.nix-profile/bin/provable-follow"
+        ]
     );
     assert_eq!(
         home["deployArguments"],
@@ -10616,4 +10654,100 @@ fn the_audit_names_what_a_machine_can_act_as_and_what_to_act_on() {
         printed.contains("authorities of this machine: 5") && printed.contains("findings: 7"),
         "{printed}"
     );
+}
+
+/// A hint is a connection and nothing more: a machine told to look looks once for it, and
+/// once more for however many come while it is looking. One that cannot be delivered is
+/// said, and is nobody's failure. A gate that moves a channel tells the machines it was
+/// given.
+#[test]
+fn a_machine_told_to_look_looks_once_for_a_burst_of_hints() {
+    use crate::hint::{listen, send};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap().to_string();
+    let looks = std::sync::Arc::new(AtomicUsize::new(0));
+    let counted = looks.clone();
+    std::thread::spawn(move || {
+        listen(listener, move || {
+            counted.fetch_add(1, Ordering::SeqCst);
+            // A look takes a while: hints that come meanwhile are one more look.
+            std::thread::sleep(std::time::Duration::from_millis(300));
+        })
+    });
+    let settled = |at_least: usize| {
+        let began = std::time::Instant::now();
+        while looks.load(Ordering::SeqCst) < at_least {
+            assert!(began.elapsed() < std::time::Duration::from_secs(10), "no look");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    };
+    assert!(send(std::slice::from_ref(&address))[0].1.is_ok());
+    settled(1);
+    // Five more while that look runs: one more look, not five.
+    for _ in 0..5 {
+        assert!(send(std::slice::from_ref(&address))[0].1.is_ok());
+    }
+    settled(2);
+    std::thread::sleep(std::time::Duration::from_millis(900));
+    assert_eq!(looks.load(Ordering::SeqCst), 2);
+    // A machine that is not there: said, with why.
+    let gone = send(&["127.0.0.1:9".to_owned()]);
+    assert!(gone[0].1.is_err(), "{gone:?}");
+
+    // A gate that moves a channel tells the machines it was given, and says what became
+    // of each hint.
+    let store = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    let repo = tempfile::tempdir().unwrap();
+    let ids = commits(repo.path(), &["one"]);
+    let nix = FakeNix::new(store.path(), vec![]);
+    let out = store.path().join("tool-out").display().to_string();
+    fs::create_dir(&out).unwrap();
+    nix.cached.borrow_mut().insert(out.clone());
+    let tool = crate::nix::Entry {
+        outputs: [("out".to_owned(), out)].into(),
+        ..entry("tool", false)
+    };
+    *nix.builds.borrow_mut() = Some(builds(Some(&ids[0]), vec![tool]));
+    let target = crate::nix::Target {
+        builds: [("test-system".to_owned(), vec!["tool".to_owned()])].into(),
+        channel: [(
+            "test-system".to_owned(),
+            [("tool".to_owned(), crate::nix::Offered::Build { build: "tool".into() })].into(),
+        )]
+        .into(),
+        ..Default::default()
+    };
+    nix.targets.borrow_mut().insert("main".into(), target);
+    let gated = || {
+        crate::gate::gate(
+            &nix,
+            &crate::gate::GateOptions {
+                flake: repo.path().into(),
+                state: state.path().into(),
+                target: "main".into(),
+                commit: Some(ids[0].clone()),
+                cache: Default::default(),
+                cache_root: cache.path().into(),
+                channel_key: None,
+                wait: Default::default(),
+                wait_poll: Default::default(),
+                hints: vec![address.clone(), "127.0.0.1:9".to_owned()],
+            },
+        )
+        .unwrap()
+    };
+    let report = gated();
+    assert!(report.admission.admitted);
+    assert_eq!(report.hinted.len(), 2);
+    assert!(
+        report.hinted[0].1.is_ok() && report.hinted[1].1.is_err(),
+        "{:?}",
+        report.hinted
+    );
+    settled(3);
+    // A channel that did not move tells no one.
+    assert!(gated().hinted.is_empty());
 }

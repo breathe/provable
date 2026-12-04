@@ -186,6 +186,12 @@ in
       description = "The machine's routes file (`provable.routes.v1`): how it has each authority. A background service has no login shell to name it, so the followers are told here.";
     };
     follow = import ./follow_options.nix { inherit lib; };
+    hint.listen = lib.mkOption {
+      type = lib.types.nullOr lib.types.str;
+      default = null;
+      example = "100.64.0.7:7411";
+      description = "Where this machine listens to be told to look (`HOST:PORT`, an address of its own that only machines it trusts to make it look can reach, such as a private network's): a gate elsewhere that asks for a build or moves a channel says so (`provable gate --hint`), and the machine's one follower runs at once and not at its next interval. A hint carries nothing and decides nothing. `null`: the interval alone.";
+    };
     build = import ./build_options.nix { inherit lib; };
   };
 
@@ -243,6 +249,21 @@ in
         }
       )
     ) deployments
+    // lib.optionalAttrs (cfg.hint.listen != null) {
+      # Told to look, the follower's own unit is started now and waited for, so hints that
+      # come while it runs are one more run after it. It is no oneshot, so the user's
+      # `default.target` does not wait on it.
+      provable-hint = unit // {
+        description = "Start the provable follower when another machine says to look";
+        wantedBy = [ "default.target" ];
+        serviceConfig = {
+          ExecStart = "${cfg.package}/bin/provable hint listen ${cfg.hint.listen} -- ${pkgs.systemd}/bin/systemctl --user start provable-follow.service";
+          # An address that is not there yet (a private network still coming up) ends it.
+          Restart = "always";
+          RestartSec = 5;
+        };
+      };
+    }
     // lib.optionalAttrs (deployments != { }) {
       provable-deploy-want = unit // {
         description = "Record what this configuration's provable deployments want";

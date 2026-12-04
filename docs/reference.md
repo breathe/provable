@@ -136,9 +136,11 @@ commit and runs and builds nothing.
 | `--flake DIR` | `.` | The flake, in a Git repository. |
 | `--state DIR` | `<flake>/.provable` | Where passes are read and admissions and locks written. |
 | `--rev COMMIT` | the repository's HEAD | The commit to judge. |
+| `--hint HOST:PORT` | `PROVABLE_HINTS` | A machine to tell to look, when this gate asks for a build (`--wait`) or moves the channel: it connects to that address, where the machine listens (`provable hint listen`, the modules' `provable.hint.listen`), and the machine's follower runs at once, not at its next interval. Repeatable; given, these stand in place of the variable's. A hint that cannot be delivered is printed and changes nothing: the machine looks by itself on its interval. |
 | `--wait SECONDS` | `0` | How long to wait for a required build of a system this machine is not, when the binary cache lacks it. The gate first asks for it where the target's channel is published (`channelRemote`): it pushes, forced, a commit to `refs/provable/wanted/<TARGET>` that holds `wanted.json` (`provable.wanted.v1`: the target and the commit), has the commit to build as its parent, and is signed as the channel's commits are; a machine that builds for that repository (`provable.build`, below) answers it. It then looks at the cache every 5 seconds for the output paths its own evaluation names, and judges when they are there or the time is up. A target with no `channelRemote`, or that pins no SSH key in `channelKeys`, asks no one, and the gate still waits. The record's `build` requirement says that it waited, how long and for which system; the gate says on standard error when a wait begins, and prints a `waited:` line with its verdict. `0`: judge at once. |
 | `--cache DIR` | as for `check` | Where the roots that hold a channel's offers are. |
 | `--channel-key FILE` | `PROVABLE_CHANNEL_KEY` | An SSH secret key without a passphrase (`ssh-keygen -t ed25519 -N "" -f FILE`) that signs the channel's commit when it moves, as Git signs a commit with an SSH key. Required when the target lists `channelKeys`, and then one of them. |
+| `PROVABLE_HINTS` | The machines `gate` and `admit` tell to look when `--hint` is not given: `HOST:PORT`, several separated by commas. Which machines follow or build for what this one gates, and where they listen, is this machine's knowledge of its network, so no flake attribute names it. Unset or empty: none. |
 | `PROVABLE_AUTHORITIES` | How this machine has each authority, when `--authority` does not say: `NAME=FILE`, several separated by commas, or the absolute path of the machine's routes file (below). A machine's own, like its cache, so no flake attribute names it; no file is looked for that it does not name. Unset or empty: none. |
 | `--binary-cache URL`, `--public-key KEY` | as declared | As for `build`: the cache the required builds are looked for in, and the keys they must be signed by. |
 | `TARGET` | | A name in `provable.targets`. |
@@ -310,6 +312,18 @@ form). Exit status: 0, or 2 when the authority is not a hardware key this machin
 It knows one flake: a route another project on the machine uses is reported as named by
 nothing here. Exit status: 0 when the report was made, whatever it found; 2 when it could
 not be (the routes or the flake could not be read).
+
+### `provable hint listen HOST:PORT -- COMMAND ...`, `provable hint send HOST:PORT ...`
+
+Being told to look. `listen` binds the address and runs `COMMAND` once for each hint, to
+its end, and once more for however many came while it ran; a command that fails is said
+on standard error and the next hint is still heard. It runs until it is stopped, and
+exits 2 when the address cannot be bound. `send` connects to each address, prints what
+became of each hint, and exits 0 when all were delivered, 1 otherwise. A hint is the
+connection alone: it carries no data and no credential, so what listens should be
+reachable only by machines trusted to make this one look (a private network's address).
+What is then done is what the interval does: a ref is read, and only what a named key
+signed is acted on.
 
 ## Environment variables
 
@@ -540,6 +554,7 @@ channel, and a command that puts it into place everywhere it runs (its places), 
 | `provable.flake.branch` | `main` | The checkout is moved only while it is on this branch. |
 | `provable.flake.remote` | `null` | A Git remote of the checkout, by name or URL, shared by every machine that follows into this configuration. The follower brings the branch up to it before a move, pushes its lock moves to it, and switches when another machine's move arrives (see the program, below); every follower then also runs each `interval` seconds. `null`: lock moves stay in this checkout. |
 | `provable.routes` | `null` | The machine's routes file (The routes file): a background service has no login shell to name it in `PROVABLE_AUTHORITIES`, so the followers are told here. |
+| `provable.hint.listen` | `null` | Where this machine listens to be told to look (`HOST:PORT`): a service runs `provable hint listen` there and, on a hint, the machine's one follower (which also runs its builders), at once. `null`: the interval alone. |
 | `provable.flake.homeConfiguration` | | The name under `homeConfigurations` to activate. |
 | `provable.follow.<name>.repository` | `null` | The repository on this machine whose gate publishes the channel: its main checkout, not a worktree. A move of its channel starts the follower at once. `null`: the channel is published elsewhere, and the follower asks the input's source instead. A deployment without one cannot publish what it qualifies, and its `wait --commit` knows only the commit itself. |
 | `provable.follow.<name>.interval` | `30` | Seconds between runs of the machine's follower; the smallest any channel names is used. A run that finds nothing new asks each remote what one ref names and does nothing. |
@@ -706,7 +721,7 @@ refuses one not signed by a named key or whose record does not name its parent, 
 that parent out into `~/.local/state/provable-build/<name>.checkout` (made for the build
 and removed after it), and runs `provable.package` there as `provable build --flake
 <checkout> --state ~/.local/state/provable-build/<name>.records`, with `provable.routes`
-as `PROVABLE_AUTHORITIES`. It records the request in `<name>.built`, or, when the build
+as `PROVABLE_AUTHORITIES`. One build of a repository runs at a time (`<name>.lock`): a run that finds another building leaves it to that one. It records the request in `<name>.built`, or, when the build
 failed or the request was refused, in `<name>.failed` with the reason in `<name>.refused`:
 a failed request is not tried again until another is made. Only the newest request is
 ever built.

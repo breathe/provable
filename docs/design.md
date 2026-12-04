@@ -1168,9 +1168,9 @@ Two different things run work elsewhere, and provable keeps them apart.
   Mac's `admit --wait` asked, a NixOS machine built in 50 seconds from a checkout it made
   itself, with its own sealed key and credential and nothing of the project's shell, and
   the Mac's gate admitted after waiting 83 seconds, with no step by hand and no login to
-  the other machine. Not built: being told to look
-  (a builder asks every interval, 30 seconds by default, as a follower does: the one
-  mechanism serves both and is still polling); stopping a build under way when a newer
+  the other machine. A builder that is told to look
+  (above, with followers) starts within a second of the request, where its interval
+  alone is 30 seconds by default. Not built: stopping a build under way when a newer
   request arrives; a build's records brought back to the asking machine; and a builder
   on a machine that follows nothing being started by anything but its interval.
 
@@ -1278,9 +1278,12 @@ is the advance, and the Nix store holds what is offered.
   fetched only by a consumer that uses more than the offers. A follower's switch may change
   the follower's own agent, and loading an agent anew stops every process of its group: the
   switch runs in a group of its own and records itself, so a follower stopped under it
-  loses nothing, where before the machine was left with no follower and nothing to say so. Not built: being told to look (a publisher
-  or another follower starting it over the network when it pushes), which would make the
-  interval a fallback.
+  loses nothing, where before the machine was left with no follower and nothing to say so. It may also be told to look: a machine that
+  listens for it (`provable.hint.listen`) runs its follower at once when a gate elsewhere
+  that moved a channel, or asked for a build, says so (`--hint`). A hint is a connection
+  and nothing else: it carries nothing and decides nothing, so it needs no credential,
+  one that is lost costs an interval, and the interval remains what correctness stands
+  on.
 - **Deployed.** Following moves the configuration; a deployment converges the places it
   runs (an application folder, a set of phones) to what the configuration wants. This is
   the first, machine-local slice of Deploy (`provable-promote`, Planned): one machine, its

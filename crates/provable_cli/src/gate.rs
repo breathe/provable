@@ -42,6 +42,9 @@ pub struct GateOptions {
     pub wait: std::time::Duration,
     /// How long between looks at the cache while waiting.
     pub wait_poll: std::time::Duration,
+    /// The machines to tell to look (`host:port`), when this gate asks for a build or
+    /// moves a channel: see `hint`.
+    pub hints: Vec<String>,
 }
 
 /// One thing a target requires, and whether the commit meets it.
@@ -91,6 +94,8 @@ pub struct GateReport {
     pub trust: Vec<String>,
     /// Each wait for another system's builds: see [`Waited`].
     pub waited: Vec<Waited>,
+    /// Each machine told to look, and whether the hint reached it.
+    pub hinted: Vec<(String, Result<(), String>)>,
 }
 
 /// A wait for the builds of a system this machine is not.
@@ -252,6 +257,7 @@ pub fn gate(nix: &dyn Nix, options: &GateOptions) -> Result<GateReport, String> 
 
     let mut locks = vec![];
     let mut waits = vec![];
+    let mut hinted = vec![];
     let local_system = nix.system()?;
     let mut build_requirements = vec![];
     // The keys a required build must be signed by, for what is said of their algorithms.
@@ -304,6 +310,11 @@ pub fn gate(nix: &dyn Nix, options: &GateOptions) -> Result<GateReport, String> 
             if lacks() {
                 let asked = signers(options, target)
                     .and_then(|signers| want(&options.flake, &options.target, &commit, &signers.publication(target)));
+                // Whoever builds is told to look now; it would look by itself within its
+                // interval.
+                if asked.is_ok() {
+                    hinted.extend(crate::hint::send(&options.hints));
+                }
                 // Said when the wait begins, on standard error: a gate that says nothing for
                 // minutes looks stuck.
                 eprintln!(
@@ -559,6 +570,10 @@ pub fn gate(nix: &dyn Nix, options: &GateOptions) -> Result<GateReport, String> 
         };
         publish(nix, &options.flake, &options.cache_root, &channel, &message, &to)
     });
+    // A channel that moved has followers to tell.
+    if matches!(&channel, Some(Ok(Published::Moved { .. }))) {
+        hinted.extend(crate::hint::send(&options.hints));
+    }
     let algorithms =
         |keys: &[String]| -> Vec<String> { keys.iter().map(|key| crate::audit::algorithm_of(key)).collect() };
     let mut trust = vec![];
@@ -577,6 +592,7 @@ pub fn gate(nix: &dyn Nix, options: &GateOptions) -> Result<GateReport, String> 
         channel,
         trust,
         waited: waits,
+        hinted,
     })
 }
 

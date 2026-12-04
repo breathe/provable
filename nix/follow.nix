@@ -166,6 +166,12 @@ in
       description = "The machine's routes file (`provable.routes.v1`): how it has each authority. A background service has no login shell to name it, so the followers are told here.";
     };
     follow = import ./follow_options.nix { inherit lib; };
+    hint.listen = lib.mkOption {
+      type = lib.types.nullOr lib.types.str;
+      default = null;
+      example = "100.64.0.7:7411";
+      description = "Where this machine listens to be told to look (`HOST:PORT`, an address of its own that only machines it trusts to make it look can reach, such as a private network's): a gate elsewhere that asks for a build or moves a channel says so (`provable gate --hint`), and the machine's one follower runs at once and not at its next interval. A hint carries nothing and decides nothing. `null`: the interval alone.";
+    };
     build = import ./build_options.nix { inherit lib; };
   };
 
@@ -208,6 +214,31 @@ in
             ++ lib.mapAttrsToList (_: build: build.interval) cfg.build
           );
           RunAtLoad = true;
+          ProcessType = "Background";
+          StandardOutPath = "${home}/Library/Logs/provable-follow.log";
+          StandardErrorPath = "${home}/Library/Logs/provable-follow.log";
+        };
+      };
+    }
+    // lib.optionalAttrs (cfg.hint.listen != null) {
+      # Told to look, the machine's one follower runs now: the same program, under the same
+      # locks, as the interval's.
+      provable-hint = {
+        enable = true;
+        ${if named then "waitForNixStore" else null} = false;
+        config = {
+          ProgramArguments = [
+            "${cfg.package}/bin/provable"
+            "hint"
+            "listen"
+            cfg.hint.listen
+            "--"
+            "${home}/.nix-profile/bin/provable-follow"
+          ];
+          RunAtLoad = true;
+          # An address that is not there yet (a private network still coming up) ends it;
+          # it is started again.
+          KeepAlive = true;
           ProcessType = "Background";
           StandardOutPath = "${home}/Library/Logs/provable-follow.log";
           StandardErrorPath = "${home}/Library/Logs/provable-follow.log";
