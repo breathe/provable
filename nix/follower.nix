@@ -212,7 +212,9 @@ pkgs.writeShellScriptBin "provable-follow-${name}" ''
     if [[ -n "$upstream" && "$(git rev-parse HEAD)" == "$upstream" && "$(cat "$state/switched.configuration" 2> /dev/null || true)" != "$upstream" ]]; then
       moved=yes
     fi
-    lock() { jq -r --arg i "$input" ".nodes[.nodes.root.inputs[\$i]].locked.$1 // empty" flake.lock; }
+    # A lock file that has no such input (an earlier one in the history, before the input
+    # was there) names nothing for it.
+    lock() { jq -r --arg i "$input" --arg f "$1" '.nodes[.nodes.root.inputs[$i] // ""].locked[$f] // empty' flake.lock; }
     if [[ -n "$repository" ]]; then
       new=$(git -C "$repository" rev-parse --verify --quiet "$ref^{commit}") || {
         say "no $ref in $repository yet"
@@ -283,7 +285,7 @@ pkgs.writeShellScriptBin "provable-follow-${name}" ''
     same=""
     # The commit the committed lock names: a switch builds the committed configuration,
     # whatever the working tree's lock file holds.
-    locked=$(git show HEAD:flake.lock 2> /dev/null | jq -r --arg i "$input" '.nodes[.nodes.root.inputs[$i]].locked.rev // empty' || true)
+    locked=$(git show HEAD:flake.lock 2> /dev/null | jq -r --arg i "$input" '.nodes[.nodes.root.inputs[$i] // ""].locked.rev // empty' || true)
     if [[ -n "$locked" && "$locked" != "$new" ]]; then
       now=$(gives "$new" || true)
       if [[ -n "$now" && "$(gives "$locked" || true)" == "$now" ]]; then same=yes; fi
@@ -336,7 +338,7 @@ pkgs.writeShellScriptBin "provable-follow-${name}" ''
       local earlier
       for earlier in $(git log --format=%H -n 100 -- flake.lock); do
         if git show "$earlier:flake.lock" 2> /dev/null \
-          | jq -e --arg i "$input" --arg r "$1" '.nodes[.nodes.root.inputs[$i]].locked.rev == $r' > /dev/null; then
+          | jq -e --arg i "$input" --arg r "$1" '.nodes[.nodes.root.inputs[$i] // ""].locked.rev == $r' > /dev/null; then
           return 0
         fi
       done
