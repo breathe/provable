@@ -1164,7 +1164,11 @@ Two different things run work elsewhere, and provable keeps them apart.
   newest: three commits asked for while a build runs are one more build, of the last,
   and what the abandoned ones finished is in the store for it. The gate waits for the
   output paths its own evaluation names, so no build of another commit ends its wait,
-  and its record says it waited, how long, and for what. Not built: being told to look
+  and its record says it waited, how long, and for what. It has run between two machines: a
+  Mac's `admit --wait` asked, a NixOS machine built in 50 seconds from a checkout it made
+  itself, with its own sealed key and credential and nothing of the project's shell, and
+  the Mac's gate admitted after waiting 83 seconds, with no step by hand and no login to
+  the other machine. Not built: being told to look
   (a builder asks every interval, 30 seconds by default, as a follower does: the one
   mechanism serves both and is still polling); stopping a build under way when a newer
   request arrives; a build's records brought back to the asking machine; and a builder

@@ -304,6 +304,19 @@ pub fn gate(nix: &dyn Nix, options: &GateOptions) -> Result<GateReport, String> 
             if lacks() {
                 let asked = signers(options, target)
                     .and_then(|signers| want(&options.flake, &options.target, &commit, &signers.publication(target)));
+                // Said when the wait begins, on standard error: a gate that says nothing for
+                // minutes looks stuck.
+                eprintln!(
+                    "provable gate: the binary cache lacks a build for {system}; {}; waiting up to {}s",
+                    match &asked {
+                        Ok(at) => format!(
+                            "asked for it ({} at {at})",
+                            crate::channel::wanted_reference(&options.target)
+                        ),
+                        Err(why) => format!("no machine was asked ({why})"),
+                    },
+                    options.wait.as_secs()
+                );
                 let began = std::time::Instant::now();
                 let mut held = false;
                 while began.elapsed() < options.wait {
