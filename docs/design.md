@@ -1190,7 +1190,13 @@ Two different things run work elsewhere, and provable keeps them apart.
   Mac's `admit --wait` asked, a NixOS machine built in 50 seconds from a checkout it made
   itself, with its own sealed key and credential and nothing of the project's shell, and
   the Mac's gate admitted after waiting 83 seconds, with no step by hand and no login to
-  the other machine. A builder that is told to look
+  the other machine. provable gates itself so: its target requires the command for both
+  kinds of machine, the Mac builds the Mac's, a NixOS machine builds its own in eight
+  seconds when asked, each signs with its own key into one cache, and the machine that
+  follows compiles nothing. A gate on the second machine finds every build and offer met
+  and refuses for the checks alone, which are the first system's to pass: passes made on
+  one machine are not read on another, which is what keeps a machine of one system from
+  gating a target that requires another's checks. A builder that is told to look
   (above, with followers) starts within a second of the request, where its interval
   alone is 30 seconds by default. Not built: stopping a build under way when a newer
   request arrives; a build's records brought back to the asking machine; and a builder
