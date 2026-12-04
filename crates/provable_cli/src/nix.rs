@@ -135,7 +135,6 @@ pub struct CacheOverride {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Applied {
     pub cache: BinaryCache,
-    pub signing_key: Option<PathBuf>,
     /// The authority the flake names for signing, for `build` to have when no key was given.
     pub sign_authority: Option<String>,
 }
@@ -182,15 +181,20 @@ impl CacheOverride {
     }
 
     /// The cache in force: the flake's `declared`, with what was given put over it. A URL
-    /// naming a `secret-key` gives the signing key, and its public key is one to read back
-    /// with unless public keys were given.
-    pub fn apply(&self, declared: Option<DeclaredCache>, nix: &dyn Nix) -> Result<Applied, String> {
+    /// that names a `secret-key` is refused: a key that signs is had by name.
+    pub fn apply(&self, declared: Option<DeclaredCache>, _nix: &dyn Nix) -> Result<Applied, String> {
         let raw = self
             .url
             .clone()
             .or_else(|| declared.as_ref().and_then(|c| c.url.clone()))
             .ok_or("no binary cache: the flake declares no provable.binaryCache.url, and neither --binary-cache nor PROVABLE_BINARY_CACHE gives one")?;
-        let (url, signing_key) = split_cache_url(&raw);
+        let (url, secret) = split_cache_url(&raw);
+        if let Some(secret) = secret {
+            return Err(format!(
+                "the binary cache's URL names a secret key ({}): a key that signs is had by name, not given in a URL. Name it in the flake (provable.binaryCache.signAuthority) and say how this machine has it (a route: --authority NAME=FILE for a key in a file, or the machine's routes file for a sealed one)",
+                secret.display()
+            ));
+        }
         // The cache's credentials are authorities had by name, never whatever the caller's
         // environment holds.
         let named = declared.clone().unwrap_or_default();
@@ -206,21 +210,13 @@ impl CacheOverride {
             None => Ok(None),
         };
         let public_keys = if self.public_keys.is_empty() {
-            let mut keys = declared.map(|c| c.public_keys).unwrap_or_default();
-            if let Some(secret) = &signing_key {
-                let public = nix.public_key(secret)?;
-                if !keys.contains(&public) {
-                    keys.push(public);
-                }
-            }
-            keys
+            declared.map(|c| c.public_keys).unwrap_or_default()
         } else {
             self.public_keys.clone()
         };
         if public_keys.is_empty() {
             return Err(format!(
-                "no public key to read {url} back with: give --public-key, a secret-key in the cache URL, \
-                 or declare provable.binaryCache.publicKeys"
+                "no public key to read {url} back with: give --public-key, or declare provable.binaryCache.publicKeys"
             ));
         }
         Ok(Applied {
@@ -231,7 +227,6 @@ impl CacheOverride {
                 writes,
                 signs: Ok(None),
             },
-            signing_key,
             sign_authority,
         })
     }

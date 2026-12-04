@@ -99,7 +99,7 @@ caller's own shell (`SHELL`, else `/bin/sh`). `SHELL` (the attribute), `--flake`
 are as for `shell-env`. It records nothing. Exit status: the command's (128 plus the signal
 when a signal ended it), or 2 when the shell cannot be used or the command cannot start.
 
-### `provable build [--flake DIR] [--state DIR] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--signing-key FILE] [ENTRY ...]`
+### `provable build [--flake DIR] [--state DIR] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [ENTRY ...]`
 
 Builds the flake's `provable.builds.<system>` entries in name order, one recorded step
 each, from one snapshot of its source, and pushes them to its `provable.binaryCache`.
@@ -108,10 +108,9 @@ each, from one snapshot of its source, and pushes them to its `provable.binaryCa
 |---|---|---|
 | `--flake DIR` | `.` | The flake whose entries to build. |
 | `--state DIR` | `<flake>/.provable` | Where step records and locks are kept. |
-| `--binary-cache URL` | `PROVABLE_BINARY_CACHE`, else `provable.binaryCache.url` | The binary cache for this run, over the flake's: a cache's folder belongs to a machine. A `secret-key=FILE` parameter gives the signing key, whose public key is then one to read back with. Required when nothing else names a cache. |
+| `--binary-cache URL` | `PROVABLE_BINARY_CACHE`, else `provable.binaryCache.url` | The binary cache for this run, over the flake's: a cache's folder belongs to a machine. A URL with a `secret-key` parameter is refused: a key that signs is had by name (`signAuthority`). Required when nothing else names a cache. |
 | `--public-key KEY` | `provable.binaryCache.publicKeys`, and the URL's key's public key | A public key (`name:base64`) to read back with; repeatable. Given, these replace the others. |
 | `--authority NAME=FILE` | `PROVABLE_AUTHORITIES` | How this machine has an authority the cache needs (`provable.binaryCache.readAuthority`, `writeAuthority`): the file that holds its key, a shared credentials file that only its owner can read (mode 600), by absolute path. Repeatable; a flag stands over the variable for its name. The cache is read as the read authority and pushed to as the write authority, each `nix` call given that file as its only credentials; a name with no route, a file that is not there, or one others can read is refused, saying which. An entry that must be pushed without the write authority is `Failed` with `no_authority`. |
-| `--signing-key FILE` | the URL's `secret-key` | A Nix secret key (`nix key generate-secret`) that signs what is pushed. Without it an entry the cache lacks fails with `no_signing_key`; one it holds is still `Reused`. |
 | `ENTRY ...` | all | Only these entries. An unknown name is refused; no lock is written. |
 
 An entry whose derivation changes when the source is given another revision and time is
@@ -200,7 +199,7 @@ pinned keys that is not yet all post-quantum (the target's `channelKeys`, the ca
 Exit status: 0 admitted, 1 refused or the channel could not be published, 2 when the commit
 could not be judged (not a Git repository, an unknown target, an evaluation error).
 
-### `provable admit [--flake DIR] [--state DIR] [--cache DIR] [--cache-budget SIZE] [--cache-slot-limit SIZE] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--signing-key FILE] [--wait SECONDS] TARGET`
+### `provable admit [--flake DIR] [--state DIR] [--cache DIR] [--cache-budget SIZE] [--cache-slot-limit SIZE] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--wait SECONDS] TARGET`
 
 Takes the repository's HEAD to a target in one step: what `check`, `build` and `gate` do,
 in that order, with their options, their records and their output.
@@ -336,7 +335,7 @@ environment.
 |---|---|
 | `PROVABLE_SHELL` | The shell this session loaded, as `provable shell-env` wrote it: `<store path> <flake directory>#<attribute>`. `check` and `run` warn when that attribute now evaluates to another path. Unset or malformed: no warning. |
 | `PROVABLE_SHELL_BEFORE` | What the session had before `provable shell-env --within` loaded a shell into it: a JSON object of each variable the shell set and the value it had, `null` for none. A prompt puts these back on leaving the project or before loading a changed shell, and replaces or removes only a shell that has it. It is a variable so that a shell started from the session can do the same; `--within` sets it and nothing else does. |
-| `PROVABLE_BINARY_CACHE` | This machine's binary cache for `build` and `gate` when `--binary-cache` is not given: a Nix store URL, over the flake's `provable.binaryCache.url`. It may carry the signing key as Nix store URLs do, `file:///path/to/cache?secret-key=/path/to/key.sec`: that key signs what `build` pushes, and its public key (derived by Nix) is one to read back with. The key's path is never recorded. Unset or empty: none. |
+| `PROVABLE_BINARY_CACHE` | This machine's binary cache for `build` and `gate` when `--binary-cache` is not given: a Nix store URL, over the flake's `provable.binaryCache.url`. It names where the cache is and nothing else: a URL that carries a `secret-key`, as Nix store URLs may, is refused, since the key that signs is the flake's `signAuthority`, had by a route. Unset or empty: none. |
 | `XDG_CACHE_HOME` | The cache folder's parent, when set and not empty. |
 | `HOME` | The cache folder's parent (`$HOME/.cache`) when `XDG_CACHE_HOME` is not set. `provable deploy` keeps its state under `$HOME/.local/state/provable-deploy`. |
 | `TMPDIR` | Where scratch folders are made (`provable-<run>/<check>`, `provable-run-<time>-<pid>/<check>`). `/tmp` when unset. |
@@ -412,7 +411,7 @@ not starting with `.`:
 | `provable.binaryCache.substituter` | no | The URL the same cache is read from by those who follow a channel, when it differs from the one it is pushed to: an object store pushed to as `s3://…` with credentials and read as `http://…` with none. A channel's record names it as the `binary_cache` of each build entry it offers; without it, the URL the gate read the cache at. |
 | `provable.binaryCache.readAuthority` | no | The name of the authority that reading the cache needs (`build`, `gate`). A machine gives its route with `--authority`. Without it, and without `writeAuthority`, the cache is reached with no credentials. |
 | `provable.binaryCache.writeAuthority` | no | The name of the authority that pushing to the cache needs (`build`). One of the two alone serves for both. |
-| `provable.binaryCache.signAuthority` | no | The name of the authority whose key signs what `build` pushes: a Nix secret key as this machine has it, a `sealed` route or a `file` one. It is had only by `build`, only when no `--signing-key` or `secret-key` in the cache's URL was given, unsealed for that run and gone with it; its public key is one of `publicKeys`. |
+| `provable.binaryCache.signAuthority` | no | The name of the authority whose key signs what `build` pushes: a Nix secret key as this machine has it: a `sealed` route, a `vault` one, or a `file` one (`--authority NAME=FILE`, for a machine with no hardware to seal to). It is the only way a build is given its key, so each signature has a name, a route and a line on the step's record. It is had only by `build`, for that run, and gone with it; its public key is one of `publicKeys`. Without it an entry the cache lacks fails with `no_signing_key`, and on a machine with no route for it with `no_authority`; one the cache holds is still `Reused`. |
 
 ### Targets
 

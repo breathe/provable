@@ -156,8 +156,9 @@ provable.binaryCache = { url = "file:///path/to/nix-cache"; publicKeys = [ "cach
 provable.builds.${system}.app = self.packages.${system}.app;
 ```
 
-`provable build --signing-key FILE` builds each entry the cache lacks, pushes it signed and
-reads it back; an entry the cache already holds is `Reused` with nothing built. An entry
+With `signAuthority = "cache-signer";` beside those, `provable build --authority
+cache-signer=FILE` (the key in a file only you can read; or a routes file, for a key sealed
+to the machine) builds each entry the cache lacks, pushes it signed and reads it back; an entry the cache already holds is `Reused` with nothing built. An entry
 that reads the flake's revision or time is refused, so a commit that changes nothing
 rebuilds nothing. At a clean commit it writes a lock: each entry's exact store paths.
 
@@ -213,20 +214,23 @@ mkdir -p ~/.cache/provable/binary-cache ~/.cache/provable/keys && chmod 700 ~/.c
 nix key convert-secret-to-public < ~/.cache/provable/keys/provable-local-1.sec > ~/.cache/provable/keys/provable-local-1.pub
 ```
 
-and named once, in your shell's profile, as this machine's binary cache (the URL carries the
-signing key, as Nix store URLs can; its public key is derived from it):
+and named once, in your shell's profile: where this machine's binary cache is, and how it
+has the authority the flake names to sign builds (`provable-build`):
 
 ```bash
-export PROVABLE_BINARY_CACHE="file://$HOME/.cache/provable/binary-cache?secret-key=$HOME/.cache/provable/keys/provable-local-1.sec"
+export PROVABLE_BINARY_CACHE="file://$HOME/.cache/provable/binary-cache"
+export PROVABLE_AUTHORITIES="provable-build=$HOME/.cache/provable/keys/provable-local-1.sec"
 ```
 
-A key in a file is the simplest way and needs no hardware. The flake also names two
-authorities, for a machine that keeps no key in a file: `provable-build`, the same signing
-key sealed to the machine's hardware (`provable authority seal`), and `provable-channel`, a
-key the hardware holds (`provable authority make-key`), which signs the channel of admitted
-commits before the gate pushes it to `origin`. Such a machine names its routes file in
-`PROVABLE_AUTHORITIES` and its cache without a key
-(`PROVABLE_BINARY_CACHE="file://$HOME/.cache/provable/binary-cache"`). On a machine without
+A key is only ever had by name, so each signature has an authority, a route and a line on
+the record. A key in a file, named so, is the simplest route and needs no hardware; your
+key is not the one the flake pins, so give its public half for the read-back (`--public-key
+"$(cat ~/.cache/provable/keys/provable-local-1.pub)"`). A machine that keeps no key in a
+file names a routes file in `PROVABLE_AUTHORITIES` instead, with `provable-build` sealed to
+its hardware (`provable authority seal`), and for the flake's other authorities
+`provable-channel`, a key the hardware holds (`provable authority make-key`), which signs
+the channel of admitted commits before the gate pushes it to `origin`, and
+`provable-channel-pq`, the post-quantum key that co-signs it. On a machine without
 the channel's key the gate still judges and records; it says the channel did not move.
 
 Then check, commit, build and push, and judge the commit, running nothing:

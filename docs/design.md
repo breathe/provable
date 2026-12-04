@@ -1103,10 +1103,14 @@ deployments.
 
 The first cache needs no credentials: a local folder (`file://`), which is also what the
 tests use, signed with a key the tests make. A cache's folder and keys belong to a machine,
-not to the project, so `build` and `gate` take them as flags (`--binary-cache`,
-`--public-key`, `--signing-key`) over what the flake declares, and a machine names its
-default in one variable, `PROVABLE_BINARY_CACHE`: a Nix store URL, which may carry its
-signing key as Nix store URLs do (`?secret-key=FILE`), the public key derived from it.
+not to the project, so `build` and `gate` take where the cache is and the keys to read it
+back with as flags (`--binary-cache`, `--public-key`) over what the flake declares, and a
+machine names its default in one variable, `PROVABLE_BINARY_CACHE`: a Nix store URL. The
+key that signs is never given so: the flake names who signs (`signAuthority`) and a
+machine says how it has that authority, sealed, kept by a vault, or, with no hardware to
+seal to, in a file it names as a route. A key in a URL or a flag had no name, left no
+line on a record and could not be audited; one had by name has all three. The same holds
+for a channel's key (`channelAuthority`).
 provable keeps no configuration file, and changes nothing in Nix's own settings. Each
 machine signs what it built with its own key; the flake lists the builders' public keys.
 

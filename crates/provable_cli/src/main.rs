@@ -7,9 +7,9 @@
 //! provable shell-env [--flake DIR] [--cache DIR] [--format FORMAT] [--within DIR ...] [--deferred] [SHELL]
 //! provable shell-hook bash|fish|zsh [--cache DIR] DIR ...
 //! provable shell [--flake DIR] [--cache DIR] [SHELL] [-- COMMAND ...]
-//! provable build [--flake DIR] [--state DIR] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--signing-key FILE] [ENTRY ...]
+//! provable build [--flake DIR] [--state DIR] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [ENTRY ...]
 //! provable gate [--flake DIR] [--state DIR] [--cache DIR] [--rev COMMIT] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--wait SECONDS] [--hint HOST:PORT ...] TARGET
-//! provable admit [--flake DIR] [--state DIR] [--cache DIR] [--cache-budget SIZE] [--cache-slot-limit SIZE] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--signing-key FILE] [--wait SECONDS] [--hint HOST:PORT ...] TARGET
+//! provable admit [--flake DIR] [--state DIR] [--cache DIR] [--cache-budget SIZE] [--cache-slot-limit SIZE] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--wait SECONDS] [--hint HOST:PORT ...] TARGET
 //! provable deploy want NAME [--repository DIR] --target TARGET --commit COMMIT --path PATH --command PROGRAM [--verify PROGRAM] [--qualified-key FILE] [--qualified-remote REMOTE] [--log FILE] [--timeout SECONDS] [--retry-interval SECONDS]
 //! provable deploy run NAME [--force] [--agent]
 //! provable deploy qualify NAME [--agent]
@@ -67,9 +67,9 @@ const USAGE: &str = "usage: provable check [--flake DIR] [--state DIR] [--cache 
        provable shell-env [--flake DIR] [--cache DIR] [--format FORMAT] [--within DIR ...] [--deferred] [SHELL]
        provable shell-hook bash|fish|zsh [--cache DIR] DIR ...
        provable shell [--flake DIR] [--cache DIR] [SHELL] [-- COMMAND ...]
-       provable build [--flake DIR] [--state DIR] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--signing-key FILE] [ENTRY ...]
+       provable build [--flake DIR] [--state DIR] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [ENTRY ...]
        provable gate [--flake DIR] [--state DIR] [--cache DIR] [--rev COMMIT] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--wait SECONDS] [--hint HOST:PORT ...] TARGET
-       provable admit [--flake DIR] [--state DIR] [--cache DIR] [--cache-budget SIZE] [--cache-slot-limit SIZE] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--signing-key FILE] [--wait SECONDS] [--hint HOST:PORT ...] TARGET
+       provable admit [--flake DIR] [--state DIR] [--cache DIR] [--cache-budget SIZE] [--cache-slot-limit SIZE] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--wait SECONDS] [--hint HOST:PORT ...] TARGET
        provable deploy want NAME [--repository DIR] --target TARGET --commit COMMIT --path PATH --command PROGRAM [--verify PROGRAM] [--qualified-key FILE] [--qualified-remote REMOTE] [--log FILE] [--timeout SECONDS] [--retry-interval SECONDS]
        provable deploy run NAME [--force] [--agent]
        provable deploy qualify NAME [--agent]
@@ -539,7 +539,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
         Some(other) => return Err(format!("unknown command {other:?}\n{USAGE}")),
     };
     let (mut flake, mut state, mut words, mut rest) = (PathBuf::from("."), None, vec![], vec![]);
-    let (mut cache_root, mut budget, mut signing_key, mut rev) = (None, None, None, None);
+    let (mut cache_root, mut budget, mut rev) = (None, None, None);
     let mut wait = std::time::Duration::ZERO;
     let mut hints: Vec<String> = vec![];
     let (mut format, mut within, mut deferred) = (None, vec![], false);
@@ -556,9 +556,6 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
                 ) =>
             {
                 state = Some(PathBuf::from(args.next().ok_or("--state needs a directory")?))
-            }
-            "--signing-key" if command == "build" || command == "admit" => {
-                signing_key = Some(PathBuf::from(args.next().ok_or("--signing-key needs a file")?))
             }
             "--binary-cache" if matches!(command.as_str(), "build" | "gate" | "admit") => {
                 binary_cache.url = Some(args.next().ok_or("--binary-cache needs a Nix store URL")?)
@@ -670,7 +667,6 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
                 flake,
                 state,
                 only: words,
-                signing_key,
                 cache: binary_cache,
                 roots: Some(cache.root.clone()),
             }))
@@ -696,7 +692,6 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
                 target,
                 cache,
                 binary_cache,
-                signing_key,
                 wait,
                 hints,
                 interrupted: Default::default(),

@@ -24,7 +24,6 @@ pub struct AdmitOptions {
     pub target: String,
     pub cache: CacheConfig,
     pub binary_cache: CacheOverride,
-    pub signing_key: Option<PathBuf>,
     /// How long the gate waits for another system's builds (see `GateOptions::wait`).
     pub wait: std::time::Duration,
     /// The machines the gate tells to look (see `GateOptions::hints`).
@@ -103,7 +102,6 @@ pub fn admit(nix: &dyn Nix, options: &AdmitOptions, said: &mut dyn FnMut(Step)) 
                 flake: options.flake.clone(),
                 state: options.state.clone(),
                 only: vec![],
-                signing_key: options.signing_key.clone(),
                 cache: options.binary_cache.clone(),
                 roots: Some(options.cache.root.clone()),
             },

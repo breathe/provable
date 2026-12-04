@@ -1677,6 +1677,18 @@ fn entry(name: &str, reads_revision: bool) -> crate::nix::Entry {
     }
 }
 
+/// How a machine has the tests' signing authority: the key in `key`, by name.
+fn signing(key: &Path) -> crate::nix::CacheOverride {
+    // A key in a file is had only when no one but its owner can read it.
+    if key.exists() {
+        fs::set_permissions(key, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
+    }
+    crate::nix::CacheOverride {
+        routes: provable_trust::Routes::parse(&format!("signer={}", key.display())).unwrap(),
+        ..Default::default()
+    }
+}
+
 fn builds(revision: Option<&str>, entries: Vec<crate::nix::Entry>) -> crate::nix::Builds {
     crate::nix::Builds {
         source: "/nix/store/source".into(),
@@ -1691,7 +1703,8 @@ fn builds(revision: Option<&str>, entries: Vec<crate::nix::Entry>) -> crate::nix
             substituter: None,
             read_authority: None,
             write_authority: None,
-            sign_authority: None,
+            // The authority whose key signs what the tests push: a machine has it as a key file.
+            sign_authority: Some("signer".into()),
         }),
         entries,
     }
@@ -1712,8 +1725,7 @@ fn a_build_pushes_what_the_cache_lacks_and_locks_a_commit() {
         flake: PathBuf::from("."),
         state: state.path().into(),
         only: vec![],
-        signing_key: Some(key.clone()),
-        cache: Default::default(),
+        cache: signing(&key),
         roots: None,
     };
 
@@ -1764,8 +1776,7 @@ fn a_build_refuses_revision_readers_and_locks_only_a_whole_commit() {
         flake: PathBuf::from("."),
         state: state.path().into(),
         only: vec![],
-        signing_key: Some(key.clone()),
-        cache: Default::default(),
+        cache: signing(&key),
         roots: None,
     };
 
@@ -1801,8 +1812,9 @@ fn a_build_refuses_revision_readers_and_locks_only_a_whole_commit() {
         }
     );
 
-    // No signing key: what the cache holds is reused, what it lacks fails.
-    options.signing_key = None;
+    // A machine that has no key for the flake's signing authority: what the cache holds is
+    // reused, what it lacks fails, saying the authority it lacks.
+    options.cache = Default::default();
     *nix.builds.borrow_mut() = Some(builds(Some("c0ffee"), vec![entry("app", false), entry("new", false)]));
     let keyless = build(&nix, &options).unwrap();
     assert_eq!(
@@ -1811,11 +1823,11 @@ fn a_build_refuses_revision_readers_and_locks_only_a_whole_commit() {
     );
     assert_eq!(
         keyless.report.outcomes[1].record.cause.as_ref().unwrap().code,
-        "no_signing_key"
+        "no_authority"
     );
 
     // Signatures that do not verify: pushed again, then the read-back fails.
-    options.signing_key = Some(key);
+    options.cache = signing(&key);
     nix.signatures_verify.set(false);
     *nix.builds.borrow_mut() = Some(builds(Some("c0ffee"), vec![entry("app", false)]));
     let pushes = nix.pushed.borrow().len();
@@ -1903,7 +1915,7 @@ fn real_nix_builds_pushes_reads_back_and_locks_a_commit() {
         manifest = builtins.toFile "manifest" text;
       }};
     in {{
-      provable.binaryCache = {{ url = "file://{cache}"; publicKeys = [ "{public}" ]; }};
+      provable.binaryCache = {{ url = "file://{cache}"; publicKeys = [ "{public}" ]; signAuthority = "signer"; }};
       provable.builds.{system:?} = {{
         greeting = entry "greeting" "hello from a build entry {nonce}";
         {stamped}
@@ -1938,8 +1950,7 @@ fn real_nix_builds_pushes_reads_back_and_locks_a_commit() {
         flake: repo.path().into(),
         state: state.path().into(),
         only: vec![],
-        signing_key: Some(key.clone()),
-        cache: Default::default(),
+        cache: signing(&key),
         roots: None,
     };
 
@@ -2021,10 +2032,9 @@ fn real_nix_builds_pushes_reads_back_and_locks_a_commit() {
     let record = &untrusted.report.outcomes[0].record;
     assert_eq!(record.cause.as_ref().unwrap().code, "read_back_failed", "{record:#?}");
 
-    // The cache URL carrying the original key: its public key, derived by Nix, is read back
-    // with, so the cache's paths verify again, with no other key or flag given.
+    // A cache URL that carries a secret key, as a Nix store URL may, is refused: a key that
+    // signs is had by name, and the refusal says how.
     let carried = BuildOptions {
-        signing_key: None,
         cache: crate::nix::CacheOverride {
             url: Some(format!(
                 "file://{}?secret-key={}",
@@ -2036,11 +2046,10 @@ fn real_nix_builds_pushes_reads_back_and_locks_a_commit() {
         },
         ..options
     };
-    let verified = build(&NixCli, &carried).unwrap();
-    assert_eq!(
-        states(&verified.report),
-        [("greeting".into(), State::Reused)],
-        "{verified:#?}"
+    let refused = build(&NixCli, &carried).unwrap_err();
+    assert!(
+        refused.contains("names a secret key") && refused.contains("signAuthority"),
+        "{refused}"
     );
 }
 
@@ -2181,8 +2190,7 @@ fn admit_checks_builds_and_gates_in_one_step() {
         state: state.path().into(),
         target: "main".into(),
         cache: no_cache(),
-        binary_cache: Default::default(),
-        signing_key: Some(key),
+        binary_cache: signing(&key),
         wait: Default::default(),
         hints: vec![],
         interrupted: Default::default(),
@@ -2278,9 +2286,19 @@ fn the_binary_cache_is_reached_as_named_authorities() {
     cache.read_authority = Some("cache-reader".into());
     cache.write_authority = Some("cache-writer".into());
     *nix.builds.borrow_mut() = Some(declared);
+    // The key that signs is had by name too, on every machine here.
+    fs::set_permissions(&signing, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
+    let signer = format!("signer={}", signing.display());
     let with = |routes: &[&String]| CacheOverride {
-        routes: provable_trust::Routes::parse(&routes.iter().map(|r| r.as_str()).collect::<Vec<_>>().join(","))
-            .unwrap(),
+        routes: provable_trust::Routes::parse(
+            &routes
+                .iter()
+                .map(|r| r.as_str())
+                .chain([signer.as_str()])
+                .collect::<Vec<_>>()
+                .join(","),
+        )
+        .unwrap(),
         ..Default::default()
     };
     let building = |routes: &[&String]| {
@@ -2290,7 +2308,6 @@ fn the_binary_cache_is_reached_as_named_authorities() {
                 flake: PathBuf::from("."),
                 state: state.path().into(),
                 only: vec![],
-                signing_key: Some(signing.clone()),
                 cache: with(routes),
                 roots: None,
             },
@@ -2332,9 +2349,13 @@ fn the_binary_cache_is_reached_as_named_authorities() {
         ]
     );
     let trust = &report.report.outcomes[0].record.trust;
-    assert_eq!(trust.len(), 2, "{trust:?}");
+    // Each authority it acted as: to read, to sign (with what), to write.
+    assert_eq!(trust.len(), 3, "{trust:?}");
     assert!(
-        trust[0].starts_with("cache-reader ") && trust[1].starts_with("cache-writer "),
+        trust[0].starts_with("cache-reader ")
+            && trust[1].starts_with("signer ")
+            && trust[1].ends_with("signing with ed25519")
+            && trust[2].starts_with("cache-writer "),
         "{trust:?}"
     );
 
@@ -2411,7 +2432,6 @@ fn the_binary_cache_is_reached_as_named_authorities() {
             flake: PathBuf::from("."),
             state: state.path().into(),
             only: vec![],
-            signing_key: None,
             cache: CacheOverride {
                 routes: provable_trust::Routes::read(&written).unwrap(),
                 ..Default::default()
@@ -2517,7 +2537,7 @@ fn real_nix_gate_admits_a_commit_from_work_done_before_it() {
             r#"{{
   outputs = {{ self }}: {{
     provable.checks.{system:?}.answer = {{ command = [ ./check.sh ]; inputs = ./src; }};
-    provable.binaryCache = {{ url = "file://{cache}"; publicKeys = [ "{public}" ]; }};
+    provable.binaryCache = {{ url = "file://{cache}"; publicKeys = [ "{public}" ]; signAuthority = "signer"; }};
     provable.builds.{system:?}.greeting = derivation {{
       name = "greeting";
       system = {system:?};
@@ -2577,8 +2597,7 @@ fn real_nix_gate_admits_a_commit_from_work_done_before_it() {
             flake: repo.path().into(),
             state: state.path().into(),
             only: vec![],
-            signing_key: Some(key),
-            cache: Default::default(),
+            cache: signing(&key),
             roots: None,
         },
     )
@@ -2852,8 +2871,8 @@ fn a_binary_cache_given_for_a_run_stands_over_the_flakes() {
             .contains("--binary-cache")
     );
 
-    // A cache URL may carry its signing key, as Nix store URLs do: the key signs, its public
-    // key reads back, and the URL is recorded without it.
+    // A cache URL may carry a signing key, as Nix store URLs do: provable finds it there to
+    // refuse it, since a key that signs is had by name.
     assert_eq!(
         crate::nix::split_cache_url("file:///c?compression=zstd&secret-key=/k/one.sec"),
         (
@@ -2865,20 +2884,28 @@ fn a_binary_cache_given_for_a_run_stands_over_the_flakes() {
     let keys = tempfile::tempdir().unwrap();
     let secret = keys.path().join("one.sec");
     fs::write(&secret, "one-1:secret").unwrap();
-    let carried = given(Some(&format!("file:///mine?secret-key={}", secret.display())), &[])
-        .apply(None, &nix)
-        .unwrap();
-    assert_eq!(carried.cache.url, "file:///mine");
-    assert_eq!(carried.cache.public_keys, ["one-1:public"]);
-    assert_eq!(carried.signing_key.as_deref(), Some(secret.as_path()));
+    let carried = given(
+        Some(&format!("file:///mine?secret-key={}", secret.display())),
+        &["one-1:public"],
+    )
+    .apply(None, &nix)
+    .unwrap_err();
+    assert!(
+        carried.contains("names a secret key") && carried.contains("--authority NAME=FILE"),
+        "{carried}"
+    );
 
     // A flake that declares no cache builds and gates with one given for the run.
     let state = tempfile::tempdir().unwrap();
     let key = state.path().join("signing.key");
     fs::write(&key, "mine-1:secret").unwrap();
     let nix = FakeNix::new(Path::new("/nix/store"), vec![]);
+    // The flake says who signs, and no more: where the cache is belongs to the machine.
     let mut undeclared = builds(Some("c0ffee"), vec![entry("app", false)]);
-    undeclared.binary_cache = None;
+    if let Some(declared) = undeclared.binary_cache.as_mut() {
+        declared.url = None;
+        declared.public_keys.clear();
+    }
     *nix.builds.borrow_mut() = Some(undeclared);
     *nix.head.borrow_mut() = Some("c0ffee".into());
     let target = crate::nix::Target {
@@ -2891,12 +2918,14 @@ fn a_binary_cache_given_for_a_run_stands_over_the_flakes() {
         flake: PathBuf::from("."),
         state: state.path().into(),
         only: vec![],
-        signing_key: Some(key),
-        cache: Default::default(),
+        cache: signing(&key),
         roots: None,
     };
     assert!(build(&nix, &options).unwrap_err().contains("--binary-cache"));
-    options.cache = given(Some("file:///mine"), &["mine-1:k"]);
+    options.cache = crate::nix::CacheOverride {
+        routes: signing(&key).routes,
+        ..given(Some("file:///mine"), &["mine-1:k"])
+    };
     let built = build(&nix, &options).unwrap();
     assert!(built.report.all_passed(), "{built:#?}");
     assert_eq!(built.report.outcomes[0].record.output["binary_cache"], "file:///mine");
@@ -2923,14 +2952,19 @@ fn a_binary_cache_given_for_a_run_stands_over_the_flakes() {
     judged.cache = given(Some("file:///mine"), &["mine-1:k"]);
     assert!(gate(&nix, &judged).unwrap().admission.admitted);
 
-    // One URL alone, carrying the key: a build signs with it and records the URL without it.
+    // A flake that says only who signs and which key reads back, and a machine that gives
+    // the cache for the run and has the signing key by name: built, signed and recorded.
     *nix.builds.borrow_mut() = Some({
         let mut b = builds(Some("c0ffee"), vec![entry("fresh", false)]);
-        b.binary_cache = None;
+        if let Some(declared) = b.binary_cache.as_mut() {
+            declared.url = None;
+        }
         b
     });
-    options.signing_key = None;
-    options.cache = given(Some(&format!("file:///mine?secret-key={}", secret.display())), &[]);
+    options.cache = crate::nix::CacheOverride {
+        url: Some("file:///mine".into()),
+        ..signing(&secret)
+    };
     let signed = build(&nix, &options).unwrap();
     assert!(signed.report.all_passed(), "{signed:#?}");
     assert_eq!(signed.report.outcomes[0].record.output["binary_cache"], "file:///mine");
@@ -3228,8 +3262,7 @@ fn the_newest_locks_outputs_are_held() {
         flake: PathBuf::from("."),
         state: state.path().into(),
         only: vec![],
-        signing_key: Some(key),
-        cache: Default::default(),
+        cache: signing(&key),
         roots: Some(cache_root.path().into()),
     };
     let dir = crate::roots::lock_root(

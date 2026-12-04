@@ -24,9 +24,6 @@ pub struct BuildOptions {
     pub state: PathBuf,
     /// Only these entries; all when empty.
     pub only: Vec<String>,
-    /// The secret key that signs what is pushed. Without it nothing can be pushed, and only
-    /// entries the cache already holds succeed.
-    pub signing_key: Option<PathBuf>,
     /// The binary cache for this run, over the flake's.
     pub cache: CacheOverride,
     /// The cache folder whose `roots/` hold the newest lock's outputs from garbage
@@ -89,10 +86,10 @@ pub fn build(nix: &dyn Nix, options: &BuildOptions) -> Result<BuildReport, Strin
     } = nix.builds(&nix.resolve(&options.flake)?.reference, &system)?;
     let applied = options.cache.apply(binary_cache, nix)?;
     let mut cache = applied.cache;
-    let signing_key = options.signing_key.clone().or(applied.signing_key);
-    // With no key given for the run, the flake's signing authority, as this machine has it:
-    // unsealed for this run and gone with it.
-    if let (None, Some(authority)) = (&signing_key, &applied.sign_authority) {
+    // The key that signs what is pushed is the flake's signing authority, as this machine has
+    // it (sealed, kept by a vault, or in a file): had for this run and gone with it. A key is
+    // never given another way, so each signature has a name and a route.
+    if let Some(authority) = &applied.sign_authority {
         cache.signs = options.cache.acquire(authority).map(Some);
     }
     if !options.only.is_empty() {
@@ -140,7 +137,7 @@ pub fn build(nix: &dyn Nix, options: &BuildOptions) -> Result<BuildReport, Strin
         let position = index as u32 + 1;
         let record_name = Name::new(format!("runs/{run}/steps/{position:02}_{}.json", entry.name))
             .map_err(|e| format!("build entry {:?}: {e}", entry.name))?;
-        let record = one(nix, &cache, signing_key.as_deref(), &links, &run, position, entry);
+        let record = one(nix, &cache, &links, &run, position, entry);
         let bytes = record.encode().map_err(|e| format!("build {}: {e}", entry.name))?;
         store
             .create(&record_name, &bytes)
@@ -219,15 +216,7 @@ pub fn write_lock(
     }
 }
 
-fn one(
-    nix: &dyn Nix,
-    cache: &BinaryCache,
-    signing_key: Option<&Path>,
-    links: &Path,
-    run: &str,
-    position: u32,
-    entry: &Entry,
-) -> StepRecord {
+fn one(nix: &dyn Nix, cache: &BinaryCache, links: &Path, run: &str, position: u32, entry: &Entry) -> StepRecord {
     let mut record = StepRecord {
         run: run.into(),
         position,
@@ -310,9 +299,9 @@ fn one(
             );
         }
     };
-    let Some(key) = signing_key.or(signs.map(|signs| signs.file.as_path())) else {
+    let Some(key) = signs.map(|signs| signs.file.as_path()) else {
         let summary = format!(
-            "{name} is not in the binary cache, and no key was given to sign it: --signing-key, or the flake's signAuthority"
+            "{name} is not in the binary cache, and nothing signs it: the flake names no provable.binaryCache.signAuthority, the authority whose key this machine would sign with"
         );
         return finish(
             record,
