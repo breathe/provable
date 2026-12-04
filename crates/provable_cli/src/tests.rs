@@ -6675,6 +6675,23 @@ fn real_nix_a_channel_with_a_source_gives_the_commits_own_flake() {
     assert!(from.status.success(), "{from:?}");
     assert_eq!(String::from_utf8(from.stdout).unwrap(), "from the admitted commit");
 
+    // A source that is not the one admitted is refused, whatever the commit says.
+    let mut other_source = channel(&here);
+    other_source.source.as_mut().unwrap().nar_hash = "sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=".into();
+    publish(
+        &NixCli,
+        &repo,
+        cache.path(),
+        &other_source,
+        "main at one, another hash",
+        &Default::default(),
+    )
+    .unwrap();
+    let refused = nix(&["eval", "--raw", &format!("{reference}#lib.said")]);
+    let said = String::from_utf8_lossy(&refused.stderr).into_owned();
+    assert!(!refused.status.success() && said.contains("was admitted"), "{said}");
+    assert_eq!(evaluated(&format!("packages.{system}.tool.outPath")), prebuilt);
+
     fs::remove_dir_all(cache.path().join("roots")).unwrap();
     let _ = NixCli.delete(&other);
     assert!(NixCli.delete(&prebuilt).unwrap());

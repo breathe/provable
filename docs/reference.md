@@ -178,7 +178,7 @@ the path itself by name, as a package with no derivation of its own (a consumer 
 it or writes its path into its own derivations; `nix build` of the offer alone has nothing
 to build and refuses it). With `channelSource` the flake also gives every output of the
 admitted commit's own flake, by the names the record lists: each is read from that commit's
-source, fetched from `source.url` at `source.ref` and pinned by the commit and `nar_hash`
+source, fetched from `source.url` at `source.ref` by the commit and refused unless its hash is `nar_hash`
 (`builtins.getFlake`, with the commit's own lock file for its inputs), and
 `packages.<system>` holds every package the commit's flake has for the system, the offers
 lying over those of their names. An offer needs no source, so nothing is fetched until
