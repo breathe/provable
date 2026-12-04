@@ -97,6 +97,9 @@ pkgs.writeShellScriptBin "provable-follow-${name}" ''
       flock 9
     fi
     say() { echo "$(date '+%F %T') provable-follow-${name}: $*"; }
+    # A switch an earlier follower began may still be finishing without it (see
+    # `switch_to_head`): this one waits for that, and then sees what it recorded.
+    (flock 7) 7> "$state/switching"
     # Why it would not follow, or failed to, for `provable deploy wait`; gone once it follows.
     refuse() {
       say "$1"
@@ -115,30 +118,61 @@ pkgs.writeShellScriptBin "provable-follow-${name}" ''
     export AWS_CONFIG_FILE=/dev/null AWS_SHARED_CREDENTIALS_FILE=/dev/null AWS_EC2_METADATA_DISABLED=true
     cache_key=${lib.escapeShellArg (if cacheKeyFile == null then "" else cacheKeyFile)}
 
-    # Switch to the committed configuration, never the working tree, and say so for every
-    # channel that was followed up to it.
-    switch_to_head() {
-      local commit generation next
-      commit=$(git rev-parse HEAD)
-      say "switching to $commit"
-      generation=$(nix build --no-link --print-out-paths "git+file://$flake?rev=$commit#$attribute")
-      # Without the lock's descriptor: whatever the activation leaves running must not hold it.
+    # Activate the built configuration $1 of the commit $2 and record it, with each channel
+    # followed up to it ($3 on: `<name>=<the channel's commit>`).
+    finish() {
+      local generation=$1 commit=$2 followed
+      shift 2
+      # Without the locks' descriptors: whatever the activation leaves running must not hold them.
       ${
         if activate == null then
           ''"$generation/activate"''
         else
           "${lib.escapeShellArgs activate} \"$generation\""
-      } 9>&-
+      } 9>&- 8>&-
       ${lib.optionalString (afterwards != null) ''
-        if [[ -x ${lib.escapeShellArg afterwards} ]]; then ${lib.escapeShellArg afterwards} 9>&-; fi
+        if [[ -x ${lib.escapeShellArg afterwards} ]]; then ${lib.escapeShellArg afterwards} 9>&- 8>&-; fi
       ''}
       echo "$commit" > "$state/switched.configuration"
+      for followed in "$@"; do
+        echo "''${followed#*=}" > "$state/''${followed%%=*}"
+      done
+      say "done"
+    }
+
+    # Switch to the committed configuration, never the working tree, and say so for every
+    # channel that was followed up to it ($1 on, as for `finish`; with the machine's one
+    # follower, what each channel's program left in the folder they share).
+    #
+    # The switch may change the very agent that runs this follower (a channel added, an
+    # interval changed), and what loads agents then stops this one to start it again: every
+    # process in the agent's process group is stopped with it, the activation among them
+    # before it has started the agent again, and the machine is left with no follower and
+    # nothing to say so. So the activation runs in a process group of its own, where
+    # stopping the agent does not reach it, and records the switch itself. A follower
+    # stopped under it loses nothing: the agent started again finds the switch being
+    # finished, waits for it (the `switching` lock, below), and has nothing left to do.
+    switch_to_head() {
+      local commit generation next status
+      local -a followed=("$@")
+      commit=$(git rev-parse HEAD)
+      say "switching to $commit"
+      generation=$(nix build --no-link --print-out-paths "git+file://$flake?rev=$commit#$attribute")
       if [[ -n "$together" ]]; then
         for next in "$together"/next/*; do
-          if [[ -e "$next" ]]; then cp "$next" "$state/$(basename "$next")"; fi
+          if [[ -e "$next" ]]; then followed+=("$(basename "$next")=$(cat "$next")"); fi
         done
-        say "done"
       fi
+      exec 8> "$state/switching"
+      flock 8
+      # Job control gives a background command a process group of its own.
+      set -m
+      (finish "$generation" "$commit" "''${followed[@]}") 9>&- &
+      set +m
+      status=0
+      wait $! || status=$?
+      exec 8>&-
+      return "$status"
     }
 
     # The channel's commit now; nothing to do without one, or when it is the one last
@@ -377,7 +411,5 @@ pkgs.writeShellScriptBin "provable-follow-${name}" ''
       echo "$new" > "$together/next/${name}"
       exit 0
     fi
-    switch_to_head
-    echo "$new" > "$state/${name}"
-    say "done"
+    switch_to_head "${name}=$new"
 ''

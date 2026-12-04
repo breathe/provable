@@ -6812,6 +6812,13 @@ fn real_nix_a_follower_leaves_the_lock_when_a_move_gives_it_nothing_new() {
         executable = true;
         text = ''
           #!/bin/sh
+          # What loading agents does when a switch changes the follower's own agent: every
+          # process of the agent's group is stopped, in the middle of the activation.
+          if [ -e "$HOME/stop_group" ]; then
+            kill -TERM -- "-$(cat "$HOME/stop_group")"
+            rm "$HOME/stop_group"
+            sleep 1
+          fi
           cat ${{app.packages.{system:?}.app}}/greeting > "$HOME/activated"
           date +%s%N > "$HOME/activated_at"
         '';
@@ -6929,6 +6936,48 @@ fn real_nix_a_follower_leaves_the_lock_when_a_move_gives_it_nothing_new() {
         format!("second {}", std::process::id())
     );
     assert_eq!(lock_commits(), 3);
+
+    // A switch that stops the follower running it, as one that changes the follower's own
+    // agent does. The activation is in a process group of its own, so it is not stopped
+    // with the follower: it finishes and records the switch, and the follower started
+    // next finds nothing left to do.
+    let five = published_at("five");
+    offer(&five, "third", "/nix/store/code-2");
+    let mut stopped = {
+        use std::os::unix::process::CommandExt;
+        std::process::Command::new(&program)
+            .env("HOME", home.path())
+            .env("GIT_AUTHOR_NAME", "test")
+            .env("GIT_AUTHOR_EMAIL", "test@example.invalid")
+            .env("GIT_COMMITTER_NAME", "test")
+            .env("GIT_COMMITTER_EMAIL", "test@example.invalid")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .process_group(0)
+            .spawn()
+            .unwrap()
+    };
+    fs::write(home.path().join("stop_group"), stopped.id().to_string()).unwrap();
+    let status = stopped.wait().unwrap();
+    assert!(!status.success(), "the follower was not stopped: {status:?}");
+    let began = std::time::Instant::now();
+    while read("app").ok() != Some(channel_commit()) {
+        assert!(
+            began.elapsed() < std::time::Duration::from_secs(60),
+            "the switch was not finished without its follower"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    assert_eq!(
+        fs::read_to_string(home.path().join("activated")).unwrap(),
+        format!("third {}", std::process::id())
+    );
+    assert_eq!(
+        read("switched.configuration").unwrap(),
+        git(&["rev-parse", "HEAD"]).trim()
+    );
+    assert_eq!(lock_commits(), 4);
+    assert_eq!(follow(), "");
 }
 
 /// One more empty commit on the current branch of `repo`, and its id.

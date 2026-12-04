@@ -168,8 +168,11 @@ in
     # a store file named after the agent, and is shown as `provable-follow-<name>`. Started
     # at login before the store is there, the agent then fails once; nothing is lost, since
     # it runs again when the channel next moves. The launcher's path changes only with what
-    # builds it (a newer nixpkgs); a switch the agent runs that changes it reloads the
-    # agent, which starts again and finishes that switch.
+    # builds it (a newer nixpkgs). A switch the agent runs may still change its own property
+    # list (a channel added or removed changes what it watches), and what loads agents then
+    # stops this one: the follower runs its switch in a process group of its own, which
+    # that does not reach, so the switch is finished and the agent started again
+    # (`follower.nix`).
     launchd.agents = {
       # One follower for the machine: started when any followed repository's ref folder
       # changes, at login, and every `interval` seconds (the smallest any channel names).

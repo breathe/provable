@@ -1181,7 +1181,10 @@ is the advance, and the Nix store holds what is offered.
   interval, since asking a remote what a ref names costs a fraction of a second and
   following a channel does not fetch the publisher's source: a channel's commits hold two
   small files and descend only from each other, and the source a record may name is
-  fetched only by a consumer that uses more than the offers. Not built: being told to look (a publisher
+  fetched only by a consumer that uses more than the offers. A follower's switch may change
+  the follower's own agent, and loading an agent anew stops every process of its group: the
+  switch runs in a group of its own and records itself, so a follower stopped under it
+  loses nothing, where before the machine was left with no follower and nothing to say so. Not built: being told to look (a publisher
   or another follower starting it over the network when it pushes), which would make the
   interval a fallback.
 - **Deployed.** Following moves the configuration; a deployment converges the places it

@@ -548,7 +548,13 @@ itself, a channel's program follows that channel and switches. The program
    (the repository's channel is not pushed to where the input fetches from), it restores
    the lock file and stops, saying so;
 3. builds `homeConfigurations.<name>.activationPackage` of the checkout's committed HEAD,
-   never the working tree, and runs its `activate`;
+   never the working tree, and runs its `activate`, in a process group of its own. A
+   switch can change the follower's own agent (a channel added, an interval changed), and
+   what loads agents then stops every process of the agent's group: the activation is not
+   among them, so it finishes, starts the agent again and records the switch (step 4)
+   itself. It holds `~/.local/state/provable-follow/switching` while it runs, and a
+   follower waits for that before it looks at anything, so the agent started again finds
+   the switch recorded and nothing left to do;
 4. writes the channel's commit to `~/.local/state/provable-follow/<name>` (and, without a
    `repository`, keeps it as `refs/provable/followed` of `<name>.git`).
 
