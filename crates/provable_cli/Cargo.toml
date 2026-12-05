@@ -20,7 +20,7 @@ provable-trust.workspace = true
 provable-verdict.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-rustix = { version = "1", features = ["fs"] }
+rustix = { version = "1", features = ["fs", "process"] }
 sha2.workspace = true
 
 [dev-dependencies]

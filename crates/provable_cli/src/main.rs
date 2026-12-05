@@ -1,7 +1,8 @@
 //! `provable`: the command.
 //!
 //! ```text
-//! provable check [--flake DIR] [--state DIR] [--cache DIR] [--cache-budget SIZE] [--cache-slot-limit SIZE] [--recheck] [--target TARGET | CHECK ...]
+//! provable check [--flake DIR] [--state DIR] [--cache DIR] [--cache-budget SIZE] [--cache-slot-limit SIZE] [--recheck] [--then-recheck] [--target TARGET | CHECK ...]
+//! provable recheck [--flake DIR] [--state DIR] [--cache DIR] [--budget SECONDS]
 //! provable run [--flake DIR] [--state DIR] [--cache DIR] CHECK [-- COMMAND ...]
 //! provable update [--flake DIR] [--state DIR] [--cache DIR] [CHECK ...]
 //! provable shell-env [--flake DIR] [--cache DIR] [--format FORMAT] [--within DIR ...] [--deferred] [SHELL]
@@ -9,7 +10,7 @@
 //! provable shell [--flake DIR] [--cache DIR] [SHELL] [-- COMMAND ...]
 //! provable build [--flake DIR] [--state DIR] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [ENTRY ...]
 //! provable gate [--flake DIR] [--state DIR] [--cache DIR] [--rev COMMIT] [--no-channel] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--wait SECONDS] [--hint HOST:PORT ...] TARGET
-//! provable admit [--flake DIR] [--state DIR] [--cache DIR] [--cache-budget SIZE] [--cache-slot-limit SIZE] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--wait SECONDS] [--hint HOST:PORT ...] TARGET
+//! provable admit [--flake DIR] [--state DIR] [--cache DIR] [--cache-budget SIZE] [--cache-slot-limit SIZE] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--wait SECONDS] [--hint HOST:PORT ...] [--then-recheck] TARGET
 //! provable deploy want NAME [--repository DIR] --target TARGET --commit COMMIT --path PATH --command PROGRAM [--verify PROGRAM] [--qualified-authority NAME] [--routes FILE] [--qualified-remote REMOTE] [--approved-by KEY ...] [--approve-authority NAME] [--log FILE] [--timeout SECONDS] [--retry-interval SECONDS]
 //! provable deploy run NAME [--force] [--agent]
 //! provable deploy approve NAME --id ID [--for SECONDS] [--authority NAME] [--routes FILE]
@@ -67,7 +68,8 @@ const AUTHORITIES_VARIABLE: &str = "PROVABLE_AUTHORITIES";
 const HINTS_VARIABLE: &str = "PROVABLE_HINTS";
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: provable check [--flake DIR] [--state DIR] [--cache DIR] [--cache-budget SIZE] [--cache-slot-limit SIZE] [--recheck] [--target TARGET | CHECK ...]
+const USAGE: &str = "usage: provable check [--flake DIR] [--state DIR] [--cache DIR] [--cache-budget SIZE] [--cache-slot-limit SIZE] [--recheck] [--then-recheck] [--target TARGET | CHECK ...]
+       provable recheck [--flake DIR] [--state DIR] [--cache DIR] [--budget SECONDS]
        provable run [--flake DIR] [--state DIR] [--cache DIR] CHECK [-- COMMAND ...]
        provable update [--flake DIR] [--state DIR] [--cache DIR] [CHECK ...]
        provable shell-env [--flake DIR] [--cache DIR] [--format FORMAT] [--within DIR ...] [--deferred] [SHELL]
@@ -75,7 +77,7 @@ const USAGE: &str = "usage: provable check [--flake DIR] [--state DIR] [--cache 
        provable shell [--flake DIR] [--cache DIR] [SHELL] [-- COMMAND ...]
        provable build [--flake DIR] [--state DIR] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [ENTRY ...]
        provable gate [--flake DIR] [--state DIR] [--cache DIR] [--rev COMMIT] [--no-channel] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--wait SECONDS] [--hint HOST:PORT ...] TARGET
-       provable admit [--flake DIR] [--state DIR] [--cache DIR] [--cache-budget SIZE] [--cache-slot-limit SIZE] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--wait SECONDS] [--hint HOST:PORT ...] TARGET
+       provable admit [--flake DIR] [--state DIR] [--cache DIR] [--cache-budget SIZE] [--cache-slot-limit SIZE] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--wait SECONDS] [--hint HOST:PORT ...] [--then-recheck] TARGET
        provable deploy want NAME [--repository DIR] --target TARGET --commit COMMIT --path PATH --command PROGRAM [--verify PROGRAM] [--qualified-authority NAME] [--routes FILE] [--qualified-remote REMOTE] [--approved-by KEY ...] [--approve-authority NAME] [--log FILE] [--timeout SECONDS] [--retry-interval SECONDS]
        provable deploy run NAME [--force] [--agent]
        provable deploy approve NAME --id ID [--for SECONDS] [--authority NAME] [--routes FILE]
@@ -124,10 +126,13 @@ enum Request {
         command: Vec<String>,
     },
     /// With a target: only the checks it requires of this machine's system.
-    Check(Options, Option<String>),
+    /// And whether a recheck is started behind it once it has reported.
+    Check(Options, Option<String>, bool),
+    /// The recheck a run starts behind itself: passes tried again, for so long at most.
+    Recheck(Options, std::time::Duration),
     Build(BuildOptions),
     Gate(GateOptions),
-    Admit(AdmitOptions),
+    Admit(AdmitOptions, bool),
     Run(RunOptions),
     /// The checks whose generated files to write into the working tree; all when empty.
     Update(RunOptions, Vec<String>),
@@ -595,7 +600,16 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
         Some(c)
             if matches!(
                 c.as_str(),
-                "check" | "build" | "gate" | "admit" | "run" | "update" | "shell-env" | "shell" | "shell-hook"
+                "check"
+                    | "recheck"
+                    | "build"
+                    | "gate"
+                    | "admit"
+                    | "run"
+                    | "update"
+                    | "shell-env"
+                    | "shell"
+                    | "shell-hook"
             ) =>
         {
             c
@@ -641,6 +655,8 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
     let mut hints: Vec<String> = vec![];
     let (mut format, mut within, mut deferred) = (None, vec![], false);
     let mut recheck = false;
+    let mut then_recheck = false;
+    let mut recheck_budget = provable_cli::recheck::AT_LEAST;
     let mut of_target: Option<String> = None;
     let mut publish = true;
     let mut given_routes: Vec<String> = vec![];
@@ -652,7 +668,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
             "--state"
                 if matches!(
                     command.as_str(),
-                    "check" | "build" | "gate" | "admit" | "run" | "update"
+                    "check" | "recheck" | "build" | "gate" | "admit" | "run" | "update"
                 ) =>
             {
                 state = Some(PathBuf::from(args.next().ok_or("--state needs a directory")?))
@@ -682,7 +698,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
             "--cache"
                 if matches!(
                     command.as_str(),
-                    "check" | "gate" | "admit" | "run" | "update" | "shell-env" | "shell" | "shell-hook"
+                    "check" | "recheck" | "gate" | "admit" | "run" | "update" | "shell-env" | "shell" | "shell-hook"
                 ) =>
             {
                 cache_root = Some(PathBuf::from(args.next().ok_or("--cache needs a directory")?))
@@ -702,6 +718,15 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
             }
             "--deferred" if command == "shell-env" => deferred = true,
             "--recheck" if command == "check" => recheck = true,
+            "--then-recheck" if command == "check" || command == "admit" => then_recheck = true,
+            "--budget" if command == "recheck" => {
+                let seconds = args.next().ok_or("--budget needs a number of seconds")?;
+                recheck_budget = std::time::Duration::from_secs(
+                    seconds
+                        .parse()
+                        .map_err(|_| format!("--budget takes a number of seconds, not {seconds:?}"))?,
+                );
+            }
             "--target" if command == "check" => of_target = Some(args.next().ok_or("--target needs a target")?),
             "--" if command == "run" || command == "shell" => {
                 rest = args.by_ref().collect();
@@ -771,6 +796,24 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
                     recheck,
                 },
                 of_target,
+                then_recheck,
+            ))
+        }
+        "recheck" => {
+            if !words.is_empty() {
+                return Err(format!("provable recheck takes no check: it chooses\n{USAGE}"));
+            }
+            let state = state.unwrap_or_else(|| flake.join(".provable"));
+            Ok(Request::Recheck(
+                Options {
+                    flake,
+                    state,
+                    only: vec![],
+                    cache,
+                    interrupted: Default::default(),
+                    recheck: true,
+                },
+                recheck_budget,
             ))
         }
         "build" => {
@@ -799,16 +842,19 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
             Err(_) => Err(format!("provable gate takes one target\n{USAGE}")),
         },
         "admit" => match <[String; 1]>::try_from(words) {
-            Ok([target]) => Ok(Request::Admit(AdmitOptions {
-                state: state.unwrap_or_else(|| flake.join(".provable")),
-                flake,
-                target,
-                cache,
-                binary_cache,
-                wait,
-                hints,
-                interrupted: Default::default(),
-            })),
+            Ok([target]) => Ok(Request::Admit(
+                AdmitOptions {
+                    state: state.unwrap_or_else(|| flake.join(".provable")),
+                    flake,
+                    target,
+                    cache,
+                    binary_cache,
+                    wait,
+                    hints,
+                    interrupted: Default::default(),
+                },
+                then_recheck,
+            )),
             Err(_) => Err(format!("provable admit takes one target\n{USAGE}")),
         },
         "run" => match <[String; 1]>::try_from(words) {
@@ -966,6 +1012,19 @@ fn say_built(built: &provable_cli::build::BuildReport, state: &std::path::Path) 
         ExitCode::SUCCESS
     } else {
         ExitCode::from(1)
+    }
+}
+
+/// Start a recheck behind a run that took `ran`, and say so: the run does not wait for it.
+fn recheck_behind(options: &Options, ran: std::time::Duration) {
+    let budget = provable_cli::recheck::budget(ran);
+    match provable_cli::recheck::start(options, budget) {
+        Ok(process) => println!(
+            "recheck: started behind this run (process {process}, up to {}s); it says what it does in {}",
+            budget.as_secs(),
+            options.state.join("recheck.log").display()
+        ),
+        Err(why) => eprintln!("provable: {why}"),
     }
 }
 
@@ -1202,8 +1261,9 @@ fn main() -> ExitCode {
                 ExitCode::from(2)
             }
         },
-        Request::Check(mut options, of_target) => {
+        Request::Check(mut options, of_target, then_recheck) => {
             warn_if_stale(&NixCli);
+            let began = std::time::Instant::now();
             // A target's checks: the ones it requires of this machine's system, as `admit` runs.
             if let Some(target) = &of_target {
                 match provable_cli::admit::required_checks(&NixCli, &options.flake, target) {
@@ -1230,6 +1290,9 @@ fn main() -> ExitCode {
             match check(&NixCli, &options) {
                 Ok(report) => {
                     print(&report, "check", "checks");
+                    if then_recheck && !report.interrupted {
+                        recheck_behind(&options, began.elapsed());
+                    }
                     if report.interrupted {
                         ExitCode::from(130)
                     } else if report.all_passed() {
@@ -1258,8 +1321,41 @@ fn main() -> ExitCode {
                 ExitCode::from(2)
             }
         },
-        Request::Admit(mut options) => {
+        Request::Recheck(mut options, budget) => {
+            options.interrupted = match provable_supervise::interrupt_flag() {
+                Ok(flag) => flag,
+                Err(error) => {
+                    eprintln!("provable recheck: interrupts cannot be caught: {error}");
+                    return ExitCode::from(2);
+                }
+            };
+            match provable_cli::recheck::run(&NixCli, &options, budget, &mut |report| {
+                print(report, "check", "checks")
+            }) {
+                Ok(done) if done.another => {
+                    println!("provable recheck: another recheck of this checkout is running");
+                    ExitCode::SUCCESS
+                }
+                Ok(done) => {
+                    println!(
+                        "provable recheck: {} passes ran again in up to {}s, {} failed under the same key, {} passed and made other outputs; runs: {}",
+                        done.tally.rechecked,
+                        budget.as_secs(),
+                        done.tally.contradicted,
+                        done.tally.outputs_differed,
+                        done.runs.join(" ")
+                    );
+                    ExitCode::SUCCESS
+                }
+                Err(message) => {
+                    eprintln!("provable recheck: {message}");
+                    ExitCode::from(2)
+                }
+            }
+        }
+        Request::Admit(mut options, then_recheck) => {
             warn_if_stale(&NixCli);
+            let began = std::time::Instant::now();
             options.interrupted = match provable_supervise::interrupt_flag() {
                 Ok(flag) => flag,
                 Err(error) => {
@@ -1277,7 +1373,19 @@ fn main() -> ExitCode {
                     let _ = say_gated(report, &state);
                 }
             };
-            match admit(&NixCli, &options, &mut said) {
+            let ended = admit(&NixCli, &options, &mut said);
+            if then_recheck && !matches!(ended, Ok(Ended::Checks { interrupted: true }) | Err(_)) {
+                let checked = Options {
+                    flake: options.flake.clone(),
+                    state: options.state.clone(),
+                    only: vec![],
+                    cache: options.cache.clone(),
+                    interrupted: Default::default(),
+                    recheck: false,
+                };
+                recheck_behind(&checked, began.elapsed());
+            }
+            match ended {
                 Ok(Ended::Admitted) => ExitCode::SUCCESS,
                 Ok(Ended::Checks { interrupted: true }) => ExitCode::from(130),
                 Ok(ended) => {

@@ -12635,3 +12635,131 @@ fn the_gate_waits_for_another_systems_passes() {
     assert!(!report.admission.admitted);
     assert!(report.waited[0].passes && !report.waited[0].held, "{:?}", report.waited);
 }
+
+/// A recheck behind a run tries passes again in the time it is given, where an answer is
+/// worth most: a check whose pass failed a recheck before, then one never tried, then the
+/// least tried. It runs nothing for the first time, starts nothing once its time is up, and
+/// two of one checkout do not run together.
+#[test]
+fn a_recheck_behind_a_run_tries_passes_in_the_time_it_is_given() {
+    use crate::recheck::{Rechecked, order, run};
+    let seen: std::collections::BTreeMap<String, (usize, usize)> = [
+        ("fmt".to_owned(), (3, 0)),
+        ("clippy".to_owned(), (1, 0)),
+        ("tests.one".to_owned(), (2, 1)),
+        ("tests.two".to_owned(), (2, 0)),
+    ]
+    .into();
+    let names: Vec<String> = ["clippy", "compile", "fmt", "proofs", "tests"]
+        .map(str::to_owned)
+        .into();
+    assert_eq!(
+        order(&names, &seen),
+        [vec!["tests"], vec!["compile", "proofs"], vec!["clippy", "fmt"]]
+    );
+
+    let store = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    let src = store.path().join("src");
+    fs::create_dir(&src).unwrap();
+    fs::write(src.join("a.txt"), "one").unwrap();
+    let pass = script(store.path(), "pass", "exit 0");
+    let nix = FakeNix::new(
+        store.path(),
+        vec![spec("first", &pass, &src), spec("second", &pass, &src)],
+    );
+    let options = |only: &[&str]| Options {
+        flake: PathBuf::from("."),
+        state: state.path().into(),
+        only: only.iter().map(|name| name.to_string()).collect(),
+        cache: CacheConfig {
+            root: cache.path().into(),
+            ..no_cache()
+        },
+        interrupted: Default::default(),
+        recheck: false,
+    };
+    // Only `first` has a pass.
+    assert!(check(&nix, &options(&["first"])).unwrap().all_passed());
+    let mut reports = vec![];
+    let behind = |seconds: u64, reports: &mut Vec<Vec<(String, State)>>| {
+        run(
+            &nix,
+            &options(&[]),
+            std::time::Duration::from_secs(seconds),
+            &mut |report| reports.push(states(report)),
+        )
+        .unwrap()
+    };
+    // Its pass is tried again; the check that never passed is not run for the first time.
+    let done = behind(60, &mut reports);
+    assert_eq!((done.tally.rechecked, done.tally.contradicted), (1, 0), "{done:?}");
+    assert_eq!(
+        reports,
+        [[
+            ("first".to_owned(), State::Succeeded),
+            ("second".to_owned(), State::NotStarted)
+        ]]
+    );
+    assert!(find_pass_of(state.path(), "second").is_none());
+    // No time: nothing is started.
+    reports.clear();
+    let done = behind(0, &mut reports);
+    assert_eq!(done, Rechecked::default());
+    assert!(reports.is_empty());
+
+    // While one recheck of the checkout runs, another does nothing; and a run in the
+    // checkout stops the one that runs, which here is this test's own process playing it.
+    let flake = PathBuf::from(".").canonicalize().unwrap();
+    let lock = crate::recheck::lock_file(cache.path(), &flake);
+    let mut holder = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "tests::a_recheck_that_holds_its_lock", "--nocapture"])
+        .env(RECHECK_LOCK, &lock)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let started = std::time::Instant::now();
+    while fs::read_to_string(&lock).is_ok_and(|named| named.trim() != holder.id().to_string()) {
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(10),
+            "the holder never said so"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(behind(60, &mut reports).another);
+    assert!(reports.is_empty());
+    assert!(crate::recheck::give_way(cache.path(), &flake).is_some());
+    assert!(!holder.wait().unwrap().success(), "it was told to end");
+    // Nothing runs now: nothing to stop, and no process is signalled.
+    assert_eq!(crate::recheck::give_way(cache.path(), &flake), None);
+}
+
+/// The variable that makes this test binary, run again, hold a recheck's lock as a recheck
+/// does: the lock's file.
+const RECHECK_LOCK: &str = "PROVABLE_TEST_RECHECK_LOCK";
+
+/// No test of its own: what this binary does when a test started it to hold a recheck's
+/// lock. Without the variable it does nothing.
+#[test]
+fn a_recheck_that_holds_its_lock() {
+    use std::io::Write as _;
+    let Ok(file) = std::env::var(RECHECK_LOCK) else {
+        return;
+    };
+    let mut lock = File::options().read(true).write(true).open(file).unwrap();
+    lock.lock().unwrap();
+    lock.set_len(0).unwrap();
+    writeln!(lock, "{}", std::process::id()).unwrap();
+    std::thread::sleep(std::time::Duration::from_secs(100));
+}
+
+/// The pass of the check `name` in `state`, if it has one.
+fn find_pass_of(state: &Path, name: &str) -> Option<PathBuf> {
+    fs::read_dir(state.join("verdicts"))
+        .ok()?
+        .flatten()
+        .map(|entry| entry.path())
+        .find(|file| fs::read_to_string(file).is_ok_and(|pass| pass.contains(&format!("\"check\":\"{name}\""))))
+}

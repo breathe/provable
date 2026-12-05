@@ -15,6 +15,7 @@ pub mod hold;
 pub mod hook;
 pub mod nix;
 pub mod objects;
+pub mod recheck;
 pub mod roots;
 pub mod run;
 pub mod scratch;

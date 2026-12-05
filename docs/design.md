@@ -511,8 +511,27 @@ still open, and a command that passes only sometimes, which is assumption (A).
 
 Not built. What a machine observed is in its own state folder and is not shared as passes
 are, so a gate elsewhere does not know of it. A target cannot yet refuse a check that
-failed more often than it allows. Nothing rechecks unasked: a sample of each run's reused passes,
-within a budget of time, would make the count grow without anyone asking. 
+failed more often than it allows.
+
+**Behind a run, not in it.** Trying a pass costs the time of its check, so it is kept off
+what anyone waits for. `check --then-recheck` and `admit --then-recheck` report, and only
+then start `provable recheck` as a process of its own, which they do not wait for: the
+result, the build, the gate and the channel are no later for it.
+- It is given a tenth of the time the run took, and 30 seconds at least, and spends it
+  where an answer is worth most: checks whose pass failed a recheck before, so that how
+  often they fail becomes known; then checks never tried again; then the least tried.
+- It runs nothing for the first time: a check with no pass under its key, because the
+  tree moved on, is left alone. What a first run finds belongs to a run someone asked for.
+- It works in the checkout's own folders, so the next run in the checkout stops it first,
+  as an interrupt would, and a check it had not finished records nothing. Measured on
+  this repository: stopped 0.8 s after the next `provable check` began.
+- What it finds changes nothing already said. The next run and the next gate read it,
+  and the newest run under a key decides.
+
+Not built: a flake that asks for this of every run, so that no one need pass the flag;
+the same on a machine that builds and checks for another, which is idle between requests;
+and what one machine observed reaching another's gate.
+
 A check with outputs that passes again is also asked whether it made the same outputs.
 When it did not, the recheck says so (`outputs_agreed: false`, and the count names how
 many), and the pass's outputs stay as they were: a recheck observes and changes nothing a

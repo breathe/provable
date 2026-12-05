@@ -339,6 +339,18 @@ fn tail(path: &Path, lines: usize) -> Vec<String> {
 }
 
 pub fn check(nix: &dyn Nix, options: &Options) -> Result<Report, String> {
+    // A recheck running behind an earlier run of this checkout gives way: it works in the
+    // same folders, and what this run is asked for is not to wait on it.
+    let flake = options.flake.canonicalize().unwrap_or_else(|_| options.flake.clone());
+    if let Some(waited) = crate::recheck::give_way(&options.cache.root, &flake) {
+        eprintln!("provable check: a recheck was running behind an earlier run; stopped it ({waited:.1}s)");
+    }
+    check_within(nix, options, None)
+}
+
+/// [`check`], and with `until`, as a recheck behind another run does it: only a check that
+/// has a pass runs, to try the pass, and none starts once the time is up.
+pub(crate) fn check_within(nix: &dyn Nix, options: &Options, until: Option<Instant>) -> Result<Report, String> {
     let evaluation = Instant::now();
     let system = nix.system()?;
     let mut specs = nix.checks(&options.flake, &system)?;
@@ -565,7 +577,11 @@ pub fn check(nix: &dyn Nix, options: &Options) -> Result<Report, String> {
                 &store,
                 &options.cache,
                 &options.interrupted,
-                options.recheck,
+                // Asked of the checks named, when any is: one that runs only to give a named
+                // check its outputs is not tried again for that.
+                options.recheck
+                    && (options.only.is_empty() || asked.contains(&family.name) || chosen.contains_key(&family.name)),
+                until,
                 &flake_dir,
                 &check_root(&options.cache.root, &flake_dir, &family.name),
                 &outputs_root(&options.cache.root, &flake_dir, &spec.name),
@@ -665,6 +681,7 @@ fn one(
     cache: &CacheConfig,
     interrupted: &AtomicBool,
     recheck: bool,
+    until: Option<Instant>,
     flake: &Path,
     root: &Path,
     outputs_root: &Path,
@@ -819,6 +836,23 @@ fn one(
         .as_ref()
         .and_then(|_| observed(store, &key.to_string()).newest_failed);
     let again = !spec.always && earlier_run.is_some() && (recheck || contradicted.is_some());
+    // Behind another run nothing runs for the first time, and nothing starts late: what such
+    // a run is for is trying passes, in the time it was given.
+    if let Some(until) = until {
+        let why = match (&earlier_run, recheck && Instant::now() >= until) {
+            (None, _) => Some("has no pass to try again"),
+            (Some(_), true) => Some("was not tried again: the time given to rechecks was used"),
+            _ => None,
+        };
+        if let Some(why) = why {
+            let summary = format!("{} {why}", spec.name);
+            return finish(
+                record,
+                State::NotStarted,
+                cause("not_rechecked", summary, json!({}), vec![]),
+            );
+        }
+    }
     if let Some(found) = found.filter(|_| !spec.always && !again) {
         let pass = pass_name(&key).to_string();
         // A pass's outputs are held when the store has them, since they are what the check

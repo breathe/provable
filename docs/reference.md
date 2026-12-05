@@ -13,7 +13,7 @@ Every command that evaluates a flake does so without changing its `flake.lock` (
 error that says to run `nix flake lock`, and the command exits 2. provable never writes the
 lock.
 
-### `provable check [--flake DIR] [--state DIR] [--cache DIR] [--cache-budget SIZE] [--cache-slot-limit SIZE] [--recheck] [--target TARGET | CHECK ...]`
+### `provable check [--flake DIR] [--state DIR] [--cache DIR] [--cache-budget SIZE] [--cache-slot-limit SIZE] [--recheck] [--then-recheck] [--target TARGET | CHECK ...]`
 
 Runs the flake's checks in name order, each after the checks whose outputs it `consumes` or
 is made from (`each`), one recorded step each, reusing stored passes. A check that declares
@@ -29,10 +29,32 @@ is made from (`each`), one recorded step each, reusing stored passes. A check th
 | `--cache-slot-limit SIZE` | `8G` | The most one slot may hold; a slot over it is emptied before its next run. A size as for `--cache-budget`. |
 | `--recheck` | off | Run each named check though a pass is stored under its key, and record whether it ends as the pass says (`rechecks/`). A check with no pass runs as it would anyway. When the command fails, the step is `Failed`, its summary says it contradicts a pass under the same key, and that pass is not taken, by `check` or by the gate, until the check passes under the key again: the newest run decides. The run ends by saying how many passes it ran again, how many failed and how many passed with other outputs, for this run and for every run recorded in the state folder. |
 | `--target TARGET` | | Run the checks that target requires of this machine's system, as `admit` does, and no others. A target that requires none of this system: nothing runs, and the exit status is 0. Not with checks named. |
+| `--then-recheck` | off | Once the run has reported, start `provable recheck` behind it, given a tenth of the time the run took and 30 seconds at least, and do not wait for it. Not after an interrupt. |
 | `CHECK ...` | all | Only these checks, and the checks whose outputs they consume or that they need. A family's name is all its members; `<check>.<item>` is one member. A check named here makes the outputs of its pass again when the store no longer has them. An unknown name is refused; an item the producer's outputs do not hold is a failed step (`no_such_item`). |
 
 Exit status: 0 when every check `Succeeded` or was `Reused`, 1 when any did not, 2 when the
 checks could not be evaluated, or name outputs to consume that no check makes, or the options are wrong, 130 when interrupted.
+
+### `provable recheck [--flake DIR] [--state DIR] [--cache DIR] [--budget SECONDS]`
+
+Tries passes again where nothing waits on them: what `check --then-recheck` and `admit
+--then-recheck` start behind themselves, and a command of its own. Each check that has a
+pass under its key runs, as with `check --recheck`, in this order: checks whose pass
+failed a recheck before, then checks never tried again, then the rest, the least tried
+first. A check with no pass does not run (`not_rechecked`), and none starts once the time
+is up. It says each run as `check` does, and ends with the count.
+
+| Option | Default | Meaning |
+|---|---|---|
+| `--flake DIR` | `.` | The flake. |
+| `--state DIR` | `<flake>/.provable` | Where passes are read and what is observed is recorded (`rechecks/`). |
+| `--cache DIR` | as for `check` | The cache folder. |
+| `--budget SECONDS` | `30` | How long it may go on starting checks. One that has started is not cut short. |
+
+One recheck of a checkout runs at a time: a second ends at once and says so. The next
+`provable check` in the checkout stops a running one first, as an interrupt would, and
+waits up to 30 seconds for it; what it had not finished records nothing. Exit status: 0,
+or 2 when it could not be tried.
 
 ### `provable run [--flake DIR] [--state DIR] [--cache DIR] CHECK [-- COMMAND ...]`
 
@@ -212,7 +234,7 @@ pinned keys that is not yet all post-quantum (the target's `channelKeys`, the ca
 Exit status: 0 admitted, 1 refused or the channel could not be published, 2 when the commit
 could not be judged (not a Git repository, an unknown target, an evaluation error).
 
-### `provable admit [--flake DIR] [--state DIR] [--cache DIR] [--cache-budget SIZE] [--cache-slot-limit SIZE] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--wait SECONDS] TARGET`
+### `provable admit [--flake DIR] [--state DIR] [--cache DIR] [--cache-budget SIZE] [--cache-slot-limit SIZE] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--wait SECONDS] [--then-recheck] TARGET`
 
 Takes the repository's HEAD to a target in one step: what `check`, `build` and `gate` do,
 in that order, with their options, their records and their output.
@@ -221,6 +243,9 @@ in that order, with their options, their records and their output.
    check runs);
 2. `provable build` of every declared entry, when the target requires one on this system;
 3. `provable gate TARGET` of HEAD, which also publishes the target's channel.
+
+With `--then-recheck`, a recheck is started behind it once the gate has answered, as for
+`check`.
 
 The first step that does not succeed ends it. The working tree must be exactly HEAD: with
 changes that are not committed it is refused before anything runs, since the gate judges a
@@ -420,6 +445,7 @@ caller's.
 |---|---|
 | `PROVABLE_TEST_NIXPKGS` | Set by provable's development shell to its nixpkgs source; its tests build a fixture flake's shell from it. Nothing else reads it. |
 | `PROVABLE_TEST_HOME_MANAGER` | Set by provable's development shell to the home-manager source its flake locks; its tests evaluate `homeManagerModules.follow` in it. Nothing else reads it. |
+| `PROVABLE_TEST_RECHECK_LOCK` | Set by one of provable's tests for a copy of the test program it starts, which then holds that lock file as a recheck does. Nothing else sets or reads it. |
 
 ## Flake attributes
 
@@ -509,6 +535,8 @@ not starting with `.`:
 | `refs/provable/qualified/<target>/<deployment>` in the channel's repository | `deploy run`, `deploy qualify` | What a deployment with a `--qualified-authority` proved: one signed commit for each commit of the target it qualified, holding the channel's `channel.json` and `flake.nix` for that commit and `qualification.json` (`provable.qualified.v1`: the target, the commit, the path, the deployment, its record of the proof, and the channel's commit). Its parents are the ref's commit before and the channel's commit. Forward only, and pushed to `--qualified-remote` before it moves, as a channel is. |
 | `<cache>/roots/channel-<target>-<repository hash>/` | `gate` | Holds what a target's channel names now for this machine's system (`current-<system>-<offer>`) and named before its last move (`previous-…`), links Nix registers as roots, and `used`. Another system's offers are not in this store and are not held. When the channel moves, the offers it no longer holds are deleted from the store unless another root holds them. Removed, with its offers, when no gate has published to it for 30 days (`output.roots.expired`, with `offers`). |
 | `<cache>/locks/run-<flake hash>` | `check` | The lock of one checkout, held to its end by a run whose checks make or read outputs, so that no other run deletes outputs it reads; a second such run waits. It names the run that held it last (`<run> <pid>`). |
+| `<cache>/locks/recheck-<flake hash>` | `recheck` | The lock a recheck of one checkout holds while it runs, naming its process: what a second recheck finds held, and what the next run in the checkout reads to stop the first. A process is signalled only while it holds the lock. |
+| `<state>/recheck.log` | `check --then-recheck`, `admit --then-recheck` | What the recheck started behind the last such run said; written anew each time. |
 | `<cache>/locks/exclusive-<name>` | `check`, `run` | The machine-wide lock a check names in `exclusive`, held while its command runs. It names who held it last (the run, the check and the checkout). |
 | `<cache>/scratch/<check>-<flake hash>` | `check`, `run` | Names the scratch folder a failed step of that check kept (`<check>+run-<flake hash>`: the one `provable run` kept). The check's next step, or `run`'s next run of it, removes the folder and the file; any check's step removes both once the file is 7 days old. The step says so in `output.scratch` (`removed`, `kept`, `expired`). |
 | `<cache>/roots/*/used` | `check`, `shell-env`, `run` | The root's last use. `check` removes a root folder whose `used` is older than its time to live, 7 days for a check's outputs and 30 days for the rest, naming it in that step's `output.roots.expired` (`root`, `last_used`, `unused_days`, and for outputs `released`: their `path` and whether they were `deleted`). Outputs are deleted from the store; Nix may collect the rest of what was held. |
