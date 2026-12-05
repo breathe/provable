@@ -436,10 +436,18 @@ fn a_pass_is_reused_a_failure_runs_again_and_a_changed_input_is_named() {
     fs::write(src.join("a.txt"), "one").unwrap();
     // The passing check reads its inputs and its environment, and runs in a writable copy of
     // the inputs inside its HOME; the failing one says why.
-    let pass = script(
+    let pass = acts(
         store.path(),
         "pass",
-        r#"test -f a.txt && test -z "$PROVABLE_INPUTS$PROVABLE_CHECK" && test "$HOME" -ef .. && test "${HOME##*/}" = unit && echo 1 >> a.txt && test -z "$CARGO_MANIFEST_DIR" && echo ok"#,
+        &[
+            "file a.txt exists",
+            "empty $PROVABLE_INPUTS$PROVABLE_CHECK",
+            "same $HOME ..",
+            "ends $HOME /unit",
+            "append a.txt 1",
+            "empty $CARGO_MANIFEST_DIR",
+            "say ok",
+        ],
     );
     let fail = acts(store.path(), "fail", &["warn broken", "exit 3"]);
     let nix = FakeNix::new(store.path(), vec![spec("lint", &fail, &src), spec("unit", &pass, &src)]);
@@ -1308,10 +1316,15 @@ fn a_cached_check_keeps_its_tree_and_folder_and_the_budget_evicts_old_slots() {
         fs::write(src.join("b.txt"), b).unwrap();
     }
     // Counts its runs in the kept folder, and leaves a file in the tree the sync removes.
-    let program = script(
+    let program = acts(
         store.path(),
         "build",
-        r#"test ! -e left.txt && echo x >> "$BUILD_CACHE/runs" && echo left > left.txt && test -f a.txt"#,
+        &[
+            "file left.txt absent",
+            "append $BUILD_CACHE/runs x",
+            "write left.txt left",
+            "file a.txt exists",
+        ],
     );
     let cached = |name: &str, src: &Path| Spec {
         cache: vec!["BUILD_CACHE".into()],
@@ -2879,10 +2892,10 @@ fn unused_slots_expire_and_a_slot_over_its_limit_is_emptied() {
         dir
     };
     // Passes only in an empty kept folder, then fills it.
-    let fill = script(
+    let fill = acts(
         store.path(),
         "fill",
-        r#"test ! -e "$OUT/artifact" && printf '%0100d' 0 > "$OUT/artifact""#,
+        &["file $OUT/artifact absent", "fill $OUT/artifact 100"],
     );
     let cached = |src: &Path| Spec {
         cache: vec!["OUT".into()],
@@ -3491,15 +3504,20 @@ fn a_checks_latest_outputs_are_held_and_the_ones_it_lets_go_are_deleted() {
         fs::write(src.join("a.txt"), "one\n").unwrap();
         // `same` makes the same outputs every time; `stamp` names its scratch folder in
         // them, which no two runs share.
-        let same = script(
+        let same = acts(
             store.path(),
             "same",
-            r#"test -d "$OUT" && test "$OUT" = "$HOME/outputs" && read line < a.txt && echo "$line" > "$OUT/copy.txt""#,
+            &[
+                "file $OUT exists",
+                "is $OUT $HOME/outputs",
+                "take line a.txt",
+                "write $OUT/copy.txt $line",
+            ],
         );
-        let stamp = script(
+        let stamp = acts(
             store.path(),
             "stamp",
-            r#"echo fixed > "$OUT/fixed.txt" && echo "$HOME" > "$OUT/where.txt""#,
+            &["write $OUT/fixed.txt fixed", "write $OUT/where.txt $HOME"],
         );
         let producing = |name: &str, program: &str| Spec {
             outputs: Some("OUT".into()),
@@ -4001,15 +4019,15 @@ fn a_check_consumes_another_checks_outputs_and_runs_again_only_when_they_differ(
     let data = store.path().join("data");
     fs::create_dir(&data).unwrap();
     // The producer's outputs hold a.txt alone, so note.txt changes its key and not what it makes.
-    let compile = script(
+    let compile = acts(
         store.path(),
         "compile",
-        r#"read line < a.txt && echo "$line" > "$OUT/copy.txt""#,
+        &["take line a.txt", "write $OUT/copy.txt $line"],
     );
-    let link = script(
+    let link = acts(
         store.path(),
         "link",
-        r#"read line < "$OBJECTS/copy.txt" && echo "linked $line""#,
+        &["take line $OBJECTS/copy.txt", "say linked $line"],
     );
     // Named so that the consumer sorts first: it still runs second.
     let producer = |src: &Path| Spec {
@@ -4574,7 +4592,7 @@ fn a_family_is_one_step_for_each_item_and_each_runs_again_only_when_its_item_dif
         ("c.txt", "three\n"),
         ("note.md", "x"),
     ];
-    let failing = script(store.path(), "failing", r#"read line < "$BINARY"; test "$line" != ONE"#);
+    let failing = acts(store.path(), "failing", &["take line $BINARY", "differs $line ONE"]);
     let fails_on_a = || Spec {
         each: [("BINARY".to_owned(), "z_compile".to_owned())].into(),
         ..spec("a_tests", &failing, &data)
@@ -4710,17 +4728,9 @@ fn outputs_that_are_gone_are_made_again_only_when_a_check_that_reads_them_runs()
         let _ = fs::create_dir(&dir);
         dir
     };
-    let compile = script(
-        store.path(),
-        "compile",
-        r#"read line < a.txt && echo "$line" > "$OUT/copy""#,
-    );
-    let link = script(
-        store.path(),
-        "link",
-        r#"read line < "$OBJECTS/copy" && echo "linked $line""#,
-    );
-    let test = script(store.path(), "test", r#"read line < "$BINARY" && echo "tested $line""#);
+    let compile = acts(store.path(), "compile", &["take line a.txt", "write $OUT/copy $line"]);
+    let link = acts(store.path(), "link", &["take line $OBJECTS/copy", "say linked $line"]);
+    let test = acts(store.path(), "test", &["take line $BINARY", "say tested $line"]);
     let specs = |src: &Path, link_data: &str| {
         vec![
             Spec {
@@ -11540,12 +11550,12 @@ fn a_gate_takes_the_passes_another_machine_shared_signed() {
     fs::write(src.join("b.txt"), "two\n").unwrap();
     let data = store.path().join("data");
     fs::create_dir(&data).unwrap();
-    let compile = script(
+    let compile = acts(
         store.path(),
         "compile",
-        r#"for f in *.txt; do read line < "$f" && echo "$line" > "$OUT/${f%.txt}" || exit 1; done"#,
+        &["each *.txt take line $it && write $OUT/$stem $line"],
     );
-    let test = script(store.path(), "test", r#"read line < "$BINARY""#);
+    let test = acts(store.path(), "test", &["take line $BINARY"]);
     let nix = FakeNix::new(
         store.path(),
         vec![
