@@ -1586,8 +1586,12 @@ pub struct Kept {
     pub synced: crate::cache::Synced,
 }
 
-/// The `PATH` of a host check: where a system keeps its own tools.
+/// The `PATH` of a host check: where a system keeps its own tools. On Linux that includes
+/// the folder a system that keeps nothing in `/usr/bin` links its tools into.
+#[cfg(not(target_os = "linux"))]
 pub const HOST_PATH: &str = "/usr/bin:/bin:/usr/sbin:/sbin";
+#[cfg(target_os = "linux")]
+pub const HOST_PATH: &str = "/usr/bin:/bin:/usr/sbin:/sbin:/run/current-system/sw/bin";
 
 /// What a check may not name as a cache: what provable itself sets.
 const RESERVED: &[&str] = &["HOME", "TMPDIR", "PATH", "NIX_BUILD_TOP"];

@@ -346,6 +346,21 @@ fn no_cache() -> CacheConfig {
     }
 }
 
+/// Where this test process finds `name`: a tool a test's own script needs by its place,
+/// since no system promises one (`/bin` holds little but `sh` on some).
+fn tool(name: &str) -> String {
+    std::env::var_os("PATH")
+        .into_iter()
+        .flat_map(|path| std::env::split_paths(&path).collect::<Vec<_>>())
+        .map(|dir| dir.join(name))
+        .find(|file| file.is_file())
+        .unwrap_or_else(|| panic!("{name} is on no folder of PATH"))
+        .display()
+        .to_string()
+}
+
+/// A script a test's check runs. A check with no shell is given no `PATH`: a script that
+/// needs more than the shell's own words names the tool by its place ([`tool`]).
 fn script(dir: &Path, name: &str, body: &str) -> String {
     let path = dir.join(name);
     fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
@@ -406,7 +421,7 @@ fn a_pass_is_reused_a_failure_runs_again_and_a_changed_input_is_named() {
     let pass = script(
         store.path(),
         "pass",
-        r#"test -f a.txt && test -z "$PROVABLE_INPUTS$PROVABLE_CHECK" && test "$HOME" -ef .. && test "$(basename "$HOME")" = unit && echo 1 >> a.txt && test -z "$CARGO_MANIFEST_DIR" && echo ok"#,
+        r#"test -f a.txt && test -z "$PROVABLE_INPUTS$PROVABLE_CHECK" && test "$HOME" -ef .. && test "${HOME##*/}" = unit && echo 1 >> a.txt && test -z "$CARGO_MANIFEST_DIR" && echo ok"#,
     );
     let fail = script(store.path(), "fail", "echo broken 1>&2; exit 3");
     let nix = FakeNix::new(store.path(), vec![spec("lint", &fail, &src), spec("unit", &pass, &src)]);
@@ -847,7 +862,7 @@ fn shell_env_exports_the_shell_and_run_reproduces_a_check() {
     fs::write(src.join("a.txt"), "one").unwrap();
     let bin = store.path().join("bin");
     fs::create_dir(&bin).unwrap();
-    script(&bin, "cat", r#"exec /bin/cat "$@""#);
+    script(&bin, "cat", &format!(r#"exec {} "$@""#, tool("cat")));
     script(
         &bin,
         "tool",
@@ -1385,15 +1400,16 @@ fn checks_are_supervised_timeout_interrupt_and_strays() {
     fs::create_dir(&src).unwrap();
     // Each leaves a background sleep and says its pid on its own output (its log, the one
     // place besides its folders a check may write), then waits or exits.
+    let sleep = tool("sleep");
     let hang = script(
         store.path(),
         "hang",
-        r#"sleep 100 > /dev/null 2>&1 & echo "pid $!"; sleep 100"#,
+        &format!(r#"{sleep} 100 > /dev/null 2>&1 & echo "pid $!"; {sleep} 100"#),
     );
     let leave = script(
         store.path(),
         "leave",
-        r#"sleep 100 > /dev/null 2>&1 & echo "pid $!"; exit 0"#,
+        &format!(r#"{sleep} 100 > /dev/null 2>&1 & echo "pid $!"; exit 0"#),
     );
     let timed = |name: &str, program: &str, timeout: Option<u64>| Spec {
         timeout,
@@ -1420,7 +1436,7 @@ fn checks_are_supervised_timeout_interrupt_and_strays() {
         let pid: i32 = said.trim().parse().unwrap();
         let started = std::time::Instant::now();
         while started.elapsed() < std::time::Duration::from_secs(2) {
-            if std::process::Command::new("/bin/kill")
+            if std::process::Command::new(tool("kill"))
                 .args(["-0", &pid.to_string()])
                 .stderr(std::process::Stdio::null())
                 .status()
@@ -2782,7 +2798,11 @@ fn checks_naming_one_cache_slot_share_its_folders() {
     fs::create_dir(&src).unwrap();
     fs::write(src.join("a.txt"), "one").unwrap();
     let make = script(store.path(), "make", r#"echo built > "$OUT/artifact""#);
-    let use_it = script(store.path(), "use", r#"test "$(cat "$OUT/artifact")" = built"#);
+    let use_it = script(
+        store.path(),
+        "use",
+        r#"read -r line < "$OUT/artifact" && test "$line" = built"#,
+    );
     let shared = |name: &str, program: &str, slot: Option<&str>| Spec {
         cache: vec!["OUT".into()],
         cache_slot: slot.map(str::to_owned),
@@ -3736,7 +3756,7 @@ fn outputs_that_cannot_be_stored_and_held_make_no_pass() {
         ..spec(name, &script(store.path(), name, body), &src)
     };
     let specs = vec![
-        producing("a_removed", r#"rmdir "$OUT""#, "OUT"),
+        producing("a_removed", &format!(r#"{} "$OUT""#, tool("rmdir")), "OUT"),
         producing("b_failed", r#"echo half > "$OUT/half.txt"; exit 1"#, "OUT"),
         producing("c_home", "exit 0", "HOME"),
         Spec {
@@ -5160,7 +5180,10 @@ fn a_host_check_runs_a_program_of_the_machine_with_the_callers_home() {
     let tool = script(
         machine.path(),
         "tool",
-        r#"test "$HOME" = "$1" && test "$PATH" = /usr/bin:/bin:/usr/sbin:/sbin && cat a.txt"#,
+        &format!(
+            r#"test "$HOME" = "$1" && test "$PATH" = {} && cat a.txt"#,
+            crate::check::HOST_PATH
+        ),
     );
     let on_host = |host: bool| Spec {
         host,
@@ -5182,7 +5205,7 @@ fn a_host_check_runs_a_program_of_the_machine_with_the_callers_home() {
     let record = &report.outcomes[0].record;
     assert_eq!(
         record.output["host"],
-        serde_json::json!({ "home": home, "path": "/usr/bin:/bin:/usr/sbin:/sbin" })
+        serde_json::json!({ "home": home, "path": crate::check::HOST_PATH })
     );
     let key = record.key.clone().unwrap();
     let pass: serde_json::Value =

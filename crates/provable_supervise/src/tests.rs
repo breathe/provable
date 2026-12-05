@@ -35,6 +35,90 @@ fn pid_in(file: &Path) -> i32 {
     }
 }
 
+/// The variables that make this test binary, run again, play a part in a test: which part,
+/// and the file a process says its id in.
+const ROLE: &str = "PROVABLE_SUPERVISE_TEST_ROLE";
+const PID_FILE: &str = "PROVABLE_SUPERVISE_TEST_PID_FILE";
+
+/// This test binary, started again to play `role`: what a test supervises is a process of
+/// its own making, which leaves its group or its session as a real one does, with no other
+/// program between (a shell cannot leave its group, and a tool to do it is not on every
+/// machine).
+fn actor(role: &str, pid_file: &Path) -> Command {
+    let mut command = Command::new(std::env::current_exe().unwrap());
+    command
+        .args(["--exact", "tests::an_actor_plays_its_part", "--nocapture"])
+        .env(ROLE, role)
+        .env(PID_FILE, pid_file);
+    command
+}
+
+/// No test of its own: what this binary does when a test started it with a role. Without
+/// one it does nothing.
+// A part starts another and goes: what it leaves behind is what the tests supervise.
+#[allow(clippy::zombie_processes)]
+#[test]
+fn an_actor_plays_its_part() {
+    let Ok(role) = std::env::var(ROLE) else {
+        return;
+    };
+    let pid_file = std::path::PathBuf::from(std::env::var(PID_FILE).unwrap());
+    let start = |role: &str| actor(role, &pid_file).spawn().unwrap();
+    let says_its_id = || fs::write(&pid_file, std::process::id().to_string()).unwrap();
+    let stays = || std::thread::sleep(Duration::from_secs(100));
+    // Long enough for whoever follows this process to see what it started before it goes.
+    let lingers = || std::thread::sleep(Duration::from_millis(300));
+    // A leader waits for what it started to say its id, and no longer than a test may take.
+    let waits = || {
+        pid_in(&pid_file);
+    };
+    match role.as_str() {
+        // A leader whose job moves into a group of its own; both stay.
+        "starts_a_job" => {
+            let job = start("a_job");
+            fs::write(&pid_file, job.id().to_string()).unwrap();
+            stays();
+        }
+        "a_job" => {
+            rustix::process::setpgid(None, None).unwrap();
+            stays();
+        }
+        // A leader that exits once the daemon it started is up: the usual double start and
+        // new session, each starter gone a moment after.
+        "starts_a_daemon" => {
+            start("leaves_its_session");
+            waits();
+        }
+        "leaves_its_session" => {
+            start("becomes_a_daemon");
+            lingers();
+        }
+        "becomes_a_daemon" => {
+            rustix::process::setsid().unwrap();
+            start("a_daemon");
+            lingers();
+        }
+        "a_daemon" => {
+            says_its_id();
+            stays();
+        }
+        // A leader that exits once its job, which ignores TERM and has left the group, says so.
+        "starts_one_that_ignores_term" => {
+            start("ignores_term");
+            waits();
+        }
+        "ignores_term" => {
+            let asked = std::sync::Arc::new(AtomicBool::new(false));
+            signal_hook::flag::register(signal_hook::consts::SIGTERM, asked).unwrap();
+            rustix::process::setpgid(None, None).unwrap();
+            says_its_id();
+            stays();
+        }
+        other => panic!("no part named {other:?}"),
+    }
+    std::process::exit(0);
+}
+
 fn limits(timeout_ms: Option<u64>, grace_ms: u64) -> Limits {
     Limits {
         timeout: timeout_ms.map(Duration::from_millis),
@@ -118,17 +202,13 @@ fn a_program_that_cannot_start_is_an_error() {
 }
 
 /// A process that moves itself into a process group of its own (`setpgid`), as `cargo nextest`
-/// does with each test, is followed out of the group and stopped. (Not the shell's `set -m`:
-/// some shells without a terminal leave background jobs in the group.)
+/// does with each test, is followed out of the group and stopped.
 #[test]
 fn a_job_in_its_own_group_is_followed_and_stopped() {
     let dir = tempfile::tempdir().unwrap();
     let pid_file = dir.path().join("pid");
-    let script = format!(
-        r#"/usr/bin/perl -MPOSIX -e 'setpgid(0, 0); exec @ARGV' sleep 100 & echo $! > {pid_file:?}; sleep 100"#
-    );
     let never = AtomicBool::new(false);
-    let ended = run(sh(&script), limits(Some(500), 1000), &never).unwrap();
+    let ended = run(actor("starts_a_job", &pid_file), limits(Some(500), 1000), &never).unwrap();
     let job = pid_in(&pid_file);
     assert_eq!(ended.reason, Reason::TimedOut);
     assert!(ended.gone, "{ended:?}");
@@ -165,11 +245,8 @@ fn unfollowed(ended: &Supervision, escaped: i32) {
 fn a_daemon_that_calls_setsid_is_followed_and_stopped() {
     let dir = tempfile::tempdir().unwrap();
     let pid_file = dir.path().join("pid");
-    let script = format!(
-        r#"/usr/bin/perl -MPOSIX -e 'sub leave {{ select(undef, undef, undef, 0.3); exit }} fork and leave; POSIX::setsid(); fork and leave; open F, ">", $ARGV[0]; print F $$; close F; sleep 100' {pid_file:?}; while [ ! -s {pid_file:?} ]; do :; done; exit 0"#
-    );
     let never = AtomicBool::new(false);
-    let ended = run(sh(&script), limits(None, 1000), &never).unwrap();
+    let ended = run(actor("starts_a_daemon", &pid_file), limits(None, 1000), &never).unwrap();
     let daemon = pid_in(&pid_file);
     assert_eq!(ended.reason, Reason::Exited);
     assert!(ended.gone, "{ended:?}");
@@ -188,11 +265,13 @@ fn a_process_outside_the_group_that_ignores_term_is_killed() {
     let dir = tempfile::tempdir().unwrap();
     let pid_file = dir.path().join("pid");
     // It ignores TERM and leaves the group before it says so; only then does the leader exit.
-    let script = format!(
-        r#"/usr/bin/perl -MPOSIX -e '$SIG{{TERM}} = "IGNORE"; setpgid(0, 0); open F, ">", $ARGV[0]; print F $$; close F; exec "sleep", "100"' {pid_file:?} & while [ ! -s {pid_file:?} ]; do :; done; exit 0"#
-    );
     let never = AtomicBool::new(false);
-    let ended = run(sh(&script), limits(None, 300), &never).unwrap();
+    let ended = run(
+        actor("starts_one_that_ignores_term", &pid_file),
+        limits(None, 300),
+        &never,
+    )
+    .unwrap();
     let job = pid_in(&pid_file);
     assert!(ended.gone, "{ended:?}");
     if cfg!(target_os = "macos") {
