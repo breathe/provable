@@ -62,6 +62,10 @@ pub struct KeyInputs {
     /// given the caller's home folder and the system's `PATH`. What it reads there is
     /// outside the key; the key says only that it may.
     pub host: bool,
+    /// Whether the check declares that it reaches a network: what it finds there is outside
+    /// the key, which says only that it may.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub network: bool,
     /// The runner contract: a number provable raises when something a check can observe
     /// changes (its environment, its working directory, how its program is found), so a
     /// pass made under an older contract is not reused.
@@ -69,7 +73,7 @@ pub struct KeyInputs {
 }
 
 impl Schema for KeyInputs {
-    const SCHEMA: &'static str = "provable.key.v8";
+    const SCHEMA: &'static str = "provable.key.v9";
 }
 
 /// A check's key: the SHA-256 of its [`KeyInputs`]' canonical record, in lower-case hex.
@@ -198,7 +202,7 @@ pub struct Pass {
 }
 
 impl Schema for Pass {
-    const SCHEMA: &'static str = "provable.pass.v8";
+    const SCHEMA: &'static str = "provable.pass.v9";
 }
 
 /// A pass's outputs: the folder its command filled, added to the Nix store.
@@ -228,9 +232,14 @@ fn earlier_pass_schema(error: &provable_records::Error) -> bool {
             .trim_matches('"')
             .strip_prefix("provable.pass.v")
             .and_then(|v| v.parse::<u32>().ok())
-            .is_some_and(|v| v < 8),
+            .is_some_and(|v| Some(v) < current_pass_schema()),
         _ => false,
     }
+}
+
+/// The number of the pass schema this provable writes.
+fn current_pass_schema() -> Option<u32> {
+    Pass::SCHEMA.strip_prefix("provable.pass.v")?.parse().ok()
 }
 
 const VERDICTS: &str = "verdicts";

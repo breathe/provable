@@ -15,7 +15,7 @@ only once it exists and is tested.
 | **Step** | One unit of work: a name, a kind (build, test, change, read), whom it acts as, and an optional reuse key. Ends in exactly one state. |
 | **State** | `Succeeded`, `Failed`, `Reused`, `Blocked`, `NotStarted`, `Uncertain`. A state that is not a success has a cause holding the original error. |
 | **Run** | Steps run in order or as a graph, sharing one evidence directory. |
-| **Key** | The digest of what a check depends on: the check, its command, the shell it runs in, one store path holding everything it reads, the variable naming its outputs if it declares any, the outputs of other checks it consumes, for a member of a family its item, the variable naming what it generates, whether it is a host check, and the runner contract. |
+| **Key** | The digest of what a check depends on: the check, its command, the shell it runs in, one store path holding everything it reads, the variable naming its outputs if it declares any, the outputs of other checks it consumes, for a member of a family its item, the variable naming what it generates, whether it is a host check, whether it declares a network, and the runner contract. |
 | **Verdict** | A check's outcome, stored create-only under its key. A stored pass stands in for running the check (`Reused`). |
 | **Explain** | Why a key missed: the nearest earlier pass of the same check, which key field differs, and which files changed since which commit, from records alone. |
 | **Target** | What a promotion changes (main, a deployment, a release channel) and the checks it requires. |
@@ -343,7 +343,7 @@ provable.checks.${system}.tests = {
 `provable check [--flake DIR] [--state DIR] [CHECK ...]` runs the checks in name order, each after
 the checks whose outputs it consumes, one step each (a family: one for each item):
 - The key binds the check's name, the system, every word of the command, the inputs' store
-  path, the shell's, the variable naming its outputs, the outputs it consumes, a member's item and the runner contract (see Which
+  path, the shell's, the variable naming its outputs, the outputs it consumes, a member's item, whether it declares a network, and the runner contract (see Which
   provable ran a check). A pass under
   the key is `Reused` without building or running anything.
 - Otherwise the step record's `output.reuse` says why it ran: no earlier pass, or which key
@@ -460,12 +460,12 @@ two worlds with one key end differently.
 |---|---|---|
 | (A) The command is a function of the answers it gets. | Its next step depends on what it read, not on how its own threads happened to interleave. | Nothing. A test that races is a test that fails sometimes, and its pass means "passed once". |
 | (B) The key fixes the answers to what it covers. | A store path names one content: the inputs' tree (so every file, absence and listing in it), each word of the command, the shell's tools, the outputs it consumes; and the system. | Nix, for a path made from content (the inputs). For a built path (a tool), one machine's store holds one content under it; two machines agree only as far as the build repeats. A pass shared between machines rests on that. |
-| (C) The run asked nothing the key does not cover. | The command read nothing but its inputs, its tools and what it consumes. | In part. **Enforced:** the working folder is a copy of the inputs and nothing else; the environment is the shell's variables, with `HOME` and `TMPDIR` in the scratch folder, and nothing of the caller's. **Not enforced:** a read of an absolute path outside the store; the network (No network unless declared, not built); the clock and random numbers; a kept cache folder (assumed to change how long a check takes and not how it ends); the machine beyond its system (its kernel, its hardware). A host check says in its key and record that its tools are the machine's. |
+| (C) The run asked nothing the key does not cover. | The command read nothing but its inputs, its tools and what it consumes. | In part. **Enforced:** the working folder is a copy of the inputs and nothing else; the environment is the shell's variables, with `HOME` and `TMPDIR` in the scratch folder, and nothing of the caller's. The network is cut on macOS but for loopback, unless the check declares one, which its key then says (No network unless declared). **Not enforced:** a read of an absolute path outside the store; the network on Linux, and loopback everywhere; the clock and random numbers; a kept cache folder (assumed to change how long a check takes and not how it ends); the machine beyond its system (its kernel, its hardware). A host check says in its key and record that its tools are the machine's. |
 
 Nothing records what a command read, so (C) is not observed for a run: it is what the
 confinement allows, and each line under "not enforced" is a way a reused pass can be
-wrong. They are the work this names: cut the network, confine reads to the store and the
-scratch folder, and say what a kept cache may hold.
+wrong. They are the work this names: cut the network on Linux, confine reads to the store and
+the scratch folder, and say what a kept cache may hold.
 
 The condition is more than reuse needs. A command may ask what it then ignores (the time,
 to say how long it took) and its pass is still reused rightly: what reuse needs is that
@@ -608,17 +608,18 @@ sets to kept folders, so a miss builds only what changed instead of everything.
   write and signal (measured: 8 ms a check). Where provable itself runs in a sandbox that
   forbids applying another (an agent's session), the check runs under that one instead.
   The step records which (`output.confined`: `provable`, `inherited`, or `none`). Not
-  built on Linux, where the record says `none`. Reads, the network and starting programs
-  are not confined, so a check can still ask another service to act (open an application,
-  call a daemon).
+  built on Linux, where the record says `none`. The same profile cuts its network (see No
+  network unless declared). Reads and starting programs are not confined, so a check can
+  still read the machine by absolute path and start a program that acts for it (open an
+  application).
 - **A host check is the declared exception.** `host = true` gives a check the caller's
   home folder, the system's `PATH`, and a program that may be outside the store (see Host
   checks and committed generated content).
   A host check is not confined: only a check that says `host` in the flake can change the
   machine, and what it changes is its own to state.
 - **What stays impure in every mode.** The key covers what a check is given, not what it
-  reaches for. A check still sees the network (until No network unless declared is
-  built), the filesystem by absolute path (`/usr`, `/etc`, `/bin/sh`), the Nix daemon and
+  reaches for. A check still sees this machine's loopback, and on Linux the whole network (see No
+  network unless declared), the filesystem by absolute path (`/usr`, `/etc`, `/bin/sh`), the Nix daemon and
   its settings, the kernel, the CPU and its count, and the clock. A check that reads
   anything else must take it as an input. An interactive shell adds the caller's own
   `HOME`, `PATH` tail and variables.
@@ -671,23 +672,42 @@ command's words, which would make them a small language. So a check whose comman
 one of provable's folders as an argument is a short script. A pin is true of one
 machine at a time: a second machine with another toolchain fails until the pin is updated.
 
-### No network unless declared (not built yet)
+### No network unless declared
 
-A check fetches nothing. Everything from outside (a GitHub revision, a dataset, a crate)
-enters through a step made for it before the check runs: a Nix fetch for what is pinned,
-a read for what is observed (see Assets outside the repository). A check then gets store
-paths, and its network is cut:
+A check fetches nothing. Everything from outside (a revision of another repository, a
+dataset, a crate) enters through a step made for it before the check runs: a Nix fetch
+for what is pinned, a read for what is observed (see Assets outside the repository). A
+check then gets store paths, and its network is cut.
 
-- On Linux the command runs in its own network namespace; on macOS under a sandbox profile
-  that denies network. The Nix daemon's socket stays reachable, so tests of real Nix still
-  build.
-- A check that must reach a network declares it (`network = [ "api.example" ]`). Its
-  record says so, and the gate can refuse such passes for a target. It is the exception,
-  named, never the default.
-- Why: a check that fetches does so through a tool's own cache, which belongs to whoever
-  runs it, with the network as its unstated fallback. It is fast where the cache is warm
-  and slow, failing or different elsewhere (time-to-explain case 9). With no network, a
-  check that reaches for one fails at once, naming the host.
+- **What is cut, on macOS.** The sandbox profile that confines a check's writes denies
+  its network too: every address but this machine's loopback, name resolution, and every
+  unix socket outside its own folders. A connection is refused at once (measured: a fetch
+  by address fails in 1 ms, where it took 19 ms to succeed). Each operation is allowed by
+  name: one rule for "the network, at a local address" lets every outbound connection
+  through (time-to-explain case 21).
+- **What it still reaches.** Loopback, any port, because a test starts its own servers
+  there; unix sockets under its scratch and kept folders; and the Nix daemon's socket, so
+  a test of real Nix still builds. Loopback is a gap that stays: a service of the machine
+  that listens there (a database, a proxy that forwards outward) answers a check, and
+  what it answers is outside the key.
+- **A check that must reach a network declares it** (`network = true;`). That is in its
+  key, and its step says so (`output.network`: `declared`; otherwise `cut`, or `open`
+  where nothing of provable's cut it). It is the exception, named, never the default.
+- **A failure says so.** A failed check whose network was cut, and whose log has a line a
+  tool prints when a name does not resolve or an address does not answer, says in its
+  summary that it reached for a network, quotes the line, and names the attribute
+  (`details.network_refused`).
+- **Why.** A check that fetches does so through a tool's own cache, which belongs to
+  whoever runs it, with the network as its unstated fallback. It is fast where the cache
+  is warm and slow, failing or different elsewhere (time-to-explain case 9).
+
+Not built. On Linux nothing confines a check, so its network is open and its record says
+`open`: the command would run in its own network namespace. Where provable runs in a
+sandbox that forbids applying another (`inherited`), the network is whatever that sandbox
+allows, and the record says `open`. A pass does not say in its key which of these made
+it, so a pass made where the network was open is reused where it would be cut. A list of
+hosts a check may reach, rather than all or none: neither mechanism can hold a command to
+a name. And a target that refuses passes of checks that declare a network.
 
 ### The lock file and inputs that move
 
@@ -749,8 +769,8 @@ are built; the rest are not.
   check's outputs already have one, named in the pass: it is compared when outputs made
   again differ from the pass's.
 
-A family member's item in the key is the newest schema version (`provable.key.v8`,
-`provable.pass.v8`); a pass of an earlier schema is neither reused nor compared with.
+A family member's item in the key is the newest schema version (`provable.key.v9`,
+`provable.pass.v9`); a pass of an earlier schema is neither reused nor compared with.
 
 ### Checks keyed by what they consume (outputs, consuming and families built; the rest not yet)
 

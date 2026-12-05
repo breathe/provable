@@ -50,9 +50,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
 /// The runner contract, part of every check's key. Raise it when something a check can
-/// observe changes: its environment, its working directory, how its program is found, where it may write. A
+/// observe changes: its environment, its working directory, how its program is found, where it may write,
+/// what it may reach. A
 /// pass made under another contract is then not reused.
-pub const RUNNER: u32 = 2;
+pub const RUNNER: u32 = 3;
 
 pub struct Options {
     pub flake: PathBuf,
@@ -153,6 +154,36 @@ pub(crate) fn cause(
         details,
         see,
     })
+}
+
+/// What a tool says when a name does not resolve or an address does not answer.
+const NETWORK_FAILURES: &[&str] = &[
+    "could not resolve host",
+    "couldn't resolve host",
+    "failed to lookup address",
+    "name or service not known",
+    "nodename nor servname provided",
+    "temporary failure in name resolution",
+    "network is unreachable",
+    "couldn't connect to server",
+    "failed to connect to",
+    "getaddrinfo",
+];
+
+/// The first lines of a log, three at most, that say a network was reached for and did not
+/// answer.
+fn reached_for_a_network(log: &Path) -> Vec<String> {
+    let text = fs::read(log)
+        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+        .unwrap_or_default();
+    text.lines()
+        .filter(|line| {
+            let lower = line.to_lowercase();
+            NETWORK_FAILURES.iter().any(|said| lower.contains(said))
+        })
+        .take(3)
+        .map(|line| line.trim().chars().take(300).collect())
+        .collect()
 }
 
 /// The last `lines` lines of a log, for a failed check's cause.
@@ -770,6 +801,10 @@ fn one(
     if let Some(by) = prepared.confinement.by() {
         record.output.insert("confined".into(), json!(by));
     }
+    // And its network: cut, declared by the check, or open because nothing here cuts it.
+    if let Some(network) = prepared.confinement.network(spec.network) {
+        record.output.insert("network".into(), json!(network));
+    }
     // The machine-wide locks it names, held from here to the end of the step. Waiting for
     // one is no part of the command's time, so none of its timeout.
     if !spec.exclusive.is_empty() {
@@ -989,13 +1024,30 @@ fn one(
         (None, Some(signal)) => format!("signal {signal}"),
         _ => "an unknown status".into(),
     };
-    let summary = format!("{} ended with {ended}; see {log_relative}", spec.name);
-    let details = json!({
+    // A check whose network provable cut, and whose log says it reached for one: said in
+    // the summary, since the log's own line names a host and not why it did not answer.
+    let reached = match prepared.confinement.network(spec.network) {
+        Some("cut") => reached_for_a_network(&log_path),
+        _ => vec![],
+    };
+    let summary = if reached.is_empty() {
+        format!("{} ended with {ended}; see {log_relative}", spec.name)
+    } else {
+        format!(
+            "{} ended with {ended}, and its log says it reached for a network, which is cut for a check that \
+             does not declare one (`network = true`): {}; see {log_relative}",
+            spec.name, reached[0]
+        )
+    };
+    let mut details = json!({
         "exit_code": exit_code,
         "signal": signal,
         "log_tail": tail(&log_path, 20),
         "scratch": scratch.display().to_string(),
     });
+    if !reached.is_empty() {
+        details["network_refused"] = json!(reached);
+    }
     finish(
         record,
         State::Failed,
@@ -1135,6 +1187,7 @@ pub fn key_inputs(spec: &Spec, system: &str, consumes: BTreeMap<String, Consumed
         item,
         generates: spec.generates.clone(),
         host: spec.host,
+        network: spec.network,
         runner: RUNNER,
     }
 }
@@ -1680,7 +1733,7 @@ pub fn prepare(
     // its copies; its slot holds its kept tree and caches. It may write nowhere else.
     let mut writable = vec![scratch.to_path_buf()];
     writable.extend(kept.iter().map(|kept| kept.slot.dir.clone()));
-    let confinement = Confinement::of(spec.host, &writable);
+    let confinement = Confinement::of(spec.host, &writable, spec.network);
     Ok(Prepared {
         confinement,
         exclusive: vec![],

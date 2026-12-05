@@ -357,6 +357,7 @@ fn spec(name: &str, program: &str, inputs: &Path) -> Spec {
         always: false,
         generates: None,
         host: false,
+        network: false,
         exclusive: vec![],
     }
 }
@@ -452,7 +453,7 @@ fn a_pass_is_reused_a_failure_runs_again_and_a_changed_input_is_named() {
         .unwrap(),
     )
     .unwrap();
-    assert_eq!(stored_pass["schema"], "provable.pass.v8");
+    assert_eq!(stored_pass["schema"], "provable.pass.v9");
     assert_eq!(stored_pass["key_inputs"]["runner"], crate::check::RUNNER);
     assert_eq!(stored_pass["source"], stored.output["source"]);
     assert!(
@@ -518,6 +519,7 @@ fn a_check_outside_the_store_fails_unkeyed_and_an_unknown_name_is_refused() {
                 always: false,
                 generates: None,
                 host: false,
+                network: false,
                 exclusive: vec![],
             },
             Spec {
@@ -537,6 +539,7 @@ fn a_check_outside_the_store_fails_unkeyed_and_an_unknown_name_is_refused() {
                 always: false,
                 generates: None,
                 host: false,
+                network: false,
                 exclusive: vec![],
             },
         ],
@@ -715,6 +718,7 @@ test "$1" = arg && test "$GREETING" = hi && test -z "$LOCAL_ONLY$buildInputs$TZ$
         always: false,
         generates: None,
         host: false,
+        network: false,
         exclusive: vec![],
     };
     let nix = FakeNix::new(store.path(), vec![checked("greets", "tool", shell("1"))]);
@@ -853,6 +857,7 @@ fn shell_env_exports_the_shell_and_run_reproduces_a_check() {
             always: false,
             generates: None,
             host: false,
+            network: false,
             exclusive: vec![],
         }],
     );
@@ -1513,7 +1518,7 @@ fn the_reference_names_every_option_variable_and_attribute() {
     .into_iter()
     .map(|w| w.trim_start_matches("check.").to_owned())
     .collect();
-    assert_eq!(attributes.len(), 15, "{attributes:?}");
+    assert_eq!(attributes.len(), 16, "{attributes:?}");
     // provable.lib.check accepts exactly those.
     let lib = include_str!("../../../nix/lib.nix");
     let known = &lib[lib.find("known = [").unwrap()..];
@@ -3484,7 +3489,7 @@ fn a_checks_latest_outputs_are_held_and_the_ones_it_lets_go_are_deleted() {
         serde_json::from_slice(&fs::read(state.path().join(format!("verdicts/{key}.json"))).unwrap()).unwrap()
     };
     let pass = stored_pass(&key);
-    assert_eq!(pass["schema"], "provable.pass.v8");
+    assert_eq!(pass["schema"], "provable.pass.v9");
     assert_eq!(pass["key_inputs"]["outputs"], "OUT");
     assert_eq!(pass["outputs"]["path"], made.to_str().unwrap());
     let manifest = fs::read_to_string(state.path().join(pass["outputs"]["manifest"].as_str().unwrap())).unwrap();
@@ -3931,7 +3936,7 @@ fn a_check_consumes_another_checks_outputs_and_runs_again_only_when_they_differ(
     let key = first.outcomes[1].record.key.clone().unwrap();
     let pass: serde_json::Value =
         serde_json::from_slice(&fs::read(state.path().join(format!("verdicts/{key}.json"))).unwrap()).unwrap();
-    assert_eq!(pass["schema"], "provable.pass.v8");
+    assert_eq!(pass["schema"], "provable.pass.v9");
     assert_eq!(pass["key_inputs"]["consumes"]["OBJECTS"]["path"], made["path"]);
 
     let second = check(&nix, &options).unwrap();
@@ -4297,7 +4302,7 @@ fn a_family_is_one_step_for_each_item_and_each_runs_again_only_when_its_item_dif
     let key_a = member.record.key.clone().unwrap();
     let pass: serde_json::Value =
         serde_json::from_slice(&fs::read(state.path().join(format!("verdicts/{key_a}.json"))).unwrap()).unwrap();
-    assert_eq!(pass["schema"], "provable.pass.v8");
+    assert_eq!(pass["schema"], "provable.pass.v9");
     assert_eq!(pass["key_inputs"]["check"], "a_tests.a");
     assert_eq!(pass["key_inputs"]["item"]["manifest"], item["manifest"]);
 
@@ -4917,7 +4922,7 @@ fn generated_content_must_be_what_is_committed_and_update_writes_it() {
     let key = pin.key.clone().unwrap();
     let pass: serde_json::Value =
         serde_json::from_slice(&fs::read(state.path().join(format!("verdicts/{key}.json"))).unwrap()).unwrap();
-    assert_eq!(pass["schema"], "provable.pass.v8");
+    assert_eq!(pass["schema"], "provable.pass.v9");
     assert_eq!(pass["key_inputs"]["generates"], "GENERATED");
 
     // It runs every time, pass or no pass, and says so; the other check is reused.
@@ -5238,13 +5243,117 @@ fn a_check_is_confined_to_its_folders_and_a_host_check_is_not() {
 }
 
 /// The profile allows writes under the given folders and a few devices, denies the rest,
-/// and denies signals to processes outside the sandbox.
+/// and denies signals to processes outside the sandbox. Asked to cut the network, it
+/// denies that too, operation by operation, but for loopback, the check's own folders and
+/// the sockets it is told to keep.
 #[test]
 fn the_sandbox_profile_names_only_the_checks_folders() {
-    let profile = crate::confine::profile(&[PathBuf::from("/scratch/a \"b\""), PathBuf::from("/slot")]);
+    let folders = [PathBuf::from("/scratch/a \"b\""), PathBuf::from("/slot")];
+    let profile = crate::confine::profile(&folders, None);
     assert!(profile.starts_with("(version 1)\n(allow default)\n(deny file-write*)\n"));
     assert!(profile.contains(r#"(subpath "/scratch/a \"b\"") (subpath "/slot") (literal "/dev/null")"#));
     assert!(profile.ends_with("(deny signal)\n(allow signal (target self) (target same-sandbox))\n"));
+    assert!(!profile.contains("network"));
+
+    let cut = crate::confine::profile(&folders, Some(&[PathBuf::from("/run/daemon.socket")]));
+    assert!(cut.starts_with(&profile));
+    assert_eq!(
+        &cut[profile.len()..],
+        "(deny network*)\n(allow network-bind (local ip \"*:*\"))\n\
+         (allow network-inbound (local ip \"localhost:*\"))\n\
+         (allow network-outbound (remote ip \"localhost:*\"))\n\
+         (allow network-bind network-inbound network-outbound (subpath \"/scratch/a \\\"b\\\"\") (subpath \"/slot\"))\n\
+         (allow network-outbound (literal \"/run/daemon.socket\"))\n"
+    );
+    // No rule gives the whole network to a local address: an outbound connection's local
+    // end is unbound, and such a rule lets every one through.
+    assert!(!cut.contains("(allow network* "));
+}
+
+/// A check reaches no network unless it declares one: under provable's profile, a service
+/// of the machine outside its folders does not answer it, while its own loopback does, and
+/// the same command with `network = true` reaches both. The record says which it was, and
+/// the declaration is in the key.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_check_reaches_no_network_unless_it_declares_one() {
+    let store = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    // Outside every temporary folder a sandbox around this test would give the check.
+    let outside = PathBuf::from(format!("/private/tmp/provable_service_{}.sock", std::process::id()));
+    let _ = fs::remove_file(&outside);
+    let src = store.path().join("src");
+    fs::create_dir(&src).unwrap();
+    fs::write(src.join("a.txt"), "one").unwrap();
+    // A service of the machine, as a socket outside the check's folders; and a listener on
+    // loopback, as a test's own server is.
+    let service = std::os::unix::net::UnixListener::bind(&outside);
+    let own = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = own.local_addr().unwrap().port().to_string();
+    // 3: loopback did not answer. Otherwise: whether the service did, said as a tool says it.
+    let tool = script(
+        store.path(),
+        "tool",
+        r#"/usr/bin/nc -z -w 2 127.0.0.1 "$2" || exit 3
+        /usr/bin/nc -w 2 -U "$1" </dev/null || { echo "tool: (6) Could not resolve host: api.example" >&2; exit 6; }"#,
+    );
+    let declared = |network: bool| Spec {
+        network,
+        command: vec![tool.clone(), outside.display().to_string(), port.clone()],
+        realise: vec![],
+        ..spec("unit", &tool, &src)
+    };
+    let nix = FakeNix::new(store.path(), vec![declared(false)]);
+    let options = Options {
+        flake: PathBuf::from("."),
+        state: state.path().into(),
+        only: vec![],
+        cache: no_cache(),
+        interrupted: Default::default(),
+    };
+    let report = check(&nix, &options).unwrap();
+    let record = &report.outcomes[0].record;
+    let said = record.output["network"].as_str().unwrap().to_owned();
+    match (record.output["confined"].as_str().unwrap(), service.is_ok()) {
+        // Provable's own profile: the service is cut off, and loopback answered (not 3).
+        ("provable", true) => {
+            assert_eq!(said, "cut");
+            assert_eq!(record.state, State::Failed, "{record:#?}");
+            let cause = record.cause.as_ref().unwrap();
+            assert_eq!(cause.details["exit_code"], 6, "{record:#?}");
+            // The log names a host; the summary says why it did not answer and what to declare.
+            assert!(
+                cause.summary.contains("reached for a network, which is cut")
+                    && cause.summary.contains("`network = true`")
+                    && cause.summary.contains("Could not resolve host: api.example"),
+                "{}",
+                cause.summary
+            );
+            assert_eq!(
+                cause.details["network_refused"][0],
+                "tool: (6) Could not resolve host: api.example"
+            );
+        }
+        // A sandbox around this test, which provable cannot add to: the record says the
+        // network is not cut by provable, whatever that sandbox allows.
+        _ => assert_eq!(said, "open"),
+    }
+
+    // Declared: the same command reaches both, the record says so, and the key differs.
+    *nix.specs.borrow_mut() = vec![declared(true)];
+    let report = check(&nix, &options).unwrap();
+    let record = &report.outcomes[0].record;
+    assert_eq!(record.output["network"], "declared");
+    if record.output["confined"] == "provable" && service.is_ok() {
+        assert_eq!(record.state, State::Succeeded, "{record:#?}");
+    }
+    let key = |network: bool| {
+        crate::check::key_inputs(&declared(network), "test-system", Default::default(), None)
+            .key(nix.store())
+            .unwrap()
+    };
+    assert_ne!(key(false), key(true));
+    let _ = fs::remove_file(&outside);
 }
 
 /// A run whose checks make or read outputs holds its checkout's lock to its end: a second

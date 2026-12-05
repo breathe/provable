@@ -64,6 +64,9 @@ pub struct Spec {
     /// given the caller's home folder and the system's `PATH`.
     #[serde(default)]
     pub host: bool,
+    /// Whether the check declares that it reaches a network. Without it, where provable
+    /// confines a check, its network is cut but for the machine's own loopback.
+    pub network: bool,
     /// The machine-wide locks the check holds while its command runs, by name.
     #[serde(default)]
     pub exclusive: Vec<String>,
@@ -540,6 +543,7 @@ checks: builtins.attrValues (builtins.mapAttrs (name: check:
     always = check.always or false;
     generates = check.generates or null;
     host = check.host or false;
+    network = check.network or false;
     exclusive = check.exclusive or [ ];
   }) checks)
 "#;

@@ -17,6 +17,7 @@ let
     "always"
     "generates"
     "host"
+    "network"
     "exclusive"
     "timeout"
   ];
