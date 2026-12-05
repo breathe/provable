@@ -12328,7 +12328,8 @@ fn the_holds_decision_is_a_function_of_the_records() {
 /// and that pass is not reused here again.
 #[test]
 fn a_recheck_runs_a_pass_again_and_records_whether_it_held() {
-    use crate::check::{Tally, contradiction, tally};
+    use crate::check::{Tally, observed, tally};
+    use crate::gate::{GateOptions, gate};
     let store = tempfile::tempdir().unwrap();
     let state = tempfile::tempdir().unwrap();
     let elsewhere = tempfile::tempdir().unwrap();
@@ -12412,14 +12413,48 @@ fn a_recheck_runs_a_pass_again_and_records_whether_it_held() {
     assert_eq!(caught.rechecked, Some((tallied(1, 1), tallied(2, 1))));
     assert_eq!(tally(state.path()), tallied(2, 1));
     let store_of = provable_records::DirectoryStore::new(state.path());
-    let contradicted = contradiction(&store_of, &key).unwrap();
-    assert_eq!(
-        (contradicted.pass_run.as_str(), contradicted.by_run.as_str()),
-        (first.run.as_str(), caught.run.as_str())
-    );
-    assert!(state.path().join(&contradicted.step).exists(), "{}", contradicted.step);
+    let seen = observed(&store_of, &key);
+    assert_eq!((seen.runs, seen.failed), (2, 1));
+    assert_eq!(seen.newest_failed.as_deref(), Some(caught.run.as_str()));
 
-    // A contradicted pass is not reused again, asked or not: the check runs, and says why.
+    // The newest run under the key decides, for the gate as for a check. Its newest run
+    // failed: the gate refuses the commit by that check, and says what would mend it.
+    *nix.head.borrow_mut() = Some("c0ffee".into());
+    let target = crate::nix::Target {
+        checks: [("test-system".to_owned(), vec!["unit".to_owned()])].into(),
+        ..Default::default()
+    };
+    nix.targets.borrow_mut().insert("main".into(), target);
+    let gated = || {
+        gate(
+            &nix,
+            &GateOptions {
+                flake: PathBuf::from("."),
+                state: state.path().into(),
+                target: "main".into(),
+                commit: None,
+                cache: Default::default(),
+                cache_root: PathBuf::from("/nonexistent/provable-cache"),
+                wait: Default::default(),
+                wait_poll: Default::default(),
+                publish: true,
+                hints: vec![],
+            },
+        )
+        .unwrap()
+        .admission
+    };
+    let refused = gated();
+    assert!(!refused.admitted);
+    let why = refused.requirements[0].why.clone().unwrap();
+    assert!(
+        why.contains(&format!("its newest run under this key failed (run {})", caught.run))
+            && why.contains("1 of 2 runs since its pass failed")
+            && why.contains("run provable check unit again"),
+        "{why}"
+    );
+
+    // The check runs, asked or not, since its pass is not taken, and says why.
     fs::remove_file(&flag).unwrap();
     let after = run(false);
     let record = &after.outcomes[0].record;
@@ -12432,8 +12467,18 @@ fn a_recheck_runs_a_pass_again_and_records_whether_it_held() {
             .unwrap()
             .contains("was contradicted by run")
     );
-    // Each such run is one more observation of the pass.
+    // That run is one more observation, and the newest: the pass is taken again, by a
+    // check and by the gate, which says what the pass has been seen to do.
     assert_eq!(tally(state.path()), tallied(3, 1));
+    assert_eq!(observed(&store_of, &key).newest_failed, None);
+    assert_eq!(states(&run(false)), [("unit".into(), State::Reused)]);
+    let admitted = gated();
+    assert!(admitted.admitted, "{admitted:#?}");
+    let evidence = admitted.requirements[0].evidence.clone().unwrap();
+    assert!(
+        evidence.ends_with("; of 3 runs under this key since, 1 failed and the newest passed"),
+        "{evidence}"
+    );
 }
 
 /// A target may require a check of a system the gating machine is not. Such a check passes

@@ -274,7 +274,23 @@ pub fn gate(nix: &dyn Nix, options: &GateOptions) -> Result<GateReport, String> 
                             continue;
                         }
                     };
+                    // What this machine saw of the key since its pass: its own state only.
+                    let seen = crate::check::observed(&store, &key.to_string());
                     match find_pass(&records, &key) {
+                        // The newest run under the key decides. A pass whose latest run
+                        // failed is no evidence that the check passes: a fresh run would
+                        // say the same, so refusing costs one run of that check and no more.
+                        Ok(Some(pass)) if seen.newest_failed.is_some() => {
+                            requirement.why = Some(format!(
+                                "its newest run under this key failed (run {}), after it passed in run {}: {} of {} \
+                                 runs since its pass failed; run provable check {} again, and fix what makes it differ",
+                                seen.newest_failed.clone().unwrap_or_default(),
+                                pass.run,
+                                seen.failed,
+                                seen.runs,
+                                spec.name
+                            ));
+                        }
                         Ok(Some(pass)) => {
                             requirement.met = true;
                             if item.is_none() {
@@ -291,6 +307,16 @@ pub fn gate(nix: &dyn Nix, options: &GateOptions) -> Result<GateReport, String> 
                                 ),
                                 _ => format!("{} (run {})", pass_name(&key), pass.run),
                             });
+                            // A debt, said and not a refusal: it has failed under this key,
+                            // and passed since.
+                            if seen.failed > 0
+                                && let Some(evidence) = &mut requirement.evidence
+                            {
+                                evidence.push_str(&format!(
+                                    "; of {} runs under this key since, {} failed and the newest passed",
+                                    seen.runs, seen.failed
+                                ));
+                            }
                         }
                         Ok(None) => {
                             // The gate builds nothing, so inputs that are a derivation's output may

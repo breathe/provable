@@ -491,20 +491,27 @@ still open, and a command that passes only sometimes, which is assumption (A).
   same key, so what it does is not fixed by what its key holds. Only the command's own
   failure counts. A run that was interrupted, timed out or could not start observed
   nothing and records nothing.
-- **A contradicted pass is not reused by `check` again.** The first contradiction of a key
-  is recorded (`contradictions/<key>.json`), and from then on the check runs every time,
-  says why (`its pass from run … was contradicted by run …`), and each run is one more
-  observation. The pass itself stays: records are not deleted. The key changes when the
-  check's inputs do, and the new key starts without one.
+- **The newest run under a key decides.** A pass whose newest run failed is not taken: by
+  `check`, which runs the check and says why (`its pass from run … was contradicted by
+  run …`), or by the gate, which refuses the commit by that check and says what mends it.
+  Once the check passes again under the key, the pass is taken again by both. The pass
+  itself stays: records are not deleted.
+- **Why the newest, and not any.** Refusing on the newest failure costs nothing a fresh
+  run would not cost: the check fails now, for anyone. Refusing for a failure that a
+  later run did not repeat would hold up whoever commits next, often for a change that
+  has nothing to do with the check, and running the check every time from then on would
+  slow every run for good. A check that fails sometimes is instead a debt that is said:
+  the gate's evidence for it reads `of N runs under this key since, M failed and the
+  newest passed`, at every admission that rests on it, until its inputs change. Such
+  debts can be paid together, when someone chooses to.
 - **The count.** A run with `--recheck` ends by saying how many passes it ran again and
   how many failed, for itself and for every run recorded in the state folder. That number
   is what says whether reuse can be trusted here: it is evidence, where the table above is
   argument.
 
-Not built. The gate does not read contradictions, so a commit whose pass was contradicted
-is still admitted by that pass: refusing it would leave such a commit with no way to be
-admitted, and that is a decision not yet made. Contradictions are not shared with other
-machines as passes are. Nothing rechecks unasked: a sample of each run's reused passes,
+Not built. What a machine observed is in its own state folder and is not shared as passes
+are, so a gate elsewhere does not know of it. A target cannot yet refuse a check that
+failed more often than it allows. Nothing rechecks unasked: a sample of each run's reused passes,
 within a budget of time, would make the count grow without anyone asking. 
 A check with outputs that passes again is also asked whether it made the same outputs.
 When it did not, the recheck says so (`outputs_agreed: false`, and the count names how
@@ -521,7 +528,7 @@ against the same cases; a change to one is a change to the other.
 
 | File | The decision, and the code's | What is proved |
 |---|---|---|
-| [admission.lean](../proofs/admission.lean) | A commit is admitted when every requirement is met (`gate::admits`, over the requirements an admission record lists, a lock that contradicts another among them). | An admitted commit meets each requirement. A refusal names a requirement that is not met. Evidence that only grows (records are create-only) never turns an admission into a refusal, unless a lock is written against it. With reuse and honest records: each check an admitted commit requires would pass if run now. |
+| [admission.lean](../proofs/admission.lean) | A commit is admitted when every requirement is met (`gate::admits`, over the requirements an admission record lists, a lock that contradicts another among them). A check is met by a pass under its key whose newest run since, if any, did not fail. | An admitted commit meets each requirement. A refusal names a requirement that is not met. Passes and builds that are only added never turn an admission into a refusal; the two records that can are a lock written against the commit and a run of a required check that failed after its pass. With reuse and honest records: each check an admitted commit requires would pass if run now. |
 | [channel.lean](../proofs/channel.lean) | A good offer is taken when what is named is an ancestor of it; otherwise what is named stays. Good is "admitted" for the gate that moves a channel and "signed by a pinned key" for a follower. | Whatever is offered, in any order, by whoever can write the ref: what is named never goes back, and was offered good. A follower that starts with nothing follows only admitted commits, if the pinned key signs only those. |
 | [hold.lean](../proofs/hold.lean) | A token releases a hold when it is live, not revoked, for this deployment, within its kind's limit, signed by a pinned key, and of this id and path (an approval) or of the scope the command judged the plan within, confirmed (a blessing) (`hold::judged`, then the signature). | A release is by a pinned key. A deployment that pins none is never released. An approval is of one id and path. A blessing needs the command's word and a confirmation. A revocation voids everything issued up to its second. Nothing releases past its kind's limit, whatever expiry was signed. |
 

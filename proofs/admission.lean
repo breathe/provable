@@ -34,7 +34,8 @@ inductive Required (Key Path Lock : Type) where
 
 /-- What the gate looks up. -/
 structure Evidence (Key Path Lock : Type) where
-  /-- A pass is recorded under the key. -/
+  /-- A pass is recorded under the key, and the newest run under the key since, if the
+  check was run again, did not fail. -/
   passes : Key → Bool
   /-- The binary cache holds the path, signed by a key the flake pins. -/
   holds : Path → Bool
@@ -66,9 +67,10 @@ theorem a_refusal_names_what_is_unmet (evidence : Evidence Key Path Lock)
     ∃ requirement, requirement ∈ required ∧ evidence.meets requirement = false := by
   simpa [Evidence.admits] using refused
 
-/-- Records are written create-only, so evidence only grows: passes and held builds are
-added and none is taken away. Then a commit that was admitted is admitted by every later
-judgement, as long as no lock was written against it. -/
+/-- Records are written create-only, so passes and held builds are added and none is taken
+away. A commit that was admitted is then admitted by every later judgement, as long as no
+lock was written against it and no check it requires was run again and failed: those are
+the two things a later record can take from an admission, and the hypotheses say so. -/
 theorem more_evidence_never_refuses (earlier later : Evidence Key Path Lock)
     (passes : ∀ key, earlier.passes key = true → later.passes key = true)
     (holds : ∀ path, earlier.holds path = true → later.holds path = true)

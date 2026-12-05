@@ -161,34 +161,39 @@ impl Schema for Recheck {
     const SCHEMA: &'static str = "provable.recheck.v1";
 }
 
-/// The first run that failed under a key a pass is stored under:
-/// `contradictions/<key>.json`. `provable check` does not reuse that pass again.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, serde::Deserialize)]
-pub struct Contradiction {
-    pub key: String,
-    pub check: String,
-    pub pass_run: String,
-    /// The run that failed, and its step record.
-    pub by_run: String,
-    pub step: String,
+/// What has been observed of a key since its pass: each run of the check under it again.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Observed {
+    /// How many times it ran again, and how many of those its command failed.
+    pub runs: usize,
+    pub failed: usize,
+    /// The newest of those runs, when its command failed: the freshest evidence says the
+    /// check does not pass under this key, so its pass is not taken until it passes again.
+    pub newest_failed: Option<String>,
 }
 
-impl Schema for Contradiction {
-    const SCHEMA: &'static str = "provable.contradiction.v1";
-}
-
-fn contradiction_name(key: &str) -> Result<Name, String> {
-    Name::new(format!("contradictions/{key}.json")).map_err(|e| e.to_string())
-}
-
-/// The contradiction recorded for `key`, if any; one that cannot be read is none.
-pub fn contradiction(store: &DirectoryStore, key: &impl std::fmt::Display) -> Option<Contradiction> {
-    let name = contradiction_name(&key.to_string()).ok()?;
-    provable_records::read(store, &name).ok().flatten()
+/// What `rechecks/<key>/` holds, read in the order the runs began. A record that cannot be
+/// read is not counted.
+pub fn observed(store: &dyn Store, key: &str) -> Observed {
+    let mut seen = Observed::default();
+    let Ok(prefix) = Name::new(format!("rechecks/{key}")) else {
+        return seen;
+    };
+    let mut names = store.list(&prefix).unwrap_or_default();
+    names.sort();
+    for name in names {
+        let Ok(Some(recheck)) = provable_records::read::<Recheck>(store, &name) else {
+            continue;
+        };
+        seen.runs += 1;
+        seen.failed += usize::from(!recheck.agreed);
+        seen.newest_failed = (!recheck.agreed).then_some(recheck.run);
+    }
+    seen
 }
 
 /// Record what a step that ran a pass again observed, and when its command failed, say so
-/// in its cause and record the contradiction. A step that reused or had no pass is left.
+/// in its cause. A step that reused or had no pass is left.
 fn rechecked(store: &DirectoryStore, run: &str, record: &mut StepRecord, now: &mut Tally) -> Result<(), String> {
     let reuse = record.output.get("reuse").cloned().unwrap_or_default();
     if !matches!(reuse["outcome"].as_str(), Some("recheck" | "contradicted")) {
@@ -226,22 +231,10 @@ fn rechecked(store: &DirectoryStore, run: &str, record: &mut StepRecord, now: &m
         if let Some(cause) = &mut record.cause {
             cause.summary = format!(
                 "{} passed in run {pass_run} and failed now under the same key, so what it does is not fixed by what \
-                 its key holds; its pass is not reused again here. {}",
+                 its key holds; its pass is not taken again until it passes under this key. {}",
                 record.step, cause.summary
             );
             cause.details["contradicts"] = json!({ "pass_run": pass_run, "key": key });
-        }
-        // The first contradiction of a key is the record; later ones are in `rechecks/`.
-        if contradiction(store, &key).is_none() {
-            let first = Contradiction {
-                key: key.clone(),
-                check: record.step.clone(),
-                pass_run,
-                by_run: run.into(),
-                step: format!("runs/{run}/steps/{:02}_{}.json", record.position, record.step),
-            };
-            let name = contradiction_name(&key)?;
-            provable_records::create(store, &name, &first).map_err(|e| format!("{name}: {e}"))?;
         }
     }
     Ok(())
@@ -816,11 +809,15 @@ fn one(
     let mut remake: Option<(String, Outputs)> = None;
     // A check that runs every time reads what its key does not hold, so its pass is never
     // taken for it here; the gate, which runs nothing, still reads it.
-    // Nor is a pass taken when the run was asked to run it again, or when a later run under
-    // the same key failed: such a pass says what happened once.
+    // Nor is a pass taken when the run was asked to run it again, or when the newest run
+    // under the same key failed.
     let earlier_run = found.as_ref().map(|found| found.run.clone());
     let earlier_outputs = found.as_ref().and_then(|found| found.outputs.clone());
-    let contradicted = earlier_run.as_ref().and_then(|_| contradiction(store, &key));
+    // The newest observation of the key decides: a pass whose latest run failed is not
+    // taken, and one that has passed since is.
+    let contradicted = earlier_run
+        .as_ref()
+        .and_then(|_| observed(store, &key.to_string()).newest_failed);
     let again = !spec.always && earlier_run.is_some() && (recheck || contradicted.is_some());
     if let Some(found) = found.filter(|_| !spec.always && !again) {
         let pass = pass_name(&key).to_string();
@@ -905,7 +902,7 @@ fn one(
                 Some(by) => Reuse::Contradicted {
                     pass,
                     run,
-                    by: by.by_run.clone(),
+                    by: by.clone(),
                 },
                 None => Reuse::Recheck { pass, run },
             }
