@@ -62,6 +62,8 @@ pkgs.writeShellScriptBin "provable-follow-${name}" ''
         pkgs.coreutils
         pkgs.flock
         pkgs.gitMinimal
+        # What a vault keeps (a cache's credentials) is asked for with curl.
+        pkgs.curl
         pkgs.jq
         # Git checks a commit's SSH signature with ssh-keygen.
         pkgs.openssh

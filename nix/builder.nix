@@ -42,6 +42,8 @@ pkgs.writeShellScriptBin "provable-build-${name}" ''
       pkgs.coreutils
       pkgs.flock
       pkgs.gitMinimal
+      # What is shared in an object store, and what a vault keeps, is asked for with curl.
+      pkgs.curl
       pkgs.jq
       # Git checks a commit's SSH signature with ssh-keygen.
       pkgs.openssh

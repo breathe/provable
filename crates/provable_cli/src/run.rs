@@ -73,12 +73,10 @@ pub fn prepare_run(nix: &dyn Nix, options: &RunOptions) -> Result<Prepared, Stri
     if command.is_empty() {
         return Err(format!("check {:?} has no command", spec.name));
     }
-    let stamp: String = provable_steps::timestamp(SystemTime::now())
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric())
-        .collect();
+    // A run's id, which no two runs of one process share: two runs within one second were
+    // given one folder, and the second removed what it had just been given.
     let scratch = crate::scratch::temporary()
-        .join(format!("provable-run-{stamp}-{}", std::process::id()))
+        .join(format!("provable-run-{}", crate::check::run_id(SystemTime::now())))
         .join(&spec.name);
     let flake = options.flake.canonicalize().unwrap_or_else(|_| options.flake.clone());
     // The scratch folder is kept for looking at, one per check: the one the last run of
