@@ -34,8 +34,8 @@ use provable_records::{DirectoryStore, Name, Schema, Store};
 use provable_steps::{ActsAs, Cause, Kind, Process, State, StepRecord, timestamp};
 use provable_supervise::{Limits, Reason, Supervision};
 use provable_verdict::{
-    Consumed, Item, KeyInputs, Manifest, Outputs, Pass, Reuse, Source, compare, explain, find_pass, pass_name,
-    read_manifest, record_manifest, record_pass,
+    Consumed, Item, KeyInputs, Manifest, Outputs, Pass, Remade, Reuse, Source, compare, explain, find_pass, pass_name,
+    read_manifest, record_manifest, record_pass, record_remade,
 };
 use serde::Serialize;
 use serde_json::json;
@@ -133,6 +133,8 @@ impl Report {
 pub struct Tally {
     pub rechecked: usize,
     pub contradicted: usize,
+    /// How many passed again and made outputs that are not the pass's.
+    pub outputs_differed: usize,
 }
 
 /// A pass run again: `rechecks/<key>/<run>.json`. Reuse claims that a check with a pass
@@ -149,6 +151,10 @@ pub struct Recheck {
     /// Whether it ended as the pass says. `false` only when the command itself failed: a
     /// run that was interrupted, timed out or could not start observed nothing.
     pub agreed: bool,
+    /// For a check with outputs that passed again: whether it made the outputs the pass
+    /// names, byte for byte. The pass's are kept either way.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outputs_agreed: Option<bool>,
 }
 
 impl Schema for Recheck {
@@ -196,6 +202,11 @@ fn rechecked(store: &DirectoryStore, run: &str, record: &mut StepRecord, now: &m
         return Ok(());
     }
     now.rechecked += 1;
+    let outputs_agreed = match record.output.get("outputs") {
+        Some(outputs) if !failed => Some(outputs.get("made_again").is_none()),
+        _ => None,
+    };
+    now.outputs_differed += usize::from(outputs_agreed == Some(false));
     let observed = Recheck {
         key: key.clone(),
         check: record.step.clone(),
@@ -203,6 +214,7 @@ fn rechecked(store: &DirectoryStore, run: &str, record: &mut StepRecord, now: &m
         run: run.into(),
         state: format!("{:?}", record.state),
         agreed: !failed,
+        outputs_agreed,
     };
     record
         .output
@@ -250,6 +262,7 @@ pub fn tally(state: &Path) -> Tally {
             if let Some(recheck) = read {
                 all.rechecked += 1;
                 all.contradicted += usize::from(!recheck.agreed);
+                all.outputs_differed += usize::from(recheck.outputs_agreed == Some(false));
             }
         }
     }
@@ -806,6 +819,7 @@ fn one(
     // Nor is a pass taken when the run was asked to run it again, or when a later run under
     // the same key failed: such a pass says what happened once.
     let earlier_run = found.as_ref().map(|found| found.run.clone());
+    let earlier_outputs = found.as_ref().and_then(|found| found.outputs.clone());
     let contradicted = earlier_run.as_ref().and_then(|_| contradiction(store, &key));
     let again = !spec.always && earlier_run.is_some() && (recheck || contradicted.is_some());
     if let Some(found) = found.filter(|_| !spec.always && !again) {
@@ -1116,9 +1130,46 @@ fn one(
             None => None,
             Some(folder) => {
                 let root = outputs_root;
-                match phases.time("outputs", || store_outputs(nix, store, &spec.name, folder, root)) {
-                    Ok((outputs, released)) => {
+                // A run that only tries a pass again leaves the pass's outputs as they are.
+                let keep = earlier_outputs.as_ref().filter(|_| again);
+                match phases.time("outputs", || store_outputs(nix, store, &spec.name, folder, root, keep)) {
+                    Ok((outputs, released, set_aside)) => {
                         let mut held = outputs_held(&outputs, root, released);
+                        let pass = pass_name(&key).to_string();
+                        match (&set_aside, &earlier_outputs) {
+                            // Made again and not the same: the pass's are kept, and the
+                            // record says what the run made instead.
+                            (Some(made), _) => held["made_again"] = differs(store, &pass, &outputs, made),
+                            // Made under a key whose pass names others, which are gone or
+                            // which this check replaces every run: what the pass's outputs
+                            // are from now on is recorded, since the pass itself is not
+                            // rewritten.
+                            (None, Some(earlier)) if earlier.path != outputs.path => {
+                                let remade = Remade {
+                                    key: key.clone(),
+                                    run: run.into(),
+                                    at: timestamp(SystemTime::now()),
+                                    outputs: outputs.clone(),
+                                };
+                                match record_remade(store, &remade) {
+                                    Ok(name) => {
+                                        held["remade"] = json!({ "record": name.to_string(), "earlier": earlier.path })
+                                    }
+                                    Err(error) => {
+                                        let summary = format!(
+                                            "{} passed but its outputs, which are not the ones its pass names, could not be recorded: {error}",
+                                            spec.name
+                                        );
+                                        return finish(
+                                            record,
+                                            State::Failed,
+                                            cause("pass_not_stored", summary, json!({}), vec![]),
+                                        );
+                                    }
+                                }
+                            }
+                            _ => {}
+                        }
                         // Outputs count toward the cache budget with the slots, and go
                         // first: other checks' least recently used, never these.
                         let over = (crate::cache::held(cache) + roots::outputs_bytes(&cache.root))
@@ -1439,7 +1490,8 @@ fn store_outputs(
     name: &str,
     folder: &Path,
     root: &Path,
-) -> Result<(Outputs, Option<Released>), Refused> {
+    keep: Option<&Outputs>,
+) -> Result<(Outputs, Option<Released>, Option<Outputs>), Refused> {
     let shown = folder.display().to_string();
     if !fs::symlink_metadata(folder).is_ok_and(|meta| meta.is_dir()) {
         return Err(Refused {
@@ -1455,6 +1507,24 @@ fn store_outputs(
             summary: format!("{name} passed but its outputs could not be added to the Nix store"),
             details: json!({ "error": error, "outputs": shown }),
         })?;
+    let unreadable = |path: &str, error: String| Refused {
+        code: "outputs_unreadable",
+        summary: format!("{name} passed but the manifest of its outputs could not be stored: {error}"),
+        details: json!({ "outputs": path }),
+    };
+    // Outputs to keep that the store still has, and that these are not: they stay held, and
+    // what was made now is named and left for the store to collect.
+    if let Some(kept) = keep.filter(|kept| kept.path != path && Path::new(&kept.path).exists()) {
+        let manifest = Manifest::of(Path::new(&path))
+            .map_err(|error| error.to_string())
+            .and_then(|manifest| record_manifest(store, &manifest).map_err(|error| error.to_string()))
+            .map_err(|error| unreadable(&path, error))?;
+        let made = Outputs {
+            path,
+            manifest: manifest.to_string(),
+        };
+        return Ok((kept.clone(), None, Some(made)));
+    }
     let released = hold_outputs(nix, root, &path).map_err(|error| {
         let error = match error {
             OutputsError::Gone => "the store no longer has them".into(),
@@ -1474,7 +1544,7 @@ fn store_outputs(
         path,
         manifest: manifest.to_string(),
     };
-    Ok((outputs, released))
+    Ok((outputs, released, None))
 }
 
 /// How outputs made now differ from the ones `pass` names: the earlier store path, and the

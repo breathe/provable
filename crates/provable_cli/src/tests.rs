@@ -3615,6 +3615,63 @@ fn a_checks_latest_outputs_are_held_and_the_ones_it_lets_go_are_deleted() {
     assert_eq!(stored_pass(&stamp_key)["outputs"]["path"], stamped.to_str().unwrap());
     assert_eq!(fs::read_link(stamp_root.join("outputs")).unwrap(), path(&remade, 1));
 
+    // The pass is not rewritten, so what its outputs are from now on is recorded beside
+    // it. A later run reuses the pass with the outputs made again, which the store has:
+    // a pass whose first outputs are gone is not left naming them for good.
+    let now_named = path(&remade, 1);
+    assert_eq!(outputs(&remade, 1)["remade"]["earlier"], stamped.to_str().unwrap());
+    assert_eq!(
+        outputs(&remade, 1)["remade"]["record"],
+        format!("remade/{stamp_key}/{}.json", remade.run).as_str()
+    );
+    let after = check(&nix, &options).unwrap();
+    assert_eq!(
+        states(&after),
+        [("same".into(), State::Reused), ("stamp".into(), State::Reused)],
+        "{after:#?}"
+    );
+    assert_eq!(path(&after, 1), now_named);
+    assert!(outputs(&after, 1).get("held").is_none() && now_named.exists());
+
+    // A recheck tries a pass again and leaves its outputs as they are: a check whose
+    // outputs do not repeat passes again, what it made instead is named, and the count
+    // says so. The outputs the pass names are still held.
+    let again = check(
+        &nix,
+        &Options {
+            only: vec![],
+            cache: options.cache.clone(),
+            flake: options.flake.clone(),
+            state: options.state.clone(),
+            interrupted: Default::default(),
+            recheck: true,
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        states(&again),
+        [("same".into(), State::Succeeded), ("stamp".into(), State::Succeeded)],
+        "{again:#?}"
+    );
+    assert!(outputs(&again, 0).get("made_again").is_none());
+    assert_eq!(again.outcomes[0].record.output["recheck"]["agreed"], true);
+    assert_eq!(path(&again, 1), now_named);
+    let instead = outputs(&again, 1)["made_again"].clone();
+    assert_eq!(instead["path"], now_named.to_str().unwrap());
+    assert_eq!(
+        instead["files"]["changed"],
+        serde_json::json!(["where.txt"]),
+        "{instead}"
+    );
+    assert_eq!(fs::read_link(stamp_root.join("outputs")).unwrap(), now_named);
+    assert!(now_named.join("where.txt").exists());
+    let (this_run, _) = again.rechecked.unwrap();
+    assert_eq!(
+        (this_run.rechecked, this_run.contradicted, this_run.outputs_differed),
+        (2, 0, 1)
+    );
+    assert_eq!(path(&check(&nix, &options).unwrap(), 1), now_named);
+
     // A check holds its latest outputs only: when it makes others, the ones it held are
     // let go and deleted at once, named by the step.
     let other = store.path().join("src2");
@@ -12205,6 +12262,7 @@ fn a_recheck_runs_a_pass_again_and_records_whether_it_held() {
     let tallied = |rechecked, contradicted| Tally {
         rechecked,
         contradicted,
+        outputs_differed: 0,
     };
     // A first run has no pass to recheck, asked or not.
     let first = run(true);

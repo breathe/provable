@@ -259,7 +259,48 @@ pub fn find_pass(store: &dyn Store, key: &Key) -> Result<Option<Pass>, provable_
             expected: Pass::SCHEMA,
             found: Some(format!("a pass for key {} stored under {name}", pass.key)),
         }),
-        other => Ok(other),
+        Some(mut pass) => {
+            // Outputs made again under the key stand for the ones the pass names.
+            if pass.outputs.is_some()
+                && let Some(remade) = newest_remade(store, key)?
+            {
+                pass.outputs = Some(remade.outputs);
+            }
+            Ok(Some(pass))
+        }
+        None => Ok(None),
+    }
+}
+
+/// Outputs a check made again under a key that already holds a pass, when they are not the
+/// ones the pass names: the store no longer had those, or the check runs every time, and
+/// what it makes does not repeat byte for byte. A pass is never rewritten, so this says
+/// what its outputs are from that run on: `remade/<key>/<run>.json`, the newest counts.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Remade {
+    pub key: Key,
+    pub run: String,
+    pub at: String,
+    pub outputs: Outputs,
+}
+
+impl Schema for Remade {
+    const SCHEMA: &'static str = "provable.remade.v1";
+}
+
+/// Record `remade`; its name.
+pub fn record_remade(store: &dyn Store, remade: &Remade) -> Result<Name, provable_records::Error> {
+    let name = Name::new(format!("remade/{}/{}.json", remade.key, remade.run)).expect("a key and a run id");
+    provable_records::create(store, &name, remade)?;
+    Ok(name)
+}
+
+/// The newest outputs made again under `key`, if any: run ids sort by when they began.
+fn newest_remade(store: &dyn Store, key: &Key) -> Result<Option<Remade>, provable_records::Error> {
+    let prefix = Name::new(format!("remade/{key}")).expect("a key is lower-case hex");
+    match store.list(&prefix)?.into_iter().max() {
+        Some(name) => provable_records::read(store, &name),
+        None => Ok(None),
     }
 }
 

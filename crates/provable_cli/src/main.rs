@@ -905,8 +905,13 @@ fn print(report: &Report, command: &str, what: &str) {
     // Reuse claims a check with a pass would pass again: how often that was tried, and held.
     if let Some((now, ever)) = &report.rechecked {
         println!(
-            "rechecked: {} of this run's checks had a pass and ran again, {} failed under the same key; in this state folder so far, {} of {}",
-            now.rechecked, now.contradicted, ever.contradicted, ever.rechecked
+            "rechecked: {} of this run's checks had a pass and ran again, {} failed under the same key, {} passed and made other outputs; in this state folder so far, {} failed and {} made other outputs of {}",
+            now.rechecked,
+            now.contradicted,
+            now.outputs_differed,
+            ever.contradicted,
+            ever.outputs_differed,
+            ever.rechecked
         );
     }
     println!("records: {}", report.run_dir.display());

@@ -505,9 +505,12 @@ Not built. The gate does not read contradictions, so a commit whose pass was con
 is still admitted by that pass: refusing it would leave such a commit with no way to be
 admitted, and that is a decision not yet made. Contradictions are not shared with other
 machines as passes are. Nothing rechecks unasked: a sample of each run's reused passes,
-within a budget of time, would make the count grow without anyone asking. And a check's
-outputs made again are not compared with the pass's, though a build that does not repeat
-is the same kind of fact.
+within a budget of time, would make the count grow without anyone asking. 
+A check with outputs that passes again is also asked whether it made the same outputs.
+When it did not, the recheck says so (`outputs_agreed: false`, and the count names how
+many), and the pass's outputs stay as they were: a recheck observes and changes nothing a
+commit offers. That a build does not repeat is not a contradiction of its pass; it is the
+limit of assumption (B) for what is built, measured.
 
 ### What the decisions are stated to do
 
@@ -862,9 +865,18 @@ Before this was built the rule held, but its unit was too coarse: `lib.cargo` ga
   on the command line. It then says so (`ran: the outputs of its pass are needed and are
   no longer in the store`). This is decided from records before any step runs. A
   consumer that runs and finds outputs missing all the same fails (`consumed_gone`).
-- The pass under a key is created once. When outputs made again have another store path,
-  the step holds what it made and records how they differ from the pass's, file by file
-  from the two manifests (`output.outputs.differs_from_pass`); the pass is kept.
+- The pass under a key is created once. When outputs made again have another store path
+  (a build that does not repeat byte for byte), the step holds what it made and records
+  how they differ from the pass's, file by file from the two manifests
+  (`output.outputs.differs_from_pass`). The pass is kept, and what its outputs are from
+  that run on is recorded beside it (`remade/<key>/<run>.json`; the newest counts): every
+  reader of the pass, the gate among them, then finds outputs the store has. Without that
+  record such a pass named a path that was gone for good, and no run could mend it
+  (time-to-explain case 23). A check that consumes the outputs is keyed by their path, so
+  it runs again: it had consumed other bytes.
+- A run that only tries a pass again (`--recheck`, or a contradicted pass) does not
+  replace the pass's outputs while the store has them: what it made instead is named in
+  the step (`output.outputs.made_again`) and left for the store to collect.
 - `provable run` gives the command the same empty folder and adds nothing to the store.
 
 Measured on Nix 2.35: `nix store delete` refused a path a root held, naming the root;
