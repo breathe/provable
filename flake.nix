@@ -147,12 +147,21 @@
       };
 
       # What a commit of provable must meet before it lands: its checks passed on the Mac,
-      # where it is gated, and the provable command built for the Mac and for Linux. The
-      # gating machine builds its own system's; the other system's is built by a machine of
-      # that system when the gate asks (`provable admit --wait`).
+      # where it is gated, and on Linux, and the provable command built for both. The
+      # gating machine checks and builds its own system's; the other system's is checked and
+      # built by a machine of that system when the gate asks (`provable admit --wait`).
 
       provable.targets.main = {
         checks.aarch64-darwin = [
+          "fmt"
+          "clippy"
+          "compile"
+          "tests"
+          "proofs"
+        ];
+        # And on Linux, where a machine of that system runs them when the gate asks and
+        # shares its passes: a change is run on each kind of machine before any follows it.
+        checks.x86_64-linux = [
           "fmt"
           "clippy"
           "compile"
