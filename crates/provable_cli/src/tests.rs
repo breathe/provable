@@ -26,6 +26,11 @@ struct FakeNix {
     /// A path that reaches the fake binary cache once it has been asked this many more
     /// times: a build another machine finishes while a gate waits.
     arrives: std::cell::Cell<Option<(usize, String)>>,
+    /// The system this machine is.
+    system: RefCell<String>,
+    /// After that many more evaluations of a commit's checks, what another machine shared
+    /// (the first folder) is in this machine's cache (the second).
+    shares: std::cell::Cell<Option<(usize, PathBuf, PathBuf)>>,
     /// What the flake at a commit gives, for a channel with a source.
     outputs: RefCell<crate::nix::Outputs>,
     head: RefCell<Option<String>>,
@@ -63,6 +68,8 @@ impl FakeNix {
             targets: Default::default(),
             outputs: Default::default(),
             arrives: Default::default(),
+            system: RefCell::new("test-system".into()),
+            shares: Default::default(),
             head: Default::default(),
             dirty: Default::default(),
             homes: Default::default(),
@@ -86,7 +93,7 @@ impl Nix for FakeNix {
         &self.store
     }
     fn system(&self) -> Result<String, String> {
-        Ok("test-system".into())
+        Ok(self.system.borrow().clone())
     }
     fn checks(&self, _: &Path, _: &str) -> Result<Vec<Spec>, String> {
         Ok(self.specs.borrow().clone())
@@ -140,6 +147,13 @@ impl Nix for FakeNix {
     }
     fn checks_at(&self, reference: &str, _: &str) -> Result<Vec<Spec>, String> {
         self.evaluated_at.borrow_mut().push(reference.to_owned());
+        match self.shares.take() {
+            None => {}
+            Some((0, from, to)) => {
+                run_in(&from, "cp", &["-R", ".", to.to_str().unwrap()]);
+            }
+            Some((evaluations, from, to)) => self.shares.set(Some((evaluations - 1, from, to))),
+        }
         Ok(self.specs.borrow().clone())
     }
     fn targets(&self, reference: &str) -> Result<std::collections::BTreeMap<String, crate::nix::Target>, String> {
@@ -2117,6 +2131,7 @@ fn the_gate_admits_a_commit_on_evidence_alone() {
         cache_root: PathBuf::from("/nonexistent/provable-cache"),
         wait: Default::default(),
         wait_poll: Default::default(),
+        publish: true,
         hints: vec![],
     };
     let why = |report: &crate::gate::GateReport, name: &str| {
@@ -2482,6 +2497,7 @@ fn the_binary_cache_is_reached_as_named_authorities() {
                 cache_root: PathBuf::from("/nonexistent/provable-cache"),
                 wait: Default::default(),
                 wait_poll: Default::default(),
+                publish: true,
                 hints: vec![],
             },
         )
@@ -2590,6 +2606,7 @@ fn the_binary_cache_is_reached_as_named_authorities() {
             cache_root: PathBuf::from("/nonexistent/provable-cache"),
             wait: Default::default(),
             wait_poll: Default::default(),
+            publish: true,
             hints: vec![],
         },
     )
@@ -2719,6 +2736,7 @@ fn real_nix_gate_admits_a_commit_from_work_done_before_it() {
         cache_root: PathBuf::from("/nonexistent/provable-cache"),
         wait: Default::default(),
         wait_poll: Default::default(),
+        publish: true,
         hints: vec![],
     };
     let admitted = gate(&NixCli, &options).unwrap();
@@ -3043,6 +3061,7 @@ fn a_binary_cache_given_for_a_run_stands_over_the_flakes() {
         cache_root: PathBuf::from("/nonexistent/provable-cache"),
         wait: Default::default(),
         wait_poll: Default::default(),
+        publish: true,
         hints: vec![],
     };
     let refused = gate(&nix, &judged).unwrap();
@@ -3308,6 +3327,7 @@ fn real_nix_a_project_from_the_template_is_checked_and_admitted() {
             cache_root: PathBuf::from("/nonexistent/provable-cache"),
             wait: Default::default(),
             wait_poll: Default::default(),
+            publish: true,
             hints: vec![],
         },
     )
@@ -4083,6 +4103,7 @@ fn a_check_consumes_another_checks_outputs_and_runs_again_only_when_they_differ(
         cache_root: PathBuf::from("/nonexistent/provable-cache"),
         wait: Default::default(),
         wait_poll: Default::default(),
+        publish: true,
         hints: vec![],
     };
     let realised = nix.realised.borrow().len();
@@ -4482,6 +4503,7 @@ fn a_family_is_one_step_for_each_item_and_each_runs_again_only_when_its_item_dif
         cache_root: PathBuf::from("/nonexistent/provable-cache"),
         wait: Default::default(),
         wait_poll: Default::default(),
+        publish: true,
         hints: vec![],
     };
     let realised = nix.realised.borrow().len();
@@ -5066,6 +5088,7 @@ fn generated_content_must_be_what_is_committed_and_update_writes_it() {
         cache_root: PathBuf::from("/nonexistent/provable-cache"),
         wait: Default::default(),
         wait_poll: Default::default(),
+        publish: true,
         hints: vec![],
     };
     assert!(gate(&nix, &gate_options).unwrap().admission.admitted);
@@ -5698,6 +5721,7 @@ fn an_admitted_commit_moves_the_targets_channel_forward() {
                 cache_root: cache.path().into(),
                 wait: Default::default(),
                 wait_poll: Default::default(),
+                publish: true,
                 hints: vec![],
             },
         )
@@ -5895,6 +5919,7 @@ fn a_channel_offers_a_build_entry_the_target_requires() {
                 cache_root: cache.path().into(),
                 wait: Default::default(),
                 wait_poll: Default::default(),
+                publish: true,
                 hints: vec![],
             },
         )
@@ -5999,6 +6024,7 @@ fn a_channel_offers_another_systems_build_entry_from_the_cache() {
                 cache_root: cache.path().into(),
                 wait: Default::default(),
                 wait_poll: Default::default(),
+                publish: true,
                 hints: vec![],
             },
         )
@@ -6144,6 +6170,7 @@ fn the_gate_pushes_the_channel_to_its_remote_before_moving_it() {
                 cache_root: cache.path().into(),
                 wait: Default::default(),
                 wait_poll: Default::default(),
+                publish: true,
                 hints: vec![],
             },
         )
@@ -6268,6 +6295,7 @@ fn the_gate_signs_the_channel_with_one_of_the_targets_keys() {
                 cache_root: cache.path().into(),
                 wait: Default::default(),
                 wait_poll: Default::default(),
+                publish: true,
                 hints: vec![],
             },
         )
@@ -6278,6 +6306,37 @@ fn the_gate_signs_the_channel_with_one_of_the_targets_keys() {
             .trim()
             .to_owned()
     };
+
+    // A machine that only makes its system's part of the evidence judges and publishes
+    // nothing: the commit is admitted, and no channel names it.
+    nix.targets.borrow_mut().insert("main".into(), target(&[]));
+    let judged = gate(
+        &nix,
+        &GateOptions {
+            flake: repo.path().into(),
+            state: state.path().into(),
+            target: "main".into(),
+            commit: Some(ids[0].clone()),
+            cache: Default::default(),
+            cache_root: cache.path().into(),
+            wait: Default::default(),
+            wait_poll: Default::default(),
+            publish: false,
+            hints: vec![],
+        },
+    )
+    .unwrap();
+    assert!(judged.admission.admitted && judged.channel.is_none(), "{judged:#?}");
+    assert!(
+        !std::process::Command::new("git")
+            .arg("-C")
+            .arg(repo.path())
+            .args(["rev-parse", "--verify", "--quiet", "refs/provable/channel/main"])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
 
     // Published without a key, as before: no signature.
     let report = gated(&[], None);
@@ -6411,6 +6470,7 @@ fn a_channel_moves_to_a_post_quantum_key_a_step_at_a_time() {
                 cache_root: cache.path().into(),
                 wait: Default::default(),
                 wait_poll: Default::default(),
+                publish: true,
                 hints: vec![],
             },
         )
@@ -6614,6 +6674,7 @@ fn a_channel_is_co_signed_by_a_post_quantum_key_the_hardware_holds() {
                 cache_root: cache.path().into(),
                 wait: Default::default(),
                 wait_poll: Default::default(),
+                publish: true,
                 hints: vec![],
             },
         )
@@ -6735,6 +6796,7 @@ fn a_channel_is_co_signed_by_a_post_quantum_key_the_hardware_holds() {
             cache_root: cache.path().into(),
             wait: Default::default(),
             wait_poll: Default::default(),
+            publish: true,
             hints: vec![],
         },
     )
@@ -7036,6 +7098,7 @@ fn the_gate_asks_for_and_waits_for_another_systems_builds() {
                 cache_root: cache.path().into(),
                 wait: std::time::Duration::from_millis(wait),
                 wait_poll: std::time::Duration::from_millis(10),
+                publish: true,
                 hints: vec![],
             },
         )
@@ -7139,7 +7202,7 @@ fn real_nix_a_builder_builds_what_a_signed_request_asks_for() {
     run_in(elsewhere.path(), "git", &["init", "-q", "--bare", "remote.git"]);
     let (key, public) = ssh_key(keys.path(), "channel");
     let (other, _) = ssh_key(keys.path(), "other");
-    let ids = commits(publisher.path(), &["one", "two", "three", "four"]);
+    let ids = commits(publisher.path(), &["one", "two", "three", "four", "five"]);
     let pinned = [public.clone()];
     let ask = |commit: &str, with: &Path| {
         let to = Publication {
@@ -7185,14 +7248,14 @@ fn real_nix_a_builder_builds_what_a_signed_request_asks_for() {
         }
     };
 
-    // What stands for provable: it says what it was asked to build and from which commit,
-    // and ends as it is told to.
+    // What stands for provable: it says what it was asked to do and from which commit, and
+    // ends as it is told to, for all it is asked or for one command.
     fs::create_dir(stub.path().join("bin")).unwrap();
     let calls = stub.path().join("calls");
     fs::write(
         stub.path().join("bin/provable"),
         format!(
-            "#!/bin/sh\necho \"$1 $2 $(git -C \"$3\" rev-parse HEAD) $4 routes=$PROVABLE_AUTHORITIES cache=$PROVABLE_BINARY_CACHE\" >> {calls}\nexit \"$(cat {status} 2>/dev/null || echo 0)\"\n",
+            "#!/bin/sh\ncommand=$1\necho \"$1 $2 $(git -C \"$3\" rev-parse HEAD) $4 routes=$PROVABLE_AUTHORITIES cache=$PROVABLE_BINARY_CACHE\" >> {calls}\nshift 5\necho \"  $*\" >> {calls}\nexit \"$(cat {status}.$command 2>/dev/null || cat {status} 2>/dev/null || echo 0)\"\n",
             calls = calls.display(),
             status = stub.path().join("status").display()
         ),
@@ -7258,15 +7321,33 @@ fn real_nix_a_builder_builds_what_a_signed_request_asks_for() {
         said.contains(&format!("building {}", ids[1])) && said.contains("built"),
         "{said}"
     );
+    // Built, then the checks the target requires of this system, then judged here to
+    // share their passes, with no channel moved: each from the commit asked for, as this
+    // machine.
     let line = called();
-    assert_eq!(line.lines().count(), 1, "{line}");
-    assert!(line.starts_with(&format!("build --flake {} --state", ids[1])), "{line}");
-    assert!(line.contains("routes=/routes.json cache=file:///cache"), "{line}");
+    let lines: Vec<&str> = line.lines().collect();
+    assert_eq!(lines.len(), 6, "{line}");
+    assert!(
+        lines[0].starts_with(&format!("build --flake {} --state", ids[1])),
+        "{line}"
+    );
+    assert!(lines[0].contains("routes=/routes.json cache=file:///cache"), "{line}");
+    assert!(
+        lines[2].starts_with(&format!("check --flake {} --state", ids[1])),
+        "{line}"
+    );
+    assert_eq!(lines[3].trim(), "--target main", "{line}");
+    assert!(
+        lines[4].starts_with(&format!("gate --flake {} --state", ids[1])),
+        "{line}"
+    );
+    assert_eq!(lines[5].trim(), format!("--rev {} --no-channel main", ids[1]), "{line}");
+    assert!(lines[4].contains("routes=/routes.json cache=file:///cache"), "{line}");
     assert_eq!(read("app.built").unwrap(), second);
     assert!(!state.join("app.checkout").exists());
     // Answered: nothing more is done for it.
     assert_eq!(build(), "");
-    assert_eq!(called().lines().count(), 1);
+    assert_eq!(called().lines().count(), 6);
 
     // A build that fails is said, with where its records are, and not tried again until
     // something else is asked for.
@@ -7277,7 +7358,8 @@ fn real_nix_a_builder_builds_what_a_signed_request_asks_for() {
     assert_eq!(read("app.failed").unwrap(), third);
     assert!(read("app.refused").unwrap().contains("app.records"));
     assert_eq!(build(), "");
-    assert_eq!(called().lines().count(), 2);
+    // Nothing is checked or judged of a commit that did not build.
+    assert_eq!(called().lines().count(), 8);
     fs::remove_file(stub.path().join("status")).unwrap();
 
     // A request another key signed is not built, whoever could write the ref.
@@ -7287,13 +7369,30 @@ fn real_nix_a_builder_builds_what_a_signed_request_asks_for() {
         said.contains("is not signed by a key this configuration names"),
         "{said}"
     );
-    assert_eq!(called().lines().count(), 2);
-    // The same commit asked for by the channel's key is.
+    assert_eq!(called().lines().count(), 8);
+    // The same commit asked for by the channel's key is. That it is not admitted here is
+    // no failure: the machine that asked has passes this one has not been given yet.
+    fs::write(stub.path().join("status.gate"), "1").unwrap();
     let fourth = ask(&ids[3], &key);
     let said = build();
     assert!(said.contains(&format!("built {}", ids[3])), "{said}");
     assert_eq!(read("app.built").unwrap(), fourth);
     assert!(read("app.refused").is_err());
+    assert_eq!(called().lines().count(), 14);
+
+    // A check that fails here is said, after what did pass was judged and shared, and the
+    // commit is not tried again.
+    fs::write(stub.path().join("status.check"), "1").unwrap();
+    let fifth = ask(&ids[4], &key);
+    let said = build();
+    assert!(
+        said.contains(&format!("provable check of {}", ids[4])) && said.contains("ended with 1"),
+        "{said}"
+    );
+    assert_eq!(read("app.failed").unwrap(), fifth);
+    let line = called();
+    assert_eq!(line.lines().count(), 20, "{line}");
+    assert!(line.lines().nth(18).unwrap().starts_with("gate --flake"), "{line}");
 }
 
 /// A deployment with a key publishes what its verify command proved: a signed ref of its
@@ -7782,6 +7881,7 @@ fn a_channel_gives_the_admitted_commits_own_outputs() {
                 cache_root: cache.path().into(),
                 wait: Default::default(),
                 wait_poll: Default::default(),
+                publish: true,
                 hints: vec![],
             },
         )
@@ -11347,6 +11447,7 @@ fn a_machine_told_to_look_looks_once_for_a_burst_of_hints() {
                 cache_root: cache.path().into(),
                 wait: Default::default(),
                 wait_poll: Default::default(),
+                publish: true,
                 hints: vec![address.clone(), "127.0.0.1:9".to_owned()],
             },
         )
@@ -11454,6 +11555,7 @@ fn a_gate_takes_the_passes_another_machine_shared_signed() {
                 cache_root: cache.path().into(),
                 wait: Default::default(),
                 wait_poll: Default::default(),
+                publish: true,
                 hints: vec![],
             },
         )
@@ -12332,4 +12434,136 @@ fn a_recheck_runs_a_pass_again_and_records_whether_it_held() {
     );
     // Each such run is one more observation of the pass.
     assert_eq!(tally(state.path()), tallied(3, 1));
+}
+
+/// A target may require a check of a system the gating machine is not. Such a check passes
+/// on a machine of that system, which shares its pass signed; the gate asks, as for a
+/// build, and waits for the pass under the key its own evaluation names. Without a wait it
+/// refuses at once and says where a pass would come from.
+#[test]
+fn the_gate_waits_for_another_systems_passes() {
+    use crate::gate::{GateOptions, gate};
+    use crate::nix::{CacheOverride, Target};
+    let store = tempfile::tempdir().unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    let here = tempfile::tempdir().unwrap();
+    let there = tempfile::tempdir().unwrap();
+    let keys = tempfile::tempdir().unwrap();
+    let helper = post_quantum_helper(keys.path());
+    let made = provable_trust::hardware::Helper {
+        program: helper.clone(),
+    };
+    let machine = |name: &str| {
+        let (handle, public) = made.make_key_of("mldsa65").unwrap();
+        let kept = keys.path().join(format!("{name}.handle"));
+        fs::write(&kept, handle).unwrap();
+        fs::set_permissions(&kept, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
+        let routes = keys.path().join(format!("{name}.json"));
+        fs::write(
+            &routes,
+            serde_json::json!({
+                "schema": "provable.routes.v1",
+                "helper": helper,
+                "authorities": { "passes": { "domain": "home", "form": "hardware", "source": kept } },
+            })
+            .to_string(),
+        )
+        .unwrap();
+        (provable_trust::Routes::read(&routes).unwrap(), public)
+    };
+    let (gating_routes, gating_key) = machine("gating");
+    let (other_routes, other_key) = machine("other");
+    let src = store.path().join("src");
+    fs::create_dir(&src).unwrap();
+    fs::write(src.join("a.txt"), "one\n").unwrap();
+    let pass = script(store.path(), "pass", "exit 0");
+    let nix = FakeNix::new(store.path(), vec![spec("unit", &pass, &src)]);
+    *nix.head.borrow_mut() = Some("c0ffee".into());
+    // The one check is required of the other system only.
+    let target = Target {
+        checks: [("other-system".to_owned(), vec!["unit".to_owned()])].into(),
+        pass_keys: vec![gating_key.clone(), other_key.clone()],
+        pass_authority: Some("passes".into()),
+        ..Default::default()
+    };
+    nix.targets.borrow_mut().insert("main".into(), target);
+    let gated = |state: &Path, shared: &Path, routes: &provable_trust::Routes, wait: u64| {
+        gate(
+            &nix,
+            &GateOptions {
+                flake: PathBuf::from("."),
+                state: state.into(),
+                target: "main".into(),
+                commit: None,
+                cache: CacheOverride {
+                    url: Some(format!("file://{}", shared.display())),
+                    public_keys: vec!["test-1:key".into()],
+                    routes: routes.clone(),
+                },
+                cache_root: cache.path().into(),
+                wait: std::time::Duration::from_millis(wait),
+                wait_poll: std::time::Duration::from_millis(10),
+                publish: true,
+                hints: vec![],
+            },
+        )
+        .unwrap()
+    };
+
+    // The machine of the other system checks and gates, into a cache of its own for now:
+    // admitted there on its own pass, which it shares.
+    let its_state = tempfile::tempdir().unwrap();
+    *nix.system.borrow_mut() = "other-system".into();
+    let ran = check(
+        &nix,
+        &Options {
+            flake: PathBuf::from("."),
+            state: its_state.path().into(),
+            only: vec![],
+            cache: no_cache(),
+            interrupted: Default::default(),
+            recheck: false,
+        },
+    )
+    .unwrap();
+    assert!(ran.all_passed(), "{ran:#?}");
+    let its = gated(its_state.path(), there.path(), &other_routes, 0);
+    assert!(its.admission.admitted && its.waited.is_empty(), "{:#?}", its.admission);
+    assert_eq!(its.shared.unwrap().unwrap().written, 1);
+
+    // The gating machine, with no wait: refused at once, saying where a pass comes from.
+    *nix.system.borrow_mut() = "test-system".into();
+    let state = tempfile::tempdir().unwrap();
+    let report = gated(state.path(), here.path(), &gating_routes, 0);
+    assert!(!report.admission.admitted && report.waited.is_empty());
+    let why = report.admission.requirements[0].why.clone().unwrap();
+    assert!(
+        why.contains("none shared") && why.contains("a machine of that system"),
+        "{why}"
+    );
+
+    // With a wait, and the pass arriving during it: admitted on the pass the other machine
+    // signed, and the record says what was waited for. No request could be signed here (the
+    // target names no channel), which the wait says and survives.
+    nix.shares.set(Some((3, there.path().into(), here.path().into())));
+    let report = gated(state.path(), here.path(), &gating_routes, 30_000);
+    assert!(report.admission.admitted, "{:#?}", report.admission);
+    assert_eq!(report.taken, 1);
+    let evidence = report.admission.requirements[0].evidence.clone().unwrap();
+    assert!(evidence.contains("made on another machine"), "{evidence}");
+    assert_eq!(report.waited.len(), 1);
+    let waited = &report.waited[0];
+    assert!(
+        waited.passes && waited.held && waited.system == "other-system",
+        "{waited:?}"
+    );
+
+    // A pass that never arrives: the wait ends, and the commit is refused as without one.
+    let other = store.path().join("src2");
+    fs::create_dir(&other).unwrap();
+    fs::write(other.join("a.txt"), "two\n").unwrap();
+    *nix.specs.borrow_mut() = vec![spec("unit", &pass, &other)];
+    let report = gated(state.path(), here.path(), &gating_routes, 50);
+    assert!(!report.admission.admitted);
+    assert!(report.waited[0].passes && !report.waited[0].held, "{:?}", report.waited);
 }

@@ -13,7 +13,7 @@ Every command that evaluates a flake does so without changing its `flake.lock` (
 error that says to run `nix flake lock`, and the command exits 2. provable never writes the
 lock.
 
-### `provable check [--flake DIR] [--state DIR] [--cache DIR] [--cache-budget SIZE] [--cache-slot-limit SIZE] [--recheck] [CHECK ...]`
+### `provable check [--flake DIR] [--state DIR] [--cache DIR] [--cache-budget SIZE] [--cache-slot-limit SIZE] [--recheck] [--target TARGET | CHECK ...]`
 
 Runs the flake's checks in name order, each after the checks whose outputs it `consumes` or
 is made from (`each`), one recorded step each, reusing stored passes. A check that declares
@@ -28,6 +28,7 @@ is made from (`each`), one recorded step each, reusing stored passes. A check th
 | `--cache-budget SIZE` | the smaller of `20G` and a quarter of the free space on the cache's volume | The most the slots and the outputs checks hold in the Nix store may take together. When it is passed, the least recently used outputs of other checks are deleted first (`output.outputs.evicted`), then the least recently used slots; bytes, or a number with `K`, `M`, `G` or `T` (powers of 1024). |
 | `--cache-slot-limit SIZE` | `8G` | The most one slot may hold; a slot over it is emptied before its next run. A size as for `--cache-budget`. |
 | `--recheck` | off | Run each named check though a pass is stored under its key, and record whether it ends as the pass says (`rechecks/`). A check with no pass runs as it would anyway. When the command fails, the step is `Failed`, its summary says it contradicts a pass under the same key, and that pass is not reused by `check` again (`contradictions/`). The run ends by saying how many passes it ran again, how many failed and how many passed with other outputs, for this run and for every run recorded in the state folder. |
+| `--target TARGET` | | Run the checks that target requires of this machine's system, as `admit` does, and no others. A target that requires none of this system: nothing runs, and the exit status is 0. Not with checks named. |
 | `CHECK ...` | all | Only these checks, and the checks whose outputs they consume or that they need. A family's name is all its members; `<check>.<item>` is one member. A check named here makes the outputs of its pass again when the store no longer has them. An unknown name is refused; an item the producer's outputs do not hold is a failed step (`no_such_item`). |
 
 Exit status: 0 when every check `Succeeded` or was `Reused`, 1 when any did not, 2 when the
@@ -126,7 +127,7 @@ lock is written, or confirmed if the same one is there; a different one for that
 refused. Exit status: 0 when every entry `Succeeded` or was `Reused` and no lock was
 refused, 1 otherwise, 2 when the entries could not be evaluated or the options are wrong.
 
-### `provable gate [--flake DIR] [--state DIR] [--cache DIR] [--rev COMMIT] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--wait SECONDS] TARGET`
+### `provable gate [--flake DIR] [--state DIR] [--cache DIR] [--rev COMMIT] [--no-channel] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--wait SECONDS] TARGET`
 
 Judges whether a commit meets a target, from evidence alone: it evaluates the flake at the
 commit and runs and builds nothing.
@@ -136,8 +137,9 @@ commit and runs and builds nothing.
 | `--flake DIR` | `.` | The flake, in a Git repository. |
 | `--state DIR` | `<flake>/.provable` | Where passes are read and admissions and locks written. |
 | `--rev COMMIT` | the repository's HEAD | The commit to judge. |
+| `--no-channel` | off | Judge, record and share passes as ever, and never move the target's channel: for a machine that makes its system's part of the evidence for a gate elsewhere. |
 | `--hint HOST:PORT` | `PROVABLE_HINTS` | A machine to tell to look, when this gate asks for a build (`--wait`) or moves the channel: it connects to that address, where the machine listens (`provable hint listen`, the modules' `provable.hint.listen`), and the machine's follower runs at once, not at its next interval. Repeatable; given, these stand in place of the variable's. A hint that cannot be delivered is printed and changes nothing: the machine looks by itself on its interval. |
-| `--wait SECONDS` | `0` | How long to wait for a required build of a system this machine is not, when the binary cache lacks it. The gate first asks for it where the target's channel is published (`channelRemote`): it pushes, forced, a commit to `refs/provable/wanted/<TARGET>` that holds `wanted.json` (`provable.wanted.v1`: the target and the commit), has the commit to build as its parent, and is signed as the channel's commits are; a machine that builds for that repository (`provable.build`, below) answers it. It then looks at the cache every 5 seconds for the output paths its own evaluation names, and judges when they are there or the time is up. A target with no `channelRemote`, or that pins no SSH key in `channelKeys`, asks no one, and the gate still waits. The record's `build` requirement says that it waited, how long and for which system; the gate says on standard error when a wait begins, and prints a `waited:` line with its verdict. `0`: judge at once. |
+| `--wait SECONDS` | `0` | How long to wait for what a machine of another system must make: a required build the binary cache lacks, or a required check of that system with no pass, this machine's or shared (where the target pins `passKeys`). The gate first asks for it where the target's channel is published (`channelRemote`): it pushes, forced, a commit to `refs/provable/wanted/<TARGET>` that holds `wanted.json` (`provable.wanted.v1`: the target and the commit), has the commit to build as its parent, and is signed as the channel's commits are; a machine that builds for that repository (`provable.build`, below) answers it. It then looks every 5 seconds for the passes under the keys its own evaluation names, and at the cache for the output paths it names, and judges when they are there or the time is up, which is one length for both. A target with no `channelRemote`, or that pins no SSH key in `channelKeys`, asks no one, and the gate still waits. The record's `build` requirement says that it waited, how long and for which system; a check's says where its pass was made; the gate says on standard error when a wait begins, and prints a `waited:` line with its verdict. `0`: judge at once. |
 | `--cache DIR` | as for `check` | Where the roots that hold a channel's offers are. |
 | `PROVABLE_HINTS` | The machines `gate` and `admit` tell to look when `--hint` is not given: `HOST:PORT`, several separated by commas. Which machines follow or build for what this one gates, and where they listen, is this machine's knowledge of its network, so no flake attribute names it. Unset or empty: none. |
 | `PROVABLE_AUTHORITIES` | How this machine has each authority, when `--authority` does not say: `NAME=FILE`, several separated by commas, or the absolute path of the machine's routes file (below). A machine's own, like its cache, so no flake attribute names it; no file is looked for that it does not name. Unset or empty: none. |
@@ -802,8 +804,8 @@ refuses one not signed by a named key or whose record does not name its parent, 
 that parent out into `~/.local/state/provable-build/<name>.checkout` (made for the build
 and removed after it), and runs `provable.package` there as `provable build --flake
 <checkout> --state ~/.local/state/provable-build/<name>.records`, with `provable.routes`
-as `PROVABLE_AUTHORITIES`. One build of a repository runs at a time (`<name>.lock`): a run that finds another building leaves it to that one. It records the request in `<name>.built`, or, when the build
-failed or the request was refused, in `<name>.failed` with the reason in `<name>.refused`:
+as `PROVABLE_AUTHORITIES`. When that succeeds it runs `provable check --target <target>` in the same checkout and state, for the checks the target requires of this machine's system, and then `provable gate --rev <commit> --no-channel <target>`, which shares the passes it read, signed by the target's `passAuthority` as this machine has it, and moves no channel; what that gate said is in `<name>.judged`, and that it did not admit the commit is no failure. One build of a repository runs at a time (`<name>.lock`): a run that finds another building leaves it to that one. It records the request in `<name>.built`, or, when the build
+or a check failed or the request was refused, in `<name>.failed` with the reason in `<name>.refused`:
 a failed request is not tried again until another is made. Only the newest request is
 ever built.
 

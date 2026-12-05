@@ -3,7 +3,7 @@
 { lib }:
 lib.mkOption {
   default = { };
-  description = "Repositories whose gates this machine builds for: each asks, where its target's channel is published, for a commit's builds (`provable gate --wait`), and this machine makes the ones for its system and pushes them to the binary cache.";
+  description = "Repositories whose gates this machine builds and checks for: each asks, where its target's channel is published, for a commit's builds and passes (`provable gate --wait`), and this machine makes the builds for its system, pushes them to the binary cache, runs the checks the target requires of its system and shares their passes.";
   type = lib.types.attrsOf (
     lib.types.submodule {
       options = {

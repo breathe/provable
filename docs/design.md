@@ -1332,10 +1332,20 @@ nothing. That first run also moved the channel a second time for the one commit:
 machine spelled the source's URL its own way and signed with its own key, and a channel
 counted as naming a commit only when this machine's key had signed that exact record. A
 channel now names a commit when keys the target pins signed the same admission, whoever
-wrote it. Not built: a
-machine that is asked to run another system's checks as it is asked for a build (a gate
-takes only passes that are already shared, so the machine of the other system gates or
-checks first); a shared pass's outputs fetched to a machine that offers them on a channel;
+wrote it.
+
+A machine is asked to run another system's checks as it is asked for a build. A target
+may require a check of a system the gating machine is not; a gate told to wait
+(`--wait`) that finds no pass for one, its own or shared, makes the same signed request
+as for a build and looks again every few seconds for a pass under the key its own
+evaluation names. The machine that answers (`provable.build`) builds, runs the checks
+the target requires of its system (`provable check --target`), and judges the commit
+without moving any channel (`provable gate --no-channel`), which shares the passes it
+read, signed as that machine. So a change is run on each kind of machine before any
+machine follows it, where before it was run on one kind and found wrong on the other
+(time-to-explain cases 20 and 23). One wait's length covers passes and builds together.
+
+Not built: a shared pass's outputs fetched to a machine that offers them on a channel;
 and passes shared by anything but a gate.
 
 ### Nix builders and runners

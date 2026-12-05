@@ -52,6 +52,19 @@ pub enum Ended {
     Admitted,
 }
 
+/// This machine's system and the checks `target` requires of it, as the flake is now.
+pub fn required_checks(nix: &dyn Nix, flake: &std::path::Path, target: &str) -> Result<(String, Vec<String>), String> {
+    let resolved = nix.resolve(flake)?;
+    let targets = nix.targets(&resolved.reference)?;
+    let Some(declared) = targets.get(target) else {
+        let known: Vec<_> = targets.keys().collect();
+        return Err(format!("no target named {target:?}; the flake declares {known:?}"));
+    };
+    let system = nix.system()?;
+    let checks = declared.checks.get(&system).cloned().unwrap_or_default();
+    Ok((system, checks))
+}
+
 pub fn admit(nix: &dyn Nix, options: &AdmitOptions, said: &mut dyn FnMut(Step)) -> Result<Ended, String> {
     let resolved = nix.resolve(&options.flake)?;
     let Some(head) = resolved.head.clone() else {
@@ -124,6 +137,7 @@ pub fn admit(nix: &dyn Nix, options: &AdmitOptions, said: &mut dyn FnMut(Step)) 
             wait: options.wait,
             hints: options.hints.clone(),
             wait_poll: std::time::Duration::from_secs(5),
+            publish: true,
         },
     )?;
     said(Step::Gated(&report));

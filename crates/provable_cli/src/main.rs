@@ -1,14 +1,14 @@
 //! `provable`: the command.
 //!
 //! ```text
-//! provable check [--flake DIR] [--state DIR] [--cache DIR] [--cache-budget SIZE] [--cache-slot-limit SIZE] [--recheck] [CHECK ...]
+//! provable check [--flake DIR] [--state DIR] [--cache DIR] [--cache-budget SIZE] [--cache-slot-limit SIZE] [--recheck] [--target TARGET | CHECK ...]
 //! provable run [--flake DIR] [--state DIR] [--cache DIR] CHECK [-- COMMAND ...]
 //! provable update [--flake DIR] [--state DIR] [--cache DIR] [CHECK ...]
 //! provable shell-env [--flake DIR] [--cache DIR] [--format FORMAT] [--within DIR ...] [--deferred] [SHELL]
 //! provable shell-hook bash|fish|zsh [--cache DIR] DIR ...
 //! provable shell [--flake DIR] [--cache DIR] [SHELL] [-- COMMAND ...]
 //! provable build [--flake DIR] [--state DIR] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [ENTRY ...]
-//! provable gate [--flake DIR] [--state DIR] [--cache DIR] [--rev COMMIT] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--wait SECONDS] [--hint HOST:PORT ...] TARGET
+//! provable gate [--flake DIR] [--state DIR] [--cache DIR] [--rev COMMIT] [--no-channel] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--wait SECONDS] [--hint HOST:PORT ...] TARGET
 //! provable admit [--flake DIR] [--state DIR] [--cache DIR] [--cache-budget SIZE] [--cache-slot-limit SIZE] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--wait SECONDS] [--hint HOST:PORT ...] TARGET
 //! provable deploy want NAME [--repository DIR] --target TARGET --commit COMMIT --path PATH --command PROGRAM [--verify PROGRAM] [--qualified-authority NAME] [--routes FILE] [--qualified-remote REMOTE] [--approved-by KEY ...] [--approve-authority NAME] [--log FILE] [--timeout SECONDS] [--retry-interval SECONDS]
 //! provable deploy run NAME [--force] [--agent]
@@ -67,14 +67,14 @@ const AUTHORITIES_VARIABLE: &str = "PROVABLE_AUTHORITIES";
 const HINTS_VARIABLE: &str = "PROVABLE_HINTS";
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: provable check [--flake DIR] [--state DIR] [--cache DIR] [--cache-budget SIZE] [--cache-slot-limit SIZE] [--recheck] [CHECK ...]
+const USAGE: &str = "usage: provable check [--flake DIR] [--state DIR] [--cache DIR] [--cache-budget SIZE] [--cache-slot-limit SIZE] [--recheck] [--target TARGET | CHECK ...]
        provable run [--flake DIR] [--state DIR] [--cache DIR] CHECK [-- COMMAND ...]
        provable update [--flake DIR] [--state DIR] [--cache DIR] [CHECK ...]
        provable shell-env [--flake DIR] [--cache DIR] [--format FORMAT] [--within DIR ...] [--deferred] [SHELL]
        provable shell-hook bash|fish|zsh [--cache DIR] DIR ...
        provable shell [--flake DIR] [--cache DIR] [SHELL] [-- COMMAND ...]
        provable build [--flake DIR] [--state DIR] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [ENTRY ...]
-       provable gate [--flake DIR] [--state DIR] [--cache DIR] [--rev COMMIT] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--wait SECONDS] [--hint HOST:PORT ...] TARGET
+       provable gate [--flake DIR] [--state DIR] [--cache DIR] [--rev COMMIT] [--no-channel] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--wait SECONDS] [--hint HOST:PORT ...] TARGET
        provable admit [--flake DIR] [--state DIR] [--cache DIR] [--cache-budget SIZE] [--cache-slot-limit SIZE] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--wait SECONDS] [--hint HOST:PORT ...] TARGET
        provable deploy want NAME [--repository DIR] --target TARGET --commit COMMIT --path PATH --command PROGRAM [--verify PROGRAM] [--qualified-authority NAME] [--routes FILE] [--qualified-remote REMOTE] [--approved-by KEY ...] [--approve-authority NAME] [--log FILE] [--timeout SECONDS] [--retry-interval SECONDS]
        provable deploy run NAME [--force] [--agent]
@@ -123,7 +123,8 @@ enum Request {
         routes: Option<PathBuf>,
         command: Vec<String>,
     },
-    Check(Options),
+    /// With a target: only the checks it requires of this machine's system.
+    Check(Options, Option<String>),
     Build(BuildOptions),
     Gate(GateOptions),
     Admit(AdmitOptions),
@@ -640,6 +641,8 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
     let mut hints: Vec<String> = vec![];
     let (mut format, mut within, mut deferred) = (None, vec![], false);
     let mut recheck = false;
+    let mut of_target: Option<String> = None;
+    let mut publish = true;
     let mut given_routes: Vec<String> = vec![];
     let mut slot_limit = DEFAULT_SLOT_LIMIT;
     let mut binary_cache = CacheOverride::default();
@@ -663,6 +666,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
             "--authority" if matches!(command.as_str(), "build" | "gate" | "admit") => {
                 given_routes.push(args.next().ok_or("--authority needs NAME=FILE")?)
             }
+            "--no-channel" if command == "gate" => publish = false,
             "--rev" if command == "gate" => rev = Some(args.next().ok_or("--rev needs a commit")?),
             "--hint" if matches!(command.as_str(), "gate" | "admit") => {
                 hints.push(args.next().ok_or("--hint needs HOST:PORT")?)
@@ -698,6 +702,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
             }
             "--deferred" if command == "shell-env" => deferred = true,
             "--recheck" if command == "check" => recheck = true,
+            "--target" if command == "check" => of_target = Some(args.next().ok_or("--target needs a target")?),
             "--" if command == "run" || command == "shell" => {
                 rest = args.by_ref().collect();
                 if rest.is_empty() {
@@ -751,14 +756,22 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
     match command.as_str() {
         "check" => {
             let state = state.unwrap_or_else(|| flake.join(".provable"));
-            Ok(Request::Check(Options {
-                flake,
-                state,
-                only: words,
-                cache,
-                interrupted: Default::default(),
-                recheck,
-            }))
+            if of_target.is_some() && !words.is_empty() {
+                return Err(format!(
+                    "provable check takes a target or checks by name, not both\n{USAGE}"
+                ));
+            }
+            Ok(Request::Check(
+                Options {
+                    flake,
+                    state,
+                    only: words,
+                    cache,
+                    interrupted: Default::default(),
+                    recheck,
+                },
+                of_target,
+            ))
         }
         "build" => {
             let state = state.unwrap_or_else(|| flake.join(".provable"));
@@ -780,6 +793,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
                 cache_root: cache.root,
                 wait,
                 wait_poll: std::time::Duration::from_secs(5),
+                publish,
                 hints,
             })),
             Err(_) => Err(format!("provable gate takes one target\n{USAGE}")),
@@ -1046,13 +1060,19 @@ fn say_gated(report: &provable_cli::gate::GateReport, state: &std::path::Path) -
     }
     for waited in &report.waited {
         println!(
-            "waited: {}s for a machine of {} to build what the binary cache lacked: {}{}",
+            "waited: {}s for a machine of {} to {}: {}{}",
             waited.seconds,
             waited.system,
-            if waited.held {
-                "it holds it now"
+            if waited.passes {
+                "share a pass for each check of that system"
             } else {
-                "it still lacks it"
+                "build what the binary cache lacked"
+            },
+            match (waited.held, waited.passes) {
+                (true, true) => "they are shared now",
+                (false, true) => "some are still not shared",
+                (true, false) => "it holds it now",
+                (false, false) => "it still lacks it",
             },
             match &waited.asked {
                 Ok(at) => format!(" (asked by refs/provable/wanted/{} at {at})", report.admission.target),
@@ -1182,8 +1202,22 @@ fn main() -> ExitCode {
                 ExitCode::from(2)
             }
         },
-        Request::Check(mut options) => {
+        Request::Check(mut options, of_target) => {
             warn_if_stale(&NixCli);
+            // A target's checks: the ones it requires of this machine's system, as `admit` runs.
+            if let Some(target) = &of_target {
+                match provable_cli::admit::required_checks(&NixCli, &options.flake, target) {
+                    Ok((system, checks)) if checks.is_empty() => {
+                        println!("provable check: the target {target} requires no check of {system}");
+                        return ExitCode::SUCCESS;
+                    }
+                    Ok((_, checks)) => options.only = checks,
+                    Err(message) => {
+                        eprintln!("provable check: {message}");
+                        return ExitCode::from(2);
+                    }
+                }
+            }
             // From here an interrupt stops the running check's processes and ends the run
             // with records, rather than ending provable where it stands.
             options.interrupted = match provable_supervise::interrupt_flag() {

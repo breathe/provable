@@ -7,7 +7,8 @@
 # are, whose parent is the commit to build (`provable gate --wait`). This program asks that
 # ref what it names; when that is a request it has not answered, signed by a key this
 # configuration names, it checks the commit out by itself (no checkout anyone pushed to)
-# and runs `provable build` there, with this machine's routes. Nothing reaches into this
+# and runs `provable build` there, with this machine's routes, then the checks the target
+# requires of this machine's system, whose passes it shares. Nothing reaches into this
 # machine: it asks, as a follower does, and what it builds is only what a signer of the
 # channel asked for.
 #
@@ -108,10 +109,27 @@ pkgs.writeShellScriptBin "provable-build-${name}" ''
   ) "export PROVABLE_BINARY_CACHE=${lib.escapeShellArg binaryCache}"}
   status=0
   ${lib.escapeShellArg "${provable}/bin/provable"} build --flake "$checkout" --state "$state/${name}.records" || status=$?
+  # The checks the target requires of this system, which no machine of another system can
+  # run. Then the commit is judged here, publishing nothing: a gate shares the passes it
+  # read from its own folder beside the builds, signed as this machine, whatever it
+  # judges, and the gate that asked takes them from there. Not admitted here (1) is what
+  # is expected while the asking machine's own passes are not shared yet.
+  checked=0
+  shared=0
+  if ((status == 0)); then
+    ${lib.escapeShellArg "${provable}/bin/provable"} check --flake "$checkout" --state "$state/${name}.records" --target ${lib.escapeShellArg target} || checked=$?
+    ${lib.escapeShellArg "${provable}/bin/provable"} gate --flake "$checkout" --state "$state/${name}.records" --rev "$commit" --no-channel ${lib.escapeShellArg target} > "$state/${name}.judged" 2>&1 || shared=$?
+  fi
   rm -rf "$checkout"
   git -C "$holding" worktree prune
   if ((status != 0)); then
     refuse "provable build of $commit ended with $status; its records are in $state/${name}.records. Not tried again until another commit is asked for"
+  fi
+  if ((checked != 0)); then
+    refuse "provable check of $commit, for what ${target} requires of this system, ended with $checked; its records are in $state/${name}.records. Not tried again until another commit is asked for"
+  fi
+  if ((shared > 1)); then
+    refuse "the passes of $commit could not be judged and shared (provable gate ended with $shared); what it said is in $state/${name}.judged. Not tried again until another commit is asked for"
   fi
   rm -f "$state/${name}.refused" "$state/${name}.failed"
   echo "$wanted" > "$state/${name}.built"

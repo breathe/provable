@@ -41,6 +41,9 @@ pub struct GateOptions {
     pub wait: std::time::Duration,
     /// How long between looks at the cache while waiting.
     pub wait_poll: std::time::Duration,
+    /// Whether an admitted commit moves the target's channel. A machine that only makes its
+    /// system's part of the evidence judges and shares its passes, and publishes nothing.
+    pub publish: bool,
     /// The machines to tell to look (`host:port`), when this gate asks for a build or
     /// moves a channel: see `hint`.
     pub hints: Vec<String>,
@@ -121,6 +124,8 @@ pub struct Waited {
     pub asked: Result<String, String>,
     /// Whether the cache held them all when the wait ended.
     pub held: bool,
+    /// Whether the wait was for that system's passes, shared, and not for its builds.
+    pub passes: bool,
 }
 
 pub fn gate(nix: &dyn Nix, options: &GateOptions) -> Result<GateReport, String> {
@@ -205,130 +210,188 @@ pub fn gate(nix: &dyn Nix, options: &GateOptions) -> Result<GateReport, String> 
     let records = Shared::new(&store, place);
     // The pass of each required check that is no family, with its outputs: what the
     // channel may offer.
-    let mut passed: BTreeMap<(String, String), (String, Option<provable_verdict::Outputs>)> = BTreeMap::new();
-    for (system, names) in &target.checks {
-        let specs = nix.checks_at(&at, system)?;
-        // What each check consumes must be well formed before any key can be known.
-        let ordered = order(&specs);
-        for name in names {
-            let unmet = |name: &str| Requirement {
-                kind: "check",
-                system: system.clone(),
-                name: name.to_owned(),
-                met: false,
-                evidence: None,
-                why: None,
-            };
-            let Some((declared, item)) = named(&specs, name) else {
-                let mut requirement = unmet(name);
-                requirement.why = Some(format!("no check {name:?} is declared for {system} at {commit}"));
-                requirements.push(requirement);
-                continue;
-            };
-            // A consumer's key holds its producers' outputs, which their passes name, and a
-            // family's members are the items of its producer's outputs, which that pass's
-            // manifest lists: nothing runs to learn either. A family is required member by
-            // member.
-            let known = ordered.clone().and_then(|_| {
-                let consumed = consumed_from_passes(&records, nix.store(), &specs, system, declared)?;
-                if declared.each.is_empty() {
-                    return Ok((consumed, vec![(declared.clone(), None)]));
-                }
-                let members: Vec<_> = members_from_passes(&records, nix.store(), &specs, system, declared)?
-                    .into_iter()
-                    .filter(|member| item.is_none_or(|item| member.item.name == item))
-                    .map(|member| (member_spec(declared, &member), Some(member.item)))
-                    .collect();
-                if members.is_empty() {
-                    return Err(format!("{} has no such item", declared.name));
-                }
-                Ok((consumed, members))
-            });
-            let (consumed, units) = match known {
-                Ok(known) => known,
-                Err(why) => {
+    type Passed = BTreeMap<(String, String), (String, Option<provable_verdict::Outputs>)>;
+    // Judged again while a wait for another system's passes lasts: what is shared is read
+    // anew each time.
+    let judge_checks = || -> Result<(Vec<Requirement>, Passed), String> {
+        let mut requirements = vec![];
+        let mut passed: Passed = BTreeMap::new();
+        for (system, names) in &target.checks {
+            let specs = nix.checks_at(&at, system)?;
+            // What each check consumes must be well formed before any key can be known.
+            let ordered = order(&specs);
+            for name in names {
+                let unmet = |name: &str| Requirement {
+                    kind: "check",
+                    system: system.clone(),
+                    name: name.to_owned(),
+                    met: false,
+                    evidence: None,
+                    why: None,
+                };
+                let Some((declared, item)) = named(&specs, name) else {
                     let mut requirement = unmet(name);
-                    requirement.why = Some(format!("its key cannot be known: {why}"));
+                    requirement.why = Some(format!("no check {name:?} is declared for {system} at {commit}"));
                     requirements.push(requirement);
                     continue;
-                }
-            };
-            for (spec, item) in &units {
-                let mut requirement = unmet(&spec.name);
-                let key_inputs = crate::check::key_inputs(spec, system, consumed.clone(), item.clone());
-                let key = match key_inputs.key(nix.store()) {
-                    Ok(key) => key,
-                    Err(error) => {
-                        requirement.why = Some(format!("it cannot be keyed: {error}"));
+                };
+                // A consumer's key holds its producers' outputs, which their passes name, and a
+                // family's members are the items of its producer's outputs, which that pass's
+                // manifest lists: nothing runs to learn either. A family is required member by
+                // member.
+                let known = ordered.clone().and_then(|_| {
+                    let consumed = consumed_from_passes(&records, nix.store(), &specs, system, declared)?;
+                    if declared.each.is_empty() {
+                        return Ok((consumed, vec![(declared.clone(), None)]));
+                    }
+                    let members: Vec<_> = members_from_passes(&records, nix.store(), &specs, system, declared)?
+                        .into_iter()
+                        .filter(|member| item.is_none_or(|item| member.item.name == item))
+                        .map(|member| (member_spec(declared, &member), Some(member.item)))
+                        .collect();
+                    if members.is_empty() {
+                        return Err(format!("{} has no such item", declared.name));
+                    }
+                    Ok((consumed, members))
+                });
+                let (consumed, units) = match known {
+                    Ok(known) => known,
+                    Err(why) => {
+                        let mut requirement = unmet(name);
+                        requirement.why = Some(format!("its key cannot be known: {why}"));
                         requirements.push(requirement);
                         continue;
                     }
                 };
-                match find_pass(&records, &key) {
-                    Ok(Some(pass)) => {
-                        requirement.met = true;
-                        if item.is_none() {
-                            let named = (pass_name(&key).to_string(), pass.outputs.clone());
-                            passed.insert((system.clone(), spec.name.clone()), named);
+                for (spec, item) in &units {
+                    let mut requirement = unmet(&spec.name);
+                    let key_inputs = crate::check::key_inputs(spec, system, consumed.clone(), item.clone());
+                    let key = match key_inputs.key(nix.store()) {
+                        Ok(key) => key,
+                        Err(error) => {
+                            requirement.why = Some(format!("it cannot be keyed: {error}"));
+                            requirements.push(requirement);
+                            continue;
                         }
-                        requirement.evidence = Some(match (records.taken(&pass_name(&key)), place) {
-                            (Some(signer), Some(place)) => format!(
-                                "{} (run {}), made on another machine: shared in {}, signed by mldsa65 {}",
-                                pass_name(&key),
-                                pass.run,
-                                place.url,
-                                short(&signer)
-                            ),
-                            _ => format!("{} (run {})", pass_name(&key), pass.run),
-                        });
-                    }
-                    Ok(None) => {
-                        // The gate builds nothing, so inputs that are a derivation's output may
-                        // not be in the store to compare.
-                        let explained = Manifest::of(Path::new(&spec.inputs))
-                            .map_err(|error| format!("its inputs {} cannot be read: {error}", spec.inputs))
-                            .and_then(|manifest| {
-                                explain(&store, &key_inputs, &manifest)
-                                    .map_err(|error| format!("earlier passes unreadable: {error}"))
-                            });
-                        requirement.why = Some(match explained {
-                            // A check of another system has its passes made on a machine of that
-                            // system: none here does not say it never passed anywhere.
-                            Ok(Reuse::FirstRun) if *system != local_system => match (place, &sharing) {
-                                (Some(place), _) => format!(
-                                    "no pass here, and none shared in {}: a check of {system} passes on a machine of that system, which shares its passes when it gates",
-                                    place.url
-                                ),
-                                (None, Some(Err(why))) => format!(
-                                    "no pass here: a check of {system} passes on a machine of that system, and the passes machines share could not be read: {why}"
-                                ),
-                                _ => format!(
-                                    "no pass here: a check of {system} passes on a machine of that system, and this gate reads the passes in its own state folder only"
-                                ),
-                            },
-                            Ok(Reuse::FirstRun) if place.is_some() => format!(
-                                "no pass: it has never passed here, and none is shared in {}",
-                                place.map(|place| place.url.as_str()).unwrap_or_default()
-                            ),
-                            Ok(Reuse::FirstRun) => "no pass: it has never passed".into(),
-                            Ok(reuse) => {
-                                let summary = reuse.summary();
-                                let since = summary.strip_prefix("ran: ").unwrap_or(&summary);
-                                format!("no pass as it is at this commit; since its last pass, {since}")
+                    };
+                    match find_pass(&records, &key) {
+                        Ok(Some(pass)) => {
+                            requirement.met = true;
+                            if item.is_none() {
+                                let named = (pass_name(&key).to_string(), pass.outputs.clone());
+                                passed.insert((system.clone(), spec.name.clone()), named);
                             }
-                            Err(error) => format!("no pass under its key {key}; {error}"),
-                        });
+                            requirement.evidence = Some(match (records.taken(&pass_name(&key)), place) {
+                                (Some(signer), Some(place)) => format!(
+                                    "{} (run {}), made on another machine: shared in {}, signed by mldsa65 {}",
+                                    pass_name(&key),
+                                    pass.run,
+                                    place.url,
+                                    short(&signer)
+                                ),
+                                _ => format!("{} (run {})", pass_name(&key), pass.run),
+                            });
+                        }
+                        Ok(None) => {
+                            // The gate builds nothing, so inputs that are a derivation's output may
+                            // not be in the store to compare.
+                            let explained = Manifest::of(Path::new(&spec.inputs))
+                                .map_err(|error| format!("its inputs {} cannot be read: {error}", spec.inputs))
+                                .and_then(|manifest| {
+                                    explain(&store, &key_inputs, &manifest)
+                                        .map_err(|error| format!("earlier passes unreadable: {error}"))
+                                });
+                            requirement.why = Some(match explained {
+                                // A check of another system has its passes made on a machine of that
+                                // system: none here does not say it never passed anywhere.
+                                Ok(Reuse::FirstRun) if *system != local_system => match (place, &sharing) {
+                                    (Some(place), _) => format!(
+                                        "no pass here, and none shared in {}: a check of {system} passes on a machine of that system, which shares its passes when it gates",
+                                        place.url
+                                    ),
+                                    (None, Some(Err(why))) => format!(
+                                        "no pass here: a check of {system} passes on a machine of that system, and the passes machines share could not be read: {why}"
+                                    ),
+                                    _ => format!(
+                                        "no pass here: a check of {system} passes on a machine of that system, and this gate reads the passes in its own state folder only"
+                                    ),
+                                },
+                                Ok(Reuse::FirstRun) if place.is_some() => format!(
+                                    "no pass: it has never passed here, and none is shared in {}",
+                                    place.map(|place| place.url.as_str()).unwrap_or_default()
+                                ),
+                                Ok(Reuse::FirstRun) => "no pass: it has never passed".into(),
+                                Ok(reuse) => {
+                                    let summary = reuse.summary();
+                                    let since = summary.strip_prefix("ran: ").unwrap_or(&summary);
+                                    format!("no pass as it is at this commit; since its last pass, {since}")
+                                }
+                                Err(error) => format!("no pass under its key {key}; {error}"),
+                            });
+                        }
+                        Err(error) => requirement.why = Some(format!("its pass cannot be read: {error}")),
                     }
-                    Err(error) => requirement.why = Some(format!("its pass cannot be read: {error}")),
+                    requirements.push(requirement);
                 }
-                requirements.push(requirement);
             }
         }
-    }
+
+        Ok((requirements, passed))
+    };
+    let (mut checked, mut passed) = judge_checks()?;
 
     let mut locks = vec![];
     let mut waits = vec![];
     let mut hinted = vec![];
+    // A required check of a system this machine is not passes on a machine of that system,
+    // which is asked as for a build (the same signed request) and waited for, when the gate
+    // was told how long: what is waited for is a pass under the key this evaluation names,
+    // shared and signed by a key the target pins.
+    let waits_began = std::time::Instant::now();
+    let lacking = |checked: &[Requirement]| -> Vec<String> {
+        let mut systems: Vec<String> = checked
+            .iter()
+            .filter(|r| !r.met && r.system != local_system)
+            .map(|r| r.system.clone())
+            .collect();
+        systems.dedup();
+        systems
+    };
+    let lacked = lacking(&checked);
+    if !options.wait.is_zero() && !lacked.is_empty() && place.is_some() {
+        let asked = signers(options, target)
+            .and_then(|signers| want(&options.flake, &options.target, &commit, &signers.publication(target)));
+        if asked.is_ok() {
+            hinted.extend(crate::hint::send(&options.hints));
+        }
+        eprintln!(
+            "provable gate: no pass is shared for a check of {}; {}; waiting up to {}s",
+            lacked.join(", "),
+            match &asked {
+                Ok(at) => format!(
+                    "asked for it ({} at {at})",
+                    crate::channel::wanted_reference(&options.target)
+                ),
+                Err(why) => format!("no machine was asked ({why})"),
+            },
+            options.wait.as_secs()
+        );
+        while waits_began.elapsed() < options.wait && !lacking(&checked).is_empty() {
+            std::thread::sleep(options.wait_poll.min(options.wait));
+            (checked, passed) = judge_checks()?;
+        }
+        let still = lacking(&checked);
+        for system in lacked {
+            waits.push(Waited {
+                held: !still.contains(&system),
+                system,
+                seconds: waits_began.elapsed().as_secs(),
+                asked: asked.clone(),
+                passes: true,
+            });
+        }
+    }
+    requirements.extend(checked);
     let mut build_requirements = vec![];
     // The keys a required build must be signed by, for what is said of their algorithms.
     let mut pinned_for_builds: Vec<String> = vec![];
@@ -400,7 +463,8 @@ pub fn gate(nix: &dyn Nix, options: &GateOptions) -> Result<GateReport, String> 
                 );
                 let began = std::time::Instant::now();
                 let mut held = false;
-                while began.elapsed() < options.wait {
+                // One wait's length for the whole gate: what waiting for passes used is gone.
+                while waits_began.elapsed() < options.wait {
                     std::thread::sleep(options.wait_poll.min(options.wait));
                     if !lacks() {
                         held = true;
@@ -412,6 +476,7 @@ pub fn gate(nix: &dyn Nix, options: &GateOptions) -> Result<GateReport, String> 
                     seconds: began.elapsed().as_secs(),
                     asked,
                     held,
+                    passes: false,
                 };
                 waiting = Some(waited.clone());
                 waits.push(waited);
@@ -628,7 +693,7 @@ pub fn gate(nix: &dyn Nix, options: &GateOptions) -> Result<GateReport, String> 
     let record = Name::new(format!("admissions/{}/{commit}/{run}.json", options.target)).map_err(|e| e.to_string())?;
     provable_records::create(&store, &record, &admission).map_err(|e| format!("{record}: {e}"))?;
     // An admitted commit moves the target's channel, forward only.
-    let channel = (admitted && !target.channel.is_empty()).then(|| {
+    let channel = (admitted && !target.channel.is_empty() && options.publish).then(|| {
         let message = format!("{} at {commit}\n\nAdmitted by {record}.", options.target);
         let signers = signers(options, target)?;
         let to = signers.publication(target);
