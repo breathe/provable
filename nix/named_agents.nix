@@ -58,13 +58,29 @@ in
     loaded="$HOME/Library/LaunchAgents"
     domain="gui/$UID"
     mkdir -p "$folder/agents" "$loaded"
+    # Unload an agent and wait until launchd no longer has it. `bootout` returns while the
+    # job is still ending (a program that saves before it quits takes a moment), and loading
+    # it again before it has gone fails ("Bootstrap failed: 5: Input/output error"), which
+    # left the agent unloaded with nothing to say so.
+    unloaded() {
+      /bin/launchctl bootout "$1" 2> /dev/null || true
+      tries=0
+      while /bin/launchctl print "$1" > /dev/null 2>&1; do
+        tries=$((tries + 1))
+        if [ "$tries" -gt 100 ]; then
+          echo "provable: the agent ''${1##*/} is still loaded 10 seconds after it was told to go" >&2
+          return 1
+        fi
+        /bin/sleep 0.1
+      done
+    }
     # What an earlier activation installed and this one does not declare goes, before
     # anything is loaded: an agent that is loaded below may listen where one that goes did.
     if [ -e "$folder/installed" ]; then
       while read -r name; do
         [ -n "$name" ] || continue
         if [ ! -e "$declared/entries/$name" ]; then
-          /bin/launchctl bootout "$domain/provable.$name" 2> /dev/null || true
+          unloaded "$domain/provable.$name" || true
           rm -f "$loaded/provable.$name.plist" "$folder/agents/$name"
         fi
       done < "$folder/installed"
@@ -87,7 +103,7 @@ in
       [ -e "$plist" ] || continue
       file=''${plist##*/}
       if cmp -s "$plist" "$loaded/$file"; then continue; fi
-      if [ -e "$loaded/$file" ]; then /bin/launchctl bootout "$domain/''${file%.plist}" 2> /dev/null || true; fi
+      if [ -e "$loaded/$file" ]; then unloaded "$domain/''${file%.plist}" || true; fi
       install -m 444 "$plist" "$loaded/$file.new" && mv -f "$loaded/$file.new" "$loaded/$file"
       /bin/launchctl bootstrap "$domain" "$loaded/$file" \
         || echo "provable: the agent ''${file%.plist} could not be loaded" >&2
