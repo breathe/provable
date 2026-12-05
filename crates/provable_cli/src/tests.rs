@@ -359,6 +359,24 @@ fn tool(name: &str) -> String {
         .to_string()
 }
 
+/// The program a test's check runs in place of a script: provable's own test tool (see
+/// `src/test_tool.rs`), built beside this test program, copied to `name` in `dir` and told
+/// its `steps`. It uses nothing of the machine's, and a step that does not hold says which.
+fn acts(dir: &Path, name: &str, steps: &[&str]) -> String {
+    // This test program is somewhere under the folder Cargo built into, and the tool is in
+    // that folder: the nearest one above that holds it.
+    let built = std::env::current_exe().unwrap();
+    let tool = built
+        .ancestors()
+        .map(|folder| folder.join("provable_test_tool"))
+        .find(|tool| tool.is_file())
+        .unwrap_or_else(|| panic!("the test tool is in no folder above {}", built.display()));
+    let path = dir.join(name);
+    fs::copy(&tool, &path).unwrap_or_else(|error| panic!("the test tool {}: {error}", tool.display()));
+    fs::write(format!("{}.steps", path.display()), steps.join("\n")).unwrap();
+    path.to_str().unwrap().into()
+}
+
 /// A script a test's check runs. A check with no shell is given no `PATH`: a script that
 /// needs more than the shell's own words names the tool by its place ([`tool`]).
 fn script(dir: &Path, name: &str, body: &str) -> String {
@@ -423,7 +441,7 @@ fn a_pass_is_reused_a_failure_runs_again_and_a_changed_input_is_named() {
         "pass",
         r#"test -f a.txt && test -z "$PROVABLE_INPUTS$PROVABLE_CHECK" && test "$HOME" -ef .. && test "${HOME##*/}" = unit && echo 1 >> a.txt && test -z "$CARGO_MANIFEST_DIR" && echo ok"#,
     );
-    let fail = script(store.path(), "fail", "echo broken 1>&2; exit 3");
+    let fail = acts(store.path(), "fail", &["warn broken", "exit 3"]);
     let nix = FakeNix::new(store.path(), vec![spec("lint", &fail, &src), spec("unit", &pass, &src)]);
     let options = Options {
         flake: PathBuf::from("."),
@@ -1400,17 +1418,8 @@ fn checks_are_supervised_timeout_interrupt_and_strays() {
     fs::create_dir(&src).unwrap();
     // Each leaves a background sleep and says its pid on its own output (its log, the one
     // place besides its folders a check may write), then waits or exits.
-    let sleep = tool("sleep");
-    let hang = script(
-        store.path(),
-        "hang",
-        &format!(r#"{sleep} 100 > /dev/null 2>&1 & echo "pid $!"; {sleep} 100"#),
-    );
-    let leave = script(
-        store.path(),
-        "leave",
-        &format!(r#"{sleep} 100 > /dev/null 2>&1 & echo "pid $!"; exit 0"#),
-    );
+    let hang = acts(store.path(), "hang", &["leave 100", "sleep 100"]);
+    let leave = acts(store.path(), "leave", &["leave 100"]);
     let timed = |name: &str, program: &str, timeout: Option<u64>| Spec {
         timeout,
         ..spec(name, program, &src)
@@ -1659,7 +1668,7 @@ fn a_pass_holds_no_store_paths_and_unused_roots_expire() {
         fs::write(dir.join("a.txt"), n.to_string()).unwrap();
         dir
     };
-    let pass = script(store.path(), "pass", "exit 0");
+    let pass = acts(store.path(), "pass", &[]);
     let nix = FakeNix::new(store.path(), vec![spec("unit", &pass, &inputs(1))]);
     let options = Options {
         flake: PathBuf::from("."),
@@ -1715,7 +1724,7 @@ fn a_pass_holds_no_store_paths_and_unused_roots_expire() {
     // changed are still named, from the earlier pass's manifest.
     let removed = collect(store.path(), cache.path());
     assert!(removed.contains(&"src1".to_owned()), "{removed:?}");
-    let pass = script(store.path(), "pass", "exit 0");
+    let pass = acts(store.path(), "pass", &[]);
     *nix.specs.borrow_mut() = vec![spec("unit", &pass, &inputs(2))];
     let after = check(&nix, &options).unwrap();
     assert_eq!(states(&after), [("unit".into(), State::Succeeded)], "{after:#?}");
@@ -2128,7 +2137,7 @@ fn the_gate_admits_a_commit_on_evidence_alone() {
     let src = store.path().join("src");
     fs::create_dir(&src).unwrap();
     fs::write(src.join("a.txt"), "one").unwrap();
-    let pass = script(store.path(), "pass", "exit 0");
+    let pass = acts(store.path(), "pass", &[]);
     let nix = FakeNix::new(store.path(), vec![spec("unit", &pass, &src)]);
     *nix.head.borrow_mut() = Some("c0ffee".into());
     let target = crate::nix::Target {
@@ -2288,8 +2297,8 @@ fn admit_checks_builds_and_gates_in_one_step() {
     let src = store.path().join("src");
     fs::create_dir(&src).unwrap();
     fs::write(src.join("a.txt"), "one").unwrap();
-    let pass = script(store.path(), "pass", "exit 0");
-    let fail = script(store.path(), "fail", "exit 1");
+    let pass = acts(store.path(), "pass", &[]);
+    let fail = acts(store.path(), "fail", &["exit 1"]);
     let key = state.path().join("signing.key");
     fs::write(&key, "test-1:secret").unwrap();
     // `other` is not required by the target, and is not run.
@@ -2797,12 +2806,8 @@ fn checks_naming_one_cache_slot_share_its_folders() {
     let src = store.path().join("src");
     fs::create_dir(&src).unwrap();
     fs::write(src.join("a.txt"), "one").unwrap();
-    let make = script(store.path(), "make", r#"echo built > "$OUT/artifact""#);
-    let use_it = script(
-        store.path(),
-        "use",
-        r#"read -r line < "$OUT/artifact" && test "$line" = built"#,
-    );
+    let make = acts(store.path(), "make", &["write $OUT/artifact built"]);
+    let use_it = acts(store.path(), "use", &["file $OUT/artifact holds built"]);
     let shared = |name: &str, program: &str, slot: Option<&str>| Spec {
         cache: vec!["OUT".into()],
         cache_slot: slot.map(str::to_owned),
@@ -4151,7 +4156,7 @@ fn a_check_consumes_another_checks_outputs_and_runs_again_only_when_they_differ(
     fs::remove_dir_all(&prepared.scratch).unwrap();
 
     // A producer with no pass as it is now: the gate says so, and run says what to do.
-    let failing = script(store.path(), "failing", "exit 1");
+    let failing = acts(store.path(), "failing", &["exit 1"]);
     let unmade = Spec {
         outputs: Some("OUT".into()),
         ..spec("z_compile", &failing, &source("src4", "three\n", "y"))
@@ -4596,7 +4601,7 @@ fn a_family_is_one_step_for_each_item_and_each_runs_again_only_when_its_item_dif
     assert!(!refused.admission.admitted);
 
     // A producer with no pass as it is now: the members cannot be known, and the gate says so.
-    let broken = script(store.path(), "broken", "exit 1");
+    let broken = acts(store.path(), "broken", &["exit 1"]);
     let unmade = Spec {
         outputs: Some("OUT".into()),
         ..spec("z_compile", &broken, &source("src5", &both))
@@ -4626,7 +4631,7 @@ fn a_family_is_one_step_for_each_item_and_each_runs_again_only_when_its_item_dif
 
     // Outputs that hold nothing, an item that cannot name a step, and a member named as a
     // declared check is: each is one failed step, never a family that passes with no member.
-    let nothing = script(store.path(), "nothing", ":");
+    let nothing = acts(store.path(), "nothing", &[]);
     let refusal = |specs: Vec<Spec>| {
         *nix.specs.borrow_mut() = specs;
         let report = check(&nix, &options).unwrap();
@@ -4832,8 +4837,8 @@ fn a_check_keeps_one_scratch_folder_and_a_pass_keeps_none() {
     let src = store.path().join("src");
     fs::create_dir(&src).unwrap();
     fs::write(src.join("a.txt"), "one").unwrap();
-    let failing = script(store.path(), "failing", "exit 1");
-    let passing = script(store.path(), "passing", "exit 0");
+    let failing = acts(store.path(), "failing", &["exit 1"]);
+    let passing = acts(store.path(), "passing", &[]);
     let nix = FakeNix::new(store.path(), vec![spec("unit", &failing, &src)]);
     let options = Options {
         flake: PathBuf::from("."),
@@ -4926,7 +4931,7 @@ fn outputs_count_toward_the_cache_budget_and_the_least_recently_used_go_first() 
     let src = store.path().join("src");
     fs::create_dir(&src).unwrap();
     fs::write(src.join("a.txt"), "one").unwrap();
-    let make = script(store.path(), "make", r#"echo "0123456789 $0" > "$OUT/made""#);
+    let make = acts(store.path(), "make", &["write $OUT/made 0123456789 $0"]);
     let producing = |name: &str| Spec {
         outputs: Some("OUT".into()),
         ..spec(name, &make, &src)
@@ -5010,7 +5015,7 @@ fn generated_content_must_be_what_is_committed_and_update_writes_it() {
             fact.display()
         ),
     );
-    let build = script(store.path(), "build", "exit 0");
+    let build = acts(store.path(), "build", &[]);
     let specs = |src: &Path| {
         vec![
             Spec {
@@ -5501,8 +5506,8 @@ fn one_run_at_a_time_makes_or_reads_outputs_in_a_checkout() {
     let src = store.path().join("src");
     fs::create_dir(&src).unwrap();
     fs::write(src.join("a.txt"), "one\n").unwrap();
-    let make = script(store.path(), "make", r#"echo made > "$OUT/made.txt""#);
-    let plain = script(store.path(), "plain", "exit 0");
+    let make = acts(store.path(), "make", &["write $OUT/made.txt made"]);
+    let plain = acts(store.path(), "plain", &[]);
     let nix = FakeNix::new(
         store.path(),
         vec![
@@ -5566,7 +5571,7 @@ fn a_check_holds_the_machine_wide_locks_it_names() {
     let src = store.path().join("src");
     fs::create_dir(&src).unwrap();
     fs::write(src.join("a.txt"), "one\n").unwrap();
-    let tool = script(store.path(), "tool", "exit 0");
+    let tool = acts(store.path(), "tool", &[]);
     let locking = |names: &[&str]| Spec {
         exclusive: names.iter().map(|name| name.to_string()).collect(),
         // Shorter than the wait below: waiting for a lock does not use it up.
@@ -5698,12 +5703,12 @@ fn an_admitted_commit_moves_the_targets_channel_forward() {
     let release = |version: &str| Spec {
         outputs: Some("OUT".into()),
         command: vec![
-            script(store.path(), "release", r#"echo "$1" > "$OUT/app.txt""#),
+            acts(store.path(), "release", &["write $OUT/app.txt $1"]),
             version.into(),
         ],
         ..spec("release", "unused", &src)
     };
-    let plain = script(store.path(), "plain", "exit 0");
+    let plain = acts(store.path(), "plain", &[]);
     let nix = FakeNix::new(store.path(), vec![spec("plain", &plain, &src), release("v1")]);
     let target = |offers: &[(&str, &str)]| crate::nix::Target {
         checks: [("test-system".to_owned(), vec!["release".to_owned()])].into(),
@@ -12361,7 +12366,7 @@ fn a_recheck_runs_a_pass_again_and_records_whether_it_held() {
     fs::write(src.join("a.txt"), "one").unwrap();
     // What the command reads is no input of the check: its key does not hold it.
     let flag = elsewhere.path().join("flag");
-    let tool = script(store.path(), "tool", r#"test ! -e "$1""#);
+    let tool = acts(store.path(), "tool", &["file $1 absent"]);
     let nix = FakeNix::new(
         store.path(),
         vec![Spec {
@@ -12544,7 +12549,7 @@ fn the_gate_waits_for_another_systems_passes() {
     let src = store.path().join("src");
     fs::create_dir(&src).unwrap();
     fs::write(src.join("a.txt"), "one\n").unwrap();
-    let pass = script(store.path(), "pass", "exit 0");
+    let pass = acts(store.path(), "pass", &[]);
     let nix = FakeNix::new(store.path(), vec![spec("unit", &pass, &src)]);
     *nix.head.borrow_mut() = Some("c0ffee".into());
     // The one check is required of the other system only.
@@ -12664,7 +12669,7 @@ fn a_recheck_behind_a_run_tries_passes_in_the_time_it_is_given() {
     let src = store.path().join("src");
     fs::create_dir(&src).unwrap();
     fs::write(src.join("a.txt"), "one").unwrap();
-    let pass = script(store.path(), "pass", "exit 0");
+    let pass = acts(store.path(), "pass", &[]);
     let nix = FakeNix::new(
         store.path(),
         vec![spec("first", &pass, &src), spec("second", &pass, &src)],
@@ -12776,8 +12781,8 @@ fn a_recheck_starts_what_fits_its_time_before_what_does_not() {
     let src = store.path().join("src");
     fs::create_dir(&src).unwrap();
     fs::write(src.join("a.txt"), "one").unwrap();
-    let quick = script(store.path(), "quick", "exit 0");
-    let slow = script(store.path(), "slow", &format!("{} 1.5", tool("sleep")));
+    let quick = acts(store.path(), "quick", &[]);
+    let slow = acts(store.path(), "slow", &["sleep 1.5"]);
     // `a_slow` is declared first, and so reached first.
     let nix = FakeNix::new(
         store.path(),

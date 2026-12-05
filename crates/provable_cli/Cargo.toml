@@ -12,6 +12,12 @@ license.workspace = true
 name = "provable"
 path = "src/main.rs"
 
+# What a test's check runs in place of a shell script (see the file). Built for the tests,
+# and no part of the package, which builds `provable` alone.
+[[bin]]
+name = "provable_test_tool"
+path = "src/test_tool.rs"
+
 [dependencies]
 provable-records.workspace = true
 provable-steps.workspace = true
