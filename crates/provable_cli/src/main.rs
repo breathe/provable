@@ -1,7 +1,7 @@
 //! `provable`: the command.
 //!
 //! ```text
-//! provable check [--flake DIR] [--state DIR] [--cache DIR] [--cache-budget SIZE] [--cache-slot-limit SIZE] [CHECK ...]
+//! provable check [--flake DIR] [--state DIR] [--cache DIR] [--cache-budget SIZE] [--cache-slot-limit SIZE] [--recheck] [CHECK ...]
 //! provable run [--flake DIR] [--state DIR] [--cache DIR] CHECK [-- COMMAND ...]
 //! provable update [--flake DIR] [--state DIR] [--cache DIR] [CHECK ...]
 //! provable shell-env [--flake DIR] [--cache DIR] [--format FORMAT] [--within DIR ...] [--deferred] [SHELL]
@@ -67,7 +67,7 @@ const AUTHORITIES_VARIABLE: &str = "PROVABLE_AUTHORITIES";
 const HINTS_VARIABLE: &str = "PROVABLE_HINTS";
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: provable check [--flake DIR] [--state DIR] [--cache DIR] [--cache-budget SIZE] [--cache-slot-limit SIZE] [CHECK ...]
+const USAGE: &str = "usage: provable check [--flake DIR] [--state DIR] [--cache DIR] [--cache-budget SIZE] [--cache-slot-limit SIZE] [--recheck] [CHECK ...]
        provable run [--flake DIR] [--state DIR] [--cache DIR] CHECK [-- COMMAND ...]
        provable update [--flake DIR] [--state DIR] [--cache DIR] [CHECK ...]
        provable shell-env [--flake DIR] [--cache DIR] [--format FORMAT] [--within DIR ...] [--deferred] [SHELL]
@@ -639,6 +639,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
     let mut wait = std::time::Duration::ZERO;
     let mut hints: Vec<String> = vec![];
     let (mut format, mut within, mut deferred) = (None, vec![], false);
+    let mut recheck = false;
     let mut given_routes: Vec<String> = vec![];
     let mut slot_limit = DEFAULT_SLOT_LIMIT;
     let mut binary_cache = CacheOverride::default();
@@ -696,6 +697,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
                 within.push(PathBuf::from(args.next().ok_or("--within needs a directory")?))
             }
             "--deferred" if command == "shell-env" => deferred = true,
+            "--recheck" if command == "check" => recheck = true,
             "--" if command == "run" || command == "shell" => {
                 rest = args.by_ref().collect();
                 if rest.is_empty() {
@@ -755,6 +757,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
                 only: words,
                 cache,
                 interrupted: Default::default(),
+                recheck,
             }))
         }
         "build" => {
@@ -898,6 +901,13 @@ fn print(report: &Report, command: &str, what: &str) {
                 println!("    | {line}");
             }
         }
+    }
+    // Reuse claims a check with a pass would pass again: how often that was tried, and held.
+    if let Some((now, ever)) = &report.rechecked {
+        println!(
+            "rechecked: {} of this run's checks had a pass and ran again, {} failed under the same key; in this state folder so far, {} of {}",
+            now.rechecked, now.contradicted, ever.contradicted, ever.rechecked
+        );
     }
     println!("records: {}", report.run_dir.display());
 }

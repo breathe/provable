@@ -402,6 +402,7 @@ fn a_pass_is_reused_a_failure_runs_again_and_a_changed_input_is_named() {
         only: vec![],
         cache: no_cache(),
         interrupted: Default::default(),
+        recheck: false,
     };
     // The parent's environment is not passed to a check: the test runner sets this one here,
     // and the passing check requires it to be absent.
@@ -550,6 +551,7 @@ fn a_check_outside_the_store_fails_unkeyed_and_an_unknown_name_is_refused() {
         only: vec![],
         cache: no_cache(),
         interrupted: Default::default(),
+        recheck: false,
     };
     // A store path is required of the program, and a bare name needs a shell to be found on.
     let report = check(&nix, &options).unwrap();
@@ -603,6 +605,7 @@ fn real_nix_evaluates_runs_and_reuses_a_flake_check() {
         only: vec![],
         cache: no_cache(),
         interrupted: Default::default(),
+        recheck: false,
     };
 
     let first = check(&NixCli, &options).unwrap();
@@ -636,6 +639,7 @@ fn a_check_gets_absolute_paths_from_a_relative_state_directory() {
         only: vec![],
         cache: no_cache(),
         interrupted: Default::default(),
+        recheck: false,
     };
     let report = check(&nix, &options).unwrap();
     assert_eq!(states(&report), [("moves".into(), State::Succeeded)], "{report:#?}");
@@ -740,6 +744,7 @@ test "$1" = arg && test "$GREETING" = hi && test -z "$LOCAL_ONLY$buildInputs$TZ$
             ..no_cache()
         },
         interrupted: Default::default(),
+        recheck: false,
     };
 
     let first = check(&nix, &options).unwrap();
@@ -1096,6 +1101,7 @@ fn real_nix_runs_a_check_in_its_shell_and_refuses_a_shell_hook() {
             slot_limit: crate::cache::DEFAULT_SLOT_LIMIT,
         },
         interrupted: Default::default(),
+        recheck: false,
     };
 
     // An input the flake does not lock is refused, and provable writes no flake.lock: the
@@ -1275,6 +1281,7 @@ fn a_cached_check_keeps_its_tree_and_folder_and_the_budget_evicts_old_slots() {
             slot_limit: crate::cache::DEFAULT_SLOT_LIMIT,
         },
         interrupted: Default::default(),
+        recheck: false,
     };
 
     let first = check(&nix, &options).unwrap();
@@ -1388,6 +1395,7 @@ fn checks_are_supervised_timeout_interrupt_and_strays() {
         only: vec![],
         cache: no_cache(),
         interrupted: Default::default(),
+        recheck: false,
     };
     let gone = |report: &crate::check::Report, name: &str| {
         let log = fs::read_to_string(report.run_dir.join(format!("logs/{name}.log"))).unwrap();
@@ -1633,6 +1641,7 @@ fn a_pass_holds_no_store_paths_and_unused_roots_expire() {
             slot_limit: crate::cache::DEFAULT_SLOT_LIMIT,
         },
         interrupted: Default::default(),
+        recheck: false,
     };
     let root = crate::roots::check_root(cache.path(), &PathBuf::from(".").canonicalize().unwrap(), "unit");
     let held = |report: &crate::check::Report| report.outcomes[0].record.output["roots"].clone();
@@ -2167,6 +2176,7 @@ fn the_gate_admits_a_commit_on_evidence_alone() {
             only: vec![],
             cache: no_cache(),
             interrupted: Default::default(),
+            recheck: false,
         },
     )
     .unwrap();
@@ -2679,6 +2689,7 @@ fn real_nix_gate_admits_a_commit_from_work_done_before_it() {
             only: vec![],
             cache: no_cache(),
             interrupted: Default::default(),
+            recheck: false,
         },
     )
     .unwrap();
@@ -2778,6 +2789,7 @@ fn checks_naming_one_cache_slot_share_its_folders() {
             slot_limit: crate::cache::DEFAULT_SLOT_LIMIT,
         },
         interrupted: Default::default(),
+        recheck: false,
     };
     let report = check(&nix, &options).unwrap();
     assert_eq!(
@@ -2844,6 +2856,7 @@ fn unused_slots_expire_and_a_slot_over_its_limit_is_emptied() {
             slot_limit: crate::cache::DEFAULT_SLOT_LIMIT,
         },
         interrupted: Default::default(),
+        recheck: false,
     };
 
     // A slot nobody has used for eight days goes, though the folder is far under budget.
@@ -3131,6 +3144,7 @@ fn real_nix_another_project_declares_its_checks_with_provables_lib() {
             slot_limit: crate::cache::DEFAULT_SLOT_LIMIT,
         },
         interrupted: Default::default(),
+        recheck: false,
     };
     let report = check(&NixCli, &options).unwrap();
     assert_eq!(
@@ -3259,6 +3273,7 @@ fn real_nix_a_project_from_the_template_is_checked_and_admitted() {
                 slot_limit: crate::cache::DEFAULT_SLOT_LIMIT,
             },
             interrupted: Default::default(),
+            recheck: false,
         },
     )
     .unwrap();
@@ -3458,6 +3473,7 @@ fn a_checks_latest_outputs_are_held_and_the_ones_it_lets_go_are_deleted() {
             slot_limit: crate::cache::DEFAULT_SLOT_LIMIT,
         },
         interrupted: Default::default(),
+        recheck: false,
     };
     let outputs = |report: &crate::check::Report, index: usize| report.outcomes[index].record.output["outputs"].clone();
     let path = |report: &crate::check::Report, index: usize| {
@@ -3561,6 +3577,7 @@ fn a_checks_latest_outputs_are_held_and_the_ones_it_lets_go_are_deleted() {
         flake: options.flake.clone(),
         state: options.state.clone(),
         interrupted: Default::default(),
+        recheck: false,
     };
     let remade = check(&nix, &named).unwrap();
     assert_eq!(
@@ -3662,6 +3679,7 @@ fn outputs_that_cannot_be_stored_and_held_make_no_pass() {
             slot_limit: crate::cache::DEFAULT_SLOT_LIMIT,
         },
         interrupted: Default::default(),
+        recheck: false,
     };
     let in_store = || {
         let mut names: Vec<_> = fs::read_dir(store.path())
@@ -3794,6 +3812,7 @@ fn real_nix_stores_holds_and_remakes_a_checks_outputs() {
             slot_limit: crate::cache::DEFAULT_SLOT_LIMIT,
         },
         interrupted: Default::default(),
+        recheck: false,
     };
 
     let first = check(&NixCli, &options).unwrap();
@@ -3847,6 +3866,7 @@ fn real_nix_stores_holds_and_remakes_a_checks_outputs() {
         state: options.state.clone(),
         cache: options.cache.clone(),
         interrupted: Default::default(),
+        recheck: false,
     };
     let fifth = check(&NixCli, &named).unwrap();
     assert_eq!(states(&fifth), [("answer".into(), State::Succeeded)], "{fifth:#?}");
@@ -3909,6 +3929,7 @@ fn a_check_consumes_another_checks_outputs_and_runs_again_only_when_they_differ(
             slot_limit: crate::cache::DEFAULT_SLOT_LIMIT,
         },
         interrupted: Default::default(),
+        recheck: false,
     };
     let log = |report: &crate::check::Report, name: &str| {
         fs::read_to_string(report.run_dir.join(format!("logs/{name}.log"))).unwrap()
@@ -4172,6 +4193,7 @@ read made < "$ITEM"; read expected < expected.txt; test "$made" = "$expected""#,
             slot_limit: crate::cache::DEFAULT_SLOT_LIMIT,
         },
         interrupted: Default::default(),
+        recheck: false,
     };
 
     let first = check(&NixCli, &options).unwrap();
@@ -4263,6 +4285,7 @@ fn a_family_is_one_step_for_each_item_and_each_runs_again_only_when_its_item_dif
             slot_limit: crate::cache::DEFAULT_SLOT_LIMIT,
         },
         interrupted: Default::default(),
+        recheck: false,
     };
     let log = |report: &crate::check::Report, name: &str| {
         fs::read_to_string(report.run_dir.join(format!("logs/{name}.log"))).unwrap()
@@ -4622,6 +4645,7 @@ fn outputs_that_are_gone_are_made_again_only_when_a_check_that_reads_them_runs()
             slot_limit: crate::cache::DEFAULT_SLOT_LIMIT,
         },
         interrupted: Default::default(),
+        recheck: false,
     };
     let all = |compile: State, link: State, test: State| {
         vec![
@@ -4722,6 +4746,7 @@ fn a_check_keeps_one_scratch_folder_and_a_pass_keeps_none() {
             slot_limit: crate::cache::DEFAULT_SLOT_LIMIT,
         },
         interrupted: Default::default(),
+        recheck: false,
     };
     let scratch = |report: &crate::check::Report| report.outcomes[0].record.output["scratch"].clone();
     let kept = |report: &crate::check::Report| PathBuf::from(scratch(report)["kept"].as_str().expect("a kept folder"));
@@ -4820,6 +4845,7 @@ fn outputs_count_toward_the_cache_budget_and_the_least_recently_used_go_first() 
             slot_limit: crate::cache::DEFAULT_SLOT_LIMIT,
         },
         interrupted: Default::default(),
+        recheck: false,
     };
     let report = check(&nix, &options).unwrap();
     assert!(report.all_passed(), "{report:#?}");
@@ -4911,6 +4937,7 @@ fn generated_content_must_be_what_is_committed_and_update_writes_it() {
             slot_limit: crate::cache::DEFAULT_SLOT_LIMIT,
         },
         interrupted: Default::default(),
+        recheck: false,
     };
     let both = |pin: State, build: State| vec![("z_pin".to_owned(), pin), ("a_build".to_owned(), build)];
 
@@ -4940,6 +4967,7 @@ fn generated_content_must_be_what_is_committed_and_update_writes_it() {
         state: options.state.clone(),
         cache: options.cache.clone(),
         interrupted: Default::default(),
+        recheck: false,
     };
     assert_eq!(
         states(&check(&nix, &alone).unwrap()),
@@ -5067,6 +5095,7 @@ fn a_host_check_runs_a_program_of_the_machine_with_the_callers_home() {
         only: vec![],
         cache: no_cache(),
         interrupted: Default::default(),
+        recheck: false,
     };
     let report = check(&nix, &options).unwrap();
     assert_eq!(states(&report), [("unit".into(), State::Succeeded)], "{report:#?}");
@@ -5143,6 +5172,7 @@ fn a_consumer_may_take_a_writable_copy_of_what_it_consumes() {
             slot_limit: crate::cache::DEFAULT_SLOT_LIMIT,
         },
         interrupted: Default::default(),
+        recheck: false,
     };
     let report = check(&nix, &options).unwrap();
     assert!(report.all_passed(), "{report:#?}");
@@ -5217,6 +5247,7 @@ fn a_check_is_confined_to_its_folders_and_a_host_check_is_not() {
         only: vec![],
         cache: no_cache(),
         interrupted: Default::default(),
+        recheck: false,
     };
     let report = check(&nix, &options).unwrap();
     assert_eq!(states(&report), [("unit".into(), State::Succeeded)], "{report:#?}");
@@ -5310,6 +5341,7 @@ fn a_check_reaches_no_network_unless_it_declares_one() {
         only: vec![],
         cache: no_cache(),
         interrupted: Default::default(),
+        recheck: false,
     };
     let report = check(&nix, &options).unwrap();
     let record = &report.outcomes[0].record;
@@ -5388,6 +5420,7 @@ fn one_run_at_a_time_makes_or_reads_outputs_in_a_checkout() {
             slot_limit: crate::cache::DEFAULT_SLOT_LIMIT,
         },
         interrupted: Default::default(),
+        recheck: false,
     };
     let flake = PathBuf::from(".").canonicalize().unwrap();
     let locks = cache.path().join("locks");
@@ -5448,6 +5481,7 @@ fn a_check_holds_the_machine_wide_locks_it_names() {
             slot_limit: crate::cache::DEFAULT_SLOT_LIMIT,
         },
         interrupted: Default::default(),
+        recheck: false,
     };
 
     // Another check holds one of the locks for longer than this check's timeout.
@@ -5593,6 +5627,7 @@ fn an_admitted_commit_moves_the_targets_channel_forward() {
             slot_limit: crate::cache::DEFAULT_SLOT_LIMIT,
         },
         interrupted: Default::default(),
+        recheck: false,
     };
     let gated = |commit: &str| {
         gate(
@@ -11390,6 +11425,7 @@ fn a_gate_takes_the_passes_another_machine_shared_signed() {
                 slot_limit: crate::cache::DEFAULT_SLOT_LIMIT,
             },
             interrupted: Default::default(),
+            recheck: false,
         },
     )
     .unwrap();
@@ -12124,4 +12160,118 @@ fn the_holds_decision_is_a_function_of_the_records() {
     let mut elsewhere = held.clone();
     elsewhere.hold.scope = Some("other".into());
     assert!(refused(ask(&["KEY"], &elsewhere, &confirmed, &blessing)));
+}
+
+/// Reuse claims that a check with a pass under its key would pass if it ran. `--recheck`
+/// tries the claim: the check runs though it has a pass, and what it observed is recorded.
+/// A command that reads what its key does not hold passes, is reused while that changes,
+/// and is caught by the recheck: the failure says it contradicts a pass under the same key,
+/// and that pass is not reused here again.
+#[test]
+fn a_recheck_runs_a_pass_again_and_records_whether_it_held() {
+    use crate::check::{Tally, contradiction, tally};
+    let store = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let elsewhere = tempfile::tempdir().unwrap();
+    let src = store.path().join("src");
+    fs::create_dir(&src).unwrap();
+    fs::write(src.join("a.txt"), "one").unwrap();
+    // What the command reads is no input of the check: its key does not hold it.
+    let flag = elsewhere.path().join("flag");
+    let tool = script(store.path(), "tool", r#"test ! -e "$1""#);
+    let nix = FakeNix::new(
+        store.path(),
+        vec![Spec {
+            command: vec![tool.clone(), flag.display().to_string()],
+            realise: vec![],
+            ..spec("unit", &tool, &src)
+        }],
+    );
+    let run = |recheck: bool| {
+        check(
+            &nix,
+            &Options {
+                flake: PathBuf::from("."),
+                state: state.path().into(),
+                only: vec![],
+                cache: no_cache(),
+                interrupted: Default::default(),
+                recheck,
+            },
+        )
+        .unwrap()
+    };
+    let none = Tally::default();
+    let tallied = |rechecked, contradicted| Tally {
+        rechecked,
+        contradicted,
+    };
+    // A first run has no pass to recheck, asked or not.
+    let first = run(true);
+    assert_eq!(states(&first), [("unit".into(), State::Succeeded)], "{first:#?}");
+    assert_eq!(first.rechecked, Some((none, none)));
+    let reused = run(false);
+    assert_eq!(states(&reused), [("unit".into(), State::Reused)]);
+    assert_eq!(reused.rechecked, None);
+
+    // Run again though it has a pass: it holds, and that is recorded.
+    let held = run(true);
+    let record = &held.outcomes[0].record;
+    assert_eq!(record.state, State::Succeeded, "{record:#?}");
+    assert_eq!(record.output["reuse"]["outcome"], "recheck");
+    assert_eq!(record.output["reuse"]["run"], first.run.as_str());
+    assert_eq!(record.output["recheck"]["agreed"], true);
+    assert_eq!(held.rechecked, Some((tallied(1, 0), tallied(1, 0))));
+    let key = record.key.clone().unwrap();
+    let recorded: serde_json::Value =
+        serde_json::from_slice(&fs::read(state.path().join(format!("rechecks/{key}/{}.json", held.run))).unwrap())
+            .unwrap();
+    assert_eq!(recorded["schema"], "provable.recheck.v1");
+    assert_eq!(recorded["pass_run"], first.run.as_str());
+    assert_eq!(recorded["agreed"], true);
+
+    // What the command reads changes, and its key does not: the pass is reused, wrongly.
+    fs::write(&flag, "").unwrap();
+    assert_eq!(states(&run(false)), [("unit".into(), State::Reused)]);
+
+    // The recheck catches it, and says what it means.
+    let caught = run(true);
+    let record = &caught.outcomes[0].record;
+    assert_eq!(record.state, State::Failed);
+    let cause = record.cause.as_ref().unwrap();
+    assert_eq!(cause.code, "check_failed");
+    assert!(
+        cause.summary.starts_with(&format!(
+            "unit passed in run {} and failed now under the same key",
+            first.run
+        )),
+        "{}",
+        cause.summary
+    );
+    assert_eq!(cause.details["contradicts"]["pass_run"], first.run.as_str());
+    assert_eq!(caught.rechecked, Some((tallied(1, 1), tallied(2, 1))));
+    assert_eq!(tally(state.path()), tallied(2, 1));
+    let store_of = provable_records::DirectoryStore::new(state.path());
+    let contradicted = contradiction(&store_of, &key).unwrap();
+    assert_eq!(
+        (contradicted.pass_run.as_str(), contradicted.by_run.as_str()),
+        (first.run.as_str(), caught.run.as_str())
+    );
+    assert!(state.path().join(&contradicted.step).exists(), "{}", contradicted.step);
+
+    // A contradicted pass is not reused again, asked or not: the check runs, and says why.
+    fs::remove_file(&flag).unwrap();
+    let after = run(false);
+    let record = &after.outcomes[0].record;
+    assert_eq!(record.state, State::Succeeded, "{record:#?}");
+    assert_eq!(record.output["reuse"]["outcome"], "contradicted");
+    assert_eq!(record.output["reuse"]["by"], caught.run.as_str());
+    assert!(
+        record.output["reuse_summary"]
+            .as_str()
+            .unwrap()
+            .contains("was contradicted by run")
+    );
+    // Each such run is one more observation of the pass.
+    assert_eq!(tally(state.path()), tallied(3, 1));
 }

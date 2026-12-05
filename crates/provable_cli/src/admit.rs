@@ -85,6 +85,7 @@ pub fn admit(nix: &dyn Nix, options: &AdmitOptions, said: &mut dyn FnMut(Step)) 
                 only: checks.clone(),
                 cache: options.cache.clone(),
                 interrupted: options.interrupted.clone(),
+                recheck: false,
             },
         )?;
         said(Step::Checked(&report));

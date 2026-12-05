@@ -477,6 +477,38 @@ enforces it.
 What the proof is not. It is of this statement, not of the Rust that computes a key: the
 two agree only as far as the table's middle column is true of the code.
 
+### Trying the claim
+
+The proof says when a reused pass is right; nothing in it says a given check is such a
+check. `provable check --recheck` tries it: each named check that has a pass under its key
+runs anyway, and whether it ended as the pass says is recorded
+(`rechecks/<key>/<run>.json`). It is the one measure of the conclusion itself, so it
+catches what no confinement does: a command that reads what its key does not hold by a way
+still open, and a command that passes only sometimes, which is assumption (A).
+
+- **A failure under a pass's key is a contradiction.** The step is `Failed`, and its
+  summary says so before the command's own: it passed in that run and failed now under the
+  same key, so what it does is not fixed by what its key holds. Only the command's own
+  failure counts. A run that was interrupted, timed out or could not start observed
+  nothing and records nothing.
+- **A contradicted pass is not reused by `check` again.** The first contradiction of a key
+  is recorded (`contradictions/<key>.json`), and from then on the check runs every time,
+  says why (`its pass from run … was contradicted by run …`), and each run is one more
+  observation. The pass itself stays: records are not deleted. The key changes when the
+  check's inputs do, and the new key starts without one.
+- **The count.** A run with `--recheck` ends by saying how many passes it ran again and
+  how many failed, for itself and for every run recorded in the state folder. That number
+  is what says whether reuse can be trusted here: it is evidence, where the table above is
+  argument.
+
+Not built. The gate does not read contradictions, so a commit whose pass was contradicted
+is still admitted by that pass: refusing it would leave such a commit with no way to be
+admitted, and that is a decision not yet made. Contradictions are not shared with other
+machines as passes are. Nothing rechecks unasked: a sample of each run's reused passes,
+within a budget of time, would make the count grow without anyone asking. And a check's
+outputs made again are not compared with the pass's, though a build that does not repeat
+is the same kind of fact.
+
 ### What the decisions are stated to do
 
 Three decisions are stated in Lean beside reuse, each as a function of what it is given,

@@ -9,6 +9,12 @@ use serde::Serialize;
 pub enum Reuse {
     /// A stored pass under the same key stood in for the check.
     Hit { pass: String, run: String },
+    /// A pass is stored under the key and the run was asked to run the check again
+    /// (`--recheck`), to see whether it ends as the pass says.
+    Recheck { pass: String, run: String },
+    /// A pass is stored under the key, and a later run, `by`, failed under the same key:
+    /// the pass says what happened once, so the check runs.
+    Contradicted { pass: String, run: String, by: String },
     /// The check has no stored pass at all.
     FirstRun,
     /// The check declares `always`: it reads what its key does not hold, so it runs every
@@ -122,6 +128,10 @@ impl Reuse {
     pub fn summary(&self) -> String {
         match self {
             Reuse::Hit { run, .. } => format!("reused the pass from run {run}"),
+            Reuse::Recheck { run, .. } => format!("ran: asked to run again, to recheck its pass from run {run}"),
+            Reuse::Contradicted { run, by, .. } => {
+                format!("ran: its pass from run {run} was contradicted by run {by}, which failed under the same key")
+            }
             Reuse::FirstRun => "ran: no earlier pass".into(),
             Reuse::Always => "ran: it runs every time (always)".into(),
             Reuse::OutputsGone { outputs, .. } => {

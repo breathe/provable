@@ -30,7 +30,7 @@ use crate::nix::{Nix, Spec};
 use crate::roots::{self, OutputsError, Released, check_root, expire, hold_outputs, mark_used, outputs_root};
 use crate::scratch;
 use crate::shell::{ShellEnv, ShellError};
-use provable_records::{DirectoryStore, Name, Store};
+use provable_records::{DirectoryStore, Name, Schema, Store};
 use provable_steps::{ActsAs, Cause, Kind, Process, State, StepRecord, timestamp};
 use provable_supervise::{Limits, Reason, Supervision};
 use provable_verdict::{
@@ -65,6 +65,9 @@ pub struct Options {
     pub cache: CacheConfig,
     /// Raised to stop the running check and start no other.
     pub interrupted: Arc<AtomicBool>,
+    /// Run each check again though a pass is stored under its key, and record whether it
+    /// ends as the pass says: see [`Recheck`].
+    pub recheck: bool,
 }
 
 /// What one check came to.
@@ -114,12 +117,143 @@ pub struct Report {
     pub interrupted: bool,
     /// How long evaluating the flake took, before any step, when the command measured it.
     pub evaluated: Option<f64>,
+    /// The passes this run ran again and how many it contradicted, then the same of every
+    /// run recorded in the state folder; none unless the run was asked to recheck.
+    pub rechecked: Option<(Tally, Tally)>,
 }
 
 impl Report {
     pub fn all_passed(&self) -> bool {
         self.outcomes.iter().all(|o| o.record.state.is_success())
     }
+}
+
+/// How many passes were run again, and how many of those runs failed under the pass's key.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Tally {
+    pub rechecked: usize,
+    pub contradicted: usize,
+}
+
+/// A pass run again: `rechecks/<key>/<run>.json`. Reuse claims that a check with a pass
+/// under its key would pass if it ran; this is one observation of that claim.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, serde::Deserialize)]
+pub struct Recheck {
+    pub key: String,
+    pub check: String,
+    /// The run that made the pass.
+    pub pass_run: String,
+    /// The run that ran it again, and its step's state.
+    pub run: String,
+    pub state: String,
+    /// Whether it ended as the pass says. `false` only when the command itself failed: a
+    /// run that was interrupted, timed out or could not start observed nothing.
+    pub agreed: bool,
+}
+
+impl Schema for Recheck {
+    const SCHEMA: &'static str = "provable.recheck.v1";
+}
+
+/// The first run that failed under a key a pass is stored under:
+/// `contradictions/<key>.json`. `provable check` does not reuse that pass again.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, serde::Deserialize)]
+pub struct Contradiction {
+    pub key: String,
+    pub check: String,
+    pub pass_run: String,
+    /// The run that failed, and its step record.
+    pub by_run: String,
+    pub step: String,
+}
+
+impl Schema for Contradiction {
+    const SCHEMA: &'static str = "provable.contradiction.v1";
+}
+
+fn contradiction_name(key: &str) -> Result<Name, String> {
+    Name::new(format!("contradictions/{key}.json")).map_err(|e| e.to_string())
+}
+
+/// The contradiction recorded for `key`, if any; one that cannot be read is none.
+pub fn contradiction(store: &DirectoryStore, key: &impl std::fmt::Display) -> Option<Contradiction> {
+    let name = contradiction_name(&key.to_string()).ok()?;
+    provable_records::read(store, &name).ok().flatten()
+}
+
+/// Record what a step that ran a pass again observed, and when its command failed, say so
+/// in its cause and record the contradiction. A step that reused or had no pass is left.
+fn rechecked(store: &DirectoryStore, run: &str, record: &mut StepRecord, now: &mut Tally) -> Result<(), String> {
+    let reuse = record.output.get("reuse").cloned().unwrap_or_default();
+    if !matches!(reuse["outcome"].as_str(), Some("recheck" | "contradicted")) {
+        return Ok(());
+    }
+    let (Some(key), Some(pass_run)) = (record.key.clone(), reuse["run"].as_str().map(str::to_owned)) else {
+        return Ok(());
+    };
+    let failed = record.state == State::Failed && record.cause.as_ref().is_some_and(|c| c.code == "check_failed");
+    if !failed && record.state != State::Succeeded {
+        return Ok(());
+    }
+    now.rechecked += 1;
+    let observed = Recheck {
+        key: key.clone(),
+        check: record.step.clone(),
+        pass_run: pass_run.clone(),
+        run: run.into(),
+        state: format!("{:?}", record.state),
+        agreed: !failed,
+    };
+    record
+        .output
+        .insert("recheck".into(), json!({ "pass_run": pass_run, "agreed": !failed }));
+    let name = Name::new(format!("rechecks/{key}/{run}.json")).map_err(|e| e.to_string())?;
+    provable_records::create(store, &name, &observed).map_err(|e| format!("{name}: {e}"))?;
+    if failed {
+        now.contradicted += 1;
+        if let Some(cause) = &mut record.cause {
+            cause.summary = format!(
+                "{} passed in run {pass_run} and failed now under the same key, so what it does is not fixed by what \
+                 its key holds; its pass is not reused again here. {}",
+                record.step, cause.summary
+            );
+            cause.details["contradicts"] = json!({ "pass_run": pass_run, "key": key });
+        }
+        // The first contradiction of a key is the record; later ones are in `rechecks/`.
+        if contradiction(store, &key).is_none() {
+            let first = Contradiction {
+                key: key.clone(),
+                check: record.step.clone(),
+                pass_run,
+                by_run: run.into(),
+                step: format!("runs/{run}/steps/{:02}_{}.json", record.position, record.step),
+            };
+            let name = contradiction_name(&key)?;
+            provable_records::create(store, &name, &first).map_err(|e| format!("{name}: {e}"))?;
+        }
+    }
+    Ok(())
+}
+
+/// Every recheck recorded in the state folder, counted.
+pub fn tally(state: &Path) -> Tally {
+    let mut all = Tally::default();
+    let Ok(keys) = fs::read_dir(state.join("rechecks")) else {
+        return all;
+    };
+    for key in keys.flatten() {
+        let Ok(runs) = fs::read_dir(key.path()) else { continue };
+        for run in runs.flatten() {
+            let read = fs::read(run.path())
+                .ok()
+                .and_then(|bytes| provable_records::decode::<Recheck>(&bytes).ok());
+            if let Some(recheck) = read {
+                all.rechecked += 1;
+                all.contradicted += usize::from(!recheck.agreed);
+            }
+        }
+    }
+    all
 }
 
 /// A run's id: its start to the millisecond and the process id, `20261123T101500123Z-4242`.
@@ -303,6 +437,7 @@ pub fn check(nix: &dyn Nix, options: &Options) -> Result<Report, String> {
     // The checks every step of which passed in this run, for the checks that need them.
     let mut passed: BTreeSet<String> = BTreeSet::new();
     let mut outcomes = Vec::new();
+    let mut now = Tally::default();
     let mut position = 0;
     for family in &specs {
         let mut all_passed = true;
@@ -424,6 +559,7 @@ pub fn check(nix: &dyn Nix, options: &Options) -> Result<Report, String> {
                 &store,
                 &options.cache,
                 &options.interrupted,
+                options.recheck,
                 &flake_dir,
                 &check_root(&options.cache.root, &flake_dir, &family.name),
                 &outputs_root(&options.cache.root, &flake_dir, &spec.name),
@@ -439,6 +575,11 @@ pub fn check(nix: &dyn Nix, options: &Options) -> Result<Report, String> {
                 &record_name,
                 &mut phases,
             );
+            // A pass run again: whether it ended as the pass says is recorded, and a failure
+            // under the same key is said as what it is.
+            if let Err(error) = rechecked(&store, &run, &mut record, &mut now) {
+                record.output.insert("recheck_error".into(), error.into());
+            }
             all_passed &= record.state.is_success();
             if record.state.is_success()
                 && let Some(outputs) = record.output.get("outputs")
@@ -507,6 +648,7 @@ pub fn check(nix: &dyn Nix, options: &Options) -> Result<Report, String> {
         outcomes,
         interrupted: options.interrupted.load(Ordering::SeqCst),
         evaluated: Some(evaluated),
+        rechecked: options.recheck.then(|| (now, tally(&state))),
     })
 }
 
@@ -516,6 +658,7 @@ fn one(
     store: &DirectoryStore,
     cache: &CacheConfig,
     interrupted: &AtomicBool,
+    recheck: bool,
     flake: &Path,
     root: &Path,
     outputs_root: &Path,
@@ -660,7 +803,12 @@ fn one(
     let mut remake: Option<(String, Outputs)> = None;
     // A check that runs every time reads what its key does not hold, so its pass is never
     // taken for it here; the gate, which runs nothing, still reads it.
-    if let Some(found) = found.filter(|_| !spec.always) {
+    // Nor is a pass taken when the run was asked to run it again, or when a later run under
+    // the same key failed: such a pass says what happened once.
+    let earlier_run = found.as_ref().map(|found| found.run.clone());
+    let contradicted = earlier_run.as_ref().and_then(|_| contradiction(store, &key));
+    let again = !spec.always && earlier_run.is_some() && (recheck || contradicted.is_some());
+    if let Some(found) = found.filter(|_| !spec.always && !again) {
         let pass = pass_name(&key).to_string();
         // A pass's outputs are held when the store has them, since they are what the check
         // would have made.
@@ -736,6 +884,18 @@ fn one(
             outputs: outputs.path.clone(),
         },
         None if spec.always => Reuse::Always,
+        None if again => {
+            let pass = pass_name(&key).to_string();
+            let run = earlier_run.clone().unwrap_or_default();
+            match &contradicted {
+                Some(by) => Reuse::Contradicted {
+                    pass,
+                    run,
+                    by: by.by_run.clone(),
+                },
+                None => Reuse::Recheck { pass, run },
+            }
+        }
         None => match phases.time("explain", || explain(store, &key_inputs, &manifest)) {
             Ok(reuse) => reuse,
             Err(error) => {
