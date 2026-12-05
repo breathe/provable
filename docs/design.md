@@ -467,12 +467,37 @@ confinement allows, and each line under "not enforced" is a way a reused pass ca
 wrong. They are the work this names: cut the network, confine reads to the store and the
 scratch folder, and say what a kept cache may hold.
 
+The condition is more than reuse needs. A command may ask what it then ignores (the time,
+to say how long it took) and its pass is still reused rightly: what reuse needs is that
+how the command ends is fixed by the covered answers alone. The file proves that too, and
+that it is the weaker of the two. (C) is the form that could be enforced, by refusing
+every question outside the key; the weaker form is what most checks meet, and nothing
+enforces it.
+
 What the proof is not. It is of this statement, not of the Rust that computes a key: the
-two agree only as far as the table's middle column is true of the code. Admission (an
-admitted commit has a pass for every required check and a signed build for every required
-entry), a channel that only moves forward, and a hold released only by a pinned key are
-not yet stated; nor is a second decision, written in Lean and run on the same records as
-the gate, which first needs the gate's decision to be a function of records alone.
+two agree only as far as the table's middle column is true of the code.
+
+### What the decisions are stated to do
+
+Three decisions are stated in Lean beside reuse, each as a function of what it is given,
+and the `proofs` check holds every file to each commit (`proofs/prove.sh` fails on a Lean
+file it does not name). Each has a function in the code that reads nothing and is tested
+against the same cases; a change to one is a change to the other.
+
+| File | The decision, and the code's | What is proved |
+|---|---|---|
+| [admission.lean](../proofs/admission.lean) | A commit is admitted when every requirement is met (`gate::admits`, over the requirements an admission record lists, a lock that contradicts another among them). | An admitted commit meets each requirement. A refusal names a requirement that is not met. Evidence that only grows (records are create-only) never turns an admission into a refusal, unless a lock is written against it. With reuse and honest records: each check an admitted commit requires would pass if run now. |
+| [channel.lean](../proofs/channel.lean) | A good offer is taken when what is named is an ancestor of it; otherwise what is named stays. Good is "admitted" for the gate that moves a channel and "signed by a pinned key" for a follower. | Whatever is offered, in any order, by whoever can write the ref: what is named never goes back, and was offered good. A follower that starts with nothing follows only admitted commits, if the pinned key signs only those. |
+| [hold.lean](../proofs/hold.lean) | A token releases a hold when it is live, not revoked, for this deployment, within its kind's limit, signed by a pinned key, and of this id and path (an approval) or of the scope the command judged the plan within, confirmed (a blessing) (`hold::judged`, then the signature). | A release is by a pinned key. A deployment that pins none is never released. An approval is of one id and path. A blessing needs the command's word and a confirmation. A revocation voids everything issued up to its second. Nothing releases past its kind's limit, whatever expiry was signed. |
+
+What these are not. Each is a model: the proofs are of the Lean functions, and the code
+agrees with them as far as its tests show and its reviewers read. They assume what they
+say they assume (Git's ancestry is reflexive and transitive, a signature check is sound,
+a key signs only what its holder means, a pass was recorded only after its command
+passed), and none says the code finds its evidence truly: that the key computed is the
+commit's, that the cache's signature was checked. Not built: a second decision, compiled
+from the Lean and run on the same records as the code's, which would turn "agrees as far
+as tests show" into a comparison on every judgement.
 
 ### Stopping a check
 

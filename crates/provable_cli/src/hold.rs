@@ -298,6 +298,74 @@ fn pinned(wanted: &Deployment) -> Result<Vec<&str>, String> {
         .collect()
 }
 
+/// The records beside the tokens that bear on every one of them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Standing {
+    /// When the newest revocation was made.
+    pub revoked: Option<u64>,
+    /// Whether someone confirmed the held id.
+    pub confirmed: bool,
+}
+
+/// What one token is to a hold, its signature aside.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Judged {
+    /// Expired or revoked: nothing is said of it.
+    Void,
+    /// It does not authorize the hold: why.
+    Not(String),
+    /// It authorizes the hold if its signature verifies under the key it names.
+    IfSigned,
+}
+
+/// Whether `token` authorizes `held` for `wanted` at `now` (seconds), given the pinned
+/// `keys` and what stands beside it. It reads nothing: it is a function of the records it
+/// is given. `proofs/hold.lean` states the same decision (`authorizes`) and proves what it
+/// never does; a change here is a change there.
+pub fn judged(keys: &[&str], wanted: &Deployment, held: &Held, standing: &Standing, now: u64, token: &Token) -> Judged {
+    if token.expires <= now || standing.revoked.is_some_and(|revoked| token.issued <= revoked) {
+        return Judged::Void;
+    }
+    let limit = match token.kind {
+        Kind::Approval => APPROVAL_LIMIT,
+        Kind::Blessing => BLESSING_LIMIT,
+    };
+    let not = |why: String| Judged::Not(why);
+    if token.deployment != wanted.name || token.target != wanted.target {
+        return not(format!("is for {} of {}", token.deployment, token.target));
+    }
+    if token.issued > now + 300 || token.expires.saturating_sub(token.issued) > limit {
+        return not("is signed for a time no approval may have".into());
+    }
+    if token.algorithm != COSIGN || !keys.contains(&token.public.as_str()) {
+        return not(format!(
+            "is signed by {} {}, which the deployment's approvedBy does not pin",
+            token.algorithm,
+            short(&token.public)
+        ));
+    }
+    match token.kind {
+        Kind::Approval if token.covers != held.hold.id => not(format!(
+            "is of {}, and what is held now is {}",
+            token.covers, held.hold.id
+        )),
+        Kind::Approval if token.path.as_deref() != Some(held.path.as_str()) => not("is for another wanted path".into()),
+        Kind::Blessing if held.hold.scope.as_deref() != Some(token.covers.as_str()) => not(format!(
+            "is of the scope {}, and the command judged this against {}",
+            token.covers,
+            held.hold.scope.as_deref().unwrap_or("no scope")
+        )),
+        Kind::Blessing if !held.hold.within_scope => {
+            not("covers only what is within its scope, and the command says this is not".into())
+        }
+        Kind::Blessing if !standing.confirmed => not(format!(
+            "covers this once someone confirms it: provable deploy confirm {} --id {}",
+            wanted.name, held.hold.id
+        )),
+        _ => Judged::IfSigned,
+    }
+}
+
 /// What judges a signature: the public key, the message and the signature.
 pub type Verifies = dyn Fn(&str, &[u8], &str) -> Result<bool, String>;
 
@@ -327,65 +395,25 @@ pub fn authorization(
         }
     };
     let now = unix(now);
-    let revoked = records::<Revocation>(dir, "revocations")
-        .into_iter()
-        .map(|(_, revocation)| revocation.at)
-        .max();
     let confirmation = records::<Confirmation>(dir, "confirmations")
         .into_iter()
         .rev()
         .find(|(_, confirmation)| confirmation.id == held.hold.id);
+    let standing = Standing {
+        revoked: records::<Revocation>(dir, "revocations")
+            .into_iter()
+            .map(|(_, revocation)| revocation.at)
+            .max(),
+        confirmed: confirmation.is_some(),
+    };
     // The newest first: the one a person just made is the one they mean.
     for (file, token) in records::<Token>(dir, "approvals").into_iter().rev() {
-        if token.expires <= now || revoked.is_some_and(|revoked| token.issued <= revoked) {
-            continue;
-        }
         let named = format!("approvals/{file} (a {}", token.kind.said());
-        let limit = match token.kind {
-            Kind::Approval => APPROVAL_LIMIT,
-            Kind::Blessing => BLESSING_LIMIT,
+        let mut why = match judged(&keys, wanted, held, &standing, now, &token) {
+            Judged::Void => continue,
+            Judged::Not(why) => Some(why),
+            Judged::IfSigned => None,
         };
-        let mut why = None;
-        if token.deployment != wanted.name || token.target != wanted.target {
-            why = Some(format!("is for {} of {}", token.deployment, token.target));
-        } else if token.issued > now + 300 || token.expires.saturating_sub(token.issued) > limit {
-            why = Some("is signed for a time no approval may have".into());
-        } else if token.algorithm != COSIGN || !keys.contains(&token.public.as_str()) {
-            why = Some(format!(
-                "is signed by {} {}, which the deployment's approvedBy does not pin",
-                token.algorithm,
-                short(&token.public)
-            ));
-        } else {
-            match token.kind {
-                Kind::Approval if token.covers != held.hold.id => {
-                    why = Some(format!(
-                        "is of {}, and what is held now is {}",
-                        token.covers, held.hold.id
-                    ));
-                }
-                Kind::Approval if token.path.as_deref() != Some(held.path.as_str()) => {
-                    why = Some("is for another wanted path".into());
-                }
-                Kind::Blessing if held.hold.scope.as_deref() != Some(token.covers.as_str()) => {
-                    why = Some(format!(
-                        "is of the scope {}, and the command judged this against {}",
-                        token.covers,
-                        held.hold.scope.as_deref().unwrap_or("no scope")
-                    ));
-                }
-                Kind::Blessing if !held.hold.within_scope => {
-                    why = Some("covers only what is within its scope, and the command says this is not".into());
-                }
-                Kind::Blessing if confirmation.is_none() => {
-                    why = Some(format!(
-                        "covers this once someone confirms it: provable deploy confirm {} --id {}",
-                        wanted.name, held.hold.id
-                    ));
-                }
-                _ => {}
-            }
-        }
         if why.is_none() {
             match verifies(&token.public, &token.signed(), &token.signature) {
                 Ok(true) => {}

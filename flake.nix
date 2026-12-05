@@ -105,8 +105,8 @@
             shell = self.devShells.${pkgs.stdenv.hostPlatform.system}.default;
             inputs = ./proofs;
             command = [
-              "lean"
-              "reuse.lean"
+              "sh"
+              "prove.sh"
             ];
           };
         }

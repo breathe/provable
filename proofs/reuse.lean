@@ -137,4 +137,48 @@ theorem an_uncovered_question_breaks_reuse :
         ∧ reads_the_clock.result ran ≠ reads_the_clock.result now :=
   ⟨fun _ => 0, fun question => if question = .clock then 1 else 0, rfl, by decide⟩
 
+/-! (C) is more than reuse needs. What it needs is that how the command ends does not
+depend on an answer the key does not fix: a command may ask the time to say how long it
+took, and end the same way whatever the time is. (C) is the form of this that could be
+enforced, by refusing every uncovered question; the weaker form is what most checks
+meet, and nothing enforces it. -/
+
+/-- How the command ends is fixed by the covered answers alone. -/
+def Command.ends_by (command : Command Question Answer Result) (covered : Question → Prop) : Prop :=
+  ∀ first second : World Question Answer,
+    (∀ question, covered question → first question = second question) →
+    command.result first = command.result second
+
+/-- Reuse is sound for a command whose end ignores what the key does not fix, whatever it
+asked. -/
+theorem reuse_is_sound_when_the_end_ignores_the_rest (keyed : Keyed Question Answer Key)
+    (command : Command Question Answer Result) (ran now : World Question Answer)
+    (same_key : keyed.key ran = keyed.key now)
+    (ignores : command.ends_by keyed.covered) :
+    command.result now = command.result ran :=
+  ignores now ran (fun question covered => (keyed.fixes ran now same_key question covered).symm)
+
+/-- A command that asks only covered questions, in every world, is such a command. -/
+theorem asking_only_covered_ends_by_covered (command : Command Question Answer Result)
+    (covered : Question → Prop)
+    (only_covered : ∀ world question, question ∈ command.asked world → covered question) :
+    command.ends_by covered := by
+  intro first second alike
+  exact (same_answers_same_run command first second (fun question asked =>
+    alike question (only_covered first question asked))).1.symm
+
+/-- And the weaker condition is weaker: a command that asks the time and ends with what
+the file holds asks an uncovered question in every world, and its pass can be reused. -/
+def asks_the_time_and_ignores_it : Command Asked Nat Nat := .ask .clock (fun _ => .ask .file .done)
+
+theorem a_command_may_ask_what_it_ignores :
+    asks_the_time_and_ignores_it.ends_by by_file.covered
+      ∧ ∀ world : World Asked Nat, ∃ question,
+          question ∈ asks_the_time_and_ignores_it.asked world ∧ ¬ by_file.covered question := by
+  refine ⟨?_, ?_⟩
+  · intro first second alike
+    exact alike .file rfl
+  · intro world
+    exact ⟨.clock, by simp [asks_the_time_and_ignores_it, Command.asked], by simp [by_file]⟩
+
 end Provable

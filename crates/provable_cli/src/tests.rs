@@ -2146,7 +2146,7 @@ fn the_gate_admits_a_commit_on_evidence_alone() {
     assert_eq!(first.locks, [("test-system".to_owned(), LockOutcome::Incomplete)]);
     let recorded: serde_json::Value =
         serde_json::from_slice(&fs::read(state.path().join(first.record.as_str())).unwrap()).unwrap();
-    assert_eq!(recorded["schema"], "provable.admission.v2");
+    assert_eq!(recorded["schema"], "provable.admission.v3");
     assert_eq!(recorded["admitted"], false);
     assert!(
         nix.realised.borrow().is_empty() && nix.built.borrow().is_empty(),
@@ -2174,6 +2174,41 @@ fn the_gate_admits_a_commit_on_evidence_alone() {
         "{:?}",
         second.locks
     );
+    // The lock is a requirement like the others, and the decision is of the record's own
+    // requirements: read back, they give the answer the record states.
+    let lock = second.admission.requirements.iter().find(|r| r.kind == "lock").unwrap();
+    assert!(
+        lock.met && lock.evidence.as_deref().unwrap().starts_with("locks/c0ffee/"),
+        "{lock:?}"
+    );
+    let decided = |report: &crate::gate::GateReport| {
+        let recorded: serde_json::Value =
+            serde_json::from_slice(&fs::read(state.path().join(report.record.as_str())).unwrap()).unwrap();
+        let met = recorded["requirements"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|r| r["met"] == true);
+        assert_eq!(recorded["admitted"], met, "{recorded:#}");
+        assert_eq!(crate::gate::admits(&report.admission.requirements), met);
+        met
+    };
+    assert!(decided(&second) && !decided(&first));
+    // The same commit evaluating to other paths contradicts its lock: every check and build
+    // is met, and the commit is refused by the one requirement that says why.
+    let mut other = entry("app", false);
+    other.drv = "/nix/store/app-again.drv".into();
+    other.drv_without_revision = other.drv.clone();
+    *nix.builds.borrow_mut() = Some(builds(Some("c0ffee"), vec![other]));
+    let contradicted = gate(&nix, &options).unwrap();
+    let unmet: Vec<_> = contradicted.admission.requirements.iter().filter(|r| !r.met).collect();
+    assert_eq!(unmet.len(), 1, "{unmet:#?}");
+    assert!(
+        unmet[0].kind == "lock" && unmet[0].why.as_deref().unwrap().contains("already holds another lock"),
+        "{unmet:#?}"
+    );
+    assert!(!contradicted.admission.admitted && !decided(&contradicted));
+    *nix.builds.borrow_mut() = Some(builds(Some("c0ffee"), vec![entry("app", false)]));
 
     // Another commit whose inputs changed: refused, naming the changed file.
     let src2 = store.path().join("src2");
@@ -11860,4 +11895,124 @@ fn a_held_deployment_waits_for_an_approval_a_pinned_key_signed() {
     assert!(status(&root, "stack").unwrap().held.is_some());
     assert!(want(&root, &wanting("/nix/store/two", &pinned, &routes)).unwrap());
     assert!(status(&root, "stack").unwrap().held.is_none());
+}
+
+/// What `proofs/hold.lean` proves of the decision, asked of the code's: it is a function of
+/// the records it is given, and no signature, file or clock is read to make it. A token
+/// that would release a hold does not when its key is not pinned, when it is of another
+/// id or path, when it was issued by the second of a revocation, when it is signed for
+/// longer than its kind may be, or, a blessing, until the command says the plan is within
+/// its scope and someone confirmed it.
+#[test]
+fn the_holds_decision_is_a_function_of_the_records() {
+    use crate::deploy::Deployment;
+    use crate::hold::{APPROVAL_LIMIT, BLESSING_LIMIT, Held, Hold, Judged, Kind, Standing, Token, judged};
+    let wanted = Deployment {
+        name: "stack".into(),
+        repository: None,
+        target: "main".into(),
+        commit: "c0ffee".into(),
+        path: "/nix/store/one".into(),
+        command: "/nix/store/apply".into(),
+        log: None,
+        timeout: None,
+        verify: None,
+        retry_interval: None,
+        qualified_authority: None,
+        routes: None,
+        qualified_remote: None,
+        approved_by: vec![],
+        approve_authority: None,
+        state: crate::deploy::STATE,
+    };
+    let held = Held {
+        path: wanted.path.clone(),
+        command: wanted.command.clone(),
+        commit: wanted.commit.clone(),
+        hold: Hold {
+            id: "plan-1".into(),
+            summary: "one change".into(),
+            scope: Some("routine".into()),
+            within_scope: true,
+        },
+        since: String::new(),
+        record: String::new(),
+    };
+    let now = 1_000_000;
+    let approval = Token {
+        kind: Kind::Approval,
+        deployment: "stack".into(),
+        target: "main".into(),
+        path: Some(wanted.path.clone()),
+        covers: "plan-1".into(),
+        issued: now - 10,
+        expires: now + 600,
+        algorithm: "mldsa65".into(),
+        public: "KEY".into(),
+        signature: String::new(),
+    };
+    let blessing = Token {
+        kind: Kind::Blessing,
+        path: None,
+        covers: "routine".into(),
+        ..approval.clone()
+    };
+    let standing = Standing {
+        revoked: None,
+        confirmed: false,
+    };
+    let confirmed = Standing {
+        confirmed: true,
+        ..standing
+    };
+    let ask = |keys: &[&str], held: &Held, standing: &Standing, token: &Token| {
+        judged(keys, &wanted, held, standing, now, token)
+    };
+    let refused = |judged: Judged| matches!(judged, Judged::Not(_));
+    assert_eq!(ask(&["KEY"], &held, &standing, &approval), Judged::IfSigned);
+    // No pinned key, or another: no release.
+    assert!(refused(ask(&[], &held, &standing, &approval)));
+    assert!(refused(ask(&["OTHER"], &held, &standing, &approval)));
+    // An approval is of one plan, for one path.
+    let mut replanned = held.clone();
+    replanned.hold.id = "plan-2".into();
+    assert!(refused(ask(&["KEY"], &replanned, &standing, &approval)));
+    let mut moved = held.clone();
+    moved.path = "/nix/store/two".into();
+    assert!(refused(ask(&["KEY"], &moved, &standing, &approval)));
+    // A revocation voids what was issued up to its second, and nothing after it.
+    let revoked = |at| Standing {
+        revoked: Some(at),
+        ..standing
+    };
+    assert_eq!(ask(&["KEY"], &held, &revoked(approval.issued), &approval), Judged::Void);
+    assert_eq!(
+        ask(&["KEY"], &held, &revoked(approval.issued - 1), &approval),
+        Judged::IfSigned
+    );
+    // Expired, or signed for longer than its kind may be.
+    let ended = Token {
+        expires: now,
+        ..approval.clone()
+    };
+    assert_eq!(ask(&["KEY"], &held, &standing, &ended), Judged::Void);
+    let long = Token {
+        expires: approval.issued + APPROVAL_LIMIT + 1,
+        ..approval.clone()
+    };
+    assert!(refused(ask(&["KEY"], &held, &standing, &long)));
+    let long_blessing = Token {
+        expires: blessing.issued + BLESSING_LIMIT,
+        ..blessing.clone()
+    };
+    assert_eq!(ask(&["KEY"], &held, &confirmed, &long_blessing), Judged::IfSigned);
+    // A blessing: the command's word that the plan is within its scope, and a confirmation.
+    assert!(refused(ask(&["KEY"], &held, &standing, &blessing)));
+    assert_eq!(ask(&["KEY"], &held, &confirmed, &blessing), Judged::IfSigned);
+    let mut outside = held.clone();
+    outside.hold.within_scope = false;
+    assert!(refused(ask(&["KEY"], &outside, &confirmed, &blessing)));
+    let mut elsewhere = held.clone();
+    elsewhere.hold.scope = Some("other".into());
+    assert!(refused(ask(&["KEY"], &elsewhere, &confirmed, &blessing)));
 }

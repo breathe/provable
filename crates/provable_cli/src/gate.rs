@@ -49,7 +49,8 @@ pub struct GateOptions {
 /// One thing a target requires, and whether the commit meets it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Requirement {
-    /// `check`, `build`, or `channel`: an offer of the target's channel.
+    /// `check`, `build`, `channel` (an offer of the target's channel), or `lock`: that the
+    /// commit's lock for a system contradicts none already written.
     pub kind: &'static str,
     pub system: String,
     pub name: String,
@@ -75,8 +76,16 @@ pub struct Admission {
     pub requirements: Vec<Requirement>,
 }
 
+/// The gate's decision: a commit is admitted when every requirement is met. It reads
+/// nothing, so anyone holding an admission record can make it again from the record's own
+/// requirements. `proofs/admission.lean` states the same decision (`admits`) and proves
+/// what follows from it; a change here is a change there.
+pub fn admits(requirements: &[Requirement]) -> bool {
+    requirements.iter().all(|requirement| requirement.met)
+}
+
 impl Schema for Admission {
-    const SCHEMA: &'static str = "provable.admission.v2";
+    const SCHEMA: &'static str = "provable.admission.v3";
 }
 
 #[derive(Debug)]
@@ -589,8 +598,24 @@ pub fn gate(nix: &dyn Nix, options: &GateOptions) -> Result<GateReport, String> 
     requirements.extend(build_requirements);
 
     let run = run_id(SystemTime::now());
-    let admitted =
-        requirements.iter().all(|r| r.met) && !locks.iter().any(|(_, lock)| matches!(lock, LockOutcome::Conflict(_)));
+    // A lock is a requirement like the others, so the decision is of the requirements alone:
+    // a lock that could not be written because some build is not held is said by that build.
+    for (system, lock) in &locks {
+        let (met, evidence, why) = match lock {
+            LockOutcome::Written(name) | LockOutcome::Confirmed(name) => (true, Some(name.to_string()), None),
+            LockOutcome::Conflict(why) => (false, None, Some(why.clone())),
+            LockOutcome::Incomplete | LockOutcome::NotACommit { .. } => continue,
+        };
+        requirements.push(Requirement {
+            kind: "lock",
+            system: system.clone(),
+            name: "lock".into(),
+            met,
+            evidence,
+            why,
+        });
+    }
+    let admitted = admits(&requirements);
     let admission = Admission {
         target: options.target.clone(),
         commit: commit.clone(),
