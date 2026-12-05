@@ -11,7 +11,7 @@
 //! never tried again, then on the ones tried least. What it finds is read by the next run
 //! and the next gate (`check::observed`): the newest run under a key decides.
 
-use crate::check::{Options, Recheck, Tally, check_within};
+use crate::check::{Options, Recheck, Report, Tally, Within, check_within};
 use crate::nix::Nix;
 use std::collections::BTreeMap;
 use std::fs;
@@ -191,21 +191,18 @@ pub fn run(
         .into_iter()
         .map(|spec| spec.name)
         .collect();
-    for group in order(&names, &seen(&options.state)) {
-        if Instant::now() >= until || options.interrupted.load(Ordering::SeqCst) {
-            break;
-        }
+    let mut tried = |only: Vec<String>, overrun: bool, done: &mut Rechecked| -> Result<Report, String> {
         let report = check_within(
             nix,
             &Options {
                 flake: options.flake.clone(),
                 state: options.state.clone(),
-                only: group,
+                only,
                 cache: options.cache.clone(),
                 interrupted: options.interrupted.clone(),
                 recheck: true,
             },
-            Some(until),
+            Some(Within { until, overrun }),
         )?;
         said(&report);
         if let Some((now, _)) = report.rechecked {
@@ -213,7 +210,29 @@ pub fn run(
             done.tally.contradicted += now.contradicted;
             done.tally.outputs_differed += now.outputs_differed;
         }
-        done.runs.push(report.run);
+        done.runs.push(report.run.clone());
+        Ok(report)
+    };
+    let over = || Instant::now() >= until || options.interrupted.load(Ordering::SeqCst);
+    // The checks that would not end in the time left, in the order they were reached.
+    let mut longer: Vec<String> = vec![];
+    for group in order(&names, &seen(&options.state)) {
+        if over() {
+            break;
+        }
+        let report = tried(group, false, &mut done)?;
+        longer.extend(report.outcomes.iter().filter_map(|outcome| {
+            let cause = outcome.record.cause.as_ref()?;
+            (cause.code == "not_rechecked" && cause.details.get("expected_seconds").is_some())
+                .then(|| outcome.name.clone())
+        }));
+    }
+    // With time still left, one of those, the first reached: a check that takes longer than
+    // a recheck is ever given would otherwise never be tried.
+    if let Some(name) = longer.into_iter().next()
+        && !over()
+    {
+        tried(vec![name], true, &mut done)?;
     }
     Ok(done)
 }

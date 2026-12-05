@@ -12763,3 +12763,68 @@ fn find_pass_of(state: &Path, name: &str) -> Option<PathBuf> {
         .map(|entry| entry.path())
         .find(|file| fs::read_to_string(file).is_ok_and(|pass| pass.contains(&format!("\"check\":\"{name}\""))))
 }
+
+/// A recheck starts first what is expected to end in the time it has: a check that took
+/// longer than that when it passed waits, however early its turn, and is then the one thing
+/// started that may run past the time, so that it is tried at all.
+#[test]
+fn a_recheck_starts_what_fits_its_time_before_what_does_not() {
+    use crate::recheck::run;
+    let store = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    let src = store.path().join("src");
+    fs::create_dir(&src).unwrap();
+    fs::write(src.join("a.txt"), "one").unwrap();
+    let quick = script(store.path(), "quick", "exit 0");
+    let slow = script(store.path(), "slow", &format!("{} 1.5", tool("sleep")));
+    // `a_slow` is declared first, and so reached first.
+    let nix = FakeNix::new(
+        store.path(),
+        vec![spec("a_slow", &slow, &src), spec("b_quick", &quick, &src)],
+    );
+    let options = Options {
+        flake: PathBuf::from("."),
+        state: state.path().into(),
+        only: vec![],
+        cache: CacheConfig {
+            root: cache.path().into(),
+            ..no_cache()
+        },
+        interrupted: Default::default(),
+        recheck: false,
+    };
+    assert!(check(&nix, &options).unwrap().all_passed());
+    let mut reports = vec![];
+    let done = run(&nix, &options, std::time::Duration::from_secs(1), &mut |report| {
+        let said: Vec<(String, State, String)> = report
+            .outcomes
+            .iter()
+            .map(|outcome| {
+                let why = outcome.record.cause.as_ref().map(|cause| cause.summary.clone());
+                (outcome.name.clone(), outcome.record.state, why.unwrap_or_default())
+            })
+            .collect();
+        reports.push(said);
+    })
+    .unwrap();
+    assert_eq!(reports.len(), 2, "{reports:#?}");
+    // In its turn the slow check is passed over, with why, and the quick one is tried.
+    let (name, state_of, why) = &reports[0][0];
+    assert_eq!((name.as_str(), *state_of), ("a_slow", State::NotStarted));
+    assert!(
+        why.contains("was not tried again yet: it took 2s when it passed"),
+        "{why}"
+    );
+    assert_eq!(
+        (reports[0][1].0.as_str(), reports[0][1].1),
+        ("b_quick", State::Succeeded)
+    );
+    // Then, with time left, the slow one alone, though it ends after the time.
+    assert_eq!(reports[1].len(), 1, "{reports:#?}");
+    assert_eq!(
+        (reports[1][0].0.as_str(), reports[1][0].1),
+        ("a_slow", State::Succeeded)
+    );
+    assert_eq!(done.tally.rechecked, 2);
+}

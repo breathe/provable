@@ -348,9 +348,29 @@ pub fn check(nix: &dyn Nix, options: &Options) -> Result<Report, String> {
     check_within(nix, options, None)
 }
 
+/// The time a recheck behind another run has.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Within {
+    /// When it stops starting checks.
+    pub until: Instant,
+    /// Whether a check may start that is not expected to end by then: one such check, the
+    /// last thing a recheck does, so that a check longer than any recheck's time is still
+    /// tried, and never ahead of the ones that fit.
+    pub overrun: bool,
+}
+
+/// How long the step that made a pass took, from its record's phases; none when the record
+/// is not here (a pass another machine shared).
+fn took(store: &dyn Store, step_record: &str) -> Option<f64> {
+    let bytes = store.read(&Name::new(step_record).ok()?).ok()??;
+    let record: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+    let phases = record["output"]["phases"].as_array()?;
+    Some(phases.iter().filter_map(|phase| phase["seconds"].as_f64()).sum())
+}
+
 /// [`check`], and with `until`, as a recheck behind another run does it: only a check that
 /// has a pass runs, to try the pass, and none starts once the time is up.
-pub(crate) fn check_within(nix: &dyn Nix, options: &Options, until: Option<Instant>) -> Result<Report, String> {
+pub(crate) fn check_within(nix: &dyn Nix, options: &Options, until: Option<Within>) -> Result<Report, String> {
     let evaluation = Instant::now();
     let system = nix.system()?;
     let mut specs = nix.checks(&options.flake, &system)?;
@@ -681,7 +701,7 @@ fn one(
     cache: &CacheConfig,
     interrupted: &AtomicBool,
     recheck: bool,
-    until: Option<Instant>,
+    until: Option<Within>,
     flake: &Path,
     root: &Path,
     outputs_root: &Path,
@@ -829,6 +849,7 @@ fn one(
     // Nor is a pass taken when the run was asked to run it again, or when the newest run
     // under the same key failed.
     let earlier_run = found.as_ref().map(|found| found.run.clone());
+    let earlier_step = found.as_ref().map(|found| found.step_record.clone());
     let earlier_outputs = found.as_ref().and_then(|found| found.outputs.clone());
     // The newest observation of the key decides: a pass whose latest run failed is not
     // taken, and one that has passed since is.
@@ -838,18 +859,28 @@ fn one(
     let again = !spec.always && earlier_run.is_some() && (recheck || contradicted.is_some());
     // Behind another run nothing runs for the first time, and nothing starts late: what such
     // a run is for is trying passes, in the time it was given.
-    if let Some(until) = until {
-        let why = match (&earlier_run, recheck && Instant::now() >= until) {
-            (None, _) => Some("has no pass to try again"),
-            (Some(_), true) => Some("was not tried again: the time given to rechecks was used"),
+    if let Some(within) = until {
+        let left = within.until.saturating_duration_since(Instant::now()).as_secs_f64();
+        let expected = earlier_step.as_deref().and_then(|step| took(store, step));
+        let why = match (&earlier_run, expected) {
+            (None, _) => Some(("has no pass to try again".to_owned(), json!({}))),
+            (Some(_), _) if !recheck => None,
+            (Some(_), _) if left <= 0.0 => Some((
+                "was not tried again: the time given to rechecks was used".to_owned(),
+                json!({}),
+            )),
+            (Some(_), Some(expected)) if !within.overrun && expected > left => Some((
+                format!("was not tried again yet: it took {expected:.0}s when it passed, and {left:.0}s were left"),
+                json!({ "expected_seconds": expected }),
+            )),
             _ => None,
         };
-        if let Some(why) = why {
+        if let Some((why, details)) = why {
             let summary = format!("{} {why}", spec.name);
             return finish(
                 record,
                 State::NotStarted,
-                cause("not_rechecked", summary, json!({}), vec![]),
+                cause("not_rechecked", summary, details, vec![]),
             );
         }
     }

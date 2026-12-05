@@ -520,6 +520,12 @@ result, the build, the gate and the channel are no later for it.
 - It is given a tenth of the time the run took, and 30 seconds at least, and spends it
   where an answer is worth most: checks whose pass failed a recheck before, so that how
   often they fail becomes known; then checks never tried again; then the least tried.
+- It starts what is expected to end in the time left, by how long each check took when it
+  passed, and passes over the rest. With time still left at the end it starts one of
+  those, the first it reached, which may run past the time: a check longer than any
+  recheck is given would otherwise never be tried, and it is never tried ahead of the
+  ones that fit. (The first recheck of this repository spent its 30 seconds starting a
+  61-second check, and reached none of seven that take under a second.)
 - It runs nothing for the first time: a check with no pass under its key, because the
   tree moved on, is left alone. What a first run finds belongs to a run someone asked for.
 - It works in the checkout's own folders, so the next run in the checkout stops it first,

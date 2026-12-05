@@ -42,14 +42,15 @@ Tries passes again where nothing waits on them: what `check --then-recheck` and 
 pass under its key runs, as with `check --recheck`, in this order: checks whose pass
 failed a recheck before, then checks never tried again, then the rest, the least tried
 first. A check with no pass does not run (`not_rechecked`), and none starts once the time
-is up. It says each run as `check` does, and ends with the count.
+is up. A check that took longer when it passed than the time left is passed over; with
+time still left at the end, one such check is started, the first reached. It says each run as `check` does, and ends with the count.
 
 | Option | Default | Meaning |
 |---|---|---|
 | `--flake DIR` | `.` | The flake. |
 | `--state DIR` | `<flake>/.provable` | Where passes are read and what is observed is recorded (`rechecks/`). |
 | `--cache DIR` | as for `check` | The cache folder. |
-| `--budget SECONDS` | `30` | How long it may go on starting checks. One that has started is not cut short. |
+| `--budget SECONDS` | `30` | How long it may go on starting checks. One that has started is not cut short, and the one longer check started last may end after it. |
 
 One recheck of a checkout runs at a time: a second ends at once and says so. The next
 `provable check` in the checkout stops a running one first, as an interrupt would, and
