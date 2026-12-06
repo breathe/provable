@@ -12938,6 +12938,40 @@ fn the_gate_waits_for_another_systems_passes() {
         "{waited:?}"
     );
 
+    // A pass that is shared and cannot be read is not one still coming: a gate told to wait
+    // a minute looks a few times, finds the same thing, and stops, saying what it could not
+    // read, where it used to wait its whole time (time to explain, case 28).
+    let spoiled = tempfile::tempdir().unwrap();
+    copy_tree(there.path(), spoiled.path());
+    let passes = spoiled.path().join("provable/passes");
+    let shared = fs::read_dir(&passes).unwrap().next().unwrap().unwrap().path();
+    let mut record: serde_json::Value = serde_json::from_slice(&fs::read(&shared).unwrap()).unwrap();
+    // The signature of another message: whole, and not of this pass.
+    let signature: String = record["signature"].as_str().unwrap().chars().rev().collect();
+    record["signature"] = signature.into();
+    fs::write(&shared, record.to_string()).unwrap();
+    let unread = tempfile::tempdir().unwrap();
+    let began = std::time::Instant::now();
+    let report = gated(unread.path(), spoiled.path(), &gating_routes, 60_000);
+    assert!(
+        began.elapsed() < std::time::Duration::from_secs(20),
+        "it waited {:?} on a pass it could not read",
+        began.elapsed()
+    );
+    assert!(!report.admission.admitted, "{:#?}", report.admission);
+    let why = report.admission.requirements[0].why.clone().unwrap();
+    assert!(why.starts_with("its pass cannot be read: "), "{why}");
+    let waited = &report.waited[0];
+    assert!(waited.passes && !waited.held, "{waited:?}");
+    assert!(
+        waited
+            .said
+            .as_deref()
+            .unwrap()
+            .starts_with("a pass it shared cannot be read here"),
+        "{waited:?}"
+    );
+
     // A target may say how long its gates wait, for a gate told nothing: a fresh machine,
     // told no wait, still waits and is admitted on the pass that is shared.
     nix.targets.borrow_mut().get_mut("main").unwrap().wait = Some(30);

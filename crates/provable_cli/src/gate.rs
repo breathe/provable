@@ -259,6 +259,10 @@ fn failed_here(state: &Path, name: &str) -> Option<String> {
     None
 }
 
+/// How a requirement says that its pass is there and could not be read: a wait knows such a
+/// requirement by it.
+const UNREADABLE_PASS: &str = "its pass cannot be read: ";
+
 /// The wait a gate was told on its command line; none when it was told none.
 fn wait_told(options: &GateOptions) -> Option<std::time::Duration> {
     (!options.wait.is_zero()).then_some(options.wait)
@@ -534,7 +538,7 @@ pub fn gate(nix: &dyn Nix, options: &GateOptions) -> Result<GateReport, String> 
                                 Err(error) => format!("no pass under its key {key}; {error}"),
                             });
                         }
-                        Err(error) => requirement.why = Some(format!("its pass cannot be read: {error}")),
+                        Err(error) => requirement.why = Some(format!("{UNREADABLE_PASS}{error}")),
                     }
                     requirements.push(requirement);
                 }
@@ -584,6 +588,14 @@ pub fn gate(nix: &dyn Nix, options: &GateOptions) -> Result<GateReport, String> 
         // What a machine asked says is unmet there ends the wait for its system: its passes
         // are not coming.
         let mut said: BTreeMap<String, crate::shared::Answer> = BTreeMap::new();
+        // And a pass that is shared and cannot be read here is not one that is still coming:
+        // it is there, and waiting longer reads the same thing. A system whose pass could
+        // not be read three looks running is waited for no more (time to explain, case 28:
+        // a gate waited its whole time on passes it could not check).
+        let mut unread: BTreeMap<String, (u32, String)> = BTreeMap::new();
+        let settled_unread = |unread: &BTreeMap<String, (u32, String)>, system: &String| {
+            unread.get(system).is_some_and(|(looks, _)| *looks >= 3)
+        };
         loop {
             for system in lacking(&checked) {
                 if let Some(Ok(Some(answer))) = place.map(|place| place.answered(&options.target, &commit, &system))
@@ -592,7 +604,22 @@ pub fn gate(nix: &dyn Nix, options: &GateOptions) -> Result<GateReport, String> 
                     said.insert(system, answer);
                 }
             }
-            let waiting_on = lacking(&checked).into_iter().any(|system| !said.contains_key(&system));
+            let cannot: BTreeMap<String, String> = checked
+                .iter()
+                .filter(|r| !r.met && r.system != local_system)
+                .filter_map(|r| {
+                    let why = r.why.as_deref()?.strip_prefix(UNREADABLE_PASS)?;
+                    Some((r.system.clone(), why.to_owned()))
+                })
+                .collect();
+            unread.retain(|system, _| cannot.contains_key(system));
+            for (system, why) in cannot {
+                let looked = unread.entry(system).or_insert((0, String::new()));
+                *looked = (looked.0 + 1, why);
+            }
+            let waiting_on = lacking(&checked)
+                .into_iter()
+                .any(|system| !said.contains_key(&system) && !settled_unread(&unread, &system));
             if !waiting_on || waits_began.elapsed() >= wait {
                 // An answer is given after that machine's passes are shared: the ones it
                 // made are there now, and are read before this gate judges.
@@ -623,7 +650,14 @@ pub fn gate(nix: &dyn Nix, options: &GateOptions) -> Result<GateReport, String> 
         for system in lacked {
             waits.push(Waited {
                 held: !still.contains(&system),
-                said: said.get(&system).map(crate::shared::Answer::said),
+                said: said.get(&system).map(crate::shared::Answer::said).or_else(|| {
+                    unread
+                        .get(&system)
+                        .filter(|_| settled_unread(&unread, &system))
+                        .map(|(_, why)| {
+                            format!("a pass it shared cannot be read here, so no longer wait would help: {why}")
+                        })
+                }),
                 system,
                 seconds: waits_began.elapsed().as_secs(),
                 asked: asked.clone(),
