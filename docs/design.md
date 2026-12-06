@@ -851,6 +851,46 @@ one only by a path written out; now such a path does not read.
   be built: for the store, only the closure of what the check declares; for the system's
   files, the folders a machine's own tools are installed to.
 
+### Marked data (the first part built: markers, the scan of a step, and the evidence line)
+
+Hiding says what a check may not read. Of what is left, provable cannot watch what is read
+(above), but it can put something there and look for where it turns up. The idea is the
+honeytoken's, turned to another end: not to stop whoever reads one, but to have it said,
+in the records a commit's evidence is read from, that one was read.
+
+- **A marker** is a random string of one shape, so it is found by its shape wherever it
+  is, with nothing to configure where the looking is done. It is planted where nothing a
+  flake declares should consume it: a variable of the caller's shell named as a tool's
+  credential is, a credentials file where a tool looks for one, the shared temporary
+  folder, any place Nix does not capture. Where each was planted is written down under its
+  hash (`provable mark`); the marker is kept nowhere but where it was planted.
+- **Where it is looked for.** In what a step's command left that provable itself writes:
+  the step's log and its events, once, when the command ends, whatever became of it. The
+  step's record says what was scanned, how much, and each marker in it by hash and line.
+  A step that saw none says what was looked through, so that "none" is a statement about
+  something.
+- **In the chain.** A pass names the step that made it, so `provable evidence` reads the
+  finding with the pass: which marker, where it was in the step's output, where it was
+  planted. A marker in a step's output is something no key holds having reached what the
+  step did, which is what a key is there to rule out.
+- **A finding is evidence, and policy decides what it does.** The scan records and
+  refuses nothing: a step is not failed for a marker, and a chain is not incomplete for
+  one. That is the rule for every detection provable makes: what was seen is always
+  recorded, by the thing that saw it, and what is done about it is a separate thing a
+  target asks for. Refusing an admission for a finding, and stopping whoever read one, are
+  such policies. Neither is built, and neither would be the default.
+- **What it does not see.** What flows, not what is read: a marker read and never printed,
+  or printed in another form, is not seen. A command that knows the shape can avoid
+  printing one. So it answers "did something undeclared reach what this step said", for
+  tools that are not trying to hide it, and nothing about a tool that is.
+- **Not built.** Scanning a check's outputs and a build's, where a marker would mean an
+  undeclared input is in an artifact. The finding carried in the pass itself, so that it
+  travels to another machine with the pass and a gate can judge by it (a new version of
+  the pass, which every machine and consumer takes together). A control: a check that
+  prints a marker on purpose, so that each run shows the scan sees what it should. The
+  same scan over what an agent reads, run by its harness on each tool result, and how a
+  session's findings are tied to a commit.
+
 ### What confines a check, by system
 
 The two systems confine with different things, and what each holds a check to is not the

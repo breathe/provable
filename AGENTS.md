@@ -39,6 +39,11 @@
   something large adds its rule there.
 - Tests check behaviour with real code in one process: scripted fakes for remote services,
   real Nix where Nix is the subject. No skip flags or fallbacks.
+- A fix says which rule was broken, and the rule decides the test. A rule over a function's
+  inputs is tested over many inputs (`crates/provable_cli/src/properties.rs`, the same
+  inputs on every run). A sequence of events, such as a race, is tested as that sequence.
+  A rule of the design is stated in `proofs/`. A property that restates the code proves
+  nothing: write the scenario instead.
 - No cloud CLI or SDK: remote services are reached through the few HTTP endpoints each
   route needs.
 - Records are JSON, written create-only. A record type changes by a new schema version.

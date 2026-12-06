@@ -1360,6 +1360,23 @@ fn one(
     if let Some(quiet) = quiet {
         record.output.insert("quiet_seconds".into(), quiet.into());
     }
+    // What the command left is looked through for marked data (src/marks.rs): strings
+    // planted where nothing a flake declares should consume them. The record says what was
+    // scanned and what was in it, whatever became of the command; nothing is refused for it.
+    let scanned = phases.time("marks", || {
+        let events = log_path
+            .parent()
+            .and_then(Path::parent)
+            .map(|run_dir| crate::events::file(run_dir, &spec.name));
+        let mut files = vec![("log", log_path.as_path())];
+        if let Some(events) = &events {
+            files.push(("events", events));
+        }
+        crate::marks::scan(&files)
+    });
+    record
+        .output
+        .insert("marks".into(), serde_json::to_value(&scanned).unwrap_or_default());
     // Given back whatever became of the command, in the reverse of the order taken: started
     // again when it was stopped, and asked its health. A service that is not as it was is
     // said in the step, which the run then fails by (see `returned`).

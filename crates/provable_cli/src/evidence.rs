@@ -67,6 +67,11 @@ pub struct PassLink {
     /// what other machines shared of it could not be read, when it could not.
     pub elsewhere: usize,
     pub unseen: Option<String>,
+    /// What the step that made it was scanned for marked data and what was in it, when
+    /// that step's record is among this machine's: none for a pass made elsewhere, or by a
+    /// provable from before steps were scanned. For whoever reads the chain, and no part
+    /// of the judgement.
+    pub marks: Option<crate::marks::Scanned>,
 }
 
 /// One thing the target requires of the commit, as the admission lists it.
@@ -431,6 +436,11 @@ pub fn gather_at(options: &Options, commit: String) -> Result<Chain, String> {
                     confined: held.as_ref().and_then(|pass| match required.host {
                         true => None,
                         false => Some(pass.confined.clone().unwrap_or_else(|| "none".into())),
+                    }),
+                    marks: held.as_ref().and_then(|pass| {
+                        let step = store.read(&Name::new(&pass.step_record).ok()?).ok()??;
+                        let step: serde_json::Value = serde_json::from_slice(&step).ok()?;
+                        serde_json::from_value(step.get("output")?.get("marks")?.clone()).ok()
                     }),
                     run: held.as_ref().map(|pass| pass.run.clone()),
                     held: held.map(|pass| pass.key.to_string()),

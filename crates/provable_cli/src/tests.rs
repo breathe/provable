@@ -571,7 +571,7 @@ fn a_pass_is_reused_a_failure_runs_again_and_a_changed_input_is_named() {
     );
     assert_eq!(
         phase_names(&third.outcomes[0].record),
-        ["key", "realise", "manifest", "explain", "copy", "command"]
+        ["key", "realise", "manifest", "explain", "copy", "command", "marks"]
     );
 }
 
@@ -1311,7 +1311,9 @@ fn real_nix_runs_a_check_in_its_shell_and_refuses_a_shell_hook() {
     assert_eq!(hooked.code, "shell_hook_refused", "{hooked:#?}");
     assert_eq!(
         phase_names(answer),
-        ["key", "realise", "manifest", "explain", "shell", "copy", "command"]
+        [
+            "key", "realise", "manifest", "explain", "shell", "copy", "command", "marks"
+        ]
     );
     // A refused step is timed as far as it got.
     assert_eq!(
@@ -1491,7 +1493,7 @@ fn a_cached_check_keeps_its_tree_and_folder_and_the_budget_evicts_old_slots() {
     assert_eq!(
         phase_names(record),
         [
-            "key", "realise", "manifest", "explain", "slot", "sync", "command", "evict"
+            "key", "realise", "manifest", "explain", "slot", "sync", "command", "marks", "evict"
         ]
     );
     assert!(record.output["evaluation_seconds"].as_f64().unwrap() >= 0.0);
@@ -14270,6 +14272,145 @@ fn a_check_reads_nothing_of_the_home_folder_but_its_own_folders() {
             assert!(reads_home && lists_home);
         }
     }
+}
+
+/// Marked data: a string planted where nothing a flake declares should consume it. A step
+/// whose command prints one has it in its record, by hash and place, whatever became of the
+/// command; a step that printed none says what was looked through, so that none seen is a
+/// statement about something. Nothing is refused for it.
+#[test]
+fn a_step_says_which_marked_data_was_in_what_its_command_left() {
+    let store = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let src = store.path().join("src");
+    fs::create_dir(&src).unwrap();
+    fs::write(src.join("a.txt"), "one").unwrap();
+    // Planted outside every input: a file a tool might look for, in a temporary folder.
+    let ambient = tempfile::tempdir().unwrap();
+    let marks = ambient.path().join("marks");
+    let planted = crate::marks::plant(&marks, &ambient.path().join("credentials"), Some("a credentials file")).unwrap();
+    let reads = acts(
+        store.path(),
+        "reads",
+        &[
+            "say building",
+            "take found $1",
+            "say using $found",
+            "event progress token=$found",
+        ],
+    );
+    let clean = acts(store.path(), "clean", &["say building"]);
+    let mut reading = spec("reads", &reads, &src);
+    reading
+        .command
+        .push(ambient.path().join("credentials").display().to_string());
+    let nix = FakeNix::new(store.path(), vec![spec("clean", &clean, &src), reading]);
+    let ran = check(
+        &nix,
+        &Options {
+            flake: PathBuf::from("."),
+            state: state.path().into(),
+            only: vec![],
+            cache: no_cache(),
+            interrupted: Default::default(),
+            recheck: false,
+        },
+    )
+    .unwrap();
+    // Both passed: a finding is recorded, and decides nothing.
+    assert_eq!(
+        states(&ran),
+        [("clean".into(), State::Succeeded), ("reads".into(), State::Succeeded)],
+        "{ran:#?}"
+    );
+    let marks_of = |name: &str| -> crate::marks::Scanned {
+        let outcome = ran.outcomes.iter().find(|outcome| outcome.name == name).unwrap();
+        serde_json::from_value(outcome.record.output["marks"].clone()).unwrap()
+    };
+    let clean = marks_of("clean");
+    assert_eq!(clean.scanned, ["log", "events"]);
+    assert!(clean.seen.is_empty() && clean.bytes > 0, "{clean:?}");
+    // In its log where it printed it, and among its events where it sent it.
+    let seen = marks_of("reads").seen;
+    let places: Vec<(&str, usize)> = seen.iter().map(|seen| (seen.within.as_str(), seen.line)).collect();
+    let log = fs::read_to_string(ran.run_dir.join("logs/reads.log")).unwrap();
+    let printed = log.lines().position(|line| line.starts_with("using ")).unwrap() + 1;
+    assert!(
+        places.contains(&("log", printed)) && places.iter().any(|(within, _)| *within == "events"),
+        "{seen:?}"
+    );
+    assert!(seen.iter().all(|seen| seen.marker == planted.marker), "{seen:?}");
+    // The record names the marker by its hash, and never holds it.
+    let marker = fs::read_to_string(ambient.path().join("credentials")).unwrap();
+    let record = serde_json::to_string(&ran.outcomes[1].record.output["marks"]).unwrap();
+    assert!(!record.contains(marker.trim()), "{record}");
+    assert_eq!(
+        crate::marks::planted(&marks, &seen[0].marker).as_deref(),
+        Some("a credentials file")
+    );
+}
+
+/// `provable mark`: a marker made for a person to plant is printed once and written down by
+/// its hash; one planted in a file is found there by a scan, which says where this machine
+/// wrote down that it was planted and ends with 1; a file with none ends with 0.
+#[test]
+fn provable_mark_makes_plants_lists_and_scans() {
+    let folder = tempfile::tempdir().unwrap();
+    let marks = folder.path().join("marks");
+    let built = std::env::current_exe().unwrap();
+    let provable = built
+        .ancestors()
+        .map(|folder| folder.join("provable"))
+        .find(|provable| provable.is_file())
+        .expect("the provable command is built beside this test program");
+    let run = |arguments: &[&str]| {
+        let output = std::process::Command::new(&provable)
+            .arg("mark")
+            .args(arguments)
+            .args(["--marks", marks.to_str().unwrap()])
+            .output()
+            .unwrap();
+        (
+            output.status.code(),
+            String::from_utf8_lossy(&output.stdout).into_owned(),
+            String::from_utf8_lossy(&output.stderr).into_owned(),
+        )
+    };
+    let (status, marker, said) = run(&["new", "--planted", "a variable of the shell"]);
+    assert_eq!(status, Some(0), "{said}");
+    let marker = marker.trim();
+    assert_eq!(crate::marks::find(marker.as_bytes()).len(), 1, "{marker}");
+    assert!(
+        said.contains("a variable of the shell") && !said.contains(marker),
+        "{said}"
+    );
+
+    let file = folder.path().join("token");
+    let (status, _, said) = run(&["plant", file.to_str().unwrap()]);
+    assert_eq!(status, Some(0), "{said}");
+    let (status, listed, _) = run(&["list"]);
+    assert_eq!(status, Some(0));
+    assert!(
+        listed.contains("a variable of the shell") && listed.contains("; in place"),
+        "{listed}"
+    );
+    assert!(!listed.contains(marker), "{listed}");
+
+    // A log that holds the first marker, and one that holds none.
+    let (log, quiet) = (folder.path().join("a.log"), folder.path().join("b.log"));
+    fs::write(&log, format!("start\nKEY={marker}\n")).unwrap();
+    fs::write(&quiet, "start\n").unwrap();
+    let (status, found, _) = run(&["scan", log.to_str().unwrap(), quiet.to_str().unwrap()]);
+    assert_eq!(status, Some(1), "{found}");
+    let found: serde_json::Value = serde_json::from_str(&found).unwrap();
+    assert_eq!(found["seen"].as_array().unwrap().len(), 1, "{found}");
+    assert_eq!(found["seen"][0]["line"], 2, "{found}");
+    assert_eq!(found["seen"][0]["planted"], "a variable of the shell", "{found}");
+    assert!(!found.to_string().contains(marker), "{found}");
+    assert_eq!(run(&["scan", quiet.to_str().unwrap()]).0, Some(0));
+    // A file that is not there is said, not scanned as empty.
+    let (status, _, said) = run(&["scan", folder.path().join("absent").to_str().unwrap()]);
+    assert!(status == Some(2) && said.contains("is not a file"), "{said}");
 }
 
 /// A command that sends events says where in its output each falls, by asking how large the

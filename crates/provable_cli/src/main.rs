@@ -29,6 +29,7 @@
 //! provable hint listen HOST:PORT -- COMMAND ...
 //! provable hint send HOST:PORT ...
 //! provable hint drain
+//! provable mark new|plant|list|scan [--marks DIR] [--planted WORDS] [FILE ...]
 //! provable service restart launchd LABEL --plist FILE [--installed FILE] [--domain DOMAIN] [--running] [--settle SECONDS] [--if-running] [--program PATH] [--within SECONDS] [-- COMMAND ...]
 //! provable service restart systemd UNIT [--user] [--within SECONDS]
 //! provable service remove launchd LABEL [--installed FILE] [--domain DOMAIN] [--within SECONDS]
@@ -146,6 +147,10 @@ const USAGE: &str = "usage: provable check [--flake DIR] [--state DIR] [--cache 
        provable hint listen HOST:PORT -- COMMAND ...
        provable hint send HOST:PORT ...
        provable hint drain
+       provable mark new [--marks DIR] [--planted WORDS]
+       provable mark plant [--marks DIR] [--planted WORDS] FILE
+       provable mark list [--marks DIR]
+       provable mark scan [--marks DIR] FILE ...
        provable service restart launchd LABEL --plist FILE [--installed FILE] [--domain DOMAIN] [--running] [--settle SECONDS] [--if-running] [--program PATH] [--within SECONDS] [-- COMMAND ...]
        provable service restart systemd UNIT [--user] [--within SECONDS]
        provable service remove launchd LABEL [--installed FILE] [--domain DOMAIN] [--within SECONDS]
@@ -237,6 +242,14 @@ enum Request {
     },
     /// Take the hints waiting on the socket this was started with.
     HintDrain,
+    /// Marked data: make a marker, plant one in a file, list them, or scan files for any.
+    Mark {
+        /// `new`, `plant`, `list` or `scan`.
+        what: String,
+        marks: PathBuf,
+        planted: Option<String>,
+        files: Vec<PathBuf>,
+    },
     /// Bring a service to what is declared of it, or take one away: see `service`.
     Service(ServiceAsked),
 }
@@ -869,6 +882,45 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
                 _ => Err(wrong()),
             };
         }
+        Some(c) if c == "mark" => {
+            let wrong = |what: &str| format!("provable mark: {what}\n{USAGE}");
+            let what = args
+                .next()
+                .filter(|what| matches!(what.as_str(), "new" | "plant" | "list" | "scan"))
+                .ok_or_else(|| wrong("it takes new, plant, list or scan"))?;
+            let (mut marks, mut planted, mut files) = (None, None, vec![]);
+            while let Some(arg) = args.next() {
+                match arg.as_str() {
+                    "--marks" => {
+                        marks = Some(PathBuf::from(
+                            args.next().ok_or_else(|| wrong("--marks needs a folder"))?,
+                        ))
+                    }
+                    "--planted" => planted = Some(args.next().ok_or_else(|| wrong("--planted needs words"))?),
+                    other if other.starts_with('-') => return Err(wrong(&format!("unknown option {other}"))),
+                    other => files.push(PathBuf::from(other)),
+                }
+            }
+            match (what.as_str(), files.len()) {
+                ("new" | "list", 0) | ("plant", 1) => {}
+                ("scan", files) if files > 0 => {}
+                ("plant", _) => return Err(wrong("plant takes one file, which it makes")),
+                ("scan", _) => return Err(wrong("scan takes the files to look through")),
+                _ => return Err(wrong(&format!("{what} takes no file"))),
+            }
+            if planted.is_some() && !matches!(what.as_str(), "new" | "plant") {
+                return Err(wrong("--planted says where a new marker is planted"));
+            }
+            let marks = marks
+                .or_else(provable_cli::marks::default_root)
+                .ok_or_else(|| wrong("HOME is not set, and --marks names no folder"))?;
+            return Ok(Request::Mark {
+                what,
+                marks,
+                planted,
+                files,
+            });
+        }
         Some(c) if c == "-h" || c == "--help" => return Err(USAGE.into()),
         None => return Err(USAGE.into()),
         Some(other) => return Err(format!("unknown command {other:?}\n{USAGE}")),
@@ -1382,6 +1434,54 @@ fn say_evidence(chain: &provable_cli::evidence::Chain) -> ExitCode {
             requirement.name,
             if requirement.met { "met" } else { "not met" }
         );
+        // Marked data in what its step left: which marker, where this machine wrote down
+        // that it was planted, and where in the step's output it was.
+        for seen in requirement
+            .pass
+            .iter()
+            .flat_map(|pass| &pass.marks)
+            .flat_map(|marks| &marks.seen)
+        {
+            let planted = provable_cli::marks::default_root()
+                .and_then(|root| provable_cli::marks::planted(&root, &seen.marker))
+                .map_or_else(
+                    || "planted by nothing this machine wrote down".to_owned(),
+                    |planted| format!("planted: {planted}"),
+                );
+            println!(
+                "    marked data: marker {} was in its {}, line {} ({planted})",
+                start(&seen.marker),
+                seen.within,
+                seen.line
+            );
+        }
+    }
+    // And of all of them: how much was looked through, so that none seen says something,
+    // and how many passes' steps could not be looked at from here.
+    let passes: Vec<_> = chain
+        .requirements
+        .iter()
+        .filter_map(|requirement| requirement.pass.as_ref())
+        .collect();
+    if !passes.is_empty() {
+        let scanned: Vec<_> = passes.iter().filter_map(|pass| pass.marks.as_ref()).collect();
+        let (bytes, seen): (u64, usize) = scanned.iter().fold((0, 0), |(bytes, seen), marks| {
+            (bytes + marks.bytes, seen + marks.seen.len())
+        });
+        println!(
+            "  marked data: {} in the output of the {} steps scanned here ({bytes} bytes of logs and events){}",
+            match seen {
+                0 => "none".to_owned(),
+                seen => format!("{seen} seen"),
+            },
+            scanned.len(),
+            match passes.len() - scanned.len() {
+                0 => String::new(),
+                unscanned => format!(
+                    "; {unscanned} passes' steps are not read here (made on another machine, or before steps were scanned)"
+                ),
+            }
+        );
     }
     if let Some(channel) = &chain.channel {
         let reference = provable_cli::channel::reference(&chain.target);
@@ -1794,6 +1894,97 @@ fn main() -> ExitCode {
                 Err(failed) => {
                     eprintln!("provable service: it failed to {}: {}", failed.stage.said(), failed.why);
                     ExitCode::from(1)
+                }
+            }
+        }
+        Request::Mark {
+            what,
+            marks,
+            planted,
+            files,
+        } => {
+            use provable_cli::marks;
+            let short = |marker: &str| marker.chars().take(12).collect::<String>();
+            let done = match what.as_str() {
+                // The marker is printed once, here, for whoever plants it; what is kept is
+                // its hash and where they said it went.
+                "new" => marks::new().and_then(|marker| {
+                    let said = planted.as_deref().unwrap_or("not said");
+                    let written = marks::register(&marks, &marker, said, None)?;
+                    println!("{marker}");
+                    eprintln!(
+                        "provable mark: marker {} written down as planted: {said}",
+                        short(&written.marker)
+                    );
+                    Ok(0)
+                }),
+                "plant" => marks::plant(&marks, &files[0], planted.as_deref()).map(|written| {
+                    println!(
+                        "provable mark: marker {} planted: {}",
+                        short(&written.marker),
+                        written.planted
+                    );
+                    0
+                }),
+                "list" => {
+                    let registered = marks::registered(&marks);
+                    for marker in &registered {
+                        println!(
+                            "{} planted {}: {}{}",
+                            short(&marker.marker),
+                            marker.at,
+                            marker.planted,
+                            match marks::in_place(marker) {
+                                Some(true) => "; in place",
+                                Some(false) => "; no longer in its file",
+                                None => "",
+                            }
+                        );
+                    }
+                    if registered.is_empty() {
+                        println!("provable mark: none written down in {}", marks.display());
+                    }
+                    Ok(0)
+                }
+                _ if files.iter().any(|file| !file.is_file()) => Err(format!(
+                    "{} is not a file",
+                    files.iter().find(|file| !file.is_file()).expect("one is not").display()
+                )),
+                _ => {
+                    // Each file by its own path; what is seen is said with where this
+                    // machine wrote down that it was planted, when it did.
+                    let named: Vec<(String, &PathBuf)> =
+                        files.iter().map(|file| (file.display().to_string(), file)).collect();
+                    let asked: Vec<(&str, &std::path::Path)> = named
+                        .iter()
+                        .map(|(name, file)| (name.as_str(), file.as_path()))
+                        .collect();
+                    let scanned = marks::scan(&asked);
+                    let seen: Vec<serde_json::Value> = scanned
+                        .seen
+                        .iter()
+                        .map(|seen| {
+                            let mut said = serde_json::to_value(seen).unwrap_or_default();
+                            said["planted"] = marks::planted(&marks, &seen.marker).into();
+                            said
+                        })
+                        .collect();
+                    println!(
+                        "{}",
+                        serde_json::json!({ "scanned": scanned.scanned, "bytes": scanned.bytes, "seen": seen, "unread": scanned.unread })
+                    );
+                    match (scanned.unread.is_empty(), scanned.seen.is_empty()) {
+                        (false, _) => Ok(2),
+                        (true, false) => Ok(1),
+                        (true, true) => Ok(0),
+                    }
+                }
+            };
+            match done {
+                Ok(status) => ExitCode::from(status),
+                Err(why) => {
+                    eprintln!("provable mark: {why}");
+                    ExitCode::from(2)
                 }
             }
         }
