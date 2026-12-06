@@ -2003,7 +2003,10 @@ is the advance, and the Nix store holds what is offered.
   the NixOS machine, which the channel has no build for, builds it from the admitted
   source; and both take the follow modules from that source. Such a consumer reaches the
   repository another way than the gate pushes to it, so it names the address once more
-  (`sourceFrom`), beside its input.
+  (`sourceFrom`), beside its input. A configuration that builds an offered path into
+  itself (a helper a file names) and must evaluate on machines of other systems names the
+  offer's `fromSource`: the same output by the admitted source's derivation, which a
+  machine evaluates without having the path.
 
 - **Followed.** provable's flake gives a home-manager module (`homeManagerModules.follow`)
   for the consumer's side on macOS: an agent watches the repository's channel folder, and

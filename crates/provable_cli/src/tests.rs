@@ -8446,6 +8446,12 @@ fn real_nix_a_channel_with_a_source_gives_the_commits_own_flake() {
         packages["other"]
     );
     assert_eq!(evaluated("channel.source.nar_hash"), given.nar_hash);
+    // The offer as the admitted source derives it: the derivation the record names, which
+    // asks for no path of whoever evaluates it.
+    assert_eq!(
+        evaluated(&format!("packages.{system}.tool.fromSource.drvPath")),
+        packages["tool"]
+    );
     // What is not offered builds from the admitted source.
     let built = nix(&[
         "build",

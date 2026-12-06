@@ -223,6 +223,14 @@ source, fetched from `source.url` at `source.ref` by the commit and refused unle
 `packages.<system>` holds every package the commit's flake has for the system, the offers
 lying over those of their names. An offer needs no source, so nothing is fetched until
 another output is used; a package that is not offered is built from the admitted source.
+An offered build's path must be in the store of the machine that evaluates what names it,
+or in a store it fetches from. Two attributes of the offer ask nothing of that machine:
+`offered`, the path as text, for a deployment that fetches it (`provable deploy want
+--from`); and, with `channelSource`, `fromSource`, the package as the admitted source
+derives it, refused unless its derivation is the one the record names (`drv`). Something
+built from `fromSource` takes the path from the store or from a cache Nix is told of, and
+builds it where neither has it, so its bytes are then that machine's own and not the ones
+the gate found.
 `sourceFrom URL` gives the same outputs with the source fetched from `URL`, for a machine
 that reaches the repository another way than the gate pushes to it (the hash still pins
 what is read). Following the channel builds and copies nothing while the path is
