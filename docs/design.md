@@ -892,7 +892,7 @@ in the records a commit's evidence is read from, that one was read.
   reads, run by its harness on each tool result, and how a session's findings are tied to
   a commit.
 
-### An observer of what a step's processes do (provable's side built, against a scripted observer; no real observer yet)
+### An observer of what a step's processes do (built; one observer exists, on macOS)
 
 Markers say what flowed. What was read and never printed needs something that watches the
 kernel, which takes a privilege, code for one system, and a process that outlives a step.
@@ -938,12 +938,25 @@ None of that is provable's. So provable asks, and something else answers.
   any system and of any observer, since it asks nothing about how the observer reads: a
   system where paths cannot be had whole is found out by the run, and its steps say they
   were not observed.
-- **What exists of one.** On macOS one
-  exists in part: a monitor's root helper reads the kernel's trace buffer, the mechanism
-  the system's own file-activity tools use, which works with system protection on and
-  needs no entitlement. What it has today sums bytes by file for at most thirty seconds
-  and gives one answer at the end; what is asked here is the same reading, kept as
-  events, filtered to a process tree, and as long as a step.
+- **What exists of one.** On macOS one exists: a monitor's root helper reads the kernel's
+  trace buffer, the mechanism the system's own file-activity tools use, which works with
+  system protection on and needs no entitlement, keeps the events of one process tree,
+  and holds the trace for as long as its lease. provable's own checks have been run again
+  under it. What that run showed that no record had: a build tool looks for its
+  configuration in every folder above the one it runs in, up to the root, so a file made
+  in any of them would change what the step does; a library looks for a configuration
+  under `/usr/local`; tools look for files in the home folder that the confinement hides,
+  and are refused; and each reads the system's locale files. None of those is in a key.
+- **What an observer misses, and cannot say.** It follows the processes that descend from
+  the run. A process that the system's service manager starts for a step (an application
+  a test asks to be opened, a service reached by name) descends from that manager and is
+  not followed: what it opens is no part of what the step is said to have opened, and the
+  step record does not say so. A step that works that way is observed in part only.
+- **How much it could not place.** In that run about one open in five was `unresolved`:
+  mostly a file opened by a name relative to a folder that was gone before the observer
+  could look, and what is left of a path after a relative link. They are counted and not
+  guessed. Two of the sixteen steps were read with the observer `behind`, and three had
+  events `lost`, among them the one that ran eighteen thousand processes.
 - **What it costs, which decides when.** The kernel has one trace buffer for the whole
   machine: one observed step at a time, taken as a machine-wide lock is, and other
   tracing tools find it busy meanwhile. Measured there with a cold build running, about
@@ -966,10 +979,9 @@ None of that is provable's. So provable asks, and something else answers.
   what the step does may change, as with one it read. Those are findings, as a marker is:
   recorded with the step, deciding nothing unless a target asks. A step that was not
   observed says why, and a pass is true of its key either way.
-- **Not built.** A real observer: on macOS the monitor's helper has to keep events where
-  it now sums them, follow a tree, and hold a trace for as long as its lease, which its
-  owner has agreed to. On Linux nothing exists
-  yet: a second program to the same lines. On provable's side: the store narrowed to the
+- **Not built.** On Linux nothing exists yet: a second program to the same lines. A way
+  for a step to say that some of its work was done by processes the observer did not
+  follow. On provable's side: the store narrowed to the
   closure a check's key names, a list of the system's own files that are not findings,
   the finding carried in the pass, a recheck that asks for an observer by itself, and the
   machine-wide lock that one trace buffer calls for.
