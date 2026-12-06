@@ -47,6 +47,7 @@
 //! | `reach tcp HOST:PORT` / `reach unix PATH` | Holds when a connection is made. |
 //! | `signal PID` | Asks that process to end. |
 //! | `sleep SECONDS` | Waits. |
+//! | `event KIND [NAME=TEXT \| NAME:=JSON] ...` | Sends an event of that kind on the channel it was given, as a check's command does; holds when it was sent. |
 //! | `leave SECONDS` | Starts this program again to wait that long, does not wait for it, and says `pid N`. |
 
 use std::collections::BTreeMap;
@@ -238,6 +239,11 @@ impl Told {
                     .map_err(|e| format!("process {}: {e}", word(1)))?
             }
             Some("sleep") => std::thread::sleep(seconds(&word(1))?),
+            Some("event") => {
+                let event = provable_events::from_words(&word(1), words.get(2..).unwrap_or_default())?;
+                let channel = provable_events::Channel::given().ok_or("no event channel was given")?;
+                channel.send(event).map_err(|error| error.to_string())?
+            }
             Some("leave") => {
                 seconds(&word(1))?;
                 let program = std::env::current_exe().map_err(|e| io("this program", e))?;

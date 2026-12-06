@@ -308,26 +308,23 @@ Reads a check's step, while it runs or after it ends, and prints what it found a
 changes nothing it reads; it records itself (`<state>/samples/…`, below). See
 docs/design.md, Sampling a run, and when to look.
 
-A step's command says a change of state as an *event*: a line of its own output that starts
-`provable-event: ` and continues with a JSON object, whose `kind` names what changed
-(`provable-event: {"kind": "state", "state": "Replicating", "progress": 99}`). The line goes
-to the step's log like any other; nothing else is needed. A line with the prefix whose rest
-is not a JSON object is an event that could not be read: it is returned, with the line, as
+A step's *events* are what changed while it ran, each an object whose `kind` names what
+changed, recorded by provable in `<state>/runs/<run>/events/<check>.jsonl` (see Files). A
+step's command sends its own on the channel it is given (`PROVABLE_EVENTS`): from Rust with
+the `provable_events` crate, from anything else with `provable event` (below). Nothing a
+command prints is an event. What was sent that is no event is recorded and returned as
 `unreadable`.
 
-A step that borrows a service (`borrows`) and has to wait for its turn writes `{"kind":
-"wait", "check": CHECK, "for": "service", "service": NAME, "holder": {"pid", "purpose",
-"since"}}` before its command starts, while it waits, so a sample shows whom it waits for.
-
-`provable check` writes two events of its own in every step's log whose command ran: `{"kind":
-"step", "check": CHECK, "phase": "started", "at": TIME}` after the header line, and `{"kind": "step",
-"check": CHECK, "phase": "ended", "state": STATE, "seconds": SECONDS}` as the last line,
-before the step's record is written. When that last line cannot be written, the step record
-says why in `output.event_error`.
-
-A step that is reused runs nothing and says so: its log holds the header line, `{"kind":
+`provable check` says the step's own: `{"kind": "step", "check": CHECK, "phase":
+"started"}` as its command starts, and `{"kind": "step", "check": CHECK, "phase": "ended",
+"state": STATE, "seconds": SECONDS}` for every step, after everything its command sent and
+before the step's record is written (when that cannot be recorded, the step record says why
+in `output.event_error`). A step that is reused runs nothing and says so: `{"kind":
 "reused", "check": CHECK, "pass": PASS, "run": RUN}`, naming the pass that stands in for it
-and the run that made that pass, and then its `ended` event with `"state": "Reused"`.
+and the run that made that pass, then its end with `"state": "Reused"`; it has no log. A
+step that borrows a service (`borrows`) and has to wait for its turn says `{"kind": "wait",
+"check": CHECK, "for": "service", "service": NAME, "holder": {"pid", "purpose", "since"}}`
+before its command starts, while it waits, so a sample shows whom it waits for.
 
 - `--run RUN`: the run to read. Without it: the newest run still running (its `run.json`
   names a live process) that means to run the check and was not made by `provable recheck`,
@@ -363,28 +360,46 @@ that run's events, each with `from_run`, when its log is on this machine; otherw
 and `from`, where the threshold came from, in words), `policy` (for a wait: what its
 silence was compared with, or `none: …` and why with nothing), `waited_ms`, `log`,
 `log_bytes`, `log_events` (all events so far), `events` (each chosen: `index`, its place
-among the log's events from 1; `byte`, where its line starts; and `event`, or `unreadable`),
+among the step's events from 1; `at`, when it happened; `log_bytes`, how much of the log
+there was then; `by`, `provable` or `command`; and `event`, or `unreadable`),
 `tail` and `record`, the sample record it wrote. Exit 0 when it read the step, 1 when there
 is none to read.
 
-With `--report`, it takes no sample and says how well the step was looked at, from its log
-and the samples taken of it, as JSON. A reused step is not scored, since nothing ran to be
+With `--report`, it takes no sample and says how well the step was looked at, from its
+events and the samples taken of it, as JSON. A reused step is not scored, since nothing ran to be
 watched: it gives `run`, `check`, `step` (`reused`), `state`, `scored` (false), `why`
 (`nothing ran in this run; reused from run RUN at TIME`), `reused` as a sample gives it,
 and how many `samples` were taken. Any other gives `scored` (true), `run`, `check`, `step`, `state`, `samples`, `events`;
 `recall`, of the events of the kinds any sample asked for (`wanted`), how many some sample
 returned (`seen`) and which none did (`missed`: `index`, `kind`); `precision`, of the
 `samples`, how many returned an event or the step's end or its run's end (`useful`), and the
-records of those that did not (`empty`); `staleness`, for each event seen, the sample that
-first returned it (`seen_by`), the most time it can have waited to be seen
-(`staleness_ms_at_most`) and why (`because`: `written during the wait`, within one poll;
-`since the last read without it`; or `written before the first look`, with no bound); and
-the largest of those bounds, `staleness_ms_at_most`; and `wakes`, each sample that woke on
+records of those that did not (`empty`); `staleness`, for each event seen, when it
+happened (`at`), the sample that first returned it (`seen_by`) and when that read
+(`seen_at`), and how long the event waited to be seen, the one time less the other
+(`staleness_ms`); the largest of those, `staleness_ms_max`; and `wakes`, each sample that woke on
 silence (`sample`, `reason`, `observed_ms`, `threshold_ms`, `from`), judged by what became
 of the step: `found` is false when the step then passed (it was slow, and the threshold
 early) and true when it ended any other way or has not ended, with `then` saying which. A
-wake that found counts among `precision`'s `useful`. Samples recorded before v2 say only
-where they ended, so events they saw may have no bound.
+wake that found counts among `precision`'s `useful`.
+
+### `provable event KIND [NAME=TEXT | NAME:=JSON] ...`
+
+Sends one event on the channel the calling process was given (`PROVABLE_EVENTS`): for a
+check's command that is not written in Rust and has no type to send. The event is an object
+with `kind` KIND and a field for each word after it: `NAME=TEXT` is that text, whatever it
+looks like; `NAME:=JSON` is a JSON value (a number, `true`, a list, an object).
+
+```
+provable event progress done:=3 of:=10
+provable event phase name=linking
+```
+
+It says when the event happened and, when its standard output is the step's log, how much
+of that output there was, so the event has its place among what the command printed. With
+no channel it does nothing, so a script runs the same by hand. Exit 0 when the event was
+sent or there is no channel, 2 when it could not be made from the words (a word that is not
+`NAME=…`, JSON that does not parse, a name given twice or `kind`) or the channel could not
+be added to.
 
 ### `provable deploy want|run|qualify|status|wait|back|approve|bless|confirm|revoke NAME …`
 
@@ -609,6 +624,7 @@ A check's command gets these and nothing else; with no shell there is no `PATH`.
 | `PATH` | With `host` (and so no shell): `/usr/bin:/bin:/usr/sbin:/sbin`, and on Linux also `/run/current-system/sw/bin`, where a system that keeps nothing in `/usr/bin` links its tools. |
 | the `generates` variable | With `generates`: a new, empty folder in the scratch folder, for the files the check generates. |
 | `TMPDIR` | `tmp` inside the scratch folder. |
+| `PROVABLE_EVENTS` | The command's event channel: a file in the scratch folder (`.provable/events.jsonl`) that it adds one line to for each event, which provable follows while the command runs and records among the step's events. A line is a JSON object: `at_ms`, when the event happened by the sender's clock, in milliseconds since 1970; `log_bytes`, optionally, how many bytes of its output the sender had written; and `event`, an object with a `kind`. The `provable_events` crate and `provable event` write it, taking the file's lock for the one write. The file beside it with `.log` added names the step's log by its device and file number, which a sender compares its own standard output with before it says `log_bytes`. The variable is set whoever runs the command (`provable run` too, where nothing follows it). |
 | `NIX_BUILD_TOP` | With `shell`: the same folder as `TMPDIR`. A shell's compiler wrappers expect the build folder `nix develop` gives (Linux's gcc wrapper fails without it). |
 | the shell's variables | With `shell`: what `nix print-dev-env` reports as exported, upper case, and not one of `HOME`, `USER`, `LOGNAME`, `SHELL`, `TERM`, `PWD`, `OLDPWD`, `SHLVL`, `TZ`, `TMPDIR`, `TMP`, `TEMP`, `TEMPDIR`, `NIX_BUILD_TOP`, `NIX_ENFORCE_PURITY`, `NIX_REMOTE`, `NIX_LOG_FD`, `BASHOPTS`, `SHELLOPTS`, `PPID`, `UID`, `SOURCE_DATE_EPOCH`, `CONFIG_SHELL`: those `nix develop` ignores, and the caller's own. |
 | each `cache` variable | With `cache`: the kept folder for that name. |
@@ -708,13 +724,14 @@ not starting with `.`:
 | Path | Written by | Meaning |
 |---|---|---|
 | `<state>/verdicts/<key>.json` | `check` | A pass, created once under its key (`provable.pass.v10`): its key's fields (`provable.key.v9`), how the run that made it was confined (`confined`, `network`, as the step's `output.confined` and `output.network`), its run and step record, its inputs' manifest, its outputs if it declares any (their store path and their manifest), the commit it ran from and whether the tree differed from it, and the provable executable that ran it. |
-| `<state>/samples/<run>/<check>/<at>-<pid>-<n>.json` | `sample` | One read of a step (`provable.sample.v3`; `v2` lacks `policy` and `wake`, and `v1` also the four fields from `began_at`; all are read): the `run` and `check`, when it read (`at`), the `selector` (`kind`, `after`, `lines`, `wait`), how far it read (`log_bytes`, `log_events`), the places of the events it returned (`returned`), the step's state from its record if it had ended (`step_state`), why it returned (`woke`: `now`, `reused`, `event`, `end`, `gone`, `silence` or `time`), `waited_ms`, where its first read was (`began_at`, `began_bytes`, `began_events`) and how often a wait read the log (`poll_ms`), what a wait compared the step's silence with (`policy`), and, when it woke on silence, `wake` (`reason`, `observed_ms`, `threshold_ms`, `from`). `--report` reads them. It holds positions and counts, not what was returned: the log is the source, so a sample can be replayed from it and judged against it. |
+| `<state>/samples/<run>/<check>/<at>-<pid>-<n>.json` | `sample` | One read of a step (`provable.sample.v4`; earlier versions are still read by `--report`): the `run` and `check`, when it read (`at`), the `selector` (`kind`, `after`, `lines`, `wait`), how far it read (`log_bytes`, `log_events`), the places of the events it returned (`returned`), the step's state from its record if it had ended (`step_state`), why it returned (`woke`: `now`, `reused`, `event`, `end`, `gone`, `silence` or `time`), `waited_ms`, what a wait compared the step's silence with (`policy`), and, when it woke on silence, `wake` (`reason`, `observed_ms`, `threshold_ms`, `from`). `--report` reads them. It holds positions and counts, not what was returned: the log is the source, so a sample can be replayed from it and judged against it. |
 | `<state>/rechecks/<key>/<run>.json` | `check --recheck`, and `check` of a pass whose newest run failed | One observation of a pass (`provable.recheck.v1`): the `key`, the `check`, the run that made the pass (`pass_run`), the `run` that ran it again with its `state`, `agreed`, false when the command failed, and for a check with outputs that passed again `outputs_agreed`, false when it made outputs that are not the pass's (which are kept; the step names what it made under `output.outputs.made_again`). A run that was interrupted, timed out or could not start records none. The step says the same in `output.recheck`, and why it ran in `output.reuse` (`outcome`: `recheck`, or `contradicted` with the run that contradicted it, `by`). The gate reads these: a check whose newest run under its key failed is not met, and one that failed and has passed since is met, with the counts in its evidence. They are this machine's own and are not shared. |
 | `<state>/remade/<key>/<run>.json` | `check` | Outputs made under a key whose pass names others that the store no longer has, or that the check replaces every run (`provable.remade.v1`): `key`, `run`, `at` and the `outputs` (`path`, `manifest`). The newest stands for the pass's outputs wherever the pass is read. The step that wrote it names it in `output.outputs.remade` (`record`, and the `earlier` path). |
 | `<state>/manifests/<sha256>.json` | `check` | The manifest of a pass's inputs, or of its outputs (`provable.manifest.v1`): each path, and for a file its SHA-256 and executable bit, for a link its target. Named by the hash of its record, so passes of the same tree share one. |
 | `<state>/runs/<run>/run.json` | `check` | What a run says of itself before any step (`provable.run.v1`): `run`, the `pid` of the process running it, when it `started`, the provable `command` that made it (`check`, `admit`, `recheck`, ...) and the `checks` it means to run, by declared name. `provable sample` reads it to find the run a reader means. |
 | `<state>/runs/<run>/steps/NN_<check>.json` | `check` | One step record per check, or per member of a family (`NN_<check>.<item>.json`), reached or not (`provable.step.v1`). `output.generated.files` lists the files a check with `generates` wrote, when all equal the committed ones; `output.host` is the home folder and `PATH` a host check was given; `output.borrows` says of the services a check borrowed which it held (`held`: `service`, `mode`, and `here`, whether this machine declares it) and what is wrong with any that was not given back as it was (`not_returned`); `output.exclusive` lists the machine-wide locks a check held (`name`, and when it waited for one, `waited_seconds` and the `holder` it waited for); `output.confined` is what kept any other check's command to its own folders (`provable`: provable's sandbox profile; `inherited`: the sandbox provable itself runs in, which forbids applying another; `provable` is a sandbox profile on macOS and namespaces made by bubblewrap on Linux; `none`: nothing, where provable was built without bubblewrap or on another system); `output.network` is that check's network (`cut`: provable's confinement cut it, on macOS but for the machine's loopback, the check's own sockets and the Nix daemon, on Linux to a loopback of the check's own; `declared`: the check declares `network`; `open`: it declares none and nothing of provable's cut it), and a failed check whose network was cut and whose log shows it reached for one lists the lines under `details.network_refused` of its cause; `output.reads` is what that check could read of the home folder of whoever ran provable (`home_hidden`: nothing but its own scratch and kept folders, hidden by provable's confinement; `open`: nothing of provable's hid it), and a failed check from which it was hidden and whose log names a path there that could not be read lists the lines under `details.home_refused`. `output.item` names a member's item (`variable`, `check`, `name`, `manifest`, `from`, where it is in the producer's outputs, and `step`, the producer's step in this run), and `output.reuse.item` the item that moved its key, with the `files` that differ. `output.phases` lists, in order, how long each part of the step took (`key`, `realise`, `manifest`, `explain`, `shell`, `copy` or `slot` and `sync`, `copy_consumed`, `item`, `exclusive`, `command`, `evict`, `outputs`), as far as the step got; `output.consumes` names, by variable, the outputs the step consumed (`check`, `path`, `manifest`, and `step`, the record of the step that made or reused them in this run); `output.reuse`, when the outputs a check consumes moved its key, lists them under `consumed` (`variable`, `check`, `earlier`, `now`, and the `files` that differ); `output.outputs` names the outputs the step holds, made or reused (`path`, `manifest`, `root`), the outputs its root let go for them (`released`: `path`, whether `deleted`, and an `error` when Nix could not be asked), other checks' outputs let go for the budget (`evicted`: `root`, `last_used`, `bytes`, `released`), or, for a pass that stands without its outputs, `path`, `manifest` and `"held": false`, and, when a pass's collected outputs were made again and came out different, `differs_from_pass` (the pass, the path it names and the files that differ); `output.source` is the commit the flake was at and whether its tree differed from it, when it is in a Git repository; `output.evaluation_seconds` is the run's evaluation of the flake, before any step. `output.quiet_seconds` is the longest the command went without adding to its log, timed by looking at the log's size a few times a second while it ran: what a later run's silence is compared with by a sample that waits. `output.waited_for_run_seconds` is how long the run waited for another run in the same checkout, when it did; `output.run_lock_error` is why that lock could not be taken, when the cache folder cannot be used. `output.event_error` is why the step's end could not be written to its log as an event (`provable sample`). |
-| `<state>/runs/<run>/logs/<check>.log` | `check` | The command's standard output and error. |
+| `<state>/runs/<run>/logs/<check>.log` | `check` | The command's standard output and error, after one header line, and nothing else: no line of it means anything to provable. A step whose command never ran has none. |
+| `<state>/runs/<run>/events/<check>.jsonl` | `check` | The step's events, one JSON object to a line, added to and never rewritten, written only by provable: `at`, when the event happened; `log_bytes`, how many bytes the step's log held then, which is the event's place in the command's output; `by`, `provable` or `command`; and `event`, an object with a `kind`, or `unreadable`, what a command sent that is no event, with why. A command's event is placed by the sender's own word for when and where, when that can be so (a time not after now, a place not past the log's end), and otherwise where provable found it. `sample` reads it. |
 | `<state>/runs/<run>/steps/NN_<entry>.json` | `build` | One step record per build entry (`provable.step.v1`, kind `build`, keyed by its derivation). When it builds, `output.built` lists each derivation Nix built and the machine that built it (`null`: this one), and `output.substituted` each path fetched instead and from where, read from Nix's machine-readable log. |
 | `<state>/admissions/<target>/<commit>/<run>.json` | `gate` | The gate's answer (`provable.admission.v4`): the commit, the reference evaluated, whether it was admitted, and each requirement (a `check`, a `build`, a `channel` offer, or a `lock` that must contradict none already written) with its evidence or why it is not met. A check met by a pass names it: `pass`, the key the pass is under; `signed_by`, the pinned key that signed it when it was taken from another machine; `host`, when it is a host check. `require_confined` says the target takes only passes made under provable's own confinement, and `channel_keys` lists the keys the target pins for its channel, when it has one. `admitted` is true exactly when every requirement is met. One per judgement, never overwritten. `evidence` reads it. |
 | `provable/machine.json` in the user's configuration folder (`XDG_CONFIG_HOME`, else `~/.config`) | read by `build`, `gate`, `admit`, `deploy` | What a machine knows of itself, for when no variable says (`provable.machine.v1`): `binary_cache`, as `PROVABLE_BINARY_CACHE` holds it; `authorities`, as `PROVABLE_AUTHORITIES` does (the routes, or the file they are in); `hints`, a list of `host:port`. Each is optional. A variable that is set and not empty is taken over the file's word. provable does not write it: a machine's configuration does. |

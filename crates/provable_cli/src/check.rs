@@ -750,25 +750,17 @@ pub(crate) fn check_within(nix: &dyn Nix, options: &Options, until: Option<Withi
                 }
                 _ => {}
             }
-            // The step's end, in its log before its record: a reader that sees the record has
-            // seen the event. Only a step whose command ran, or that was reused and said so,
-            // has a log to say it in.
-            let log = run_dir.join("logs").join(format!("{}.log", spec.name));
-            if log.is_file() {
-                let ended = json!({
-                    "kind": "step",
-                    "check": spec.name,
-                    "phase": "ended",
-                    "state": record.state,
-                    "seconds": started.elapsed().as_secs_f64(),
-                });
-                let written = fs::OpenOptions::new()
-                    .append(true)
-                    .open(&log)
-                    .and_then(|mut file| writeln!(file, "{}{ended}", crate::sample::EVENT_PREFIX));
-                if let Err(error) = written {
-                    record.output.insert("event_error".into(), error.to_string().into());
-                }
+            // The step's end, among its events before its record: a reader that sees the
+            // record has seen the event. Every step says it, whether or not anything ran.
+            let ended = json!({
+                "kind": "step",
+                "check": spec.name,
+                "phase": "ended",
+                "state": record.state,
+                "seconds": started.elapsed().as_secs_f64(),
+            });
+            if let Err(error) = crate::events::say(&run_dir, &spec.name, ended) {
+                record.output.insert("event_error".into(), error.to_string().into());
             }
             let bytes = record.encode().map_err(|e| format!("check {}: {e}", spec.name))?;
             store
@@ -1032,9 +1024,7 @@ fn one(
                     "pass": pass,
                     "run": found.run,
                 });
-                let written = log_begun(&run_dir.join(format!("logs/{}.log", spec.name)), spec)
-                    .and_then(|mut log| writeln!(log, "{}{reused}", crate::sample::EVENT_PREFIX));
-                if let Err(error) = written {
+                if let Err(error) = crate::events::say(run_dir, &spec.name, reused) {
                     record.output.insert("event_error".into(), error.to_string().into());
                 }
                 said(
@@ -1276,8 +1266,8 @@ fn one(
                 );
             }
         };
-        // A wait for the service's turn is said in the step's log while it lasts, with who
-        // holds it, before the command starts (time to explain, case 29).
+        // A wait for the service's turn is said among the step's events while it lasts,
+        // with who holds it, before the command starts (time to explain, case 29).
         let purpose = format!("check {} in run {run}", spec.name);
         let mut waiting = |holder: Option<&crate::service::Holder>| {
             let event = json!({
@@ -1287,8 +1277,7 @@ fn one(
                 "service": name,
                 "holder": holder,
             });
-            let _ =
-                log_begun(&log_path, spec).and_then(|mut log| writeln!(log, "{}{event}", crate::sample::EVENT_PREFIX));
+            let _ = crate::events::say(run_dir, &spec.name, event);
         };
         match phases.time("borrow", || crate::service::borrow(name, how, &purpose, &mut waiting)) {
             Ok(service) => {
@@ -1907,7 +1896,7 @@ pub const HOST_PATH: &str = "/usr/bin:/bin:/usr/sbin:/sbin";
 pub const HOST_PATH: &str = "/usr/bin:/bin:/usr/sbin:/sbin:/run/current-system/sw/bin";
 
 /// What a check may not name as a cache: what provable itself sets.
-const RESERVED: &[&str] = &["HOME", "TMPDIR", "PATH", "NIX_BUILD_TOP"];
+const RESERVED: &[&str] = &["HOME", "TMPDIR", "PATH", "NIX_BUILD_TOP", provable_events::VARIABLE];
 
 /// Whether provable may set `variable` to a folder it keeps: an upper-case name that is not
 /// one provable itself sets.
@@ -2262,6 +2251,19 @@ pub fn prepare(
     }
     environment.insert("HOME".into(), scratch.display().to_string());
     environment.insert("TMPDIR".into(), tmp.display().to_string());
+    // Where the command says what changes while it runs: a file of its own to add events
+    // to, which is there whoever runs the command, and followed when a step does.
+    let channel = crate::events::open(scratch).map_err(|error| {
+        refused(
+            "scratch_unwritable",
+            format!(
+                "{name}: its event channel could not be made in {}: {error}",
+                scratch.display()
+            ),
+            json!({ "scratch": scratch.display().to_string() }),
+        )
+    })?;
+    environment.insert(provable_events::VARIABLE.into(), channel.display().to_string());
     // A host check uses the machine's own tools, which find a user's settings and
     // credentials through the home folder: the caller's, and the system's `PATH`.
     if let Some(home) = host_home {
@@ -2343,16 +2345,15 @@ fn launch(
     };
     let mut quiet = None;
     let result = (|| -> std::io::Result<Supervision> {
-        // Begun already when the step waited for a service's turn: what it said then stays.
-        let mut log = log_begun(log_path, spec)?;
-        // The step's own events, in its log beside any its command writes (docs/design.md,
-        // Sampling a run): its start here, its end when its record is written. The start
-        // says when, so a reader knows how long the command has run.
-        writeln!(
-            log,
-            "{}{}",
-            crate::sample::EVENT_PREFIX,
-            json!({ "kind": "step", "check": spec.name, "phase": "started", "at": process.started })
+        let log = log_begun(log_path, spec)?;
+        // The step's own events (docs/design.md, Sampling a run): its start here, its end
+        // when its record is written. An event says when, so a reader knows how long the
+        // command has run.
+        let run_dir = log_path.parent().and_then(Path::parent).expect("<run>/logs/<name>.log");
+        crate::events::say(
+            run_dir,
+            &spec.name,
+            json!({ "kind": "step", "check": spec.name, "phase": "started" }),
         )?;
         let mut command = prepared.confinement.command(&prepared.program, &prepared.arguments);
         command
@@ -2363,7 +2364,11 @@ fn launch(
             .stdout(log.try_clone()?)
             .stderr(log);
         let watching = Quiet::watch(log_path);
+        // What the command sends on its channel is recorded among the step's events as it
+        // arrives, and all of it before the step says its end.
+        let following = crate::events::Follow::start(&crate::events::channel(&prepared.scratch), run_dir, &spec.name)?;
         let supervised = provable_supervise::run(command, limits, interrupted);
+        following.finish();
         quiet = Some(watching.longest());
         supervised
     })();

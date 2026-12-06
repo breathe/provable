@@ -1,12 +1,12 @@
 //! `provable sample`: read a check's step, while it runs or after it ends, aimed at what the
 //! reader wants to know (docs/design.md, Sampling a run, and when to look).
 //!
-//! A command says a change of state as an event: one line of its own output, `provable-event: `
-//! and a JSON object with a `kind`. The line reaches the step's log through the descriptor the
-//! command already writes to, so the log stays whole and events are a marked subset of it. A
-//! sample reads the log and the step record, changes neither, and records itself
-//! (`samples/<run>/<check>/<at>.json`), so what a reader saw, and when, can be judged later
-//! from records alone.
+//! A step's events are a record of their own that only provable writes (see `events`): each
+//! is an object with a `kind`, with when it happened and how much of the step's log there was
+//! then. The log is the command's output and nothing in it means anything to a sample. A
+//! sample reads the events, the log's last lines and the step record, changes none, and
+//! records itself (`samples/<run>/<check>/<at>.json`), so what a reader saw, and when, can
+//! be judged later from records alone.
 
 use provable_records::{DirectoryStore, Name, Schema};
 use serde::{Deserialize, Serialize};
@@ -16,17 +16,17 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
-/// What starts an event line in a step's log.
-pub const EVENT_PREFIX: &str = "provable-event: ";
-
-/// One event line of a log.
+/// One event of a step, as a sample holds it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Event {
-    /// Its place among the log's events, from 1.
+    /// Its place among the step's events, from 1.
     pub index: usize,
-    /// Where its line starts in the log, in bytes.
-    pub byte: u64,
-    /// The JSON object it carries, or why its line could not be read as one, with the line.
+    /// When it happened, and how many bytes the step's log held then.
+    pub at: String,
+    pub log_bytes: u64,
+    /// Who said it: `provable`, or `command`.
+    pub by: String,
+    /// The object it carries, or what was recorded in place of one and why.
     pub value: Result<Value, String>,
 }
 
@@ -34,31 +34,34 @@ impl Event {
     fn kind(&self) -> Option<&str> {
         self.value.as_ref().ok()?.get("kind")?.as_str()
     }
+
+    /// As a sample returns it.
+    fn told(&self) -> Value {
+        let mut told = json!({ "index": self.index, "at": self.at, "log_bytes": self.log_bytes, "by": self.by });
+        match &self.value {
+            Ok(value) => told["event"] = value.clone(),
+            Err(why) => told["unreadable"] = why.clone().into(),
+        }
+        told
+    }
 }
 
-/// The events of a log, in order: each line that starts with `provable-event: `. A line with
-/// the prefix whose rest is not a JSON object is an event that could not be read, kept with
-/// its line rather than skipped.
-pub fn events(log: &str) -> Vec<Event> {
-    let mut found = vec![];
-    let mut byte = 0u64;
-    for line in log.split_inclusive('\n') {
-        let text = line.trim_end_matches(['\n', '\r']);
-        if let Some(rest) = text.strip_prefix(EVENT_PREFIX) {
-            let value = match serde_json::from_str::<Value>(rest) {
-                Ok(object @ Value::Object(_)) => Ok(object),
-                Ok(_) => Err(format!("not a JSON object: {text}")),
-                Err(error) => Err(format!("{error}: {text}")),
-            };
-            found.push(Event {
-                index: found.len() + 1,
-                byte,
-                value,
-            });
-        }
-        byte += line.len() as u64;
-    }
-    found
+/// The events recorded for a step, in order, each with its place.
+pub fn events(recorded: &Path) -> std::io::Result<Vec<Event>> {
+    Ok(crate::events::read(recorded)?
+        .into_iter()
+        .enumerate()
+        .map(|(place, entry)| Event {
+            index: place + 1,
+            value: match (entry.event, entry.unreadable) {
+                (Some(event), _) => Ok(event),
+                (None, why) => Err(why.unwrap_or_else(|| "an entry with no event".into())),
+            },
+            at: entry.at,
+            log_bytes: entry.log_bytes,
+            by: entry.by,
+        })
+        .collect())
 }
 
 /// What a sample asks for.
@@ -108,14 +111,6 @@ pub struct SampleRecord {
     /// `silence` (it is past what its recorded runs make normal: see `wake`), or `time`.
     pub woke: String,
     pub waited_ms: u64,
-    /// The first read, when the sample began: when, and how far into the log it went. An
-    /// event past `began_events` was written during the wait, so it was seen within one poll
-    /// of being written.
-    pub began_at: String,
-    pub began_bytes: u64,
-    pub began_events: usize,
-    /// How often a wait read the log, in milliseconds.
-    pub poll_ms: u64,
     /// For a wait: what its silence was compared with, or why with nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub policy: Option<String>,
@@ -125,7 +120,7 @@ pub struct SampleRecord {
 }
 
 impl Schema for SampleRecord {
-    const SCHEMA: &'static str = "provable.sample.v3";
+    const SCHEMA: &'static str = "provable.sample.v4";
 }
 
 /// What a check's recorded runs make normal: of its runs in this state folder that ran its
@@ -305,23 +300,28 @@ fn run_record(runs: &Path, run: &str) -> Option<RunRecord> {
 pub struct Located {
     pub run: String,
     pub log: PathBuf,
+    /// Where its events are recorded.
+    pub events: PathBuf,
     pub step: Option<PathBuf>,
 }
 
-/// The step of `check` in `run`, or in the newest run that has a log for it.
+/// The step of `check` in `run`, or in the newest run that recorded anything of it.
 pub fn locate(state: &Path, check: &str, run: Option<&str>) -> Result<Located, String> {
     if check.is_empty() || check.contains('/') {
         return Err(format!("{check:?} is not a check's name"));
     }
     let runs = state.join("runs");
-    let log_of = |run: &str| runs.join(run).join("logs").join(format!("{check}.log"));
+    let log_of = |run: &str| crate::events::log(&runs.join(run), check);
+    let events_of = |run: &str| crate::events::file(&runs.join(run), check);
+    // A run has the step when it recorded an event of it, or its command wrote a log.
+    let has = |run: &str| events_of(run).is_file() || log_of(run).is_file();
     let run = match run {
         Some(run) => {
             let planned = run_record(&runs, run).is_some_and(|record| plans(&record, check));
-            if !log_of(run).is_file() && !planned {
+            if !has(run) && !planned {
                 return Err(format!(
-                    "run {run} has no log for {check} (looked for {})",
-                    log_of(run).display()
+                    "run {run} recorded nothing of {check} (looked for {})",
+                    events_of(run).display()
                 ));
             }
             run.to_owned()
@@ -346,8 +346,8 @@ pub fn locate(state: &Path, check: &str, run: Option<&str>) -> Result<Located, S
                 None => names
                     .into_iter()
                     .rev()
-                    .find(|run| log_of(run).is_file())
-                    .ok_or_else(|| format!("no run under {} has a log for {check}", runs.display()))?,
+                    .find(|run| has(run))
+                    .ok_or_else(|| format!("no run under {} recorded anything of {check}", runs.display()))?,
             }
         }
     };
@@ -370,6 +370,7 @@ pub fn locate(state: &Path, check: &str, run: Option<&str>) -> Result<Located, S
     });
     Ok(Located {
         log: log_of(&run),
+        events: events_of(&run),
         run,
         step,
     })
@@ -389,17 +390,18 @@ struct Read {
 }
 
 fn read(located: &Located) -> Result<Read, String> {
-    // The record first: a step whose record exists has a whole log, so a read that sees the
-    // record never sees a log shorter than the step's.
+    // The record first: a step whose record exists has said its end, so a read that sees
+    // the record never sees fewer events than the step's.
     let step_state = located.step.as_deref().and_then(step_state);
-    // A run that means to run the check may not have reached it: its log is not there yet.
+    // A run that means to run the check may not have reached it, and a step whose command
+    // never ran has no log: neither is there to read.
     let bytes = match fs::read(&located.log) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => vec![],
         Err(error) => return Err(format!("{}: {error}", located.log.display())),
     };
     let log = String::from_utf8_lossy(&bytes).into_owned();
-    let events = events(&log);
+    let events = events(&located.events).map_err(|error| format!("{}: {error}", located.events.display()))?;
     Ok(Read {
         log,
         events,
@@ -430,7 +432,10 @@ struct Reused {
 
 /// The step's own word that it was reused: its `reused` event.
 fn reused(events: &[Event]) -> Option<Reused> {
-    let event = events.iter().find(|event| event.kind() == Some("reused"))?;
+    // Only provable says so: a command's event of that kind is a command's.
+    let event = events
+        .iter()
+        .find(|event| event.by == "provable" && event.kind() == Some("reused"))?;
     let value = event.value.as_ref().ok()?;
     Some(Reused {
         run: value.get("run")?.as_str()?.to_owned(),
@@ -451,8 +456,8 @@ fn evidence(state: &Path, check: &str, stands: &Reused) -> Value {
         read.events
             .iter()
             .map(|event| match &event.value {
-                Ok(value) => json!({ "from_run": stands.run, "index": event.index, "event": value }),
-                Err(why) => json!({ "from_run": stands.run, "index": event.index, "unreadable": why }),
+                Ok(value) => json!({ "from_run": stands.run, "index": event.index, "at": event.at, "event": value }),
+                Err(why) => json!({ "from_run": stands.run, "index": event.index, "at": event.at, "unreadable": why }),
             })
             .collect::<Vec<_>>()
     });
@@ -495,7 +500,7 @@ fn silence(located: &Located, found: &Read, read_at: &str, normal: &History, ear
     }
     let started = found.events.iter().find_map(|event| {
         let value = event.value.as_ref().ok()?;
-        (value["kind"] == "step" && value["phase"] == "started").then(|| value["at"].as_str().and_then(millis))?
+        (event.by == "provable" && value["kind"] == "step" && value["phase"] == "started").then(|| millis(&event.at))?
     })?;
     let now = millis(read_at)?;
     let elapsed = Duration::from_millis(now.saturating_sub(started).max(0) as u64);
@@ -535,7 +540,6 @@ pub fn sample(asked: &Asked) -> Result<Value, String> {
         .selector
         .wait
         .map(|seconds| started + Duration::from_secs(seconds));
-    let mut began: Option<(String, u64, usize)> = None;
     // What a wait's silence is compared with: the check's recorded runs, and how often this
     // step has woken a reader for silence already.
     let waits = deadline.is_some();
@@ -560,7 +564,6 @@ pub fn sample(asked: &Asked) -> Result<Value, String> {
         // ended normally has written the step's record by then.
         let gone = run_record(&asked.state.join("runs"), &located.run).is_some_and(|record| !alive(record.pid));
         let found = read(&located)?;
-        began.get_or_insert((read_at.clone(), found.log.len() as u64, found.events.len()));
         let any = !selected(&found.events, &asked.selector).is_empty();
         match deadline {
             None => break (located, found, "now"),
@@ -602,10 +605,6 @@ pub fn sample(asked: &Asked) -> Result<Value, String> {
         step_state: found.step_state.clone(),
         woke: woke.to_owned(),
         waited_ms,
-        began_at: began.as_ref().map(|b| b.0.clone()).unwrap_or_default(),
-        began_bytes: began.as_ref().map_or(0, |b| b.1),
-        began_events: began.as_ref().map_or(0, |b| b.2),
-        poll_ms: POLL.as_millis() as u64,
         policy: policy.clone(),
         wake: wake.clone(),
     };
@@ -636,22 +635,59 @@ pub fn sample(asked: &Asked) -> Result<Value, String> {
         "log": located.log.display().to_string(),
         "log_bytes": record.log_bytes,
         "log_events": record.log_events,
-        "events": chosen.iter().map(|event| match &event.value {
-            Ok(value) => json!({ "index": event.index, "byte": event.byte, "event": value }),
-            Err(why) => json!({ "index": event.index, "byte": event.byte, "unreadable": why }),
-        }).collect::<Vec<_>>(),
+        "events": chosen.iter().map(|event| event.told()).collect::<Vec<_>>(),
         "tail": tail,
         "record": name.to_string(),
     }))
 }
 
+/// A test's step in `run`: each line of `text` that starts `! ` is an event recorded at that
+/// place in the command's output (a JSON object follows, or anything else, for one that could
+/// not be read); every other line is the command's output.
+#[cfg(test)]
+fn fixture(state: &Path, run: &str, check: &str, text: &str) {
+    let dir = state.join("runs").join(run);
+    let log = crate::events::log(&dir, check);
+    fs::create_dir_all(log.parent().unwrap()).unwrap();
+    let mut output = String::new();
+    for line in text.lines() {
+        match line.strip_prefix("! ") {
+            Some(event) => {
+                fs::write(&log, &output).unwrap();
+                fixture_event(state, run, check, event);
+            }
+            None => output.push_str(&format!("{line}\n")),
+        }
+    }
+    match output.is_empty() {
+        true => drop(fs::remove_file(&log)),
+        false => fs::write(&log, &output).unwrap(),
+    }
+}
+
+/// One more event of a test's step, recorded now at the place its log has reached.
+#[cfg(test)]
+fn fixture_event(state: &Path, run: &str, check: &str, event: &str) {
+    let dir = state.join("runs").join(run);
+    let said = serde_json::from_str::<Value>(event).ok().filter(Value::is_object);
+    let entry = crate::events::Entry {
+        at: provable_steps::timestamp(SystemTime::now()),
+        log_bytes: fs::metadata(crate::events::log(&dir, check))
+            .map(|m| m.len())
+            .unwrap_or(0),
+        by: "command".into(),
+        unreadable: said.is_none().then(|| format!("not a JSON object: {event}")),
+        event: said,
+    };
+    crate::events::record(&dir, check, &entry).unwrap();
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Write;
 
-    /// A state folder with one run of `check` whose log holds `log`, and, when `ended` names a
-    /// state, the step's record of its end.
+    /// A state folder with one run of `check` as `text` says it (see [`fixture`]), and, when
+    /// `ended` names a state, the step's record of its end.
     fn state_with(run: &str, check: &str, log: &str, ended: Option<&str>) -> tempfile::TempDir {
         let state = tempfile::tempdir().unwrap();
         add_run(state.path(), run, check, log, ended);
@@ -660,8 +696,7 @@ mod tests {
 
     fn add_run(state: &Path, run: &str, check: &str, log: &str, ended: Option<&str>) {
         let dir = state.join("runs").join(run);
-        fs::create_dir_all(dir.join("logs")).unwrap();
-        fs::write(dir.join("logs").join(format!("{check}.log")), log).unwrap();
+        fixture(state, run, check, log);
         if let Some(state_name) = ended {
             fs::create_dir_all(dir.join("steps")).unwrap();
             fs::write(
@@ -700,25 +735,38 @@ mod tests {
     }
 
     #[test]
-    fn events_are_the_marked_lines_in_order_with_their_place() {
-        let log = "# provable check c\nplain line\nprovable-event: {\"kind\": \"state\", \"state\": \"A\"}\n\
-                   provable-event: not json\nprovable-event: [1, 2]\nprovable-event: {\"kind\": \"progress\", \"n\": 3}";
-        let found = events(log);
+    fn events_are_read_in_order_each_with_its_time_and_its_place_in_the_output() {
+        let run = "20261206T010000000Z-1";
+        let text = "# provable check c\nplain line\n! {\"kind\": \"state\", \"state\": \"A\"}\n\
+                    ! not json\n! [1, 2]\nmore output\n! {\"kind\": \"progress\", \"n\": 3}";
+        let state = state_with(run, "c", text, None);
+        let recorded = crate::events::file(&state.path().join("runs").join(run), "c");
+        let found = events(&recorded).unwrap();
         assert_eq!(found.iter().map(|e| e.index).collect::<Vec<_>>(), vec![1, 2, 3, 4]);
         assert_eq!(found[0].kind(), Some("state"));
-        assert_eq!(found[0].byte, "# provable check c\nplain line\n".len() as u64);
-        // A prefixed line that is not a JSON object is an event that could not be read,
-        // returned with its line, not skipped.
+        // Its place is how much output there was when it happened, and it says when.
+        assert_eq!(found[0].log_bytes, "# provable check c\nplain line\n".len() as u64);
+        assert_eq!(
+            found[3].log_bytes,
+            "# provable check c\nplain line\nmore output\n".len() as u64
+        );
+        assert!(millis(&found[0].at).is_some() && found[0].by == "command");
+        // What was recorded in place of an event is kept as one that could not be read.
         assert!(found[1].value.as_ref().unwrap_err().contains("not json"));
         assert!(found[2].value.as_ref().unwrap_err().contains("not a JSON object"));
-        // The last line need not end in a newline: a running command may not have finished it.
-        assert_eq!(found[3].kind(), Some("progress"));
+        // A last line with no end is still being written: it is left for the next read.
+        let mut file = fs::OpenOptions::new().append(true).open(&recorded).unwrap();
+        std::io::Write::write_all(&mut file, b"{\"at\": \"2026").unwrap();
+        assert_eq!(events(&recorded).unwrap().len(), 4);
     }
 
     #[test]
-    fn text_that_merely_contains_a_word_is_not_an_event() {
+    fn nothing_in_the_output_is_an_event() {
         // Case 27: a loop matched `held` in `"held": null` and reported a state never reached.
-        let log = "{\"held\": null, \"deployed\": null, \"pending\": true}\nheld\n";
+        // And a line that looks like an event is output like any other: only what is
+        // recorded as an event is one.
+        let log = "{\"held\": null, \"deployed\": null, \"pending\": true}\nheld\n\
+                   provable-event: {\"kind\": \"held\"}\n";
         let state = state_with("20261206T010000000Z-1", "deploy", log, None);
         let mut chosen = selector();
         chosen.kind = Some("held".into());
@@ -730,10 +778,10 @@ mod tests {
 
     #[test]
     fn a_sample_selects_by_kind_and_place_and_records_what_it_returned() {
-        let log = "provable-event: {\"kind\": \"state\", \"state\": \"Creating\"}\n\
-                   provable-event: {\"kind\": \"progress\", \"progress\": 50}\n\
-                   provable-event: {\"kind\": \"state\", \"state\": \"Succeeded\"}\n\
-                   provable-event: oops\ndone\n";
+        let log = "! {\"kind\": \"state\", \"state\": \"Creating\"}\n\
+                   ! {\"kind\": \"progress\", \"progress\": 50}\n\
+                   ! {\"kind\": \"state\", \"state\": \"Succeeded\"}\n\
+                   ! oops\ndone\n";
         let state = state_with("20261206T010000000Z-1", "image", log, Some("Succeeded"));
         let mut chosen = selector();
         chosen.kind = Some("state".into());
@@ -753,7 +801,7 @@ mod tests {
             provable_records::decode(&fs::read(state.path().join(found["record"].as_str().unwrap())).unwrap()).unwrap();
         assert_eq!(record.returned, vec![3, 4]);
         assert_eq!(record.log_events, 4);
-        assert_eq!(record.log_bytes, log.len() as u64);
+        assert_eq!(record.log_bytes, "done\n".len() as u64);
         assert_eq!(record.selector, chosen);
         assert_eq!(record.step_state.as_deref(), Some("Succeeded"));
 
@@ -763,18 +811,13 @@ mod tests {
     }
 
     #[test]
-    fn the_newest_run_with_a_log_for_the_check_is_read() {
-        let state = state_with(
-            "20261206T010000000Z-1",
-            "c",
-            "provable-event: {\"kind\": \"old\"}\n",
-            Some("Failed"),
-        );
+    fn the_newest_run_that_recorded_the_check_is_read() {
+        let state = state_with("20261206T010000000Z-1", "c", "! {\"kind\": \"old\"}\n", Some("Failed"));
         add_run(
             state.path(),
             "20261206T020000000Z-2",
             "c",
-            "provable-event: {\"kind\": \"new\"}\n",
+            "! {\"kind\": \"new\"}\n",
             None,
         );
         add_run(state.path(), "20261206T030000000Z-3", "other", "x\n", None);
@@ -793,20 +836,14 @@ mod tests {
     #[test]
     fn a_wait_returns_when_a_selected_event_is_written() {
         let run = "20261206T010000000Z-1";
-        let state = state_with(
-            run,
-            "slow",
-            "starting\nprovable-event: {\"kind\": \"progress\", \"n\": 1}\n",
-            None,
-        );
-        let log = state.path().join("runs").join(run).join("logs").join("slow.log");
+        let state = state_with(run, "slow", "starting\n! {\"kind\": \"progress\", \"n\": 1}\n", None);
+        let folder = state.path().to_owned();
         let writer = std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(400));
-            let mut file = fs::OpenOptions::new().append(true).open(&log).unwrap();
             // Another progress event first: not what the reader waits for.
-            writeln!(file, "provable-event: {{\"kind\": \"progress\", \"n\": 2}}").unwrap();
+            fixture_event(&folder, run, "slow", "{\"kind\": \"progress\", \"n\": 2}");
             std::thread::sleep(Duration::from_millis(400));
-            writeln!(file, "provable-event: {{\"kind\": \"state\", \"state\": \"Failed\"}}").unwrap();
+            fixture_event(&folder, run, "slow", "{\"kind\": \"state\", \"state\": \"Failed\"}");
         });
         let mut chosen = selector();
         chosen.kind = Some("state".into());
@@ -846,7 +883,6 @@ mod tests {
 #[cfg(test)]
 mod runs {
     use super::*;
-    use std::io::Write;
 
     fn write_run(state: &Path, run: &str, pid: u32, command: &str, checks: &[&str]) {
         let dir = state.join("runs").join(run);
@@ -862,9 +898,7 @@ mod runs {
     }
 
     fn log(state: &Path, run: &str, check: &str, text: &str) {
-        let logs = state.join("runs").join(run).join("logs");
-        fs::create_dir_all(&logs).unwrap();
-        fs::write(logs.join(format!("{check}.log")), text).unwrap();
+        fixture(state, run, check, text);
     }
 
     fn asked(state: &Path, check: &str, wait: Option<u64>) -> Asked {
@@ -941,12 +975,10 @@ mod runs {
         let state = tempfile::tempdir().unwrap();
         let run = "20261206T040000000Z-1";
         write_run(state.path(), run, std::process::id(), "check", &["slow"]);
-        let logs = state.path().join("runs").join(run).join("logs");
+        let folder = state.path().to_owned();
         let writer = std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(400));
-            fs::create_dir_all(&logs).unwrap();
-            let mut file = fs::File::create(logs.join("slow.log")).unwrap();
-            writeln!(file, "provable-event: {{\"kind\": \"step\", \"phase\": \"started\"}}").unwrap();
+            fixture_event(&folder, run, "slow", "{\"kind\": \"step\", \"phase\": \"started\"}");
         });
         let found = sample(&asked(state.path(), "slow", Some(30))).unwrap();
         writer.join().unwrap();
@@ -964,7 +996,7 @@ mod runs {
             state.path(),
             run,
             "dead",
-            "provable-event: {\"kind\": \"step\", \"phase\": \"started\"}\nworking\n",
+            "! {\"kind\": \"step\", \"phase\": \"started\"}\nworking\n",
         );
         let mut waiting = asked(state.path(), "dead", Some(30));
         waiting.run = Some(run.into());
@@ -996,9 +1028,9 @@ fn millis(at: &str) -> Option<i64> {
     Some((((days * 24 + hh) * 60 + mm) * 60 + ss) * 1000 + ms)
 }
 
-/// How well a step was looked at, from its log and the samples taken of it: which events a
-/// reader asked for were seen (recall), which samples found something (precision), and how
-/// long each seen event waited to be seen, at most (staleness). From records alone.
+/// How well a step was looked at, from its events and the samples taken of it: which events
+/// a reader asked for were seen (recall), which samples found something (precision), and how
+/// long each seen event waited to be seen (staleness). From records alone.
 pub fn report(state: &Path, check: &str, run: Option<&str>) -> Result<Value, String> {
     let located = locate(state, check, run)?;
     let found = read(&located)?;
@@ -1055,17 +1087,6 @@ pub fn report(state: &Path, check: &str, run: Option<&str>) -> Result<Value, Str
             .iter()
             .any(|kind| kind.is_none() || kind.as_deref() == event.kind())
     };
-    // Every read whose extent is known: when, and how many events the log held then.
-    let mut reads: Vec<(i64, usize)> = vec![];
-    for (_, s) in &samples {
-        if let (Some(at), Some(n)) = (s["began_at"].as_str().and_then(millis), s["began_events"].as_u64()) {
-            reads.push((at, n as usize));
-        }
-        if let (Some(at), Some(n)) = (s["at"].as_str().and_then(millis), s["log_events"].as_u64()) {
-            reads.push((at, n as usize));
-        }
-    }
-
     let mut seen = vec![];
     let mut missed = vec![];
     for event in found.events.iter().filter(|e| wanted(e)) {
@@ -1078,38 +1099,19 @@ pub fn report(state: &Path, check: &str, run: Option<&str>) -> Result<Value, Str
             missed.push(json!({ "index": event.index, "kind": event.kind() }));
             continue;
         };
-        let poll = s["poll_ms"].as_u64();
-        let began_events = s["began_events"].as_u64().map(|n| n as usize);
-        let waited = s["waited_ms"].as_u64().unwrap_or(0) > 0;
-        let looked = s["began_at"]
-            .as_str()
-            .and_then(millis)
-            .or_else(|| s["at"].as_str().and_then(millis));
-        // Written during the sample's own wait: seen within one poll of being written.
-        // Otherwise: no later than the first look that had it, and no earlier than the last
-        // read that did not.
-        let (bound_ms, because) = match (began_events, poll) {
-            (Some(n), Some(poll)) if waited && event.index > n => (Some(poll as i64), "written during the wait"),
-            _ => {
-                let absent = looked.and_then(|looked| {
-                    reads
-                        .iter()
-                        .filter(|(at, n)| *at <= looked && *n < event.index)
-                        .map(|(at, _)| *at)
-                        .max()
-                });
-                match (looked, absent) {
-                    (Some(looked), Some(absent)) => (Some(looked - absent), "since the last read without it"),
-                    _ => (None, "written before the first look"),
-                }
-            }
+        // An event says when it happened and a sample when it read: how long the event
+        // waited to be seen is the one from the other, with nothing to bound or guess.
+        let staleness_ms = match (millis(&event.at), s["at"].as_str().and_then(millis)) {
+            (Some(happened), Some(read)) => Some((read - happened).max(0)),
+            _ => None,
         };
         seen.push(json!({
             "index": event.index,
             "kind": event.kind(),
+            "at": event.at,
             "seen_by": name,
-            "staleness_ms_at_most": bound_ms,
-            "because": because,
+            "seen_at": s["at"],
+            "staleness_ms": staleness_ms,
         }));
     }
     // Each wake on silence, judged by what became of the step: one whose step then passed
@@ -1179,14 +1181,13 @@ pub fn report(state: &Path, check: &str, run: Option<&str>) -> Result<Value, Str
         "precision": { "samples": samples.len(), "useful": useful.len(), "empty": empty },
         "wakes": wakes,
         "staleness": seen,
-        "staleness_ms_at_most": seen.iter().filter_map(|s| s["staleness_ms_at_most"].as_i64()).max(),
+        "staleness_ms_max": seen.iter().filter_map(|s| s["staleness_ms"].as_i64()).max(),
     }))
 }
 
 #[cfg(test)]
 mod reports {
     use super::*;
-    use std::io::Write;
 
     #[test]
     fn timestamps_read_back_as_milliseconds() {
@@ -1203,14 +1204,8 @@ mod reports {
     fn a_report_says_what_was_seen_missed_and_how_late() {
         let state = tempfile::tempdir().unwrap();
         let run = "20261206T050000000Z-1";
-        let logs = state.path().join("runs").join(run).join("logs");
-        fs::create_dir_all(&logs).unwrap();
-        let log = logs.join("job.log");
-        fs::write(&log, "provable-event: {\"kind\": \"state\", \"state\": \"A\"}\n").unwrap();
-        let append = |line: &str| {
-            let mut file = fs::OpenOptions::new().append(true).open(&log).unwrap();
-            writeln!(file, "{line}").unwrap();
-        };
+        fixture(state.path(), run, "job", "! {\"kind\": \"state\", \"state\": \"A\"}\n");
+        let append = |event: &str| fixture_event(state.path(), run, "job", event);
         let ask = |kind: Option<&str>, after: usize, wait: Option<u64>| Asked {
             state: state.path().to_owned(),
             check: "job".into(),
@@ -1223,27 +1218,27 @@ mod reports {
             },
         };
 
-        // Seen at once: event 1, already there before any look.
+        // Event 1 was there for a while before the first look.
+        std::thread::sleep(Duration::from_millis(300));
         sample(&ask(Some("state"), 0, None)).unwrap();
         // A wait that an event written during it ends: event 3 (event 2 is another kind).
         let writer = {
-            let log = log.clone();
+            let folder = state.path().to_owned();
             std::thread::spawn(move || {
                 std::thread::sleep(Duration::from_millis(400));
-                let mut file = fs::OpenOptions::new().append(true).open(&log).unwrap();
-                writeln!(file, "provable-event: {{\"kind\": \"progress\", \"n\": 1}}").unwrap();
-                writeln!(file, "provable-event: {{\"kind\": \"state\", \"state\": \"B\"}}").unwrap();
+                fixture_event(&folder, run, "job", "{\"kind\": \"progress\", \"n\": 1}");
+                fixture_event(&folder, run, "job", "{\"kind\": \"state\", \"state\": \"B\"}");
             })
         };
         sample(&ask(Some("state"), 1, Some(30))).unwrap();
         writer.join().unwrap();
         // Event 4 is written and nobody asks again before a look that finds nothing new of its
         // kind; event 5 is written after every look.
-        append("provable-event: {\"kind\": \"state\", \"state\": \"C\"}");
+        append("{\"kind\": \"state\", \"state\": \"C\"}");
         sample(&ask(Some("other"), 0, None)).unwrap();
         std::thread::sleep(Duration::from_millis(50));
         sample(&ask(Some("state"), 3, None)).unwrap();
-        append("provable-event: {\"kind\": \"state\", \"state\": \"D\"}");
+        append("{\"kind\": \"state\", \"state\": \"D\"}");
 
         let found = report(state.path(), "job", Some(run)).unwrap();
         assert_eq!(found["samples"], 4);
@@ -1265,13 +1260,14 @@ mod reports {
                 .unwrap()
                 .clone()
         };
-        assert_eq!(by_index(1)["because"], "written before the first look");
-        assert_eq!(by_index(1)["staleness_ms_at_most"], Value::Null);
-        // Written during the wait: within one poll.
-        assert_eq!(by_index(3)["because"], "written during the wait");
-        assert_eq!(by_index(3)["staleness_ms_at_most"], 200);
-        // Event 4 was absent at the wait's last read and present at the next look.
-        assert_eq!(by_index(4)["because"], "since the last read without it");
-        assert!(by_index(4)["staleness_ms_at_most"].as_i64().unwrap() >= 0);
+        // How long each waited to be seen is the read's time less the event's own: event 1
+        // sat for as long as nobody looked; event 3 was seen within a poll or so of being
+        // written, by the wait; event 4 waited for the next look that asked for its kind.
+        let stale = |i: u64| by_index(i)["staleness_ms"].as_i64().unwrap();
+        assert!((300..5_000).contains(&stale(1)), "{}", stale(1));
+        assert!((0..300).contains(&stale(3)), "{}", stale(3));
+        assert!((50..5_000).contains(&stale(4)), "{}", stale(4));
+        assert_eq!(found["staleness_ms_max"], stale(1).max(stale(4)));
+        assert!(by_index(3)["at"].is_string() && by_index(3)["seen_at"].is_string());
     }
 }

@@ -19,6 +19,7 @@ name = "provable_test_tool"
 path = "src/test_tool.rs"
 
 [dependencies]
+provable-events.workspace = true
 provable-records.workspace = true
 provable-steps.workspace = true
 provable-supervise.workspace = true

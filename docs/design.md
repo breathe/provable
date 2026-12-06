@@ -18,7 +18,7 @@ only once it exists and is tested.
 | **Key** | The digest of what a check depends on: the check, its command, the shell it runs in, one store path holding everything it reads, the variable naming its outputs if it declares any, the outputs of other checks it consumes, for a member of a family its item, the variable naming what it generates, whether it is a host check, whether it declares a network, and the runner contract. |
 | **Verdict** | A check's outcome, stored create-only under its key. A stored pass stands in for running the check (`Reused`). |
 | **Explain** | Why a key missed: the nearest earlier pass of the same check, which key field differs, and which files changed since which commit, from records alone. |
-| **Event** | A line a step's command writes to its own log, `provable-event: ` and a JSON object: a change of state the command says is worth seeing. The log stays whole; events are a marked subset of it. |
+| **Event** | Something that changed while a step ran, said as a typed value with a `kind`: by provable (the step started, was reused, waits, ended) or by the step's command, on the channel it is given. Recorded by provable beside the step's log, with when it happened and where in the command's output; nothing the command prints is one. |
 | **Sample** | A read of a step's records, during the step or after it, aimed by a selector at what the reader wants to know. It changes nothing and is itself recorded. |
 | **Wake** | Telling a waiting reader to look: when an event it selected arrives, or when a step's silence has gone on past what its recorded runs make ordinary. |
 | **Target** | What a promotion changes (main, a deployment, a release channel) and the checks it requires. |
@@ -44,6 +44,7 @@ only once it exists and is tested.
 | `provable-build` | Catalogue entries built at a commit, pushed to a binary cache and read back; build records; locks. | First slice, in `provable-cli` (`provable build`): entries, revision check, local cache, read-back, lock |
 | `provable-promote` | `land`, `check`, `deploy`, `qualify`, `publish`; switching through a plugin. | Planned. A first, machine-local slice of `deploy` and `qualify` exists: `provable deploy want/run/qualify/status/wait` (see A target's channel, Deployed and Qualified) |
 | `provable-cli` | The one `provable` binary. | `check`, `run`, `shell-env`, `shell`, `shell-hook`, `build`, `gate`, `sample` |
+| `provable-events` | What a program provable runs depends on to say what changes while it runs: a typed value sent on the channel it is given. It holds nothing else of provable, and does nothing where no channel is given. | Sending; a declared schema checked on arrival is not built. |
 
 Later, designed for now so they need no record changes:
 - `provable-graph`: steps as a dependency graph with a parallelism bound. Until it has a
@@ -1275,8 +1276,14 @@ and reading it is a recorded operation of its own.
 
 The rules a change here is held to, each argued below:
 
-- **The log is the ground truth.** An event is a marked line of the step's one log, never a
-  separate channel that could disagree with what the command printed.
+- **A command's output means nothing to provable.** The log is what the command printed,
+  and no line of it is an event, a state or a signal. What changed is said on a channel
+  made for saying it.
+- **One writer, one order.** Only provable writes a step's events. Each says when it
+  happened and how much of the log there was then, so the events and the output are one
+  account in one order, kept as two files.
+- **An event is typed where it is made.** A program sends a value of a type of its own;
+  nobody builds one out of text.
 - **Silence is never the signal.** A step in which nothing happened says so: one that was
   reused, one that waits for a lock, a run whose process died. A reader is not left to
   read an absence.
@@ -1289,40 +1296,74 @@ The rules a change here is held to, each argued below:
   the first, a sample the second, the history of earlier runs the third. Sampling never
   steers the command.
 
-**Events: the command says what changed, in its own log.** A step's command writes an
-event as one line of its output: `provable-event: ` followed by a JSON object whose
-`kind` names what changed (`{"kind": "state", "state": "Replicating", "progress": 99}`).
-Nothing else is needed: the line reaches the step's log through the descriptor provable
-already gives the command, so it works under any confinement, from any language, and
-from a program that knows nothing of provable but prints lines. Events and the rest of the
-log stay in one file in one order, which makes the log the ground truth an event stream
-is measured against: an event is a marked line, never a separate channel that could
-disagree with what the command printed. A line with the prefix whose rest is not a JSON
-object is an event that could not be read, and a sample says so, with the line, rather
-than skipping it.
+**Events: a record of their own, that only provable writes.** A step's events are in
+`runs/<run>/events/<check>.jsonl`, one to a line: an object with a `kind` that names what
+changed (`{"kind": "progress", "done": 3, "of": 10}`), when it happened, how many bytes
+the step's log held then, and who said it (`provable`, or the step's `command`). The log
+beside it is the command's output and nothing else.
 
-provable says the step's own changes the same way, so every check can be sampled whether or
-not its command writes events: `{"kind": "step", "check": …, "phase": "started"}` after the
-log's header, and `{"kind": "step", "check": …, "phase": "ended", "state": …, "seconds": …}`
-as its last line, written before the step's record. A reader that sees the record has seen
-the end; the cause of a failed step quotes the command's last lines, taken before the end
-was written.
+The first version marked events as lines of the command's own output, so that one file
+held everything in one order. That made every line a command printed a possible signal,
+and it failed in the ways such channels do: a program's output to a file is buffered, so
+an event sat unwritten until the buffer filled, which is the lateness sampling is there to
+remove; a wrapper that captures its children's output (a test runner) never passed the
+line on; nothing gave an event a time; and whatever could print could say an event. Other
+systems that put commands in a child's output have moved them out of it for the last
+reason. An event now has its place in the output by a number, the log's size when it
+happened, and the output carries no mark.
+
+**The channel a command sends on.** A check's command is given one variable,
+`PROVABLE_EVENTS`: a file in its scratch folder that it adds a line to for each event, and
+that provable follows while the command runs, recording what arrives. A file, and not a
+socket or a pipe, because nothing has to be listening: a send never waits and never hangs,
+a program that outlives what started it keeps its channel, and a reader that starts late
+reads from where it left off. That is what a task outside a check needs too (a
+deployment's command, a service), and the sender is the same there: it knows a channel in
+a variable, and nothing of what follows it.
+
+The sender says when the event happened, by its own clock, and how much it had printed by
+then. provable tells it which file the step's log is (beside the channel, by device and
+file number); a sender whose standard output is that file flushes what it has buffered and
+reads the file's size, which places the event exactly, with no acknowledgement and no
+reader in step with it. A sender whose output is something else (a program a wrapper
+captures) says no place, and provable puts the event where it finds it. provable takes the
+sender's word only where it can be so: a time not after now, a place not past the log's
+end.
+
+**An event is a typed value.** A Rust program sends a value of a type of its own that
+serializes to an object with a `kind` (`provable_events::emit`): an enum whose variants are
+the kinds, with real types in them, says a task's events in one place, and nothing else
+can be sent. The crate has no part of provable in it and does nothing where no channel is
+given, so a program behaves the same run by hand. A program in another language, or a
+shell script, runs `provable event KIND NAME=TEXT NAME:=JSON …`, which builds the object
+and sends it the same way; nobody writes JSON to a file by hand. Not built yet: a check
+declaring the schema of its events, derived from the type, so that provable refuses at
+arrival what the type could not have made, and `provable event` refuses it where it is
+called.
+
+provable says the step's own changes on the same record, so every check can be sampled
+whether or not its command sends anything: `{"kind": "step", "check": …, "phase":
+"started"}` as its command starts, and `{"kind": "step", "check": …, "phase": "ended",
+"state": …, "seconds": …}` after everything the command sent, before the step's record. A
+reader that sees the record has seen the end. Every step says its end, whether or not
+anything ran.
 
 A reused step says so. Reuse is the commonest end of a step, and before it said anything a
-reused step had no log: sampling one looked the same as watching a run in which nothing
-happened, and a report of it gave zeros, which read as a step watched poorly (a trial
-"measured" a reused check and was understood only afterwards). So a step that is reused
-writes `{"kind": "reused", "check": …, "pass": …, "run": …}`, naming the run whose pass
-stands in for it, and then its end. A sample of it wakes on that word whatever it asked
-for, says first that nothing ran in this run and where the evidence is, and offers that
-run's events as that run's and not this one's. A report of it scores nothing and says why.
+reused step left nothing to read: sampling one looked the same as watching a run in which
+nothing happened, and a report of it gave zeros, which read as a step watched poorly (a
+trial "measured" a reused check and was understood only afterwards). So a step that is
+reused says `{"kind": "reused", "check": …, "pass": …, "run": …}`, naming the run whose
+pass stands in for it, and then its end; it has events and no log, since no command ran.
+A sample of it wakes on that word whatever it asked for, says first that nothing ran in
+this run and where the evidence is, and offers that run's events as that run's and not this
+one's. A report of it scores nothing and says why.
 
 A wait says what it waits for. A wait for a lock is the silence that looks most like slow
 work: a deployment held a service's turn and called a service command that asked for the
 same turn, each waited for the other, and for ten minutes it looked like a slow deployment,
 with nothing in its log, until someone sampled the processes (time to explain, case 29). So whoever takes a service's turn writes who it is in the lock's file, and one that
-has to wait says, before it waits, whom it waits for: a check as a `wait` event in its step's
-log, a service command on standard error, and `provable deploy status` as `turn` for a
+has to wait says, before it waits, whom it waits for: a check as a `wait` event among its
+step's events, a service command on standard error, and `provable deploy status` as `turn` for a
 deployment whose service another holds. A wait whose holder is itself, or one waiting on
 it, is a deadlock that the records then say, rather than a process listing.
 
@@ -1330,7 +1371,7 @@ it, is a deadlock that the records then say, rather than a process listing.
 the newest run of a check, or `--run RUN`, while it runs or after it ends, and returns:
 
 - whether the step is still running, or the state its record ended in;
-- the events so far, each with its place in the log, filtered by `--kind KIND` and
+- the events so far, each with its time and its place in the log, filtered by `--kind KIND` and
   `--after N` (events after the N-th, so a reader asks only for what is new to it);
 - the log's last lines, `--lines N`, for what no event names.
 
@@ -1338,8 +1379,8 @@ Which run a reader means: each run says what it is before any step, in
 `runs/<run>/run.json` (its process, the provable command that made it, the checks it means
 to run). Without `--run`, a sample reads the newest run that is still running, means to run
 the check, and is not a recheck started behind another run; that run may not have reached
-the check yet, and then the sample reads an empty log and, with `--wait`, waits for it. Only
-when no such run is running does it read the newest run with a log for the check. Before
+the check yet, and then the sample reads no events and, with `--wait`, waits for them. Only
+when no such run is running does it read the newest run that recorded anything of the check. Before
 this, a reader that started `provable admit` and sampled the newest run read a recheck's
 tests, which the admit had just stopped, and was told of a failure that was not its run's
 (time to explain, case 30). It reads files and changes none. With `--wait SECONDS`, it returns as soon as an event it
@@ -1351,30 +1392,25 @@ by the information it asked for, at the rate it arrives, instead of by a timer.
 Every sample is recorded create-only under `<state>/samples/<run>/<check>/`: when it was
 taken, by which selector, how far into the log it read (bytes and events), and what it
 returned. A sample record is what makes the quality of looking measurable, below. It holds
-positions and counts, not a copy of what was returned: the log is the source, and a later
-reader replays a sample from it.
+positions and counts, not a copy of what was returned: the events and the log are the
+source, and a later reader replays a sample from them.
 
-**What a reader can be held to** (`provable sample --report`). Because the log is whole and every sample
-says what it saw, three measures come from records alone, after the fact:
+**What a reader can be held to** (`provable sample --report`). Because every event and
+every sample says when, three measures come from records alone, after the fact:
 
-- *Recall:* of the changes of state in the log, how many did a reader's samples return?
-  An event with no sample after it, before the step ended, was never seen. A change the
-  log shows that no event marks (a status printed as text) is a command that should have
-  written an event, and is listed as such.
+- *Recall:* of the events a reader asked for, how many did its samples return? An event
+  with no sample after it, before the step ended, was never seen.
 - *Precision:* of the samples a reader took, how many returned something new? A run of
   empty samples is a reader asking more often than the work changes.
-- *Staleness:* for each event, the time from the first sample that could have seen it to
-  the first that did. An event is placed between the last sample whose read ended before
-  it and the first whose read included it, so staleness is bounded by records, not by the
-  command's clock. (The log's lines carry no times of their own; giving them times would
-  mean provable reads the command's output through a pipe instead of handing it the file,
-  which is not settled.)
+- *Staleness:* for each event seen, how long it waited to be: the time of the read that
+  first returned it, less the event's own. While events had no times this could only be
+  bounded, between the last read without the event and the first with it; an event that
+  says when makes it a subtraction.
 
-A sample records not only how far it read when it returned but where it began (`began_at`,
-`began_events`): an event past the start of a wait was written during it, and so was seen
-within one poll; any other is bounded by the last read without it and the first look with
-it, and one already there at the first look has no bound, which the report says rather than
-guessing. These are measures of an agent's attention, as time to explain is a measure of the tool,
+The output's lines still carry no times of their own; giving them times would mean
+provable reads the command's output through a pipe instead of handing it the file, which
+puts provable in the way of every byte a command prints and is not wanted for this. These
+are measures of an agent's attention, as time to explain is a measure of the tool,
 and they belong in the same place: a case in docs/time_to_explain.md is a staleness or a
 recall that someone noticed by hand.
 
@@ -1424,8 +1460,8 @@ look); that is not built.
   elsewhere has none here, and the slow run that woke a reader early is part of what is
   normal for the next.
 
-This keeps three things apart that ad hoc loops mix: what happened (the log and its events,
-written by the command), what was looked at (samples, written by provable for the reader),
+This keeps three things apart that ad hoc loops mix: what happened (the command's output,
+and the events it sent and provable recorded), what was looked at (samples, written by provable for the reader),
 and when to look (the wake policy, from the records of earlier runs). Sampling never steers
 the command: a command that should poll faster near a transition does so from its own
 events. The record of what happened is not changed by the act of looking at it.

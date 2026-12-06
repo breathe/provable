@@ -472,11 +472,11 @@ fn a_pass_is_reused_a_failure_runs_again_and_a_changed_input_is_named() {
     assert!(passed_work.ends_with("unit/inputs"), "{passed_work:?}");
     assert!(!passed_work.exists(), "{passed_work:?}");
     assert_eq!(cause.details["log_tail"].as_array().unwrap().last().unwrap(), "broken");
-    // The step says its start and its end as events in its own log: the start after the
-    // header, the end last, with the state its record has. The cause's tail is the command's,
-    // taken before the end was written.
+    // The step says its start and its end as events, recorded beside its log and not in
+    // it: the start before any output, the end after all of it, with the state its record
+    // has. The log holds the header and what the command printed, and nothing else.
     let lint_log = fs::read_to_string(first.run_dir.join("logs/lint.log")).unwrap();
-    let events = crate::sample::events(&lint_log);
+    let events = crate::sample::events(&crate::events::file(&first.run_dir, "lint")).unwrap();
     let said: Vec<(&str, Option<&str>)> = events
         .iter()
         .map(|e| {
@@ -484,22 +484,14 @@ fn a_pass_is_reused_a_failure_runs_again_and_a_changed_input_is_named() {
             (value["phase"].as_str().unwrap(), value["state"].as_str())
         })
         .collect();
-    assert_eq!(said, [("started", None), ("ended", Some("Failed"))], "{lint_log}");
-    assert!(
-        lint_log
-            .lines()
-            .nth(1)
-            .unwrap()
-            .starts_with(crate::sample::EVENT_PREFIX)
+    assert_eq!(said, [("started", None), ("ended", Some("Failed"))], "{events:?}");
+    assert!(events.iter().all(|event| event.by == "provable"));
+    let header = lint_log.lines().next().unwrap().len() as u64 + 1;
+    assert_eq!(
+        (events[0].log_bytes, events[1].log_bytes),
+        (header, lint_log.len() as u64)
     );
-    assert!(
-        lint_log
-            .trim_end()
-            .lines()
-            .last()
-            .unwrap()
-            .contains("\"phase\":\"ended\"")
-    );
+    assert_eq!(lint_log.trim_end().lines().last().unwrap(), "broken");
     assert_eq!(first.outcomes[1].record.output["reuse_summary"], "ran: no earlier pass");
     assert_eq!(first.outcomes[1].record.processes[0].exit_code, Some(0));
     assert_eq!(nix.realised.borrow().len(), 2, "both checks' programs were realised");
@@ -1582,6 +1574,9 @@ fn the_reference_names_every_option_variable_and_attribute() {
     let usage = &usage[..usage.find("\";").unwrap()];
     let code = [
         main,
+        // The variable a program is given its event channel in is named by the crate it
+        // sends with.
+        include_str!("../../provable_events/src/lib.rs"),
         include_str!("check.rs"),
         include_str!("run.rs"),
         include_str!("shell.rs"),
@@ -13869,11 +13864,12 @@ fn a_check_borrows_a_service_and_it_is_given_back_whatever_happens() {
         .max()
         .unwrap();
     let unit_log = fs::read_to_string(newest.join("logs/unit.log")).unwrap();
-    let events: Vec<serde_json::Value> = crate::sample::events(&unit_log)
+    let events: Vec<serde_json::Value> = crate::sample::events(&crate::events::file(&newest, "unit"))
+        .unwrap()
         .into_iter()
         .map(|event| event.value.unwrap())
         .collect();
-    assert_eq!(events[0]["kind"], "wait", "{unit_log}");
+    assert_eq!(events[0]["kind"], "wait", "{events:?}");
     assert_eq!(events[0]["service"], name.as_str());
     assert_eq!(events[0]["holder"]["purpose"], "deployment in the test");
     assert_eq!(events[0]["holder"]["pid"], std::process::id());
@@ -14265,11 +14261,7 @@ fn a_reused_step_says_so_and_where_its_evidence_is() {
     let src = store.path().join("src");
     fs::create_dir(&src).unwrap();
     fs::write(src.join("a.txt"), "one").unwrap();
-    let tool = acts(
-        store.path(),
-        "tool",
-        &[r#"say provable-event: {"kind": "state", "state": "done"}"#],
-    );
+    let tool = acts(store.path(), "tool", &["say done"]);
     let nix = FakeNix::new(store.path(), vec![spec("unit", &tool, &src)]);
     let options = Options {
         flake: PathBuf::from("."),
@@ -14284,19 +14276,19 @@ fn a_reused_step_says_so_and_where_its_evidence_is() {
     let again = check(&nix, &options).unwrap();
     assert_eq!(states(&again), [("unit".into(), State::Reused)]);
 
-    // The reused step's log: its header, that it was reused and from which run, its end.
-    let log = fs::read_to_string(again.run_dir.join("logs/unit.log")).unwrap();
-    let events = crate::sample::events(&log);
+    // The reused step's events: that it was reused and from which run, and its end. It has
+    // no log, since no command ran to write one.
+    let events = crate::sample::events(&crate::events::file(&again.run_dir, "unit")).unwrap();
     let kinds: Vec<_> = events
         .iter()
         .map(|event| event.value.as_ref().unwrap()["kind"].as_str().unwrap().to_owned())
         .collect();
-    assert_eq!(kinds, ["reused", "step"], "{log}");
+    assert_eq!(kinds, ["reused", "step"], "{events:?}");
     let said = events[0].value.as_ref().unwrap();
     assert_eq!(said["run"], ran.run.as_str());
     assert!(said["pass"].as_str().unwrap().starts_with("verdicts/"), "{said}");
     assert_eq!(events[1].value.as_ref().unwrap()["state"], "Reused");
-    assert!(!log.contains("\"state\": \"done\""), "nothing ran here: {log}");
+    assert!(!again.run_dir.join("logs/unit.log").exists(), "nothing ran here");
 
     // A sample of the newest run, waiting for a kind the step will never say: it wakes at
     // once on the step's word, says what the step is first, and offers the other run's
@@ -14328,7 +14320,7 @@ fn a_reused_step_says_so_and_where_its_evidence_is() {
     assert!(
         theirs
             .iter()
-            .any(|event| event["from_run"] == ran.run.as_str() && event["event"]["state"] == "done"),
+            .any(|event| event["from_run"] == ran.run.as_str() && event["event"]["phase"] == "started"),
         "{found:#}"
     );
     assert!(
@@ -14347,14 +14339,15 @@ fn a_reused_step_says_so_and_where_its_evidence_is() {
     // The run that ran is told as that: ended, with its own events.
     let theirs = sample(&Asked {
         run: Some(ran.run.clone()),
-        ..asked(Some("state"), None)
+        ..asked(Some("step"), None)
     })
     .unwrap();
     assert_eq!(
         (&theirs["step"], &theirs["reused"]),
         (&json!("ended"), &serde_json::Value::Null)
     );
-    assert_eq!(theirs["events"][0]["event"]["state"], "done");
+    assert_eq!(theirs["events"][0]["event"]["phase"], "started");
+    assert_eq!(theirs["tail"].as_array().unwrap().last().unwrap(), "done");
     assert!(
         first_line(&theirs).ends_with("ended (Succeeded)"),
         "{}",
@@ -14376,7 +14369,144 @@ fn a_reused_step_says_so_and_where_its_evidence_is() {
     assert_eq!(unscored["samples"], 1);
     let scored = report(state.path(), "unit", Some(&ran.run)).unwrap();
     assert_eq!(scored["scored"], true);
-    assert_eq!(scored["recall"]["seen"], 1, "{scored:#}");
+    // Its start and its end, both seen, each with how long it waited to be.
+    assert_eq!(scored["recall"]["seen"], 2, "{scored:#}");
+    assert!(scored["staleness_ms_max"].as_i64() >= Some(0), "{scored:#}");
+}
+
+/// A check's command says what changes while it runs on the channel it is given, and what
+/// it sends is recorded among the step's events with when it happened and where in the
+/// command's output it fell, exactly: the sender says how much it had printed. Nothing the
+/// command prints is an event. `provable event` sends one for a program with no type of its
+/// own, and says nothing where there is no channel.
+#[test]
+fn a_command_sends_events_on_its_channel_and_they_are_placed_in_its_output() {
+    use crate::sample::{Asked, Selector, sample};
+    let store = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let src = store.path().join("src");
+    fs::create_dir(&src).unwrap();
+    fs::write(src.join("a.txt"), "one").unwrap();
+    let tool = acts(
+        store.path(),
+        "tool",
+        &[
+            "say before",
+            "event progress done:=3 of:=10",
+            r#"say provable-event: {"kind": "progress", "done": 9}"#,
+            "event phase name=linking",
+            "say after",
+        ],
+    );
+    let nix = FakeNix::new(store.path(), vec![spec("unit", &tool, &src)]);
+    let ran = check(
+        &nix,
+        &Options {
+            flake: PathBuf::from("."),
+            state: state.path().into(),
+            only: vec![],
+            cache: no_cache(),
+            interrupted: Default::default(),
+            recheck: false,
+        },
+    )
+    .unwrap();
+    assert_eq!(states(&ran), [("unit".into(), State::Succeeded)], "{ran:#?}");
+    let log = fs::read_to_string(ran.run_dir.join("logs/unit.log")).unwrap();
+    let events = crate::sample::events(&crate::events::file(&ran.run_dir, "unit")).unwrap();
+    let told: Vec<(&str, String)> = events
+        .iter()
+        .map(|event| {
+            let value = event.value.as_ref().unwrap();
+            let what = value["phase"].as_str().or(value["name"].as_str()).unwrap_or("");
+            (event.by.as_str(), format!("{} {what}", value["kind"].as_str().unwrap()))
+        })
+        .collect();
+    assert_eq!(
+        told,
+        [
+            ("provable", "step started".to_owned()),
+            ("command", "progress ".to_owned()),
+            ("command", "phase linking".to_owned()),
+            ("provable", "step ended".to_owned()),
+        ],
+        "{events:#?}"
+    );
+    // Typed as sent: numbers are numbers, text is text.
+    assert_eq!(
+        events[1].value.as_ref().unwrap(),
+        &serde_json::json!({ "kind": "progress", "done": 3, "of": 10 })
+    );
+    // Each is where it fell in the output: after "before", and after the line that only
+    // looks like an event, which is output and nothing more.
+    let upto = |text: &str| (log.find(text).unwrap() + text.len()) as u64;
+    assert_eq!(events[1].log_bytes, upto("before\n"), "{log}");
+    assert_eq!(events[2].log_bytes, upto("\"done\": 9}\n"), "{log}");
+    assert_eq!(events[3].log_bytes, log.len() as u64);
+    assert!(log.ends_with("after\n") && !log.contains("linking"), "{log}");
+    // And in time: each no earlier than the one before.
+    assert!(events.windows(2).all(|pair| pair[0].at <= pair[1].at), "{events:#?}");
+
+    // A sample asks for a kind and is given the command's own event of it.
+    let found = sample(&Asked {
+        state: state.path().into(),
+        check: "unit".into(),
+        run: None,
+        selector: Selector {
+            kind: Some("progress".into()),
+            after: 0,
+            lines: 0,
+            wait: None,
+        },
+    })
+    .unwrap();
+    assert_eq!(found["events"].as_array().unwrap().len(), 1, "{found:#}");
+    assert_eq!(
+        (&found["events"][0]["by"], &found["events"][0]["event"]["done"]),
+        (&serde_json::json!("command"), &serde_json::json!(3))
+    );
+
+    // `provable event`, for a program with no type to send: on the channel it is given.
+    let built = std::env::current_exe().unwrap();
+    let provable = built
+        .ancestors()
+        .map(|folder| folder.join("provable"))
+        .find(|provable| provable.is_file())
+        .expect("the provable command is built beside this test program");
+    let channel = store.path().join("channel.jsonl");
+    fs::write(&channel, "").unwrap();
+    let send = |channel: Option<&Path>, words: &[&str]| {
+        let mut command = std::process::Command::new(&provable);
+        command.arg("event").args(words).env_remove(provable_events::VARIABLE);
+        if let Some(channel) = channel {
+            command.env(provable_events::VARIABLE, channel);
+        }
+        let output = command.output().unwrap();
+        (
+            output.status.code(),
+            String::from_utf8_lossy(&output.stderr).into_owned(),
+        )
+    };
+    assert_eq!(
+        send(Some(&channel), &["state", "name=Replicating", "progress:=99"]).0,
+        Some(0)
+    );
+    let sent: provable_events::Sent = serde_json::from_str(fs::read_to_string(&channel).unwrap().trim()).unwrap();
+    assert_eq!(
+        sent.event,
+        serde_json::json!({ "kind": "state", "name": "Replicating", "progress": 99 })
+    );
+    // With no channel it says nothing and succeeds, so a script runs the same by hand; what
+    // is no event, or a channel that is not there, is an error it is told.
+    assert_eq!(send(None, &["state", "name=x"]), (Some(0), String::new()));
+    let (status, said) = send(Some(&channel), &["state", "progress:=ninety"]);
+    assert!(status == Some(2) && said.contains("is not JSON"), "{status:?} {said}");
+    let (status, said) = send(Some(&store.path().join("none/channel")), &["state"]);
+    assert!(
+        status == Some(2) && said.contains("the event channel"),
+        "{status:?} {said}"
+    );
+    assert_eq!(fs::read_to_string(&channel).unwrap().lines().count(), 1);
 }
 
 /// When a step's silence is worth a look comes from what its recorded runs make normal: it
