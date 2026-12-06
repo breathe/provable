@@ -14421,12 +14421,17 @@ fn a_run_says_what_the_machines_observer_saw_of_each_step() {
     // it is ready, waits for the step `unit` to start, and says that this process started
     // one that opened three files; then something later than the step's end, so the step
     // is read knowing nothing more is coming for it.
+    // Once it is ready this process opens a file with a long name beside `$4`, and the
+    // observer has to say so with the path whole before the run takes it as its observer.
+    let probe = crate::observe::probe_name();
+    let proves = format!(r#"append $4 {{"kind":"open","at_ms":$NOW_MS,"pid":$2,"path":"$logs/{probe}","mode":"r"}}"#);
     let observer = acts(
         store.path(),
         "observer",
         &[
             r#"append $4 {"kind":"observer","name":"scripted","version":"3","ready":true,"covers":["fork","open"]}"#,
             "parent logs $4",
+            &proves,
             "await $logs/logs/unit.log",
             r#"append $4 {"kind":"fork","at_ms":$NOW_MS,"pid":4242,"ppid":$2}"#,
             r#"append $4 {"kind":"open","at_ms":$NOW_MS,"pid":4242,"path":"/etc/hosts","mode":"r"}"#,
@@ -14462,6 +14467,9 @@ fn a_run_says_what_the_machines_observer_saw_of_each_step() {
     let seen = observed("unit");
     assert_eq!((seen.processes, seen.opens), (1, 3), "{seen:?}");
     assert_eq!(seen.covers, ["fork", "open"]);
+    // The path it was proven to report whole is longer than any the step opened.
+    assert!(seen.proven_path_bytes > 240 && seen.longer == 0, "{seen:?}");
+    assert!(!ran.run_dir.join(&probe).exists());
     assert_eq!(
         seen.paths,
         [
@@ -14499,6 +14507,37 @@ fn a_run_says_what_the_machines_observer_saw_of_each_step() {
         why.contains("it cannot watch: busy: another tool holds the trace"),
         "{why}"
     );
+    // One whose paths come cut short, as a kernel's trace may give them: it says it is
+    // ready, and reports this process's open of the long path with part of the name gone.
+    // The run is not observed, and says what it opened and what the observer wrote. One
+    // that never reports the open is refused the same way.
+    let cut = format!(
+        r#"append $4 {{"kind":"open","at_ms":$NOW_MS,"pid":$2,"path":"$logs/{}","mode":"r"}}"#,
+        &probe[..100]
+    );
+    for (script, says) in [
+        (vec![cut.as_str()], "it did not report a path of"),
+        (vec![], "it did not report an open this process made"),
+    ] {
+        let mut steps = vec![
+            r#"append $4 {"kind":"observer","name":"scripted","version":"3","ready":true}"#,
+            "parent logs $4",
+        ];
+        steps.extend(script);
+        steps.push("await-input");
+        let short = acts(store.path(), "short", &steps);
+        let state = tempfile::tempdir().unwrap();
+        let ran = crate::check::check_observed(&nix, &options(state.path()), Some(Path::new(&short))).unwrap();
+        assert!(
+            ran.outcomes
+                .iter()
+                .all(|outcome| outcome.record.state == State::Succeeded)
+        );
+        let why = ran.outcomes[0].record.output["observed"]["not_observed"]
+            .as_str()
+            .unwrap();
+        assert!(why.contains(says), "{why}");
+    }
     // And a run given none says nothing of it.
     let state = tempfile::tempdir().unwrap();
     let ran = check(&nix, &options(state.path())).unwrap();

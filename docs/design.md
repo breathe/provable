@@ -915,6 +915,18 @@ None of that is provable's. So provable asks, and something else answers.
   writes as things happen, so whoever reads is woken by the next event, not by a timer:
   a step is read once the observer has written something later than the step's end, and
   is said to be `behind` when two seconds pass without that.
+- **An observer is proven before it is believed.** What a kernel's trace gives of a path
+  is not the same on every system, and may be cut short where the path is long, as paths
+  in the Nix store are. An observer that passed a cut path on would have a step's files
+  listed under names that are not theirs, and nothing in the record would say so. So the
+  run does not take the observer's word that it works: once it is ready, provable itself
+  opens a file whose path is longer than any a step is likely to open, and looks for that
+  open with the path whole. One that reports it cut, or not at all, observes nothing for
+  the run, and the reason says what was opened and what was written. A step says how long
+  a path was proven, and how many of its opens were of a longer one. The same holds on
+  any system and of any observer, since it asks nothing about how the observer reads: a
+  system where paths cannot be had whole is found out by the run, and its steps say they
+  were not observed.
 - **What exists of one.** On macOS one
   exists in part: a monitor's root helper reads the kernel's trace buffer, the mechanism
   the system's own file-activity tools use, which works with system protection on and

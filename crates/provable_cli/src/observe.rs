@@ -8,8 +8,11 @@
 //! of one:
 //!
 //! - It is started as `PROGRAM --root PID --out FILE`, with a pipe on its standard input.
-//!   `PID` is the provable that runs the checks. It follows every process descended from
-//!   that one from the moment it is ready. The pipe is its lease: when it closes, because
+//!   `PID` is the provable that runs the checks. It follows that process and every process
+//!   descended from it from the moment it is ready. Once it is, provable opens a file with
+//!   a long path beside `FILE` and looks for that open with the path whole: a kernel's
+//!   trace may cut a long path short, and an observer that cannot be shown to report one
+//!   whole observes nothing for the run. The pipe is its lease: when it closes, because
 //!   the run ended or provable died, it stops watching, writes its last line and exits.
 //!   Nothing is left watching by a run that is gone, and no length is agreed beforehand.
 //! - It appends one JSON object to a line of `FILE`, as things happen, and does not hold
@@ -105,6 +108,13 @@ pub struct Observed {
     pub observer: String,
     pub version: String,
     pub covers: Vec<String>,
+    /// The length of the path the observer reported whole when the run proved it, before
+    /// any step, and how many of the step's opens were of a longer path: those were not
+    /// proven to be whole.
+    #[serde(default)]
+    pub proven_path_bytes: usize,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub longer: usize,
     /// How many processes descended from the step's command, and how many files they
     /// opened in all.
     pub processes: usize,
@@ -144,6 +154,8 @@ pub struct Observer {
     pub name: String,
     pub version: String,
     pub covers: Vec<String>,
+    /// The length of the path it reported whole before any step.
+    pub proven_path_bytes: usize,
     /// How long it took to say it was ready: a part of the run with a measured length.
     pub ready_seconds: f64,
 }
@@ -153,6 +165,9 @@ impl Observer {
     /// `<run_dir>/observed.jsonl`, and wait for it to say it is ready. The error is why the
     /// run is not observed; the run goes on without.
     pub fn start(program: &Path, run_dir: &Path) -> Result<Observer, String> {
+        // The folder as the kernel names it: what the observer reports of a file in it is
+        // compared with this.
+        let run_dir = fs::canonicalize(run_dir).map_err(|error| format!("{}: {error}", run_dir.display()))?;
         let out = run_dir.join("observed.jsonl");
         fs::write(&out, "").map_err(|error| format!("{}: {error}", out.display()))?;
         let began = Instant::now();
@@ -194,15 +209,19 @@ impl Observer {
                 ready: true,
                 covers,
                 ..
-            }) => Ok(Observer {
-                child,
-                lease,
-                out,
-                name,
-                version,
-                covers,
-                ready_seconds: began.elapsed().as_secs_f64(),
-            }),
+            }) => match proven(&out) {
+                Ok(proven_path_bytes) => Ok(Observer {
+                    child,
+                    lease,
+                    out,
+                    name,
+                    version,
+                    covers,
+                    proven_path_bytes,
+                    ready_seconds: began.elapsed().as_secs_f64(),
+                }),
+                Err(why) => stop(child, lease, why),
+            },
             Ok(Line::Observer { why, .. }) => stop(
                 child,
                 lease,
@@ -235,7 +254,14 @@ impl Observer {
             }
             std::thread::sleep(POLL);
         };
-        let mut observed = attribute(&lines, i64::from(std::process::id()), started_ms, ended_ms, own);
+        let mut observed = attribute(
+            &lines,
+            i64::from(std::process::id()),
+            started_ms,
+            ended_ms,
+            own,
+            self.proven_path_bytes,
+        );
         observed.observer = self.name.clone();
         observed.version = self.version.clone();
         observed.covers = self.covers.clone();
@@ -269,6 +295,67 @@ impl Observer {
     }
 }
 
+/// The name of the file a run opens to prove its observer: as long as a file's name may
+/// be on the systems provable runs on, so that the whole path is longer than any a step
+/// is likely to open.
+pub(crate) fn probe_name() -> String {
+    format!("probe_{}", "p".repeat(234))
+}
+
+/// Prove the observer that writes to `out` before any step relies on it: open a file with
+/// a long path beside `out` and look for that open, by this process, with the path whole.
+/// A kernel's trace may cut a long path short, and an observer that passes a cut path on
+/// would have a step's files listed under names that are not theirs. The length of the
+/// path it reported whole, or why the run is not observed.
+fn proven(out: &Path) -> Result<usize, String> {
+    let probe = out.with_file_name(probe_name());
+    let path = probe.to_string_lossy().into_owned();
+    fs::write(&probe, "").map_err(|error| format!("{path}: {error}"))?;
+    let opened = fs::File::open(&probe).map(drop);
+    let root = i64::from(std::process::id());
+    let began = Instant::now();
+    let found = loop {
+        // The nearest thing it said of this process: the open itself, or one of a path
+        // that starts as the probe's does and is not it.
+        let mut near: Option<(String, bool)> = None;
+        for line in read(out).into_iter().flatten() {
+            if let Line::Open {
+                pid,
+                path: said,
+                resolved,
+                ..
+            } = line
+                && pid == root
+                && (said == path || said.contains("/probe_p"))
+            {
+                let whole = said == path && resolved;
+                if whole || near.is_none() {
+                    near = Some((said, whole));
+                }
+            }
+        }
+        match near {
+            Some((_, true)) => break Ok(path.len()),
+            near if began.elapsed() > CATCH_UP => break Err(near),
+            _ => std::thread::sleep(POLL),
+        }
+    };
+    let _ = fs::remove_file(&probe);
+    opened.map_err(|error| format!("{path}: {error}"))?;
+    found.map_err(|near| match near {
+        Some((said, _)) => format!(
+            "it did not report a path of {} bytes whole: this process opened {path} and it wrote {said} ({} bytes)",
+            path.len(),
+            said.len()
+        ),
+        None => format!(
+            "it did not report an open this process made, of a path of {} bytes, within {} s",
+            path.len(),
+            CATCH_UP.as_secs()
+        ),
+    })
+}
+
 /// Each whole line of the observer's file, read or not.
 fn read(out: &Path) -> Vec<Result<Line, ()>> {
     let text = fs::read_to_string(out).unwrap_or_default();
@@ -294,8 +381,12 @@ pub(crate) fn attribute(
     started_ms: i64,
     ended_ms: i64,
     own: &[PathBuf],
+    proven: usize,
 ) -> Observed {
-    let mut observed = Observed::default();
+    let mut observed = Observed {
+        proven_path_bytes: proven,
+        ..Observed::default()
+    };
     let mut processes: BTreeSet<i64> = BTreeSet::new();
     let mut paths: BTreeMap<String, BTreeSet<char>> = BTreeMap::new();
     for line in lines {
@@ -319,6 +410,9 @@ pub(crate) fn attribute(
                 ..
             } if processes.contains(pid) => {
                 observed.opens += 1;
+                if path.len() > proven {
+                    observed.longer += 1;
+                }
                 // A path the observer could not make whole is under no folder that can be
                 // told: counted, and not placed.
                 if !resolved {
@@ -395,8 +489,11 @@ not a line
 "#,
         );
         let own = [PathBuf::from("/scratch/unit"), PathBuf::from("/nix/store")];
-        let observed = attribute(&said, 1, 100, 200, &own);
+        let observed = attribute(&said, 1, 100, 200, &own, 19);
         assert_eq!((observed.processes, observed.opens, observed.unresolved), (2, 8, 1));
+        // Two of its opens were of a path longer than the observer was proven to report
+        // whole: the library in the store and the token.
+        assert_eq!((observed.proven_path_bytes, observed.longer), (19, 2));
         assert_eq!(
             observed.outside,
             BTreeMap::from([
@@ -417,7 +514,7 @@ not a line
         assert!(observed.lost);
         assert_eq!((observed.unread, observed.more), (1, 0));
         // Another step's window has its own processes, and nothing was lost in it.
-        let after = attribute(&said, 1, 250, 400, &own);
+        let after = attribute(&said, 1, 250, 400, &own, 20);
         assert_eq!((after.processes, after.opens, after.lost), (1, 1, false));
         assert_eq!(after.paths, [("/etc/after".to_owned(), "r".to_owned())]);
     }
@@ -453,10 +550,11 @@ not a line
             Just(Err(())),
         ];
         crate::properties::holds(
-            &(prop::collection::vec(line, 0..400), 0i64..100, 0i64..100),
-            |(lines, from, to)| {
-                let observed = attribute(&lines, 1, from, to, &[PathBuf::from("/own")]);
+            &(prop::collection::vec(line, 0..400), 0i64..100, 0i64..100, 0usize..12),
+            |(lines, from, to, proven)| {
+                let observed = attribute(&lines, 1, from, to, &[PathBuf::from("/own")], proven);
                 prop_assert!(observed.paths.len() <= PATH_LIMIT);
+                prop_assert!(observed.longer <= observed.opens);
                 prop_assert!(
                     observed
                         .paths
