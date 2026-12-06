@@ -34,6 +34,8 @@ fn pass(key_inputs: KeyInputs, store: &str, at: &str) -> Pass {
         outputs: None,
         source: None,
         provable: "/nix/store/eee-provable/bin/provable".into(),
+        confined: None,
+        network: None,
     }
 }
 
@@ -322,7 +324,7 @@ fn a_miss_names_the_fields_that_moved_and_the_files_that_changed_from_records_al
 
     let old_schema = String::from_utf8(provable_records::encode(&older).unwrap())
         .unwrap()
-        .replace("provable.pass.v9", "provable.pass.v8");
+        .replace("provable.pass.v10", "provable.pass.v9");
     records
         .create(
             &provable_records::Name::new(format!("verdicts/{}.json", "0".repeat(64))).unwrap(),

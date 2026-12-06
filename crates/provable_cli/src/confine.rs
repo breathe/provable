@@ -7,11 +7,14 @@
 //! And it reaches no network but its own machine's loopback, unless it declares `network`:
 //! what it would fetch is outside its key.
 //!
-//! On macOS the command starts under a sandbox profile. A process that is already in a
-//! sandbox that forbids applying another (an agent's session, for one) cannot be given
-//! provable's: the check then runs under the sandbox it inherits, and its record says so.
-//! Elsewhere nothing confines a check yet, and its record says that, and that its network
-//! is open.
+//! On macOS the command starts under a sandbox profile. On Linux it starts in namespaces of
+//! its own, made by bubblewrap: the whole filesystem read-only but its own folders, a
+//! process namespace in which only what it started exists, and, unless it declares a
+//! network, a network namespace with a loopback and nothing else. A process that cannot be
+//! given provable's confinement (an agent's session on macOS, a container that allows no
+//! namespaces on Linux) runs the check under what it inherits, and its record says so. Where
+//! provable was built without bubblewrap, and on other systems, nothing confines a check,
+//! and its record says that, and that its network is open.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -21,8 +24,10 @@ use std::process::Command;
 pub enum Confinement {
     /// A host check: nothing, by its own declaration.
     Host,
-    /// Provable's sandbox profile, and whether it cuts the network.
-    Provable { profile: String, network_cut: bool },
+    /// Provable's own confinement: the words a command is started behind (the system's
+    /// sandbox program and a profile, or bubblewrap and its namespaces), and whether it cuts
+    /// the network.
+    Provable { start: Vec<String>, network_cut: bool },
     /// The sandbox provable itself runs in, which did not let it apply its own: why.
     Inherited { why: String },
     /// Nothing: this system has no confinement yet.
@@ -64,9 +69,9 @@ impl Confinement {
     /// The command that starts `program` with `arguments` under this confinement.
     pub fn command(&self, program: &str, arguments: &[String]) -> Command {
         match self {
-            Confinement::Provable { profile, .. } => {
-                let mut command = Command::new(SANDBOX_EXEC);
-                command.arg("-p").arg(profile).arg(program).args(arguments);
+            Confinement::Provable { start, .. } => {
+                let mut command = Command::new(&start[0]);
+                command.args(&start[1..]).arg(program).args(arguments);
                 command
             }
             _ => {
@@ -182,7 +187,11 @@ mod platform {
                 // The daemon's socket is a link on some machines; the sandbox sees where it leads.
                 let daemon: Vec<PathBuf> = PathBuf::from(NIX_DAEMON_SOCKET).canonicalize().into_iter().collect();
                 Confinement::Provable {
-                    profile: profile(&resolved, (!network).then_some(daemon.as_slice())),
+                    start: vec![
+                        SANDBOX_EXEC.into(),
+                        "-p".into(),
+                        profile(&resolved, (!network).then_some(daemon.as_slice())),
+                    ],
                     network_cut: !network,
                 }
             }
@@ -190,7 +199,92 @@ mod platform {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+/// The words a command is started behind on Linux: `bwrap`, bubblewrap, and what it is
+/// told. The whole filesystem is there, read-only, with a `/dev` and a `/proc` of the
+/// command's own; each of `writable` is there to write; the command is alone in a process
+/// namespace, so it can signal only what it started, and it ends when provable does; and
+/// with `cut` it has a network namespace of its own, which holds a loopback and nothing
+/// else. The Nix daemon's socket is a file, and files are all still there.
+pub fn namespaces(bwrap: &str, writable: &[PathBuf], cut: bool) -> Vec<String> {
+    let mut start: Vec<String> = [
+        bwrap,
+        "--die-with-parent",
+        "--unshare-pid",
+        "--ro-bind",
+        "/",
+        "/",
+        "--dev",
+        "/dev",
+        "--proc",
+        "/proc",
+    ]
+    .map(str::to_owned)
+    .into();
+    for folder in writable {
+        let folder = folder.display().to_string();
+        start.extend(["--bind".to_owned(), folder.clone(), folder]);
+    }
+    if cut {
+        start.push("--unshare-net".into());
+    }
+    // What follows is the command, whatever its first word looks like.
+    start.push("--".into());
+    start
+}
+
+#[cfg(target_os = "linux")]
+mod platform {
+    use super::{Confinement, namespaces};
+    use std::path::PathBuf;
+    use std::process::{Command, Stdio};
+    use std::sync::OnceLock;
+
+    /// bubblewrap, as whoever built this provable had it: the package and the development
+    /// shell set `PROVABLE_BWRAP` when it is compiled. Built without, nothing confines.
+    const BWRAP: Option<&str> = option_env!("PROVABLE_BWRAP");
+
+    /// Whether this process may make namespaces, asked once: bubblewrap's place, or why it
+    /// could not be used (a container that allows none), or nothing when there is none.
+    fn applies() -> &'static Result<&'static str, Option<String>> {
+        static APPLIES: OnceLock<Result<&'static str, Option<String>>> = OnceLock::new();
+        APPLIES.get_or_init(|| {
+            let bwrap = BWRAP.filter(|bwrap| !bwrap.is_empty()).ok_or(None)?;
+            let mut start = namespaces(bwrap, &[], true);
+            start.push("/bin/sh".into());
+            start.extend(["-c".to_owned(), ":".to_owned()]);
+            let output = Command::new(&start[0])
+                .args(&start[1..])
+                .stdin(Stdio::null())
+                .output()
+                .map_err(|error| Some(format!("{bwrap} could not be started: {error}")))?;
+            if output.status.success() {
+                Ok(bwrap)
+            } else {
+                Err(Some(String::from_utf8_lossy(&output.stderr).trim().to_owned()))
+            }
+        })
+    }
+
+    pub fn confinement(writable: &[PathBuf], network: bool) -> Confinement {
+        match applies() {
+            Err(None) => Confinement::None,
+            Err(Some(why)) => Confinement::Inherited { why: why.clone() },
+            Ok(bwrap) => {
+                // A folder is bound by the name the kernel knows it by.
+                let resolved: Vec<PathBuf> = writable
+                    .iter()
+                    .map(|path| path.canonicalize().unwrap_or_else(|_| path.clone()))
+                    .collect();
+                Confinement::Provable {
+                    start: namespaces(bwrap, &resolved, !network),
+                    network_cut: !network,
+                }
+            }
+        }
+    }
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 mod platform {
     use super::Confinement;
     use std::path::PathBuf;

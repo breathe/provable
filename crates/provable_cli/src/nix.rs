@@ -383,6 +383,10 @@ pub struct Target {
     /// Where an admitted commit lands: the branch of a remote it is pushed to.
     #[serde(default)]
     pub land: Option<Land>,
+    /// Whether only passes made under provable's own confinement are taken for the target's
+    /// checks, a host check's aside.
+    #[serde(default, rename = "requireConfined")]
+    pub require_confined: bool,
 }
 
 /// `provable.targets.<name>.land`.

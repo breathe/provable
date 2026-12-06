@@ -199,10 +199,18 @@ pub struct Pass {
     /// The provable that ran the check: its executable's path, as evidence. The key holds
     /// the runner contract, not this.
     pub provable: String,
+    /// What kept the run that made the pass to its own folders: `provable`, `inherited` or
+    /// `none`; a host check's says nothing. A pass is true of its key wherever it was made,
+    /// and a reader that asks for more than that reads here how it was made.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confined: Option<String>,
+    /// And that run's network: `cut`, `declared` or `open`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub network: Option<String>,
 }
 
 impl Schema for Pass {
-    const SCHEMA: &'static str = "provable.pass.v9";
+    const SCHEMA: &'static str = "provable.pass.v10";
 }
 
 /// A pass's outputs: the folder its command filled, added to the Nix store.

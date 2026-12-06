@@ -53,7 +53,7 @@ use std::time::{Duration, Instant, SystemTime};
 /// observe changes: its environment, its working directory, how its program is found, where it may write,
 /// what it may reach. A
 /// pass made under another contract is then not reused.
-pub const RUNNER: u32 = 3;
+pub const RUNNER: u32 = 4;
 
 pub struct Options {
     pub flake: PathBuf,
@@ -1279,6 +1279,8 @@ fn one(
                     outputs,
                     source: source.cloned(),
                     provable: provable.into(),
+                    confined: prepared.confinement.by().map(str::to_owned),
+                    network: prepared.confinement.network(spec.network).map(str::to_owned),
                 },
             )
         });

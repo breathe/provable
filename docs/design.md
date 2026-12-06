@@ -460,11 +460,11 @@ two worlds with one key end differently.
 |---|---|---|
 | (A) The command is a function of the answers it gets. | Its next step depends on what it read, not on how its own threads happened to interleave. | Nothing. A test that races is a test that fails sometimes, and its pass means "passed once". |
 | (B) The key fixes the answers to what it covers. | A store path names one content: the inputs' tree (so every file, absence and listing in it), each word of the command, the shell's tools, the outputs it consumes; and the system. | Nix, for a path made from content (the inputs). For a built path (a tool), one machine's store holds one content under it; two machines agree only as far as the build repeats. A pass shared between machines rests on that. |
-| (C) The run asked nothing the key does not cover. | The command read nothing but its inputs, its tools and what it consumes. | In part. **Enforced:** the working folder is a copy of the inputs and nothing else; the environment is the shell's variables, with `HOME` and `TMPDIR` in the scratch folder, and nothing of the caller's. The network is cut on macOS but for loopback, unless the check declares one, which its key then says (No network unless declared). **Not enforced:** a read of an absolute path outside the store; the network on Linux, and loopback everywhere; the clock and random numbers; a kept cache folder (assumed to change how long a check takes and not how it ends); the machine beyond its system (its kernel, its hardware). A host check says in its key and record that its tools are the machine's. |
+| (C) The run asked nothing the key does not cover. | The command read nothing but its inputs, its tools and what it consumes. | In part. **Enforced:** the working folder is a copy of the inputs and nothing else; the environment is the shell's variables, with `HOME` and `TMPDIR` in the scratch folder, and nothing of the caller's. The network is cut on macOS but for loopback, unless the check declares one, which its key then says (No network unless declared). **Not enforced:** a read of an absolute path outside the store; the machine's loopback on macOS and its unix sockets on Linux (What confines a check, by system); the clock and random numbers; a kept cache folder (assumed to change how long a check takes and not how it ends); the machine beyond its system (its kernel, its hardware). A host check says in its key and record that its tools are the machine's. |
 
 Nothing records what a command read, so (C) is not observed for a run: it is what the
 confinement allows, and each line under "not enforced" is a way a reused pass can be
-wrong. They are the work this names: cut the network on Linux, confine reads to the store and
+wrong. They are the work this names: confine reads to the store and
 the scratch folder, and say what a kept cache may hold.
 
 The condition is more than reuse needs. A command may ask what it then ignores (the time,
@@ -674,9 +674,10 @@ sets to kept folders, so a miss builds only what changed instead of everything.
   process. On macOS its command starts under a sandbox profile that denies every other
   write and signal (measured: 8 ms a check). Where provable itself runs in a sandbox that
   forbids applying another (an agent's session), the check runs under that one instead.
-  The step records which (`output.confined`: `provable`, `inherited`, or `none`). Not
-  built on Linux, where the record says `none`. The same profile cuts its network (see No
-  network unless declared). Reads and starting programs are not confined, so a check can
+  The step records which (`output.confined`: `provable`, `inherited`, or `none`), and so
+  does the pass. On Linux the command starts in namespaces of its own, made by
+  bubblewrap (see What confines a check, by system). The same confinement cuts its
+  network (see No network unless declared). Reads and starting programs are not confined, so a check can
   still read the machine by absolute path and start a program that acts for it (open an
   application).
 - **A host check is the declared exception.** `host = true` gives a check the caller's
@@ -768,13 +769,36 @@ check then gets store paths, and its network is cut.
   whoever runs it, with the network as its unstated fallback. It is fast where the cache
   is warm and slow, failing or different elsewhere (time-to-explain case 9).
 
-Not built. On Linux nothing confines a check, so its network is open and its record says
-`open`: the command would run in its own network namespace. Where provable runs in a
-sandbox that forbids applying another (`inherited`), the network is whatever that sandbox
-allows, and the record says `open`. A pass does not say in its key which of these made
-it, so a pass made where the network was open is reused where it would be cut. A list of
-hosts a check may reach, rather than all or none: neither mechanism can hold a command to
-a name. And a target that refuses passes of checks that declare a network.
+### What confines a check, by system
+
+The two systems confine with different things, and what each holds a check to is not the
+same. The table says which, so that a pass's `confined` and `network` can be read for what
+they mean on the system that made it.
+
+| | macOS: a sandbox profile | Linux: namespaces, by bubblewrap |
+|---|---|---|
+| **Writes** | Denied everywhere but the check's scratch and kept folders, and a few devices. | The whole filesystem is read-only but those folders; `/dev` and `/proc` are the check's own. |
+| **Signals** | Denied to any process outside the sandbox. | The check is alone in a process namespace: no other process exists for it to signal. A process id it prints is its own namespace's, and means nothing outside. |
+| **The network, cut** | Every address but the machine's loopback is denied, and name resolution with it. | A network namespace of its own: a loopback that is the check's alone, and nothing else. |
+| **Loopback** | The machine's: a test's own servers, and any other service that listens there. A gap. | The check's own: its servers, and nothing of the machine's. No gap. |
+| **Unix sockets of the machine** | Denied outside the check's folders, but for the Nix daemon's. | Reachable: a socket is a file, and files are all still there to read. A gap, where macOS has none. |
+| **Reads** | Not confined. | Not confined: everything is there, read-only. |
+| **When it cannot be applied** | Inside a sandbox that forbids another (an agent's session): `inherited`. | Where namespaces are refused (some containers): `inherited`. Where provable was built without bubblewrap's place: `none`. |
+
+A check that declares `network = true` keeps the machine's network on both.
+
+A pass says how the run that made it was confined (`confined`: `provable`, `inherited` or
+`none`; `network`: `cut`, `declared` or `open`). It is true of its key wherever it was
+made, and a target that wants more says so: with `requireConfined`, the gate takes for a
+check only a pass made under provable's own confinement, and says of any other where it
+was made. Without it, a pass made inside an agent's sandbox is reused as any other.
+
+Not built, or not yet turned on. The packaged provable on Linux is built without
+bubblewrap's place, so it confines nothing there: the development shell's is built with
+it, which is how the tests confine, and the package follows once the checks have run
+under it. A list of hosts a check may reach, rather than all or none: neither mechanism
+can hold a command to a name. A target that refuses passes of checks that declare a
+network. And reads, on either system.
 
 ### The lock file and inputs that move
 
@@ -837,7 +861,7 @@ are built; the rest are not.
   again differ from the pass's.
 
 A family member's item in the key is the newest schema version (`provable.key.v9`,
-`provable.pass.v9`); a pass of an earlier schema is neither reused nor compared with.
+`provable.pass.v10`); a pass of an earlier schema is neither reused nor compared with.
 
 ### Checks keyed by what they consume (outputs, consuming and families built; the rest not yet)
 

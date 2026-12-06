@@ -308,7 +308,8 @@
       );
 
       devShells = forSystems (pkgs: {
-        default = pkgs.mkShell {
+        default = pkgs.mkShell (
+          {
           packages = [
             (rust pkgs)
             pkgs.cargo-nextest
@@ -335,7 +336,13 @@
           PROVABLE_TEST_NIXPKGS = "${nixpkgs}";
           # And evaluate the follow module in this home-manager.
           PROVABLE_TEST_HOME_MANAGER = "${home-manager}";
-        };
+        }
+        # On Linux a check is confined in namespaces made by bubblewrap, whose place provable
+        # is told when it is compiled. Here only the development shell tells it, so the tests
+        # confine and the packaged command does not yet.
+        // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
+          PROVABLE_BWRAP = "${pkgs.bubblewrap}/bin/bwrap";
+        });
       });
 
       formatter = forSystems (pkgs: pkgs.nixfmt-rfc-style);

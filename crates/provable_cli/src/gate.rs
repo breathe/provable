@@ -316,6 +316,28 @@ pub fn gate(nix: &dyn Nix, options: &GateOptions) -> Result<GateReport, String> 
                                 spec.name
                             ));
                         }
+                        // A target may take only passes made under provable's own
+                        // confinement: a pass says how its run was confined, and one made
+                        // inside another sandbox, or where nothing confines, is true of its
+                        // key and was held to less.
+                        Ok(Some(pass))
+                            if target.require_confined
+                                && !spec.host
+                                && pass.confined.as_deref() != Some("provable") =>
+                        {
+                            requirement.why = Some(format!(
+                                "its pass (run {}) was made where {}, and this target takes only passes made under \
+                                 provable's own confinement (requireConfined); run provable check {} where provable \
+                                 confines it",
+                                pass.run,
+                                match pass.confined.as_deref() {
+                                    Some("inherited") =>
+                                        "a sandbox around provable confined the check, not provable's own",
+                                    _ => "nothing confined the check",
+                                },
+                                spec.name
+                            ));
+                        }
                         Ok(Some(pass)) => {
                             requirement.met = true;
                             if item.is_none() {

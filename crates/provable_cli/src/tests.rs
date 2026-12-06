@@ -494,7 +494,7 @@ fn a_pass_is_reused_a_failure_runs_again_and_a_changed_input_is_named() {
         .unwrap(),
     )
     .unwrap();
-    assert_eq!(stored_pass["schema"], "provable.pass.v9");
+    assert_eq!(stored_pass["schema"], "provable.pass.v10");
     assert_eq!(stored_pass["key_inputs"]["runner"], crate::check::RUNNER);
     assert_eq!(stored_pass["source"], stored.output["source"]);
     assert!(
@@ -1540,6 +1540,10 @@ fn the_reference_names_every_option_variable_and_attribute() {
         include_str!("nix.rs"),
         include_str!("deploy.rs"),
         include_str!("hold.rs"),
+        include_str!("confine.rs"),
+        include_str!("machine.rs"),
+        include_str!("recheck.rs"),
+        include_str!("service.rs"),
     ]
     .concat();
     let option = |c: char| c.is_ascii_lowercase() || c == '-';
@@ -1641,6 +1645,7 @@ fn the_reference_names_every_option_variable_and_attribute() {
             "provable.targets.<name>.wait",
             "provable.targets.<name>.recheckAfter",
             "provable.targets.<name>.land",
+            "provable.targets.<name>.requireConfined",
             "provable.targets.<name>.passKeys",
             "provable.targets.<name>.passAuthority"
         ]
@@ -2262,6 +2267,27 @@ fn the_gate_admits_a_commit_on_evidence_alone() {
         met
     };
     assert!(decided(&second) && !decided(&first));
+    // A pass says how the run that made it was confined, and a target may take only passes
+    // made under provable's own confinement: one made inside a sandbox around provable, or
+    // where nothing confines, is then no evidence for it, and the gate says where it was
+    // made and what to do.
+    let pass_of = second.admission.requirements[0].evidence.clone().unwrap();
+    let pass_file = state.path().join(pass_of.split_whitespace().next().unwrap());
+    let made: serde_json::Value = serde_json::from_slice(&fs::read(pass_file).unwrap()).unwrap();
+    let confined = made["confined"].as_str().unwrap().to_owned();
+    assert!(
+        ["provable", "inherited", "none"].contains(&confined.as_str()),
+        "{confined}"
+    );
+    assert!(["cut", "open"].contains(&made["network"].as_str().unwrap()));
+    nix.targets.borrow_mut().get_mut("main").unwrap().require_confined = true;
+    let held = gate(&nix, &options).unwrap();
+    assert_eq!(held.admission.admitted, confined == "provable", "{:#?}", held.admission);
+    if confined != "provable" {
+        let (met, reason) = why(&held, "unit");
+        assert!(!met && reason.contains("requireConfined"), "{reason}");
+    }
+    nix.targets.borrow_mut().get_mut("main").unwrap().require_confined = false;
     // The same commit evaluating to other paths contradicts its lock: every check and build
     // is met, and the commit is refused by the one requirement that says why.
     let mut other = entry("app", false);
@@ -3571,7 +3597,7 @@ fn a_checks_latest_outputs_are_held_and_the_ones_it_lets_go_are_deleted() {
         serde_json::from_slice(&fs::read(state.path().join(format!("verdicts/{key}.json"))).unwrap()).unwrap()
     };
     let pass = stored_pass(&key);
-    assert_eq!(pass["schema"], "provable.pass.v9");
+    assert_eq!(pass["schema"], "provable.pass.v10");
     assert_eq!(pass["key_inputs"]["outputs"], "OUT");
     assert_eq!(pass["outputs"]["path"], made.to_str().unwrap());
     let manifest = fs::read_to_string(state.path().join(pass["outputs"]["manifest"].as_str().unwrap())).unwrap();
@@ -4080,7 +4106,7 @@ fn a_check_consumes_another_checks_outputs_and_runs_again_only_when_they_differ(
     let key = first.outcomes[1].record.key.clone().unwrap();
     let pass: serde_json::Value =
         serde_json::from_slice(&fs::read(state.path().join(format!("verdicts/{key}.json"))).unwrap()).unwrap();
-    assert_eq!(pass["schema"], "provable.pass.v9");
+    assert_eq!(pass["schema"], "provable.pass.v10");
     assert_eq!(pass["key_inputs"]["consumes"]["OBJECTS"]["path"], made["path"]);
 
     let second = check(&nix, &options).unwrap();
@@ -4462,7 +4488,7 @@ fn a_family_is_one_step_for_each_item_and_each_runs_again_only_when_its_item_dif
     let key_a = member.record.key.clone().unwrap();
     let pass: serde_json::Value =
         serde_json::from_slice(&fs::read(state.path().join(format!("verdicts/{key_a}.json"))).unwrap()).unwrap();
-    assert_eq!(pass["schema"], "provable.pass.v9");
+    assert_eq!(pass["schema"], "provable.pass.v10");
     assert_eq!(pass["key_inputs"]["check"], "a_tests.a");
     assert_eq!(pass["key_inputs"]["item"]["manifest"], item["manifest"]);
 
@@ -5079,7 +5105,7 @@ fn generated_content_must_be_what_is_committed_and_update_writes_it() {
     let key = pin.key.clone().unwrap();
     let pass: serde_json::Value =
         serde_json::from_slice(&fs::read(state.path().join(format!("verdicts/{key}.json"))).unwrap()).unwrap();
-    assert_eq!(pass["schema"], "provable.pass.v9");
+    assert_eq!(pass["schema"], "provable.pass.v10");
     assert_eq!(pass["key_inputs"]["generates"], "GENERATED");
 
     // It runs every time, pass or no pass, and says so; the other check is reused.
@@ -5340,10 +5366,18 @@ fn a_consumer_may_take_a_writable_copy_of_what_it_consumes() {
     assert_eq!(cause.code, "consumes_refused");
 }
 
+/// A folder outside every temporary folder a test is given, as the system names it.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+const OUTSIDE: &str = if cfg!(target_os = "macos") {
+    "/private/tmp"
+} else {
+    "/tmp"
+};
+
 /// A check that is not a host check writes only in the folders provable gave it and signals
 /// only what it started; a host check is not confined. Provable's own sandbox is applied
 /// unless provable already runs in one that forbids it, and the record says which.
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
 fn a_check_is_confined_to_its_folders_and_a_host_check_is_not() {
     let store = tempfile::tempdir().unwrap();
@@ -5354,9 +5388,12 @@ fn a_check_is_confined_to_its_folders_and_a_host_check_is_not() {
     fs::write(src.join("a.txt"), "one").unwrap();
     // Outside every folder a sandbox around this test could allow, and beside this test's
     // own folders, which only provable's own profile denies.
-    let far = PathBuf::from(format!("/private/tmp/provable_escape_{}", std::process::id()));
+    let far = PathBuf::from(format!("{}/provable_escape_{}", OUTSIDE, std::process::id()));
     let near = elsewhere.path().join("escaped");
-    let mut bystander = std::process::Command::new("/bin/sleep").arg("60").spawn().unwrap();
+    let mut bystander = std::process::Command::new(test_tool_as(elsewhere.path(), "bystander"))
+        .args(["--wait", "60"])
+        .spawn()
+        .unwrap();
     let bystander_id = bystander.id().to_string();
     // Its own folders take writes; the rest is attempted, and the command passes either way.
     let tool = acts(
@@ -5393,10 +5430,14 @@ fn a_check_is_confined_to_its_folders_and_a_host_check_is_not() {
     assert_eq!(states(&report), [("unit".into(), State::Succeeded)], "{report:#?}");
     let record = &report.outcomes[0].record;
     let by = record.output["confined"].as_str().unwrap().to_owned();
-    assert!(by == "provable" || by == "inherited", "{by}");
-    assert!(!far.exists(), "a write outside every allowed folder went through");
-    // Provable's profile denies what a sandbox around this test allows.
-    assert_eq!(near.exists(), by == "inherited");
+    // `none`: a provable built where there was nothing to confine with (Linux, without
+    // bubblewrap), which confines nothing and says so.
+    assert!(["provable", "inherited", "none"].contains(&by.as_str()), "{by}");
+    if by != "none" {
+        assert!(!far.exists(), "a write outside every allowed folder went through");
+    }
+    // Provable's own confinement denies what a sandbox around this test allows.
+    assert_eq!(near.exists(), by != "provable");
     if by == "provable" {
         assert!(bystander.try_wait().unwrap().is_none(), "another process was signalled");
     }
@@ -5445,13 +5486,13 @@ fn the_sandbox_profile_names_only_the_checks_folders() {
 /// of the machine outside its folders does not answer it, while its own loopback does, and
 /// the same command with `network = true` reaches both. The record says which it was, and
 /// the declaration is in the key.
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
 fn a_check_reaches_no_network_unless_it_declares_one() {
     let store = tempfile::tempdir().unwrap();
     let state = tempfile::tempdir().unwrap();
     // Outside every temporary folder a sandbox around this test would give the check.
-    let outside = PathBuf::from(format!("/private/tmp/provable_service_{}.sock", std::process::id()));
+    let outside = PathBuf::from(format!("{}/provable_service_{}.sock", OUTSIDE, std::process::id()));
     let _ = fs::remove_file(&outside);
     let src = store.path().join("src");
     fs::create_dir(&src).unwrap();
@@ -5489,7 +5530,16 @@ fn a_check_reaches_no_network_unless_it_declares_one() {
     let record = &report.outcomes[0].record;
     let said = record.output["network"].as_str().unwrap().to_owned();
     match (record.output["confined"].as_str().unwrap(), service.is_ok()) {
-        // Provable's own profile: the service is cut off, and loopback answered (not 3).
+        // In namespaces of its own (Linux), a check has a loopback of its own: the test's
+        // listener, on the machine's loopback, does not answer it. The service's socket is
+        // a file, which namespaces do not hide, so it is never reached for here.
+        ("provable", _) if cfg!(target_os = "linux") => {
+            assert_eq!(said, "cut");
+            assert_eq!(record.state, State::Failed, "{record:#?}");
+            assert_eq!(record.cause.as_ref().unwrap().details["exit_code"], 3, "{record:#?}");
+        }
+        // Provable's own profile (macOS): the service is cut off, and loopback answered
+        // (not 3).
         ("provable", true) => {
             assert_eq!(said, "cut");
             assert_eq!(record.state, State::Failed, "{record:#?}");
@@ -13236,4 +13286,39 @@ fn a_service_is_restarted_in_stages_that_are_each_confirmed() {
         crate::service::pid("\tstate = running\n\tpid = 4242\n\tprogram = /bin/x\n"),
         Some(4242)
     );
+}
+
+/// What a check is started behind on Linux: the whole filesystem read-only, a `/dev` and a
+/// `/proc` of its own, each of its folders to write, a process namespace, and, with its
+/// network cut, a network namespace; then the command, after `--`.
+#[test]
+fn the_namespaces_of_a_check_hold_only_its_folders_to_write() {
+    let folders = [PathBuf::from("/scratch/run"), PathBuf::from("/slot")];
+    let start = crate::confine::namespaces("/store/bin/bwrap", &folders, true);
+    assert_eq!(
+        start,
+        [
+            "/store/bin/bwrap",
+            "--die-with-parent",
+            "--unshare-pid",
+            "--ro-bind",
+            "/",
+            "/",
+            "--dev",
+            "/dev",
+            "--proc",
+            "/proc",
+            "--bind",
+            "/scratch/run",
+            "/scratch/run",
+            "--bind",
+            "/slot",
+            "/slot",
+            "--unshare-net",
+            "--"
+        ]
+    );
+    // A check that declares a network keeps the machine's.
+    let open = crate::confine::namespaces("/store/bin/bwrap", &folders, false);
+    assert!(!open.contains(&"--unshare-net".to_owned()) && open.last().unwrap() == "--");
 }
