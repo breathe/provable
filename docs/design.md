@@ -546,7 +546,7 @@ limit of assumption (B) for what is built, measured.
 
 ### What the decisions are stated to do
 
-Three decisions are stated in Lean beside reuse, each as a function of what it is given,
+Three decisions and one protocol are stated in Lean beside reuse, each as a function of what it is given,
 and the `proofs` check holds every file to each commit (`proofs/prove.sh` fails on a Lean
 file it does not name). Each has a function in the code that reads nothing and is tested
 against the same cases; a change to one is a change to the other.
@@ -556,6 +556,7 @@ against the same cases; a change to one is a change to the other.
 | [admission.lean](../proofs/admission.lean) | A commit is admitted when every requirement is met (`gate::admits`, over the requirements an admission record lists, a lock that contradicts another among them). A check is met by a pass under its key whose newest run since, if any, did not fail. | An admitted commit meets each requirement. A refusal names a requirement that is not met. Passes and builds that are only added never turn an admission into a refusal; the two records that can are a lock written against the commit and a run of a required check that failed after its pass. With reuse and honest records: each check an admitted commit requires would pass if run now. |
 | [channel.lean](../proofs/channel.lean) | A good offer is taken when what is named is an ancestor of it; otherwise what is named stays. Good is "admitted" for the gate that moves a channel and "signed by a pinned key" for a follower. | Whatever is offered, in any order, by whoever can write the ref: what is named never goes back, and was offered good. A follower that starts with nothing follows only admitted commits, if the pinned key signs only those. |
 | [hold.lean](../proofs/hold.lean) | A token releases a hold when it is live, not revoked, for this deployment, within its kind's limit, signed by a pinned key, and of this id and path (an approval) or of the scope the command judged the plan within, confirmed (a blessing) (`hold::judged`, then the signature). | A release is by a pinned key. A deployment that pins none is never released. An approval is of one id and path. A blessing needs the command's word and a confirmation. A revocation voids everything issued up to its second. Nothing releases past its kind's limit, whatever expiry was signed. |
+| [service.lean](../proofs/service.lean) | Who may change a running service: one holder at a time; whoever holds it stops it through its agent, works while nothing runs, and starts it through its agent. No code follows it yet but the restart itself (`provable service`): it is the protocol a deployment and a check that borrows a service are to follow. | A borrowed service always comes back as it was, however the check ended. A deployment replaces the copy only while nothing runs, and wherever it stops leaves the service stopped or running one whole version, the last that qualified when it is not healthy. At most one instance, as long as only the agent starts it; and what breaks when something else does. The registration stays at the place, and a copy that carries the place's identity takes it. |
 
 What these are not. Each is a model: the proofs are of the Lean functions, and the code
 agrees with them as far as its tests show and its reviewers read. They assume what they
@@ -792,6 +793,15 @@ A pass says how the run that made it was confined (`confined`: `provable`, `inhe
 made, and a target that wants more says so: with `requireConfined`, the gate takes for a
 check only a pass made under provable's own confinement, and says of any other where it
 was made. Without it, a pass made inside an agent's sandbox is reused as any other.
+
+That rule is about evidence already made. The other half is not making the weaker
+evidence at all: a flake that says `provable.requireConfined` has its checks run only where
+provable gives its own confinement. Inside a sandbox that forbids another, or with a
+provable built without the means, such a check does not run, and says where to run it.
+Without that, a pass made in the weaker place sat under the check's key, where a pass is
+never rewritten, and a commit whose target asked for confined passes could not be admitted
+until its inputs changed: the first target that asked found exactly this. A host check is
+the declared exception to both.
 
 Not built. A list of hosts a check may reach, rather than all or none: neither mechanism
 can hold a command to a name. A target that refuses passes of checks that declare a

@@ -53,7 +53,7 @@ use std::time::{Duration, Instant, SystemTime};
 /// observe changes: its environment, its working directory, how its program is found, where it may write,
 /// what it may reach. A
 /// pass made under another contract is then not reused.
-pub const RUNNER: u32 = 4;
+pub const RUNNER: u32 = 5;
 
 pub struct Options {
     pub flake: PathBuf,
@@ -476,6 +476,9 @@ pub(crate) fn check_within(nix: &dyn Nix, options: &Options, until: Option<Withi
     let mut passed: BTreeSet<String> = BTreeSet::new();
     let mut outcomes = Vec::new();
     let mut now = Tally::default();
+    // Whether the flake's checks run only under provable's own confinement: asked once,
+    // and only where a check would run under less.
+    let confined_only = std::cell::OnceCell::new();
     let mut position = 0;
     for family in &specs {
         let mut all_passed = true;
@@ -602,6 +605,7 @@ pub(crate) fn check_within(nix: &dyn Nix, options: &Options, until: Option<Withi
                 options.recheck
                     && (options.only.is_empty() || asked.contains(&family.name) || chosen.contains_key(&family.name)),
                 until,
+                &confined_only,
                 &flake_dir,
                 &check_root(&options.cache.root, &flake_dir, &family.name),
                 &outputs_root(&options.cache.root, &flake_dir, &spec.name),
@@ -702,6 +706,7 @@ fn one(
     interrupted: &AtomicBool,
     recheck: bool,
     until: Option<Within>,
+    confined_only: &std::cell::OnceCell<bool>,
     flake: &Path,
     root: &Path,
     outputs_root: &Path,
@@ -1036,6 +1041,35 @@ fn one(
     // on a system without confinement, nothing.
     if let Some(by) = prepared.confinement.by() {
         record.output.insert("confined".into(), json!(by));
+    }
+    // A flake may say its checks run only under provable's own confinement. Where provable
+    // cannot give it (inside a sandbox that forbids another, or built without the means),
+    // such a check does not run: a pass made there would say less than every other pass of
+    // the check, under the same key, and could not be made again. Asked of the flake only
+    // here, where the answer matters.
+    if let Some(by @ ("inherited" | "none")) = prepared.confinement.by()
+        && *confined_only.get_or_init(|| {
+            nix.homes(flake)
+                .map(|declared| declared.require_confined)
+                .unwrap_or(false)
+        })
+    {
+        let here = match &prepared.confinement {
+            Confinement::Inherited { why } => {
+                format!("provable runs inside a sandbox that does not let it apply its own ({why})")
+            }
+            _ => "this provable was built without the means to confine a check".to_owned(),
+        };
+        let summary = format!(
+            "{} did not run: this flake's checks run only under provable's own confinement \
+             (provable.requireConfined), and {here}; run provable check outside that sandbox",
+            spec.name
+        );
+        return finish(
+            record,
+            State::Failed,
+            cause("not_confined", summary, json!({ "confined": by }), vec![]),
+        );
     }
     // And its network: cut, declared by the check, or open because nothing here cuts it.
     if let Some(network) = prepared.confinement.network(spec.network) {

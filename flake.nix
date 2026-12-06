@@ -155,6 +155,8 @@
       # this repository for a gate elsewhere uses that commit's own command, as the gate
       # does, so that both compute a check's key the same way.
       provable.checkedBy = "provable";
+      # Its checks run only where provable confines them itself: a pass means one thing.
+      provable.requireConfined = true;
 
       provable.targets.main = {
         checks.aarch64-darwin = [
@@ -242,6 +244,8 @@
         # A gate told no wait waits this long for the Linux machine's checks and builds; an
         # admit starts a recheck behind itself; and an admitted commit lands on main.
         wait = 900;
+        # And only a pass made so counts as evidence for this target.
+        requireConfined = true;
         recheckAfter = true;
         land = {
           remote = "origin";

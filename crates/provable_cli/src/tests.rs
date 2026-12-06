@@ -37,6 +37,8 @@ struct FakeNix {
     /// Whether the working tree differs from HEAD.
     dirty: std::cell::Cell<bool>,
     homes: RefCell<Vec<String>>,
+    /// Whether the flake says its checks run only under provable's own confinement.
+    require_confined: std::cell::Cell<bool>,
     under_home: RefCell<std::collections::BTreeMap<String, String>>,
     evaluated_at: RefCell<Vec<String>>,
     /// The fake binary cache: the paths it holds, and whether their signatures verify.
@@ -73,6 +75,7 @@ impl FakeNix {
             head: Default::default(),
             dirty: Default::default(),
             homes: Default::default(),
+            require_confined: Default::default(),
             under_home: Default::default(),
             evaluated_at: Default::default(),
             cached: Default::default(),
@@ -136,6 +139,7 @@ impl Nix for FakeNix {
         Ok(crate::nix::Sessions {
             homes: self.homes.borrow().clone(),
             under_home: self.under_home.borrow().clone(),
+            require_confined: self.require_confined.get(),
         })
     }
     fn resolve(&self, _: &Path) -> Result<crate::nix::Resolved, String> {
@@ -1681,7 +1685,15 @@ fn the_reference_names_every_option_variable_and_attribute() {
         .filter_map(|l| l.strip_prefix("| `"))
         .filter_map(|l| l.split('`').next())
         .collect();
-    assert_eq!(rows, ["provable.homes", "provable.underHome", "provable.checkedBy"]);
+    assert_eq!(
+        rows,
+        [
+            "provable.homes",
+            "provable.underHome",
+            "provable.checkedBy",
+            "provable.requireConfined"
+        ]
+    );
     assert!(nix.contains("declared.homes or [ ]") && nix.contains("declared.underHome or {{ }}"));
 }
 
@@ -5462,6 +5474,49 @@ fn a_check_is_confined_to_its_folders_and_a_host_check_is_not() {
     assert_eq!(states(&report), [("unit".into(), State::Succeeded)], "{report:#?}");
     assert!(!report.outcomes[0].record.output.contains_key("confined"));
     assert!(near.exists());
+
+    // A flake may say its checks run only under provable's own confinement. Where provable
+    // gives it the check runs as before; where it cannot (inside another sandbox, or built
+    // without the means) the check does not run, and says why and where to run it. A host
+    // check is the declared exception either way.
+    nix.require_confined.set(true);
+    let again = Spec {
+        command: vec![
+            tool.clone(),
+            far.display().to_string(),
+            near.display().to_string(),
+            "0".into(),
+        ],
+        ..declared(false)
+    };
+    *nix.specs.borrow_mut() = vec![again];
+    let report = check(&nix, &options).unwrap();
+    let record = &report.outcomes[0].record;
+    if by == "provable" {
+        assert_eq!(record.state, State::Succeeded, "{record:#?}");
+    } else {
+        assert_eq!(record.state, State::Failed);
+        let cause = record.cause.as_ref().unwrap();
+        assert_eq!(cause.code, "not_confined");
+        assert!(
+            cause.summary.contains("provable.requireConfined") && cause.summary.contains("outside that sandbox"),
+            "{}",
+            cause.summary
+        );
+        assert_eq!(cause.details["confined"], by.as_str());
+    }
+    let host = Spec {
+        command: vec![
+            tool.clone(),
+            far.display().to_string(),
+            near.display().to_string(),
+            "1".into(),
+        ],
+        ..declared(true)
+    };
+    *nix.specs.borrow_mut() = vec![host];
+    assert!(check(&nix, &options).unwrap().all_passed());
+    nix.require_confined.set(false);
     let _ = fs::remove_file(&far);
     let _ = bystander.kill();
     let _ = bystander.wait();

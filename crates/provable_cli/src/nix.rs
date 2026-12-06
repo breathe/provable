@@ -427,6 +427,9 @@ pub struct Sessions {
     /// Variables that name a path under the caller's home folder, each with the path from it.
     #[serde(default, rename = "underHome")]
     pub under_home: BTreeMap<String, String>,
+    /// Whether the flake's checks run only under provable's own confinement.
+    #[serde(default, rename = "requireConfined")]
+    pub require_confined: bool,
 }
 
 /// What a channel's offer is declared as: `"<check>"`, the outputs of a check, or
@@ -760,7 +763,7 @@ impl Nix for NixCli {
         // By getFlake, as for targets: `<flake>#provable` would find a package named provable.
         let reference = self.resolve(flake)?.reference;
         let expression = format!(
-            "let declared = (builtins.getFlake {}).provable or {{ }}; in {{ homes = declared.homes or [ ]; underHome = declared.underHome or {{ }}; }}",
+            "let declared = (builtins.getFlake {}).provable or {{ }}; in {{ homes = declared.homes or [ ]; underHome = declared.underHome or {{ }}; requireConfined = declared.requireConfined or false; }}",
             nix_string(&reference)
         );
         let json = run_locked(
