@@ -82,6 +82,33 @@ impl Confinement {
         }
     }
 
+    /// This confinement, letting the command ask how large `log` is: the file its output
+    /// goes to, which is in the hidden folder when the state folder is. A command that
+    /// sends events asks, to say where in its output each falls; refused, every event was
+    /// placed where provable found it, later. Only the system's sandbox refuses it: a
+    /// namespace does not come between a command and a file it was started holding. The
+    /// file's contents stay hidden.
+    pub fn seeing(&self, log: &Path) -> Confinement {
+        match self {
+            Confinement::Provable {
+                start,
+                network_cut,
+                home_hidden: true,
+            } if start.first().is_some_and(|program| program == SANDBOX_EXEC) && start.len() == 3 => {
+                let log = log.canonicalize().unwrap_or_else(|_| log.to_path_buf());
+                let text = log.to_string_lossy().replace('\\', "\\\\").replace('"', "\\\"");
+                let mut start = start.clone();
+                start[2].push_str(&format!("(allow file-read-metadata (literal \"{text}\"))\n"));
+                Confinement::Provable {
+                    start,
+                    network_cut: *network_cut,
+                    home_hidden: true,
+                }
+            }
+            other => other.clone(),
+        }
+    }
+
     /// The command that starts `program` with `arguments` under this confinement.
     pub fn command(&self, program: &str, arguments: &[String]) -> Command {
         match self {

@@ -830,6 +830,26 @@ one only by a path written out; now such a path does not read.
 - **It is not in the key or the pass.** A pass made before, or where nothing was hidden,
   is reused: hiding changes no check that read nothing there, and one that did is found
   the next time it runs.
+- **The size of its own log is not hidden.** A step's log is in the state folder, which is
+  in the home folder when the checkout is. A command that sends events asks how large the
+  file its output goes to is, to say where in its output each event falls; the macOS
+  sandbox counts that as reading the file's metadata, and refused it, so every event was
+  placed where provable found it, later. The profile now lets the command ask that of
+  that one file. Its contents stay hidden, and so does every file beside it.
+- **Seeing what a check does read is not built, and tracing it is not how it would be.**
+  Hiding says what a check may not read; nothing says what it did read of what is left
+  (the system's files, the whole store). The ways to watch were tried or weighed. On
+  macOS a profile's rule can ask that an allowed read be reported, and nothing was
+  reported for it; a denied read is written to the system's log, which only an
+  administrator reads, which holds one line for many reads of a file, and which showed
+  entries minutes late or not at all: no record could rest on it. Tracing every file
+  call needs root there. On Linux, following a command's calls needs code this
+  workspace forbids or an outside tool, and the kernel's own file notices need a
+  privilege a check's run has not got. What both systems can do is deny: run a check
+  again with a place it does not declare made unreadable, and record whether it ends as
+  its pass says. That is a recheck with less to read, said as one, and it is what would
+  be built: for the store, only the closure of what the check declares; for the system's
+  files, the folders a machine's own tools are installed to.
 
 ### What confines a check, by system
 
@@ -844,7 +864,7 @@ they mean on the system that made it.
 | **The network, cut** | Every address but the machine's loopback is denied, and name resolution with it. | A network namespace of its own: a loopback that is the check's alone, and nothing else. |
 | **Loopback** | The machine's: a test's own servers, and any other service that listens there. A gap. | The check's own: its servers, and nothing of the machine's. No gap. |
 | **Unix sockets of the machine** | Denied outside the check's folders, but for the Nix daemon's. | Reachable: a socket is a file, and files are all still there to read. A gap, where macOS has none. |
-| **Reads of the home folder** | Denied, for the home folder of whoever runs provable, but for the check's scratch and kept folders inside it (and the Nix store, were it there): a file there cannot be read and the folder cannot be listed. The folders on the way to the check's own can be passed through. | That folder is an empty one of the check's own, with its scratch and kept folders put back inside: nothing else of it exists for the check. |
+| **Reads of the home folder** | Denied, for the home folder of whoever runs provable, but for the check's scratch and kept folders inside it (and the Nix store, were it there): a file there cannot be read and the folder cannot be listed. The folders on the way to the check's own can be passed through, and the size of the step's own log can be asked. | That folder is an empty one of the check's own, with its scratch and kept folders put back inside: nothing else of it exists for the check. |
 | **Other reads** | Not confined: the system's own files, other users' folders, temporary folders of the machine. | Not confined: everything else is there, read-only. |
 | **When it cannot be applied** | Inside a sandbox that forbids another (an agent's session): `inherited`. | Where namespaces are refused (some containers): `inherited`. Where provable was built without bubblewrap's place: `none`. |
 

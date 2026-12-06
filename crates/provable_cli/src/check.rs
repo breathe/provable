@@ -2414,7 +2414,10 @@ fn launch(
             &spec.name,
             json!({ "kind": "step", "check": spec.name, "phase": "started" }),
         )?;
-        let mut command = prepared.confinement.command(&prepared.program, &prepared.arguments);
+        let mut command = prepared
+            .confinement
+            .seeing(log_path)
+            .command(&prepared.program, &prepared.arguments);
         command
             .current_dir(&prepared.directory)
             .env_clear()

@@ -14250,6 +14250,60 @@ fn a_check_reads_nothing_of_the_home_folder_but_its_own_folders() {
     }
 }
 
+/// A command that sends events says where in its output each falls, by asking how large the
+/// file its output goes to is. With the state folder in the hidden home folder (a checkout
+/// under a home folder, as most are) the system's sandbox refused that, and every event was
+/// placed where provable found it, later. The log's size may be asked; its contents and
+/// everything beside it stay hidden.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn a_confined_command_places_its_events_in_a_log_kept_in_the_hidden_home_folder() {
+    use crate::confine::{Confinement, Hidden};
+    let home = tempfile::tempdir().unwrap();
+    let home = home.path().canonicalize().unwrap();
+    let own = home.join("work/own");
+    fs::create_dir_all(&own).unwrap();
+    let logs = home.join("state/logs");
+    fs::create_dir_all(&logs).unwrap();
+    let log_path = logs.join("unit.log");
+    let log = fs::File::create(&log_path).unwrap();
+    fs::write(logs.join("other.log"), "another step's\n").unwrap();
+    let channel = crate::events::open(&own).unwrap();
+    fs::write(
+        provable_events::log_named(&channel),
+        provable_events::names(&fs::metadata(&log_path).unwrap()),
+    )
+    .unwrap();
+    let tool = test_tool_as(&own, "tool");
+    let hidden = Hidden::home(Some(&home), &[], &[]).unwrap();
+    let confinement = Confinement::of(false, std::slice::from_ref(&own), false, Some(&hidden)).seeing(&log_path);
+    let steps = ["--steps", "say before", "event progress done:=1 of:=2", "say after"].map(str::to_owned);
+    let ran = confinement
+        .command(tool.to_str().unwrap(), &steps)
+        .env(provable_events::VARIABLE, &channel)
+        .stdout(log.try_clone().unwrap())
+        .stderr(log)
+        .status()
+        .unwrap();
+    let said = fs::read_to_string(&log_path).unwrap();
+    assert!(ran.success(), "{said}");
+    let sent: provable_events::Sent = serde_json::from_str(fs::read_to_string(&channel).unwrap().trim()).unwrap();
+    assert_eq!(sent.log_bytes, Some("before\n".len() as u64), "{said}");
+    // And nothing else is let through: not the log's contents, not the file beside it.
+    if let Confinement::Provable { .. } = confinement {
+        for hidden in [&log_path, &logs.join("other.log")] {
+            let read = confinement
+                .command(
+                    tool.to_str().unwrap(),
+                    &["--steps".to_owned(), format!("take line {}", hidden.display())],
+                )
+                .output()
+                .unwrap();
+            assert!(!read.status.success(), "{} was read", hidden.display());
+        }
+    }
+}
+
 /// A check that fails for a path in the home folder says so: the tool's own line names the
 /// path, and the summary says provable hid it and what a check that needs it declares. Its
 /// record says what it could read.
