@@ -40,6 +40,49 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+/// What a test run says while it runs: the events any test runner's results are sent as,
+/// and read back as. Whoever sends them and whoever acts on them share this type, so an
+/// event is checked by being read into it, and nothing picks fields out of one.
+pub mod testing {
+    use serde::{Deserialize, Serialize};
+
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+    pub enum TestEvent {
+        /// One test ended.
+        Test {
+            /// As the runner names it.
+            name: String,
+            outcome: Outcome,
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            seconds: Option<f64>,
+        },
+        /// One test binary's tests all ended.
+        Tests {
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            binary: Option<String>,
+            passed: u64,
+            failed: u64,
+            ignored: u64,
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            seconds: Option<f64>,
+        },
+    }
+
+    /// How a test ended.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum Outcome {
+        Passed,
+        Failed,
+        Ignored,
+    }
+
+    /// The kinds of event this type is: an event of one of them that does not read as the
+    /// type was sent wrongly, and one of any other kind is someone else's.
+    pub const KINDS: [&str; 2] = ["test", "tests"];
+}
+
 /// The variable that names the channel: the file an event is added to.
 pub const VARIABLE: &str = "PROVABLE_EVENTS";
 

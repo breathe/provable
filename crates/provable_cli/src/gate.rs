@@ -183,23 +183,39 @@ fn failed_here(state: &Path, name: &str) -> Option<String> {
         let summary = record["cause"]["summary"].as_str().unwrap_or_default();
         // The tests that failed, where the step said each test's result as an event: read
         // as what they are, and not found by what a log line looks like.
-        let failed: Vec<String> = crate::events::read(&crate::events::file(&run, name))
-            .unwrap_or_default()
-            .iter()
-            .filter_map(|entry| {
-                let event = entry.event.as_ref()?;
-                (entry.by == "command" && event["kind"] == "test" && event["outcome"] == "failed")
-                    .then(|| event["name"].as_str().map(str::to_owned))?
-            })
-            .collect();
-        if !failed.is_empty() {
+        // Each is read into the type its sender made it from: one of a test event's kinds
+        // that does not read as one was sent wrongly, and is counted, never passed over.
+        use provable_events::testing::{KINDS, Outcome, TestEvent};
+        let (mut failed, mut unread) = (vec![], 0usize);
+        for entry in crate::events::read(&crate::events::file(&run, name)).unwrap_or_default() {
+            let Some(event) = entry.event.filter(|_| entry.by == "command") else {
+                continue;
+            };
+            if !event["kind"].as_str().is_some_and(|kind| KINDS.contains(&kind)) {
+                continue;
+            }
+            match serde_json::from_value::<TestEvent>(event) {
+                Ok(TestEvent::Test {
+                    name,
+                    outcome: Outcome::Failed,
+                    ..
+                }) => failed.push(name),
+                Ok(_) => {}
+                Err(_) => unread += 1,
+            }
+        }
+        if !failed.is_empty() || unread > 0 {
             let more = match failed.len().saturating_sub(6) {
                 0 => String::new(),
                 more => format!(" and {more} more"),
             };
+            let unread = match unread {
+                0 => String::new(),
+                unread => format!("; {unread} of its test events could not be read as one"),
+            };
             let run = run.file_name()?.to_string_lossy().into_owned();
             return Some(format!(
-                "its newest run there (run {run}) failed: {summary}: {} tests failed: {}{more}",
+                "its newest run there (run {run}) failed: {summary}: {} tests failed: {}{more}{unread}",
                 failed.len(),
                 failed.iter().take(6).cloned().collect::<Vec<_>>().join(", ")
             ));

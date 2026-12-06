@@ -8,42 +8,9 @@
 //! package of their own, which a check's command names like any other tool.
 
 use provable_events::Channel;
-use serde::Serialize;
+pub use provable_events::testing::{Outcome, TestEvent};
 use serde_json::Value;
 use std::io::{BufRead, Write};
-
-/// What a test run says while it runs.
-#[derive(Debug, Clone, PartialEq, Serialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum TestEvent {
-    /// One test ended.
-    Test {
-        /// As the runner names it.
-        name: String,
-        outcome: Outcome,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        seconds: Option<f64>,
-    },
-    /// One test binary's tests all ended.
-    Tests {
-        #[serde(skip_serializing_if = "Option::is_none")]
-        binary: Option<String>,
-        passed: u64,
-        failed: u64,
-        ignored: u64,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        seconds: Option<f64>,
-    },
-}
-
-/// How a test ended.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Outcome {
-    Passed,
-    Failed,
-    Ignored,
-}
 
 /// What a line of a test runner's structured report says, when it says a test or a binary's
 /// tests ended: the format libtest writes as JSON, which cargo-nextest writes too

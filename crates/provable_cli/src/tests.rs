@@ -13000,6 +13000,9 @@ fn the_gate_waits_for_another_systems_passes() {
         &[
             "event test name=app::adds outcome=passed",
             "event test name=app::divides outcome=failed seconds:=1.5",
+            // One that is no test event, though it says it is; and one of another kind.
+            "event test name=app::odd outcome=exploded",
+            "event progress done:=1",
             "warn FAIL a line that only looks like a failed test",
             "exit 3",
         ],
@@ -13059,10 +13062,15 @@ fn the_gate_waits_for_another_systems_passes() {
         why.starts_with("the machine of other-system that was asked says it is not met there: "),
         "{why}"
     );
-    // Which tests failed there is read from what the step said of each, as data: the one
-    // that failed by name, and nothing a log line merely looks like.
+    // Which tests failed there is read from what the step said of each, into the type it
+    // was sent as: the one that failed by name, and nothing a log line merely looks like.
+    // What said it was a test event and does not read as one is counted, not passed over.
     assert!(
         why.contains("1 tests failed: app::divides") && !why.contains("app::adds") && !why.contains("only looks like"),
+        "{why}"
+    );
+    assert!(
+        why.contains("1 of its test events could not be read as one") && !why.contains("app::odd"),
         "{why}"
     );
 }

@@ -44,7 +44,7 @@ only once it exists and is tested.
 | `provable-build` | Catalogue entries built at a commit, pushed to a binary cache and read back; build records; locks. | First slice, in `provable-cli` (`provable build`): entries, revision check, local cache, read-back, lock |
 | `provable-promote` | `land`, `check`, `deploy`, `qualify`, `publish`; switching through a plugin. | Planned. A first, machine-local slice of `deploy` and `qualify` exists: `provable deploy want/run/qualify/status/wait` (see A target's channel, Deployed and Qualified) |
 | `provable-cli` | The one `provable` binary. | `check`, `run`, `shell-env`, `shell`, `shell-hook`, `build`, `gate`, `sample` |
-| `provable-events` | What a program provable runs depends on to say what changes while it runs: a typed value sent on the channel it is given. It holds nothing else of provable, and does nothing where no channel is given. | Sending; a declared schema checked on arrival is not built. |
+| `provable-events` | What a program provable runs depends on to say what changes while it runs: a typed value sent on the channel it is given. It holds nothing else of provable, and does nothing where no channel is given. | Sending, and the type of a test's result, which its sender and its reader share. |
 | `provable-event-tools` | The programs that send for what cannot send its own: `provable-nextest-events`, a test runner's results; `provable-event`, a script's words. A package of their own. | Both. |
 
 Later, designed for now so they need no record changes:
@@ -1335,9 +1335,18 @@ end.
 serializes to an object with a `kind` (`provable_events::emit`): an enum whose variants are
 the kinds, with real types in them, says a task's events in one place, and nothing else
 can be sent. The crate has no part of provable in it and does nothing where no channel is
-given, so a program behaves the same run by hand. Not built yet: a check declaring the
-schema of its events, derived from the type, so that provable refuses at arrival what the
-type could not have made.
+given, so a program behaves the same run by hand.
+
+An event is typed at both ends by sharing the type, and there is no schema beside it.
+What a Rust sender makes from its enum has the right shape by construction, and what acts
+on an event reads it back into the same type, which refuses what does not fit: the type
+is the check, and a second account of it in a schema file would only have to be kept equal
+to it. provable itself reads a command's events as they are and acts on none of their
+fields, but for one kind it knows: a test's result (`provable_events::testing`), which the
+test relay sends and the gate's answer reads into the same type, counting any that says it
+is one and does not read as one. Events a script sends are not typed at all; a schema a
+check declares, which `provable-event` and a reader in another language could be held to,
+is what would be built when such an event is first got wrong.
 
 **What cannot send its own.** Two things have no type of theirs to send, and each has a
 small program that sends for it, in a package of their own that is no part of the
@@ -2349,13 +2358,14 @@ rates, rather than on a promise or a timer. A consumer may even start on a runni
 task's observations, "once the build has its first artifact", rather than on its end:
 dataflow over partial results, with the same records behind it.
 
-**Channels: a kind of event, declared and typed.** An event's `kind` is a channel in all but
-declaration. Declaring it (`events.progress = { … }`, not an attribute yet) would give the
-kind a type its lines are checked against (one that does not match is recorded as that, as
-an unreadable line is now), a rate, and a name that stays the same across runs so their
-histories compare. It stays a view over the log: the log is the store, a channel is its
-lines of one kind in order, and `--kind` with `--after` is already a cursor on one. A
-channel persisted apart from the log would be a second account of what happened.
+**Channels: a kind of event, declared.** An event's `kind` is a channel in all but
+declaration, and its type is the Rust type it is sent as and read back into (Sampling a
+run). Declaring a kind with the task (`events.progress = { … }`, not an attribute yet)
+would add what the type does not say: a rate, and a name that stays the same across runs
+so their histories compare. A channel is a step's events of one kind in order, and `--kind`
+with `--after` is already a cursor on one. A schema beside the type is not planned: it
+would be a second account of the type, worth having only for senders and readers that
+cannot share it.
 
 **Draining what tools already say.** Much of what a step could report is already encoded
 by its tools for other readers: a compiler's diagnostics and artifacts as JSON, a test
