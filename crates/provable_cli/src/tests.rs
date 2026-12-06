@@ -13865,6 +13865,71 @@ fn a_check_borrows_a_service_and_it_is_given_back_whatever_happens() {
     fs::remove_file(&unwell).unwrap();
     declare(&start);
 
+    // A service that says it may not be stopped now is not borrowed stopped: the check does
+    // not start, nothing stops it, and what it said is why. Borrowed running, it is not asked.
+    let refuses = acts(
+        work.path(),
+        "refuses",
+        &[
+            &format!("append {} may_stop", log.display()),
+            "fail 75 keeping the machine awake for a test run",
+        ],
+    );
+    let asking = serde_json::json!({
+        "schema": "provable.service.v1",
+        "name": name,
+        "label": name,
+        "stop": [stop],
+        "start": [start],
+        "health": [health],
+        "may_stop": [refuses],
+    });
+    fs::write(&declared, asking.to_string()).unwrap();
+    let record = ran(borrowing(&passes, &name, "stopped"));
+    assert_eq!(record.state, State::NotStarted);
+    let cause = record.cause.as_ref().unwrap();
+    assert_eq!(cause.code, "service_not_ready");
+    assert!(
+        cause.summary.contains("may not be stopped now") && cause.summary.contains("keeping the machine awake"),
+        "{}",
+        cause.summary
+    );
+    assert_eq!(said(), ["health", "may_stop"]);
+    let record = ran(borrowing(&passes, &name, "running"));
+    assert_eq!(record.state, State::Succeeded, "{record:#?}");
+    assert_eq!(said(), ["health", "health"]);
+    declare(&start);
+
+    // The copies of a service are the processes of its program started with no arguments,
+    // as opening an application starts it: the same program run with arguments is a command
+    // of its own, and is not ended as a copy.
+    let program = test_tool_as(&work.path().canonicalize().unwrap(), "program");
+    fs::write(format!("{}.steps", program.display()), "sleep 30\n").unwrap();
+    let mut bare = std::process::Command::new(&program).spawn().unwrap();
+    let mut told = std::process::Command::new(&program)
+        .args(["--steps", "sleep 30"])
+        .spawn()
+        .unwrap();
+    // Inside a sandbox, macOS lets no process ask `ps` of the others (a check runs these
+    // tests in one): there the system cannot be asked, and nothing is found.
+    let asked = cfg!(target_os = "linux")
+        || std::process::Command::new("/bin/ps")
+            .args(["-axo", "pid="])
+            .output()
+            .is_ok_and(|output| output.status.success());
+    let began = std::time::Instant::now();
+    let mut copies = crate::service::running_as(&program);
+    while asked && copies.is_empty() && began.elapsed() < std::time::Duration::from_secs(10) {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        copies = crate::service::running_as(&program);
+    }
+    let _ = (bare.kill(), told.kill());
+    let _ = (bare.wait(), told.wait());
+    match asked {
+        true => assert_eq!(copies, [bare.id()], "the one started with arguments is {}", told.id()),
+        false => assert!(copies.is_empty()),
+    }
+
     // A machine that does not have the service: the check runs as it is, and says so.
     let record = ran(borrowing(&passes, "no-such-service-here", "stopped"));
     assert_eq!(record.state, State::Succeeded, "{record:#?}");
@@ -14006,6 +14071,59 @@ fn a_deployment_replaces_a_service_while_it_is_stopped_and_goes_back_when_it_is_
     assert!(
         output.contains("no such release") && output.contains("runs again as it was"),
         "{output}"
+    );
+
+    // A service that says it may not be stopped now is left running, untouched, asked
+    // while it runs: the deployment is not yet, as its own command would say, and what the
+    // service said is why. When it may, it is replaced. When it cannot say, that fails.
+    let busy = work.path().join("busy");
+    let may_stop = acts(
+        work.path(),
+        "may_stop",
+        &[
+            &format!("append {} may_stop", log.display()),
+            &format!("file {}.broken absent || fail 2 cannot tell", busy.display()),
+            &format!(
+                "file {} absent || fail 75 keeping the machine awake for a test run",
+                busy.display()
+            ),
+        ],
+    );
+    let asking = serde_json::json!({
+        "schema": "provable.service.v1",
+        "name": name,
+        "label": name,
+        "stop": [stop],
+        "start": [start],
+        "health": [health],
+        "may_stop": [may_stop],
+    });
+    fs::write(&declared, asking.to_string()).unwrap();
+    fs::write(&busy, "yes\n").unwrap();
+    let (outcome, output) = deploy("/nix/store/one", &name);
+    assert_eq!(outcome, Outcome::NotYet, "{output}");
+    assert_eq!(said(), ["may_stop"]);
+    assert!(
+        output.contains("may not be stopped now, so nothing was replaced")
+            && output.contains("keeping the machine awake for a test run"),
+        "{output}"
+    );
+    let broken = PathBuf::from(format!("{}.broken", busy.display()));
+    fs::write(&broken, "yes\n").unwrap();
+    let (outcome, output) = deploy("/nix/store/one", &name);
+    assert_eq!(outcome, Outcome::Failed, "{output}");
+    assert_eq!(said(), ["may_stop"]);
+    assert!(
+        output.contains("could not be told") && output.contains("cannot tell"),
+        "{output}"
+    );
+    fs::remove_file(&broken).unwrap();
+    fs::remove_file(&busy).unwrap();
+    let (outcome, output) = deploy("/nix/store/one", &name);
+    assert_eq!(outcome, Outcome::Deployed, "{output}");
+    assert_eq!(
+        said(),
+        ["may_stop", "stop", "install /nix/store/one", "start", "health"]
     );
 
     // A service that will not stop is not replaced: the command is not called.

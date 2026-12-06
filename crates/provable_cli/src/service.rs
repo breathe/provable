@@ -435,7 +435,10 @@ pub fn remove(
     }
 }
 
-/// The processes that run `program` now, by its place, this one aside: asked of the system
+/// The copies of the service that run now, this process aside: each process that runs
+/// `program`, by its place, and was started with no arguments, as opening an application
+/// starts it. The same program started with arguments is something else it does (a command
+/// of its own, run from a terminal), and is no copy of the service. Asked of the system
 /// (`ps` on macOS, `/proc` on Linux), with no tool of the machine's but that.
 pub fn running_as(program: &Path) -> Vec<u32> {
     let own = std::process::id();
@@ -446,21 +449,43 @@ pub fn running_as(program: &Path) -> Vec<u32> {
         .flatten()
         .filter_map(|entry| {
             let process: u32 = entry.file_name().to_string_lossy().parse().ok()?;
-            (fs::read_link(entry.path().join("exe")).ok()? == program).then_some(process)
+            let runs = fs::read_link(entry.path().join("exe")).ok()? == program;
+            // Its words, each ended by a zero byte: one, and it had no arguments.
+            let words = fs::read(entry.path().join("cmdline")).ok()?;
+            let bare = words.iter().filter(|byte| **byte == 0).count() <= 1;
+            (runs && bare).then_some(process)
         })
         .collect();
     #[cfg(not(target_os = "linux"))]
-    let found: Vec<u32> = Command::new("/bin/ps")
-        .args(["-axo", "pid=,comm="])
-        .output()
-        .map(|output| String::from_utf8_lossy(&output.stdout).into_owned())
-        .unwrap_or_default()
-        .lines()
-        .filter_map(|line| {
-            let (process, path) = line.trim().split_once(char::is_whitespace)?;
-            (Path::new(path.trim()) == program).then(|| process.parse().ok())?
-        })
-        .collect();
+    let found: Vec<u32> = {
+        let asked = |columns: &str| -> std::collections::BTreeMap<u32, String> {
+            Command::new("/bin/ps")
+                .args(["-axo", columns])
+                .output()
+                .map(|output| String::from_utf8_lossy(&output.stdout).into_owned())
+                .unwrap_or_default()
+                .lines()
+                .filter_map(|line| {
+                    let (process, rest) = line.trim().split_once(char::is_whitespace)?;
+                    Some((process.parse().ok()?, rest.trim().to_owned()))
+                })
+                .collect()
+        };
+        // The program each process runs, then the words it was started with: with no
+        // arguments, those words are the program alone, by its place or by its name.
+        let words = asked("pid=,args=");
+        let name = program.file_name().map(|name| name.to_string_lossy().into_owned());
+        asked("pid=,comm=")
+            .into_iter()
+            .filter(|(process, path)| {
+                Path::new(path) == program
+                    && words
+                        .get(process)
+                        .is_some_and(|words| words == path || Some(words) == name.as_ref())
+            })
+            .map(|(process, _)| process)
+            .collect()
+    };
     found.into_iter().filter(|process| *process != own).collect()
 }
 
@@ -634,7 +659,27 @@ pub struct Registered {
     /// For how many seconds health is asked again before it is not healthy.
     #[serde(default)]
     pub health_within: u64,
+    /// The command that says whether it may be stopped now: status 0 when it may, 75 when
+    /// not now (it is doing something a stop would cut short), anything else when that
+    /// could not be told. Asked before every stop on a deployment's or a check's behalf,
+    /// while the service still runs: what a stop would end can only be seen before it.
+    /// Empty: it may always be stopped.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub may_stop: Vec<String>,
 }
+
+/// Whether a service may be stopped now, as its declared command says.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MayStop {
+    Yes,
+    /// Not now, and what the command said: to be asked again later, nothing touched.
+    NotNow(String),
+    /// The command did not answer: what became of it.
+    Unknown(String),
+}
+
+/// The status a command gives for "not yet": `EX_TEMPFAIL`, as a deploy command's.
+const NOT_NOW: i32 = 75;
 
 impl provable_records::Schema for Registered {
     const SCHEMA: &'static str = "provable.service.v1";
@@ -651,6 +696,41 @@ impl Registered {
     pub fn started(&self) -> Result<(), String> {
         commanded(&self.start)
     }
+
+    /// Whether it may be stopped now: its declared command, asked while it runs.
+    pub fn may_stop(&self) -> MayStop {
+        let Some((program, arguments)) = self.may_stop.split_first() else {
+            return MayStop::Yes;
+        };
+        let output = match Command::new(program)
+            .args(arguments)
+            .stdin(std::process::Stdio::null())
+            .output()
+        {
+            Ok(output) => output,
+            Err(error) => return MayStop::Unknown(format!("{program} could not be started: {error}")),
+        };
+        let said = last_lines(&[output.stderr, output.stdout].concat());
+        match output.status.code() {
+            Some(0) => MayStop::Yes,
+            Some(NOT_NOW) => MayStop::NotNow(said),
+            _ => MayStop::Unknown(format!("{program} ended with {}: {said}", output.status)),
+        }
+    }
+}
+
+/// The last three lines of what a command said, on one line.
+fn last_lines(said: &[u8]) -> String {
+    let said = String::from_utf8_lossy(said);
+    let last: Vec<&str> = said
+        .lines()
+        .rev()
+        .take(3)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect();
+    last.join(" | ")
 }
 
 /// What this machine declares of the service `name`; none when it declares none.
@@ -678,17 +758,8 @@ fn commanded(command: &[String]) -> Result<(), String> {
     if output.status.success() {
         return Ok(());
     }
-    let said = [output.stderr, output.stdout].concat();
-    let said = String::from_utf8_lossy(&said);
-    let last: Vec<&str> = said
-        .lines()
-        .rev()
-        .take(3)
-        .collect::<Vec<_>>()
-        .into_iter()
-        .rev()
-        .collect();
-    Err(format!("{program} ended with {}: {}", output.status, last.join(" | ")))
+    let said = last_lines(&[output.stderr, output.stdout].concat());
+    Err(format!("{program} ended with {}: {said}", output.status))
 }
 
 /// Whether the service is healthy: its health command, asked again each second for as long
@@ -743,6 +814,20 @@ pub fn borrow(name: &str, mode: Mode) -> Result<Borrowed, String> {
     let turn = locked(&service.label)?;
     healthy(&service, false).map_err(|why| format!("the service {name} was not healthy before the check: {why}"))?;
     if mode == Mode::Stopped {
+        // What a stop would cut short is asked while the service still runs.
+        match service.may_stop() {
+            MayStop::Yes => {}
+            MayStop::NotNow(said) => {
+                return Err(format!(
+                    "the service {name} may not be stopped now, so the check did not borrow it: {said}"
+                ));
+            }
+            MayStop::Unknown(why) => {
+                return Err(format!(
+                    "whether the service {name} may be stopped now could not be told: {why}"
+                ));
+            }
+        }
         commanded(&service.stop)
             .map_err(|why| format!("the service {name} could not be stopped for the check: {why}"))?;
     }

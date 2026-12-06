@@ -687,6 +687,24 @@ fn replace(dir: &Path, wanted: &Deployment, approved: Option<&str>, before: Opti
         Ok(turn) => turn,
         Err(why) => return refused(why),
     };
+    // What a stop would cut short is asked while the service still runs: not now is the
+    // command's own "not yet", with nothing touched, and it is tried again as that is.
+    match service.may_stop() {
+        crate::service::MayStop::Yes => {}
+        crate::service::MayStop::NotNow(said) => {
+            return Called {
+                exit: Some(NOT_YET),
+                ..refused(format!(
+                    "the service {name} may not be stopped now, so nothing was replaced: {said}"
+                ))
+            };
+        }
+        crate::service::MayStop::Unknown(why) => {
+            return refused(format!(
+                "whether the service {name} may be stopped now could not be told, so nothing was replaced: {why}"
+            ));
+        }
+    }
     if let Err(why) = service.stopped() {
         return refused(format!(
             "the service {name} could not be stopped, so nothing was replaced: {why}"

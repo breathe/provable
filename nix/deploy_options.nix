@@ -49,7 +49,12 @@
           program = lib.mkOption {
             type = lib.types.nullOr lib.types.str;
             default = null;
-            description = "The program the agent runs, by its place. With it, a stop also ends a copy of it that something else opened, and a start is not confirmed while one runs beside the agent's.";
+            description = "The program the agent runs, by its place. With it, a stop also ends a copy of it that something else opened, and a start is not confirmed while one runs beside the agent's. A copy is a process of that program started with no arguments, as opening the application starts it: the same program run with arguments (a command of its own, from a terminal) is left alone.";
+          };
+          mayStop = lib.mkOption {
+            type = lib.types.listOf lib.types.str;
+            default = [ ];
+            description = "A command that says whether the service may be stopped now: status 0 when it may, 75 when not now (it is doing something a stop would cut short), anything else when that could not be told. Asked while the service still runs, before every stop for a deployment or for a check that borrows it stopped. Not now leaves the service untouched: the deployment is not yet and is tried again after `retryInterval`, and the check does not start. Empty: it may always be stopped.";
           };
           running = lib.mkOption {
             type = lib.types.bool;

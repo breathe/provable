@@ -355,6 +355,7 @@ in
                 ++ place;
                 health_delay = service.healthDelay;
                 health_within = service.healthWithin;
+                may_stop = service.mayStop;
               }
             );
           in

@@ -1617,6 +1617,17 @@ own; provable's module for its own agents does.
   reach a copy a person opened, and the swap would happen under it. Told the program's
   place, the stop ends such a copy and waits for it, and the confirm fails when one runs
   beside the agent's. It is the half of "only the agent starts it" that can be acted on.
+  A copy is a process of that program started with no arguments, as opening an
+  application starts it. A program that is also its own command-line tool (the same file,
+  run with a subcommand from a terminal) is then not ended as a copy: that process is
+  someone's command, and no instance of the service.
+- **A service may say it cannot be stopped now** (`mayStop`, `may_stop` in what the
+  machine declares). What a stop would cut short (a run the service is keeping the
+  machine awake for, a recording) can only be seen while it runs, and stopping it is what
+  ends it: a deploy command that looked for it after the stop would always find nothing.
+  So provable asks before every stop it makes for a deployment or a check, holding the
+  service's turn. Not now is the deployment's own "not yet" (status 75), with nothing
+  touched, tried again as that is; a check that would borrow it stopped does not start.
 - **An idle agent may be left idle** (`--if-running`): one that an interval starts is not
   started for having a new program to start.
 - **One restart of a label at a time.** A deployment and a configuration's activation may

@@ -118,15 +118,28 @@ pub fn verifies(public: &str, message: &[u8], signature: &str) -> Result<bool, S
             .current_dir(&folder)
             .output()
             .map_err(|e| format!("openssl, which checks an ML-DSA signature, could not be run: {e}"))?;
-        let said = String::from_utf8_lossy(&output.stderr);
-        // An OpenSSL before 3.5 does not know the key, which is not a signature that fails.
-        if !output.status.success() && (said.contains("unsupported") || said.contains("Unsupported")) {
-            return Err(format!(
-                "openssl could not read an ML-DSA-65 key (it needs OpenSSL 3.5 or later): {}",
-                said.trim()
-            ));
+        if output.status.success() {
+            return Ok(true);
         }
-        Ok(output.status.success())
+        // A signature that fails is said to be one. Anything else is an openssl that could
+        // not judge it (one before 3.5, or another library by that name, does not know the
+        // key), which is not a signature that fails: said as that, with which openssl it was.
+        let said = [output.stdout, output.stderr].concat();
+        let said = String::from_utf8_lossy(&said);
+        if said.contains("Signature Verification Failure") {
+            return Ok(false);
+        }
+        let version = Command::new("openssl")
+            .arg("version")
+            .output()
+            .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_owned())
+            .unwrap_or_default();
+        Err(format!(
+            "the openssl on PATH ({version}) could not check an ML-DSA-65 signature, which takes OpenSSL 3.5 or \
+             later, so nothing was judged: run provable where the flake's shell is loaded (provable shell -- \
+             COMMAND). It said: {}",
+            said.lines().next().unwrap_or_default().trim()
+        ))
     })();
     let _ = fs::remove_dir_all(&folder);
     judged
