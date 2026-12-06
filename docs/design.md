@@ -2172,6 +2172,85 @@ provable's own part is Nix closures as the identity of what ran and evidence on 
 result; it does not remove production's hard problems (durable scheduling across
 restarts, backpressure, partial failure of effects), which step 5 has to meet.
 
+## Direction: observable tasks (not built)
+
+Sampling a run (above) reads what a step chose to say. This is where it leads: a task
+declares how it can be observed, at what rate its observations may change, and what must
+hold of them; observing it is a step of its own; and advancing a pipeline is a check over
+what was observed. It refines step 4 of the task model above, effects as declared outputs,
+by saying what an effect is.
+
+**Two ways to sample a process.** *Passive*: the process says what changed, as events in
+its log (built). It costs nearly nothing and sees only what the program chose to report.
+*Active* (`sampler = active`): provable runs a sampler against the running process and reads
+state it did not choose to report. A sampling profiler is the extreme, reading stacks and
+memory without the program's help; it needs a debugger's rights (which macOS restricts) and
+breaks whenever the program's insides change. Between the two is the form to build first: a
+**declared read-only index**. The task declares the shape of its observable state (progress,
+queue depths, the item in hand, a view of its own data structures) and a sampler program
+that reads that shape from the running process: a snapshot file the task keeps, a read-only
+socket, a mapped region. The index is a contract the task owns and changes with its code.
+
+**A sampler is a step.** It is declared with the task (`samplers.progress = { command = …;
+every = "2s"; }`, not an attribute yet), pinned and keyed like a check, and run by provable
+during the task's step, confined to reading what the index names (given at a path), never
+writing it. What it prints are events in the task's record, and what it cost (time, reads)
+is recorded beside them, so a sampler that slows its task is seen in the records, not
+guessed at. A sampler judges other code, so it is held to what a check is held to.
+
+**Rates, declared like a sensor's bandwidth.** Each observable quantity declares how fast it
+may change: a temperature a tenth of a hertz, a queue depth once a second, a phase a few
+times a run. The declared rate does three things:
+
+- *It schedules looking.* Each quantity is sampled at its own rate rather than all at the
+  fastest one's, and a reader is woken when what it depends on is due to have changed.
+  Aligning nearby wakeups to one, so many readers cost one look, is what operating systems
+  call timer coalescing; propagating each stream's rate through what is computed from it is
+  what synchronous languages call a clock calculus (Lustre's clocks, Esterel), and what
+  multi-rate dataflow does between stages.
+- *It bounds staleness.* A value read at `t` from a quantity declared to move at most `r` is
+  off by at most `r × (now − t)`, so a consumer says how stale it may act on, and is told
+  when that bound is about to pass.
+- *It is checked.* A quantity that moved faster than declared is either a new fact about
+  the world or a wrong declaration (aliasing, or a fault), and either is recorded, as a
+  silence past its ordinary range is in the wake policy.
+
+**`check(sample(step(task)))`.** The three compose:
+
+- `step(task)`: the task runs: its shape (inputs, outputs, index) and the program that does it.
+- `sample(...)`: the running step as a stream of observations: its events, and its
+  samplers' at their declared rates. Recorded, so the stream can be read again.
+- `check(...)`: a judgement over the stream, not only over the final outputs: progress never
+  goes back; an event at least every 30 s; a service's turn never held more than five
+  minutes; the declared rates kept. These are temporal properties checked against a recorded
+  trace (runtime verification), declared with the task (`holds = [ … ]`, not an attribute
+  yet), and part of its pass, so a pass says how the task behaved while it ran, not only
+  what it left.
+
+**Effects are sensors; advancing a step is a check of them.** An effect on the world (a
+deployment switched, a record written, a service restarted) is declared as what it will be
+seen to do: observations published into typed indexes. A deployment's effect is "the
+service at this label runs this path and answers healthy"; a write's is "this key reads
+back these bytes". A step advances a pipeline when the evidence collected while and after
+it ran shows its declared effects observed: qualify, generalized. A step is then a check
+that gathers evidence that the process computed what it was to compute *and* that its
+effects happened, and a consumer downstream depends on those observations, at their
+rates, rather than on a promise or a timer. A consumer may even start on a running
+task's observations, "once the build has its first artifact", rather than on its end:
+dataflow over partial results, with the same records behind it.
+
+**What it would take, in order**, each useful alone: declared samplers on a check, run during
+its step; declared rates, used by the wake policy and checked against the events; `holds`,
+judged as part of a pass; effects declared as indexes, and qualify as their check; and,
+last, consumers that depend on a running task's observations.
+
+**Cautions.** Observing must not change what is observed: samplers are read-only and
+confined, and their cost is in the record. An index is a contract, not a window into
+memory: reading what a program did not promise to show is a profiler's tool, worth having
+for a diagnosis and not for a claim. And a stream of observations is only as good as its
+recall: the measures under Sampling a run (recall, precision, staleness) hold samplers to
+account as they hold readers.
+
 ## Practice
 
 - Time to explain, from what provable recorded alone, is a measure of the tool: the cases
