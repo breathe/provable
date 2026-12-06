@@ -234,9 +234,9 @@
         # passes it made beside the builds, signed by its post-quantum key, and takes the
         # ones the other shared, when one of these keys signed them.
         passAuthority = "provable-channel-pq";
-        # A gate told no wait waits this long for the Linux machine's checks and builds; an
-        # admit starts a recheck behind itself; and an admitted commit lands on main.
-        wait = 900;
+        # An admit starts a recheck behind itself, and an admitted commit lands on main. (How
+        # long a gate waits is told on the command line until every machine that builds for
+        # this target has a provable whose judging step does not wait: see `wait`.)
         recheckAfter = true;
         land = {
           remote = "origin";

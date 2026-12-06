@@ -174,10 +174,14 @@ pub fn gate(nix: &dyn Nix, options: &GateOptions) -> Result<GateReport, String> 
         }
     };
     segment("target", &options.target)?;
-    // How long to wait for another system's part: as told, else as the target declares.
-    let wait = match wait_told(options) {
-        Some(told) => told,
-        None => std::time::Duration::from_secs(target.wait.unwrap_or(0)),
+    // How long to wait for another system's part: as told, else as the target declares. A
+    // gate that publishes nothing makes its own system's part for a gate elsewhere, which
+    // is the one that waits: were both to wait, each for the other's passes before sharing
+    // its own, neither would have them until one gave up. So it never waits, and never asks.
+    let wait = match (options.publish, wait_told(options)) {
+        (false, _) => std::time::Duration::ZERO,
+        (true, Some(told)) => told,
+        (true, None) => std::time::Duration::from_secs(target.wait.unwrap_or(0)),
     };
     segment("commit", &commit)?;
 
@@ -342,6 +346,17 @@ pub fn gate(nix: &dyn Nix, options: &GateOptions) -> Result<GateReport, String> 
                                     explain(&store, &key_inputs, &manifest)
                                         .map_err(|error| format!("earlier passes unreadable: {error}"))
                                 });
+                            // A check of another system is compared with nothing here: the
+                            // nearest pass this machine has is one of its own system, and
+                            // what differs from it says nothing of why none is shared.
+                            let explained = match explained {
+                                Ok(Reuse::Miss { changed, .. })
+                                    if *system != local_system && changed.contains(&"system") =>
+                                {
+                                    Ok(Reuse::FirstRun)
+                                }
+                                other => other,
+                            };
                             requirement.why = Some(match explained {
                                 // A check of another system has its passes made on a machine of that
                                 // system: none here does not say it never passed anywhere.

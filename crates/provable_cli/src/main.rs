@@ -1411,6 +1411,9 @@ fn main() -> ExitCode {
             let state = options.state.clone();
             // The target may ask for the recheck itself (`recheckAfter`).
             let asked = std::cell::Cell::new(then_recheck);
+            // What the gate spent waiting for another machine is none of this run's work: the
+            // recheck's time is a share of the work.
+            let waited = std::cell::Cell::new(0u64);
             let mut said = |step: Step| match step {
                 Step::Checked(report) => print(report, "check", "checks"),
                 Step::Built(built) => {
@@ -1418,6 +1421,7 @@ fn main() -> ExitCode {
                 }
                 Step::Gated(report) => {
                     asked.set(asked.get() || report.recheck_after);
+                    waited.set(report.waited.iter().map(|wait| wait.seconds).max().unwrap_or(0));
                     let _ = say_gated(report, &state);
                 }
             };
@@ -1431,7 +1435,10 @@ fn main() -> ExitCode {
                     interrupted: Default::default(),
                     recheck: false,
                 };
-                recheck_behind(&checked, began.elapsed());
+                let worked = began
+                    .elapsed()
+                    .saturating_sub(std::time::Duration::from_secs(waited.get()));
+                recheck_behind(&checked, worked);
             }
             match ended {
                 Ok(Ended::Admitted) => ExitCode::SUCCESS,

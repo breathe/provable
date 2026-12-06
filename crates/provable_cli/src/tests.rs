@@ -12742,6 +12742,38 @@ fn the_gate_waits_for_another_systems_passes() {
     let report = gated(fresh.path(), nowhere.path(), &gating_routes, 0);
     assert!(report.admission.admitted, "{:#?}", report.admission);
     assert!(report.waited[0].passes && report.waited[0].held, "{:?}", report.waited);
+    // A gate that publishes nothing never waits, whatever the target says. It makes its own
+    // system's part for a gate elsewhere, which is the one that waits: two that each waited
+    // for the other's passes before sharing its own would both give up first.
+    let lone = tempfile::tempdir().unwrap();
+    let empty = tempfile::tempdir().unwrap();
+    let began = std::time::Instant::now();
+    let report = gate(
+        &nix,
+        &GateOptions {
+            flake: PathBuf::from("."),
+            state: lone.path().into(),
+            target: "main".into(),
+            commit: None,
+            cache: CacheOverride {
+                url: Some(format!("file://{}", empty.path().display())),
+                public_keys: vec!["test-1:key".into()],
+                routes: gating_routes.clone(),
+            },
+            cache_root: cache.path().into(),
+            wait: Default::default(),
+            wait_poll: std::time::Duration::from_millis(10),
+            publish: false,
+            hints: vec![],
+        },
+    )
+    .unwrap();
+    assert!(
+        !report.admission.admitted && report.waited.is_empty(),
+        "{:?}",
+        report.waited
+    );
+    assert!(began.elapsed() < std::time::Duration::from_secs(10));
     nix.targets.borrow_mut().get_mut("main").unwrap().wait = None;
     // A pass that never arrives: the wait ends, and the commit is refused as without one.
     let other = store.path().join("src2");
