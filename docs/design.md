@@ -1634,6 +1634,16 @@ own; provable's module for its own agents does.
   application starts it. A program that is also its own command-line tool (the same file,
   run with a subcommand from a terminal) is then not ended as a copy: that process is
   someone's command, and no instance of the service.
+- **A label handed to a deployment is taken from whatever declared it before, in the
+  same change, and that module must not clean it up.** A module that removes the agents
+  its last generation declared and this one does not runs after the deployment's service
+  was declared, and would unload the agent and delete its property list. It leaves alone
+  any label a deployment's `service` declares. provable's own named agents are only its
+  own (`provable.<name>`), which no deployment's service is.
+- **A command that already holds the turn does not ask for it** (`--holding`). The
+  deployment or check that took a service's turn stops and starts it through `provable
+  service`, which would otherwise wait for the turn its caller holds while the caller
+  waits for it.
 - **A service may say it cannot be stopped now** (`mayStop`, `may_stop` in what the
   machine declares). What a stop would cut short (a run the service is keeping the
   machine awake for, a recording) can only be seen while it runs, and stopping it is what

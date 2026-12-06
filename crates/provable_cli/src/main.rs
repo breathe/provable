@@ -1535,7 +1535,7 @@ fn main() -> ExitCode {
             if reached { ExitCode::SUCCESS } else { ExitCode::from(1) }
         }
         Request::Service(request) => {
-            use provable_cli::service::{Agent, Did, Hands, Launchctl, locked, remove, restart, restart_unit};
+            use provable_cli::service::{Agent, Did, Hands, Launchctl, remove, restart, restart_unit};
             // A person's agents are loaded into their own session, and kept where launchd
             // looks for them.
             let own = |domain: Option<String>| {
@@ -1582,10 +1582,9 @@ fn main() -> ExitCode {
                 | ServiceRequest::Stop { label, .. } => label.clone(),
                 ServiceRequest::Unit { unit, .. } => unit.clone(),
             };
-            let _turn = match (holding, locked(&name)) {
-                (true, _) => None,
-                (false, Ok(lock)) => Some(lock),
-                (false, Err(why)) => {
+            let _turn = match provable_cli::service::turn(&name, holding) {
+                Ok(turn) => turn,
+                Err(why) => {
                     eprintln!("provable service: {why}");
                     return ExitCode::from(2);
                 }

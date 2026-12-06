@@ -534,6 +534,17 @@ pub fn stop(
     Ok(outside)
 }
 
+/// The turn of `label` for a service command: its lock, or nothing when whoever calls says
+/// it already holds it (`--holding`: a deployment or a check that took the turn and stops
+/// and starts the service through that command). The lock is not asked for then at all: it
+/// is held by the caller, and asking would wait for the caller to end, which waits for this.
+pub fn turn(label: &str, holding: bool) -> Result<Option<fs::File>, String> {
+    match holding {
+        true => Ok(None),
+        false => locked(label).map(Some),
+    }
+}
+
 /// Hold the lock of `label` until what is returned is dropped: two that restart one service
 /// at once (a deployment and a configuration's activation) take their turns, where their
 /// steps would otherwise interleave. `<state>/provable-service/<label>.lock`.

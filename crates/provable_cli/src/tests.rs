@@ -13958,6 +13958,48 @@ fn a_check_borrows_a_service_and_it_is_given_back_whatever_happens() {
         false => assert!(copies.is_empty()),
     }
 
+    // A service command told that its caller holds the turn does not ask for the lock: the
+    // caller has it, and would wait for the command, which would wait for the lock. The
+    // real command, while this test holds the turn: it ends, whatever it then finds.
+    let held = crate::service::locked(&name).unwrap();
+    let (answered, answer) = std::sync::mpsc::channel();
+    let label = name.clone();
+    std::thread::spawn(move || answered.send(crate::service::turn(&label, true).map(|turn| turn.is_none())));
+    assert_eq!(
+        answer.recv_timeout(std::time::Duration::from_secs(10)),
+        Ok(Ok(true)),
+        "a command that holds the turn waited for it"
+    );
+    let built = std::env::current_exe().unwrap();
+    let provable = built
+        .ancestors()
+        .map(|folder| folder.join("provable"))
+        .find(|provable| provable.is_file())
+        .expect("the provable command is built beside this test program");
+    let mut stopping = std::process::Command::new(&provable)
+        .args(["service", "stop", "launchd", &name, "--holding", "--within", "1"])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let began = std::time::Instant::now();
+    let ended = loop {
+        if stopping.try_wait().unwrap().is_some() {
+            break true;
+        }
+        if began.elapsed() > std::time::Duration::from_secs(30) {
+            let _ = stopping.kill();
+            let _ = stopping.wait();
+            break false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    };
+    assert!(
+        ended,
+        "provable service stop --holding waited for the turn its caller holds"
+    );
+    drop(held);
+
     // A machine that does not have the service: the check runs as it is, and says so.
     let record = ran(borrowing(&passes, "no-such-service-here", "stopped"));
     assert_eq!(record.state, State::Succeeded, "{record:#?}");
