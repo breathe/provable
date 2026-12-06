@@ -7781,6 +7781,7 @@ fn what_a_deployment_qualifies_is_published_signed() {
         approved_by: vec![],
         approve_authority: None,
         service: None,
+        from: None,
         state: STATE,
     };
     let by_hand = RunOptions {
@@ -7990,6 +7991,7 @@ fn back_locks_the_input_to_the_last_commit_that_qualified() {
         approved_by: vec![],
         approve_authority: None,
         service: None,
+        from: None,
         state: STATE,
     };
     let by_hand = RunOptions {
@@ -9927,6 +9929,60 @@ fn real_nix_a_follower_fetches_a_build_offer_or_says_why_it_cannot() {
     )
     .unwrap();
 
+    // An offer says its path as text too (`offered`), which asks nothing of whoever
+    // evaluates: a machine that does not have the path, and fetches from no store that
+    // does, can still say what it wants deployed. The path as Nix knows it (`outPath`) is
+    // refused there, which is why a configuration says the text.
+    let absent = "/nix/store/00000000000000000000000000000000-elsewhere";
+    let elsewhere = Channel {
+        target: "elsewhere".into(),
+        // Of a system this machine is not: the gate does not hold another system's paths.
+        systems: [(
+            "other-system".to_owned(),
+            System {
+                offers: [(
+                    "tool".to_owned(),
+                    Offer::Build {
+                        build: "tool".into(),
+                        path: absent.into(),
+                        drv: "/nix/store/00000000000000000000000000000000-elsewhere.drv".into(),
+                        binary_cache: from.clone(),
+                    },
+                )]
+                .into(),
+            },
+        )]
+        .into(),
+        ..channel.clone()
+    };
+    publish(
+        &NixCli,
+        &publisher_dir,
+        cache.path(),
+        &elsewhere,
+        "published",
+        &Default::default(),
+    )
+    .unwrap();
+    let offer = format!(
+        "git+file://{}?ref=refs/provable/channel/elsewhere#packages.other-system.tool",
+        publisher_dir.display()
+    );
+    assert_eq!(
+        nix(&publisher_dir, &["eval", "--raw", &format!("{offer}.offered")]),
+        absent
+    );
+    let refused = std::process::Command::new("nix")
+        .args(["--extra-experimental-features", "nix-command flakes", "eval", "--raw"])
+        .arg(format!("{offer}.outPath"))
+        .current_dir(&publisher_dir)
+        .output()
+        .unwrap();
+    assert!(
+        !refused.status.success() && String::from_utf8_lossy(&refused.stderr).contains("is required"),
+        "{refused:?}"
+    );
+
     // A consumer whose input is the channel; it is never switched to here.
     fs::write(
         consumer_dir.join("flake.nix"),
@@ -10567,7 +10623,21 @@ fn real_nix_the_follow_module_evaluates_in_home_manager() {
       provable.flake = {{ path = "/consumer"; homeConfiguration = "me@host"; }};
       provable.follow.app.repository = "/publisher";
       provable.package = pkgs.writeShellScriptBin "provable" "";
-      provable.follow.app.deploy = {{ path = "/nix/store/x-app"; channel = {{ commit = "c0ffee"; }}; command = "/bin/install-app"; }};
+      # What it deploys is a build the channel offers: a store path this machine does not
+      # have and a binary cache holds, said as text, as the channel's flake gives it
+      # (`<offer>.offered`).
+      provable.follow.app.deploy = {{
+        path = "/nix/store/00000000000000000000000000000000-app/bin";
+        channel = {{
+          commit = "c0ffee";
+          systems.{system:?}.offers.app = {{
+            of = "build"; build = "app"; drv = "/nix/store/11111111111111111111111111111111-app.drv";
+            path = "/nix/store/00000000000000000000000000000000-app";
+            binary_cache = "http://cache.example/nix-cache";
+          }};
+        }};
+        command = "/bin/install-app";
+      }};
       # And deploys something of its own, which holds until a pinned key approves.
       provable.deployments.stack = {{
         path = "/nix/store/x-stack"; commit = "abc123"; command = "/bin/apply-stack";
@@ -10671,6 +10741,16 @@ in {{
         serde_json::json!(["/Users/me/.nix-profile/bin/provable-deploy-stack", "run", "--agent"])
     );
     let wants = home["wants"].as_str().unwrap();
+    // A build the channel offers is said as text, with the cache it is fetched from: the
+    // configuration evaluated above on a machine whose store has no such path, where Nix
+    // would otherwise have refused it ("is required, but there is no substituter").
+    assert!(
+        wants.contains(
+            "deploy want app --target main --commit c0ffee --path \
+             /nix/store/00000000000000000000000000000000-app/bin --command /bin/install-app"
+        ) && wants.contains("--from http://cache.example/nix-cache"),
+        "{wants}"
+    );
     assert!(
         wants.contains(
             "deploy want stack --target main --commit abc123 --path /nix/store/x-stack --command /bin/apply-stack"
@@ -10742,6 +10822,7 @@ fn the_agent_waits_between_attempts_but_not_for_a_new_want() {
         approved_by: vec![],
         approve_authority: None,
         service: None,
+        from: None,
         state: STATE,
     };
     let agent = RunOptions {
@@ -10856,6 +10937,7 @@ fn a_deployed_path_is_qualified_by_its_verify_command() {
         approved_by: vec![],
         approve_authority: None,
         service: None,
+        from: None,
         state: STATE,
     };
     let by_hand = RunOptions {
@@ -11031,6 +11113,7 @@ fn a_deployment_converges_records_changes_and_waits_for_a_commit() {
         approved_by: vec![],
         approve_authority: None,
         service: None,
+        from: None,
         state: crate::deploy::STATE,
     };
     let by_hand = RunOptions {
@@ -12262,6 +12345,7 @@ fn a_held_deployment_waits_for_an_approval_a_pinned_key_signed() {
         approved_by: vec![key.into()],
         approve_authority: Some("approver".into()),
         service: None,
+        from: None,
         state: crate::deploy::STATE,
     };
     let wanted = wanting("/nix/store/one", &pinned, &routes);
@@ -12561,6 +12645,7 @@ fn the_holds_decision_is_a_function_of_the_records() {
         approved_by: vec![],
         approve_authority: None,
         service: None,
+        from: None,
         state: crate::deploy::STATE,
     };
     let held = Held {
@@ -14171,6 +14256,7 @@ fn a_deployment_replaces_a_service_while_it_is_stopped_and_goes_back_when_it_is_
         approved_by: vec![],
         approve_authority: None,
         service: Some(service.into()),
+        from: None,
         state: STATE,
     };
     let by_hand = RunOptions {
@@ -15003,6 +15089,126 @@ fn a_wait_ends_when_a_step_is_silent_past_what_its_runs_make_normal() {
     );
     // And the slow run is now part of what is normal: the next one is compared with it.
     assert!(history(state.path(), "unit", "another-run").longest_seconds.unwrap() >= 8.0);
+}
+
+/// A deployment may say where its path is fetched from. The path is then brought into this
+/// machine's store and held, before the command is called, by the deployment and not by
+/// the configuration that wants it: so that configuration can be evaluated on a machine
+/// that has no such path. A path that cannot be fetched is not yet, with nothing called.
+#[test]
+fn a_deployment_fetches_its_path_from_where_it_is_said_to_be() {
+    use crate::deploy::{Deployment, Outcome, Ran, RunOptions, STATE, run_fetching, want};
+    use std::cell::RefCell;
+    let home = tempfile::tempdir().unwrap();
+    let root = home.path().join("state/provable-deploy");
+    let work = tempfile::tempdir().unwrap();
+    let log = work.path().join("log");
+    let install = acts(
+        work.path(),
+        "install",
+        &[&format!("append {} install $1", log.display())],
+    );
+    let wanting = |path: &str, from: Option<&str>| Deployment {
+        name: "app".into(),
+        repository: None,
+        target: "main".into(),
+        commit: "c0ffee".into(),
+        path: path.into(),
+        command: install.clone(),
+        log: None,
+        timeout: None,
+        retry_interval: None,
+        verify: None,
+        qualified_authority: None,
+        routes: None,
+        qualified_remote: None,
+        approved_by: vec![],
+        approve_authority: None,
+        service: None,
+        from: from.map(str::to_owned),
+        state: STATE,
+    };
+    // What fetching was asked, in order with what the command did; and whether it works.
+    let reachable = std::cell::Cell::new(false);
+    let asked: RefCell<Vec<String>> = Default::default();
+    let fetch = |from: &str, path: &str, folder: &Path| {
+        asked.borrow_mut().push(format!("fetch {path} from {from}"));
+        assert!(folder.ends_with("app"), "{folder:?}");
+        match reachable.get() {
+            true => {
+                fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(&log)
+                    .and_then(|mut file| std::io::Write::write_all(&mut file, b"fetched\n"))
+                    .unwrap();
+                Ok(())
+            }
+            false => Err(format!(
+                "{path} is not in this machine's store and could not be fetched from {from}: no answer"
+            )),
+        }
+    };
+    let deploy = |path: &str, from: Option<&str>| {
+        want(&root, &wanting(path, from)).unwrap();
+        let by_hand = RunOptions {
+            agent: false,
+            force: false,
+        };
+        match run_fetching(&root, "app", &by_hand, &fetch).unwrap() {
+            Ran::Attempted { outcome, output, .. } => (outcome, output),
+            other => panic!("{other:?}"),
+        }
+    };
+    let said = || {
+        let said = fs::read_to_string(&log).unwrap_or_default();
+        let _ = fs::remove_file(&log);
+        said.lines().map(str::to_owned).collect::<Vec<_>>()
+    };
+
+    // The store it comes from does not answer: not yet, said why, and the command is not
+    // called with a path that is not there.
+    let (outcome, output) = deploy("/nix/store/one-app", Some("http://cache.example"));
+    assert_eq!(outcome, Outcome::NotYet, "{output}");
+    assert!(
+        output.starts_with("provable: /nix/store/one-app is not in this machine's store")
+            && output.contains("http://cache.example"),
+        "{output}"
+    );
+    assert!(said().is_empty());
+    // It answers: fetched and held first, then installed.
+    reachable.set(true);
+    let (outcome, output) = deploy("/nix/store/two-app", Some("http://cache.example"));
+    assert_eq!(outcome, Outcome::Deployed, "{output}");
+    assert_eq!(said(), ["fetched", "install /nix/store/two-app"]);
+    // A deployment that names no such store is brought by its configuration, as before:
+    // nothing is fetched.
+    let before = asked.borrow().len();
+    let (outcome, _) = deploy("/nix/store/three-app", None);
+    assert_eq!(outcome, Outcome::Deployed);
+    assert_eq!(said(), ["install /nix/store/three-app"]);
+    assert_eq!(asked.borrow().len(), before);
+    assert_eq!(
+        *asked.borrow(),
+        [
+            "fetch /nix/store/one-app from http://cache.example",
+            "fetch /nix/store/two-app from http://cache.example"
+        ]
+    );
+
+    // With real Nix: a path that is in the store already is fetched from nowhere and held,
+    // by a root in the deployment's folder that names the whole store path, whatever is
+    // inside it that is wanted; and what is no store path is refused.
+    let nixpkgs = std::env::var("PROVABLE_TEST_NIXPKGS")
+        .expect("PROVABLE_TEST_NIXPKGS names a nixpkgs source; the development shell sets it");
+    let folder = home.path().join("held-here");
+    fs::create_dir(&folder).unwrap();
+    crate::deploy::held_here("http://cache.example", &format!("{nixpkgs}/lib/default.nix"), &folder).unwrap();
+    assert_eq!(fs::read_link(folder.join("fetched")).unwrap(), PathBuf::from(&nixpkgs));
+    let refused = crate::deploy::held_here("http://cache.example", "/tmp/not-in-the-store", &folder).unwrap_err();
+    assert!(refused.contains("is not a path in the Nix store"), "{refused}");
+    // The root is the garbage collector's: let it go with the test.
+    fs::remove_file(folder.join("fetched")).unwrap();
 }
 
 /// A deployment's log holds every run of it, whoever ran it. The agent's standard output is

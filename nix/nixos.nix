@@ -30,6 +30,8 @@
 }:
 let
   cfg = config.provable;
+  # A deployment's path as `deploy want` is told it: see offered_path.nix.
+  offered = import ./offered_path.nix { inherit lib; } pkgs.stdenv.hostPlatform.system;
   follower = import ./follower.nix { inherit pkgs lib; };
   switch = import ./switch.nix { inherit pkgs; };
   # As the user finds them after a switch, whatever was built before it.
@@ -114,7 +116,7 @@ let
             "--commit"
             follow.deploy.channel.commit
             "--path"
-            follow.deploy.path
+            (offered follow.deploy).path
             "--command"
             follow.deploy.command
             "--timeout"
@@ -122,6 +124,7 @@ let
             "--retry-interval"
             (toString follow.deploy.retryInterval)
           ]
+          ++ (offered follow.deploy).from
           ++ lib.optionals (follow.repository != null) [
             "--repository"
             follow.repository

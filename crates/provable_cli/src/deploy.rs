@@ -105,6 +105,12 @@ pub struct Deployment {
     /// health, by provable (see `service`).
     #[serde(default)]
     pub service: Option<String>,
+    /// The Nix store the path is fetched from when it is not in this machine's: the binary
+    /// cache the channel says holds it. With one, the path is fetched and held here before
+    /// the command is called, so the configuration that wants it need not bring it, and any
+    /// machine can evaluate that configuration without having the path.
+    #[serde(default)]
+    pub from: Option<String>,
     /// The version of the state folder's files (`STATE`). A folder a newer provable wrote is
     /// refused, never misread.
     #[serde(default = "first_state")]
@@ -387,6 +393,67 @@ pub struct RunOptions {
 /// Converge: call the command with the wanted path, unless it is deployed and nothing is pending.
 /// One run of a deployment at a time (`lock`); deployments and followers do not wait for each other.
 pub fn run(root: &Path, name: &str, options: &RunOptions) -> Result<Ran, String> {
+    run_fetching(root, name, options, &held_here)
+}
+
+/// What brings a wanted path into this machine's store and holds it there: the store it
+/// is fetched from, the path, and the deployment's folder, where what holds it is kept.
+pub type Fetch<'a> = &'a dyn Fn(&str, &str, &Path) -> Result<(), String>;
+
+/// The top of a store path: the store's folder and the one name under it.
+fn store_path(path: &str) -> Option<String> {
+    let name = path.strip_prefix("/nix/store/")?.split('/').next()?;
+    (!name.is_empty()).then(|| format!("/nix/store/{name}"))
+}
+
+/// Fetch `path` from the Nix store `from` when it is not in this machine's, and hold it:
+/// `<folder>/fetched` is a root of the garbage collector's for it, one for the deployment,
+/// which moves with what is wanted, so what was held before is let go. Nix checks what it
+/// fetches against the keys the machine trusts.
+pub(crate) fn held_here(from: &str, path: &str, folder: &Path) -> Result<(), String> {
+    let whole = store_path(path).ok_or_else(|| format!("{path} is not a path in the Nix store"))?;
+    let nix = |program: &str, arguments: &[&str]| -> Result<(), String> {
+        let output = std::process::Command::new(program)
+            .args(arguments)
+            .stdin(std::process::Stdio::null())
+            .output()
+            .map_err(|error| format!("{program} could not be started: {error}"))?;
+        match output.status.success() {
+            true => Ok(()),
+            false => Err(String::from_utf8_lossy(&output.stderr)
+                .lines()
+                .rev()
+                .find(|line| !line.trim().is_empty())
+                .unwrap_or("it said nothing")
+                .trim()
+                .to_owned()),
+        }
+    };
+    if !Path::new(&whole).exists() {
+        nix(
+            "nix",
+            &[
+                "--extra-experimental-features",
+                "nix-command",
+                "copy",
+                "--from",
+                from,
+                &whole,
+            ],
+        )
+        .map_err(|why| format!("{whole} is not in this machine's store and could not be fetched from {from}: {why}"))?;
+    }
+    // Not `held`: that is what a command holds for an approval.
+    let held = folder.join("fetched");
+    nix(
+        "nix-store",
+        &["--realise", &whole, "--add-root", &held.display().to_string()],
+    )
+    .map_err(|why| format!("{whole} could not be held by {}: {why}", held.display()))
+}
+
+/// As [`run`], with what fetches a wanted path given: a test gives its own.
+pub fn run_fetching(root: &Path, name: &str, options: &RunOptions, fetch: Fetch) -> Result<Ran, String> {
     let dir = folder(root, name)?;
     fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let lock = File::create(dir.join("lock")).map_err(|e| format!("{}: {e}", dir.display()))?;
@@ -432,12 +499,26 @@ pub fn run(root: &Path, name: &str, options: &RunOptions) -> Result<Ran, String>
         output,
         places,
         places_cut,
-    } = replace(
-        &dir,
-        &wanted,
-        approved.as_deref(),
-        deployed.as_ref().map(|deployed| deployed.path.as_str()),
-    );
+    } = match wanted.from.as_deref().map(|from| fetch(from, &wanted.path, &dir)) {
+        // The path is not here and could not be brought: not yet, as a command that found
+        // its far side unready would say, with nothing called and nothing touched. The
+        // store it comes from may answer on the next attempt.
+        Some(Err(why)) => Called {
+            started: SystemTime::now(),
+            finished: SystemTime::now(),
+            exit: Some(NOT_YET),
+            stopped: None,
+            output: format!("provable: {why}\n"),
+            places: None,
+            places_cut: false,
+        },
+        _ => replace(
+            &dir,
+            &wanted,
+            approved.as_deref(),
+            deployed.as_ref().map(|deployed| deployed.path.as_str()),
+        ),
+    };
     let mut output = output;
     let mut outcome = if stopped.is_some() {
         Outcome::Failed

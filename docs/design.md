@@ -2108,6 +2108,19 @@ is the advance, and the Nix store holds what is offered.
 An offer is found through the channel's record, never by looking in the store: every
 store path has the same modification time, so "the newest outputs" cannot be told there.
 
+**Saying what is wanted does not need the thing.** A configuration that deploys what a
+channel offers has to name the path, and Nix makes naming a store path costly: a path
+written into a configuration with what Nix knows of it must be in the evaluating machine's
+store, or in a store that machine fetches from. So one machine could not evaluate another
+machine's configuration when that one deployed a build of another system, though it would
+never use it (time to explain, case 32). An offer therefore also gives its path as text
+(`offered`), which names it and asks nothing, and a deployment is told the store its path
+is fetched from (the binary cache in the channel's record). `provable deploy run` then
+brings the path into the machine's store where it is deployed, checked against the keys
+the machine trusts, and holds it by a root of its own, before the command is called; when
+the store does not answer, the deployment is not yet. The bytes are fetched once, by the
+machine that uses them, and evaluating a configuration needs no other system's binaries.
+
 Measured on one machine with an application whose check signs it: the gate published,
 the consumer's input locked the channel's commit, its package was the admitted store path
 and nothing was built; the agent followed a move within about a second.
@@ -2206,7 +2219,7 @@ it is itself recorded.
 | Caches | a check's kept target folder and source tree (see Kept trees and caches), a Cargo registry | An explicit cache: slots unused for 7 days removed, a slot over its limit emptied, and the whole held to a budget relative to free space. Never part of a key, so it cannot change a result. |
 | Nix store | shells, inputs, runners, locks | provable holds GC roots, with an expiry, only for what it needs (each loaded development shell, each check's shell, current locks), and leaves collection to Nix. |
 | Outputs | what a check's command left in its outputs folder | One set per check: the latest. The ones before are deleted from the store at once, and the latest after 7 days unused. They are the one kind of store path provable deletes, since only provable added them. They count toward the cache budget with the slots, and go before a slot does. |
-| Deployments | `~/.local/state/provable-deploy/<name>/`: state files, `records/`, `qualifications/`, and the agent's log | State files are replaced in place, one each. A record is written only when a deployment's outcome changes (and for `--force`), or when its verify command's answer changes, never per retry or per interval, so they stay small and few; kept. The agent's log is cut to its newest half when it passes 1 MiB. Removing the deployment from the configuration leaves its folder; deleting it loses only history. |
+| Deployments | `~/.local/state/provable-deploy/<name>/`: state files, `records/`, `qualifications/`, and the agent's log | State files are replaced in place, one each. A record is written only when a deployment's outcome changes (and for `--force`), or when its verify command's answer changes, never per retry or per interval, so they stay small and few; kept. The agent's log is cut to its newest half when it passes 1 MiB. A deployment that fetches its path holds it by one root (`fetched`), which moves to each path it fetches: the one before is the garbage collector's to take. Removing the deployment from the configuration leaves its folder; deleting it loses only history, and lets go what it held. |
 | Followed channels | `~/.local/state/provable-follow/`: each channel's last followed commit and refusal, and, for one with `signedBy` and no repository here, `<name>.git` | One small file each, replaced in place. `<name>.git` holds only the channel's own commits (two small files each), fetched to check their signature. |
 | Channel offers | the store paths a target's channel names: checks' outputs and build entries' outputs | Two sets per offer: what the channel names now and what it named before its last move. What it lets go is deleted from the store unless another root holds it (a consumer's own generation does, and the newest lock its build entries); a build entry's output stays in the binary cache. All of it goes when no gate has published to the channel for 30 days. |
 

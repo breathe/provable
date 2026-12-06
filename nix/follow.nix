@@ -65,6 +65,8 @@
 }:
 let
   cfg = config.provable;
+  # A deployment's path as `deploy want` is told it: see offered_path.nix.
+  offered = import ./offered_path.nix { inherit lib; } pkgs.stdenv.hostPlatform.system;
   # Whether this home-manager can start an agent through a launcher named after it, where
   # older ones always start it through `/bin/sh`.
   named = (options.launchd.agents.type.getSubOptions [ ]) ? waitForNixStore;
@@ -395,7 +397,7 @@ in
                     "--commit"
                     follow.deploy.channel.commit
                     "--path"
-                    follow.deploy.path
+                    (offered follow.deploy).path
                     "--command"
                     follow.deploy.command
                     "--log"
@@ -405,6 +407,7 @@ in
                     "--retry-interval"
                     (toString follow.deploy.retryInterval)
                   ]
+                  ++ (offered follow.deploy).from
                   ++ lib.optionals (follow.repository != null) [
                     "--repository"
                     follow.repository
