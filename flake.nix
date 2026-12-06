@@ -45,6 +45,11 @@
             outputs = [ "out" ];
             out = package;
             outputName = "out";
+            # The path as text, which names it and asks nothing of whoever evaluates:
+            # `outPath` must be in the evaluating machine's store, or in a store it fetches
+            # from, and a machine of another system has neither. A configuration that says
+            # what a deployment wants says this, and the deployment fetches it.
+            offered = offer.path;
           };
         in
         package;
@@ -69,7 +74,7 @@
           };
         in
         assert made.outPath == offer.path || throw "provable channel: ${name} names ${offer.path}, which its hash does not give";
-        made;
+        made // { offered = offer.path; };
     in
     if source == null then
       {
