@@ -108,11 +108,18 @@ pub fn run(command: &[String]) -> Result<u8, String> {
 }
 
 /// Send one event made from words: its kind, then `NAME=TEXT` and `NAME:=JSON` fields. With
-/// no channel nothing is sent, so a script runs the same by hand.
+/// no channel nothing is sent, so a script runs the same by hand. A kind this program knows
+/// the type of (a test's result) is read into that type, and is refused when it is no
+/// value of it; any other kind is sent as the words say, with no type to hold it to. A
+/// project's own kinds are held to its own type by a sender of its own
+/// (`provable_events::sender`).
 pub fn send(words: &[String]) -> Result<(), String> {
     let Some((kind, fields)) = words.split_first() else {
         return Err("it takes a kind, then its fields: KIND [NAME=TEXT | NAME:=JSON] ...".into());
     };
+    if provable_events::testing::KINDS.contains(&kind.as_str()) {
+        return provable_events::send_words::<TestEvent>(words).map(drop);
+    }
     let event = provable_events::from_words(kind, fields)?;
     match Channel::given() {
         Some(channel) => channel.send(event).map_err(|error| error.to_string()),

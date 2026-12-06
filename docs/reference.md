@@ -402,10 +402,19 @@ provable-event phase name=linking
 
 It says when the event happened and, when its standard output is the step's log, how much
 of that output there was, so the event has its place among what the command printed. With
-no channel it does nothing, so a script runs the same by hand. Exit 0 when the event was
+no channel it sends nothing, so a script runs the same by hand. Exit 0 when the event was
 sent or there is no channel, 2 when it could not be made from the words (a word that is not
 `NAME=…`, JSON that does not parse, a name given twice or `kind`) or the channel could not
 be added to.
+
+A kind whose type it knows is read into that type, and refused when it is no value of it,
+channel or not: today a test's result (`test`, `tests`, as `provable-nextest-events` sends
+them), so `provable-event test name=adds outcome=exploded` ends with 2 and `unknown variant
+'exploded', expected one of 'passed', 'failed', 'ignored'`. For such a kind `NAME=3` is the
+number where the type wants a number. Any other kind is sent as the words say. A project
+holds its own kinds to its own type with a sender of its own: a Rust program whose whole
+`main` is `provable_events::sender::<E>()`, for an enum `E` of its events, takes the same
+arguments and reads them into `E`.
 
 `provable-nextest-events` runs a cargo-nextest command that reports on its standard output
 as libtest does in JSON (nextest's `libtest-json-plus` message format, which is what this

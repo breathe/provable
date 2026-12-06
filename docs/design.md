@@ -1344,9 +1344,18 @@ is the check, and a second account of it in a schema file would only have to be 
 to it. provable itself reads a command's events as they are and acts on none of their
 fields, but for one kind it knows: a test's result (`provable_events::testing`), which the
 test relay sends and the gate's answer reads into the same type, counting any that says it
-is one and does not read as one. Events a script sends are not typed at all; a schema a
-check declares, which `provable-event` and a reader in another language could be held to,
-is what would be built when such an event is first got wrong.
+is one and does not read as one.
+
+A script's words are read into the same types. A command line is another way of writing a
+value, and reading it into the type is what checks it: `provable_events::sender::<E>()` is
+the whole of a program that takes a kind and its fields as arguments, reads them into a
+project's own enum `E`, and sends the value, so a project's scripts have a typed sender in
+one line of Rust and are refused, where they call it, a kind the type does not have, a
+field it lacks, a value of the wrong type. Since the type says what each field is,
+`done=3` is a number where the type wants one. `provable-event` does this for the kinds it
+knows the type of (a test's result) and sends any other kind as the words say, with no
+type to hold it to: that, and a reader in another language, are what a schema beside the
+type would serve, and none is built.
 
 **What cannot send its own.** Two things have no type of theirs to send, and each has a
 small program that sends for it, in a package of their own that is no part of the

@@ -58,6 +58,29 @@ fn provable_event_sends_one_event_made_from_its_words() {
     assert_eq!(ran(SENDER, None, &["state", "name=x"]), (Some(0), String::new()));
     let (status, said) = ran(SENDER, Some(&channel), &["state", "progress:=ninety"]);
     assert!(status == Some(2) && said.contains("is not JSON"), "{status:?} {said}");
+    // A kind it knows the type of is read into that type: a test's result with a number
+    // written plainly is sent, and one that is no value of the type is refused in the
+    // type's words, with or without a channel.
+    assert_eq!(
+        ran(
+            SENDER,
+            Some(&channel),
+            &["test", "name=adds", "outcome=failed", "seconds=1.5"]
+        )
+        .0,
+        Some(0)
+    );
+    assert_eq!(
+        sent(&channel)[1],
+        serde_json::json!({ "kind": "test", "name": "adds", "outcome": "failed", "seconds": 1.5 })
+    );
+    for channel in [Some(channel.as_path()), None] {
+        let (status, said) = ran(SENDER, channel, &["test", "name=adds", "outcome=exploded"]);
+        assert!(
+            status == Some(2) && said.contains("unknown variant `exploded`"),
+            "{status:?} {said}"
+        );
+    }
     let (status, said) = ran(SENDER, Some(&channel), &[]);
     assert!(status == Some(2) && said.contains("takes a kind"), "{status:?} {said}");
     let (status, said) = ran(SENDER, Some(&folder.path().join("none/channel")), &["state"]);
@@ -65,7 +88,7 @@ fn provable_event_sends_one_event_made_from_its_words() {
         status == Some(2) && said.contains("the event channel"),
         "{status:?} {said}"
     );
-    assert_eq!(sent(&channel).len(), 1);
+    assert_eq!(sent(&channel).len(), 2);
 }
 
 #[test]
