@@ -1445,6 +1445,14 @@ fn checks_are_supervised_timeout_interrupt_and_strays() {
         recheck: false,
     };
     let gone = |report: &crate::check::Report, name: &str| {
+        // In a process namespace of its own (Linux), the job's id as the command says it
+        // names a process only there: nothing here can be asked about it by that number.
+        // What says it is gone is the step's own record, which the caller reads, and the
+        // namespace, whose processes all end with the one that made it.
+        let record = &report.outcomes.iter().find(|o| o.name == name).unwrap().record;
+        if cfg!(target_os = "linux") && record.output["confined"] == "provable" {
+            return record.output["supervision"]["gone"] == true;
+        }
         let log = fs::read_to_string(report.run_dir.join(format!("logs/{name}.log"))).unwrap();
         let said = log
             .lines()

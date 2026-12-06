@@ -139,6 +139,51 @@ pub struct Waited {
     pub said: Option<String>,
 }
 
+/// How the newest run of the check `name` in this state folder ended, when it failed: its
+/// cause's summary and the lines of its log that name a failure, a few at most. For an
+/// answer to a gate elsewhere, which has only this to go on.
+fn failed_here(state: &Path, name: &str) -> Option<String> {
+    let mut runs: Vec<PathBuf> = fs::read_dir(state.join("runs"))
+        .ok()?
+        .flatten()
+        .map(|entry| entry.path())
+        .collect();
+    runs.sort();
+    let suffix = format!("_{name}.json");
+    for run in runs.into_iter().rev() {
+        let Some(step) = fs::read_dir(run.join("steps")).ok().and_then(|steps| {
+            steps.flatten().map(|entry| entry.path()).find(|step| {
+                step.file_name()
+                    .is_some_and(|file| file.to_string_lossy().ends_with(&suffix))
+            })
+        }) else {
+            continue;
+        };
+        let record: serde_json::Value = serde_json::from_slice(&fs::read(step).ok()?).ok()?;
+        if record["state"] != "Failed" {
+            return None;
+        }
+        let summary = record["cause"]["summary"].as_str().unwrap_or_default();
+        let told: Vec<&str> = record["cause"]["details"]["log_tail"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|line| line.as_str())
+            .filter(|line| line.contains("FAIL") || line.contains("error") || line.contains("panicked"))
+            .take(4)
+            .collect();
+        let run = run.file_name()?.to_string_lossy().into_owned();
+        return Some(match told.is_empty() {
+            true => format!("its newest run there (run {run}) failed: {summary}"),
+            false => format!(
+                "its newest run there (run {run}) failed: {summary}: {}",
+                told.join(" | ")
+            ),
+        });
+    }
+    None
+}
+
 /// The wait a gate was told on its command line; none when it was told none.
 fn wait_told(options: &GateOptions) -> Option<std::time::Duration> {
     (!options.wait.is_zero()).then_some(options.wait)
@@ -473,6 +518,11 @@ pub fn gate(nix: &dyn Nix, options: &GateOptions) -> Result<GateReport, String> 
             }
             let waiting_on = lacking(&checked).into_iter().any(|system| !said.contains_key(&system));
             if !waiting_on || waits_began.elapsed() >= wait {
+                // An answer is given after that machine's passes are shared: the ones it
+                // made are there now, and are read before this gate judges.
+                if !said.is_empty() {
+                    (checked, passed) = judge_checks()?;
+                }
                 break;
             }
             std::thread::sleep(options.wait_poll.min(wait));
@@ -882,7 +932,14 @@ pub fn gate(nix: &dyn Nix, options: &GateOptions) -> Result<GateReport, String> 
                     .map(|r| crate::shared::Unmet {
                         kind: r.kind.into(),
                         name: r.name.clone(),
-                        why: r.why.clone().unwrap_or_default(),
+                        // Why there is no pass, and for a check, how its newest run here
+                        // ended: the gate that asked cannot read this machine's records.
+                        why: match (r.kind, failed_here(&state, &r.name)) {
+                            ("check", Some(failed)) => {
+                                format!("{failed}. The gate there: {}", r.why.clone().unwrap_or_default())
+                            }
+                            _ => r.why.clone().unwrap_or_default(),
+                        },
                     })
                     .collect();
                 let writes = writes.clone()?;
