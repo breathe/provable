@@ -7285,7 +7285,11 @@ fn real_nix_a_follower_requires_the_channels_co_signature() {
     // Co-signed again: followed. Its count of moves is past the one followed before.
     offer(&ids[2], "third", true);
     let said = follow();
-    assert!(said.contains("moving app to"), "{said}");
+    // The log names the admitted commit too: the channel's own commit tells a reader nothing.
+    assert!(
+        said.contains("moving app to") && said.contains(&format!("(the admitted commit {})", ids[2])),
+        "{said}"
+    );
     assert_eq!(activated(), greeting("third"));
     let third_move = tip();
 

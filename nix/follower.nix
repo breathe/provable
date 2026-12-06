@@ -107,6 +107,13 @@ pkgs.writeShellScriptBin "provable-follow-${name}" ''
       flock 9
     fi
     say() { echo "$(date '+%F %T') provable-follow-${name}: $*"; }
+    # The admitted commit of the source that a commit of the channel names, in words for
+    # the log: a reader has the source's commits, and the channel's own tell it nothing.
+    admitted() {
+      local commit
+      commit=$(git -C "$holding" show "$1:channel.json" 2> /dev/null | jq -r '.commit // empty' 2> /dev/null || true)
+      if [[ -n "$commit" ]]; then echo " (the admitted commit $commit)"; fi
+    }
     # A switch an earlier follower began may still be finishing without it (see
     # `switch_to_head`): this one waits for that, and then sees what it recorded.
     (flock 7) 7> "$state/switching"
@@ -347,7 +354,7 @@ pkgs.writeShellScriptBin "provable-follow-${name}" ''
       if [[ -n "$now" && "$(gives "$locked" || true)" == "$now" ]]; then same=yes; fi
     fi
     if [[ -n "$same" ]]; then
-      say "$ref names $new, which gives $system nothing that $locked, the commit the lock names, does not; the lock stays"
+      say "$ref names $new$(admitted "$new"), which gives $system nothing that $locked, the commit the lock names, does not; the lock stays"
       # The admitted commit this machine is thereby at, for `provable deploy wait --commit`.
       git -C "$holding" show "$new:channel.json" | jq -r .commit > "$state/${name}.same"
     else
@@ -414,7 +421,7 @@ pkgs.writeShellScriptBin "provable-follow-${name}" ''
       if ! git diff --quiet -- flake.lock || ! git diff --cached --quiet; then
         refuse "flake.lock or the index has uncommitted changes; not following"
       fi
-      say "moving $input to $new"
+      say "moving $input to $new$(admitted "$new")"
       # Fetched now, not from what Nix remembers of the ref.
       nix flake update --refresh "$input"
       if [[ "$(lock rev)" != "$new" ]]; then
