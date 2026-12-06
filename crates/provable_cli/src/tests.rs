@@ -14504,6 +14504,17 @@ fn a_command_sends_events_on_its_channel_and_they_are_placed_in_its_output() {
     // And in time: each no earlier than the one before.
     assert!(events.windows(2).all(|pair| pair[0].at <= pair[1].at), "{events:#?}");
 
+    // What the run measured of itself for a later wait: how long its command went between
+    // one event and the next, since it sent some.
+    let normal = crate::sample::history(state.path(), "unit", "another-run");
+    assert_eq!(normal.runs, 1);
+    assert!(
+        normal
+            .longest_event_gap_seconds
+            .is_some_and(|gap| (0.0..5.0).contains(&gap)),
+        "{normal:?}"
+    );
+
     // A sample asks for a kind and is given the command's own event of it.
     let found = sample(&Asked {
         state: state.path().into(),
@@ -14560,54 +14571,87 @@ fn the_event_tools_workspace_says_what_the_repositorys_does() {
 /// with no recorded run there is nothing to compare with, which is said.
 #[test]
 fn a_steps_silence_is_judged_by_its_recorded_runs() {
-    use crate::sample::{History, due, thresholds};
+    use crate::sample::{History, Silence, due, thresholds};
     use std::time::Duration;
     let seconds = Duration::from_secs_f64;
+    // A step that has run for `elapsed`, printed nothing for `quiet`, and sent no event for
+    // `eventless`.
+    let silent = |elapsed: f64, quiet: f64, eventless: f64| Silence {
+        elapsed: Some(seconds(elapsed)),
+        quiet: Some(seconds(quiet)),
+        eventless: Some(seconds(eventless)),
+    };
     let none = History::default();
-    let (overdue, quiet, from) = thresholds(&none, 0);
+    let after = thresholds(&none, 0);
     assert!(
-        overdue.is_none() && quiet.is_none() && from.starts_with("none: no recorded run"),
-        "{from}"
+        after.overdue.is_none()
+            && after.quiet.is_none()
+            && after.eventless.is_none()
+            && after.from.starts_with("none: no recorded run"),
+        "{after:?}"
     );
-    assert_eq!(due(&none, 0, Some(seconds(9000.0)), Some(seconds(9000.0))), None);
+    assert_eq!(due(&none, 0, &silent(9000.0, 9000.0, 9000.0)), None);
 
     let normal = History {
         runs: 3,
         longest_seconds: Some(60.0),
         longest_quiet_seconds: Some(20.0),
+        longest_event_gap_seconds: Some(15.0),
     };
-    let (overdue, quiet, from) = thresholds(&normal, 0);
-    assert_eq!((overdue, quiet), (Some(seconds(95.0)), Some(seconds(40.0))));
-    assert!(
-        from.contains("3 recorded runs") && from.contains("60.0 s") && from.contains("20.0 s"),
-        "{from}"
+    let after = thresholds(&normal, 0);
+    assert_eq!(
+        (after.overdue, after.quiet, after.eventless),
+        (Some(seconds(95.0)), Some(seconds(40.0)), Some(seconds(30.0)))
     );
-    // Inside what is normal: no wake. Past either: a wake that says which, and by how much.
-    assert_eq!(due(&normal, 0, Some(seconds(94.0)), Some(seconds(39.0))), None);
-    let wake = due(&normal, 0, Some(seconds(50.0)), Some(seconds(41.0))).unwrap();
+    assert!(
+        ["3 recorded runs", "60.0 s", "20.0 s", "15.0 s"]
+            .iter()
+            .all(|said| after.from.contains(said)),
+        "{}",
+        after.from
+    );
+    // Inside what is normal: no wake. Past any: a wake that says which, and by how much.
+    assert_eq!(due(&normal, 0, &silent(94.0, 39.0, 29.0)), None);
+    let wake = due(&normal, 0, &silent(50.0, 41.0, 1.0)).unwrap();
     assert_eq!(
         (wake.reason.as_str(), wake.observed_ms, wake.threshold_ms),
         ("quiet", 41_000, 40_000)
     );
-    let wake = due(&normal, 0, Some(seconds(96.0)), Some(seconds(1.0))).unwrap();
+    let wake = due(&normal, 0, &silent(96.0, 1.0, 1.0)).unwrap();
     assert_eq!((wake.reason.as_str(), wake.threshold_ms), ("overdue", 95_000));
+    // A command that prints all the while and has sent no event for longer than it ever
+    // went between two: it is busy saying that nothing has changed.
+    let wake = due(&normal, 0, &silent(50.0, 0.5, 31.0)).unwrap();
+    assert_eq!(
+        (wake.reason.as_str(), wake.observed_ms, wake.threshold_ms),
+        ("eventless", 31_000, 30_000)
+    );
     // A reader that was woken and went back to waiting is woken next at twice as long.
-    assert_eq!(due(&normal, 1, Some(seconds(96.0)), Some(seconds(41.0))), None);
-    let (overdue, quiet, from) = thresholds(&normal, 1);
-    assert_eq!((overdue, quiet), (Some(seconds(190.0)), Some(seconds(80.0))));
-    assert!(from.contains("doubled 1 times"), "{from}");
+    assert_eq!(due(&normal, 1, &silent(96.0, 41.0, 31.0)), None);
+    let after = thresholds(&normal, 1);
+    assert_eq!(
+        (after.overdue, after.quiet, after.eventless),
+        (Some(seconds(190.0)), Some(seconds(80.0)), Some(seconds(60.0)))
+    );
+    assert!(after.from.contains("doubled 1 times"), "{}", after.from);
     // A command that was always chatty is not looked at for a pause under the floor, and one
-    // whose silences were never measured is judged by its length alone.
+    // whose silences were never measured, or that never sent an event, is judged by the rest.
     let chatty = History {
         longest_quiet_seconds: Some(0.3),
+        longest_event_gap_seconds: Some(0.2),
         ..normal.clone()
     };
-    assert_eq!(thresholds(&chatty, 0).1, Some(seconds(10.0)));
+    let after = thresholds(&chatty, 0);
+    assert_eq!(
+        (after.quiet, after.eventless),
+        (Some(seconds(10.0)), Some(seconds(10.0)))
+    );
     let unmeasured = History {
         longest_quiet_seconds: None,
+        longest_event_gap_seconds: None,
         ..normal
     };
-    assert_eq!(due(&unmeasured, 0, Some(seconds(10.0)), Some(seconds(9000.0))), None);
+    assert_eq!(due(&unmeasured, 0, &silent(10.0, 9000.0, 9000.0)), None);
 }
 
 /// A wait on a running step ends early when the step has run longer than its recorded runs

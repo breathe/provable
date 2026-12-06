@@ -341,10 +341,12 @@ before its command starts, while it waits, so a sample shows whom it waits for.
   step unfinished, and return at the first; at most this long. Without it, the sample
   returns at once. A wait on a running step also ends on silence, when the check's recorded
   runs in this state folder say it is past what is normal: its command has run longer than
-  half again the longest of them and five seconds (`overdue`), or has added nothing to its
-  log for twice the longest silence any of them measured, and no less than ten seconds
-  (`quiet`). The runs compared with are the newest twenty that ran the command and passed;
-  each earlier wake of this step on silence doubles both thresholds; and with no such run
+  half again the longest of them and five seconds (`overdue`), has added nothing to its
+  log for twice the longest silence any of them measured (`quiet`), or has sent no event
+  for twice the longest any of them went between two events, where their command sent any
+  (`eventless`), the last two no less than ten seconds. The runs compared with are the
+  newest twenty that ran the command and passed;
+  each earlier wake of this step on silence doubles the thresholds; and with no such run
   the wait ends only on the rest, and says so.
 
 Before the JSON, on standard error, it says in one line what it read: the check, the run
@@ -357,7 +359,7 @@ It prints `run`, `check`, `step` (`not started`, `running`, `ended` or `reused`)
 that run's events, each with `from_run`, when its log is on this machine; otherwise null),
 `running` (true while the step has no record of its end and was not reused), `state`
 (the step record's), `woke` (`now`, `reused`, `event`, `end`, `gone`, `silence` or `time`),
-`wake` (for `silence`: the `reason`, `overdue` or `quiet`; `observed_ms`; `threshold_ms`;
+`wake` (for `silence`: the `reason`, `overdue`, `quiet` or `eventless`; `observed_ms`; `threshold_ms`;
 and `from`, where the threshold came from, in words), `policy` (for a wait: what its
 silence was compared with, or `none: …` and why with nothing), `waited_ms`, `log`,
 `log_bytes`, `log_events` (all events so far), `events` (each chosen: `index`, its place

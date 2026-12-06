@@ -134,10 +134,15 @@ pub struct History {
     /// The longest its command went without adding to its log, in seconds, of the runs that
     /// measured it.
     pub longest_quiet_seconds: Option<f64>,
+    /// The longest its command went from one of its own events to the next (or from its
+    /// start to the first, or the last to its end), in seconds, of the runs whose command
+    /// sent any: a command may print all the while and say nothing has changed.
+    pub longest_event_gap_seconds: Option<f64>,
 }
 
 /// Why a wait ended on silence: the step has run longer than its recorded runs make normal
-/// (`overdue`), or has said nothing for longer than they did (`quiet`).
+/// (`overdue`), has printed nothing for longer than they did (`quiet`), or has sent no event
+/// for longer than they went between two (`eventless`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Wake {
     pub reason: String,
@@ -194,6 +199,15 @@ pub fn history(state: &Path, check: &str, but: &str) -> History {
         if let Some(quiet) = record["output"]["quiet_seconds"].as_f64() {
             found.longest_quiet_seconds = longer(found.longest_quiet_seconds, quiet);
         }
+        // The times of what the step and its command said, in order: the longest stretch
+        // between them, where the command said anything.
+        let said = events(&located.events).unwrap_or_default();
+        if said.iter().any(|event| event.by == "command") {
+            let times: Vec<i64> = said.iter().filter_map(|event| millis(&event.at)).collect();
+            if let Some(gap) = times.windows(2).map(|pair| pair[1] - pair[0]).max() {
+                found.longest_event_gap_seconds = longer(found.longest_event_gap_seconds, gap as f64 / 1000.0);
+            }
+        }
     }
     found
 }
@@ -204,28 +218,44 @@ const QUIET_FLOOR: Duration = Duration::from_secs(10);
 /// What is added to a step's longest run before it is overdue, beside half again.
 const OVERDUE_SLACK: Duration = Duration::from_secs(5);
 
-/// When a running step's silence is worth a look, from what its recorded runs make normal:
-/// how long its command may run before it is overdue, how long it may say nothing, and
-/// where each came from. Each earlier wake of this step doubles both, so a reader that
-/// looked and went back to waiting is not woken again at once.
-pub fn thresholds(history: &History, earlier: u32) -> (Option<Duration>, Option<Duration>, String) {
+/// When a running step's silence is worth a look: how long its command may run, how long
+/// it may print nothing, and how long it may go without an event, each none where the
+/// recorded runs did not measure it; and where they came from, in words.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Thresholds {
+    pub overdue: Option<Duration>,
+    pub quiet: Option<Duration>,
+    pub eventless: Option<Duration>,
+    pub from: String,
+}
+
+/// What a running step is doing now, as far as silence goes: how long its command has run,
+/// how long its log has not grown, and how long since its last event.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Silence {
+    pub elapsed: Option<Duration>,
+    pub quiet: Option<Duration>,
+    pub eventless: Option<Duration>,
+}
+
+/// When a running step's silence is worth a look, from what its recorded runs make normal.
+/// Each earlier wake of this step doubles every threshold, so a reader that looked and went
+/// back to waiting is not woken again at once.
+pub fn thresholds(history: &History, earlier: u32) -> Thresholds {
     let again = 2f64.powi(earlier.min(16) as i32);
-    let overdue = history
-        .longest_seconds
-        .map(|longest| Duration::from_secs_f64((longest * 1.5 + OVERDUE_SLACK.as_secs_f64()) * again));
-    let quiet = history
-        .longest_quiet_seconds
-        .map(|longest| Duration::from_secs_f64((longest * 2.0).max(QUIET_FLOOR.as_secs_f64()) * again));
+    let at_least = |longest: f64| Duration::from_secs_f64((longest * 2.0).max(QUIET_FLOOR.as_secs_f64()) * again);
     let said = |seconds: Option<f64>| seconds.map_or("unmeasured".to_owned(), |seconds| format!("{seconds:.1} s"));
     let from = match history.runs {
         0 => "none: no recorded run of this check ran its command and passed here, so the wait ends only on what \
               was asked for, the step's end, or its time"
             .to_owned(),
         runs => format!(
-            "{runs} recorded runs that passed: the longest took {}, and the longest went {} without output; \
-             overdue past half again the first plus {} s, quiet past twice the second (at least {} s){}",
+            "{runs} recorded runs that passed: the longest took {}, the longest went {} without output, and the \
+             longest went {} between events; overdue past half again the first plus {} s, quiet past twice the \
+             second and eventless past twice the third (each at least {} s){}",
             said(history.longest_seconds),
             said(history.longest_quiet_seconds),
+            said(history.longest_event_gap_seconds),
             OVERDUE_SLACK.as_secs(),
             QUIET_FLOOR.as_secs(),
             match earlier {
@@ -234,23 +264,33 @@ pub fn thresholds(history: &History, earlier: u32) -> (Option<Duration>, Option<
             }
         ),
     };
-    (overdue, quiet, from)
+    Thresholds {
+        overdue: history
+            .longest_seconds
+            .map(|longest| Duration::from_secs_f64((longest * 1.5 + OVERDUE_SLACK.as_secs_f64()) * again)),
+        quiet: history.longest_quiet_seconds.map(at_least),
+        eventless: history.longest_event_gap_seconds.map(at_least),
+        from,
+    }
 }
 
-/// Whether a running step's silence is worth a look now: it has run for `elapsed` and said
-/// nothing for `quiet`.
-pub fn due(history: &History, earlier: u32, elapsed: Option<Duration>, quiet: Option<Duration>) -> Option<Wake> {
-    let (overdue_after, quiet_after, from) = thresholds(history, earlier);
+/// Whether a running step's silence is worth a look now: its command has run too long
+/// (`overdue`), has printed nothing for too long (`quiet`), or prints and has sent no event
+/// for too long (`eventless`).
+pub fn due(history: &History, earlier: u32, now: &Silence) -> Option<Wake> {
+    let after = thresholds(history, earlier);
     let past = |reason: &str, observed: Option<Duration>, threshold: Option<Duration>| match (observed, threshold) {
         (Some(observed), Some(threshold)) if observed > threshold => Some(Wake {
             reason: reason.to_owned(),
             observed_ms: observed.as_millis() as u64,
             threshold_ms: threshold.as_millis() as u64,
-            from: from.clone(),
+            from: after.from.clone(),
         }),
         _ => None,
     };
-    past("overdue", elapsed, overdue_after).or_else(|| past("quiet", quiet, quiet_after))
+    past("overdue", now.elapsed, after.overdue)
+        .or_else(|| past("quiet", now.quiet, after.quiet))
+        .or_else(|| past("eventless", now.eventless, after.eventless))
 }
 
 /// How often a wait reads the step's log.
@@ -508,7 +548,22 @@ fn silence(located: &Located, found: &Read, read_at: &str, normal: &History, ear
         .and_then(|meta| meta.modified())
         .ok()
         .and_then(|changed| SystemTime::now().duration_since(changed).ok());
-    due(normal, earlier, Some(elapsed), quiet)
+    // Since the last thing said among its events, its own start included.
+    let eventless = found
+        .events
+        .iter()
+        .filter_map(|event| millis(&event.at))
+        .max()
+        .map(|last| Duration::from_millis(now.saturating_sub(last).max(0) as u64));
+    due(
+        normal,
+        earlier,
+        &Silence {
+            elapsed: Some(elapsed),
+            quiet,
+            eventless,
+        },
+    )
 }
 
 /// What a reader is told first, before anything it asked for: the check, the run that was
@@ -555,7 +610,7 @@ pub fn sample(asked: &Asked) -> Result<Value, String> {
                 .count() as u32
         })
         .unwrap_or(0);
-    let policy = waits.then(|| thresholds(&normal, earlier).2);
+    let policy = waits.then(|| thresholds(&normal, earlier).from);
     let mut wake: Option<Wake> = None;
     let (located, found, woke) = loop {
         let located = locate(&asked.state, &asked.check, Some(&first.run))?;

@@ -1467,12 +1467,19 @@ What is ordinary is measured, per check, in the state folder a wait reads:
   command is handed the file, so provable times the silences itself while the command runs:
   it looks at the log's size a few times a second, by its metadata, and records the longest
   stretch without growth in the step (`output.quiet_seconds`).
+- *How long its command goes between its events.* Events say when, so the longest stretch
+  from one to the next (or from the command's start to the first, or the last to its end)
+  is read from each run's events, where its command sent any. A command can print all the
+  while and say that nothing has changed: a loop that asks a far side every second and
+  prints what it was told is never quiet, and its last event was minutes ago.
 
 A wait on a running step then ends on silence (`woke`: `silence`) when the command has run
-longer than half again its longest recorded run and five seconds (`overdue`), or has added
-nothing to its log for twice its longest recorded silence, and no less than ten seconds
-(`quiet`). How long it has run is from the step's own `started` event, which says when; how
-long it has said nothing is from the log file's time. These are fixed rules a reader can
+longer than half again its longest recorded run and five seconds (`overdue`), has added
+nothing to its log for twice its longest recorded silence (`quiet`), or has sent no event
+for twice its longest recorded stretch between events (`eventless`), the last two no less
+than ten seconds. How long it has run is from the step's own `started` event; how long it
+has printed nothing is from the log file's time; how long since an event is from the last
+one's own. These are fixed rules a reader can
 check by hand, in place of the expected-cost comparison a longer history would allow
 (the time lost if the step is stuck, times how likely that is now, against the cost of one
 look); that is not built.
