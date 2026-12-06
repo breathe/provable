@@ -303,6 +303,77 @@ in
       lib.hm.dag.entryAfter [ "setupLaunchAgents" ] namedAgents.activation
     );
 
+    # A deployment that replaces a service declares the service to the machine: how it is
+    # stopped, started and asked its health, by its name, for the deployment's own
+    # transition and for a check that borrows it (`<state>/provable-service/<name>.json`).
+    # The agent is provable's to load: the deployment's start installs its property list and
+    # loads it. A property list that changed with no new path to deploy is loaded again
+    # here, once the service has been deployed at all.
+    home.activation.provableServices = lib.hm.dag.entryBetween [ "provableDeploy" ] [ "writeBoundary" ] (
+      lib.concatStrings (
+        lib.mapAttrsToList (
+          name: follow:
+          let
+            service = follow.deploy.service;
+            provable = "${cfg.package}/bin/provable";
+            plist = pkgs.writeText "${service.label}.plist" (
+              lib.generators.toPlist { escape = true; } (service.agent // { Label = service.label; })
+            );
+            place = lib.optionals (service.program != null) [
+              "--program"
+              service.program
+            ];
+            declared = pkgs.writeText "provable-service-${name}.json" (
+              builtins.toJSON {
+                schema = "provable.service.v1";
+                inherit name;
+                inherit (service) label health;
+                stop = [
+                  provable
+                  "service"
+                  "stop"
+                  "launchd"
+                  service.label
+                  "--holding"
+                ]
+                ++ place;
+                start = [
+                  provable
+                  "service"
+                  "restart"
+                  "launchd"
+                  service.label
+                  "--plist"
+                  "${plist}"
+                  "--holding"
+                ]
+                ++ lib.optionals service.running [
+                  "--running"
+                  "--settle"
+                  (toString service.settle)
+                ]
+                ++ place;
+                health_delay = service.healthDelay;
+                health_within = service.healthWithin;
+              }
+            );
+          in
+          ''
+            services="''${XDG_STATE_HOME:-$HOME/.local/state}/provable-service"
+            run mkdir -p "$services"
+            run install -m 444 ${declared} "$services/${name}.json"
+            installed="$HOME/Library/LaunchAgents/${service.label}.plist"
+            if [ -e "$installed" ] && ! cmp -s ${plist} "$installed"; then
+              run ${provable} service restart launchd ${lib.escapeShellArg service.label} --plist ${plist} \
+                ${lib.optionalString service.running "--running --settle ${toString service.settle}"} \
+                ${lib.escapeShellArgs place} >&2 \
+                || echo "provable: the service ${name} is not as declared; see the line above" >&2
+            fi
+          ''
+        ) (lib.filterAttrs (_: follow: follow.deploy.service != null) deployments)
+      )
+    );
+
     # Each switch records what each deployment wants; `provable deploy want` marks it pending
     # when the path or the command changed, and records a newer commit offering the same path
     # without deploying anything.
@@ -363,6 +434,11 @@ in
                   ++ lib.optionals (follow.deploy.approveAuthority != null) [
                     "--approve-authority"
                     follow.deploy.approveAuthority
+                  ]
+                  # The service it replaces is declared to the machine under its name.
+                  ++ lib.optionals (follow.deploy.service != null) [
+                    "--service"
+                    name
                   ]
                 )
               }

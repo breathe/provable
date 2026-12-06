@@ -286,8 +286,12 @@ pub fn restart(launchd: &dyn Launchd, agent: &Agent, hands: &Hands) -> Result<Re
                 ),
             ));
         }
+        // One stop, however much of it was the agent's and however much the copy's.
         if !outside.is_empty() {
-            took.push((Stage::Stop, began.elapsed()));
+            match took.last_mut() {
+                Some((Stage::Stop, long)) => *long += began.elapsed(),
+                _ => took.push((Stage::Stop, began.elapsed())),
+            }
         }
     }
     if stops {
@@ -634,6 +638,19 @@ pub struct Registered {
 
 impl provable_records::Schema for Registered {
     const SCHEMA: &'static str = "provable.service.v1";
+}
+
+impl Registered {
+    /// Stop it, and wait until it is stopped: its declared command. Whoever calls holds its
+    /// turn.
+    pub fn stopped(&self) -> Result<(), String> {
+        commanded(&self.stop)
+    }
+
+    /// Start it, and confirm that it runs: its declared command.
+    pub fn started(&self) -> Result<(), String> {
+        commanded(&self.start)
+    }
 }
 
 /// What this machine declares of the service `name`; none when it declares none.

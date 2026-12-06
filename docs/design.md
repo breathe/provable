@@ -556,7 +556,7 @@ against the same cases; a change to one is a change to the other.
 | [admission.lean](../proofs/admission.lean) | A commit is admitted when every requirement is met (`gate::admits`, over the requirements an admission record lists, a lock that contradicts another among them). A check is met by a pass under its key whose newest run since, if any, did not fail. | An admitted commit meets each requirement. A refusal names a requirement that is not met. Passes and builds that are only added never turn an admission into a refusal; the two records that can are a lock written against the commit and a run of a required check that failed after its pass. With reuse and honest records: each check an admitted commit requires would pass if run now. |
 | [channel.lean](../proofs/channel.lean) | A good offer is taken when what is named is an ancestor of it; otherwise what is named stays. Good is "admitted" for the gate that moves a channel and "signed by a pinned key" for a follower. | Whatever is offered, in any order, by whoever can write the ref: what is named never goes back, and was offered good. A follower that starts with nothing follows only admitted commits, if the pinned key signs only those. |
 | [hold.lean](../proofs/hold.lean) | A token releases a hold when it is live, not revoked, for this deployment, within its kind's limit, signed by a pinned key, and of this id and path (an approval) or of the scope the command judged the plan within, confirmed (a blessing) (`hold::judged`, then the signature). | A release is by a pinned key. A deployment that pins none is never released. An approval is of one id and path. A blessing needs the command's word and a confirmation. A revocation voids everything issued up to its second. Nothing releases past its kind's limit, whatever expiry was signed. |
-| [service.lean](../proofs/service.lean) | Who may change a running service: one holder at a time; whoever holds it stops it through its agent, works while nothing runs, and starts it through its agent. No code follows it yet but the restart itself (`provable service`): it is the protocol a deployment and a check that borrows a service are to follow. | A borrowed service always comes back as it was, however the check ended. A deployment replaces the copy only while nothing runs, and wherever it stops leaves the service stopped or running one whole version, the last that qualified when it is not healthy. At most one instance, as long as only the agent starts it; and what breaks when something else does. The registration stays at the place, and a copy that carries the place's identity takes it. |
+| [service.lean](../proofs/service.lean) | Who may change a running service: one holder at a time; whoever holds it stops it through its agent, works while nothing runs, and starts it through its agent. No code follows it yet but the restart itself (`provable service`): it is the protocol a deployment and a check that borrows a service are to follow. | A borrowed service always comes back as it was, however the check ended. A deployment replaces the copy only while nothing runs, and wherever it stops leaves the service stopped or running one whole version, the last that qualified when it is not healthy. At most one instance, as long as only the agent starts it; and what breaks when something else does. The registration stays at the place, and a copy elsewhere that asks the system about it takes it. |
 
 What these are not. Each is a model: the proofs are of the Lean functions, and the code
 agrees with them as far as its tests show and its reviewers read. They assume what they
@@ -1507,9 +1507,24 @@ anyway:
 This is the protocol `proofs/service.lean` states (a borrow always returns; one holder at
 a time), now followed by code for checks.
 
-Not built: a deployment that declares its services, so that provable restarts them as
-part of deploying and counts "running the expected build" in what it qualifies; a
-module that writes a machine's declaration of a service and generates its agent; the same
+**A deployment that replaces a service says so, and provable does the replacing.** A
+deployment's `service` names the launch agent, the program's place and how its health is
+asked. The module declares that to the machine (what a check borrows by the deployment's
+name), and `provable deploy run` then does the transition itself, as the model states it:
+- It holds the service's turn and stops it. A service that will not stop is not replaced:
+  the command is not called.
+- It calls the deployment's command while nothing runs the program. The command only
+  replaces the copy; it stops and starts nothing.
+- It starts the service through its agent and asks its health. A service that does not
+  come back healthy is a failed deployment, and the path that was deployed before is put
+  back the same way, so that what runs is the version that last did.
+- A command that does not succeed (it failed, is not ready, or holds for approval) leaves
+  the service started again as it was. That costs a stop and a start for a command that
+  only wanted to say "not yet": a deployment whose command often holds should not declare
+  a service until its command can say so before anything is stopped.
+
+Not built: "running the expected build" counted in what a deployment qualifies, beyond
+the health asked at the transition; a service on a system that has systemd; the same
 contract held to a test on a real launchd and a real systemd, which the checks' confinement
 and the machines they run on do not offer yet; and reconciling what is declared with what
 is running, which this is the first half of.

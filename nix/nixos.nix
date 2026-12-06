@@ -215,7 +215,14 @@ in
   };
 
   config = lib.mkIf (cfg.follow != { } || cfg.build != { } || cfg.deployments != { }) {
-    assertions = [ (own.clash cfg.follow cfg.deployments) ];
+    assertions = [
+      (own.clash cfg.follow cfg.deployments)
+    ]
+    # A declared service is a launch agent: not built for systemd units.
+    ++ lib.mapAttrsToList (name: follow: {
+      assertion = follow.deploy.service == null;
+      message = "provable: the deployment ${name} declares a service, which is a launch agent; a deployment's service is for the home-manager module on macOS";
+    }) deployments;
     environment.systemPackages = [
       switch
       want

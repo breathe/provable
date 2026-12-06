@@ -51,6 +51,7 @@
           verifyInterval
           approvedBy
           approveAuthority
+          service
           ;
         channel.commit = deployment.commit;
         qualifiedAuthority = null;

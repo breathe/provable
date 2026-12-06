@@ -7736,6 +7736,7 @@ fn what_a_deployment_qualifies_is_published_signed() {
         qualified_remote: remote.map(|remote| remote.display().to_string()),
         approved_by: vec![],
         approve_authority: None,
+        service: None,
         state: STATE,
     };
     let by_hand = RunOptions {
@@ -7944,6 +7945,7 @@ fn back_locks_the_input_to_the_last_commit_that_qualified() {
         qualified_remote: None,
         approved_by: vec![],
         approve_authority: None,
+        service: None,
         state: STATE,
     };
     let by_hand = RunOptions {
@@ -10526,6 +10528,14 @@ fn real_nix_the_follow_module_evaluates_in_home_manager() {
       provable.deployments.stack = {{
         path = "/nix/store/x-stack"; commit = "abc123"; command = "/bin/apply-stack";
         approvedBy = [ "mldsa65 AAAA" ]; approveAuthority = "approver";
+        # It replaces a program that stays running, which provable then stops and starts.
+        service = {{
+          label = "org.example.stack";
+          program = "/Applications/Stack.app/Contents/MacOS/Stack";
+          agent = {{ ProgramArguments = [ "/Applications/Stack.app/Contents/MacOS/Stack" ]; KeepAlive = true; }};
+          health = [ "/Applications/Stack.app/Contents/MacOS/Stack" "health" ];
+          healthDelay = 3; healthWithin = 20;
+        }};
       }};
       # And builds for one whose gate asks, when it does.
       provable.build.tool = {{ url = "/srv/git/tool"; signedBy = [ "ssh-ed25519 AAAA someone" ]; }};
@@ -10551,6 +10561,7 @@ in {{
   deployArguments = deployAgent.config.ProgramArguments;
   stackArguments = home.config.launchd.agents.provable-deploy-stack.config.ProgramArguments;
   wants = home.config.home.activation.provableDeploy.data;
+  services = home.config.home.activation.provableServices.data;
   stackProgram = builtins.readFile "${{pkgs.lib.findFirst (package: package.name == "provable-deploy-stack") null
     home.config.home.packages}}/bin/provable-deploy-stack";
   activation = home.config.home.activation.provableFollowWatchPaths.before;
@@ -10621,8 +10632,21 @@ in {{
             "deploy want stack --target main --commit abc123 --path /nix/store/x-stack --command /bin/apply-stack"
         ) && wants.contains("--repository /consumer")
             && wants.contains("--approved-by 'mldsa65 AAAA' --approve-authority approver")
+            && wants.contains("--service stack")
             && !wants.contains("--qualified-authority"),
         "{wants}"
+    );
+    // The service it replaces is declared to the machine, by the deployment's name; and its
+    // property list, when it changed and the service was deployed before, is loaded again
+    // by provable's restart, confirmed running.
+    let services = home["services"].as_str().unwrap();
+    assert!(
+        services.contains("provable-service-stack.json")
+            && services.contains("/provable-service\"")
+            && services.contains("service restart launchd org.example.stack --plist")
+            && services.contains("--running --settle 2")
+            && services.contains("--program /Applications/Stack.app/Contents/MacOS/Stack"),
+        "{services}"
     );
     let stack = home["stackProgram"].as_str().unwrap();
     assert!(
@@ -10673,6 +10697,7 @@ fn the_agent_waits_between_attempts_but_not_for_a_new_want() {
         qualified_remote: None,
         approved_by: vec![],
         approve_authority: None,
+        service: None,
         state: STATE,
     };
     let agent = RunOptions {
@@ -10786,6 +10811,7 @@ fn a_deployed_path_is_qualified_by_its_verify_command() {
         qualified_remote: None,
         approved_by: vec![],
         approve_authority: None,
+        service: None,
         state: STATE,
     };
     let by_hand = RunOptions {
@@ -10960,6 +10986,7 @@ fn a_deployment_converges_records_changes_and_waits_for_a_commit() {
         qualified_remote: None,
         approved_by: vec![],
         approve_authority: None,
+        service: None,
         state: crate::deploy::STATE,
     };
     let by_hand = RunOptions {
@@ -12190,6 +12217,7 @@ fn a_held_deployment_waits_for_an_approval_a_pinned_key_signed() {
         qualified_remote: None,
         approved_by: vec![key.into()],
         approve_authority: Some("approver".into()),
+        service: None,
         state: crate::deploy::STATE,
     };
     let wanted = wanting("/nix/store/one", &pinned, &routes);
@@ -12488,6 +12516,7 @@ fn the_holds_decision_is_a_function_of_the_records() {
         qualified_remote: None,
         approved_by: vec![],
         approve_authority: None,
+        service: None,
         state: crate::deploy::STATE,
     };
     let held = Held {
@@ -13669,6 +13698,154 @@ fn a_check_borrows_a_service_and_it_is_given_back_whatever_happens() {
     // Borrowed some other way: refused.
     let record = ran(borrowing(&passes, &name, "paused"));
     assert_eq!(record.cause.as_ref().unwrap().code, "borrows_refused");
+    let _ = fs::remove_file(&declared);
+    let _ = fs::remove_file(folder.join(format!("{name}.lock")));
+}
+
+/// A deployment that names a service of the machine replaces it as a running service must
+/// be replaced: stopped while the command runs, started after it, and asked its health, by
+/// provable. One that does not come back healthy is a failure and goes back to the version
+/// that was deployed before; a command that does not succeed leaves the service running as
+/// it was; and a service that will not stop is not replaced at all.
+#[test]
+fn a_deployment_replaces_a_service_while_it_is_stopped_and_goes_back_when_it_is_not_healthy() {
+    use crate::deploy::{Deployment, Outcome, Ran, RunOptions, STATE, run, want};
+    let home = tempfile::tempdir().unwrap();
+    let root = home.path().join("state/provable-deploy");
+    let work = tempfile::tempdir().unwrap();
+    let log = work.path().join("log");
+    let current = work.path().join("current");
+    let says = |word: &str| acts(work.path(), word, &[&format!("append {} {word}", log.display())]);
+    let (stop, start) = (says("stop"), says("start"));
+    let stuck = acts(work.path(), "stuck", &["fail 1 it will not stop"]);
+    // Installing a path makes it the current one, but for one path, whose install fails.
+    // Only the first version is healthy.
+    let install = acts(
+        work.path(),
+        "install",
+        &[
+            &format!("append {} install $1", log.display()),
+            "is $1 /nix/store/three && fail 3 no such release || say installing",
+            &format!("write {} $1", current.display()),
+        ],
+    );
+    let health = acts(
+        work.path(),
+        "health",
+        &[
+            &format!("append {} health", log.display()),
+            &format!("file {} holds /nix/store/one", current.display()),
+        ],
+    );
+    let name = format!("provable-test-deploy-{}", std::process::id());
+    let folder = crate::service::folder().unwrap();
+    fs::create_dir_all(&folder).unwrap();
+    let declared = folder.join(format!("{name}.json"));
+    let declare = |stop: &str| {
+        fs::write(
+            &declared,
+            serde_json::json!({
+                "schema": "provable.service.v1",
+                "name": name,
+                "label": name,
+                "stop": [stop],
+                "start": [start],
+                "health": [health],
+            })
+            .to_string(),
+        )
+        .unwrap();
+    };
+    declare(&stop);
+    let wanting = |path: &str, service: &str| Deployment {
+        name: "app".into(),
+        repository: None,
+        target: "main".into(),
+        commit: "c0ffee".into(),
+        path: path.into(),
+        command: install.clone(),
+        log: None,
+        timeout: None,
+        retry_interval: None,
+        verify: None,
+        qualified_authority: None,
+        routes: None,
+        qualified_remote: None,
+        approved_by: vec![],
+        approve_authority: None,
+        service: Some(service.into()),
+        state: STATE,
+    };
+    let by_hand = RunOptions {
+        agent: false,
+        force: false,
+    };
+    let deploy = |path: &str, service: &str| {
+        want(&root, &wanting(path, service)).unwrap();
+        match run(&root, "app", &by_hand).unwrap() {
+            Ran::Attempted { outcome, output, .. } => (outcome, output),
+            other => panic!("{other:?}"),
+        }
+    };
+    let said = || {
+        let said = fs::read_to_string(&log).unwrap_or_default();
+        let _ = fs::remove_file(&log);
+        said.lines().map(str::to_owned).collect::<Vec<_>>()
+    };
+
+    // Stopped, installed, started, asked its health: in that order, and healthy.
+    let (outcome, output) = deploy("/nix/store/one", &name);
+    assert_eq!(outcome, Outcome::Deployed, "{output}");
+    assert_eq!(said(), ["stop", "install /nix/store/one", "start", "health"]);
+    assert!(output.contains("runs the new version, and is healthy"), "{output}");
+
+    // A version that does not come back healthy: a failure, and the one deployed before is
+    // put back the same way, which is healthy.
+    let (outcome, output) = deploy("/nix/store/two", &name);
+    assert_eq!(outcome, Outcome::Failed, "{output}");
+    assert_eq!(
+        said(),
+        [
+            "stop",
+            "install /nix/store/two",
+            "start",
+            "health",
+            "stop",
+            "install /nix/store/one",
+            "start",
+            "health"
+        ]
+    );
+    assert!(
+        output.contains("did not come back healthy on the new version")
+            && output.contains("it went back to /nix/store/one, which is healthy"),
+        "{output}"
+    );
+    assert_eq!(fs::read_to_string(&current).unwrap().trim(), "/nix/store/one");
+
+    // A command that does not succeed: the service runs again as it was.
+    let (outcome, output) = deploy("/nix/store/three", &name);
+    assert_eq!(outcome, Outcome::Failed, "{output}");
+    assert_eq!(said(), ["stop", "install /nix/store/three", "start", "health"]);
+    assert!(
+        output.contains("no such release") && output.contains("runs again as it was"),
+        "{output}"
+    );
+
+    // A service that will not stop is not replaced: the command is not called.
+    declare(&stuck);
+    let (outcome, output) = deploy("/nix/store/four", &name);
+    assert_eq!(outcome, Outcome::Failed, "{output}");
+    assert!(said().is_empty());
+    assert!(
+        output.contains("could not be stopped, so nothing was replaced"),
+        "{output}"
+    );
+
+    // And a machine that declares no such service says so.
+    let (outcome, output) = deploy("/nix/store/five", "no-such-service-here");
+    assert_eq!(outcome, Outcome::Failed, "{output}");
+    assert!(output.contains("declares no service"), "{output}");
     let _ = fs::remove_file(&declared);
     let _ = fs::remove_file(folder.join(format!("{name}.lock")));
 }

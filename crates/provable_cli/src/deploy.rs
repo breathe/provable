@@ -100,6 +100,11 @@ pub struct Deployment {
     /// The authority whose key signs an approval made on this machine, as its routes have it.
     #[serde(default)]
     pub approve_authority: Option<String>,
+    /// The service of the machine this deployment replaces, by the name the machine declares
+    /// it under: it is stopped while the command runs, started after it, and asked its
+    /// health, by provable (see `service`).
+    #[serde(default)]
+    pub service: Option<String>,
     /// The version of the state folder's files (`STATE`). A folder a newer provable wrote is
     /// refused, never misread.
     #[serde(default = "first_state")]
@@ -427,7 +432,12 @@ pub fn run(root: &Path, name: &str, options: &RunOptions) -> Result<Ran, String>
         output,
         places,
         places_cut,
-    } = call(&dir, &wanted.command, &wanted, REPORT_VARIABLE, approved.as_deref());
+    } = replace(
+        &dir,
+        &wanted,
+        approved.as_deref(),
+        deployed.as_ref().map(|deployed| deployed.path.as_str()),
+    );
     let mut output = output;
     let mut outcome = if stopped.is_some() {
         Outcome::Failed
@@ -636,6 +646,102 @@ fn call(dir: &Path, command: &str, wanted: &Deployment, report_variable: &str, a
         places,
         places_cut,
     }
+}
+
+/// Call the deploy command, and for a deployment that names a service of the machine, do
+/// what replacing a running service takes around it, as `proofs/service.lean` states it:
+/// hold the service's turn; stop it; run the command while nothing runs; start it; ask its
+/// health. What the command says is its own; what provable did around it is said after, in
+/// lines that begin `provable:`.
+///
+/// - The service will not stop: the command is not called, and nothing was changed.
+/// - The command does not succeed (it failed, is not ready yet, or holds): the service is
+///   started again as it was. An install replaces the copy whole or not at all.
+/// - The command succeeds and the service does not come back healthy: that is a failure,
+///   and the path that was deployed before is put back the same way, so that what runs is
+///   the version that last did.
+fn replace(dir: &Path, wanted: &Deployment, approved: Option<&str>, before: Option<&str>) -> Called {
+    let Some(name) = &wanted.service else {
+        return call(dir, &wanted.command, wanted, REPORT_VARIABLE, approved);
+    };
+    // What provable itself has to say, as a command that failed would say it.
+    let refused = |why: String| Called {
+        started: SystemTime::now(),
+        finished: SystemTime::now(),
+        exit: Some(1),
+        stopped: None,
+        output: format!("provable: {why}\n"),
+        places: None,
+        places_cut: false,
+    };
+    let service = match crate::service::registered(name) {
+        Ok(Some(service)) => service,
+        Ok(None) => {
+            return refused(format!(
+                "this machine declares no service {name:?}, which the deployment replaces"
+            ));
+        }
+        Err(why) => return refused(why),
+    };
+    let _turn = match crate::service::locked(&service.label) {
+        Ok(turn) => turn,
+        Err(why) => return refused(why),
+    };
+    if let Err(why) = service.stopped() {
+        return refused(format!(
+            "the service {name} could not be stopped, so nothing was replaced: {why}"
+        ));
+    }
+    let mut called = call(dir, &wanted.command, wanted, REPORT_VARIABLE, approved);
+    let say = |called: &mut Called, line: String| called.output.push_str(&format!("provable: {line}\n"));
+    // Started and asked its health: what is wrong with it, when something is.
+    let back_up =
+        |service: &crate::service::Registered| service.started().and_then(|()| crate::service::healthy(service, true));
+    if called.exit != Some(0) || called.stopped.is_some() {
+        // Nothing was replaced: it runs again as it was.
+        match back_up(&service) {
+            Ok(()) => say(&mut called, format!("the service {name} runs again as it was")),
+            Err(why) => say(
+                &mut called,
+                format!("the service {name} did not come back as it was: {why}"),
+            ),
+        }
+        return called;
+    }
+    let Err(unhealthy) = back_up(&service) else {
+        say(
+            &mut called,
+            format!("the service {name} runs the new version, and is healthy"),
+        );
+        return called;
+    };
+    called.exit = Some(1);
+    say(
+        &mut called,
+        format!("the service {name} did not come back healthy on the new version: {unhealthy}"),
+    );
+    // Back to what was deployed before, the same way.
+    match before.filter(|before| *before != wanted.path) {
+        None => say(&mut called, "nothing was deployed before to go back to".to_owned()),
+        Some(before) => {
+            let previous = Deployment {
+                path: before.to_owned(),
+                ..wanted.clone()
+            };
+            let went = service.stopped().and_then(|()| {
+                let again = call(dir, &previous.command, &previous, REPORT_VARIABLE, None);
+                match again.exit {
+                    Some(0) => back_up(&service),
+                    status => Err(format!("the command for {before} ended with {status:?}")),
+                }
+            });
+            match went {
+                Ok(()) => say(&mut called, format!("it went back to {before}, which is healthy")),
+                Err(why) => say(&mut called, format!("it could not go back to {before}: {why}")),
+            }
+        }
+    }
+    called
 }
 
 /// The variable naming the file a verify command may write its per-place report to.

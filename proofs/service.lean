@@ -177,8 +177,9 @@ health. One that does not end healthy goes back to the version that last did. -/
 def Service.deployed (service : Service Version) (version : Version) : Fails → Service Version
   -- It would not stop: nothing was changed.
   | .stop => service.released
-  -- The install did not succeed: left stopped, the copy as it was.
-  | .swap => service.stopped.released
+  -- The install did not succeed: started again as it was. An install replaces the copy
+  -- whole or not at all, which is taken from the install and not proved here.
+  | .swap => service.stopped.started.released
   -- The new copy is there and did not start: left stopped.
   | .start => { service.stopped with installed := version }.released
   -- It started and is not healthy: back to the version that last was.
@@ -288,12 +289,14 @@ theorem an_instance_the_agent_did_not_start_is_not_restarted (service : Service 
     service.opened.stopped.started.instances = [.other] ∧ ¬ service.opened.stopped.started.healthy := by
   simp [Service.opened, Service.stopped, Service.started, Service.healthy, none]
 
-/-! The registration stays at the place, as long as no copy carries the place's identity. -/
+/-! The registration stays at the place, as long as only the copy at the place asks the
+system about it. -/
 
-/-- A copy of the program is launched, as a test does: with the place's identity or with
-one of its own. The system's registration follows a copy that carries the place's. -/
-def Service.copy_launched (service : Service Version) (carries_the_identity : Bool) : Service Version :=
-  if carries_the_identity then { service with registration := .copy } else service
+/-- A copy of the program runs somewhere else, as a test's does. What moves the system's
+registration is not that it runs but that it asks the system about the registration (to
+read its status is enough): the system then takes the copy that asked for the owner. -/
+def Service.copy_ran (service : Service Version) (asks_about_the_registration : Bool) : Service Version :=
+  if asks_about_the_registration then { service with registration := .copy } else service
 
 /-- No change under the protocol moves the registration. -/
 theorem registrations_stay_at_the_place (service : Service Version) (change : Change Version) :
@@ -313,15 +316,15 @@ theorem registrations_stay_at_the_place (service : Service Version) (change : Ch
       simp only [Option.map_some, Service.returned, Service.released, Service.started]
       split <;> rfl
 
-/-- Nor does launching a copy that has an identity of its own. -/
-theorem a_copy_with_its_own_identity_moves_nothing (service : Service Version) :
-    (service.copy_launched false).registration = service.registration := rfl
+/-- Nor does a copy that runs and does not ask, though it carries the same identity. -/
+theorem a_copy_that_does_not_ask_moves_nothing (service : Service Version) :
+    (service.copy_ran false).registration = service.registration := rfl
 
-/-- A copy that carries the place's identity moves it: the registration then names the
-copy, and the service is not healthy, whatever runs. When the copy is deleted, what was
-registered points at nothing. This is why a test's copy has an identity of its own. -/
-theorem a_copy_with_the_places_identity_takes_the_registration (service : Service Version) :
-    (service.copy_launched true).registration = .copy ∧ ¬ (service.copy_launched true).healthy := by
-  simp [Service.copy_launched, Service.healthy]
+/-- A copy that asks takes it: the registration then names the copy, and the service is
+not healthy, whatever runs. When the copy is deleted, what was registered points at
+nothing. This is why only the copy at the place may ask. -/
+theorem a_copy_that_asks_takes_the_registration (service : Service Version) :
+    (service.copy_ran true).registration = .copy ∧ ¬ (service.copy_ran true).healthy := by
+  simp [Service.copy_ran, Service.healthy]
 
 end Provable

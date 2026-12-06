@@ -32,6 +32,54 @@
     default = [ ];
     description = "The public keys that may approve what `command` holds (it exits 77 and names what it would do), each as `mldsa65 <base64>`. A held deployment is not acted on until one of them signed an approval of exactly that (`provable-deploy-<name> approve --id ID`), or a blessing of the scope the command judged it within, which someone then confirmed. With none, nothing can authorize a hold.";
   };
+  service = lib.mkOption {
+    default = null;
+    description = "The long-lived program this deployment replaces, when it is one: provable then stops it through its agent before `command` runs, starts it after, and asks its health, and puts back the path deployed before when it does not come back healthy. A check may borrow it by the deployment's name (`borrows`). A launch agent, so for the home-manager module on macOS.";
+    type = lib.types.nullOr (
+      lib.types.submodule {
+        options = {
+          label = lib.mkOption {
+            type = lib.types.str;
+            description = "The launch agent's label, which is also what the service's turn is named for.";
+          };
+          agent = lib.mkOption {
+            type = lib.types.attrs;
+            description = "The launch agent's configuration, as launchd reads it (`ProgramArguments`, `KeepAlive`, `AssociatedBundleIdentifiers` and the rest); `Label` is `label`. The agent is the only thing that starts the program.";
+          };
+          program = lib.mkOption {
+            type = lib.types.nullOr lib.types.str;
+            default = null;
+            description = "The program the agent runs, by its place. With it, a stop also ends a copy of it that something else opened, and a start is not confirmed while one runs beside the agent's.";
+          };
+          running = lib.mkOption {
+            type = lib.types.bool;
+            default = true;
+            description = "Whether the program stays running once started; `false` for one that is started when something asks.";
+          };
+          settle = lib.mkOption {
+            type = lib.types.ints.positive;
+            default = 2;
+            description = "Seconds after it starts that it must still be running as the process it started as.";
+          };
+          health = lib.mkOption {
+            type = lib.types.listOf lib.types.str;
+            default = [ ];
+            description = "A command that says whether the service is healthy: status 0 when it is. Asked after every deployment and before and after every check that borrows the service. Empty: not asked.";
+          };
+          healthDelay = lib.mkOption {
+            type = lib.types.ints.unsigned;
+            default = 0;
+            description = "Seconds after a start before health is first asked.";
+          };
+          healthWithin = lib.mkOption {
+            type = lib.types.ints.unsigned;
+            default = 0;
+            description = "For how many seconds health is asked again, once a second, before the service is not healthy.";
+          };
+        };
+      }
+    );
+  };
   approveAuthority = lib.mkOption {
     type = lib.types.nullOr lib.types.str;
     default = null;
