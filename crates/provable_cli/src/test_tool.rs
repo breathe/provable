@@ -19,7 +19,7 @@
 //!
 //! In a step's words, `$NAME` or `${NAME}` is a name a step set (`take`, `parent`, `each`),
 //! else the variable of that name, and `$0`, `$1`, … the program and its arguments; one
-//! that is not set is empty. On a line, `A && B` does B when A held and `A || B` does B
+//! that is not set is empty; `$NOW_MS` is the time, in milliseconds since 1970. On a line, `A && B` does B when A held and `A || B` does B
 //! when A did not.
 //!
 //! | Step | What it does |
@@ -47,6 +47,8 @@
 //! | `reach tcp HOST:PORT` / `reach unix PATH` | Holds when a connection is made. |
 //! | `signal PID` | Asks that process to end. |
 //! | `sleep SECONDS` | Waits. |
+//! | `await FILE` | Waits until there is such a file or folder, for 30 seconds at most. |
+//! | `await-input` | Waits until its standard input ends. |
 //! | `event KIND [NAME=TEXT \| NAME:=JSON] ...` | Sends an event of that kind on the channel it was given, as a check's command does; holds when it was sent. |
 //! | `leave SECONDS` | Starts this program again to wait that long, does not wait for it, and says `pid N`. |
 
@@ -89,6 +91,11 @@ impl Told {
                 out.push_str(self.arguments.get(position).map(String::as_str).unwrap_or_default());
             } else if let Some(set) = self.names.get(name) {
                 out.push_str(set);
+            } else if name == "NOW_MS" {
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |since| since.as_millis());
+                out.push_str(&now.to_string());
             } else {
                 out.push_str(&std::env::var(name).unwrap_or_default());
             }
@@ -239,6 +246,18 @@ impl Told {
                     .map_err(|e| format!("process {}: {e}", word(1)))?
             }
             Some("sleep") => std::thread::sleep(seconds(&word(1))?),
+            Some("await") => {
+                let began = std::time::Instant::now();
+                while !Path::new(&word(1)).exists() {
+                    if began.elapsed() > Duration::from_secs(30) {
+                        return Err(format!("{} was not there after 30 s", word(1)));
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+            }
+            Some("await-input") => {
+                std::io::copy(&mut std::io::stdin(), &mut std::io::sink()).map_err(|error| error.to_string())?;
+            }
             Some("event") => {
                 let event = provable_events::from_words(&word(1), words.get(2..).unwrap_or_default())?;
                 let channel = provable_events::Channel::given().ok_or("no event channel was given")?;

@@ -1767,7 +1767,7 @@ mod runs {
 
 /// Milliseconds since 1970 of a timestamp as provable writes them
 /// (`YYYY-MM-DDTHH:MM:SS.mmmZ`); none for anything else.
-fn millis(at: &str) -> Option<i64> {
+pub(crate) fn millis(at: &str) -> Option<i64> {
     let b = at.as_bytes();
     if b.len() != 24 || b[4] != b'-' || b[10] != b'T' || b[19] != b'.' || b[23] != b'Z' {
         return None;

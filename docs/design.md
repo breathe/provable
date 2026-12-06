@@ -892,7 +892,7 @@ in the records a commit's evidence is read from, that one was read.
   reads, run by its harness on each tool result, and how a session's findings are tied to
   a commit.
 
-### An observer of what a step's processes do (a design; nothing of it is built)
+### An observer of what a step's processes do (provable's side built, against a scripted observer; no real observer yet)
 
 Markers say what flowed. What was read and never printed needs something that watches the
 kernel, which takes a privilege, code for one system, and a process that outlives a step.
@@ -902,10 +902,20 @@ None of that is provable's. So provable asks, and something else answers.
   started and ended): which files they opened, to read or to write, which programs they
   started, between the step's start and its end. And of the answer itself: who observed,
   at which version, over which window, and whether anything was lost.
-- **Who answers.** Any program a machine declares as its observer, started beside the
-  step with the step's first process, writing one event to a line (`exec`, `fork`,
-  `exit`, `open` with the path and whether to read or write) and a last line that says
-  the window, the version and what was lost. Provable names no such program. On macOS one
+- **Who answers.** Any program named to a run as its observer (`check --observer`),
+  started once before any step and told which process to follow the descendants of: the
+  provable that runs the checks. It writes one event to a line as things happen (`fork`,
+  `exec`, `exit`, `open` with the path and whether to read or write, an open that failed
+  said as that) and says first what it is, its version and which kinds it covers, so that
+  a kind it does not write is not read as a thing that did not happen. The reference has
+  the words. Provable names no such program.
+- **How long it watches.** As long as the run holds its lease, which is a pipe: when the
+  run ends, or the provable that started it dies, the pipe closes and the observer stops.
+  No length is agreed beforehand, and nothing is left watching by a run that is gone. It
+  writes as things happen, so whoever reads is woken by the next event, not by a timer:
+  a step is read once the observer has written something later than the step's end, and
+  is said to be `behind` when two seconds pass without that.
+- **What exists of one.** On macOS one
   exists in part: a monitor's root helper reads the kernel's trace buffer, the mechanism
   the system's own file-activity tools use, which works with system protection on and
   needs no entitlement. What it has today sums bytes by file for at most thirty seconds
@@ -917,17 +927,22 @@ None of that is provable's. So provable asks, and something else answers.
   of a busy machine is three to ten hundredths of a processor while it runs, and the
   kernel cannot filter by process. So it is not always on: it is for a run of a check
   again, asked for, where nothing waits on the result.
-- **What a step then says.** That it was observed, by what, how completely, and which
-  opened files are in none of: its inputs, its scratch and kept folders, the store paths
-  its key names, and a short list of the system's own. Those are findings, as a marker
-  is: recorded with the step and the pass, deciding nothing unless a target asks. A step
-  that was not observed says so, and a pass is true of its key either way.
-- **What has to be settled first.** Whether a trace as long as a step is acceptable on
-  the machine it runs on (the helper bounds every trace to thirty seconds on purpose),
-  with what ends it if the observer dies; and a measurement of the narrower reading
-  (opens and process starts only), which should cost much less and has not been taken.
-  On Linux nothing exists yet: the same events are there to be had, by a helper with the
-  privilege, and that is a second program to the same line format.
+- **What a step then says.** That it was observed, by what, covering which kinds, and
+  how completely (events lost, the observer behind, lines unread); how many processes
+  descended from its command and how many files they opened; and of those the ones
+  outside its scratch folder, the cache folder, the store and the devices, counted by
+  folder and listed by path, one looked for and not there among them: make that file and
+  what the step does may change, as with one it read. Those are findings, as a marker is:
+  recorded with the step, deciding nothing unless a target asks. A step that was not
+  observed says why, and a pass is true of its key either way.
+- **Not built.** A real observer: on macOS the monitor's helper has to keep events where
+  it now sums them, follow a tree, and hold a trace for as long as its lease, which its
+  owner has agreed to; and the narrower reading (opens and process starts only) has to be
+  measured, since that decides how often a run can be observed. On Linux nothing exists
+  yet: a second program to the same lines. On provable's side: the store narrowed to the
+  closure a check's key names, a list of the system's own files that are not findings,
+  the finding carried in the pass, a recheck that asks for an observer by itself, and the
+  machine-wide lock that one trace buffer calls for.
 
 ### What confines a check, by system
 
@@ -2393,6 +2408,7 @@ it is itself recorded.
 |---|---|---|
 | Evidence | step records, verdicts | Kept. A verdict that a lock or a pin depends on is never removed. Optional pruning by age. |
 | Logs | `logs/*.log` | Kept for N days or within a size budget. |
+| An observer's events | `runs/<run>/observed.jsonl` | The run's, for the run: each step records its part, and the file is removed when the run ends if it is over 1 MiB. |
 | A builder's checkout | `~/.local/state/provable-build/<name>.checkout` | One for each repository a machine builds for, made for a build and removed when it ends; the build's records beside it are evidence, and what it built is the binary cache's and Nix's to keep. |
 | Scratch | a check's scratch folder | Removed on a pass, with its run's folder. On a failure, kept until that check's next step, or 7 days when it never runs again: one per check. `provable run` keeps one per check the same way. |
 | Caches | a check's kept target folder and source tree (see Kept trees and caches), a Cargo registry | An explicit cache: slots unused for 7 days removed, a slot over its limit emptied, and the whole held to a budget relative to free space. Never part of a key, so it cannot change a result. |

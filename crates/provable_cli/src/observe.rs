@@ -1,0 +1,472 @@
+//! An observer of what a run's processes do: a program of the machine's that watches the
+//! kernel, which provable starts beside a run and reads from.
+//!
+//! Provable cannot see what a command reads. A program with the privilege can, and what it
+//! takes (a privilege, code for one system, a process that outlives a step) is not
+//! provable's to hold. So `provable check --observer PROGRAM` starts that program once for
+//! the run and reads what it writes. Provable names no such program; this is all it asks
+//! of one:
+//!
+//! - It is started as `PROGRAM --root PID --out FILE`, with a pipe on its standard input.
+//!   `PID` is the provable that runs the checks. It follows every process descended from
+//!   that one from the moment it is ready. The pipe is its lease: when it closes, because
+//!   the run ended or provable died, it stops watching, writes its last line and exits.
+//!   Nothing is left watching by a run that is gone, and no length is agreed beforehand.
+//! - It appends one JSON object to a line of `FILE`, as things happen, and does not hold
+//!   one back for long: a reader of the file is woken by the next event.
+//!   - first, `{"kind":"observer","name":…,"version":…,"ready":true}`, or `"ready":false`
+//!     with `"why"` and then nothing more, where it cannot watch (the kernel has one trace
+//!     buffer, and another tool may hold it);
+//!   - `{"kind":"fork","at_ms":…,"pid":…,"ppid":…}` for every new process, however it was
+//!     made, and `{"kind":"exec",…,"pid":…,"path":…}`, `{"kind":"exit",…,"pid":…}`;
+//!   - `{"kind":"open","at_ms":…,"pid":…,"path":…,"mode":"r"|"w"|"rw"}` for every open that
+//!     succeeded, with the file's whole path;
+//!   - `{"kind":"lost","at_ms":…}` when the kernel says events were dropped;
+//!   - last, `{"kind":"observed","from_ms":…,"to_ms":…,"events":…}`.
+//!
+//!   `at_ms` is milliseconds since 1970.
+//!
+//! A step's part of it is the opens of the processes that descend from what provable
+//! started while the step's command ran. Of those, the files outside the step's own
+//! folders, the Nix store and the devices are what the step record lists: by the folder
+//! they are in, and by path. That is a finding, as marked data is: recorded, and deciding
+//! nothing.
+
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::time::{Duration, Instant};
+
+/// How long an observer has to say it is ready.
+const READY: Duration = Duration::from_secs(10);
+/// How long a step waits for the observer to have written up to the step's end.
+const CATCH_UP: Duration = Duration::from_secs(2);
+/// How long an observer has to write its last line and exit once its lease closes.
+const LAST: Duration = Duration::from_secs(5);
+const POLL: Duration = Duration::from_millis(20);
+/// The largest an observer's file is kept past its run: 1 MiB.
+pub const KEPT_BYTES: u64 = 1 << 20;
+/// The most paths one step's record lists.
+pub const PATH_LIMIT: usize = 200;
+
+fn yes() -> bool {
+    true
+}
+
+/// One line an observer writes.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub(crate) enum Line {
+    Observer {
+        #[serde(default)]
+        name: String,
+        #[serde(default)]
+        version: String,
+        ready: bool,
+        #[serde(default)]
+        why: Option<String>,
+        /// The kinds of event it writes: what it does not cover it does not see.
+        #[serde(default)]
+        covers: Vec<String>,
+    },
+    Fork {
+        at_ms: i64,
+        pid: i64,
+        ppid: i64,
+    },
+    Exec {},
+    Exit {},
+    Open {
+        at_ms: i64,
+        pid: i64,
+        path: String,
+        #[serde(default)]
+        mode: String,
+        /// False for an open that failed (the file was looked for and not opened).
+        #[serde(default = "yes")]
+        ok: bool,
+        /// False when the observer could not make the path whole.
+        #[serde(default = "yes")]
+        resolved: bool,
+    },
+    Lost {
+        at_ms: i64,
+    },
+    Observed {},
+}
+
+/// What a step record says of what was observed of it (`output.observed`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct Observed {
+    /// The observer, as it named itself, its version, and the kinds of event it said it
+    /// writes: a kind it does not cover is not seen, and its absence here says nothing.
+    pub observer: String,
+    pub version: String,
+    pub covers: Vec<String>,
+    /// How many processes descended from the step's command, and how many files they
+    /// opened in all.
+    pub processes: usize,
+    pub opens: usize,
+    /// Of those, the opens of files outside the step's own folders, the Nix store and the
+    /// devices: how many by the folder the file is in (its first two parts), and each path
+    /// once with how it was opened (`r`, `w`, and `-` for one looked for and not opened),
+    /// in order of path, up to a limit.
+    pub outside: BTreeMap<String, usize>,
+    pub paths: Vec<(String, String)>,
+    /// How many opens were of a path the observer could not make whole.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub unresolved: usize,
+    /// How many paths more there were than are listed.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub more: usize,
+    /// Whether the kernel dropped events while the step's command ran: what is listed is
+    /// then not all there was.
+    pub lost: bool,
+    /// Whether the observer had not written up to the step's end when the step was read:
+    /// the same, for another reason.
+    pub behind: bool,
+    /// Lines of the observer's that could not be read.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub unread: usize,
+}
+
+fn is_zero(count: &usize) -> bool {
+    *count == 0
+}
+
+/// An observer started for a run.
+pub struct Observer {
+    child: Child,
+    lease: Option<ChildStdin>,
+    out: PathBuf,
+    pub name: String,
+    pub version: String,
+    pub covers: Vec<String>,
+    /// How long it took to say it was ready: a part of the run with a measured length.
+    pub ready_seconds: f64,
+}
+
+impl Observer {
+    /// Start `program` to watch this process's descendants, writing to
+    /// `<run_dir>/observed.jsonl`, and wait for it to say it is ready. The error is why the
+    /// run is not observed; the run goes on without.
+    pub fn start(program: &Path, run_dir: &Path) -> Result<Observer, String> {
+        let out = run_dir.join("observed.jsonl");
+        fs::write(&out, "").map_err(|error| format!("{}: {error}", out.display()))?;
+        let began = Instant::now();
+        let mut child = Command::new(program)
+            .arg("--root")
+            .arg(std::process::id().to_string())
+            .arg("--out")
+            .arg(&out)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|error| format!("{} could not be started: {error}", program.display()))?;
+        let lease = child.stdin.take();
+        let said = loop {
+            let first = fs::read_to_string(&out).unwrap_or_default();
+            if let Some(line) = first.lines().next().filter(|_| first.contains('\n')) {
+                break serde_json::from_str::<Line>(line)
+                    .map_err(|error| format!("its first line is not one: {error}"));
+            }
+            if let Ok(Some(status)) = child.try_wait() {
+                break Err(format!("it ended ({status}) before it said it was ready"));
+            }
+            if began.elapsed() > READY {
+                break Err(format!("it had not said it was ready after {} s", READY.as_secs()));
+            }
+            std::thread::sleep(POLL);
+        };
+        let stop = |mut child: Child, lease: Option<ChildStdin>, why: String| {
+            drop(lease);
+            let _ = child.kill();
+            let _ = child.wait();
+            Err(why)
+        };
+        match said {
+            Ok(Line::Observer {
+                name,
+                version,
+                ready: true,
+                covers,
+                ..
+            }) => Ok(Observer {
+                child,
+                lease,
+                out,
+                name,
+                version,
+                covers,
+                ready_seconds: began.elapsed().as_secs_f64(),
+            }),
+            Ok(Line::Observer { why, .. }) => stop(
+                child,
+                lease,
+                format!(
+                    "it cannot watch: {}",
+                    why.unwrap_or_else(|| "it did not say why".into())
+                ),
+            ),
+            Ok(_) => stop(child, lease, "its first line does not say what it is".into()),
+            Err(why) => stop(child, lease, why),
+        }
+    }
+
+    /// What was observed of the step whose command ran from `started_ms` to `ended_ms`:
+    /// the opens of every process descended from one this process started in that time,
+    /// with those under none of `own` (the step's folders, the store) listed.
+    pub fn step(&self, started_ms: i64, ended_ms: i64, own: &[PathBuf]) -> Observed {
+        // The observer writes as things happen, a little behind: the step is read once it
+        // has written something later than the step's end, or has had long enough to.
+        let began = Instant::now();
+        let (lines, behind) = loop {
+            let lines = read(&self.out);
+            let reached = lines.iter().any(|line| match line {
+                Ok(Line::Fork { at_ms, .. } | Line::Open { at_ms, .. } | Line::Lost { at_ms }) => *at_ms > ended_ms,
+                Ok(Line::Observed {}) => true,
+                _ => false,
+            });
+            if reached || began.elapsed() > CATCH_UP {
+                break (lines, !reached);
+            }
+            std::thread::sleep(POLL);
+        };
+        let mut observed = attribute(&lines, i64::from(std::process::id()), started_ms, ended_ms, own);
+        observed.observer = self.name.clone();
+        observed.version = self.version.clone();
+        observed.covers = self.covers.clone();
+        observed.behind = behind;
+        observed
+    }
+
+    /// Close the lease and wait for the observer to write its last line and exit; whether
+    /// it did.
+    pub fn end(mut self) -> bool {
+        drop(self.lease.take());
+        let began = Instant::now();
+        loop {
+            match self.child.try_wait() {
+                Ok(Some(_)) => break,
+                _ if began.elapsed() > LAST => {
+                    let _ = self.child.kill();
+                    let _ = self.child.wait();
+                    break;
+                }
+                _ => std::thread::sleep(POLL),
+            }
+        }
+        let said_its_last = matches!(read(&self.out).last(), Some(Ok(Line::Observed {})));
+        // Each step holds its part. Every event of a run can be large, and is the run's
+        // alone: past the limit it is removed with the run's end, so none accrues per run.
+        if fs::metadata(&self.out).is_ok_and(|file| file.len() > KEPT_BYTES) {
+            let _ = fs::remove_file(&self.out);
+        }
+        said_its_last
+    }
+}
+
+/// Each whole line of the observer's file, read or not.
+fn read(out: &Path) -> Vec<Result<Line, ()>> {
+    let text = fs::read_to_string(out).unwrap_or_default();
+    let whole = text.rfind('\n').map_or(0, |end| end + 1);
+    text[..whole]
+        .lines()
+        .map(|line| serde_json::from_str(line).map_err(|_| ()))
+        .collect()
+}
+
+/// The folder a path is counted under: its first two parts.
+fn folder(path: &str) -> String {
+    let parts: Vec<&str> = path.split('/').filter(|part| !part.is_empty()).take(2).collect();
+    format!("/{}", parts.join("/"))
+}
+
+/// A step's part of `lines`: the processes descended from one `root` started from
+/// `started_ms` to `ended_ms`, their opens, and of those the ones under none of `own` and
+/// not a device.
+pub(crate) fn attribute(
+    lines: &[Result<Line, ()>],
+    root: i64,
+    started_ms: i64,
+    ended_ms: i64,
+    own: &[PathBuf],
+) -> Observed {
+    let mut observed = Observed::default();
+    let mut processes: BTreeSet<i64> = BTreeSet::new();
+    let mut paths: BTreeMap<String, BTreeSet<char>> = BTreeMap::new();
+    for line in lines {
+        let Ok(line) = line else {
+            observed.unread += 1;
+            continue;
+        };
+        match line {
+            Line::Fork { at_ms, pid, ppid } => {
+                let within = (started_ms..=ended_ms).contains(at_ms);
+                if (*ppid == root && within) || processes.contains(ppid) {
+                    processes.insert(*pid);
+                }
+            }
+            Line::Open {
+                pid,
+                path,
+                mode,
+                ok,
+                resolved,
+                ..
+            } if processes.contains(pid) => {
+                observed.opens += 1;
+                // A path the observer could not make whole is under no folder that can be
+                // told: counted, and not placed.
+                if !resolved {
+                    observed.unresolved += 1;
+                    continue;
+                }
+                let of_its_own = own.iter().any(|own| Path::new(path).starts_with(own))
+                    || path == "/dev"
+                    || path.starts_with("/dev/");
+                if of_its_own {
+                    continue;
+                }
+                *observed.outside.entry(folder(path)).or_default() += 1;
+                // One that was looked for and not there is listed as that (`-`): make the
+                // file and what the step does may change, as with one it read.
+                match ok {
+                    true => paths
+                        .entry(path.clone())
+                        .or_default()
+                        .extend(mode.chars().filter(|c| "rw".contains(*c))),
+                    false => {
+                        paths.entry(path.clone()).or_default().insert('-');
+                    }
+                }
+            }
+            Line::Lost { at_ms } if (started_ms..=ended_ms).contains(at_ms) => observed.lost = true,
+            _ => {}
+        }
+    }
+    observed.processes = processes.len();
+    observed.more = paths.len().saturating_sub(PATH_LIMIT);
+    observed.paths = paths
+        .into_iter()
+        .take(PATH_LIMIT)
+        .map(|(path, modes)| (path, modes.into_iter().collect()))
+        .collect();
+    observed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proptest::prelude::*;
+
+    fn lines(text: &str) -> Vec<Result<Line, ()>> {
+        text.lines()
+            .map(|line| serde_json::from_str(line).map_err(|_| ()))
+            .collect()
+    }
+
+    #[test]
+    fn a_steps_part_is_what_its_processes_opened_outside_its_own_folders() {
+        let said = lines(
+            r#"{"kind":"observer","name":"fake","version":"1","ready":true}
+{"kind":"fork","at_ms":50,"pid":7,"ppid":1}
+{"kind":"open","at_ms":60,"pid":7,"path":"/etc/before","mode":"r"}
+{"kind":"fork","at_ms":100,"pid":10,"ppid":1}
+{"kind":"exec","at_ms":101,"pid":10,"path":"/nix/store/abc/bin/tool"}
+{"kind":"fork","at_ms":110,"pid":11,"ppid":10}
+{"kind":"open","at_ms":120,"pid":11,"path":"/scratch/unit/a.txt","mode":"r"}
+{"kind":"open","at_ms":121,"pid":11,"path":"/nix/store/abc/lib/x","mode":"r"}
+{"kind":"open","at_ms":122,"pid":10,"path":"/dev/null","mode":"w"}
+{"kind":"open","at_ms":123,"pid":11,"path":"/etc/hosts","mode":"r"}
+{"kind":"open","at_ms":124,"pid":10,"path":"/etc/hosts","mode":"w"}
+{"kind":"open","at_ms":125,"pid":11,"path":"/home/someone/.config/tool/token","mode":"r"}
+{"kind":"open","at_ms":126,"pid":99,"path":"/etc/another","mode":"r"}
+{"kind":"open","at_ms":127,"pid":11,"path":"/etc/absent","mode":"r","ok":false,"errno":2}
+{"kind":"open","at_ms":128,"pid":11,"path":"rel/name","mode":"r","resolved":false}
+not a line
+{"kind":"lost","at_ms":130}
+{"kind":"exit","at_ms":140,"pid":10}
+{"kind":"fork","at_ms":300,"pid":20,"ppid":1}
+{"kind":"open","at_ms":310,"pid":20,"path":"/etc/after","mode":"r"}
+"#,
+        );
+        let own = [PathBuf::from("/scratch/unit"), PathBuf::from("/nix/store")];
+        let observed = attribute(&said, 1, 100, 200, &own);
+        assert_eq!((observed.processes, observed.opens, observed.unresolved), (2, 8, 1));
+        assert_eq!(
+            observed.outside,
+            BTreeMap::from([
+                ("/etc/absent".to_owned(), 1),
+                ("/etc/hosts".to_owned(), 2),
+                ("/home/someone".to_owned(), 1)
+            ])
+        );
+        assert_eq!(
+            observed.paths,
+            [
+                // Looked for and not there: make it, and what the step does may change.
+                ("/etc/absent".to_owned(), "-".to_owned()),
+                ("/etc/hosts".to_owned(), "rw".to_owned()),
+                ("/home/someone/.config/tool/token".to_owned(), "r".to_owned())
+            ]
+        );
+        assert!(observed.lost);
+        assert_eq!((observed.unread, observed.more), (1, 0));
+        // Another step's window has its own processes, and nothing was lost in it.
+        let after = attribute(&said, 1, 250, 400, &own);
+        assert_eq!((after.processes, after.opens, after.lost), (1, 1, false));
+        assert_eq!(after.paths, [("/etc/after".to_owned(), "r".to_owned())]);
+    }
+
+    /// Over any lines an observer might write: reading them never panics, nothing is
+    /// listed that is under a folder of the step's own, no more paths are listed than the
+    /// limit, and the count by folder is the count of opens outside.
+    #[test]
+    fn whatever_an_observer_writes_is_read_and_nothing_of_the_steps_own_is_listed() {
+        let pid = || 1i64..6;
+        let path = || {
+            prop_oneof![
+                "/own/[a-c]{1,2}",
+                "/dev/[a-c]{1,2}",
+                "/[a-c]{1,2}/[a-c]{1,2}/[a-z]{1,3}",
+                Just("/".to_owned()),
+                Just(String::new()),
+            ]
+        };
+        let line = prop_oneof![
+            (0i64..100, pid(), pid()).prop_map(|(at_ms, pid, ppid)| Ok(Line::Fork { at_ms, pid, ppid })),
+            (0i64..100, pid(), path(), "[rwx]{0,2}", any::<bool>(), any::<bool>()).prop_map(
+                |(at_ms, pid, path, mode, ok, resolved)| Ok(Line::Open {
+                    at_ms,
+                    pid,
+                    path,
+                    mode,
+                    ok,
+                    resolved
+                })
+            ),
+            (0i64..100).prop_map(|at_ms| Ok(Line::Lost { at_ms })),
+            Just(Err(())),
+        ];
+        crate::properties::holds(
+            &(prop::collection::vec(line, 0..400), 0i64..100, 0i64..100),
+            |(lines, from, to)| {
+                let observed = attribute(&lines, 1, from, to, &[PathBuf::from("/own")]);
+                prop_assert!(observed.paths.len() <= PATH_LIMIT);
+                prop_assert!(
+                    observed
+                        .paths
+                        .iter()
+                        .all(|(path, _)| !path.starts_with("/own/") && !path.starts_with("/dev/"))
+                );
+                prop_assert!(observed.outside.values().sum::<usize>() <= observed.opens);
+                prop_assert_eq!(observed.unread, lines.iter().filter(|line| line.is_err()).count());
+                Ok(())
+            },
+        );
+    }
+}

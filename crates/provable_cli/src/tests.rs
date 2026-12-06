@@ -14394,6 +14394,117 @@ fn a_step_says_which_marked_data_was_in_what_its_command_left() {
     );
 }
 
+/// A run given an observer starts it before any step, waits for it to say it is ready, and
+/// each step that ran a command says what was observed of it: the files the processes
+/// descended from its command opened outside its own folders, those looked for and not
+/// there among them. The observer here is scripted; it follows the words in `observe`. When
+/// the run ends its lease closes, and it writes its last line. An observer that cannot
+/// watch does not stop the run: each step says why it was not observed.
+#[test]
+fn a_run_says_what_the_machines_observer_saw_of_each_step() {
+    let store = tempfile::tempdir().unwrap();
+    let src = store.path().join("src");
+    fs::create_dir(&src).unwrap();
+    fs::write(src.join("a.txt"), "one").unwrap();
+    let unit = acts(store.path(), "unit", &["say running", "sleep 1"]);
+    let later = acts(store.path(), "later", &["say after"]);
+    let specs = || vec![spec("later", &later, &src), spec("unit", &unit, &src)];
+    let options = |state: &Path| Options {
+        flake: PathBuf::from("."),
+        state: state.into(),
+        only: vec![],
+        cache: no_cache(),
+        interrupted: Default::default(),
+        recheck: false,
+    };
+    // Started as `PROGRAM --root PID --out FILE`: $2 is this process, $4 the file. It says
+    // it is ready, waits for the step `unit` to start, and says that this process started
+    // one that opened three files; then something later than the step's end, so the step
+    // is read knowing nothing more is coming for it.
+    let observer = acts(
+        store.path(),
+        "observer",
+        &[
+            r#"append $4 {"kind":"observer","name":"scripted","version":"3","ready":true,"covers":["fork","open"]}"#,
+            "parent logs $4",
+            "await $logs/logs/unit.log",
+            r#"append $4 {"kind":"fork","at_ms":$NOW_MS,"pid":4242,"ppid":$2}"#,
+            r#"append $4 {"kind":"open","at_ms":$NOW_MS,"pid":4242,"path":"/etc/hosts","mode":"r"}"#,
+            r#"append $4 {"kind":"open","at_ms":$NOW_MS,"pid":4242,"path":"/dev/null","mode":"w"}"#,
+            r#"append $4 {"kind":"open","at_ms":$NOW_MS,"pid":4242,"path":"/home/someone/.netrc","mode":"r","ok":false}"#,
+            "sleep 1.6",
+            r#"append $4 {"kind":"lost","at_ms":$NOW_MS}"#,
+            "await-input",
+            r#"append $4 {"kind":"observed","from_ms":0,"to_ms":$NOW_MS,"events":5}"#,
+        ],
+    );
+    let state = tempfile::tempdir().unwrap();
+    let nix = FakeNix::new(store.path(), specs());
+    let ran = crate::check::check_observed(&nix, &options(state.path()), Some(Path::new(&observer))).unwrap();
+    assert_eq!(
+        states(&ran),
+        [("later".into(), State::Succeeded), ("unit".into(), State::Succeeded)],
+        "{ran:#?}"
+    );
+    let observed = |name: &str| -> crate::observe::Observed {
+        let outcome = ran.outcomes.iter().find(|outcome| outcome.name == name).unwrap();
+        serde_json::from_value(outcome.record.output["observed"].clone()).unwrap()
+    };
+    // The step before: nothing descended from this process while its command ran, as far
+    // as the observer said, and the observer had not written past its end when it was read.
+    let before = observed("later");
+    assert_eq!(
+        (before.processes, before.opens, before.behind),
+        (0, 0, true),
+        "{before:?}"
+    );
+    assert_eq!((before.observer.as_str(), before.version.as_str()), ("scripted", "3"));
+    let seen = observed("unit");
+    assert_eq!((seen.processes, seen.opens), (1, 3), "{seen:?}");
+    assert_eq!(seen.covers, ["fork", "open"]);
+    assert_eq!(
+        seen.paths,
+        [
+            ("/etc/hosts".to_owned(), "r".to_owned()),
+            ("/home/someone/.netrc".to_owned(), "-".to_owned())
+        ],
+        "{seen:?}"
+    );
+    assert_eq!(seen.outside["/etc/hosts"], 1);
+    // What came after its end was waited for, and was not its own.
+    assert!(!seen.behind && !seen.lost, "{seen:?}");
+    // The lease closed with the run, and the observer said its last.
+    let said = fs::read_to_string(ran.run_dir.join("observed.jsonl")).unwrap();
+    assert!(said.lines().last().unwrap().contains(r#""kind":"observed""#), "{said}");
+
+    // One that cannot watch: the run goes on, and each step says why it was not observed.
+    let busy = acts(
+        store.path(),
+        "busy",
+        &[
+            r#"append $4 {"kind":"observer","name":"scripted","version":"3","ready":false,"why":"busy: another tool holds the trace"}"#,
+        ],
+    );
+    let state = tempfile::tempdir().unwrap();
+    let ran = crate::check::check_observed(&nix, &options(state.path()), Some(Path::new(&busy))).unwrap();
+    assert!(
+        ran.outcomes
+            .iter()
+            .all(|outcome| outcome.record.state == State::Succeeded)
+    );
+    let why = ran.outcomes[0].record.output["observed"]["not_observed"]
+        .as_str()
+        .unwrap();
+    assert!(
+        why.contains("it cannot watch: busy: another tool holds the trace"),
+        "{why}"
+    );
+    // And a run given none says nothing of it.
+    let state = tempfile::tempdir().unwrap();
+    let ran = check(&nix, &options(state.path())).unwrap();
+    assert!(!ran.outcomes[0].record.output.contains_key("observed"));
+}
+
 /// `provable mark`: a marker made for a person to plant is printed once and written down by
 /// its hash; one planted in a file is found there by a scan, which says where this machine
 /// wrote down that it was planted and ends with 1; a file with none ends with 0.

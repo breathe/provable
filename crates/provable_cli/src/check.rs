@@ -489,8 +489,28 @@ pub(crate) fn check_within(nix: &dyn Nix, options: &Options, until: Option<Withi
     // The run says that it is beginning before it evaluates the flake, which is where a
     // run's first seconds go: a reader waiting for it finds it then, and how long each
     // beginning took is recorded. And why it ended, when it ends with no report.
+    check_run(nix, options, until, None)
+}
+
+/// [`check`], with a program of the machine's started beside the run to observe what its
+/// processes do (see `observe`): each step that runs a command then says what was observed
+/// of it, or why nothing was.
+pub fn check_observed(nix: &dyn Nix, options: &Options, observer: Option<&Path>) -> Result<Report, String> {
+    let flake = options.flake.canonicalize().unwrap_or_else(|_| options.flake.clone());
+    if let Some(waited) = crate::recheck::give_way(&options.cache.root, &flake) {
+        eprintln!("provable check: a recheck was running behind an earlier run; stopped it ({waited:.1}s)");
+    }
+    check_run(nix, options, None, observer)
+}
+
+fn check_run(
+    nix: &dyn Nix,
+    options: &Options,
+    until: Option<Within>,
+    observer: Option<&Path>,
+) -> Result<Report, String> {
     let (state, run) = crate::sample::begin(&options.state)?;
-    let report = check_begun(nix, options, until, &state, &run);
+    let report = check_begun(nix, options, until, &state, &run, observer);
     if let Err(why) = &report {
         crate::sample::stopped(&state, &run, why);
     }
@@ -503,6 +523,7 @@ fn check_begun(
     until: Option<Within>,
     state: &Path,
     run: &str,
+    observer: Option<&Path>,
 ) -> Result<Report, String> {
     let (state, run) = (state.to_path_buf(), run.to_owned());
     let evaluation = Instant::now();
@@ -588,6 +609,22 @@ fn check_begun(
     };
     let begun_name = Name::new(format!("runs/{run}/run.json")).map_err(|e| e.to_string())?;
     provable_records::create(&store, &begun_name, &begun).map_err(|e| format!("{begun_name}: {e}"))?;
+
+    // The machine's observer, when the run was given one: started before any step, held
+    // to the run's end. One that cannot watch does not stop the run; each step says why
+    // it was not observed.
+    let observing = observer.map(|program| {
+        let started =
+            crate::observe::Observer::start(program, &run_dir).map_err(|why| format!("{}: {why}", program.display()));
+        match &started {
+            Ok(observer) => eprintln!(
+                "provable check: observed by {} {} (ready in {:.1}s)",
+                observer.name, observer.version, observer.ready_seconds
+            ),
+            Err(why) => eprintln!("provable check: not observed: {why}"),
+        }
+        started
+    });
 
     // A run that makes or reads outputs lets go of the ones a check held before, which
     // another run in this checkout may be reading: one such run at a time, held to the end.
@@ -753,6 +790,30 @@ fn check_begun(
                 &record_name,
                 &mut phases,
             );
+            // What the machine's observer saw of the step's command, when the run has one:
+            // the files its processes opened outside the step's own folders and the store.
+            // A step whose command did not run was not there to observe.
+            if let (Some(observing), Some(process)) = (&observing, record.processes.first()) {
+                let said = match (observing, crate::sample::millis(&process.started)) {
+                    (Ok(observer), Some(started)) => {
+                        let ended = process
+                            .ended
+                            .as_deref()
+                            .and_then(crate::sample::millis)
+                            .unwrap_or(started);
+                        let own = [
+                            scratch_folder(&run, &spec.name),
+                            options.cache.root.clone(),
+                            PathBuf::from(nix.store()),
+                        ]
+                        .map(|folder| folder.canonicalize().unwrap_or(folder));
+                        serde_json::to_value(observer.step(started, ended, &own)).unwrap_or_default()
+                    }
+                    (Ok(_), None) => json!({ "not_observed": "the step does not say when its command started" }),
+                    (Err(why), _) => json!({ "not_observed": why }),
+                };
+                record.output.insert("observed".into(), said);
+            }
             // A pass run again: whether it ended as the pass says is recorded, and a failure
             // under the same key is said as what it is.
             if let Err(error) = rechecked(&store, &run, &mut record, &mut now) {
@@ -831,6 +892,12 @@ fn check_begun(
         if all_passed {
             passed.insert(family.name.clone());
         }
+    }
+    // The observer's lease ends with the run: it stops watching and says its last.
+    if let Some(Ok(observer)) = observing
+        && !observer.end()
+    {
+        eprintln!("provable check: the observer ended without its last line; what it wrote is kept as it is");
     }
     Ok(Report {
         run,

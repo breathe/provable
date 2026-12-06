@@ -1,7 +1,7 @@
 //! `provable`: the command.
 //!
 //! ```text
-//! provable check [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--cache-budget SIZE] [--cache-slot-limit SIZE] [--recheck] [--then-recheck] [--target TARGET | CHECK ...]
+//! provable check [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--cache-budget SIZE] [--cache-slot-limit SIZE] [--recheck] [--then-recheck] [--observer PROGRAM] [--target TARGET | CHECK ...]
 //! provable recheck [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--budget SECONDS]
 //! provable run [--flake DIR] [--state DIR] [--cache DIR] CHECK [-- COMMAND ...]
 //! provable update [--flake DIR] [--state DIR] [--cache DIR] [CHECK ...]
@@ -56,7 +56,7 @@ use provable_cli::admit::{AdmitOptions, Ended, Step, admit};
 use provable_cli::build::{BuildOptions, LockOutcome, build};
 use provable_cli::cache::{CacheConfig, DEFAULT_SLOT_LIMIT};
 use provable_cli::channel::Published;
-use provable_cli::check::{Options, Report, check};
+use provable_cli::check::{Options, Report};
 use provable_cli::deploy::{self, BackOptions, Deployment, Ran, RunOptions as DeployRunOptions, WaitOptions};
 use provable_cli::gate::{GateOptions, gate};
 use provable_cli::hook::{self, Format};
@@ -117,7 +117,7 @@ fn brief() -> bool {
     BRIEF.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-const USAGE: &str = "usage: provable check [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--cache-budget SIZE] [--cache-slot-limit SIZE] [--recheck] [--then-recheck] [--target TARGET | CHECK ...]
+const USAGE: &str = "usage: provable check [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--cache-budget SIZE] [--cache-slot-limit SIZE] [--recheck] [--then-recheck] [--observer PROGRAM] [--target TARGET | CHECK ...]
        provable recheck [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--budget SECONDS]
        provable run [--flake DIR] [--state DIR] [--cache DIR] CHECK [-- COMMAND ...]
        provable update [--flake DIR] [--state DIR] [--cache DIR] [CHECK ...]
@@ -187,7 +187,8 @@ enum Request {
     },
     /// With a target: only the checks it requires of this machine's system.
     /// And whether a recheck is started behind it once it has reported.
-    Check(Options, Option<String>, bool),
+    /// And the machine's observer, started beside the run, when one was named.
+    Check(Options, Option<String>, bool, Option<PathBuf>),
     /// The recheck a run starts behind itself: passes tried again, for so long at most.
     Recheck(Options, std::time::Duration),
     Build(BuildOptions),
@@ -933,6 +934,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
     let (mut format, mut within, mut deferred) = (None, vec![], false);
     let mut recheck = false;
     let mut then_recheck = false;
+    let mut observer: Option<PathBuf> = None;
     let mut recheck_budget = provable_cli::recheck::AT_LEAST;
     let mut of_target: Option<String> = None;
     let mut publish = true;
@@ -1006,6 +1008,9 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
             }
             "--recheck" if command == "check" => recheck = true,
             "--then-recheck" if command == "check" || command == "admit" => then_recheck = true,
+            "--observer" if command == "check" => {
+                observer = Some(PathBuf::from(args.next().ok_or("--observer needs a program")?))
+            }
             "--budget" if command == "recheck" => {
                 let seconds = args.next().ok_or("--budget needs a number of seconds")?;
                 recheck_budget = std::time::Duration::from_secs(
@@ -1084,6 +1089,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
                 },
                 of_target,
                 then_recheck,
+                observer,
             ))
         }
         "recheck" => {
@@ -2060,7 +2066,7 @@ fn main() -> ExitCode {
                 ExitCode::from(2)
             }
         },
-        Request::Check(mut options, of_target, then_recheck) => {
+        Request::Check(mut options, of_target, then_recheck, observer) => {
             warn_if_stale(&NixCli);
             let began = std::time::Instant::now();
             // A target's checks: the ones it requires of this machine's system, as `admit` runs.
@@ -2086,7 +2092,7 @@ fn main() -> ExitCode {
                     return ExitCode::from(2);
                 }
             };
-            match check(&NixCli, &options) {
+            match provable_cli::check::check_observed(&NixCli, &options, observer.as_deref()) {
                 Ok(report) => {
                     print(&report, "check", "checks");
                     // Asked for here, or by the flake for every run; a run that was itself

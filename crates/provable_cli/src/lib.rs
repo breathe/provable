@@ -19,6 +19,7 @@ pub mod machine;
 pub mod marks;
 pub mod nix;
 pub mod objects;
+pub mod observe;
 pub mod recheck;
 pub mod roots;
 pub mod run;
