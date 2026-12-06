@@ -1377,6 +1377,14 @@ read, signed as that machine. So a change is run on each kind of machine before 
 machine follows it, where before it was run on one kind and found wrong on the other
 (time-to-explain cases 20 and 23). One wait's length covers passes and builds together.
 
+The machine that was asked also answers. Its judging step says, signed and beside its
+passes, what the commit does not meet on its system, or that nothing is unmet. The gate
+that waits reads the answer each time it looks: one that names a check ends the wait for
+that system at once, and the requirement repeats what that machine said. Before this, a
+gate knew only that no pass had come, waited out its whole time, and someone had to read
+the other machine's files to learn why (time-to-explain case 24). The judging step never
+waits itself: the gate that publishes is the one that waits.
+
 Not built: a shared pass's outputs fetched to a machine that offers them on a channel;
 and passes shared by anything but a gate.
 

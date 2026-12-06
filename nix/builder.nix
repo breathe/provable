@@ -122,8 +122,10 @@ pkgs.writeShellScriptBin "provable-build-${name}" ''
   shared=0
   if ((status == 0)); then
     ${lib.escapeShellArg "${provable}/bin/provable"} check --flake "$checkout" --state "$state/${name}.records" --target ${lib.escapeShellArg target} || checked=$?
-    ${lib.escapeShellArg "${provable}/bin/provable"} gate --flake "$checkout" --state "$state/${name}.records" --rev "$commit" --no-channel ${lib.escapeShellArg target} > "$state/${name}.judged" 2>&1 || shared=$?
   fi
+  # Judged whatever came before: the gate also answers the one that asked, which then
+  # learns of a build or a check that failed here from this machine, and stops waiting.
+  ${lib.escapeShellArg "${provable}/bin/provable"} gate --flake "$checkout" --state "$state/${name}.records" --rev "$commit" --no-channel ${lib.escapeShellArg target} > "$state/${name}.judged" 2>&1 || shared=$?
   rm -rf "$checkout"
   git -C "$holding" worktree prune
   if ((status != 0)); then

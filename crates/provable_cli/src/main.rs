@@ -1171,6 +1171,15 @@ fn say_gated(report: &provable_cli::gate::GateReport, state: &std::path::Path) -
                 Err(why) => format!(" (no machine was asked: {why})"),
             }
         );
+        if let Some(said) = &waited.said {
+            println!("waited: it ended there, since that machine answered that it does not meet: {said}");
+        }
+    }
+    match &report.answered {
+        None => {}
+        Some(Ok(true)) => println!("answer: said what became of this machine's part, for the gate that asked"),
+        Some(Ok(false)) => println!("answer: this machine had answered for this commit already"),
+        Some(Err(why)) => println!("answer: not given: {why}"),
     }
     if report.taken > 0 {
         println!(

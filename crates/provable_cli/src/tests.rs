@@ -7488,8 +7488,10 @@ fn real_nix_a_builder_builds_what_a_signed_request_asks_for() {
     assert_eq!(read("app.failed").unwrap(), third);
     assert!(read("app.refused").unwrap().contains("app.records"));
     assert_eq!(build(), "");
-    // Nothing is checked or judged of a commit that did not build.
-    assert_eq!(called().lines().count(), 8);
+    // A commit that did not build is not checked, and is judged all the same: the gate
+    // answers the one that asked, which stops waiting for this machine.
+    assert_eq!(called().lines().count(), 10);
+    assert!(called().lines().nth(8).unwrap().starts_with("gate --flake"));
     fs::remove_file(stub.path().join("status")).unwrap();
 
     // A request another key signed is not built, whoever could write the ref.
@@ -7499,7 +7501,7 @@ fn real_nix_a_builder_builds_what_a_signed_request_asks_for() {
         said.contains("is not signed by a key this configuration names"),
         "{said}"
     );
-    assert_eq!(called().lines().count(), 8);
+    assert_eq!(called().lines().count(), 10);
     // The same commit asked for by the channel's key is. That it is not admitted here is
     // no failure: the machine that asked has passes this one has not been given yet.
     fs::write(stub.path().join("status.gate"), "1").unwrap();
@@ -7508,7 +7510,7 @@ fn real_nix_a_builder_builds_what_a_signed_request_asks_for() {
     assert!(said.contains(&format!("built {}", ids[3])), "{said}");
     assert_eq!(read("app.built").unwrap(), fourth);
     assert!(read("app.refused").is_err());
-    assert_eq!(called().lines().count(), 14);
+    assert_eq!(called().lines().count(), 16);
 
     // A check that fails here is said, after what did pass was judged and shared, and the
     // commit is not tried again.
@@ -7521,8 +7523,8 @@ fn real_nix_a_builder_builds_what_a_signed_request_asks_for() {
     );
     assert_eq!(read("app.failed").unwrap(), fifth);
     let line = called();
-    assert_eq!(line.lines().count(), 20, "{line}");
-    assert!(line.lines().nth(18).unwrap().starts_with("gate --flake"), "{line}");
+    assert_eq!(line.lines().count(), 22, "{line}");
+    assert!(line.lines().nth(20).unwrap().starts_with("gate --flake"), "{line}");
 }
 
 /// A deployment with a key publishes what its verify command proved: a signed ref of its
@@ -12783,6 +12785,67 @@ fn the_gate_waits_for_another_systems_passes() {
     let report = gated(state.path(), here.path(), &gating_routes, 50);
     assert!(!report.admission.admitted);
     assert!(report.waited[0].passes && !report.waited[0].held, "{:?}", report.waited);
+
+    // The machine that was asked says what became of its part when it judges, signed, where
+    // its passes are shared. A check that failed there ends the wait of the gate that asked:
+    // it stops at once and says what that machine said, where it would have waited its whole
+    // time and known only that no pass came.
+    let failing = acts(store.path(), "failing", &["warn broken", "exit 3"]);
+    let third = store.path().join("src3");
+    fs::create_dir(&third).unwrap();
+    fs::write(third.join("a.txt"), "three\n").unwrap();
+    *nix.specs.borrow_mut() = vec![spec("unit", &failing, &third)];
+    *nix.system.borrow_mut() = "other-system".into();
+    let ran = check(
+        &nix,
+        &Options {
+            flake: PathBuf::from("."),
+            state: its_state.path().into(),
+            only: vec![],
+            cache: no_cache(),
+            interrupted: Default::default(),
+            recheck: false,
+        },
+    )
+    .unwrap();
+    assert!(!ran.all_passed());
+    let judged = gate(
+        &nix,
+        &GateOptions {
+            flake: PathBuf::from("."),
+            state: its_state.path().into(),
+            target: "main".into(),
+            commit: None,
+            cache: CacheOverride {
+                url: Some(format!("file://{}", here.path().display())),
+                public_keys: vec!["test-1:key".into()],
+                routes: other_routes.clone(),
+            },
+            cache_root: cache.path().into(),
+            wait: Default::default(),
+            wait_poll: Default::default(),
+            publish: false,
+            hints: vec![],
+        },
+    )
+    .unwrap();
+    assert_eq!(judged.answered, Some(Ok(true)), "{:?}", judged.answered);
+    *nix.system.borrow_mut() = "test-system".into();
+    let began = std::time::Instant::now();
+    let report = gated(state.path(), here.path(), &gating_routes, 60_000);
+    assert!(!report.admission.admitted);
+    assert!(
+        began.elapsed() < std::time::Duration::from_secs(20),
+        "{:?}",
+        began.elapsed()
+    );
+    let said = report.waited[0].said.clone().unwrap();
+    assert!(said.starts_with("check unit: "), "{said}");
+    let why = report.admission.requirements[0].why.clone().unwrap();
+    assert!(
+        why.starts_with("the machine of other-system that was asked says it is not met there: "),
+        "{why}"
+    );
 }
 
 /// A recheck behind a run tries passes again in the time it is given, where an answer is

@@ -382,3 +382,133 @@ pub fn share(
 
 /// A shared record's bytes, and for a pass the key that signed it.
 type Taken = (Vec<u8>, Option<String>);
+
+/// What a machine that makes its system's part of a commit says became of it, for the gate
+/// elsewhere that waits on that part: `provable/answers/<target>/<commit>/<system>.json`
+/// beside the passes, signed as a shared pass is. With nothing unmet, its passes and builds
+/// are there to be taken. With something unmet, waiting longer gets nothing: the gate that
+/// asked stops, and says what this says. The first answer for a commit stands, as the
+/// machine that gave it does not try the commit again.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Answer {
+    pub target: String,
+    pub commit: String,
+    pub system: String,
+    pub at: String,
+    /// Each thing the target requires of this system that the commit does not meet here.
+    pub unmet: Vec<Unmet>,
+    pub algorithm: String,
+    pub public: String,
+    /// Over [`Answer::signed`], in base64.
+    pub signature: String,
+}
+
+/// One requirement an [`Answer`] says is not met, and why, as the gate there said it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Unmet {
+    pub kind: String,
+    pub name: String,
+    pub why: String,
+}
+
+impl Schema for Answer {
+    const SCHEMA: &'static str = "provable.answer.v1";
+}
+
+impl Answer {
+    fn object(target: &str, commit: &str, system: &str) -> String {
+        format!("provable/answers/{target}/{commit}/{system}.json")
+    }
+
+    /// What the signature is over: what the answer is of and when, and the SHA-256 of what
+    /// it says is unmet.
+    pub fn signed(&self) -> Vec<u8> {
+        let unmet = serde_json::to_vec(&self.unmet).expect("plain data");
+        format!(
+            "provable-answer-v1\n{}\n{}\n{}\n{}\n{}\n",
+            self.target,
+            self.commit,
+            self.system,
+            self.at,
+            hex(&unmet)
+        )
+        .into_bytes()
+    }
+
+    /// One line of what is unmet, for a person.
+    pub fn said(&self) -> String {
+        self.unmet
+            .iter()
+            .map(|unmet| format!("{} {}: {}", unmet.kind, unmet.name, unmet.why))
+            .collect::<Vec<_>>()
+            .join("; ")
+    }
+}
+
+impl Place {
+    /// What the machine of `system` answered for `commit`, when it has, checked as a shared
+    /// pass is: signed by a key the target pins.
+    pub fn answered(&self, target: &str, commit: &str, system: &str) -> Result<Option<Answer>, String> {
+        let object = Answer::object(target, commit, system);
+        let Some(bytes) = self.objects.get(&object, self.reads.as_ref())? else {
+            return Ok(None);
+        };
+        let at = self.objects.named(&object);
+        let answer: Answer = provable_records::decode(&bytes).map_err(|e| format!("{at} is not an answer: {e}"))?;
+        if (answer.target.as_str(), answer.commit.as_str(), answer.system.as_str()) != (target, commit, system) {
+            return Err(format!("{at} answers for another target, commit or system"));
+        }
+        if answer.algorithm != COSIGN || !self.pinned(&answer.public) {
+            return Err(format!(
+                "{at} is signed by {} {}, which is not among the target's passKeys",
+                answer.algorithm,
+                short(&answer.public)
+            ));
+        }
+        if !verifies(&answer.public, &answer.signed(), &answer.signature)? {
+            return Err(format!(
+                "{at}: its signature by {COSIGN} {} does not verify",
+                short(&answer.public)
+            ));
+        }
+        Ok(Some(answer))
+    }
+}
+
+/// Say what became of this machine's part of `commit`: sign and keep the answer, unless one
+/// is there. Whether it was written.
+pub fn answer(
+    place: &Place,
+    writes: Option<&Acquired>,
+    signer: &Signer,
+    (target, commit, system): (&str, &str, &str),
+    at: String,
+    unmet: Vec<Unmet>,
+) -> Result<bool, String> {
+    let object = Answer::object(target, commit, system);
+    if place.objects.get(&object, place.reads.as_ref())?.is_some() {
+        return Ok(false);
+    }
+    let line = signer.helper.public(&signer.handle)?;
+    let mut words = line.split_whitespace();
+    let (algorithm, public) = (words.next().unwrap_or_default(), words.next().unwrap_or_default());
+    if algorithm != COSIGN || !place.pinned(public) {
+        return Err(format!(
+            "this machine's key ({algorithm} {}) is not an {COSIGN} key among the target's passKeys, so no gate would take its answer",
+            short(public)
+        ));
+    }
+    let mut answer = Answer {
+        target: target.into(),
+        commit: commit.into(),
+        system: system.into(),
+        at,
+        unmet,
+        algorithm: COSIGN.into(),
+        public: public.into(),
+        signature: String::new(),
+    };
+    answer.signature = base64(&signer.helper.sign_bytes(&signer.handle, &answer.signed())?);
+    let bytes = provable_records::encode(&answer).map_err(|e| e.to_string())?;
+    place.objects.put(&object, &bytes, writes)
+}

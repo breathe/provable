@@ -115,6 +115,9 @@ pub struct GateReport {
     pub shared: Option<Result<Sharing, String>>,
     /// Whether the target asks for a recheck behind an admit (`recheckAfter`).
     pub recheck_after: bool,
+    /// What became of this machine's answer, for a gate that publishes nothing and so makes
+    /// its system's part for a gate elsewhere: whether it was written, or why it was not.
+    pub answered: Option<Result<bool, String>>,
     /// What landing the commit did, when the target says where an admitted commit lands and
     /// its channel, if it has one, was published: the ref it was pushed to, or why not.
     pub landed: Option<Result<String, String>>,
@@ -131,6 +134,9 @@ pub struct Waited {
     pub held: bool,
     /// Whether the wait was for that system's passes, shared, and not for its builds.
     pub passes: bool,
+    /// What the machine asked said was unmet there, when it answered so: the wait ended on
+    /// that, since waiting longer would get nothing.
+    pub said: Option<String>,
 }
 
 /// The wait a gate was told on its command line; none when it was told none.
@@ -432,14 +438,44 @@ pub fn gate(nix: &dyn Nix, options: &GateOptions) -> Result<GateReport, String> 
             },
             wait.as_secs()
         );
-        while waits_began.elapsed() < wait && !lacking(&checked).is_empty() {
+        // What a machine asked says is unmet there ends the wait for its system: its passes
+        // are not coming.
+        let mut said: BTreeMap<String, crate::shared::Answer> = BTreeMap::new();
+        loop {
+            for system in lacking(&checked) {
+                if let Some(Ok(Some(answer))) = place.map(|place| place.answered(&options.target, &commit, &system))
+                    && !answer.unmet.is_empty()
+                {
+                    said.insert(system, answer);
+                }
+            }
+            let waiting_on = lacking(&checked).into_iter().any(|system| !said.contains_key(&system));
+            if !waiting_on || waits_began.elapsed() >= wait {
+                break;
+            }
             std::thread::sleep(options.wait_poll.min(wait));
             (checked, passed) = judge_checks()?;
+        }
+        // Each check that machine says did not pass there says so, in its words.
+        for requirement in checked.iter_mut().filter(|r| !r.met) {
+            let told = said.get(&requirement.system).and_then(|answer| {
+                answer
+                    .unmet
+                    .iter()
+                    .find(|unmet| unmet.kind == requirement.kind && unmet.name == requirement.name)
+            });
+            if let Some(unmet) = told {
+                requirement.why = Some(format!(
+                    "the machine of {} that was asked says it is not met there: {}",
+                    requirement.system, unmet.why
+                ));
+            }
         }
         let still = lacking(&checked);
         for system in lacked {
             waits.push(Waited {
                 held: !still.contains(&system),
+                said: said.get(&system).map(crate::shared::Answer::said),
                 system,
                 seconds: waits_began.elapsed().as_secs(),
                 asked: asked.clone(),
@@ -533,6 +569,7 @@ pub fn gate(nix: &dyn Nix, options: &GateOptions) -> Result<GateReport, String> 
                     asked,
                     held,
                     passes: false,
+                    said: None,
                 };
                 waiting = Some(waited.clone());
                 waits.push(waited);
@@ -810,6 +847,35 @@ pub fn gate(nix: &dyn Nix, options: &GateOptions) -> Result<GateReport, String> 
             share(&store, place, writes.as_ref(), &signer, &own)
         })),
     };
+    // A gate that publishes nothing answers for its system, once its passes are shared: the
+    // gate elsewhere that waits on them learns from it that they are there, or that they are
+    // not coming and why.
+    let answered = match (options.publish, &sharing, &target.pass_authority) {
+        (false, Some(Ok((place, writes))), Some(authority)) => {
+            Some(pass_signer(options, authority).and_then(|signer| {
+                let unmet: Vec<crate::shared::Unmet> = admission
+                    .requirements
+                    .iter()
+                    .filter(|r| !r.met && r.system == local_system && r.kind != "channel")
+                    .map(|r| crate::shared::Unmet {
+                        kind: r.kind.into(),
+                        name: r.name.clone(),
+                        why: r.why.clone().unwrap_or_default(),
+                    })
+                    .collect();
+                let writes = writes.clone()?;
+                crate::shared::answer(
+                    place,
+                    writes.as_ref(),
+                    &signer,
+                    (&options.target, &commit, &local_system),
+                    admission.at.clone(),
+                    unmet,
+                )
+            }))
+        }
+        _ => None,
+    };
     // An admitted commit lands where the target says, once its channel names it: the branch
     // follows the channel and never leads it.
     let landed = match (&target.land, admitted && options.publish, &channel) {
@@ -822,6 +888,7 @@ pub fn gate(nix: &dyn Nix, options: &GateOptions) -> Result<GateReport, String> 
         _ => None,
     };
     Ok(GateReport {
+        answered,
         recheck_after: target.recheck_after,
         landed,
         taken: records.takes(),
