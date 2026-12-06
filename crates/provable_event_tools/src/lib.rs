@@ -2,7 +2,7 @@
 //!
 //! A program written in Rust says what changes with `provable_events`. Two things cannot:
 //! a test runner, which reports each test's result in a format of its own, and a shell
-//! script, which has words and no types. `provable-test-events` runs a test command and
+//! script, which has words and no types. `provable-nextest-events` runs a test command and
 //! sends each result it reports as an event; `provable-event` sends one event made from its
 //! arguments. Both are small, hold nothing of provable but the channel, and are built as a
 //! package of their own, which a check's command names like any other tool.
@@ -106,7 +106,7 @@ pub fn relay(
             told = true;
             writeln!(
                 problems,
-                "provable-test-events: {error}; its results are not sent as events"
+                "provable-nextest-events: {error}; its results are not sent as events"
             )?;
         }
     }

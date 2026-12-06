@@ -312,7 +312,7 @@ A step's *events* are what changed while it ran, each an object whose `kind` nam
 changed, recorded by provable in `<state>/runs/<run>/events/<check>.jsonl` (see Files). A
 step's command sends its own on the channel it is given (`PROVABLE_EVENTS`): from Rust with
 the `provable_events` crate, from a script with `provable-event`, and a test runner's
-results through `provable-test-events` (The event tools, below). Nothing a
+results through `provable-nextest-events` (The event tools, below). Nothing a
 command prints is an event. What was sent that is no event is recorded and returned as
 `unreadable`.
 
@@ -383,7 +383,7 @@ of the step: `found` is false when the step then passed (it was slow, and the th
 early) and true when it ended any other way or has not ended, with `then` saying which. A
 wake that found counts among `precision`'s `useful`.
 
-### The event tools: `provable-event KIND [NAME=TEXT | NAME:=JSON] ...`, `provable-test-events -- COMMAND ...`
+### The event tools: `provable-event KIND [NAME=TEXT | NAME:=JSON] ...`, `provable-nextest-events -- COMMAND ...`
 
 Two small programs that send events for what cannot send its own, built as a package of
 their own (`provable.lib.eventTools pkgs`, under Nix helpers) and no part of the `provable`
@@ -407,8 +407,10 @@ sent or there is no channel, 2 when it could not be made from the words (a word 
 `NAME=…`, JSON that does not parse, a name given twice or `kind`) or the channel could not
 be added to.
 
-`provable-test-events` runs a test command that reports on its standard output as libtest
-does in JSON (cargo-nextest's `libtest-json-plus` message format), and sends each
+`provable-nextest-events` runs a cargo-nextest command that reports on its standard output
+as libtest does in JSON (nextest's `libtest-json-plus` message format, which is what this
+program reads; another runner's results would be sent by a program of its own, as the same
+kinds of event), and sends each
 result as it is reported: `{"kind": "test", "name": NAME, "outcome": "passed" | "failed" |
 "ignored", "seconds": SECONDS}` for each test, and `{"kind": "tests", "binary": BINARY,
 "passed": N, "failed": N, "ignored": N, "seconds": SECONDS}` when a binary's tests have all
@@ -853,7 +855,7 @@ A project takes provable as a flake input and uses `provable.lib`.
 |---|---|
 | `lib.check { command; inputs; … }` | The same check, its attributes checked: one provable does not know (a misspelling such as `timout`) is an evaluation error, as is a missing `command` or `inputs`. |
 | `lib.cargo { pkgs; src; shell; cargoLock ? src + "/Cargo.lock"; outputHashes ? { }; allowBuiltinFetchGit ? false; slot ? "workspace"; data ? src; timeout ? null; }` | The checks of a Cargo workspace: `fmt` (`cargo fmt --check`: from a workspace's root, every member), `clippy` (`cargo clippy --all-targets`, warnings denied), `compile` (`cargo nextest run --no-run`) and the family `tests`, run offline in `shell` (which provides cargo, rustfmt, clippy, cargo-nextest and a linker) on the crates `cargoLock` names, vendored by Nix (`outputHashes` for git dependencies). `clippy` and `compile` share the kept slot `slot`, with `CARGO_TARGET_DIR` kept; `fmt` builds nothing and keeps nothing. `compile`'s outputs hold one folder for each test binary: the binary, the binaries and build-script outputs of its package, and nextest's and Cargo's descriptions of it. `tests` has one member for each (`tests.<binary>`, where the name is nextest's id for the binary with `::` written `.` and `/` written `-`), which runs that binary alone with nextest in a copy of `data`, so it runs again only when its binary or `data` changes. `data` is what the tests read when they run, laid out as the workspace is and holding its root `Cargo.toml`; a test finds it through `CARGO_MANIFEST_DIR` read at run time, since `env!("CARGO_MANIFEST_DIR")` names the folder the binary was compiled in. |
-| `lib.eventTools pkgs` | The event tools as a package: `bin/provable-event` and `bin/provable-test-events` (above). Built from provable's two event crates alone, in a workspace of their own with its own lock file (`nix/event_tools`), so it is built again only when they change. `lib.cargo` uses it for its tests: each test binary runs under `provable-test-events`, with cargo-nextest told to report as libtest does (`NEXTEST_EXPERIMENTAL_LIBTEST_JSON=1`, `--message-format libtest-json-plus`, a format nextest calls experimental), so every test's result is an event. A flake whose scripts send events puts the package in the shell its checks use. `lib` taken from provable's flake has it; `nix/lib.nix` imported alone, without provable's crates, has none, and its `cargo` runs tests without sending their results. |
+| `lib.eventTools pkgs` | The event tools as a package: `bin/provable-event` and `bin/provable-nextest-events` (above). Built from provable's two event crates alone, in a workspace of their own with its own lock file (`nix/event_tools`), so it is built again only when they change. `lib.cargo` uses it for its tests: each test binary runs under `provable-nextest-events`, with cargo-nextest told to report as libtest does (`NEXTEST_EXPERIMENTAL_LIBTEST_JSON=1`, `--message-format libtest-json-plus`, a format nextest calls experimental), so every test's result is an event. A flake whose scripts send events puts the package in the shell its checks use. `lib` taken from provable's flake has it; `nix/lib.nix` imported alone, without provable's crates, has none, and its `cargo` runs tests without sending their results. |
 | `lib.cargoPin { pkgs; src; input; }` | A check that every crate `Cargo.lock` takes from the repository of the flake input `input` is at the commit `flake.lock` has for that input: a source taken both as a flake input and as a Cargo git dependency has two pins, and this fails, naming both commits, when they differ or when no such crate is locked. `src` holds both lock files. |
 
 ### `homeManagerModules.follow`

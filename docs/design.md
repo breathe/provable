@@ -45,7 +45,7 @@ only once it exists and is tested.
 | `provable-promote` | `land`, `check`, `deploy`, `qualify`, `publish`; switching through a plugin. | Planned. A first, machine-local slice of `deploy` and `qualify` exists: `provable deploy want/run/qualify/status/wait` (see A target's channel, Deployed and Qualified) |
 | `provable-cli` | The one `provable` binary. | `check`, `run`, `shell-env`, `shell`, `shell-hook`, `build`, `gate`, `sample` |
 | `provable-events` | What a program provable runs depends on to say what changes while it runs: a typed value sent on the channel it is given. It holds nothing else of provable, and does nothing where no channel is given. | Sending; a declared schema checked on arrival is not built. |
-| `provable-event-tools` | The programs that send for what cannot send its own: `provable-test-events`, a test runner's results; `provable-event`, a script's words. A package of their own. | Both. |
+| `provable-event-tools` | The programs that send for what cannot send its own: `provable-nextest-events`, a test runner's results; `provable-event`, a script's words. A package of their own. | Both. |
 
 Later, designed for now so they need no record changes:
 - `provable-graph`: steps as a dependency graph with a parallelism bound. Until it has a
@@ -1344,7 +1344,7 @@ small program that sends for it, in a package of their own that is no part of th
 `provable` command (`provable.lib.eventTools`). A script has words: `provable-event KIND
 NAME=TEXT NAME:=JSON …` builds the object from them and sends it, so nobody writes JSON to
 a file by hand. A test runner reports each test's result in a format of its own:
-`provable-test-events` runs the test command, reads what it reports, and sends each result
+`provable-nextest-events` runs the test command, reads what it reports, and sends each result
 as a typed event; `provable.lib.cargo` runs every test binary under it. A reader is then
 woken by a test that failed while the others still run, and the machine that answers a
 gate elsewhere names the tests that failed from what the step said of each, where it used
@@ -2363,7 +2363,7 @@ runner's result for each test, a program's own tracing spans with their fields, 
 profiler reads. Each is turned into events by an adapter beside the tool (a wrapper that
 reads its structured output and sends events, a tracing subscriber that does), not by
 provable learning each format. The first is built: a test's result as an event
-(`provable-test-events`, under Sampling a run).
+(`provable-nextest-events`, under Sampling a run).
 
 **What it would take, in order**, each useful alone: declared samplers on a check, run during
 its step; declared rates, used by the wake policy and checked against the events; `holds`,

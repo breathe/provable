@@ -4,7 +4,7 @@ use std::path::Path;
 use std::process::Command;
 
 const SENDER: &str = "provable-event";
-const RELAY: &str = "provable-test-events";
+const RELAY: &str = "provable-nextest-events";
 
 /// A program of this package, where it was built: in the nearest folder above this test
 /// program that holds it. Its place when the tests were compiled may not be there when
@@ -69,7 +69,7 @@ fn provable_event_sends_one_event_made_from_its_words() {
 }
 
 #[test]
-fn provable_test_events_runs_the_command_and_ends_as_it_does() {
+fn provable_nextest_events_runs_the_command_and_ends_as_it_does() {
     let folder = tempfile::tempdir().unwrap();
     let channel = folder.path().join("channel.jsonl");
     std::fs::write(&channel, "").unwrap();

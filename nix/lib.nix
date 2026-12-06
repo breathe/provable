@@ -89,7 +89,7 @@ rec {
     };
 
   # The programs that send events for what cannot send its own (docs/design.md, Sampling a
-  # run): `provable-test-events`, which runs a test command and sends each result it
+  # run): `provable-nextest-events`, which runs a test command and sends each result it
   # reports, and `provable-event`, which sends one event made from a script's words. A
   # package of their own, built from the two small crates alone in a workspace of their own
   # (nix/event_tools), so it is built again only when they change. `cargo` below uses the
@@ -243,10 +243,10 @@ rec {
       # points the binary's paths at TEST and the workspace's at the copy, and wants the
       # folder of the binary's package to be there. Each test's result is sent as an event
       # as it ends: nextest reports them on its standard output as libtest does, and
-      # `provable-test-events` sends what it reports; what a person reads is on standard
+      # `provable-nextest-events` sends what it reports; what a person reads is on standard
       # error as ever.
       relayed = crates != null;
-      relay = lib.optionalString relayed "${eventTools pkgs}/bin/provable-test-events -- ";
+      relay = lib.optionalString relayed "${eventTools pkgs}/bin/provable-nextest-events -- ";
       run = pkgs.writeShellScript "provable-cargo-test" ''
         set -euo pipefail
         package=$(${jq} -r '."rust-binaries"[]."package-id"' "$TEST/binaries.json")
