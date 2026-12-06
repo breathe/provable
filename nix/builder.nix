@@ -47,8 +47,6 @@ pkgs.writeShellScriptBin "provable-build-${name}" ''
       pkgs.jq
       # Git checks a commit's SSH signature with ssh-keygen.
       pkgs.openssh
-      # A shared pass is signed with ML-DSA, which OpenSSL checks from 3.5.
-      pkgs.openssl
     ]
   }:$PATH:/nix/var/nix/profiles/default/bin"
   url=${lib.escapeShellArg url}

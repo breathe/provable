@@ -18,10 +18,6 @@
   follower,
 }:
 pkgs.writeShellScriptBin "provable-deploy-${name}" ''
-  ${
-    # What checks an approval's signature, where the deployment pins who may approve.
-    lib.optionalString (follow.deploy.approvedBy != [ ]) ''export PATH="${pkgs.openssl}/bin:$PATH"''
-  }
   case "''${1:-}" in
     run | qualify | status | wait | approve | bless | confirm | revoke) sub=$1; shift ;;
     back)

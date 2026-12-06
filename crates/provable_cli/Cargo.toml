@@ -28,6 +28,9 @@ provable-verdict.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 rustix = { version = "1", features = ["fs", "process"] }
+# Checks an ML-DSA-65 signature here, in code fixed when provable is built: no program found
+# on PATH has a say in whether a signature holds.
+ml-dsa = { version = "0.1", default-features = false, features = ["alloc"] }
 sha2.workspace = true
 
 [dev-dependencies]

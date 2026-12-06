@@ -10774,8 +10774,9 @@ in {{
     );
     let stack = home["stackProgram"].as_str().unwrap();
     assert!(
+        // provable checks an approval's signature itself: the program brings no tool for it.
         stack.contains("no channel to go back on")
-            && stack.contains("openssl")
+            && !stack.contains("openssl")
             && stack.contains("approve | bless | confirm | revoke"),
         "{stack}"
     );

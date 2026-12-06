@@ -1694,7 +1694,10 @@ matter to another machine, and it already reaches the cache and the hardware.
   thing than a channel key and is listed beside it (Who is trusted with what).
 - **No cloud library.** An object store is asked with a GET and a PUT that `curl` signs
   with the credentials of the authority the cache is read or written as, given on its
-  standard input. A signature is checked with `openssl`, as a follower checks a channel's.
+  standard input. A signature is checked by provable itself, in code that is part of it
+  (ML-DSA-65, FIPS 204): which program a session has on its `PATH` decides nothing. A
+  follower's script, which is no part of the provable command, checks a channel's second
+  signature with the `openssl` its package names.
 
 Shared passes are small records, one for each key a gate judged and one manifest for each
 set of outputs; nothing removes them, as nothing removes a pass from a state folder.

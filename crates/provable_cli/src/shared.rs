@@ -28,9 +28,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
-use std::fs;
 use std::path::PathBuf;
-use std::process::Command;
 
 /// A pass as it is shared: the record a machine made, and that machine's signature.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -77,72 +75,28 @@ fn object(name: &Name) -> Option<(String, bool, String)> {
     Some((format!("provable/manifests/{digest}.json"), false, digest))
 }
 
-/// The DER header of an ML-DSA-65 public key, which the raw key follows.
-const SPKI: [u8; 22] = [
-    0x30, 0x82, 0x07, 0xb2, 0x30, 0x0b, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x03, 0x12, 0x03, 0x82,
-    0x07, 0xa1, 0x00,
-];
-
 /// Whether `signature` is the ML-DSA-65 signature of `message` by the key `public` (both
-/// base64), as OpenSSL judges it (3.5 or later): the tool a follower checks a channel's
-/// co-signature with.
+/// base64, the key as its line has it and the signature as it was made).
+///
+/// Judged here, by code that is part of provable and fixed when it is built (the `ml-dsa`
+/// crate, FIPS 204): no program found on `PATH` has a say. It was once the `openssl` a
+/// session happened to have, and a session with another library by that name could read no
+/// such key, which was then taken for every signature failing (time to explain, case 28).
+/// The tests sign with OpenSSL and check here, so the two implementations are held to each
+/// other. An error is a key that is no ML-DSA-65 key; a signature that is no signature of
+/// that kind does not verify.
 pub fn verifies(public: &str, message: &[u8], signature: &str) -> Result<bool, String> {
-    use std::os::unix::fs::DirBuilderExt as _;
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or_default();
-    let folder = crate::scratch::temporary().join(format!("provable-verify-{}-{nanos}", std::process::id()));
-    fs::DirBuilder::new()
-        .mode(0o700)
-        .create(&folder)
-        .map_err(|e| format!("{}: {e}", folder.display()))?;
-    let judged = (|| {
-        let mut key = SPKI.to_vec();
-        key.extend(provable_trust::vault::unbase64(public)?);
-        let write = |name: &str, bytes: &[u8]| fs::write(folder.join(name), bytes).map_err(|e| format!("{name}: {e}"));
-        write("public.der", &key)?;
-        write("message", message)?;
-        write("signature", &provable_trust::vault::unbase64(signature)?)?;
-        let output = Command::new("openssl")
-            .args([
-                "pkeyutl",
-                "-verify",
-                "-pubin",
-                "-inkey",
-                "public.der",
-                "-keyform",
-                "DER",
-            ])
-            .args(["-rawin", "-in", "message", "-sigfile", "signature"])
-            .current_dir(&folder)
-            .output()
-            .map_err(|e| format!("openssl, which checks an ML-DSA signature, could not be run: {e}"))?;
-        if output.status.success() {
-            return Ok(true);
-        }
-        // A signature that fails is said to be one. Anything else is an openssl that could
-        // not judge it (one before 3.5, or another library by that name, does not know the
-        // key), which is not a signature that fails: said as that, with which openssl it was.
-        let said = [output.stdout, output.stderr].concat();
-        let said = String::from_utf8_lossy(&said);
-        if said.contains("Signature Verification Failure") {
-            return Ok(false);
-        }
-        let version = Command::new("openssl")
-            .arg("version")
-            .output()
-            .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_owned())
-            .unwrap_or_default();
-        Err(format!(
-            "the openssl on PATH ({version}) could not check an ML-DSA-65 signature, which takes OpenSSL 3.5 or \
-             later, so nothing was judged: run provable where the flake's shell is loaded (provable shell -- \
-             COMMAND). It said: {}",
-            said.lines().next().unwrap_or_default().trim()
-        ))
-    })();
-    let _ = fs::remove_dir_all(&folder);
-    judged
+    use ml_dsa::signature::Verifier as _;
+    use ml_dsa::{EncodedSignature, EncodedVerifyingKey, MlDsa65, Signature, VerifyingKey};
+    let key = provable_trust::vault::unbase64(public)?;
+    let key = EncodedVerifyingKey::<MlDsa65>::try_from(&key[..])
+        .map_err(|_| format!("a key of {} bytes is not an ML-DSA-65 public key", key.len()))?;
+    let key = VerifyingKey::<MlDsa65>::decode(&key);
+    let signature = provable_trust::vault::unbase64(signature)?;
+    let Ok(signature) = EncodedSignature::<MlDsa65>::try_from(&signature[..]) else {
+        return Ok(false);
+    };
+    Ok(Signature::<MlDsa65>::decode(&signature).is_some_and(|signature| key.verify(message, &signature).is_ok()))
 }
 
 /// Where passes are shared, and whose are taken.
