@@ -354,6 +354,44 @@ fn reached_for_a_network(log: &Path) -> Vec<String> {
         .collect()
 }
 
+/// What a tool says of a path it could not read: refused where a sandbox profile hides it,
+/// not there where an empty folder stands in its place.
+const READ_FAILURES: &[&str] = &[
+    "operation not permitted",
+    "permission denied",
+    "no such file or directory",
+];
+
+/// The first lines of a log, three at most, that say a path under `home` could not be read,
+/// where that path is in none of the check's `own` folders.
+fn reached_into_home(log: &Path, home: &Path, own: &[PathBuf]) -> Vec<String> {
+    let text = fs::read(log)
+        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+        .unwrap_or_default();
+    let home = format!("{}/", home.display());
+    let own: Vec<String> = own
+        .iter()
+        .map(|folder| {
+            folder
+                .canonicalize()
+                .unwrap_or_else(|_| folder.clone())
+                .display()
+                .to_string()
+        })
+        .collect();
+    text.lines()
+        .filter(|line| {
+            let lower = line.to_lowercase();
+            READ_FAILURES.iter().any(|said| lower.contains(said))
+                && line
+                    .match_indices(&home)
+                    .any(|(at, _)| !own.iter().any(|folder| line[at..].starts_with(folder.as_str())))
+        })
+        .take(3)
+        .map(|line| line.trim().chars().take(300).collect())
+        .collect()
+}
+
 /// The last `lines` lines of a log, for a failed check's cause.
 fn tail(path: &Path, lines: usize) -> Vec<String> {
     let text = fs::read(path)
@@ -1104,6 +1142,11 @@ fn one(
     if let Some(network) = prepared.confinement.network(spec.network) {
         record.output.insert("network".into(), json!(network));
     }
+    // And what it could read of the home folder of whoever runs provable: nothing but its
+    // own folders, or everything because nothing here hid it.
+    if let Some(reads) = prepared.confinement.reads() {
+        record.output.insert("reads".into(), json!(reads));
+    }
     // The machine-wide locks it names, held from here to the end of the step. Waiting for
     // one is no part of the command's time, so none of its timeout.
     if !spec.exclusive.is_empty() {
@@ -1424,7 +1467,20 @@ fn one(
         Some("cut") => reached_for_a_network(&log_path),
         _ => vec![],
     };
-    let summary = if reached.is_empty() {
+    // And one that provable hid the home folder from, whose log says a path there could not
+    // be read: the tool's line names the path and not that provable hid it.
+    let hid = match (prepared.confinement.reads(), &prepared.hidden_home) {
+        (Some("home_hidden"), Some((home, own))) if reached.is_empty() => reached_into_home(&log_path, home, own),
+        _ => vec![],
+    };
+    let summary = if !hid.is_empty() {
+        format!(
+            "{} ended with {ended}, and its log says it could not read a path in the home folder, of which a \
+             check reads only its own folders (what is there is in no key; a check that needs the machine as it \
+             is declares `host = true`): {}; see {log_relative}",
+            spec.name, hid[0]
+        )
+    } else if reached.is_empty() {
         format!("{} ended with {ended}; see {log_relative}", spec.name)
     } else {
         format!(
@@ -1441,6 +1497,9 @@ fn one(
     });
     if !reached.is_empty() {
         details["network_refused"] = json!(reached);
+    }
+    if !hid.is_empty() {
+        details["home_refused"] = json!(hid);
     }
     finish(
         record,
@@ -1762,6 +1821,9 @@ pub struct Prepared {
     pub generated: Option<PathBuf>,
     /// What confines the command: where it may write, and whom it may signal.
     pub confinement: Confinement,
+    /// The home folder that confinement hides, when it hides one, and the check's own
+    /// folders, which are read wherever they are.
+    pub hidden_home: Option<(PathBuf, Vec<PathBuf>)>,
     /// The machine-wide locks held until this is dropped, taken once it is prepared.
     pub exclusive: Vec<roots::Exclusive>,
 }
@@ -2150,9 +2212,19 @@ pub fn prepare(
     // its copies; its slot holds its kept tree and caches. It may write nowhere else.
     let mut writable = vec![scratch.to_path_buf()];
     writable.extend(kept.iter().map(|kept| kept.slot.dir.clone()));
-    let confinement = Confinement::of(spec.host, &writable, spec.network);
+    // And it reads nothing of the home folder of whoever runs provable but those: what is
+    // there is in no key. The store is read wherever it is.
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let store = PathBuf::from(nix.store());
+    let hidden = crate::confine::Hidden::home(
+        home.as_deref(),
+        std::slice::from_ref(&store),
+        &[Path::new("/nix/store"), Path::new("/usr"), Path::new("/bin")],
+    );
+    let confinement = Confinement::of(spec.host, &writable, spec.network, hidden.as_ref());
     Ok(Prepared {
         confinement,
+        hidden_home: hidden.map(|hidden| (hidden.folder, writable)),
         exclusive: vec![],
         program,
         arguments: arguments.to_vec(),

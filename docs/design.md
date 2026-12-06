@@ -694,9 +694,10 @@ sets to kept folders, so a miss builds only what changed instead of everything.
   The step records which (`output.confined`: `provable`, `inherited`, or `none`), and so
   does the pass. On Linux the command starts in namespaces of its own, made by
   bubblewrap (see What confines a check, by system). The same confinement cuts its
-  network (see No network unless declared). Reads and starting programs are not confined, so a check can
-  still read the machine by absolute path and start a program that acts for it (open an
-  application).
+  network (see No network unless declared), and hides the home folder of whoever runs
+  provable from its reads (see No reads of the home folder). Other reads and starting
+  programs are not confined, so a check can still read the rest of the machine by absolute
+  path and start a program that acts for it (open an application).
 - **A host check is the declared exception.** `host = true` gives a check the caller's
   home folder, the system's `PATH`, and a program that may be outside the store (see Host
   checks and committed generated content).
@@ -786,6 +787,37 @@ check then gets store paths, and its network is cut.
   whoever runs it, with the network as its unstated fallback. It is fast where the cache
   is warm and slow, failing or different elsewhere (time-to-explain case 9).
 
+### No reads of the home folder
+
+A check that is not a host check reads nothing of the home folder of whoever runs provable
+but its own folders there. What that folder holds is in no key: the checkout as it is
+being edited (a check's inputs are a copy, and the key is of the copy), a user's settings
+and credentials, the caches tools keep there. A check already has a home of its own
+(`HOME` is its scratch folder) and none of the caller's variables, so it found the real
+one only by a path written out; now such a path does not read.
+
+- **What it still reads.** Its scratch folder and its kept folders, wherever they are; the
+  Nix store; and everything outside the home folder: the system's files, which on macOS
+  are a machine's own state and no part of any key, and temporary folders. Those are gaps
+  that stay for now. Narrowing a check's reads of the store to the closure of what it
+  declares is not built: a path there is named by its content, so a check can only name
+  one it was given, and provable's own tests of real Nix read what they just built.
+- **Where nothing is hidden.** Where hiding the home folder would hide the system: a home
+  folder that is `/`, or one that holds the Nix store or the system's programs. And where
+  provable's own confinement is not what confines the check (`inherited`, `none`). The
+  step says which (`output.reads`: `home_hidden` or `open`).
+- **A check that needs the machine as it is** is a host check (`host = true`), which is in
+  its key. There is no narrower exception yet: one path of the home folder, declared and
+  in the key, is what would be built when a check needs one.
+- **A failure says so.** A failed check from which the home folder was hidden, and whose
+  log has a line that names a path there and says it could not be read or is not there,
+  says in its summary that a check reads only its own folders of the home folder, quotes
+  the line, and names `host` (`details.home_refused`). The tool's own line names the path
+  and never that provable hid it; on Linux it says the file does not exist.
+- **It is not in the key or the pass.** A pass made before, or where nothing was hidden,
+  is reused: hiding changes no check that read nothing there, and one that did is found
+  the next time it runs.
+
 ### What confines a check, by system
 
 The two systems confine with different things, and what each holds a check to is not the
@@ -799,7 +831,8 @@ they mean on the system that made it.
 | **The network, cut** | Every address but the machine's loopback is denied, and name resolution with it. | A network namespace of its own: a loopback that is the check's alone, and nothing else. |
 | **Loopback** | The machine's: a test's own servers, and any other service that listens there. A gap. | The check's own: its servers, and nothing of the machine's. No gap. |
 | **Unix sockets of the machine** | Denied outside the check's folders, but for the Nix daemon's. | Reachable: a socket is a file, and files are all still there to read. A gap, where macOS has none. |
-| **Reads** | Not confined. | Not confined: everything is there, read-only. |
+| **Reads of the home folder** | Denied, for the home folder of whoever runs provable, but for the check's scratch and kept folders inside it (and the Nix store, were it there): a file there cannot be read and the folder cannot be listed. The folders on the way to the check's own can be passed through. | That folder is an empty one of the check's own, with its scratch and kept folders put back inside: nothing else of it exists for the check. |
+| **Other reads** | Not confined: the system's own files, other users' folders, temporary folders of the machine. | Not confined: everything else is there, read-only. |
 | **When it cannot be applied** | Inside a sandbox that forbids another (an agent's session): `inherited`. | Where namespaces are refused (some containers): `inherited`. Where provable was built without bubblewrap's place: `none`. |
 
 A check that declares `network = true` keeps the machine's network on both.

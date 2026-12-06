@@ -5,7 +5,8 @@
 //! started. So it cannot change the checkout it runs from, the caller's home folder or
 //! another process: only a host check, which says so in the flake, can affect the machine.
 //! And it reaches no network but its own machine's loopback, unless it declares `network`:
-//! what it would fetch is outside its key.
+//! what it would fetch is outside its key. And it reads nothing of the home folder of
+//! whoever runs provable but its own folders there: what that folder holds is in no key.
 //!
 //! On macOS the command starts under a sandbox profile. On Linux it starts in namespaces of
 //! its own, made by bubblewrap: the whole filesystem read-only but its own folders, a
@@ -26,8 +27,12 @@ pub enum Confinement {
     Host,
     /// Provable's own confinement: the words a command is started behind (the system's
     /// sandbox program and a profile, or bubblewrap and its namespaces), and whether it cuts
-    /// the network.
-    Provable { start: Vec<String>, network_cut: bool },
+    /// the network, and whether it hides the home folder.
+    Provable {
+        start: Vec<String>,
+        network_cut: bool,
+        home_hidden: bool,
+    },
     /// The sandbox provable itself runs in, which did not let it apply its own: why.
     Inherited { why: String },
     /// Nothing: this system has no confinement yet.
@@ -46,12 +51,12 @@ impl Confinement {
     }
 
     /// What confines a check that may write under each of `writable`, folders that exist,
-    /// and that declares it reaches a network or does not.
-    pub fn of(host: bool, writable: &[PathBuf], network: bool) -> Confinement {
+    /// that declares it reaches a network or does not, and from which `hidden` is hidden.
+    pub fn of(host: bool, writable: &[PathBuf], network: bool, hidden: Option<&Hidden>) -> Confinement {
         if host {
             return Confinement::Host;
         }
-        platform::confinement(writable, network)
+        platform::confinement(writable, network, hidden)
     }
 
     /// What a step record says of the check's network; nothing for a host check. `cut`:
@@ -62,6 +67,17 @@ impl Confinement {
             Confinement::Host => None,
             _ if declared => Some("declared"),
             Confinement::Provable { network_cut: true, .. } => Some("cut"),
+            _ => Some("open"),
+        }
+    }
+
+    /// What a step record says of what the check could read; nothing for a host check.
+    /// `home_hidden`: provable's confinement hid the home folder of whoever ran it, but for
+    /// the check's own folders. `open`: nothing of provable's hid anything.
+    pub fn reads(&self) -> Option<&'static str> {
+        match self {
+            Confinement::Host => None,
+            Confinement::Provable { home_hidden: true, .. } => Some("home_hidden"),
             _ => Some("open"),
         }
     }
@@ -80,6 +96,43 @@ impl Confinement {
                 command
             }
         }
+    }
+}
+
+/// A folder a check does not read: the home folder of whoever runs provable, which holds
+/// what no key names (the checkout as it is being edited, a user's settings, credentials
+/// and tool caches). The check's own folders are read wherever they are, and so is each of
+/// `but`, when it lies inside.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Hidden {
+    pub folder: PathBuf,
+    pub but: Vec<PathBuf>,
+}
+
+impl Hidden {
+    /// The home folder `home`, hidden but for `but`; nothing when there is no such folder
+    /// to hide, or hiding it would hide the system (`/`, or a folder that holds one of
+    /// `needed`, such as the Nix store's).
+    pub fn home(home: Option<&Path>, but: &[PathBuf], needed: &[&Path]) -> Option<Hidden> {
+        let folder = home?.canonicalize().ok()?;
+        if folder.parent().is_none() || needed.iter().any(|needed| needed.starts_with(&folder)) {
+            return None;
+        }
+        let resolve = |path: &PathBuf| path.canonicalize().unwrap_or_else(|_| path.clone());
+        Some(Hidden {
+            but: but.iter().map(resolve).filter(|but| but.starts_with(&folder)).collect(),
+            folder,
+        })
+    }
+
+    /// Each folder between the hidden one and `path`, the hidden one included and `path`
+    /// not: what must be passed through to reach `path`.
+    fn through(&self, path: &Path) -> Vec<PathBuf> {
+        path.ancestors()
+            .skip(1)
+            .take_while(|ancestor| ancestor.starts_with(&self.folder))
+            .map(Path::to_path_buf)
+            .collect()
     }
 }
 
@@ -105,9 +158,11 @@ pub const NIX_DAEMON_SOCKET: &str = "/nix/var/nix/daemon-socket/socket";
 /// The profile of a check that may write under each of `writable`: every other write is
 /// denied, and so is a signal to a process outside the sandbox. With `cut`, the network is
 /// denied too, but for the machine's own loopback (a test's own servers), sockets under
-/// `writable`, and each socket `cut` names by its resolved path. Reads and starting
-/// processes are as without it.
-pub fn profile(writable: &[PathBuf], cut: Option<&[PathBuf]>) -> String {
+/// `writable`, and each socket `cut` names by its resolved path. With `hidden`, reading
+/// anything in that folder is denied too, but for `writable` and what it excepts; the
+/// folders on the way to those can be passed through and not listed. Other reads and
+/// starting processes are as without it.
+pub fn profile(writable: &[PathBuf], cut: Option<&[PathBuf]>, hidden: Option<&Hidden>) -> String {
     let quoted = |path: &Path| {
         let text = path.to_string_lossy().replace('\\', "\\\\").replace('"', "\\\"");
         format!("\"{text}\"")
@@ -147,12 +202,32 @@ pub fn profile(writable: &[PathBuf], cut: Option<&[PathBuf]>) -> String {
             profile.push_str(&format!("(allow network-outbound (literal {}))\n", quoted(socket)));
         }
     }
+    if let Some(hidden) = hidden {
+        profile.push_str(&format!("(deny file-read* (subpath {}))\n", quoted(&hidden.folder)));
+        let read: Vec<&PathBuf> = writable
+            .iter()
+            .chain(&hidden.but)
+            .filter(|path| path.starts_with(&hidden.folder))
+            .collect();
+        if !read.is_empty() {
+            let own: Vec<String> = read.iter().map(|path| format!("(subpath {})", quoted(path))).collect();
+            profile.push_str(&format!("(allow file-read* {})\n", own.join(" ")));
+            let mut through: Vec<PathBuf> = read.iter().flat_map(|path| hidden.through(path)).collect();
+            through.sort();
+            through.dedup();
+            let through: Vec<String> = through
+                .iter()
+                .map(|path| format!("(literal {})", quoted(path)))
+                .collect();
+            profile.push_str(&format!("(allow file-read-metadata {})\n", through.join(" ")));
+        }
+    }
     profile
 }
 
 #[cfg(target_os = "macos")]
 mod platform {
-    use super::{Confinement, NIX_DAEMON_SOCKET, SANDBOX_EXEC, profile};
+    use super::{Confinement, Hidden, NIX_DAEMON_SOCKET, SANDBOX_EXEC, profile};
     use std::path::PathBuf;
     use std::process::{Command, Stdio};
     use std::sync::OnceLock;
@@ -175,7 +250,7 @@ mod platform {
         })
     }
 
-    pub fn confinement(writable: &[PathBuf], network: bool) -> Confinement {
+    pub fn confinement(writable: &[PathBuf], network: bool, hidden: Option<&Hidden>) -> Confinement {
         match applies() {
             Err(why) => Confinement::Inherited { why: why.clone() },
             Ok(()) => {
@@ -190,9 +265,10 @@ mod platform {
                     start: vec![
                         SANDBOX_EXEC.into(),
                         "-p".into(),
-                        profile(&resolved, (!network).then_some(daemon.as_slice())),
+                        profile(&resolved, (!network).then_some(daemon.as_slice()), hidden),
                     ],
                     network_cut: !network,
+                    home_hidden: hidden.is_some(),
                 }
             }
         }
@@ -204,8 +280,10 @@ mod platform {
 /// command's own; each of `writable` is there to write; the command is alone in a process
 /// namespace, so it can signal only what it started, and it ends when provable does; and
 /// with `cut` it has a network namespace of its own, which holds a loopback and nothing
-/// else. The Nix daemon's socket is a file, and files are all still there.
-pub fn namespaces(bwrap: &str, writable: &[PathBuf], cut: bool) -> Vec<String> {
+/// else. The Nix daemon's socket is a file, and files are all still there. With `hidden`,
+/// that folder is an empty one of the command's own, in which only `writable` and what it
+/// excepts are put back.
+pub fn namespaces(bwrap: &str, writable: &[PathBuf], cut: bool, hidden: Option<&Hidden>) -> Vec<String> {
     let mut start: Vec<String> = [
         bwrap,
         "--die-with-parent",
@@ -220,6 +298,14 @@ pub fn namespaces(bwrap: &str, writable: &[PathBuf], cut: bool) -> Vec<String> {
     ]
     .map(str::to_owned)
     .into();
+    // Before the folders put back inside it: each later word lays over the earlier.
+    if let Some(hidden) = hidden {
+        start.extend(["--tmpfs".to_owned(), hidden.folder.display().to_string()]);
+        for but in &hidden.but {
+            let but = but.display().to_string();
+            start.extend(["--ro-bind".to_owned(), but.clone(), but]);
+        }
+    }
     for folder in writable {
         let folder = folder.display().to_string();
         start.extend(["--bind".to_owned(), folder.clone(), folder]);
@@ -234,7 +320,7 @@ pub fn namespaces(bwrap: &str, writable: &[PathBuf], cut: bool) -> Vec<String> {
 
 #[cfg(target_os = "linux")]
 mod platform {
-    use super::{Confinement, namespaces};
+    use super::{Confinement, Hidden, namespaces};
     use std::path::PathBuf;
     use std::process::{Command, Stdio};
     use std::sync::OnceLock;
@@ -249,7 +335,7 @@ mod platform {
         static APPLIES: OnceLock<Result<&'static str, Option<String>>> = OnceLock::new();
         APPLIES.get_or_init(|| {
             let bwrap = BWRAP.filter(|bwrap| !bwrap.is_empty()).ok_or(None)?;
-            let mut start = namespaces(bwrap, &[], true);
+            let mut start = namespaces(bwrap, &[], true, None);
             start.push("/bin/sh".into());
             start.extend(["-c".to_owned(), ":".to_owned()]);
             let output = Command::new(&start[0])
@@ -265,7 +351,7 @@ mod platform {
         })
     }
 
-    pub fn confinement(writable: &[PathBuf], network: bool) -> Confinement {
+    pub fn confinement(writable: &[PathBuf], network: bool, hidden: Option<&Hidden>) -> Confinement {
         match applies() {
             Err(None) => Confinement::None,
             Err(Some(why)) => Confinement::Inherited { why: why.clone() },
@@ -276,8 +362,9 @@ mod platform {
                     .map(|path| path.canonicalize().unwrap_or_else(|_| path.clone()))
                     .collect();
                 Confinement::Provable {
-                    start: namespaces(bwrap, &resolved, !network),
+                    start: namespaces(bwrap, &resolved, !network, hidden),
                     network_cut: !network,
+                    home_hidden: hidden.is_some(),
                 }
             }
         }
@@ -286,10 +373,10 @@ mod platform {
 
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
 mod platform {
-    use super::Confinement;
+    use super::{Confinement, Hidden};
     use std::path::PathBuf;
 
-    pub fn confinement(_writable: &[PathBuf], _network: bool) -> Confinement {
+    pub fn confinement(_writable: &[PathBuf], _network: bool, _hidden: Option<&Hidden>) -> Confinement {
         Confinement::None
     }
 }

@@ -5534,13 +5534,33 @@ fn a_check_is_confined_to_its_folders_and_a_host_check_is_not() {
 #[test]
 fn the_sandbox_profile_names_only_the_checks_folders() {
     let folders = [PathBuf::from("/scratch/a \"b\""), PathBuf::from("/slot")];
-    let profile = crate::confine::profile(&folders, None);
+    let profile = crate::confine::profile(&folders, None, None);
+    // With a folder hidden: nothing in it is read but the check's own folders there and
+    // what is excepted, and the folders on the way to those are passed through, not listed.
+    let hidden = crate::confine::Hidden {
+        folder: PathBuf::from("/home/someone"),
+        but: vec![PathBuf::from("/home/someone/store")],
+    };
+    let inside = [
+        PathBuf::from("/home/someone/work/.provable/scratch"),
+        PathBuf::from("/slot"),
+    ];
+    let without = crate::confine::profile(&inside, None, None);
+    let with = crate::confine::profile(&inside, None, Some(&hidden));
+    assert!(with.starts_with(&without));
+    assert_eq!(
+        &with[without.len()..],
+        "(deny file-read* (subpath \"/home/someone\"))\n\
+         (allow file-read* (subpath \"/home/someone/work/.provable/scratch\") (subpath \"/home/someone/store\"))\n\
+         (allow file-read-metadata (literal \"/home/someone\") (literal \"/home/someone/work\") \
+         (literal \"/home/someone/work/.provable\"))\n"
+    );
     assert!(profile.starts_with("(version 1)\n(allow default)\n(deny file-write*)\n"));
     assert!(profile.contains(r#"(subpath "/scratch/a \"b\"") (subpath "/slot") (literal "/dev/null")"#));
     assert!(profile.ends_with("(deny signal)\n(allow signal (target self) (target same-sandbox))\n"));
     assert!(!profile.contains("network"));
 
-    let cut = crate::confine::profile(&folders, Some(&[PathBuf::from("/run/daemon.socket")]));
+    let cut = crate::confine::profile(&folders, Some(&[PathBuf::from("/run/daemon.socket")]), None);
     assert!(cut.starts_with(&profile));
     assert_eq!(
         &cut[profile.len()..],
@@ -13527,7 +13547,7 @@ fn a_service_is_restarted_in_stages_that_are_each_confirmed() {
 #[test]
 fn the_namespaces_of_a_check_hold_only_its_folders_to_write() {
     let folders = [PathBuf::from("/scratch/run"), PathBuf::from("/slot")];
-    let start = crate::confine::namespaces("/store/bin/bwrap", &folders, true);
+    let start = crate::confine::namespaces("/store/bin/bwrap", &folders, true, None);
     assert_eq!(
         start,
         [
@@ -13552,8 +13572,162 @@ fn the_namespaces_of_a_check_hold_only_its_folders_to_write() {
         ]
     );
     // A check that declares a network keeps the machine's.
-    let open = crate::confine::namespaces("/store/bin/bwrap", &folders, false);
+    let open = crate::confine::namespaces("/store/bin/bwrap", &folders, false, None);
     assert!(!open.contains(&"--unshare-net".to_owned()) && open.last().unwrap() == "--");
+    // With a folder hidden: an empty one in its place, before what is put back inside it.
+    let hidden = crate::confine::Hidden {
+        folder: PathBuf::from("/home/someone"),
+        but: vec![PathBuf::from("/home/someone/store")],
+    };
+    let hiding = crate::confine::namespaces("/store/bin/bwrap", &folders, false, Some(&hidden));
+    assert_eq!(
+        hiding[10..19],
+        [
+            "--tmpfs",
+            "/home/someone",
+            "--ro-bind",
+            "/home/someone/store",
+            "/home/someone/store",
+            "--bind",
+            "/scratch/run",
+            "/scratch/run",
+            "--bind"
+        ]
+    );
+    // Nothing is hidden where hiding the folder would hide the system, or there is none.
+    assert_eq!(crate::confine::Hidden::home(Some(Path::new("/")), &[], &[]), None);
+    assert_eq!(crate::confine::Hidden::home(None, &[], &[]), None);
+    let home = tempfile::tempdir().unwrap();
+    let store = home.path().join("nix/store");
+    fs::create_dir_all(&store).unwrap();
+    let resolved = store.canonicalize().unwrap();
+    assert_eq!(crate::confine::Hidden::home(Some(home.path()), &[], &[&resolved]), None);
+    let hides = crate::confine::Hidden::home(Some(home.path()), &[store, PathBuf::from("/elsewhere")], &[]).unwrap();
+    assert_eq!(
+        (hides.folder, hides.but),
+        (home.path().canonicalize().unwrap(), vec![resolved])
+    );
+}
+
+/// A check reads nothing of the home folder of whoever runs provable but its own folders:
+/// what is there (the checkout as it is being edited, settings, credentials, tool caches) is
+/// in no key. Under provable's confinement a file there cannot be read and the folder
+/// cannot be listed, while a folder of the check's own inside it reads as ever.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn a_check_reads_nothing_of_the_home_folder_but_its_own_folders() {
+    use crate::confine::{Confinement, Hidden};
+    let home = tempfile::tempdir().unwrap();
+    let home = home.path().canonicalize().unwrap();
+    fs::write(home.join("secret"), "theirs\n").unwrap();
+    let own = home.join("work/own");
+    fs::create_dir_all(&own).unwrap();
+    fs::write(own.join("note"), "mine\n").unwrap();
+    let tool = test_tool_as(&own, "tool");
+    let hidden = Hidden::home(Some(&home), &[], &[]).unwrap();
+    let confinement = Confinement::of(false, std::slice::from_ref(&own), false, Some(&hidden));
+    let holds = |step: String| {
+        confinement
+            .command(tool.to_str().unwrap(), &["--steps".to_owned(), step])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    };
+    // Its own folder, inside the hidden one: read, and written.
+    assert!(holds(format!("file {} holds mine", own.join("note").display())));
+    assert!(holds(format!("write {} more", own.join("made").display())));
+    let reads_home = holds(format!("take secret {}", home.join("secret").display()));
+    let lists_home = holds(format!("each {}/* file $it exists", home.display()))
+        && holds(format!("file {} exists", home.join("secret").display()));
+    match confinement {
+        Confinement::Provable { .. } => {
+            assert_eq!(confinement.reads(), Some("home_hidden"));
+            assert!(!reads_home, "a file of the home folder was read");
+            assert!(!lists_home, "a file of the home folder was found");
+        }
+        // Inside a sandbox that lets provable apply none of its own, or where it has none:
+        // nothing is hidden, and the record says so.
+        _ => {
+            assert_eq!(confinement.reads(), Some("open"));
+            assert!(reads_home && lists_home);
+        }
+    }
+}
+
+/// A check that fails for a path in the home folder says so: the tool's own line names the
+/// path, and the summary says provable hid it and what a check that needs it declares. Its
+/// record says what it could read.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn a_check_that_reads_the_home_folder_fails_saying_it_is_hidden() {
+    let store = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let src = store.path().join("src");
+    fs::create_dir(&src).unwrap();
+    fs::write(src.join("a.txt"), "one").unwrap();
+    // A file of the home folder of whoever runs this test, as a setting or a credential is:
+    // made only when that folder is this test's own to write in.
+    let Some(home) = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .and_then(|home| home.canonicalize().ok())
+    else {
+        return;
+    };
+    let setting = home.join(format!(".provable_test_setting_{}", std::process::id()));
+    let made = fs::write(&setting, "theirs\n").is_ok();
+    let tool = acts(store.path(), "tool", &["take setting $1", "say read $setting"]);
+    let declared = Spec {
+        command: vec![tool.clone(), setting.display().to_string()],
+        realise: vec![],
+        ..spec("unit", &tool, &src)
+    };
+    let nix = FakeNix::new(store.path(), vec![declared]);
+    let report = check(
+        &nix,
+        &Options {
+            flake: PathBuf::from("."),
+            state: state.path().into(),
+            only: vec![],
+            cache: no_cache(),
+            interrupted: Default::default(),
+            recheck: false,
+        },
+    )
+    .unwrap();
+    let _ = fs::remove_file(&setting);
+    let record = &report.outcomes[0].record;
+    // The store and the state folder of this test are in a temporary folder: where that is
+    // inside the home folder (a check's scratch home, when a check runs these tests), the
+    // setting is in the outer check's own folder and nothing shows.
+    let inside_own = state.path().canonicalize().unwrap().starts_with(&home);
+    match record.output["reads"].as_str().unwrap() {
+        "home_hidden" if made && !inside_own => {
+            assert_eq!(record.state, State::Failed, "{record:#?}");
+            let cause = record.cause.as_ref().unwrap();
+            assert!(
+                cause.summary.contains("could not read a path in the home folder")
+                    && cause.summary.contains("`host = true`")
+                    && cause.summary.contains(".provable_test_setting_"),
+                "{}",
+                cause.summary
+            );
+            assert!(
+                cause.details["home_refused"][0]
+                    .as_str()
+                    .unwrap()
+                    .contains(".provable_test_setting_")
+            );
+        }
+        "home_hidden" => {}
+        // Nothing of provable's hid it: the check read the file, and the record says so.
+        said => {
+            assert_eq!(said, "open");
+            if made {
+                assert_eq!(record.state, State::Succeeded, "{record:#?}");
+            }
+        }
+    }
 }
 
 /// A check borrows a service of the machine instead of touching it. provable takes the
