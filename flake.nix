@@ -21,9 +21,43 @@
           packages =
             builtins.mapAttrs (
               system: _:
-              builtins.mapAttrs (name: _: admitted.packages.${system}.${name}) (source.packages.${system} or { })
+              let
+                records = (channel.systems.${system} or { offers = { }; }).offers;
+                # The offered build that a derivation is, by the offer's name: a package
+                # is its offer under every name the flake gives it (`default` and its own),
+                # so a name never decides whether what is used is what was admitted.
+                offering =
+                  drv:
+                  let
+                    names = builtins.filter (
+                      name: (records.${name}.of or "check") == "build" && records.${name}.drv == drv
+                    ) (builtins.attrNames records);
+                  in
+                  if names == [ ] then null else builtins.head names;
+              in
+              builtins.mapAttrs (
+                name: drv:
+                let
+                  offer = offering drv;
+                in
+                if offer == null then
+                  admitted.packages.${system}.${name}
+                else
+                  offers.${system}.${offer} // { fromSource = held system name records.${offer}; }
+              ) (source.packages.${system} or { })
               // builtins.mapAttrs (fromSource system) (offers.${system} or { })
             ) (source.packages // offers);
+          # The package `name` as the admitted source derives it, refused unless its
+          # derivation is the one `record` names.
+          held =
+            system: name: record:
+            let
+              package = admitted.packages.${system}.${name};
+            in
+            assert
+              builtins.unsafeDiscardStringContext package.drvPath == record.drv
+              || throw "provable channel: the source admitted at ${channel.commit} gives ${name} the derivation ${builtins.unsafeDiscardStringContext package.drvPath} for ${system}, and ${record.drv} was offered";
+            package;
           # An offered build is a path that must be in the store of whoever evaluates what
           # names it. `fromSource` is the same output as the admitted source's own
           # derivation, held to the derivation the record names: evaluating it needs the
@@ -33,19 +67,11 @@
             system: name: offered:
             let
               record = channel.systems.${system}.offers.${name};
-              package = admitted.packages.${system}.${name};
             in
             if (record.of or "check") != "build" || !((source.packages.${system} or { }) ? ${name}) then
               offered
             else
-              offered
-              // {
-                fromSource =
-                  assert
-                    builtins.unsafeDiscardStringContext package.drvPath == record.drv
-                    || throw "provable channel: the source admitted at ${channel.commit} gives ${name} the derivation ${builtins.unsafeDiscardStringContext package.drvPath} for ${system}, and ${record.drv} was offered";
-                  package;
-              };
+              offered // { fromSource = held system name record; };
         in
         builtins.listToAttrs (
           map (name: {
