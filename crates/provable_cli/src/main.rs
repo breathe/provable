@@ -1308,6 +1308,7 @@ fn say_evidence(chain: &provable_cli::evidence::Chain) -> ExitCode {
             Some(pass) => {
                 let again = match (pass.runs, pass.failed) {
                     (0, _) => "never run again".to_owned(),
+                    (1, 0) => "ran again once and passed".to_owned(),
                     (runs, 0) => format!("ran again {runs} times and passed each"),
                     (runs, failed) if pass.newest_failed => {
                         format!("ran again {runs} times, {failed} failed, the newest among them")

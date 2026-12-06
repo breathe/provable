@@ -13882,8 +13882,9 @@ fn a_check_that_reads_the_home_folder_fails_saying_it_is_hidden() {
     let src = store.path().join("src");
     fs::create_dir(&src).unwrap();
     fs::write(src.join("a.txt"), "one").unwrap();
-    // A file of the home folder of whoever runs this test, as a setting or a credential is:
-    // made only when that folder is this test's own to write in.
+    // A path in the home folder of whoever runs this test, as a setting or a credential
+    // has. Nothing is made there: the check fails to read it wherever it runs, and what is
+    // tested is what the step then says of that.
     let Some(home) = std::env::var_os("HOME")
         .map(PathBuf::from)
         .and_then(|home| home.canonicalize().ok())
@@ -13891,7 +13892,6 @@ fn a_check_that_reads_the_home_folder_fails_saying_it_is_hidden() {
         return;
     };
     let setting = home.join(format!(".provable_test_setting_{}", std::process::id()));
-    let made = fs::write(&setting, "theirs\n").is_ok();
     let tool = acts(store.path(), "tool", &["take setting $1", "say read $setting"]);
     let declared = Spec {
         command: vec![tool.clone(), setting.display().to_string()],
@@ -13911,16 +13911,16 @@ fn a_check_that_reads_the_home_folder_fails_saying_it_is_hidden() {
         },
     )
     .unwrap();
-    let _ = fs::remove_file(&setting);
     let record = &report.outcomes[0].record;
+    assert_eq!(record.state, State::Failed, "{record:#?}");
+    let cause = record.cause.as_ref().unwrap();
     // The store and the state folder of this test are in a temporary folder: where that is
     // inside the home folder (a check's scratch home, when a check runs these tests), the
-    // setting is in the outer check's own folder and nothing shows.
+    // path is in the outer check's own folder, which is read, and the step says only that
+    // its command failed.
     let inside_own = state.path().canonicalize().unwrap().starts_with(&home);
     match record.output["reads"].as_str().unwrap() {
-        "home_hidden" if made && !inside_own => {
-            assert_eq!(record.state, State::Failed, "{record:#?}");
-            let cause = record.cause.as_ref().unwrap();
+        "home_hidden" if !inside_own => {
             assert!(
                 cause.summary.contains("could not read a path in the home folder")
                     && cause.summary.contains("`host = true`")
@@ -13935,13 +13935,15 @@ fn a_check_that_reads_the_home_folder_fails_saying_it_is_hidden() {
                     .contains(".provable_test_setting_")
             );
         }
-        "home_hidden" => {}
-        // Nothing of provable's hid it: the check read the file, and the record says so.
+        // Nothing of provable's hid it, or it was in the check's own folders: the file is
+        // simply not there, and the step does not say that provable hid anything.
         said => {
-            assert_eq!(said, "open");
-            if made {
-                assert_eq!(record.state, State::Succeeded, "{record:#?}");
-            }
+            assert!(matches!(said, "home_hidden" | "open"), "{said}");
+            assert!(
+                !cause.summary.contains("could not read a path in the home folder"),
+                "{}",
+                cause.summary
+            );
         }
     }
 }
