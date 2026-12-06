@@ -120,12 +120,32 @@ pkgs.writeShellScriptBin "provable-build-${name}" ''
   # is expected while the asking machine's own passes are not shared yet.
   checked=0
   shared=0
+  # The provable that checks and judges the commit. A repository may say it is checked by a
+  # provable it builds itself (`provable.checkedBy`, a build entry's name): the one just
+  # built, at this commit. That is so for provable's own repository, where the gate that
+  # asked runs the commit's provable too: a key is computed by the provable that runs the
+  # check, and two machines that computed it with different ones would never find each
+  # other's passes. Any other repository is checked by the provable this machine has.
+  judge=${lib.escapeShellArg "${provable}/bin/provable"}
+  flakes=(--extra-experimental-features "nix-command flakes")
   if ((status == 0)); then
-    ${lib.escapeShellArg "${provable}/bin/provable"} check --flake "$checkout" --state "$state/${name}.records" --target ${lib.escapeShellArg target} || checked=$?
+    own=$(nix "''${flakes[@]}" eval --raw "$checkout#provable.checkedBy" 2> /dev/null || true)
+    if [[ -n "$own" ]]; then
+      system=$(nix "''${flakes[@]}" eval --impure --raw --expr builtins.currentSystem)
+      if built=$(nix "''${flakes[@]}" build --no-link --print-out-paths "$checkout#provable.builds.$system.$own"); then
+        judge="$built/bin/provable"
+        say "checked by the provable this commit builds ($own): $judge"
+      else
+        status=1
+      fi
+    fi
+  fi
+  if ((status == 0)); then
+    "$judge" check --flake "$checkout" --state "$state/${name}.records" --target ${lib.escapeShellArg target} || checked=$?
   fi
   # Judged whatever came before: the gate also answers the one that asked, which then
   # learns of a build or a check that failed here from this machine, and stops waiting.
-  ${lib.escapeShellArg "${provable}/bin/provable"} gate --flake "$checkout" --state "$state/${name}.records" --rev "$commit" --no-channel ${lib.escapeShellArg target} > "$state/${name}.judged" 2>&1 || shared=$?
+  "$judge" gate --flake "$checkout" --state "$state/${name}.records" --rev "$commit" --no-channel ${lib.escapeShellArg target} > "$state/${name}.judged" 2>&1 || shared=$?
   rm -rf "$checkout"
   git -C "$holding" worktree prune
   if ((status != 0)); then

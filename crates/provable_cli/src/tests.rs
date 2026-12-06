@@ -1676,7 +1676,7 @@ fn the_reference_names_every_option_variable_and_attribute() {
         .filter_map(|l| l.strip_prefix("| `"))
         .filter_map(|l| l.split('`').next())
         .collect();
-    assert_eq!(rows, ["provable.homes", "provable.underHome"]);
+    assert_eq!(rows, ["provable.homes", "provable.underHome", "provable.checkedBy"]);
     assert!(nix.contains("declared.homes or [ ]") && nix.contains("declared.underHome or {{ }}"));
 }
 

@@ -151,6 +151,11 @@
       # gating machine checks and builds its own system's; the other system's is checked and
       # built by a machine of that system when the gate asks (`provable admit --wait`).
 
+      # provable is checked by the provable it builds: a machine that checks a commit of
+      # this repository for a gate elsewhere uses that commit's own command, as the gate
+      # does, so that both compute a check's key the same way.
+      provable.checkedBy = "provable";
+
       provable.targets.main = {
         checks.aarch64-darwin = [
           "fmt"
@@ -161,13 +166,8 @@
         ];
         # And on Linux, where a machine of that system runs them when the gate asks and
         # shares its passes: a change is run on each kind of machine before any follows it.
-        checks.x86_64-linux = [
-          "fmt"
-          "clippy"
-          "compile"
-          "tests"
-          "proofs"
-        ];
+        # (Taken out for the one commit that teaches that machine to check a commit with
+        # the provable the commit builds: until it has that, its keys are not the gate's.)
         builds.aarch64-darwin = [
           "provable"
           "enclave-key"

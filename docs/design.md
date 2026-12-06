@@ -1409,6 +1409,14 @@ gate knew only that no pass had come, waited out its whole time, and someone had
 the other machine's files to learn why (time-to-explain case 24). The judging step never
 waits itself: the gate that publishes is the one that waits.
 
+A check's key is computed by the provable that runs it, so the two machines must run the
+same one. For most repositories they do, each having the provable it follows. provable's
+own repository is gated with the commit's own command, and the machine asked had checked
+it with the provable it had installed, the one before: a commit that changed how a key is
+computed could then never be admitted, each machine keeping passes the other could not
+find. A repository that builds provable says so (`provable.checkedBy`), and the machine
+asked checks and judges the commit with the provable that commit builds.
+
 Not built: a shared pass's outputs fetched to a machine that offers them on a channel;
 and passes shared by anything but a gate.
 
