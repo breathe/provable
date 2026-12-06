@@ -14109,6 +14109,12 @@ fn a_deployment_replaces_a_service_while_it_is_stopped_and_goes_back_when_it_is_
     assert_eq!(outcome, Outcome::Deployed, "{output}");
     assert_eq!(said(), ["stop", "install /nix/store/one", "start", "health"]);
     assert!(output.contains("runs the new version, and is healthy"), "{output}");
+    // And how long each part of the transition took, in the same line.
+    let line = output.lines().find(|line| line.contains("is healthy")).unwrap();
+    assert!(
+        line.contains("(stop ") && line.contains("s, command ") && line.contains("s, start ") && line.ends_with("s)"),
+        "{line}"
+    );
 
     // A version that does not come back healthy: a failure, and the one deployed before is
     // put back the same way, which is healthy.
@@ -14212,6 +14218,90 @@ fn a_deployment_replaces_a_service_while_it_is_stopped_and_goes_back_when_it_is_
     assert!(output.contains("declares no service"), "{output}");
     let _ = fs::remove_file(&declared);
     let _ = fs::remove_file(folder.join(format!("{name}.lock")));
+}
+
+/// A deployment's log holds every run of it, whoever ran it. The agent's standard output is
+/// the log; a run by hand, or by a configuration's activation, says what it did on its own
+/// standard output and in the log as well.
+#[test]
+fn a_deployment_run_by_hand_is_in_the_deployments_log_too() {
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let log = work.path().join("deploy.log");
+    let install = acts(work.path(), "install", &["say installing $1"]);
+    let built = std::env::current_exe().unwrap();
+    let provable = built
+        .ancestors()
+        .map(|folder| folder.join("provable"))
+        .find(|provable| provable.is_file())
+        .expect("the provable command is built beside this test program");
+    let run = |arguments: &[&str]| {
+        let output = std::process::Command::new(&provable)
+            .args(arguments)
+            .env("XDG_STATE_HOME", home.path())
+            .env("HOME", home.path())
+            .output()
+            .unwrap();
+        (
+            output.status.success(),
+            format!(
+                "{}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            ),
+        )
+    };
+    let (wanted, said) = run(&[
+        "deploy",
+        "want",
+        "app",
+        "--target",
+        "main",
+        "--commit",
+        "c0ffee",
+        "--path",
+        "/nix/store/one",
+        "--command",
+        &install,
+        "--log",
+        log.to_str().unwrap(),
+    ]);
+    assert!(wanted, "{said}");
+    let (deployed, said) = run(&["deploy", "run", "app"]);
+    assert!(
+        deployed && said.contains("provable deploy app: Deployed (exit 0)"),
+        "{said}"
+    );
+    let logged = fs::read_to_string(&log).unwrap();
+    assert!(
+        logged.contains("installing /nix/store/one") && logged.contains("provable deploy app: Deployed (exit 0)"),
+        "{logged}"
+    );
+    // The agent's run says nothing twice: its standard output is the log, and it writes
+    // there only by that.
+    fs::remove_file(&log).unwrap();
+    let (wanted, said) = run(&[
+        "deploy",
+        "want",
+        "app",
+        "--target",
+        "main",
+        "--commit",
+        "c0ffee",
+        "--path",
+        "/nix/store/two",
+        "--command",
+        &install,
+        "--log",
+        log.to_str().unwrap(),
+    ]);
+    assert!(wanted, "{said}");
+    let (ran, said) = run(&["deploy", "run", "app", "--agent"]);
+    assert!(ran && said.contains("provable deploy app: Deployed (exit 0)"), "{said}");
+    assert!(
+        !log.exists(),
+        "the agent wrote the log itself, beside its standard output"
+    );
 }
 
 /// The records behind an admitted commit are read together afterwards: the admission names

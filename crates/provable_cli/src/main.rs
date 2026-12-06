@@ -2104,6 +2104,37 @@ fn main() -> ExitCode {
 /// Call the deployment's verify command, say what it answered, and return whether the deployed
 /// path qualifies. `asked`: say also why nothing was verified. The agent's output is its log:
 /// there only what changed.
+/// The deployment's log, when what a run says goes there as well as to standard output: a
+/// run by hand, or by a configuration's activation, of a deployment that has a log. The
+/// agent's own standard output is that log already.
+static DEPLOY_LOG: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+/// Say `text` of a deployment: to standard output, and to its log when this run is not the
+/// agent's, so that the log holds every deployment whoever ran it.
+fn said(text: &str) {
+    use std::io::Write as _;
+    print!("{text}");
+    if let Some(log) = DEPLOY_LOG.get()
+        && let Ok(mut file) = std::fs::File::options().create(true).append(true).open(log)
+    {
+        let _ = file.write_all(text.as_bytes());
+    }
+}
+
+/// Run the deployment `name`: the agent once its next attempt is due, a run by hand at
+/// once, with what it says going to the deployment's log as well.
+fn run_when_due(root: &std::path::Path, name: &str, options: &DeployRunOptions) -> Result<Ran, String> {
+    if options.agent {
+        // The agent paces its own retries.
+        deploy::await_retry(root, name, std::time::Duration::from_secs(2))?;
+    } else if let Ok(status) = deploy::status(root, name)
+        && let Some(log) = status.wanted.and_then(|wanted| wanted.log)
+    {
+        let _ = DEPLOY_LOG.set(PathBuf::from(log));
+    }
+    deploy::run(root, name, options)
+}
+
 fn qualify_and_say(root: &std::path::Path, name: &str, agent: bool, asked: bool) -> Result<bool, String> {
     match deploy::qualify(root, name, agent)? {
         deploy::Qualified::Nothing(why) => {
@@ -2124,26 +2155,29 @@ fn qualify_and_say(root: &std::path::Path, name: &str, agent: bool, asked: bool)
             match &published {
                 Some(Ok(QualifiedRef::Moved { reference, at, pushed })) => {
                     let pushed = pushed.as_ref().map(|r| format!(", pushed to {r}")).unwrap_or_default();
-                    println!(
-                        "{} provable deploy {name}: qualified: {reference} now names it ({at}), signed{pushed}",
+                    said(&format!(
+                        "{} provable deploy {name}: qualified: {reference} now names it ({at}), signed{pushed}\n",
                         now()
-                    );
+                    ));
                 }
-                Some(Ok(QualifiedRef::NotAfter { reference, names })) if !agent || record.is_some() => println!(
-                    "{} provable deploy {name}: qualified: {reference} stays at {names}, which this commit is not after",
+                Some(Ok(QualifiedRef::NotAfter { reference, names })) if !agent || record.is_some() => said(&format!(
+                    "{} provable deploy {name}: qualified: {reference} stays at {names}, which this commit is not after\n",
                     now()
-                ),
-                Some(Err(why)) => println!("{} provable deploy {name}: qualified, but not published: {why}", now()),
+                )),
+                Some(Err(why)) => said(&format!(
+                    "{} provable deploy {name}: qualified, but not published: {why}\n",
+                    now()
+                )),
                 _ => {}
             }
             if !agent || record.is_some() {
-                print!("{output}");
+                said(&output);
                 let code = exit.map_or("a signal".into(), |e| e.to_string());
                 let record = record.map(|r| format!("; record {r}")).unwrap_or_default();
-                println!(
-                    "{} provable deploy {name}: verify: {outcome:?} (exit {code}){record}",
+                said(&format!(
+                    "{} provable deploy {name}: verify: {outcome:?} (exit {code}){record}\n",
                     provable_steps::timestamp(std::time::SystemTime::now())
-                );
+                ));
             }
             Ok(outcome == deploy::Proof::Qualified)
         }
@@ -2175,14 +2209,7 @@ fn deploy_main(request: DeployRequest) -> ExitCode {
             Ok(false) => ExitCode::SUCCESS,
             Err(message) => fail(message),
         },
-        DeployRequest::Run(name, options) => match (if options.agent {
-            // The agent paces its own retries; a run by hand is due at once.
-            deploy::await_retry(&root, &name, std::time::Duration::from_secs(2)).map(drop)
-        } else {
-            Ok(())
-        })
-        .and_then(|()| deploy::run(&root, &name, &options))
-        {
+        DeployRequest::Run(name, options) => match run_when_due(&root, &name, &options) {
             Ok(Ran::NothingWanted) => {
                 if !options.agent {
                     println!("provable deploy {name}: nothing wanted yet");
@@ -2215,7 +2242,7 @@ fn deploy_main(request: DeployRequest) -> ExitCode {
             }) => {
                 // The agent's output is its log: there only what changed, never every retry.
                 if !options.agent || record.is_some() {
-                    print!("{output}");
+                    said(&output);
                     let code = exit.map_or("a signal".into(), |e| e.to_string());
                     let record = record.map(|r| format!("; record {r}")).unwrap_or_default();
                     let by = authorized
@@ -2227,13 +2254,13 @@ fn deploy_main(request: DeployRequest) -> ExitCode {
                             None => format!("; acting on the approval {} by {}", by.token, by.key),
                         })
                         .unwrap_or_default();
-                    println!(
-                        "{} provable deploy {name}: {outcome:?} (exit {code}){record}{by}",
+                    said(&format!(
+                        "{} provable deploy {name}: {outcome:?} (exit {code}){record}{by}\n",
                         now()
-                    );
+                    ));
                     if let Some(hold) = held {
-                        println!(
-                            "{} provable deploy {name}: held, waiting for approval of {}: {}{}. To approve: provable deploy approve {name} --id {}",
+                        said(&format!(
+                            "{} provable deploy {name}: held, waiting for approval of {}: {}{}. To approve: provable deploy approve {name} --id {}\n",
                             now(),
                             hold.id,
                             hold.summary,
@@ -2243,7 +2270,7 @@ fn deploy_main(request: DeployRequest) -> ExitCode {
                                 (None, _) => String::new(),
                             },
                             hold.id
-                        );
+                        ));
                     }
                 }
                 if outcome == deploy::Outcome::Deployed

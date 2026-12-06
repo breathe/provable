@@ -705,23 +705,48 @@ fn replace(dir: &Path, wanted: &Deployment, approved: Option<&str>, before: Opti
             ));
         }
     }
-    if let Err(why) = service.stopped() {
+    // How long each part took, said with what became of it: a transition's time is the
+    // service's time away, and where it went is not to be measured from outside.
+    let took = std::cell::RefCell::new(Vec::<String>::new());
+    let timed = |part: &str, began: std::time::Instant| {
+        took.borrow_mut()
+            .push(format!("{part} {:.1}s", began.elapsed().as_secs_f64()));
+    };
+    let began = std::time::Instant::now();
+    let stopped = service.stopped();
+    timed("stop", began);
+    if let Err(why) = stopped {
         return refused(format!(
             "the service {name} could not be stopped, so nothing was replaced: {why}"
         ));
     }
+    let began = std::time::Instant::now();
     let mut called = call(dir, &wanted.command, wanted, REPORT_VARIABLE, approved);
+    timed("command", began);
     let say = |called: &mut Called, line: String| called.output.push_str(&format!("provable: {line}\n"));
     // Started and asked its health: what is wrong with it, when something is.
-    let back_up =
-        |service: &crate::service::Registered| service.started().and_then(|()| crate::service::healthy(service, true));
+    let back_up = |service: &crate::service::Registered| {
+        let began = std::time::Instant::now();
+        let started = service.started();
+        timed("start", began);
+        started.and_then(|()| {
+            let began = std::time::Instant::now();
+            let healthy = crate::service::healthy(service, true);
+            timed("health", began);
+            healthy
+        })
+    };
+    let times = || format!(" ({})", took.borrow().join(", "));
     if called.exit != Some(0) || called.stopped.is_some() {
         // Nothing was replaced: it runs again as it was.
         match back_up(&service) {
-            Ok(()) => say(&mut called, format!("the service {name} runs again as it was")),
+            Ok(()) => say(
+                &mut called,
+                format!("the service {name} runs again as it was{}", times()),
+            ),
             Err(why) => say(
                 &mut called,
-                format!("the service {name} did not come back as it was: {why}"),
+                format!("the service {name} did not come back as it was: {why}{}", times()),
             ),
         }
         return called;
@@ -729,7 +754,7 @@ fn replace(dir: &Path, wanted: &Deployment, approved: Option<&str>, before: Opti
     let Err(unhealthy) = back_up(&service) else {
         say(
             &mut called,
-            format!("the service {name} runs the new version, and is healthy"),
+            format!("the service {name} runs the new version, and is healthy{}", times()),
         );
         return called;
     };
