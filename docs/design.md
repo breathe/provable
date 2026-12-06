@@ -922,7 +922,10 @@ None of that is provable's. So provable asks, and something else answers.
   run does not take the observer's word that it works: once it is ready, provable itself
   opens a file whose path is longer than any a step is likely to open, and looks for that
   open with the path whole. One that reports it cut, or not at all, observes nothing for
-  the run, and the reason says what was opened and what was written. A step says how long
+  the run, and the reason says what was opened and what was written. The file is held
+  open while provable looks, so an observer that asks the system for an open file's path
+  has the time to: a step's process may close a file sooner, and an open the observer
+  could not make whole it has to say as that (`unresolved`). A step says how long
   a path was proven, and how many of its opens were of a longer one. The same holds on
   any system and of any observer, since it asks nothing about how the observer reads: a
   system where paths cannot be had whole is found out by the run, and its steps say they

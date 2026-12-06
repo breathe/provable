@@ -311,7 +311,10 @@ fn proven(out: &Path) -> Result<usize, String> {
     let probe = out.with_file_name(probe_name());
     let path = probe.to_string_lossy().into_owned();
     fs::write(&probe, "").map_err(|error| format!("{path}: {error}"))?;
-    let opened = fs::File::open(&probe).map(drop);
+    // Held open until the observer has said its part: one that has to ask the system for
+    // the path of an open file can then do so, and what is tested is the observer and not
+    // how soon it looked.
+    let opened = fs::File::open(&probe);
     let root = i64::from(std::process::id());
     let began = Instant::now();
     let found = loop {
