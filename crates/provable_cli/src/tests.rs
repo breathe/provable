@@ -472,6 +472,34 @@ fn a_pass_is_reused_a_failure_runs_again_and_a_changed_input_is_named() {
     assert!(passed_work.ends_with("unit/inputs"), "{passed_work:?}");
     assert!(!passed_work.exists(), "{passed_work:?}");
     assert_eq!(cause.details["log_tail"].as_array().unwrap().last().unwrap(), "broken");
+    // The step says its start and its end as events in its own log: the start after the
+    // header, the end last, with the state its record has. The cause's tail is the command's,
+    // taken before the end was written.
+    let lint_log = fs::read_to_string(first.run_dir.join("logs/lint.log")).unwrap();
+    let events = crate::sample::events(&lint_log);
+    let said: Vec<(&str, Option<&str>)> = events
+        .iter()
+        .map(|e| {
+            let value = e.value.as_ref().unwrap();
+            (value["phase"].as_str().unwrap(), value["state"].as_str())
+        })
+        .collect();
+    assert_eq!(said, [("started", None), ("ended", Some("Failed"))], "{lint_log}");
+    assert!(
+        lint_log
+            .lines()
+            .nth(1)
+            .unwrap()
+            .starts_with(crate::sample::EVENT_PREFIX)
+    );
+    assert!(
+        lint_log
+            .trim_end()
+            .lines()
+            .last()
+            .unwrap()
+            .contains("\"phase\":\"ended\"")
+    );
     assert_eq!(first.outcomes[1].record.output["reuse_summary"], "ran: no earlier pass");
     assert_eq!(first.outcomes[1].record.processes[0].exit_code, Some(0));
     assert_eq!(nix.realised.borrow().len(), 2, "both checks' programs were realised");

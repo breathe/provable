@@ -1285,6 +1285,13 @@ disagree with what the command printed. A line with the prefix whose rest is not
 object is an event that could not be read, and a sample says so, with the line, rather
 than skipping it.
 
+provable says the step's own changes the same way, so every check can be sampled whether or
+not its command writes events: `{"kind": "step", "check": …, "phase": "started"}` after the
+log's header, and `{"kind": "step", "check": …, "phase": "ended", "state": …, "seconds": …}`
+as its last line, written before the step's record. A reader that sees the record has seen
+the end; the cause of a failed step quotes the command's last lines, taken before the end
+was written.
+
 **A sample: a read aimed at what the reader wants to know.** `provable sample CHECK` reads
 the newest run of a check, or `--run RUN`, while it runs or after it ends, and returns:
 
@@ -1293,7 +1300,13 @@ the newest run of a check, or `--run RUN`, while it runs or after it ends, and r
   `--after N` (events after the N-th, so a reader asks only for what is new to it);
 - the log's last lines, `--lines N`, for what no event names.
 
-It reads files and changes none. With `--wait SECONDS`, it returns as soon as an event it
+Which run a reader means is not settled: the newest run with a log for the check is the
+reader's own only when no other run is under way. A recheck started behind an earlier run
+(`--then-recheck`) writes logs for the same checks, so a reader that started `provable
+admit` and then sampled the newest run read the recheck's, which the admit had just stopped
+(its tests ended by `SIGTERM`), and was told of a failure that was not its run's. A run
+should name itself to the reader that started it, and a sample should prefer the run its
+reader is waiting on; until then a reader names `--run`. It reads files and changes none. With `--wait SECONDS`, it returns as soon as an event it
 selected is written or the step ends, and otherwise when the time is up: the reader is woken
 by the information it asked for, at the rate it arrives, instead of by a timer.
 

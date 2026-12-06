@@ -739,6 +739,25 @@ pub(crate) fn check_within(nix: &dyn Nix, options: &Options, until: Option<Withi
                 }
                 _ => {}
             }
+            // The step's end, in its log before its record: a reader that sees the record has
+            // seen the event. Only a step whose command ran has a log to say it in.
+            let log = run_dir.join("logs").join(format!("{}.log", spec.name));
+            if log.is_file() {
+                let ended = json!({
+                    "kind": "step",
+                    "check": spec.name,
+                    "phase": "ended",
+                    "state": record.state,
+                    "seconds": started.elapsed().as_secs_f64(),
+                });
+                let written = fs::OpenOptions::new()
+                    .append(true)
+                    .open(&log)
+                    .and_then(|mut file| writeln!(file, "{}{ended}", crate::sample::EVENT_PREFIX));
+                if let Err(error) = written {
+                    record.output.insert("event_error".into(), error.to_string().into());
+                }
+            }
             let bytes = record.encode().map_err(|e| format!("check {}: {e}", spec.name))?;
             store
                 .create(&record_name, &bytes)
@@ -2280,6 +2299,14 @@ fn launch(
         fs::create_dir_all(log_path.parent().expect("logs/<name>.log"))?;
         let mut log = File::create(log_path)?;
         writeln!(log, "# provable check {}: {:?}", spec.name, spec.command)?;
+        // The step's own events, in its log beside any its command writes (docs/design.md,
+        // Sampling a run): its start here, its end when its record is written.
+        writeln!(
+            log,
+            "{}{}",
+            crate::sample::EVENT_PREFIX,
+            json!({ "kind": "step", "check": spec.name, "phase": "started" })
+        )?;
         let mut command = prepared.confinement.command(&prepared.program, &prepared.arguments);
         command
             .current_dir(&prepared.directory)
