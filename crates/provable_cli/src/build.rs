@@ -131,13 +131,37 @@ pub fn build(nix: &dyn Nix, options: &BuildOptions) -> Result<BuildReport, Strin
     let links = std::env::temp_dir().join(format!("provable-{run}")).join("build");
     fs::create_dir_all(&links).map_err(|e| format!("{}: {e}", links.display()))?;
 
+    // The run says what it is before any step, as a check's does, so a reader finds it
+    // while it runs (`provable sample`): an entry's step is read as a check's is.
+    let begun = crate::sample::RunRecord {
+        run: run.clone(),
+        pid: std::process::id(),
+        started: timestamp(SystemTime::now()),
+        command: "build".into(),
+        checks: entries.iter().map(|entry| entry.name.clone()).collect(),
+    };
+    let begun_name = Name::new(format!("runs/{run}/run.json")).map_err(|e| e.to_string())?;
+    provable_records::create(&store, &begun_name, &begun).map_err(|e| format!("{begun_name}: {e}"))?;
+
     let mut outcomes = vec![];
     for (index, entry) in entries.iter().enumerate() {
         let started = Instant::now();
         let position = index as u32 + 1;
         let record_name = Name::new(format!("runs/{run}/steps/{position:02}_{}.json", entry.name))
             .map_err(|e| format!("build entry {:?}: {e}", entry.name))?;
-        let record = one(nix, &cache, &links, &run, position, entry);
+        let said = |event: serde_json::Value| {
+            let _ = crate::events::say(&run_dir, &entry.name, event);
+        };
+        said(json!({ "kind": "step", "check": entry.name, "phase": "started" }));
+        let record = one(nix, &cache, &links, &run_dir, position, entry);
+        // The step's end, among its events before its record, as a check's.
+        said(json!({
+            "kind": "step",
+            "check": entry.name,
+            "phase": "ended",
+            "state": record.state,
+            "seconds": started.elapsed().as_secs_f64(),
+        }));
         let bytes = record.encode().map_err(|e| format!("build {}: {e}", entry.name))?;
         store
             .create(&record_name, &bytes)
@@ -217,7 +241,16 @@ pub fn write_lock(
     }
 }
 
-fn one(nix: &dyn Nix, cache: &BinaryCache, links: &Path, run: &str, position: u32, entry: &Entry) -> StepRecord {
+fn one(nix: &dyn Nix, cache: &BinaryCache, links: &Path, run_dir: &Path, position: u32, entry: &Entry) -> StepRecord {
+    let run = run_dir.file_name().and_then(|run| run.to_str()).unwrap_or_default();
+    // What became of each part, among the step's events as it happens.
+    let part = |phase: &str, more: serde_json::Value| {
+        let mut event = json!({ "kind": "build", "entry": entry.name, "phase": phase });
+        if let (Some(event), Some(more)) = (event.as_object_mut(), more.as_object()) {
+            event.extend(more.clone());
+        }
+        let _ = crate::events::say(run_dir, &entry.name, event);
+    };
     let mut record = StepRecord {
         run: run.into(),
         position,
@@ -272,12 +305,22 @@ fn one(nix: &dyn Nix, cache: &BinaryCache, links: &Path, run: &str, position: u3
             );
         }
     };
+    part(
+        "cache_asked",
+        json!({ "binary_cache": cache.url, "missing": missing.len() }),
+    );
     if missing.is_empty() {
         match nix.read_back(&cache.url, &cache.public_keys, &outputs, cache.reads.as_ref()) {
             Ok(()) => {
                 record.output.insert("read_back".into(), "verified".into());
                 // What a reused build stands on is the cache that holds it, signed.
                 record.reused_from = Some(cache.url.clone());
+                // Nothing is built in this run: said at once, as a reused check says it.
+                let _ = crate::events::say(
+                    run_dir,
+                    name,
+                    json!({ "kind": "reused", "check": name, "from": cache.url }),
+                );
                 return finish(record, State::Reused, None);
             }
             // Present but not wholly there or not signed as declared: push it again.
@@ -316,7 +359,53 @@ fn one(nix: &dyn Nix, cache: &BinaryCache, links: &Path, run: &str, position: u3
         record.trust.push(format!("{}, signing with ed25519", signs.used()));
     }
     let installables = vec![format!("{}^*", entry.drv)];
-    match nix.build(&installables, &links.join(name)) {
+    // The step's log is what the builders print and what Nix says of the build, as it is
+    // said; which derivation is built where, and what is fetched instead, are events.
+    let log_path = crate::events::log(run_dir, name);
+    let mut log = fs::create_dir_all(log_path.parent().expect("logs/<entry>.log"))
+        .and_then(|()| fs::OpenOptions::new().create(true).append(true).open(&log_path))
+        .ok();
+    let mut building = |said: crate::nix::Building| {
+        use std::io::Write as _;
+        match said {
+            crate::nix::Building::Line(line) => {
+                if let Some(log) = &mut log {
+                    let _ = writeln!(log, "{line}");
+                }
+            }
+            crate::nix::Building::Built(built) => {
+                part("building", json!({ "drv": built.drv, "machine": built.machine }))
+            }
+            crate::nix::Building::Substituted(substituted) => part(
+                "fetching",
+                json!({ "path": substituted.path, "from": substituted.from }),
+            ),
+        }
+    };
+    let mut process = provable_steps::Process {
+        program: "nix".into(),
+        arguments: ["build".to_owned()].into_iter().chain(installables.clone()).collect(),
+        directory: String::new(),
+        started: timestamp(SystemTime::now()),
+        ended: None,
+        exit_code: None,
+        signal: None,
+        logs: vec![log_path.display().to_string()],
+    };
+    let watching = crate::check::Quiet::watch(&log_path);
+    let began = Instant::now();
+    let built = nix.build(&installables, &links.join(name), &mut building);
+    // The longest Nix went without adding to the log: what a later build's silence is
+    // compared with by a sample that waits.
+    record.output.insert("quiet_seconds".into(), watching.longest().into());
+    process.ended = Some(timestamp(SystemTime::now()));
+    process.exit_code = Some(if built.is_ok() { 0 } else { 1 });
+    record.processes.push(process);
+    part(
+        "built",
+        json!({ "ok": built.is_ok(), "seconds": began.elapsed().as_secs_f64() }),
+    );
+    match built {
         // Which machine built each derivation, and what was fetched instead.
         Ok(log) => {
             record.output.insert("built".into(), json!(log.built));
@@ -345,7 +434,13 @@ fn one(nix: &dyn Nix, cache: &BinaryCache, links: &Path, run: &str, position: u3
     if let Some(writes) = writes {
         record.trust.push(writes.used());
     }
-    if let Err(error) = nix.push(&cache.url, key, &outputs, writes) {
+    let began = Instant::now();
+    let pushed = nix.push(&cache.url, key, &outputs, writes);
+    part(
+        "pushed",
+        json!({ "ok": pushed.is_ok(), "binary_cache": cache.url, "seconds": began.elapsed().as_secs_f64() }),
+    );
+    if let Err(error) = pushed {
         let summary = format!("{name} could not be pushed to {}", cache.url);
         return finish(
             record,

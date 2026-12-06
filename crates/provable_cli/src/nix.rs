@@ -6,7 +6,7 @@ use provable_trust::{Acquired, Routes};
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 /// One declared check, evaluated: its command and inputs as store-path strings, and the
 /// derivation outputs to realise before it runs (`<drv>^<outputs>`).
@@ -276,32 +276,68 @@ pub fn parse_build_log(stderr: &str) -> (BuildLog, Vec<String>) {
     let mut log = BuildLog::default();
     let mut messages = vec![];
     for line in stderr.lines() {
-        let Some(event) = line
-            .strip_prefix("@nix ")
-            .and_then(|json| serde_json::from_str::<serde_json::Value>(json).ok())
-        else {
-            if !line.trim().is_empty() {
-                messages.push(line.to_owned());
-            }
-            continue;
-        };
-        let field = |i: usize| event["fields"][i].as_str().unwrap_or_default().to_owned();
-        match (event["action"].as_str(), event["type"].as_u64()) {
-            (Some("start"), Some(105)) => log.built.push(Built {
-                drv: field(0),
-                machine: Some(field(1)).filter(|m| !m.is_empty()),
-            }),
-            (Some("start"), Some(108)) => log.substituted.push(Substituted {
-                path: field(0),
-                from: field(1),
-            }),
-            (Some("msg"), _) if event["level"].as_u64().is_some_and(|l| l <= 1) => {
-                messages.push(event["msg"].as_str().unwrap_or_default().to_owned());
-            }
-            _ => {}
+        let (said, message) = build_line(line);
+        match said {
+            Some(Building::Built(built)) => log.built.push(built),
+            Some(Building::Substituted(substituted)) => log.substituted.push(substituted),
+            Some(Building::Line(_)) | None => {}
         }
+        messages.extend(message);
     }
     (log, messages)
+}
+
+/// What Nix says while it builds, as it says it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Building {
+    /// A line for a reader: what a builder printed, or what Nix itself said of the build.
+    Line(String),
+    /// It started building a derivation.
+    Built(Built),
+    /// It started fetching a path instead.
+    Substituted(Substituted),
+}
+
+/// One line of Nix's `--log-format internal-json`: what it says of the build, and, when
+/// it is one, the message that is the error should the build fail (a warning or an error,
+/// or a line that is not of the format).
+pub fn build_line(line: &str) -> (Option<Building>, Option<String>) {
+    let Some(event) = line
+        .strip_prefix("@nix ")
+        .and_then(|json| serde_json::from_str::<serde_json::Value>(json).ok())
+    else {
+        let said = (!line.trim().is_empty()).then(|| line.to_owned());
+        return (said.clone().map(Building::Line), said);
+    };
+    let field = |i: usize| event["fields"][i].as_str().unwrap_or_default().to_owned();
+    match (event["action"].as_str(), event["type"].as_u64()) {
+        (Some("start"), Some(105)) => (
+            Some(Building::Built(Built {
+                drv: field(0),
+                machine: Some(field(1)).filter(|m| !m.is_empty()),
+            })),
+            None,
+        ),
+        (Some("start"), Some(108)) => (
+            Some(Building::Substituted(Substituted {
+                path: field(0),
+                from: field(1),
+            })),
+            None,
+        ),
+        // A builder's own output (101), and that of a hook run after it (104).
+        (Some("result"), Some(101 | 104)) => (Some(Building::Line(field(0))), None),
+        (Some("msg"), _) => {
+            let text = event["msg"].as_str().unwrap_or_default().to_owned();
+            match event["level"].as_u64() {
+                Some(level) if level <= 1 => (Some(Building::Line(text.clone())), Some(text)),
+                // What Nix says to whoever watches: not its chatter.
+                Some(level) if level <= 3 => (Some(Building::Line(text)), None),
+                _ => (None, None),
+            }
+        }
+        _ => (None, None),
+    }
 }
 
 /// One declared build entry, `provable.builds.<system>.<name>`.
@@ -490,8 +526,9 @@ pub trait Nix {
     /// The build entries the flake at `reference` declares for `system`, evaluated twice
     /// from one snapshot of its source: with its own revision and time, and with another.
     fn builds(&self, reference: &str, system: &str) -> Result<Builds, String>;
-    /// Build `installables`, held by links starting at `link` while they are used.
-    fn build(&self, installables: &[String], link: &Path) -> Result<BuildLog, String>;
+    /// Build `installables`, held by links starting at `link` while they are used. What
+    /// Nix says while it builds is given to `said` as it says it.
+    fn build(&self, installables: &[String], link: &Path, said: &mut dyn FnMut(Building)) -> Result<BuildLog, String>;
     /// Which of `paths` the binary cache at `url` does not hold.
     fn cache_missing(&self, url: &str, paths: &[String], with: Option<&Acquired>) -> Result<Vec<String>, String>;
     /// Copy `paths` and their closures to the binary cache at `url`, signing what it writes
@@ -913,23 +950,41 @@ impl Nix for NixCli {
         Ok(builds)
     }
 
-    fn build(&self, installables: &[String], link: &Path) -> Result<BuildLog, String> {
+    fn build(&self, installables: &[String], link: &Path, said: &mut dyn FnMut(Building)) -> Result<BuildLog, String> {
+        use std::io::BufRead as _;
         let mut command = nix();
         command
             .args(["build", "--log-format", "internal-json", "--out-link"])
             .arg(link)
-            .args(installables);
+            .args(installables)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped());
         let shown = format!("{command:?}");
-        let output = command.output().map_err(|e| format!("{shown}: {e}"))?;
-        let (log, messages) = parse_build_log(&String::from_utf8_lossy(&output.stderr));
-        if output.status.success() {
+        let mut child = command.spawn().map_err(|e| format!("{shown}: {e}"))?;
+        // Read as it is said, so that what is built and what a builder prints are known
+        // while the build runs, not when it ends.
+        let (mut log, mut messages) = (BuildLog::default(), vec![]);
+        let mut lines = std::io::BufReader::new(child.stderr.take().expect("standard error is piped"));
+        let mut line = vec![];
+        while lines.read_until(b'\n', &mut line).is_ok_and(|read| read > 0) {
+            let (told, message) = build_line(String::from_utf8_lossy(&line).trim_end_matches(['\n', '\r']));
+            match &told {
+                Some(Building::Built(built)) => log.built.push(built.clone()),
+                Some(Building::Substituted(substituted)) => log.substituted.push(substituted.clone()),
+                Some(Building::Line(_)) | None => {}
+            }
+            if let Some(told) = told {
+                said(told);
+            }
+            messages.extend(message);
+            line.clear();
+        }
+        let status = child.wait().map_err(|e| format!("{shown}: {e}"))?;
+        if status.success() {
             Ok(log)
         } else {
-            Err(format!(
-                "{shown} exited with {}: {}",
-                output.status,
-                messages.join("\n")
-            ))
+            Err(format!("{shown} exited with {status}: {}", messages.join("\n")))
         }
     }
 

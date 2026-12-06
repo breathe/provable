@@ -172,8 +172,21 @@ impl Nix for FakeNix {
         self.evaluated_at.borrow_mut().push(reference.to_owned());
         self.builds.borrow().clone().ok_or("no builds".into())
     }
-    fn build(&self, installables: &[String], _: &Path) -> Result<crate::nix::BuildLog, String> {
+    fn build(
+        &self,
+        installables: &[String],
+        _: &Path,
+        said: &mut dyn FnMut(crate::nix::Building),
+    ) -> Result<crate::nix::BuildLog, String> {
         self.built.borrow_mut().extend(installables.iter().cloned());
+        // As Nix says it while it builds: the derivation started, and a builder's line.
+        for installable in installables {
+            said(crate::nix::Building::Built(crate::nix::Built {
+                drv: installable.trim_end_matches("^*").to_owned(),
+                machine: None,
+            }));
+            said(crate::nix::Building::Line(format!("building {installable}")));
+        }
         Ok(crate::nix::BuildLog {
             built: installables
                 .iter()
@@ -1890,6 +1903,75 @@ fn a_build_pushes_what_the_cache_lacks_and_locks_a_commit() {
     let lock: serde_json::Value = serde_json::from_slice(&fs::read(state.path().join(name.as_str())).unwrap()).unwrap();
     assert_eq!(lock["schema"], "provable.lock.v1");
     assert_eq!(lock["entries"]["app"]["outputs"]["out"], "/nix/store/app");
+
+    // An entry's step is read as a check's is: the run says what it is, what Nix printed
+    // is the log, and what was done is among the events, in order.
+    let sampled = |entry: &str| {
+        crate::sample::sample(&crate::sample::Asked {
+            state: state.path().into(),
+            check: entry.into(),
+            run: None,
+            selector: crate::sample::Selector {
+                kind: None,
+                after: 0,
+                lines: 20,
+                wait: None,
+            },
+        })
+        .unwrap()
+    };
+    let said = |sampled: &serde_json::Value| -> Vec<String> {
+        sampled["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|event| {
+                let event = &event["event"];
+                format!(
+                    "{} {}",
+                    event["kind"].as_str().unwrap(),
+                    event["phase"].as_str().unwrap_or_default()
+                )
+            })
+            .collect()
+    };
+    let app = sampled("app");
+    assert_eq!(
+        (&app["run"], &app["state"]),
+        (&first.report.run.clone().into(), &"Succeeded".into()),
+        "{app}"
+    );
+    assert_eq!(
+        said(&app),
+        [
+            "step started",
+            "build cache_asked",
+            "build building",
+            "build built",
+            "build pushed",
+            "step ended"
+        ],
+        "{app}"
+    );
+    assert_eq!(app["events"][2]["event"]["drv"], "/nix/store/app.drv", "{app}");
+    assert_eq!(
+        app["tail"],
+        serde_json::json!(["building /nix/store/app.drv^*"]),
+        "{app}"
+    );
+    let record = &first.report.outcomes[0].record;
+    assert!(
+        record.output["quiet_seconds"].is_number() && record.processes.len() == 1,
+        "{record:?}"
+    );
+    // What the cache held says at once that nothing is built here.
+    let tool = sampled("tool");
+    assert_eq!(tool["step"], "reused", "{tool}");
+    assert_eq!(
+        said(&tool),
+        ["step started", "build cache_asked", "reused ", "step ended"],
+        "{tool}"
+    );
 
     // Everything is in the cache now: nothing is built, and the same lock is confirmed.
     let second = build(&nix, &options).unwrap();

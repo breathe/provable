@@ -1420,8 +1420,13 @@ reader needs of a step is a run that says what it is, a log, events and a record
 end, and none of that is a check's alone. What stays a check's is when an earlier result
 still stands (a pass, for the same inputs, always); a deployment's stands while the path
 is the one wanted and nothing is pending, and a verify command's never does, since a
-place can change. Not built: `provable build`'s entries read this way (they have step
-records, and no events or log of their own yet).
+place can change. A build entry's step is read so too (`provable sample ENTRY`): Nix's
+output is read as it is said, what the builders print is the log, and which derivation is
+built where, what is fetched instead, and the push are events; an entry's result stands
+while the binary cache holds its outputs, signed. So every command of provable's that
+runs something runs steps of one shape, with one reader: a check, a build entry, a
+deployment's attempt and its verify command differ in what they do and in when an earlier
+result still stands, and in nothing a reader has to know.
 
 Which run a reader means: each run says what it is before any step, in
 `runs/<run>/run.json` (its process, the provable command that made it, the checks it means
