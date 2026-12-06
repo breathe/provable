@@ -13852,6 +13852,38 @@ fn a_check_borrows_a_service_and_it_is_given_back_whatever_happens() {
         serde_json::json!({ "held": [{ "service": name, "mode": "stopped", "here": true }], "not_returned": [] })
     );
 
+    // Another holds the service's turn (a deployment, say): the check waits for it, and its
+    // log says so while it waits, naming who holds it, before the step's start (case 29).
+    let turn = crate::service::locked(&name, "deployment in the test", &mut |_| {}).unwrap();
+    let giver = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        drop(turn);
+    });
+    let record = ran(borrowing(&passes, &name, "stopped"));
+    giver.join().unwrap();
+    assert_eq!(record.state, State::Succeeded, "{record:#?}");
+    assert_eq!(said(), ["health", "stop", "start", "health"]);
+    let newest = fs::read_dir(state.path().join("runs"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .max()
+        .unwrap();
+    let unit_log = fs::read_to_string(newest.join("logs/unit.log")).unwrap();
+    let events: Vec<serde_json::Value> = crate::sample::events(&unit_log)
+        .into_iter()
+        .map(|event| event.value.unwrap())
+        .collect();
+    assert_eq!(events[0]["kind"], "wait", "{unit_log}");
+    assert_eq!(events[0]["service"], name.as_str());
+    assert_eq!(events[0]["holder"]["purpose"], "deployment in the test");
+    assert_eq!(events[0]["holder"]["pid"], std::process::id());
+    assert_eq!(
+        (events[1]["kind"].as_str(), events[1]["phase"].as_str()),
+        (Some("step"), Some("started"))
+    );
+    assert!(unit_log.starts_with("# provable check unit:"), "one header: {unit_log}");
+    assert_eq!(unit_log.matches("# provable check unit:").count(), 1);
+
     // The check fails: the service is given back all the same.
     let record = ran(borrowing(&fails, &name, "stopped"));
     assert_eq!(record.state, State::Failed);
@@ -13961,10 +13993,10 @@ fn a_check_borrows_a_service_and_it_is_given_back_whatever_happens() {
     // A service command told that its caller holds the turn does not ask for the lock: the
     // caller has it, and would wait for the command, which would wait for the lock. The
     // real command, while this test holds the turn: it ends, whatever it then finds.
-    let held = crate::service::locked(&name).unwrap();
+    let held = crate::service::locked(&name, "a test", &mut |_| {}).unwrap();
     let (answered, answer) = std::sync::mpsc::channel();
     let label = name.clone();
-    std::thread::spawn(move || answered.send(crate::service::turn(&label, true).map(|turn| turn.is_none())));
+    std::thread::spawn(move || answered.send(crate::service::turn(&label, true, "a test").map(|turn| turn.is_none())));
     assert_eq!(
         answer.recv_timeout(std::time::Duration::from_secs(10)),
         Ok(Ok(true)),

@@ -1261,7 +1261,21 @@ fn one(
                 );
             }
         };
-        match phases.time("borrow", || crate::service::borrow(name, how)) {
+        // A wait for the service's turn is said in the step's log while it lasts, with who
+        // holds it, before the command starts (time to explain, case 29).
+        let purpose = format!("check {} in run {run}", spec.name);
+        let mut waiting = |holder: Option<&crate::service::Holder>| {
+            let event = json!({
+                "kind": "wait",
+                "check": spec.name,
+                "for": "service",
+                "service": name,
+                "holder": holder,
+            });
+            let _ =
+                log_begun(&log_path, spec).and_then(|mut log| writeln!(log, "{}{event}", crate::sample::EVENT_PREFIX));
+        };
+        match phases.time("borrow", || crate::service::borrow(name, how, &purpose, &mut waiting)) {
             Ok(service) => {
                 held.push(json!({ "service": name, "mode": mode, "here": service.here() }));
                 borrowed.push(service);
@@ -2307,9 +2321,8 @@ fn launch(
         logs: vec![log_path.display().to_string()],
     };
     let result = (|| -> std::io::Result<Supervision> {
-        fs::create_dir_all(log_path.parent().expect("logs/<name>.log"))?;
-        let mut log = File::create(log_path)?;
-        writeln!(log, "# provable check {}: {:?}", spec.name, spec.command)?;
+        // Begun already when the step waited for a service's turn: what it said then stays.
+        let mut log = log_begun(log_path, spec)?;
         // The step's own events, in its log beside any its command writes (docs/design.md,
         // Sampling a run): its start here, its end when its record is written.
         writeln!(
@@ -2337,6 +2350,16 @@ fn launch(
         }
         Err(error) => (process, Err(error.to_string())),
     }
+}
+
+/// The step's log, open to add to: made with its header line when it does not exist yet.
+fn log_begun(log_path: &Path, spec: &Spec) -> std::io::Result<File> {
+    fs::create_dir_all(log_path.parent().expect("logs/<name>.log"))?;
+    let mut log = fs::OpenOptions::new().create(true).append(true).open(log_path)?;
+    if log.metadata()?.len() == 0 {
+        writeln!(log, "# provable check {}: {:?}", spec.name, spec.command)?;
+    }
+    Ok(log)
 }
 
 /// What a check that passed made, as the checks that consume it take it.

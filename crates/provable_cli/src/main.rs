@@ -1582,7 +1582,7 @@ fn main() -> ExitCode {
                 | ServiceRequest::Stop { label, .. } => label.clone(),
                 ServiceRequest::Unit { unit, .. } => unit.clone(),
             };
-            let _turn = match provable_cli::service::turn(&name, holding) {
+            let _turn = match provable_cli::service::turn(&name, holding, "provable service") {
                 Ok(turn) => turn,
                 Err(why) => {
                     eprintln!("provable service: {why}");

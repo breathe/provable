@@ -683,7 +683,7 @@ fn replace(dir: &Path, wanted: &Deployment, approved: Option<&str>, before: Opti
         }
         Err(why) => return refused(why),
     };
-    let _turn = match crate::service::locked(&service.label) {
+    let _turn = match crate::service::locked(&service.label, &format!("deployment {}", wanted.name), &mut |_| {}) {
         Ok(turn) => turn,
         Err(why) => return refused(why),
     };
@@ -1079,6 +1079,10 @@ pub struct Status {
     pub qualified: bool,
     /// What the command holds for what is wanted now, and whether anything authorizes it.
     pub held: Option<HeldStatus>,
+    /// The turn of the service the deployment replaces, when another holds it now, and who:
+    /// a deployment waiting for it says so here rather than nothing.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub turn: Option<crate::service::Turn>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -1106,7 +1110,19 @@ pub fn status(root: &Path, name: &str) -> Result<Status, String> {
     let qualification: Option<Qualification> = read_json(&dir.join("qualification.json"))?;
     let qualified = done
         && matches!((&wanted, &qualification), (Some(w), Some(q)) if q.path == w.path && q.outcome == Proof::Qualified);
+    let turn = wanted.as_ref().and_then(|w| w.service.as_ref()).and_then(|service| {
+        match crate::service::registered(service) {
+            Ok(Some(registered)) => crate::service::held(&registered.label),
+            Ok(None) => None,
+            Err(why) => Some(crate::service::Turn {
+                label: service.clone(),
+                holder: None,
+                error: Some(why),
+            }),
+        }
+    });
     Ok(Status {
+        turn,
         name: name.to_owned(),
         attempts: read_json(&dir.join("attempts.json"))?,
         qualification,

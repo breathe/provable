@@ -1260,7 +1260,7 @@ provable made it and the key says under which rules.
   keying on the contract follows the rule that a key holds what can change the result.
   Explain names `runner` when it differs.
 
-### Sampling a run, and when to look (events, run records and `provable sample` built; the rest not yet)
+### Sampling a run, and when to look (events, run records, lock waits and `provable sample` built; the rest not yet)
 
 Explain answers "why did it end this way", after the end. An agent waiting on a step needs
 the same evidence before the end: what has happened so far, whether that is what it was
@@ -1291,6 +1291,15 @@ log's header, and `{"kind": "step", "check": …, "phase": "ended", "state": …
 as its last line, written before the step's record. A reader that sees the record has seen
 the end; the cause of a failed step quotes the command's last lines, taken before the end
 was written.
+
+A wait says what it waits for. A wait for a lock is the silence that looks most like slow
+work: a deployment held a service's turn and called a service command that asked for the
+same turn, each waited for the other, and for ten minutes it looked like a slow deployment,
+with nothing in its log, until someone sampled the processes (time to explain, case 29). So whoever takes a service's turn writes who it is in the lock's file, and one that
+has to wait says, before it waits, whom it waits for: a check as a `wait` event in its step's
+log, a service command on standard error, and `provable deploy status` as `turn` for a
+deployment whose service another holds. A wait whose holder is itself, or one waiting on
+it, is a deadlock that the records then say, rather than a process listing.
 
 **A sample: a read aimed at what the reader wants to know.** `provable sample CHECK` reads
 the newest run of a check, or `--run RUN`, while it runs or after it ends, and returns:

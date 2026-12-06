@@ -30,7 +30,9 @@
 //! What asks launchd is a trait, so the tests can stand in a launchd that is slow to let a
 //! job go, which is the case the steps exist for.
 
+use serde::{Deserialize, Serialize};
 use std::fs;
+use std::io::{Seek as _, SeekFrom, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
@@ -538,17 +540,37 @@ pub fn stop(
 /// it already holds it (`--holding`: a deployment or a check that took the turn and stops
 /// and starts the service through that command). The lock is not asked for then at all: it
 /// is held by the caller, and asking would wait for the caller to end, which waits for this.
-pub fn turn(label: &str, holding: bool) -> Result<Option<fs::File>, String> {
+pub fn turn(label: &str, holding: bool, purpose: &str) -> Result<Option<fs::File>, String> {
     match holding {
         true => Ok(None),
-        false => locked(label).map(Some),
+        false => locked(label, purpose, &mut |_| {}).map(Some),
     }
 }
 
-/// Hold the lock of `label` until what is returned is dropped: two that restart one service
-/// at once (a deployment and a configuration's activation) take their turns, where their
-/// steps would otherwise interleave. `<state>/provable-service/<label>.lock`.
-pub fn locked(label: &str) -> Result<fs::File, String> {
+/// Who holds a service's turn, as whoever took it wrote in its lock file: so one that waits
+/// can say for whom, where a wait for a lock otherwise says nothing while it lasts (time to
+/// explain, case 29).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Holder {
+    pub pid: u32,
+    /// What it holds the turn for: `deployment <name>`, `check <name> in run <run>`, ...
+    pub purpose: String,
+    pub since: String,
+}
+
+/// A service's turn as it is now: held, and by whom when the lock file says.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Turn {
+    pub label: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub holder: Option<Holder>,
+    /// Why whether it is held could not be told.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// `<state>/provable-service/<label>.lock`, its folder made.
+fn lock_path(label: &str) -> Result<PathBuf, String> {
     let state = std::env::var_os("XDG_STATE_HOME")
         .filter(|folder| !folder.is_empty())
         .map(PathBuf::from)
@@ -566,8 +588,22 @@ pub fn locked(label: &str) -> Result<fs::File, String> {
             }
         })
         .collect();
-    let path = folder.join(format!("{name}.lock"));
-    let lock = fs::File::options()
+    Ok(folder.join(format!("{name}.lock")))
+}
+
+fn read_holder(path: &Path) -> Option<Holder> {
+    serde_json::from_slice(&fs::read(path).ok()?).ok()
+}
+
+/// Hold the lock of `label` until what is returned is dropped: two that restart one service
+/// at once (a deployment and a configuration's activation) take their turns, where their
+/// steps would otherwise interleave. `<state>/provable-service/<label>.lock`. Whoever takes
+/// it writes who it is (`Holder`) in the file; one that has to wait is told who holds it,
+/// through `on_wait` (with none when the file does not say) and on standard error, before
+/// it waits.
+pub fn locked(label: &str, purpose: &str, on_wait: &mut dyn FnMut(Option<&Holder>)) -> Result<fs::File, String> {
+    let path = lock_path(label)?;
+    let mut lock = fs::File::options()
         .create(true)
         .truncate(false)
         .write(true)
@@ -576,12 +612,57 @@ pub fn locked(label: &str) -> Result<fs::File, String> {
     match lock.try_lock() {
         Ok(()) => {}
         Err(fs::TryLockError::WouldBlock) => {
-            eprintln!("provable service: another restart of {label} is under way; waiting for it");
+            let holder = read_holder(&path);
+            on_wait(holder.as_ref());
+            match &holder {
+                Some(h) => eprintln!(
+                    "provable service: {label}'s turn is held by process {} ({}, since {}); waiting for it",
+                    h.pid, h.purpose, h.since
+                ),
+                None => eprintln!("provable service: another restart of {label} is under way; waiting for it"),
+            }
             lock.lock().map_err(|error| format!("{}: {error}", path.display()))?;
         }
         Err(fs::TryLockError::Error(error)) => return Err(format!("{}: {error}", path.display())),
     }
+    let me = Holder {
+        pid: std::process::id(),
+        purpose: purpose.to_owned(),
+        since: provable_steps::timestamp(std::time::SystemTime::now()),
+    };
+    let said = serde_json::to_vec(&me).expect("plain data");
+    lock.set_len(0)
+        .and_then(|()| lock.seek(SeekFrom::Start(0)))
+        .and_then(|_| lock.write_all(&said))
+        .map_err(|error| format!("{}: who holds the turn could not be written: {error}", path.display()))?;
     Ok(lock)
+}
+
+/// Whether `label`'s turn is held now, without waiting for it: `None` when it is free (or was
+/// never taken), and who holds it when the lock file says.
+pub fn held(label: &str) -> Option<Turn> {
+    let turn = |holder, error| {
+        Some(Turn {
+            label: label.to_owned(),
+            holder,
+            error,
+        })
+    };
+    let path = match lock_path(label) {
+        Ok(path) => path,
+        Err(why) => return turn(None, Some(why)),
+    };
+    let Ok(lock) = fs::File::options().write(true).open(&path) else {
+        return None;
+    };
+    match lock.try_lock() {
+        Ok(()) => {
+            let _ = lock.unlock();
+            None
+        }
+        Err(fs::TryLockError::WouldBlock) => turn(read_holder(&path), None),
+        Err(fs::TryLockError::Error(error)) => turn(None, Some(format!("{}: {error}", path.display()))),
+    }
 }
 
 /// Restart the systemd unit `unit` and confirm it is active as a new process. `user`: a
@@ -814,7 +895,12 @@ pub struct Borrowed {
 /// Borrow `name` for a check: take its turn, ask its health, and stop it when the check
 /// wants it stopped. An error is why the check must not start: the machine is not as the
 /// check needs it, which is no fault of the commit.
-pub fn borrow(name: &str, mode: Mode) -> Result<Borrowed, String> {
+pub fn borrow(
+    name: &str,
+    mode: Mode,
+    purpose: &str,
+    on_wait: &mut dyn FnMut(Option<&Holder>),
+) -> Result<Borrowed, String> {
     let Some(service) = registered(name)? else {
         return Ok(Borrowed {
             name: name.into(),
@@ -823,7 +909,7 @@ pub fn borrow(name: &str, mode: Mode) -> Result<Borrowed, String> {
             _turn: None,
         });
     };
-    let turn = locked(&service.label)?;
+    let turn = locked(&service.label, purpose, on_wait)?;
     healthy(&service, false).map_err(|why| format!("the service {name} was not healthy before the check: {why}"))?;
     if mode == Mode::Stopped {
         // What a stop would cut short is asked while the service still runs.
@@ -870,5 +956,51 @@ impl Borrowed {
         }
         healthy(service, self.mode == Mode::Stopped)
             .map_err(|why| format!("the service {name} is not healthy after the check: {why}"))
+    }
+}
+
+#[cfg(test)]
+mod turn_tests {
+    use super::*;
+    use std::sync::mpsc;
+
+    #[test]
+    fn a_wait_for_a_turn_is_told_who_holds_it() {
+        // Case 29: a wait for this lock said nothing while it lasted, so a deadlock looked
+        // like a slow step.
+        let label = format!("provable.test.turn.{}", std::process::id());
+        let held_by_me = locked(&label, "deployment held-for-the-test", &mut |_| {}).unwrap();
+        let now = held(&label).expect("held now");
+        let holder = now.holder.expect("the lock file says who");
+        assert_eq!(
+            (holder.pid, holder.purpose.as_str()),
+            (std::process::id(), "deployment held-for-the-test")
+        );
+
+        let (told, heard) = mpsc::channel();
+        let (took, taken) = mpsc::channel();
+        let waiter_label = label.clone();
+        let waiter = std::thread::spawn(move || {
+            let lock = locked(&waiter_label, "check waits in run R", &mut |holder| {
+                told.send(holder.cloned()).unwrap();
+            })
+            .unwrap();
+            took.send(()).unwrap();
+            drop(lock);
+        });
+        // The waiter is told before it waits, and does not get the turn while it is held.
+        let said = heard.recv_timeout(Duration::from_secs(10)).unwrap().expect("a holder");
+        assert_eq!(said.purpose, "deployment held-for-the-test");
+        assert!(
+            taken.recv_timeout(Duration::from_millis(300)).is_err(),
+            "took a held turn"
+        );
+        drop(held_by_me);
+        taken.recv_timeout(Duration::from_secs(10)).unwrap();
+        waiter.join().unwrap();
+
+        // Free now: nothing holds it, though the file still says who held it last.
+        assert_eq!(held(&label), None);
+        let _ = fs::remove_file(lock_path(&label).unwrap());
     }
 }
