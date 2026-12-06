@@ -1450,6 +1450,20 @@ selected is written, the step ends, or the run's process is gone with the step u
 the time is up: the reader is woken
 by the information it asked for, at the rate it arrives, instead of by a timer.
 
+A wait may begin before any run has the step: a reader started beside the run it means to
+read. It then waits for a run to begin, and that part of the wait has no bound but the
+reader's own time, because nothing recorded says how long a run takes to begin (a run says
+what it is only once the flake is evaluated). What it has instead is what it can say: how
+much of the wait went before a run (`run_awaited_ms`), and, when the time is up with none,
+what was in the folder (nothing, no runs, or the newest run with its command and whether its
+process lives, and the steps the newest runs mean to run), so that a wrong folder, a wrong
+name and a run that never began are told apart from the message. A named run that is over
+and never meant the step ends the wait at once. And because a reader that looks before its
+run has said what it is reads an earlier run that has the step, a step that ended a minute
+or more before the read says how long before, first. What is not built: a run saying that
+it is beginning before it evaluates, which would let a wait tell "beginning" from "never
+started" and bound the first by what earlier beginnings took.
+
 Every sample is recorded create-only under `<state>/samples/<run>/<check>/`: when it was
 taken, by which selector, how far into the log it read (bytes and events), and what it
 returned. A sample record is what makes the quality of looking measurable, below. It holds

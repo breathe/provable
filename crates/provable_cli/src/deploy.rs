@@ -254,9 +254,12 @@ pub fn follow_state(root: &Path) -> PathBuf {
 
 /// The folder of the deployment `name`, which holds its attempts as runs: what a sample of
 /// a deployment reads as its state folder.
-pub fn attempts(root: &Path, name: &str) -> Result<PathBuf, String> {
+///
+/// A reader that waits (`waiting`) is given the folder before any attempt is in it: the
+/// first attempt beginning is something it waits for.
+pub fn attempts(root: &Path, name: &str, waiting: bool) -> Result<PathBuf, String> {
     let dir = folder(root, name)?;
-    match dir.join("runs").is_dir() {
+    match waiting || dir.join("runs").is_dir() {
         true => Ok(dir),
         false => Err(format!(
             "the deployment {name} has recorded no attempt here (looked in {})",

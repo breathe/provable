@@ -825,7 +825,8 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
                 }
                 Some(name) => {
                     let root = deploy::default_root().ok_or_else(|| wrong("HOME is not set"))?;
-                    deploy::attempts(&root, &name).map_err(|why| format!("provable sample: {why}"))?
+                    deploy::attempts(&root, &name, selector.wait.is_some() && !report)
+                        .map_err(|why| format!("provable sample: {why}"))?
                 }
                 None => state.unwrap_or_else(|| flake.join(".provable")),
             };

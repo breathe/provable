@@ -15703,19 +15703,24 @@ fn a_deployments_attempt_is_sampled_as_a_checks_step_is() {
     let (found, _, said) = run(&["sample", "--deployment", "app", "tests"]);
     assert!(!found && said.contains("deploy and verify"), "{said}");
 
-    // While the command runs: a wait returns on its first event, with the step running.
+    // A wait started before any attempt, with none coming, ends when its time is up and
+    // says how long it waited and what was there instead.
+    let (found, _, said) = run(&["sample", "--deployment", "app", "--wait", "1", "deploy"]);
+    assert!(
+        !found && said.contains("waited 1.") && said.contains("no run began that has deploy"),
+        "{said}"
+    );
+
+    // While the command runs: a wait returns on its first event, with the step running. The
+    // reader is started beside the attempt and waits for it to begin: nothing here waits
+    // for the attempt's folder first.
     want("/nix/store/one");
+    let runs = home.path().join(".local/state/provable-deploy/app/runs");
     let mut deploying = command(&["deploy", "run", "app"])
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .spawn()
         .unwrap();
-    let runs = home.path().join(".local/state/provable-deploy/app/runs");
-    let began = std::time::Instant::now();
-    while !runs.is_dir() {
-        assert!(began.elapsed() < std::time::Duration::from_secs(20), "no attempt began");
-        std::thread::sleep(std::time::Duration::from_millis(20));
-    }
     let (found, sampled, said) = run(&[
         "sample",
         "--deployment",

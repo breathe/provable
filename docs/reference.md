@@ -385,8 +385,17 @@ before its command starts, while it waits, so a sample shows whom it waits for.
 - `--wait SECONDS`: wait for an event the selector chooses, the step's end, the step's word
   that it was reused (whatever the selector chooses), or the run's process ending with the
   step unfinished, and return at the first; at most this long. Without it, the sample
-  returns at once. A wait that begins before any run has recorded anything of the step
-  waits for one too, and fails for want of one only when its time is up. A wait on a
+  returns at once. A wait that begins before any run has the step (no state folder, no
+  run, or none that means to run it) waits for one to begin, looking five times a second,
+  for the same time at most: nothing recorded says how long a run takes to begin, so the
+  reader's own time is the only bound. It says how much of the wait that was
+  (`run_awaited_ms`). When the time is up with none, it fails and says how long it waited
+  and what was there instead: that the folder or its runs do not exist, or how many runs
+  there are, the newest with its command, when it started and whether its process is still
+  running, and the steps the newest twenty mean to run; so a wrong folder, a wrong name, a
+  run that never began and one that began without the step read differently. A wait on a
+  run named with `--run` ends at once when that run has said what it is, does not mean to
+  run the step, and its process is gone. A wait on a
   running step also ends on silence, when the check's recorded
   runs in this state folder say it is past what is normal: its command has run longer than
   half again the longest of them and five seconds (`overdue`), has added nothing to its
@@ -402,7 +411,10 @@ before its command starts, while it waits, so a sample shows whom it waits for.
 
 Before the JSON, on standard error, it says in one line what it read: the check, the run
 chosen for it, and the step's state there (`not started`, `running`, `ended (STATE)`, or
-`reused:` with the run whose pass stands in); `--report` says the same line. Where the
+`reused:` with the run whose pass stands in); `--report` says the same line. A step that
+ended a minute or more before the read says how long before (`ended (STATE) 3 h before
+this read`): without `--run` a sample reads the newest run that has the step, and a
+reader that looks before its own run has begun is shown an earlier run's. Where the
 step's command said its tests, the line goes on: how many are running and the one running
 longest, with for how long, or, the step being over, which never finished.
 
@@ -419,7 +431,9 @@ that run's events, each with `from_run`, when its log is on this machine; otherw
 `wake` (for `silence`: the `reason`, `test_overdue`, `overdue`, `quiet` or `eventless`; for
 `test_overdue`, the `test`; `observed_ms`; `threshold_ms`;
 and `from`, where the threshold came from, in words), `policy` (for a wait: what its
-silence was compared with, or `none: …` and why with nothing), `waited_ms`, `log`,
+silence was compared with, or `none: …` and why with nothing), `waited_ms`,
+`run_awaited_ms` (for a wait: how much of that went before any run had the step), `at`
+(when it read), `ended_at` (when the step ended, from its record), `log`,
 `log_bytes`, `log_events` (all events so far), `events` (each chosen: `index`, its place
 among the step's events from 1; `at`, when it happened; `log_bytes`, how much of the log
 there was then; `by`, `provable` or `command`; and `event`, or `unreadable`),
@@ -818,7 +832,7 @@ not starting with `.`:
 | Path | Written by | Meaning |
 |---|---|---|
 | `<state>/verdicts/<key>.json` | `check` | A pass, created once under its key (`provable.pass.v10`): its key's fields (`provable.key.v9`), how the run that made it was confined (`confined`, `network`, as the step's `output.confined` and `output.network`), its run and step record, its inputs' manifest, its outputs if it declares any (their store path and their manifest), the commit it ran from and whether the tree differed from it, and the provable executable that ran it. |
-| `<state>/samples/<run>/<check>/<at>-<pid>-<n>.json` | `sample` | One read of a step (`provable.sample.v5`; earlier versions are still read by `--report`): the `run` and `check`, when it read (`at`), the `selector` (`kind`, `after`, `lines`, `wait`), how far it read (`log_bytes`, `log_events`), the places of the events it returned (`returned`), the step's state from its record if it had ended (`step_state`), why it returned (`woke`: `now`, `reused`, `event`, `end`, `gone`, `silence` or `time`), `waited_ms`, what a wait compared the step's silence with (`policy`), and, when it woke on silence, `wake` (`reason`, `observed_ms`, `threshold_ms`, `from`, and for a test that ran too long, `test`). `--report` reads them. It holds positions and counts, not what was returned: the log is the source, so a sample can be replayed from it and judged against it. |
+| `<state>/samples/<run>/<check>/<at>-<pid>-<n>.json` | `sample` | One read of a step (`provable.sample.v6`; earlier versions are still read by `--report`): the `run` and `check`, when it read (`at`), the `selector` (`kind`, `after`, `lines`, `wait`), how far it read (`log_bytes`, `log_events`), the places of the events it returned (`returned`), the step's state from its record if it had ended (`step_state`), why it returned (`woke`: `now`, `reused`, `event`, `end`, `gone`, `silence` or `time`), `waited_ms`, for a wait how much of it went before any run had the step (`run_awaited_ms`), what a wait compared the step's silence with (`policy`), and, when it woke on silence, `wake` (`reason`, `observed_ms`, `threshold_ms`, `from`, and for a test that ran too long, `test`). `--report` reads them. It holds positions and counts, not what was returned: the log is the source, so a sample can be replayed from it and judged against it. |
 | `<state>/rechecks/<key>/<run>.json` | `check --recheck`, and `check` of a pass whose newest run failed | One observation of a pass (`provable.recheck.v1`): the `key`, the `check`, the run that made the pass (`pass_run`), the `run` that ran it again with its `state`, `agreed`, false when the command failed, and for a check with outputs that passed again `outputs_agreed`, false when it made outputs that are not the pass's (which are kept; the step names what it made under `output.outputs.made_again`). A run that was interrupted, timed out or could not start records none. The step says the same in `output.recheck`, and why it ran in `output.reuse` (`outcome`: `recheck`, or `contradicted` with the run that contradicted it, `by`). The gate reads these: a check whose newest run under its key failed is not met, and one that failed and has passed since is met, with the counts in its evidence. They are this machine's own and are not shared. |
 | `<state>/remade/<key>/<run>.json` | `check` | Outputs made under a key whose pass names others that the store no longer has, or that the check replaces every run (`provable.remade.v1`): `key`, `run`, `at` and the `outputs` (`path`, `manifest`). The newest stands for the pass's outputs wherever the pass is read. The step that wrote it names it in `output.outputs.remade` (`record`, and the `earlier` path). |
 | `<state>/manifests/<sha256>.json` | `check` | The manifest of a pass's inputs, or of its outputs (`provable.manifest.v1`): each path, and for a file its SHA-256 and executable bit, for a link its target. Named by the hash of its record, so passes of the same tree share one. |
