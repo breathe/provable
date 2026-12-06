@@ -2431,7 +2431,7 @@ fn launch(
 /// The longest a command goes without adding to its log, measured while it runs: the log's
 /// size is looked at a few times a second, by its metadata, and never read. The command is
 /// given the file itself, so this is the only place its silences can be timed.
-struct Quiet {
+pub(crate) struct Quiet {
     stop: std::sync::mpsc::Sender<()>,
     watcher: std::thread::JoinHandle<Duration>,
 }
@@ -2440,7 +2440,7 @@ impl Quiet {
     /// How often the log's size is looked at.
     const EVERY: Duration = Duration::from_millis(250);
 
-    fn watch(log: &Path) -> Quiet {
+    pub(crate) fn watch(log: &Path) -> Quiet {
         let (stop, stopped) = std::sync::mpsc::channel::<()>();
         let log = log.to_path_buf();
         let watcher = std::thread::spawn(move || {
@@ -2466,7 +2466,7 @@ impl Quiet {
     }
 
     /// Stop watching: the longest stretch, in seconds.
-    fn longest(self) -> f64 {
+    pub(crate) fn longest(self) -> f64 {
         let _ = self.stop.send(());
         self.watcher.join().map(|longest| longest.as_secs_f64()).unwrap_or(0.0)
     }

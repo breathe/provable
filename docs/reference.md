@@ -311,11 +311,28 @@ again from the passes there are, runs nothing, and writes one that can.
 Exit status: 0 when the chain is complete, 1 when a link does not hold, 2 when it could not
 be gathered (no admission of the commit, not a Git repository).
 
-### `provable sample [--flake DIR] [--state DIR] [--run RUN] [--kind KIND] [--after N] [--lines N] [--wait SECONDS] CHECK`
+### `provable sample [--flake DIR] [--state DIR] [--deployment NAME] [--run RUN] [--kind KIND] [--after N] [--lines N] [--wait SECONDS] CHECK`
 
 Reads a check's step, while it runs or after it ends, and prints what it found as JSON. It
 changes nothing it reads; it records itself (`<state>/samples/…`, below). See
 docs/design.md, Sampling a run, and when to look.
+
+With `--deployment NAME` it reads a deployment's attempt on this machine instead, and
+`CHECK` is the attempt's step: `deploy` (the deploy command, and what provable did around
+it) or `verify` (the verify command). An attempt is a run of that one step, kept in the
+deployment's folder as a check's run is kept in a state folder (Files, below), so
+everything said here of a check's step holds of it: its events, its log, the waits and
+what wakes them, and the report. `--state` is then not given. `provable deploy run` says
+of a `deploy` step, beside `step` `started` and `ended` (its `ended` also has `outcome`,
+as the deployment's records say it, and `exit`): `{"kind": "fetch", "from", "path", "ok",
+"seconds", "why"}` for a path fetched from a store; for a deployment that replaces a
+service, `{"kind": "wait", "for": "service", "service", "holder"}` while it waits its
+turn, and `{"kind": "service", "service", "phase", …}` as each part is done (`may_stop`
+with `answer` `yes`, `not_now` or `unknown`; `stopped`, `started`, `health` and
+`went_back` with `ok`, `seconds` and `why`); and `{"kind": "command", "phase": "ended",
+"path", "exit", "stopped"}` when a command it called ends (`started` too, for one called
+after the first). The step's `state` is `Succeeded` (deployed, or qualified),
+`NotStarted` (no command was called), `NotYet`, `Held` or `Failed`.
 
 A step's *events* are what changed while it ran, each an object whose `kind` names what
 changed, recorded by provable in `<state>/runs/<run>/events/<check>.jsonl` (see Files). A
@@ -1086,7 +1103,8 @@ provable's toolchain on first use and on each update of its provable input.
 | `records/<run id>.json` | `run` | One `provable.deploy.v2` record each time the outcome for the wanted path changes, a hold names another id (and for each `--force`): `deployment`, `commit`, `path`, `command`, `outcome` (`deployed`, `not_yet`, `held`, `failed`), `held` (what the command said it holds: `id`, `summary`, `scope`, `within_scope`), `authorized` (what authorized the id the command was given to act on, as `by` in `status`; none when it was given none), `exit` (none for a signal or a command that could not start), `stopped` (`timed_out` when its processes were stopped), `attempts` for this path so far and `first_attempt`, `started`, `finished`, `by` (`agent` or `hand`), `forced`, `places` (what the command reported, up to 16 KiB of JSON) and `places_cut` (a report over that, or not JSON, left out), `output_tail` (its last 40 lines, split at newlines and carriage returns, each cut to 400 bytes and all to 8 KiB) and `output_cut` (something was left out). Create-only. |
 | `qualification.json` | `qualify` | What the verify command last said (as in `status`). Replaced each time it runs. |
 | `qualifications/<run id>.json` | `qualify` | One `provable.qualify.v1` record each time the verify command's answer for the wanted path changes: `deployment`, `commit` (the one that wanted the path then), `path`, `command` (the verify command), `deployed_by` (the deploy record, under `records/`, that put the path into place), `outcome` (`qualified`, `not_yet`, `failed`), `exit`, `stopped`, `attempts` and `first_attempt`, `started`, `finished`, `by`, `places` and `places_cut`, `output_tail` and `output_cut`, as in a deploy record. Create-only. |
-| `output.log` | either command | Its standard output and error while it runs; the record keeps the end, then it is removed. |
+| `runs/<run>/` | `run`, `qualify` | One attempt, as a run of one step (`deploy` for `run`, `verify` for `qualify`), laid out as a check's run: `run.json` (`provable.run.v1`, its `command` `deploy`), `logs/<step>.log` (the standard output and error of the commands called, and nothing else), `events/<step>.jsonl` (what provable did and what the commands sent on `PROVABLE_EVENTS`, as for a check), and, when it ends, `steps/01_<step>.json` (`provable.deploy_step.v1`: `name`, `deployment`, `state`, `outcome`, `exit`, `started`, `ended`, `processes` (each command called: `command`, `path`, `started`, `ended`, `exit_code`), and `output.quiet_seconds`, the longest the first command went without output, and `output.log_cut` when the log was over 1 MiB and keeps its newest half). No attempt is made, and no run, when nothing is wanted, the wanted path is deployed, or the agent leaves a hold be. Of each step the newest 20 runs that succeeded and the newest 10 that did not are kept; an older one is removed when an attempt ends, with its samples. `.provable/events.jsonl` in it is the commands' channel while they run. |
+| `samples/<run>/<step>/…` | `provable sample --deployment` | The samples taken of an attempt, as of a check's step; removed with the run. |
 | `report.json` | either command | `PROVABLE_DEPLOY_REPORT` or `PROVABLE_QUALIFY_REPORT` while the command runs; removed after. |
 | `lock` | `run`, `qualify` | Held while either command runs. |
 

@@ -127,8 +127,8 @@ const USAGE: &str = "usage: provable check [--flake DIR] [--state DIR] [--cache 
        provable gate [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--rev COMMIT] [--no-channel] [--taking] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--wait SECONDS] [--hint HOST:PORT ...] TARGET
        provable admit [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--cache-budget SIZE] [--cache-slot-limit SIZE] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--wait SECONDS] [--hint HOST:PORT ...] [--then-recheck] TARGET
        provable evidence [--flake DIR] [--state DIR] [--rev COMMIT] [--lean FILE] TARGET
-       provable sample [--flake DIR] [--state DIR] [--run RUN] [--kind KIND] [--after N] [--lines N] [--wait SECONDS] CHECK
-       provable sample --report [--flake DIR] [--state DIR] [--run RUN] CHECK
+       provable sample [--flake DIR] [--state DIR] [--deployment NAME] [--run RUN] [--kind KIND] [--after N] [--lines N] [--wait SECONDS] CHECK
+       provable sample --report [--flake DIR] [--state DIR] [--deployment NAME] [--run RUN] CHECK
        provable deploy want NAME [--repository DIR] --target TARGET --commit COMMIT --path PATH --command PROGRAM [--verify PROGRAM] [--qualified-authority NAME] [--routes FILE] [--qualified-remote REMOTE] [--approved-by KEY ...] [--approve-authority NAME] [--service NAME] [--from STORE] [--log FILE] [--timeout SECONDS] [--retry-interval SECONDS]
        provable deploy run NAME [--force] [--agent]
        provable deploy approve NAME --id ID [--for SECONDS] [--authority NAME] [--routes FILE]
@@ -783,6 +783,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
             let wrong = |what: &str| format!("provable sample: {what}\n{USAGE}");
             let (mut flake, mut state, mut run, mut check) = (PathBuf::from("."), None, None, None);
             let mut report = false;
+            let mut deployment = None;
             let mut selector = provable_cli::sample::Selector {
                 kind: None,
                 after: 0,
@@ -799,6 +800,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
                 match arg.as_str() {
                     "--flake" => flake = PathBuf::from(value("a directory")?),
                     "--state" => state = Some(PathBuf::from(value("a directory")?)),
+                    "--deployment" => deployment = Some(value("a deployment's name")?),
                     "--run" => run = Some(value("a run")?),
                     "--kind" => selector.kind = Some(value("an event kind")?),
                     "--after" => selector.after = number(value("a number of events")?, "--after")? as usize,
@@ -811,16 +813,27 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
                     other => return Err(wrong(&format!("one check, not also {other:?}"))),
                 }
             }
-            let check = check.ok_or_else(|| wrong("it needs a check"))?;
+            let check = check.ok_or_else(|| wrong("it needs a check, or a deployment's step (deploy or verify)"))?;
+            // A deployment's attempts are runs kept in its own folder: that is the state
+            // folder a sample of it reads, and its step is `deploy` or `verify`.
+            let state = match deployment {
+                Some(_) if state.is_some() => return Err(wrong("--deployment and --state name two state folders")),
+                Some(_) if !matches!(check.as_str(), "deploy" | "verify") => {
+                    return Err(wrong(&format!(
+                        "a deployment's steps are deploy and verify, not {check:?}"
+                    )));
+                }
+                Some(name) => {
+                    let root = deploy::default_root().ok_or_else(|| wrong("HOME is not set"))?;
+                    deploy::attempts(&root, &name).map_err(|why| format!("provable sample: {why}"))?
+                }
+                None => state.unwrap_or_else(|| flake.join(".provable")),
+            };
             if report {
-                return Ok(Request::SampleReport {
-                    state: state.unwrap_or_else(|| flake.join(".provable")),
-                    check,
-                    run,
-                });
+                return Ok(Request::SampleReport { state, check, run });
             }
             return Ok(Request::Sample(provable_cli::sample::Asked {
-                state: state.unwrap_or_else(|| flake.join(".provable")),
+                state,
                 check,
                 run,
                 selector,

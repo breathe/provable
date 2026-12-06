@@ -15267,6 +15267,187 @@ fn a_deployment_fetches_its_path_from_where_it_is_said_to_be() {
 /// A deployment's log holds every run of it, whoever ran it. The agent's standard output is
 /// the log; a run by hand, or by a configuration's activation, says what it did on its own
 /// standard output and in the log as well.
+/// A deployment's attempt is a run of one step, read as a check's is: provable's own events
+/// and the command's, the command's output as the log, a wait that returns on an event
+/// while the command still runs, and the attempts kept held to their number.
+#[test]
+fn a_deployments_attempt_is_sampled_as_a_checks_step_is() {
+    let home = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let install = acts(
+        work.path(),
+        "install",
+        &[
+            "say installing $1",
+            "event progress done:=1 of:=2",
+            "sleep 1.5",
+            "event progress done:=2 of:=2",
+        ],
+    );
+    let built = std::env::current_exe().unwrap();
+    let provable = built
+        .ancestors()
+        .map(|folder| folder.join("provable"))
+        .find(|provable| provable.is_file())
+        .expect("the provable command is built beside this test program");
+    let command = |arguments: &[&str]| {
+        let mut command = std::process::Command::new(&provable);
+        command
+            .args(arguments)
+            .env("XDG_STATE_HOME", home.path())
+            .env("HOME", home.path());
+        command
+    };
+    let run = |arguments: &[&str]| {
+        let output = command(arguments).output().unwrap();
+        (
+            output.status.success(),
+            String::from_utf8_lossy(&output.stdout).into_owned(),
+            String::from_utf8_lossy(&output.stderr).into_owned(),
+        )
+    };
+    let want = |path: &str| {
+        let (wanted, _, said) = run(&[
+            "deploy",
+            "want",
+            "app",
+            "--target",
+            "main",
+            "--commit",
+            "c0ffee",
+            "--path",
+            path,
+            "--command",
+            &install,
+        ]);
+        assert!(wanted, "{said}");
+    };
+
+    // Before any attempt there is nothing to read, and the sample says where it looked.
+    let (found, _, said) = run(&["sample", "--deployment", "app", "deploy"]);
+    assert!(!found && said.contains("has recorded no attempt"), "{said}");
+    // And a deployment has only its two steps.
+    let (found, _, said) = run(&["sample", "--deployment", "app", "tests"]);
+    assert!(!found && said.contains("deploy and verify"), "{said}");
+
+    // While the command runs: a wait returns on its first event, with the step running.
+    want("/nix/store/one");
+    let mut deploying = command(&["deploy", "run", "app"])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let runs = home.path().join(".local/state/provable-deploy/app/runs");
+    let began = std::time::Instant::now();
+    while !runs.is_dir() {
+        assert!(began.elapsed() < std::time::Duration::from_secs(20), "no attempt began");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let (found, sampled, said) = run(&[
+        "sample",
+        "--deployment",
+        "app",
+        "--kind",
+        "progress",
+        "--wait",
+        "20",
+        "deploy",
+    ]);
+    assert!(found, "{said}");
+    let sampled: serde_json::Value = serde_json::from_str(&sampled).unwrap();
+    assert_eq!(sampled["woke"], "event", "{sampled}");
+    assert_eq!(sampled["step"], "running", "{sampled}");
+    assert_eq!(sampled["events"][0]["by"], "command", "{sampled}");
+    assert_eq!(sampled["events"][0]["event"]["done"], 1, "{sampled}");
+    assert!(said.contains("provable sample: deploy in run"), "{said}");
+    assert!(deploying.wait().unwrap().success());
+
+    // After it: the step ended, the log is what the command printed and nothing else, and
+    // the events are provable's own with the command's between them, in order.
+    let (found, sampled, said) = run(&["sample", "--deployment", "app", "deploy"]);
+    assert!(found, "{said}");
+    let sampled: serde_json::Value = serde_json::from_str(&sampled).unwrap();
+    assert_eq!(sampled["state"], "Succeeded", "{sampled}");
+    assert_eq!(
+        sampled["tail"],
+        serde_json::json!(["installing /nix/store/one"]),
+        "{sampled}"
+    );
+    let kinds: Vec<String> = sampled["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|event| {
+            format!(
+                "{} {}{}",
+                event["by"].as_str().unwrap(),
+                event["event"]["kind"].as_str().unwrap(),
+                event["event"]["phase"]
+                    .as_str()
+                    .map(|phase| format!(" {phase}"))
+                    .unwrap_or_default()
+            )
+        })
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            "provable step started",
+            "command progress",
+            "command progress",
+            "provable command ended",
+            "provable step ended",
+        ],
+        "{sampled}"
+    );
+    let ended = &sampled["events"][4]["event"];
+    assert_eq!(
+        (&ended["outcome"], &ended["exit"]),
+        (&"deployed".into(), &0.into()),
+        "{sampled}"
+    );
+    // The step's record is there in the fields a wait's history reads, and nothing is left
+    // of the channel or of the old output file.
+    let run_dir = fs::read_dir(&runs).unwrap().next().unwrap().unwrap().path();
+    let step: serde_json::Value =
+        serde_json::from_slice(&fs::read(run_dir.join("steps/01_deploy.json")).unwrap()).unwrap();
+    assert_eq!(step["schema"], "provable.deploy_step.v1", "{step}");
+    assert_eq!(step["processes"][0]["exit_code"], 0, "{step}");
+    assert!(step["output"]["quiet_seconds"].as_f64().unwrap() >= 1.0, "{step}");
+    assert!(!run_dir.join(".provable").exists() && !runs.with_file_name("output.log").exists());
+    // The samples taken are recorded beside the runs, and the report reads them.
+    let (found, report, said) = run(&["sample", "--report", "--deployment", "app", "deploy"]);
+    assert!(found, "{said}");
+    let report: serde_json::Value = serde_json::from_str(&report).unwrap();
+    assert_eq!(report["check"], "deploy", "{report}");
+
+    // An attempt that fails for want of its command is one too, and says so.
+    fs::remove_file(&install).unwrap();
+    want("/nix/store/two");
+    let (deployed, _, _) = run(&["deploy", "run", "app"]);
+    assert!(!deployed);
+    let (found, sampled, said) = run(&["sample", "--deployment", "app", "deploy"]);
+    assert!(found, "{said}");
+    let sampled: serde_json::Value = serde_json::from_str(&sampled).unwrap();
+    assert_eq!(sampled["state"], "Failed", "{sampled}");
+
+    // Attempts that did not succeed are kept to their number, however many there are; the
+    // one that succeeded stays, to say what is normal.
+    for _ in 0..12 {
+        let _ = run(&["deploy", "run", "app", "--force"]);
+    }
+    let kept: Vec<String> = fs::read_dir(&runs)
+        .unwrap()
+        .map(|entry| {
+            let step = entry.unwrap().path().join("steps/01_deploy.json");
+            let step: serde_json::Value = serde_json::from_slice(&fs::read(step).unwrap()).unwrap();
+            step["state"].as_str().unwrap().to_owned()
+        })
+        .collect();
+    assert_eq!(kept.len(), 11, "{kept:?}");
+    assert_eq!(kept.iter().filter(|state| *state == "Succeeded").count(), 1, "{kept:?}");
+}
+
 #[test]
 fn a_deployment_run_by_hand_is_in_the_deployments_log_too() {
     let home = tempfile::tempdir().unwrap();

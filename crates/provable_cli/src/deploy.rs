@@ -252,6 +252,19 @@ pub fn follow_state(root: &Path) -> PathBuf {
     root.with_file_name("provable-follow")
 }
 
+/// The folder of the deployment `name`, which holds its attempts as runs: what a sample of
+/// a deployment reads as its state folder.
+pub fn attempts(root: &Path, name: &str) -> Result<PathBuf, String> {
+    let dir = folder(root, name)?;
+    match dir.join("runs").is_dir() {
+        true => Ok(dir),
+        false => Err(format!(
+            "the deployment {name} has recorded no attempt here (looked in {})",
+            dir.join("runs").display()
+        )),
+    }
+}
+
 fn folder(root: &Path, name: &str) -> Result<PathBuf, String> {
     if name.is_empty()
         || !name
@@ -491,6 +504,8 @@ pub fn run_fetching(root: &Path, name: &str, options: &RunOptions, fetch: Fetch)
         .and(holding.as_ref())
         .map(|held| held.hold.id.clone());
 
+    // The attempt, as a run of one step that can be read while it lasts.
+    let attempt = Attempt::begin(&dir, name, "deploy");
     let Called {
         started,
         finished,
@@ -499,7 +514,19 @@ pub fn run_fetching(root: &Path, name: &str, options: &RunOptions, fetch: Fetch)
         output,
         places,
         places_cut,
-    } = match wanted.from.as_deref().map(|from| fetch(from, &wanted.path, &dir)) {
+    } = match wanted.from.as_deref().map(|from| {
+        let began = Instant::now();
+        let fetched = fetch(from, &wanted.path, &dir);
+        attempt.say(serde_json::json!({
+            "kind": "fetch",
+            "from": from,
+            "path": wanted.path,
+            "ok": fetched.is_ok(),
+            "seconds": began.elapsed().as_secs_f64(),
+            "why": fetched.as_ref().err(),
+        }));
+        fetched
+    }) {
         // The path is not here and could not be brought: not yet, as a command that found
         // its far side unready would say, with nothing called and nothing touched. The
         // store it comes from may answer on the next attempt.
@@ -513,7 +540,7 @@ pub fn run_fetching(root: &Path, name: &str, options: &RunOptions, fetch: Fetch)
             places_cut: false,
         },
         _ => replace(
-            &dir,
+            &attempt,
             &wanted,
             approved.as_deref(),
             deployed.as_ref().map(|deployed| deployed.path.as_str()),
@@ -550,6 +577,20 @@ pub fn run_fetching(root: &Path, name: &str, options: &RunOptions, fetch: Fetch)
         }
     }
     let (output_tail, output_cut) = tail(&output);
+    attempt.end(
+        match outcome {
+            Outcome::Deployed => "Succeeded",
+            Outcome::NotYet => "NotYet",
+            Outcome::Held => "Held",
+            Outcome::Failed => "Failed",
+        },
+        serde_json::to_value(outcome)
+            .ok()
+            .as_ref()
+            .and_then(|word| word.as_str())
+            .unwrap_or_default(),
+        exit,
+    );
 
     // Records only when the outcome changes; a repeat only counts.
     let previous: Option<Attempts> = read_json(&dir.join("attempts.json"))?;
@@ -668,32 +709,247 @@ struct Called {
     places_cut: bool,
 }
 
+/// How many of a deployment's attempts keep their run (log, events, step record, samples):
+/// of each step, the newest that succeeded, which say what is normal for it, and the newest
+/// that did not, which are the ones looked at.
+const KEPT_SUCCEEDED: usize = 20;
+const KEPT_OTHER: usize = 10;
+
+/// One call of a command within an attempt.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AttemptProcess {
+    pub command: String,
+    pub path: String,
+    pub started: String,
+    pub ended: String,
+    pub exit_code: Option<i32>,
+}
+
+/// What an attempt's run says of its one step when it ends
+/// (`runs/<run>/steps/01_<step>.json`), in the fields a check's step record has for the
+/// same things, so that a sample reads either.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AttemptStep {
+    /// `deploy` or `verify`.
+    pub name: String,
+    pub deployment: String,
+    /// `Succeeded` (deployed, or qualified), `NotStarted` (no command was called), `NotYet`,
+    /// `Held` or `Failed`.
+    pub state: String,
+    /// The outcome as the deployment's own records say it.
+    pub outcome: String,
+    pub exit: Option<i32>,
+    pub started: String,
+    pub ended: String,
+    /// Each call of a command, in order: the first is the wanted path's.
+    pub processes: Vec<AttemptProcess>,
+    /// `quiet_seconds`: the longest the first command went without adding to the log;
+    /// `log_cut`: the log was over its limit and keeps only its end.
+    pub output: serde_json::Map<String, serde_json::Value>,
+}
+
+impl Schema for AttemptStep {
+    const SCHEMA: &'static str = "provable.deploy_step.v1";
+}
+
+/// An attempt of a deployment as a run of one step, in the deployment's own folder, laid
+/// out as a check's run is (`runs/<run>/`: `run.json`, `logs/<step>.log`,
+/// `events/<step>.jsonl`, `steps/01_<step>.json`), so that what reads a check's step while
+/// it runs reads a deployment's (`provable sample --deployment`). Nothing here decides an
+/// attempt: what cannot be written is left unwritten, and the deployment goes on.
+struct Attempt {
+    dir: PathBuf,
+    run: String,
+    step: &'static str,
+    deployment: String,
+    started: SystemTime,
+    began: Instant,
+    processes: std::cell::RefCell<Vec<AttemptProcess>>,
+    quiet: std::cell::Cell<Option<f64>>,
+}
+
+impl Attempt {
+    /// Begin the run of `step` (`deploy` or `verify`) for the deployment kept in `dir`: it
+    /// says what it is before anything is done, so a reader finds it while it runs.
+    fn begin(dir: &Path, deployment: &str, step: &'static str) -> Attempt {
+        let started = SystemTime::now();
+        let run = crate::check::run_id(started);
+        let begun = crate::sample::RunRecord {
+            run: run.clone(),
+            pid: std::process::id(),
+            started: timestamp(started),
+            command: "deploy".into(),
+            checks: vec![step.to_owned()],
+        };
+        if let Ok(name) = Name::new(format!("runs/{run}/run.json")) {
+            let _ = provable_records::create(&DirectoryStore::new(dir), &name, &begun);
+        }
+        Attempt {
+            dir: dir.to_path_buf(),
+            run,
+            step,
+            deployment: deployment.to_owned(),
+            started,
+            began: Instant::now(),
+            processes: Default::default(),
+            quiet: Default::default(),
+        }
+    }
+
+    fn run_dir(&self) -> PathBuf {
+        self.dir.join("runs").join(&self.run)
+    }
+
+    fn log(&self) -> PathBuf {
+        crate::events::log(&self.run_dir(), self.step)
+    }
+
+    /// Say what provable itself did, among the step's events.
+    fn say(&self, event: serde_json::Value) {
+        let _ = crate::events::say(&self.run_dir(), self.step, event);
+    }
+
+    /// The step's end: its event, then its record; the log held to its limit; and the
+    /// attempts before it held to how many are kept.
+    fn end(self, state: &str, outcome: &str, exit: Option<i32>) {
+        let state = match self.processes.borrow().is_empty() {
+            true if state != "Succeeded" => "NotStarted",
+            _ => state,
+        };
+        self.say(serde_json::json!({
+            "kind": "step",
+            "check": self.step,
+            "phase": "ended",
+            "state": state,
+            "outcome": outcome,
+            "exit": exit,
+            "seconds": self.began.elapsed().as_secs_f64(),
+        }));
+        let mut output = serde_json::Map::new();
+        if let Some(quiet) = self.quiet.get() {
+            output.insert("quiet_seconds".into(), quiet.into());
+        }
+        let log = self.log();
+        if fs::metadata(&log).is_ok_and(|meta| meta.len() > LOG_LIMIT) && bound_log(&log, LOG_LIMIT).is_ok() {
+            output.insert("log_cut".into(), true.into());
+        }
+        let record = AttemptStep {
+            name: self.step.to_owned(),
+            deployment: self.deployment.clone(),
+            state: state.to_owned(),
+            outcome: outcome.to_owned(),
+            exit,
+            started: timestamp(self.started),
+            ended: timestamp(SystemTime::now()),
+            processes: self.processes.take(),
+            output,
+        };
+        if let Ok(name) = Name::new(format!("runs/{}/steps/01_{}.json", self.run, self.step)) {
+            let _ = provable_records::create(&DirectoryStore::new(&self.dir), &name, &record);
+        }
+        let _ = fs::remove_dir_all(self.run_dir().join(".provable"));
+        forget_attempts(&self.dir, self.step);
+    }
+}
+
+/// Hold the runs of `step` kept in a deployment's folder to their number: beyond the newest
+/// that succeeded and the newest that did not, a run goes, with the samples taken of it.
+/// Under the deployment's lock, as every attempt is.
+fn forget_attempts(dir: &Path, step: &str) {
+    let runs = dir.join("runs");
+    let mut names: Vec<String> = fs::read_dir(&runs)
+        .map(|entries| {
+            entries
+                .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+                .collect()
+        })
+        .unwrap_or_default();
+    // A run's id starts with its time: the newest first.
+    names.sort();
+    let (mut succeeded, mut other) = (0, 0);
+    for run in names.iter().rev() {
+        let record = runs.join(run).join("steps").join(format!("01_{step}.json"));
+        if !record.is_file() && !crate::events::file(&runs.join(run), step).is_file() {
+            // Another step's run, or one that has said nothing yet.
+            continue;
+        }
+        let passed = read_json::<serde_json::Value>(&record)
+            .ok()
+            .flatten()
+            .is_some_and(|record| record["state"] == "Succeeded");
+        let (kept, limit) = match passed {
+            true => (&mut succeeded, KEPT_SUCCEEDED),
+            false => (&mut other, KEPT_OTHER),
+        };
+        *kept += 1;
+        if *kept > limit {
+            let _ = fs::remove_dir_all(runs.join(run));
+            let _ = fs::remove_dir_all(dir.join("samples").join(run));
+        }
+    }
+}
+
 /// Call `command` with the wanted path, `report` naming the file for its per-place report. As a
 /// check's command: in its own process group, every process of it stopped on the timeout, so a
-/// hung command neither holds the lock nor runs forever.
-fn call(dir: &Path, command: &str, wanted: &Deployment, report_variable: &str, approved: Option<&str>) -> Called {
+/// hung command neither holds the lock nor runs forever. Its output is the log of the
+/// attempt's step and nothing else is; it is given a channel for its events
+/// (`PROVABLE_EVENTS`), followed while it runs, as a check's command is.
+fn call(
+    attempt: &Attempt,
+    command: &str,
+    wanted: &Deployment,
+    report_variable: &str,
+    approved: Option<&str>,
+) -> Called {
+    let dir = &attempt.dir;
     let report = dir.join("report.json");
     let _ = fs::remove_file(&report);
-    let output_file = dir.join("output.log");
+    let (run_dir, log_path) = (attempt.run_dir(), attempt.log());
+    // Where this call's output begins in the log: an attempt may call a command twice.
+    let before = fs::metadata(&log_path).map(|meta| meta.len()).unwrap_or(0);
+    let first = attempt.processes.borrow().is_empty();
     let started = SystemTime::now();
-    let supervised = File::create(&output_file).and_then(|out| {
-        let mut program = std::process::Command::new(command);
-        program
-            .arg(&wanted.path)
-            .env(report_variable, &report)
-            .env_remove(crate::hold::APPROVED_VARIABLE)
-            .stdin(std::process::Stdio::null())
-            .stdout(out.try_clone()?)
-            .stderr(out);
-        if let Some(id) = approved {
-            program.env(crate::hold::APPROVED_VARIABLE, id);
-        }
-        let limits = provable_supervise::Limits {
-            timeout: Some(wanted.timeout.map_or(DEFAULT_TIMEOUT, Duration::from_secs)),
-            ..Default::default()
-        };
-        provable_supervise::run(program, limits, &std::sync::atomic::AtomicBool::new(false))
-    });
+    let supervised = fs::create_dir_all(log_path.parent().expect("logs/<step>.log"))
+        .and_then(|()| fs::OpenOptions::new().create(true).append(true).open(&log_path))
+        .and_then(|out| {
+            attempt.say(match first {
+                true => serde_json::json!({ "kind": "step", "check": attempt.step, "phase": "started" }),
+                false => serde_json::json!({ "kind": "command", "phase": "started", "path": wanted.path }),
+            });
+            let mut program = std::process::Command::new(command);
+            program
+                .arg(&wanted.path)
+                .env(report_variable, &report)
+                .env_remove(crate::hold::APPROVED_VARIABLE)
+                .env_remove(provable_events::VARIABLE)
+                .stdin(std::process::Stdio::null())
+                .stdout(out.try_clone()?)
+                .stderr(out);
+            if let Some(id) = approved {
+                program.env(crate::hold::APPROVED_VARIABLE, id);
+            }
+            let channel = crate::events::open(&run_dir).ok();
+            if let Some(channel) = &channel {
+                program.env(provable_events::VARIABLE, channel);
+            }
+            let limits = provable_supervise::Limits {
+                timeout: Some(wanted.timeout.map_or(DEFAULT_TIMEOUT, Duration::from_secs)),
+                ..Default::default()
+            };
+            let watching = crate::check::Quiet::watch(&log_path);
+            let following = channel
+                .as_deref()
+                .and_then(|channel| crate::events::Follow::start(channel, &run_dir, attempt.step).ok());
+            let supervised = provable_supervise::run(program, limits, &std::sync::atomic::AtomicBool::new(false));
+            if let Some(following) = following {
+                following.finish();
+            }
+            let quiet = watching.longest();
+            if first {
+                attempt.quiet.set(Some(quiet));
+            }
+            supervised
+        });
     let finished = SystemTime::now();
     let (exit, stopped) = match &supervised {
         Ok(s) => (
@@ -702,11 +958,24 @@ fn call(dir: &Path, command: &str, wanted: &Deployment, report_variable: &str, a
         ),
         Err(_) => (None, None),
     };
-    let mut output = read_end(&output_file, (OUTPUT_TAIL_BYTES * 4) as u64);
+    attempt.processes.borrow_mut().push(AttemptProcess {
+        command: command.to_owned(),
+        path: wanted.path.clone(),
+        started: timestamp(started),
+        ended: timestamp(finished),
+        exit_code: exit,
+    });
+    attempt.say(serde_json::json!({
+        "kind": "command",
+        "phase": "ended",
+        "path": wanted.path,
+        "exit": exit,
+        "stopped": stopped,
+    }));
+    let mut output = read_from(&log_path, before, (OUTPUT_TAIL_BYTES * 4) as u64);
     if let Err(e) = &supervised {
         output.push_str(&format!("{command}: could not start: {e}\n"));
     }
-    let _ = fs::remove_file(&output_file);
     let (places, places_cut) = match fs::metadata(&report) {
         Ok(m) if m.len() <= PLACES_BYTES => {
             match fs::read(&report).ok().and_then(|b| serde_json::from_slice(&b).ok()) {
@@ -741,9 +1010,27 @@ fn call(dir: &Path, command: &str, wanted: &Deployment, report_variable: &str, a
 /// - The command succeeds and the service does not come back healthy: that is a failure,
 ///   and the path that was deployed before is put back the same way, so that what runs is
 ///   the version that last did.
-fn replace(dir: &Path, wanted: &Deployment, approved: Option<&str>, before: Option<&str>) -> Called {
+fn replace(attempt: &Attempt, wanted: &Deployment, approved: Option<&str>, before: Option<&str>) -> Called {
     let Some(name) = &wanted.service else {
-        return call(dir, &wanted.command, wanted, REPORT_VARIABLE, approved);
+        return call(attempt, &wanted.command, wanted, REPORT_VARIABLE, approved);
+    };
+    // What became of the service at each part, among the attempt's events as it happens.
+    let service_said = |phase: &str, more: serde_json::Value| {
+        let mut event = serde_json::json!({ "kind": "service", "service": name, "phase": phase });
+        if let (Some(event), Some(more)) = (event.as_object_mut(), more.as_object()) {
+            event.extend(more.clone());
+        }
+        attempt.say(event);
+    };
+    let became = |phase: &str, began: Instant, result: &Result<(), String>| {
+        service_said(
+            phase,
+            serde_json::json!({
+                "ok": result.is_ok(),
+                "seconds": began.elapsed().as_secs_f64(),
+                "why": result.as_ref().err(),
+            }),
+        )
     };
     // What provable itself has to say, as a command that failed would say it.
     let refused = |why: String| Called {
@@ -764,13 +1051,32 @@ fn replace(dir: &Path, wanted: &Deployment, approved: Option<&str>, before: Opti
         }
         Err(why) => return refused(why),
     };
-    let _turn = match crate::service::locked(&service.label, &format!("deployment {}", wanted.name), &mut |_| {}) {
+    // A wait for the service's turn is said while it lasts, with who holds it.
+    let mut waiting = |holder: Option<&crate::service::Holder>| {
+        attempt.say(serde_json::json!({
+            "kind": "wait",
+            "check": attempt.step,
+            "for": "service",
+            "service": name,
+            "holder": holder,
+        }))
+    };
+    let _turn = match crate::service::locked(&service.label, &format!("deployment {}", wanted.name), &mut waiting) {
         Ok(turn) => turn,
         Err(why) => return refused(why),
     };
     // What a stop would cut short is asked while the service still runs: not now is the
     // command's own "not yet", with nothing touched, and it is tried again as that is.
-    match service.may_stop() {
+    let may = service.may_stop();
+    service_said(
+        "may_stop",
+        match &may {
+            crate::service::MayStop::Yes => serde_json::json!({ "answer": "yes" }),
+            crate::service::MayStop::NotNow(said) => serde_json::json!({ "answer": "not_now", "said": said }),
+            crate::service::MayStop::Unknown(why) => serde_json::json!({ "answer": "unknown", "why": why }),
+        },
+    );
+    match may {
         crate::service::MayStop::Yes => {}
         crate::service::MayStop::NotNow(said) => {
             return Called {
@@ -796,13 +1102,14 @@ fn replace(dir: &Path, wanted: &Deployment, approved: Option<&str>, before: Opti
     let began = std::time::Instant::now();
     let stopped = service.stopped();
     timed("stop", began);
+    became("stopped", began, &stopped);
     if let Err(why) = stopped {
         return refused(format!(
             "the service {name} could not be stopped, so nothing was replaced: {why}"
         ));
     }
     let began = std::time::Instant::now();
-    let mut called = call(dir, &wanted.command, wanted, REPORT_VARIABLE, approved);
+    let mut called = call(attempt, &wanted.command, wanted, REPORT_VARIABLE, approved);
     timed("command", began);
     let say = |called: &mut Called, line: String| called.output.push_str(&format!("provable: {line}\n"));
     // Started and asked its health: what is wrong with it, when something is.
@@ -810,10 +1117,12 @@ fn replace(dir: &Path, wanted: &Deployment, approved: Option<&str>, before: Opti
         let began = std::time::Instant::now();
         let started = service.started();
         timed("start", began);
+        became("started", began, &started);
         started.and_then(|()| {
             let began = std::time::Instant::now();
             let healthy = crate::service::healthy(service, true);
             timed("health", began);
+            became("health", began, &healthy);
             healthy
         })
     };
@@ -852,13 +1161,15 @@ fn replace(dir: &Path, wanted: &Deployment, approved: Option<&str>, before: Opti
                 path: before.to_owned(),
                 ..wanted.clone()
             };
+            let began = Instant::now();
             let went = service.stopped().and_then(|()| {
-                let again = call(dir, &previous.command, &previous, REPORT_VARIABLE, None);
+                let again = call(attempt, &previous.command, &previous, REPORT_VARIABLE, None);
                 match again.exit {
                     Some(0) => back_up(&service),
                     status => Err(format!("the command for {before} ended with {status:?}")),
                 }
             });
+            became("went_back", began, &went);
             match went {
                 Ok(()) => say(&mut called, format!("it went back to {before}, which is healthy")),
                 Err(why) => say(&mut called, format!("it could not go back to {before}: {why}")),
@@ -972,6 +1283,7 @@ pub fn qualify(root: &Path, name: &str, agent: bool) -> Result<Qualified, String
         return Ok(Qualified::Nothing("the wanted path is not deployed yet".into()));
     };
 
+    let attempt = Attempt::begin(&dir, name, "verify");
     let Called {
         started,
         finished,
@@ -980,12 +1292,25 @@ pub fn qualify(root: &Path, name: &str, agent: bool) -> Result<Qualified, String
         output,
         places,
         places_cut,
-    } = call(&dir, verify, &wanted, QUALIFY_REPORT_VARIABLE, None);
+    } = call(&attempt, verify, &wanted, QUALIFY_REPORT_VARIABLE, None);
     let outcome = match (&stopped, exit) {
         (None, Some(0)) => Proof::Qualified,
         (None, Some(NOT_YET)) => Proof::NotYet,
         _ => Proof::Failed,
     };
+    attempt.end(
+        match outcome {
+            Proof::Qualified => "Succeeded",
+            Proof::NotYet => "NotYet",
+            Proof::Failed => "Failed",
+        },
+        serde_json::to_value(outcome)
+            .ok()
+            .as_ref()
+            .and_then(|word| word.as_str())
+            .unwrap_or_default(),
+        exit,
+    );
     let (output_tail, output_cut) = tail(&output);
 
     let previous: Option<Qualification> = read_json(&dir.join("qualification.json"))?;
@@ -1115,13 +1440,14 @@ pub(crate) fn tail(text: &str) -> (Vec<String>, bool) {
     (kept, cut)
 }
 
-/// The last `limit` bytes of a file, as text; empty when it cannot be read.
-fn read_end(path: &Path, limit: u64) -> String {
+/// The last `limit` bytes of what a file holds from `from` on, as text; empty when it
+/// cannot be read.
+fn read_from(path: &Path, from: u64, limit: u64) -> String {
     let Ok(mut file) = File::open(path) else {
         return String::new();
     };
-    let len = file.metadata().map_or(0, |m| m.len());
-    let _ = file.seek(SeekFrom::Start(len.saturating_sub(limit)));
+    let length = file.metadata().map(|meta| meta.len()).unwrap_or(0);
+    let _ = file.seek(SeekFrom::Start(from.max(length.saturating_sub(limit))));
     let mut bytes = vec![];
     let _ = file.read_to_end(&mut bytes);
     String::from_utf8_lossy(&bytes).into_owned()

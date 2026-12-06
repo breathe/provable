@@ -1409,6 +1409,20 @@ the newest run of a check, or `--run RUN`, while it runs or after it ends, and r
   `--after N` (events after the N-th, so a reader asks only for what is new to it);
 - the log's last lines, `--lines N`, for what no event names.
 
+A deployment's attempt is read the same way (`provable sample --deployment NAME deploy`,
+or `verify`). An attempt is a run of one step in the deployment's own folder, laid out as
+a check's run is, so nothing of the reader is the deployment's own: provable says what it
+did around the command (the path fetched, the wait for the service's turn, whether it may
+stop, stopped, started, healthy, gone back), the command is given the same channel for
+its events, its output is the log, and a wait compares its silence with the attempts that
+succeeded before. It is the first step that is not a check's to be read so: what the
+reader needs of a step is a run that says what it is, a log, events and a record of its
+end, and none of that is a check's alone. What stays a check's is when an earlier result
+still stands (a pass, for the same inputs, always); a deployment's stands while the path
+is the one wanted and nothing is pending, and a verify command's never does, since a
+place can change. Not built: `provable build`'s entries read this way (they have step
+records, and no events or log of their own yet).
+
 Which run a reader means: each run says what it is before any step, in
 `runs/<run>/run.json` (its process, the provable command that made it, the checks it means
 to run). Without `--run`, a sample reads the newest run that is still running, means to run
@@ -2232,7 +2246,7 @@ it is itself recorded.
 | Caches | a check's kept target folder and source tree (see Kept trees and caches), a Cargo registry | An explicit cache: slots unused for 7 days removed, a slot over its limit emptied, and the whole held to a budget relative to free space. Never part of a key, so it cannot change a result. |
 | Nix store | shells, inputs, runners, locks | provable holds GC roots, with an expiry, only for what it needs (each loaded development shell, each check's shell, current locks), and leaves collection to Nix. |
 | Outputs | what a check's command left in its outputs folder | One set per check: the latest. The ones before are deleted from the store at once, and the latest after 7 days unused. They are the one kind of store path provable deletes, since only provable added them. They count toward the cache budget with the slots, and go before a slot does. |
-| Deployments | `~/.local/state/provable-deploy/<name>/`: state files, `records/`, `qualifications/`, and the agent's log | State files are replaced in place, one each. A record is written only when a deployment's outcome changes (and for `--force`), or when its verify command's answer changes, never per retry or per interval, so they stay small and few; kept. The agent's log is cut to its newest half when it passes 1 MiB. A deployment that fetches its path holds it by one root (`fetched`), which moves to each path it fetches: the one before is the garbage collector's to take. Removing the deployment from the configuration leaves its folder; deleting it loses only history, and lets go what it held. |
+| Deployments | `~/.local/state/provable-deploy/<name>/`: state files, `records/`, `qualifications/`, `runs/` and `samples/`, and the agent's log | An attempt's run (its log, events and step record) is kept for the newest 20 attempts of each step that succeeded and the newest 10 that did not, each log cut to its newest half past 1 MiB; an older run is removed, with its samples, when an attempt ends. State files are replaced in place, one each. A record is written only when a deployment's outcome changes (and for `--force`), or when its verify command's answer changes, never per retry or per interval, so they stay small and few; kept. The agent's log is cut to its newest half when it passes 1 MiB. A deployment that fetches its path holds it by one root (`fetched`), which moves to each path it fetches: the one before is the garbage collector's to take. Removing the deployment from the configuration leaves its folder; deleting it loses only history, and lets go what it held. |
 | Followed channels | `~/.local/state/provable-follow/`: each channel's last followed commit and refusal, and, for one with `signedBy` and no repository here, `<name>.git` | One small file each, replaced in place. `<name>.git` holds only the channel's own commits (two small files each), fetched to check their signature. |
 | Channel offers | the store paths a target's channel names: checks' outputs and build entries' outputs | Two sets per offer: what the channel names now and what it named before its last move. What it lets go is deleted from the store unless another root holds it (a consumer's own generation does, and the newest lock its build entries); a build entry's output stays in the binary cache. All of it goes when no gate has published to the channel for 30 days. |
 
