@@ -442,6 +442,115 @@ impl Place {
     }
 }
 
+/// That a machine has taken a request for its system's part of a commit and is working on
+/// it: `provable/working/<target>/<commit>/<system>.json`, beside the answer it will give,
+/// signed the same way. A gate that waits on that part reads it, so a request nobody took
+/// (no machine builds for the repository, or none was reached) is told from one a machine
+/// is still working on, where both were only "no answer yet".
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Working {
+    pub target: String,
+    pub commit: String,
+    pub system: String,
+    /// When it took the request.
+    pub at: String,
+    pub algorithm: String,
+    pub public: String,
+    /// Over [`Working::signed`], in base64.
+    pub signature: String,
+}
+
+impl Schema for Working {
+    const SCHEMA: &'static str = "provable.working.v1";
+}
+
+impl Working {
+    fn object(target: &str, commit: &str, system: &str) -> String {
+        format!("provable/working/{target}/{commit}/{system}.json")
+    }
+
+    /// What the signature is over: what was taken, by which system, and when.
+    pub fn signed(&self) -> Vec<u8> {
+        format!(
+            "provable-working-v1\n{}\n{}\n{}\n{}\n",
+            self.target, self.commit, self.system, self.at
+        )
+        .into_bytes()
+    }
+}
+
+impl Place {
+    /// When a machine of `system` took the request for `commit`, when one has said so,
+    /// checked as its answer is: signed by a key the target pins.
+    pub fn working(&self, target: &str, commit: &str, system: &str) -> Result<Option<Working>, String> {
+        let object = Working::object(target, commit, system);
+        let Some(bytes) = self.objects.get(&object, self.reads.as_ref())? else {
+            return Ok(None);
+        };
+        let at = self.objects.named(&object);
+        let working: Working = provable_records::decode(&bytes).map_err(|e| format!("{at} is no such note: {e}"))?;
+        if (
+            working.target.as_str(),
+            working.commit.as_str(),
+            working.system.as_str(),
+        ) != (target, commit, system)
+        {
+            return Err(format!("{at} is of another target, commit or system"));
+        }
+        if working.algorithm != COSIGN || !self.pinned(&working.public) {
+            return Err(format!(
+                "{at} is signed by {} {}, which is not among the target's passKeys",
+                working.algorithm,
+                short(&working.public)
+            ));
+        }
+        if !verifies(&working.public, &working.signed(), &working.signature)? {
+            return Err(format!(
+                "{at}: its signature by {COSIGN} {} does not verify",
+                short(&working.public)
+            ));
+        }
+        Ok(Some(working))
+    }
+}
+
+/// Say that this machine has taken the request for its part of `commit`: sign and keep the
+/// note, unless one is there. Whether it was written.
+pub fn working(
+    place: &Place,
+    writes: Option<&Acquired>,
+    signer: &Signer,
+    (target, commit, system): (&str, &str, &str),
+    at: String,
+) -> Result<bool, String> {
+    let object = Working::object(target, commit, system);
+    if place.objects.get(&object, place.reads.as_ref())?.is_some() {
+        return Ok(false);
+    }
+    let line = signer.helper.public(&signer.handle)?;
+    let mut words = line.split_whitespace();
+    let (algorithm, public) = (words.next().unwrap_or_default(), words.next().unwrap_or_default());
+    if algorithm != COSIGN || !place.pinned(public) {
+        return Err(format!(
+            "this machine's key ({algorithm} {}) is not an {COSIGN} key among the target's passKeys, so no gate would take its word",
+            short(public)
+        ));
+    }
+    let mut working = Working {
+        target: target.into(),
+        commit: commit.into(),
+        system: system.into(),
+        at,
+        algorithm: COSIGN.into(),
+        public: public.into(),
+        signature: String::new(),
+    };
+    working.signature = base64(&signer.helper.sign_bytes(&signer.handle, &working.signed())?);
+    let bytes = provable_records::encode(&working).map_err(|e| e.to_string())?;
+    place.objects.put(&object, &bytes, writes)?;
+    Ok(true)
+}
+
 /// Say what became of this machine's part of `commit`: sign and keep the answer, unless one
 /// is there. Whether it was written.
 pub fn answer(

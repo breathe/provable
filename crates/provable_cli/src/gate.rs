@@ -154,6 +154,10 @@ pub struct Waited {
     /// What the machine asked said was unmet there, when it answered so: the wait ended on
     /// that, since waiting longer would get nothing.
     pub said: Option<String>,
+    /// When a machine of that system said it took the request, if one did: a request nobody
+    /// took is no machine's work, and one that was taken and not answered is a machine
+    /// still working, or one that stopped.
+    pub taken: Option<String>,
 }
 
 /// How the newest run of the check `name` in this state folder ended, when it failed: its
@@ -598,8 +602,19 @@ pub fn gate(nix: &dyn Nix, options: &GateOptions) -> Result<GateReport, String> 
         let settled_unread = |unread: &BTreeMap<String, (u32, String)>, system: &String| {
             unread.get(system).is_some_and(|(looks, _)| *looks >= 3)
         };
+        // When a machine of each system said it took the request: said once, as it is seen.
+        let mut took: BTreeMap<String, String> = BTreeMap::new();
         loop {
             for system in lacking(&checked) {
+                if !took.contains_key(&system)
+                    && let Some(Ok(Some(note))) = place.map(|place| place.working(&options.target, &commit, &system))
+                {
+                    eprintln!(
+                        "provable gate: a machine of {system} took the request at {} and is working on it",
+                        note.at
+                    );
+                    took.insert(system.clone(), note.at);
+                }
                 if let Some(Ok(Some(answer))) = place.map(|place| place.answered(&options.target, &commit, &system))
                     && !answer.unmet.is_empty()
                 {
@@ -646,12 +661,30 @@ pub fn gate(nix: &dyn Nix, options: &GateOptions) -> Result<GateReport, String> 
                     "the machine of {} that was asked says it is not met there: {}",
                     requirement.system, unmet.why
                 ));
+            } else if requirement.system != local_system
+                && !said.contains_key(&requirement.system)
+                && let Some(why) = &mut requirement.why
+            {
+                // No answer came: whether a machine ever took the request says which kind
+                // of silence it was.
+                why.push_str(&match took.get(&requirement.system) {
+                    Some(at) => format!(
+                        "; a machine of {} took the request at {at} and had not answered when the wait ended",
+                        requirement.system
+                    ),
+                    None => format!(
+                        "; no machine of {} said it took the request: none builds for this repository, or none \
+                         was reached",
+                        requirement.system
+                    ),
+                });
             }
         }
         let still = lacking(&checked);
         for system in lacked {
             waits.push(Waited {
                 held: !still.contains(&system),
+                taken: took.get(&system).cloned(),
                 said: said.get(&system).map(crate::shared::Answer::said).or_else(|| {
                     unread
                         .get(&system)
@@ -755,6 +788,7 @@ pub fn gate(nix: &dyn Nix, options: &GateOptions) -> Result<GateReport, String> 
                     held,
                     passes: false,
                     said: None,
+                    taken: None,
                 };
                 waiting = Some(waited.clone());
                 waits.push(waited);
@@ -1095,6 +1129,46 @@ pub fn gate(nix: &dyn Nix, options: &GateOptions) -> Result<GateReport, String> 
         waited: waits,
         hinted,
     })
+}
+
+/// Say that this machine has taken the request for its system's part of a commit of the
+/// target, and is working on it: a signed note where its passes are shared, which the gate
+/// that asked reads while it waits. It judges nothing and runs nothing. Whether the note was
+/// written: not when one is there already, and not for a target that names no one to sign
+/// shared passes, which has no gate elsewhere reading them.
+pub fn taking(nix: &dyn Nix, options: &GateOptions) -> Result<bool, String> {
+    let resolved = nix.resolve(&options.flake)?;
+    let commit = options
+        .commit
+        .clone()
+        .or(resolved.head.clone())
+        .ok_or_else(|| format!("{} has no commit to take a request for", options.flake.display()))?;
+    let at = at_commit(&resolved.reference, &commit);
+    let targets = nix.targets(&at)?;
+    let Some(target) = targets.get(&options.target) else {
+        return Err(format!("no target named {:?} at {commit}", options.target));
+    };
+    let (Some(authority), false) = (&target.pass_authority, target.pass_keys.is_empty()) else {
+        return Ok(false);
+    };
+    let system = nix.system()?;
+    let declared = nix.builds(&at, &system).ok().and_then(|builds| builds.binary_cache);
+    let applied = options.cache.apply(declared, nix)?;
+    let place = Place {
+        objects: crate::objects::Objects::of(&applied.cache.url)?,
+        url: applied.cache.url.clone(),
+        reads: applied.cache.reads.clone(),
+        keys: target.pass_keys.clone(),
+    };
+    let writes = applied.cache.writes?;
+    let signer = pass_signer(options, authority)?;
+    crate::shared::working(
+        &place,
+        writes.as_ref(),
+        &signer,
+        (&options.target, &commit, &system),
+        timestamp(SystemTime::now()),
+    )
 }
 
 /// The keys a gate signs with, as this machine has them: the authority the target names (a key file, a key its hardware holds, or a sealed key,

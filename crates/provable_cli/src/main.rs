@@ -9,7 +9,7 @@
 //! provable shell-hook bash|fish|zsh [--cache DIR] DIR ...
 //! provable shell [--flake DIR] [--cache DIR] [SHELL] [-- COMMAND ...]
 //! provable build [--flake DIR] [--state DIR] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [ENTRY ...]
-//! provable gate [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--rev COMMIT] [--no-channel] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--wait SECONDS] [--hint HOST:PORT ...] TARGET
+//! provable gate [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--rev COMMIT] [--no-channel] [--taking] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--wait SECONDS] [--hint HOST:PORT ...] TARGET
 //! provable admit [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--cache-budget SIZE] [--cache-slot-limit SIZE] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--wait SECONDS] [--hint HOST:PORT ...] [--then-recheck] TARGET
 //! provable evidence [--flake DIR] [--state DIR] [--rev COMMIT] [--lean FILE] TARGET
 //! provable deploy want NAME [--repository DIR] --target TARGET --commit COMMIT --path PATH --command PROGRAM [--verify PROGRAM] [--qualified-authority NAME] [--routes FILE] [--qualified-remote REMOTE] [--approved-by KEY ...] [--approve-authority NAME] [--service NAME] [--from STORE] [--log FILE] [--timeout SECONDS] [--retry-interval SECONDS]
@@ -124,7 +124,7 @@ const USAGE: &str = "usage: provable check [--flake DIR] [--state DIR] [--cache 
        provable shell-hook bash|fish|zsh [--cache DIR] DIR ...
        provable shell [--flake DIR] [--cache DIR] [SHELL] [-- COMMAND ...]
        provable build [--flake DIR] [--state DIR] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [ENTRY ...]
-       provable gate [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--rev COMMIT] [--no-channel] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--wait SECONDS] [--hint HOST:PORT ...] TARGET
+       provable gate [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--rev COMMIT] [--no-channel] [--taking] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--wait SECONDS] [--hint HOST:PORT ...] TARGET
        provable admit [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--cache-budget SIZE] [--cache-slot-limit SIZE] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--wait SECONDS] [--hint HOST:PORT ...] [--then-recheck] TARGET
        provable evidence [--flake DIR] [--state DIR] [--rev COMMIT] [--lean FILE] TARGET
        provable sample [--flake DIR] [--state DIR] [--run RUN] [--kind KIND] [--after N] [--lines N] [--wait SECONDS] CHECK
@@ -187,6 +187,8 @@ enum Request {
     Recheck(Options, std::time::Duration),
     Build(BuildOptions),
     Gate(GateOptions),
+    /// Say only that this machine has taken a request for its part of a commit.
+    Taking(GateOptions),
     /// The records behind a commit, read together; and a file to write the chain to as a
     /// Lean term.
     Evidence(provable_cli::evidence::Options, Option<PathBuf>),
@@ -868,6 +870,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
     let mut recheck_budget = provable_cli::recheck::AT_LEAST;
     let mut of_target: Option<String> = None;
     let mut publish = true;
+    let mut taking = false;
     let mut given_routes: Vec<String> = vec![];
     let mut slot_limit = DEFAULT_SLOT_LIMIT;
     let mut binary_cache = CacheOverride::default();
@@ -892,6 +895,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
                 given_routes.push(args.next().ok_or("--authority needs NAME=FILE")?)
             }
             "--no-channel" if command == "gate" => publish = false,
+            "--taking" if command == "gate" => taking = true,
             "--rev" if command == "gate" || command == "evidence" => {
                 rev = Some(args.next().ok_or("--rev needs a commit")?)
             }
@@ -1042,18 +1046,24 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
             }))
         }
         "gate" => match <[String; 1]>::try_from(words) {
-            Ok([target]) => Ok(Request::Gate(GateOptions {
-                state: state.unwrap_or_else(|| flake.join(".provable")),
-                flake,
-                target,
-                commit: rev,
-                cache: binary_cache,
-                cache_root: cache.root,
-                wait,
-                wait_poll: std::time::Duration::from_secs(5),
-                publish,
-                hints,
-            })),
+            Ok([target]) => {
+                let options = GateOptions {
+                    state: state.unwrap_or_else(|| flake.join(".provable")),
+                    flake,
+                    target,
+                    commit: rev,
+                    cache: binary_cache,
+                    cache_root: cache.root,
+                    wait,
+                    wait_poll: std::time::Duration::from_secs(5),
+                    publish,
+                    hints,
+                };
+                Ok(match taking {
+                    true => Request::Taking(options),
+                    false => Request::Gate(options),
+                })
+            }
             Err(_) => Err(format!("provable gate takes one target\n{USAGE}")),
         },
         "evidence" => match <[String; 1]>::try_from(words) {
@@ -1471,8 +1481,25 @@ fn say_gated(report: &provable_cli::gate::GateReport, state: &std::path::Path) -
                 Err(why) => format!(" (no machine was asked: {why})"),
             }
         );
-        if let Some(said) = &waited.said {
-            println!("waited: it ended there, since that machine answered that it does not meet: {said}");
+        match &waited.said {
+            Some(said) if said.starts_with("a pass it shared") => println!("waited: it ended there: {said}"),
+            Some(said) => {
+                println!("waited: it ended there, since that machine answered that it does not meet: {said}")
+            }
+            // No answer, and what was waited for did not come: whether a machine ever took
+            // the request says which kind of silence that was.
+            None if !waited.held && waited.passes => match &waited.taken {
+                Some(at) => println!(
+                    "waited: a machine of {} took the request at {at} and had not answered when the wait ended",
+                    waited.system
+                ),
+                None => println!(
+                    "waited: no machine of {} said it took the request: none builds for this repository, or none \
+                     was reached",
+                    waited.system
+                ),
+            },
+            None => {}
         }
     }
     match &report.answered {
@@ -1860,6 +1887,20 @@ fn main() -> ExitCode {
             }
             Err(message) => {
                 eprintln!("provable evidence: {message}");
+                ExitCode::from(2)
+            }
+        },
+        Request::Taking(options) => match provable_cli::gate::taking(&NixCli, &options) {
+            Ok(true) => {
+                println!("provable gate: said that this machine took the request, for the gate that asked");
+                ExitCode::SUCCESS
+            }
+            Ok(false) => {
+                println!("provable gate: nothing to say: it was said already, or the target names no one to sign it");
+                ExitCode::SUCCESS
+            }
+            Err(message) => {
+                eprintln!("provable gate: it could not be said that this machine took the request: {message}");
                 ExitCode::from(2)
             }
         },

@@ -109,6 +109,11 @@ pkgs.writeShellScriptBin "provable-build-${name}" ''
   ${lib.optionalString (
     binaryCache != null
   ) "export PROVABLE_BINARY_CACHE=${lib.escapeShellArg binaryCache}"}
+  # First, that this machine has taken the request: the gate that asked then knows a machine
+  # is working on it, where a request nobody takes and one still being built both said
+  # nothing. Not being able to say so is no reason not to build.
+  ${lib.escapeShellArg "${provable}/bin/provable"} gate --flake "$checkout" --state "$state/${name}.records" \
+    --rev "$commit" --taking ${lib.escapeShellArg target} || say "it could not say that it took the request"
   status=0
   ${lib.escapeShellArg "${provable}/bin/provable"} build --flake "$checkout" --state "$state/${name}.records" || status=$?
   # The checks the target requires of this system, which no machine of another system can

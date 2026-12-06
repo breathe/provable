@@ -1730,6 +1730,13 @@ gate knew only that no pass had come, waited out its whole time, and someone had
 the other machine's files to learn why (time-to-explain case 24). The judging step never
 waits itself: the gate that publishes is the one that waits.
 
+And it says when it starts. An answer comes at the end, so until then a machine at work,
+a machine that stopped, and no machine at all said the same nothing. The machine asked now
+says, signed and in the same place, that it has taken the request, before it builds
+anything; the gate that waits says so when it sees it, and a wait that ends with no answer
+says which silence it met: no machine took the request (none builds for the repository,
+or none was reached), or one took it at a time it names and had not answered.
+
 A check's key is computed by the provable that runs it, so the two machines must run the
 same one. For most repositories they do, each having the provable it follows. provable's
 own repository is gated with the commit's own command, and the machine asked had checked

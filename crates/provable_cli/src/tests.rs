@@ -7623,28 +7623,34 @@ fn real_nix_a_builder_builds_what_a_signed_request_asks_for() {
     // machine.
     let line = called();
     let lines: Vec<&str> = line.lines().collect();
-    assert_eq!(lines.len(), 6, "{line}");
+    assert_eq!(lines.len(), 8, "{line}");
+    // First of all it says that it took the request, for the gate that waits on it.
     assert!(
-        lines[0].starts_with(&format!("build --flake {} --state", ids[1])),
+        lines[0].starts_with(&format!("gate --flake {} --state", ids[1])),
         "{line}"
     );
-    assert!(lines[0].contains("routes=/routes.json cache=file:///cache"), "{line}");
+    assert_eq!(lines[1].trim(), format!("--rev {} --taking main", ids[1]), "{line}");
     assert!(
-        lines[2].starts_with(&format!("check --flake {} --state", ids[1])),
+        lines[2].starts_with(&format!("build --flake {} --state", ids[1])),
         "{line}"
     );
-    assert_eq!(lines[3].trim(), "--target main", "{line}");
+    assert!(lines[2].contains("routes=/routes.json cache=file:///cache"), "{line}");
     assert!(
-        lines[4].starts_with(&format!("gate --flake {} --state", ids[1])),
+        lines[4].starts_with(&format!("check --flake {} --state", ids[1])),
         "{line}"
     );
-    assert_eq!(lines[5].trim(), format!("--rev {} --no-channel main", ids[1]), "{line}");
-    assert!(lines[4].contains("routes=/routes.json cache=file:///cache"), "{line}");
+    assert_eq!(lines[5].trim(), "--target main", "{line}");
+    assert!(
+        lines[6].starts_with(&format!("gate --flake {} --state", ids[1])),
+        "{line}"
+    );
+    assert_eq!(lines[7].trim(), format!("--rev {} --no-channel main", ids[1]), "{line}");
+    assert!(lines[6].contains("routes=/routes.json cache=file:///cache"), "{line}");
     assert_eq!(read("app.built").unwrap(), second);
     assert!(!state.join("app.checkout").exists());
     // Answered: nothing more is done for it.
     assert_eq!(build(), "");
-    assert_eq!(called().lines().count(), 6);
+    assert_eq!(called().lines().count(), 8);
 
     // A build that fails is said, with where its records are, and not tried again until
     // something else is asked for.
@@ -7657,8 +7663,8 @@ fn real_nix_a_builder_builds_what_a_signed_request_asks_for() {
     assert_eq!(build(), "");
     // A commit that did not build is not checked, and is judged all the same: the gate
     // answers the one that asked, which stops waiting for this machine.
-    assert_eq!(called().lines().count(), 10);
-    assert!(called().lines().nth(8).unwrap().starts_with("gate --flake"));
+    assert_eq!(called().lines().count(), 14);
+    assert!(called().lines().nth(12).unwrap().starts_with("gate --flake"));
     fs::remove_file(stub.path().join("status")).unwrap();
 
     // A request another key signed is not built, whoever could write the ref.
@@ -7668,7 +7674,7 @@ fn real_nix_a_builder_builds_what_a_signed_request_asks_for() {
         said.contains("is not signed by a key this configuration names"),
         "{said}"
     );
-    assert_eq!(called().lines().count(), 10);
+    assert_eq!(called().lines().count(), 14);
     // The same commit asked for by the channel's key is. That it is not admitted here is
     // no failure: the machine that asked has passes this one has not been given yet.
     fs::write(stub.path().join("status.gate"), "1").unwrap();
@@ -7677,7 +7683,7 @@ fn real_nix_a_builder_builds_what_a_signed_request_asks_for() {
     assert!(said.contains(&format!("built {}", ids[3])), "{said}");
     assert_eq!(read("app.built").unwrap(), fourth);
     assert!(read("app.refused").is_err());
-    assert_eq!(called().lines().count(), 16);
+    assert_eq!(called().lines().count(), 22);
 
     // A check that fails here is said, after what did pass was judged and shared, and the
     // commit is not tried again.
@@ -7690,8 +7696,8 @@ fn real_nix_a_builder_builds_what_a_signed_request_asks_for() {
     );
     assert_eq!(read("app.failed").unwrap(), fifth);
     let line = called();
-    assert_eq!(line.lines().count(), 22, "{line}");
-    assert!(line.lines().nth(20).unwrap().starts_with("gate --flake"), "{line}");
+    assert_eq!(line.lines().count(), 30, "{line}");
+    assert!(line.lines().nth(28).unwrap().starts_with("gate --flake"), "{line}");
 }
 
 /// A deployment with a key publishes what its verify command proved: a signed ref of its
@@ -13108,6 +13114,47 @@ fn the_gate_waits_for_another_systems_passes() {
     let report = gated(state.path(), here.path(), &gating_routes, 50);
     assert!(!report.admission.admitted);
     assert!(report.waited[0].passes && !report.waited[0].held, "{:?}", report.waited);
+    // No machine said it took the request, and the refusal says that: it is no machine's
+    // work, which is not the same as a machine that is slow.
+    assert_eq!(report.waited[0].taken, None);
+    let why = report.admission.requirements[0].why.clone().unwrap();
+    assert!(
+        why.contains("no machine of other-system said it took the request"),
+        "{why}"
+    );
+    // The machine that builds for it says so when it takes the request, signed where its
+    // passes are shared, once. The gate that waits then says a machine is working on it,
+    // and since when: silence from a machine at work, and no longer anyone's guess.
+    let taking = GateOptions {
+        flake: PathBuf::from("."),
+        state: its_state.path().into(),
+        target: "main".into(),
+        commit: None,
+        cache: CacheOverride {
+            url: Some(format!("file://{}", here.path().display())),
+            public_keys: vec!["test-1:key".into()],
+            routes: other_routes.clone(),
+        },
+        cache_root: cache.path().into(),
+        wait: Default::default(),
+        wait_poll: Default::default(),
+        publish: false,
+        hints: vec![],
+    };
+    *nix.system.borrow_mut() = "other-system".into();
+    assert_eq!(crate::gate::taking(&nix, &taking), Ok(true));
+    assert_eq!(crate::gate::taking(&nix, &taking), Ok(false), "said once");
+    *nix.system.borrow_mut() = "test-system".into();
+    let report = gated(state.path(), here.path(), &gating_routes, 50);
+    assert!(!report.admission.admitted && !report.waited[0].held);
+    let taken = report.waited[0].taken.clone().expect("a machine took it");
+    let why = report.admission.requirements[0].why.clone().unwrap();
+    assert!(
+        why.contains(&format!(
+            "a machine of other-system took the request at {taken} and had not answered when the wait ended"
+        )),
+        "{why}"
+    );
 
     // The machine that was asked says what became of its part when it judges, signed, where
     // its passes are shared. A check that failed there ends the wait of the gate that asked:
