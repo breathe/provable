@@ -395,6 +395,7 @@ fn spec(name: &str, program: &str, inputs: &Path) -> Spec {
         host: false,
         network: false,
         exclusive: vec![],
+        borrows: Default::default(),
     }
 }
 
@@ -566,6 +567,7 @@ fn a_check_outside_the_store_fails_unkeyed_and_an_unknown_name_is_refused() {
                 host: false,
                 network: false,
                 exclusive: vec![],
+                borrows: Default::default(),
             },
             Spec {
                 name: "unit".into(),
@@ -586,6 +588,7 @@ fn a_check_outside_the_store_fails_unkeyed_and_an_unknown_name_is_refused() {
                 host: false,
                 network: false,
                 exclusive: vec![],
+                borrows: Default::default(),
             },
         ],
     );
@@ -777,6 +780,7 @@ fn a_check_runs_in_its_shell_and_a_shell_hook_is_refused() {
         host: false,
         network: false,
         exclusive: vec![],
+        borrows: Default::default(),
     };
     let nix = FakeNix::new(store.path(), vec![checked("greets", "tool", shell("1"))]);
     nix.dev_envs
@@ -918,6 +922,7 @@ fn shell_env_exports_the_shell_and_run_reproduces_a_check() {
             host: false,
             network: false,
             exclusive: vec![],
+            borrows: Default::default(),
         }],
     );
     nix.dev_envs.borrow_mut().insert(
@@ -1591,7 +1596,7 @@ fn the_reference_names_every_option_variable_and_attribute() {
     .into_iter()
     .map(|w| w.trim_start_matches("check.").to_owned())
     .collect();
-    assert_eq!(attributes.len(), 16, "{attributes:?}");
+    assert_eq!(attributes.len(), 17, "{attributes:?}");
     // provable.lib.check accepts exactly those.
     let lib = include_str!("../../../nix/lib.nix");
     let known = &lib[lib.find("known = [").unwrap()..];
@@ -13520,4 +13525,150 @@ fn the_namespaces_of_a_check_hold_only_its_folders_to_write() {
     // A check that declares a network keeps the machine's.
     let open = crate::confine::namespaces("/store/bin/bwrap", &folders, false);
     assert!(!open.contains(&"--unshare-net".to_owned()) && open.last().unwrap() == "--");
+}
+
+/// A check borrows a service of the machine instead of touching it. provable takes the
+/// service's turn, asks its health, stops it when the check wants it stopped, and gives it
+/// back whatever became of the check: started again, and asked its health. A service that
+/// is not healthy before the check is the machine's fault and the check does not start; one
+/// that is not as it was after it fails the step, though the command passed.
+#[test]
+fn a_check_borrows_a_service_and_it_is_given_back_whatever_happens() {
+    let store = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let src = store.path().join("src");
+    fs::create_dir(&src).unwrap();
+    fs::write(src.join("a.txt"), "one").unwrap();
+    // The machine declares the service: how it is stopped, started and asked its health.
+    // Each says that it ran, in order; health holds as long as the marker is not there.
+    let log = work.path().join("log");
+    let unwell = work.path().join("unwell");
+    let says = |word: &str| acts(work.path(), word, &[&format!("append {} {word}", log.display())]);
+    let stop = says("stop");
+    let start = says("start");
+    let breaks = acts(
+        work.path(),
+        "breaks",
+        &[
+            &format!("append {} start", log.display()),
+            &format!("write {} yes", unwell.display()),
+        ],
+    );
+    let health = acts(
+        work.path(),
+        "health",
+        &[
+            &format!("append {} health", log.display()),
+            &format!("file {} absent", unwell.display()),
+        ],
+    );
+    let name = format!("provable-test-{}", std::process::id());
+    let folder = crate::service::folder().unwrap();
+    fs::create_dir_all(&folder).unwrap();
+    let declared = folder.join(format!("{name}.json"));
+    let declare = |start: &str| {
+        fs::write(
+            &declared,
+            serde_json::json!({
+                "schema": "provable.service.v1",
+                "name": name,
+                "label": name,
+                "stop": [stop],
+                "start": [start],
+                "health": [health],
+            })
+            .to_string(),
+        )
+        .unwrap();
+    };
+    declare(&start);
+    let said = || {
+        let said = fs::read_to_string(&log).unwrap_or_default();
+        let _ = fs::remove_file(&log);
+        said.split_whitespace().map(str::to_owned).collect::<Vec<_>>()
+    };
+
+    let passes = acts(store.path(), "passes", &[]);
+    let fails = acts(store.path(), "fails", &["exit 3"]);
+    let borrowing = |program: &str, service: &str, mode: &str| Spec {
+        borrows: [(service.to_owned(), mode.to_owned())].into(),
+        ..spec("unit", program, &src)
+    };
+    let nix = FakeNix::new(store.path(), vec![borrowing(&passes, &name, "stopped")]);
+    let options = Options {
+        flake: PathBuf::from("."),
+        state: state.path().into(),
+        only: vec![],
+        cache: no_cache(),
+        interrupted: Default::default(),
+        recheck: true,
+    };
+    let ran = |spec: Spec| {
+        *nix.specs.borrow_mut() = vec![spec];
+        let report = check(&nix, &options).unwrap();
+        report.outcomes.into_iter().next().unwrap().record
+    };
+
+    // Stopped for the check and started after it, its health asked before and after.
+    let record = ran(borrowing(&passes, &name, "stopped"));
+    assert_eq!(record.state, State::Succeeded, "{record:#?}");
+    assert_eq!(said(), ["health", "stop", "start", "health"]);
+    assert_eq!(
+        record.output["borrows"],
+        serde_json::json!({ "held": [{ "service": name, "mode": "stopped", "here": true }], "not_returned": [] })
+    );
+
+    // The check fails: the service is given back all the same.
+    let record = ran(borrowing(&fails, &name, "stopped"));
+    assert_eq!(record.state, State::Failed);
+    assert_eq!(record.cause.as_ref().unwrap().code, "check_failed");
+    assert_eq!(said(), ["health", "stop", "start", "health"]);
+
+    // Left running: held, and asked its health, and nothing stops or starts it.
+    let record = ran(borrowing(&passes, &name, "running"));
+    assert_eq!(record.state, State::Succeeded, "{record:#?}");
+    assert_eq!(said(), ["health", "health"]);
+
+    // Not healthy before the check: the machine's fault, said as that, and the check's
+    // command does not run. Nothing is stopped.
+    fs::write(&unwell, "yes").unwrap();
+    let record = ran(borrowing(&fails, &name, "stopped"));
+    assert_eq!(record.state, State::NotStarted);
+    let cause = record.cause.as_ref().unwrap();
+    assert_eq!(cause.code, "service_not_ready");
+    assert!(
+        cause.summary.contains("was not healthy before the check"),
+        "{}",
+        cause.summary
+    );
+    assert_eq!(said(), ["health"]);
+    fs::remove_file(&unwell).unwrap();
+
+    // It comes back and is not healthy: the step fails by that, though the command passed.
+    declare(&breaks);
+    let record = ran(borrowing(&passes, &name, "stopped"));
+    assert_eq!(record.state, State::Failed);
+    let cause = record.cause.as_ref().unwrap();
+    assert_eq!(cause.code, "service_not_returned");
+    assert!(
+        cause.summary.contains("unit passed") && cause.summary.contains("is not healthy after the check"),
+        "{}",
+        cause.summary
+    );
+    assert_eq!(said(), ["health", "stop", "start", "health"]);
+    fs::remove_file(&unwell).unwrap();
+    declare(&start);
+
+    // A machine that does not have the service: the check runs as it is, and says so.
+    let record = ran(borrowing(&passes, "no-such-service-here", "stopped"));
+    assert_eq!(record.state, State::Succeeded, "{record:#?}");
+    assert_eq!(record.output["borrows"]["held"][0]["here"], false);
+    assert!(said().is_empty());
+
+    // Borrowed some other way: refused.
+    let record = ran(borrowing(&passes, &name, "paused"));
+    assert_eq!(record.cause.as_ref().unwrap().code, "borrows_refused");
+    let _ = fs::remove_file(&declared);
+    let _ = fs::remove_file(folder.join(format!("{name}.lock")));
 }

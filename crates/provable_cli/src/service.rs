@@ -460,6 +460,50 @@ pub fn running_as(program: &Path) -> Vec<u32> {
     found.into_iter().filter(|process| *process != own).collect()
 }
 
+/// Stop `label` and leave it stopped, its property list where it is: unload it, wait until
+/// launchd no longer has it, and, told the program's place, end and wait out any copy of it
+/// running outside the agent. For a check that borrows the service stopped; `restart`
+/// starts it again. The processes ended outside the agent.
+pub fn stop(
+    launchd: &dyn Launchd,
+    domain: &str,
+    label: &str,
+    program: Option<&Path>,
+    within: Duration,
+    hands: &Hands,
+) -> Result<Vec<u32>, Failed> {
+    let target = format!("{domain}/{label}");
+    let failed = |why: String| Failed {
+        stage: Stage::Stop,
+        why,
+    };
+    if launchd.print(&target).is_some() {
+        launchd.bootout(&target).map_err(failed)?;
+        if !until(within, hands.pause, || launchd.print(&target).is_none()) {
+            return Err(failed(format!(
+                "launchd still has {target} {}s after it was told to let it go",
+                within.as_secs()
+            )));
+        }
+    }
+    let Some(program) = program else {
+        return Ok(vec![]);
+    };
+    let outside = (hands.running)(program);
+    for process in &outside {
+        (hands.end)(*process);
+    }
+    if !outside.is_empty() && !until(within, hands.pause, || (hands.running)(program).is_empty()) {
+        return Err(failed(format!(
+            "{} still runs as process {:?}, started outside its agent, {}s after it was asked to end",
+            program.display(),
+            (hands.running)(program),
+            within.as_secs()
+        )));
+    }
+    Ok(outside)
+}
+
 /// Hold the lock of `label` until what is returned is dropped: two that restart one service
 /// at once (a deployment and a configuration's activation) take their turns, where their
 /// steps would otherwise interleave. `<state>/provable-service/<label>.lock`.
@@ -551,4 +595,166 @@ pub fn restart_unit(unit: &str, user: bool, within: Duration) -> Result<Restarte
         took: vec![],
         outside: vec![],
     })
+}
+
+/// Where a machine keeps what it knows of its services, and their locks:
+/// `<state>/provable-service`, where `<state>` is `XDG_STATE_HOME` or `~/.local/state`.
+pub fn folder() -> Result<PathBuf, String> {
+    let state = std::env::var_os("XDG_STATE_HOME")
+        .filter(|folder| !folder.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/state")))
+        .ok_or("no state folder: set HOME or XDG_STATE_HOME")?;
+    Ok(state.join("provable-service"))
+}
+
+/// A service as a machine declares it: `<folder>/<name>.json`, written by whatever
+/// configures the machine. A check is declared in a repository and a service on a machine,
+/// so a check that borrows one names it, and the machine says what that is: the label its
+/// lock is by, how it is stopped and started, and how its health is asked.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Registered {
+    pub name: String,
+    /// What the service's lock is named for: its launchd label, or its systemd unit.
+    pub label: String,
+    /// The command that stops it and waits until it is stopped.
+    pub stop: Vec<String>,
+    /// The command that starts it and confirms that it runs.
+    pub start: Vec<String>,
+    /// The command that says whether it is healthy: status 0 when it is.
+    #[serde(default)]
+    pub health: Vec<String>,
+    /// How many seconds after a start health is first asked.
+    #[serde(default)]
+    pub health_delay: u64,
+    /// For how many seconds health is asked again before it is not healthy.
+    #[serde(default)]
+    pub health_within: u64,
+}
+
+impl provable_records::Schema for Registered {
+    const SCHEMA: &'static str = "provable.service.v1";
+}
+
+/// What this machine declares of the service `name`; none when it declares none.
+pub fn registered(name: &str) -> Result<Option<Registered>, String> {
+    let file = folder()?.join(format!("{name}.json"));
+    match fs::read(&file) {
+        Ok(bytes) => provable_records::decode(&bytes)
+            .map(Some)
+            .map_err(|error| format!("{}: {error}", file.display())),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(format!("{}: {error}", file.display())),
+    }
+}
+
+/// Run one of a service's commands; an error is its status and the end of what it said.
+fn commanded(command: &[String]) -> Result<(), String> {
+    let Some((program, arguments)) = command.split_first() else {
+        return Ok(());
+    };
+    let output = Command::new(program)
+        .args(arguments)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .map_err(|error| format!("{program} could not be started: {error}"))?;
+    if output.status.success() {
+        return Ok(());
+    }
+    let said = [output.stderr, output.stdout].concat();
+    let said = String::from_utf8_lossy(&said);
+    let last: Vec<&str> = said
+        .lines()
+        .rev()
+        .take(3)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect();
+    Err(format!("{program} ended with {}: {}", output.status, last.join(" | ")))
+}
+
+/// Whether the service is healthy: its health command, asked again each second for as long
+/// as it allows; why not, when it is not. A service that declares no health is not asked.
+pub fn healthy(service: &Registered, after_start: bool) -> Result<(), String> {
+    if service.health.is_empty() {
+        return Ok(());
+    }
+    if after_start {
+        std::thread::sleep(Duration::from_secs(service.health_delay));
+    }
+    let began = Instant::now();
+    loop {
+        match commanded(&service.health) {
+            Ok(()) => return Ok(()),
+            Err(why) if began.elapsed() >= Duration::from_secs(service.health_within) => return Err(why),
+            Err(_) => std::thread::sleep(Duration::from_secs(1)),
+        }
+    }
+}
+
+/// How a check has a service while it runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    /// Stopped for the check, and started after it.
+    Stopped,
+    /// Left running, and held: nothing swaps it under the check.
+    Running,
+}
+
+/// A service a check holds: its lock, and what to do to give it back.
+pub struct Borrowed {
+    pub name: String,
+    pub mode: Mode,
+    /// What this machine declares of it; none when it declares none, and nothing is held.
+    service: Option<Registered>,
+    _turn: Option<fs::File>,
+}
+
+/// Borrow `name` for a check: take its turn, ask its health, and stop it when the check
+/// wants it stopped. An error is why the check must not start: the machine is not as the
+/// check needs it, which is no fault of the commit.
+pub fn borrow(name: &str, mode: Mode) -> Result<Borrowed, String> {
+    let Some(service) = registered(name)? else {
+        return Ok(Borrowed {
+            name: name.into(),
+            mode,
+            service: None,
+            _turn: None,
+        });
+    };
+    let turn = locked(&service.label)?;
+    healthy(&service, false).map_err(|why| format!("the service {name} was not healthy before the check: {why}"))?;
+    if mode == Mode::Stopped {
+        commanded(&service.stop)
+            .map_err(|why| format!("the service {name} could not be stopped for the check: {why}"))?;
+    }
+    Ok(Borrowed {
+        name: name.into(),
+        mode,
+        service: Some(service),
+        _turn: Some(turn),
+    })
+}
+
+impl Borrowed {
+    /// Whether this machine has the service at all.
+    pub fn here(&self) -> bool {
+        self.service.is_some()
+    }
+
+    /// Give the service back, whatever became of the check: start it when it was stopped,
+    /// and ask its health. An error is what is wrong with the service now.
+    pub fn give_back(self) -> Result<(), String> {
+        let Some(service) = &self.service else {
+            return Ok(());
+        };
+        let name = &self.name;
+        if self.mode == Mode::Stopped {
+            commanded(&service.start)
+                .map_err(|why| format!("the service {name} could not be started again after the check: {why}"))?;
+        }
+        healthy(service, self.mode == Mode::Stopped)
+            .map_err(|why| format!("the service {name} is not healthy after the check: {why}"))
+    }
 }

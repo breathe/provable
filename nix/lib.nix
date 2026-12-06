@@ -19,6 +19,7 @@ let
     "host"
     "network"
     "exclusive"
+    "borrows"
     "timeout"
   ];
   list = lib.concatStringsSep ", ";

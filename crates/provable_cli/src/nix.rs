@@ -70,6 +70,11 @@ pub struct Spec {
     /// The machine-wide locks the check holds while its command runs, by name.
     #[serde(default)]
     pub exclusive: Vec<String>,
+    /// The services of the machine the check holds while its command runs, by name, each
+    /// `stopped` (stopped for the check and started after it) or `running` (left running,
+    /// and not to be swapped under it).
+    #[serde(default)]
+    pub borrows: BTreeMap<String, String>,
 }
 
 /// A development shell: its output path, which keys it, and its derivation, which
@@ -570,6 +575,7 @@ checks: builtins.attrValues (builtins.mapAttrs (name: check:
     host = check.host or false;
     network = check.network or false;
     exclusive = check.exclusive or [ ];
+    borrows = check.borrows or { };
   }) checks)
 "#;
 

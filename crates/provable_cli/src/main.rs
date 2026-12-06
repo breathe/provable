@@ -31,6 +31,7 @@
 //! provable service restart launchd LABEL --plist FILE [--installed FILE] [--domain DOMAIN] [--running] [--settle SECONDS] [--if-running] [--program PATH] [--within SECONDS] [-- COMMAND ...]
 //! provable service restart systemd UNIT [--user] [--within SECONDS]
 //! provable service remove launchd LABEL [--installed FILE] [--domain DOMAIN] [--within SECONDS]
+//! provable service stop launchd LABEL [--domain DOMAIN] [--program PATH] [--within SECONDS] [--holding]
 //! ```
 //!
 //! `check` exits 0 when every check Succeeded or was Reused, 1 when any did not, 2 when the
@@ -91,6 +92,13 @@ enum ServiceRequest {
         domain: Option<String>,
         within: std::time::Duration,
     },
+    /// Stop an agent and leave it stopped.
+    Stop {
+        label: String,
+        domain: Option<String>,
+        program: Option<PathBuf>,
+        within: std::time::Duration,
+    },
     Unit {
         unit: String,
         user: bool,
@@ -136,6 +144,7 @@ const USAGE: &str = "usage: provable check [--flake DIR] [--state DIR] [--cache 
        provable service restart launchd LABEL --plist FILE [--installed FILE] [--domain DOMAIN] [--running] [--settle SECONDS] [--if-running] [--program PATH] [--within SECONDS] [-- COMMAND ...]
        provable service restart systemd UNIT [--user] [--within SECONDS]
        provable service remove launchd LABEL [--installed FILE] [--domain DOMAIN] [--within SECONDS]
+       provable service stop launchd LABEL [--domain DOMAIN] [--program PATH] [--within SECONDS] [--holding]
        provable --help";
 
 enum Request {
@@ -211,7 +220,13 @@ enum Request {
     /// Take the hints waiting on the socket this was started with.
     HintDrain,
     /// Bring a service to what is declared of it, or take one away: see `service`.
-    Service(ServiceRequest),
+    Service(ServiceAsked),
+}
+
+/// A service request, and whether whoever asks already holds the service's turn.
+struct ServiceAsked {
+    request: ServiceRequest,
+    holding: bool,
 }
 
 #[allow(clippy::large_enum_variant)]
@@ -670,6 +685,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
             let (mut plist, mut installed, mut domain) = (None, None, None);
             let mut program: Option<PathBuf> = None;
             let (mut running, mut if_running, mut user) = (false, false, false);
+            let mut holding = false;
             let (mut within, mut settle) = (30u64, 2u64);
             let mut while_stopped: Option<Vec<String>> = None;
             while let Some(arg) = args.next() {
@@ -687,6 +703,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
                     "--running" => running = true,
                     "--if-running" => if_running = true,
                     "--user" => user = true,
+                    "--holding" => holding = true,
                     "--within" => within = seconds(value("a number of seconds")?, "--within")?,
                     "--settle" => settle = seconds(value("a number of seconds")?, "--settle")?,
                     // What follows is the command to run while the agent is stopped.
@@ -702,8 +719,8 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
                 }
             }
             let within = std::time::Duration::from_secs(within);
-            return match (action.as_str(), manager.as_str()) {
-                ("restart", "launchd") => Ok(Request::Service(ServiceRequest::Restart {
+            let request = match (action.as_str(), manager.as_str()) {
+                ("restart", "launchd") => ServiceRequest::Restart {
                     label: name,
                     plist: plist.ok_or_else(|| wrong("restart launchd needs --plist FILE"))?,
                     installed,
@@ -713,20 +730,31 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
                     while_stopped,
                     program,
                     within,
-                })),
-                ("remove", "launchd") => Ok(Request::Service(ServiceRequest::Remove {
+                },
+                ("remove", "launchd") => ServiceRequest::Remove {
                     label: name,
                     installed,
                     domain,
                     within,
-                })),
-                ("restart", "systemd") => Ok(Request::Service(ServiceRequest::Unit {
+                },
+                ("stop", "launchd") => ServiceRequest::Stop {
+                    label: name,
+                    domain,
+                    program,
+                    within,
+                },
+                ("restart", "systemd") => ServiceRequest::Unit {
                     unit: name,
                     user,
                     within,
-                })),
-                _ => Err(wrong("it takes restart launchd, restart systemd or remove launchd")),
+                },
+                _ => {
+                    return Err(wrong(
+                        "it takes restart launchd, stop launchd, remove launchd or restart systemd",
+                    ));
+                }
             };
+            return Ok(Request::Service(ServiceAsked { request, holding }));
         }
         Some(c) if c == "hint" => {
             let wrong = || {
@@ -1374,14 +1402,30 @@ fn main() -> ExitCode {
                 }
             };
             let process = |pid: Option<u32>| pid.map_or("no process".to_owned(), |pid| format!("process {pid}"));
-            // One restart of a label at a time.
+            let end = |process: u32| {
+                if let Some(process) = i32::try_from(process).ok().and_then(rustix::process::Pid::from_raw) {
+                    let _ = rustix::process::kill_process(process, rustix::process::Signal::TERM);
+                }
+            };
+            let hands = Hands {
+                pause: &pause,
+                run: &run,
+                running: &provable_cli::service::running_as,
+                end: &end,
+            };
+            // One restart of a label at a time, unless whoever calls already holds its turn
+            // (a check that borrowed the service, which stops and starts it through here).
+            let ServiceAsked { request, holding } = request;
             let name = match &request {
-                ServiceRequest::Restart { label, .. } | ServiceRequest::Remove { label, .. } => label.clone(),
+                ServiceRequest::Restart { label, .. }
+                | ServiceRequest::Remove { label, .. }
+                | ServiceRequest::Stop { label, .. } => label.clone(),
                 ServiceRequest::Unit { unit, .. } => unit.clone(),
             };
-            let _turn = match locked(&name) {
-                Ok(lock) => lock,
-                Err(why) => {
+            let _turn = match (holding, locked(&name)) {
+                (true, _) => None,
+                (false, Ok(lock)) => Some(lock),
+                (false, Err(why)) => {
                     eprintln!("provable service: {why}");
                     return ExitCode::from(2);
                 }
@@ -1408,17 +1452,6 @@ fn main() -> ExitCode {
                         while_stopped,
                         program,
                         within,
-                    };
-                    let end = |process: u32| {
-                        if let Some(process) = i32::try_from(process).ok().and_then(rustix::process::Pid::from_raw) {
-                            let _ = rustix::process::kill_process(process, rustix::process::Signal::TERM);
-                        }
-                    };
-                    let hands = Hands {
-                        pause: &pause,
-                        run: &run,
-                        running: &provable_cli::service::running_as,
-                        end: &end,
                     };
                     restart(&Launchctl, &agent, &hands).map(|did| {
                         let took: Vec<String> = did
@@ -1448,6 +1481,18 @@ fn main() -> ExitCode {
                         }
                     })
                 }
+                ServiceRequest::Stop {
+                    label,
+                    domain,
+                    program,
+                    within,
+                } => provable_cli::service::stop(&Launchctl, &own(domain), &label, program.as_deref(), within, &hands)
+                    .map(|outside| match outside.as_slice() {
+                        [] => format!("{label}: stopped"),
+                        outside => {
+                            format!("{label}: stopped, and process {outside:?}, which ran it outside its agent, ended")
+                        }
+                    }),
                 ServiceRequest::Remove {
                     label,
                     installed,

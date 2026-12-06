@@ -240,6 +240,34 @@ fn rechecked(store: &DirectoryStore, run: &str, record: &mut StepRecord, now: &m
     Ok(())
 }
 
+/// A check that borrowed a service and did not leave it as it was: its step fails by that,
+/// though its command passed. The pass, when there is one, stands: it is true of the commit,
+/// and what is wrong is the machine, which the step's cause says and no later run hides.
+fn returned(record: &mut StepRecord) {
+    let not_returned: Vec<String> = record
+        .output
+        .get("borrows")
+        .and_then(|borrows| borrows["not_returned"].as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(|why| why.as_str().map(str::to_owned))
+        .collect();
+    if not_returned.is_empty() || !record.state.is_success() {
+        return;
+    }
+    record.state = State::Failed;
+    record.cause = Some(Cause {
+        code: "service_not_returned".into(),
+        summary: format!(
+            "{} passed, and a service it borrowed is not as it was: {}",
+            record.step,
+            not_returned.join("; ")
+        ),
+        details: json!({ "not_returned": not_returned }),
+        see: vec![],
+    });
+}
+
 /// Every recheck recorded in the state folder, counted.
 pub fn tally(state: &Path) -> Tally {
     let mut all = Tally::default();
@@ -626,6 +654,7 @@ pub(crate) fn check_within(nix: &dyn Nix, options: &Options, until: Option<Withi
             if let Err(error) = rechecked(&store, &run, &mut record, &mut now) {
                 record.output.insert("recheck_error".into(), error.into());
             }
+            returned(&mut record);
             all_passed &= record.state.is_success();
             if record.state.is_success()
                 && let Some(outputs) = record.output.get("outputs")
@@ -1137,7 +1166,63 @@ fn one(
         timeout: spec.timeout.map(Duration::from_secs),
         ..Limits::default()
     };
+    // The services of the machine it holds while its command runs: each is taken in its
+    // turn, asked its health, and stopped when the check wants it stopped. What is wrong
+    // with one before the command is the machine's, not the commit's: the check does not
+    // start, and says so.
+    let mut borrowed: Vec<crate::service::Borrowed> = vec![];
+    let mut held = vec![];
+    for (name, mode) in &spec.borrows {
+        let how = match mode.as_str() {
+            "stopped" => crate::service::Mode::Stopped,
+            "running" => crate::service::Mode::Running,
+            other => {
+                let summary = format!(
+                    "{}: borrows.{name} is {other:?}; a service is borrowed \"stopped\" or \"running\"",
+                    spec.name
+                );
+                return finish(
+                    record,
+                    State::Failed,
+                    cause("borrows_refused", summary, json!({ "borrows": spec.borrows }), vec![]),
+                );
+            }
+        };
+        match phases.time("borrow", || crate::service::borrow(name, how)) {
+            Ok(service) => {
+                held.push(json!({ "service": name, "mode": mode, "here": service.here() }));
+                borrowed.push(service);
+            }
+            Err(why) => {
+                // What was taken before it is given back.
+                for earlier in borrowed.drain(..).rev() {
+                    let _ = earlier.give_back();
+                }
+                let summary = format!("{} did not start: {why}", spec.name);
+                return finish(
+                    record,
+                    State::NotStarted,
+                    cause("service_not_ready", summary, json!({ "service": name }), vec![]),
+                );
+            }
+        }
+    }
     let (process, supervised) = phases.time("command", || launch(spec, &prepared, &log_path, limits, interrupted));
+    // Given back whatever became of the command, in the reverse of the order taken: started
+    // again when it was stopped, and asked its health. A service that is not as it was is
+    // said in the step, which the run then fails by (see `returned`).
+    if !held.is_empty() {
+        let not_returned: Vec<String> = phases.time("return", || {
+            borrowed
+                .into_iter()
+                .rev()
+                .filter_map(|service| service.give_back().err())
+                .collect()
+        });
+        record
+            .output
+            .insert("borrows".into(), json!({ "held": held, "not_returned": not_returned }));
+    }
     if let Some(kept) = &prepared.kept {
         let mut used = json!({
             "slot": kept.slot.dir.display().to_string(),

@@ -1487,8 +1487,29 @@ own; provable's module for its own agents does.
   the tests, and used on real services by another repository, whose report is what the
   four points above came from.
 
+**A check borrows a service; it does not touch it.** A check that needs an installed
+service out of its way, or needs it to stay as it is, used to quit it and open it again by
+hand, and left it running outside its agent, where nothing restarted it. A check now
+declares what it needs (`borrows.<name> = "stopped"` or `"running"`), and provable does
+the rest outside the check's confinement, which the check could not leave to do it
+anyway:
+- It takes the service's turn, the same one a restart and a deployment take, so none of
+  them happens under another.
+- It asks the service's health first. A service that is not healthy is the machine's
+  fault, not the commit's: the check does not start, and says that.
+- It gives the service back whatever became of the check, started again when it was
+  stopped, and asks its health again. A service that is not as it was fails the step,
+  though the command passed; the pass stands, since it is true of the commit.
+- What a service is belongs to the machine, and a check to a repository: the machine
+  declares each service by name, with how it is stopped, started and asked its health, and
+  a machine that declares none runs the check as it is.
+
+This is the protocol `proofs/service.lean` states (a borrow always returns; one holder at
+a time), now followed by code for checks.
+
 Not built: a deployment that declares its services, so that provable restarts them as
-part of deploying and counts "running the expected build" in what it qualifies; the same
+part of deploying and counts "running the expected build" in what it qualifies; a
+module that writes a machine's declaration of a service and generates its agent; the same
 contract held to a test on a real launchd and a real systemd, which the checks' confinement
 and the machines they run on do not offer yet; and reconciling what is declared with what
 is running, which this is the first half of.
