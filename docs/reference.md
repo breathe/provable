@@ -490,7 +490,7 @@ caller's.
 | `PROVABLE_TEST_NIXPKGS` | Set by provable's development shell to its nixpkgs source; its tests build a fixture flake's shell from it. Nothing else reads it. |
 | `PROVABLE_TEST_HOME_MANAGER` | Set by provable's development shell to the home-manager source its flake locks; its tests evaluate `homeManagerModules.follow` in it. Nothing else reads it. |
 | `PROVABLE_TEST_RECHECK_LOCK` | Set by one of provable's tests for a copy of the test program it starts, which then holds that lock file as a recheck does. Nothing else sets or reads it. |
-| `PROVABLE_BWRAP` | Read when provable is compiled, not when it runs: the place of bubblewrap (`bwrap`), with which a provable for Linux confines a check in namespaces. provable's development shell sets it on Linux. Built without it, a provable for Linux confines nothing and says so (`output.confined`: `none`). |
+| `PROVABLE_BWRAP` | Read when provable is compiled, not when it runs: the place of bubblewrap (`bwrap`), with which a provable for Linux confines a check in namespaces. provable's package and its development shell set it on Linux. Built without it, a provable for Linux confines nothing and says so (`output.confined`: `none`). |
 
 ## Flake attributes
 

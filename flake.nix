@@ -261,7 +261,8 @@
               cargo = rust pkgs;
               rustc = rust pkgs;
             }).buildRustPackage
-              {
+              (
+                {
                 pname = "provable";
                 version = "0.0.0";
                 src = source;
@@ -273,7 +274,13 @@
                 # The tests run as the check `tests`, which needs the Nix daemon a build has not.
                 doCheck = false;
                 meta.mainProgram = "provable";
-              };
+                }
+                # On Linux a check is confined in namespaces made by bubblewrap, whose place
+                # provable is told when it is compiled.
+                // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
+                  PROVABLE_BWRAP = "${pkgs.bubblewrap}/bin/bwrap";
+                }
+              );
           default = provable;
         }
         // lib.optionalAttrs pkgs.stdenv.hostPlatform.isDarwin {
@@ -343,8 +350,7 @@
           PROVABLE_TEST_HOME_MANAGER = "${home-manager}";
         }
         # On Linux a check is confined in namespaces made by bubblewrap, whose place provable
-        # is told when it is compiled. Here only the development shell tells it, so the tests
-        # confine and the packaged command does not yet.
+        # is told when it is compiled: the tests' provable here, as the packaged one.
         // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
           PROVABLE_BWRAP = "${pkgs.bubblewrap}/bin/bwrap";
         });

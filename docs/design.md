@@ -793,10 +793,7 @@ made, and a target that wants more says so: with `requireConfined`, the gate tak
 check only a pass made under provable's own confinement, and says of any other where it
 was made. Without it, a pass made inside an agent's sandbox is reused as any other.
 
-Not built, or not yet turned on. The packaged provable on Linux is built without
-bubblewrap's place, so it confines nothing there: the development shell's is built with
-it, which is how the tests confine, and the package follows once the checks have run
-under it. A list of hosts a check may reach, rather than all or none: neither mechanism
+Not built. A list of hosts a check may reach, rather than all or none: neither mechanism
 can hold a command to a name. A target that refuses passes of checks that declare a
 network. And reads, on either system.
 
