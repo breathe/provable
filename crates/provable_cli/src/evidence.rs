@@ -247,9 +247,9 @@ struct Admitted {
     shared: Option<crate::gate::SharedFrom>,
 }
 
-/// The admission before it said where shared passes were looked for: read as one that
-/// does not say.
-const ADMISSION_BEFORE: &str = "provable.admission.v4";
+/// The admissions before this one that are read as a chain: v4 does not say where shared
+/// passes were looked for, and v5 does not say as which authority the cache was read.
+const ADMISSIONS_BEFORE: [&str; 2] = ["provable.admission.v4", "provable.admission.v5"];
 
 /// The admission `name` of `store`, when it is one this provable reads as a chain.
 fn admitted(store: &dyn Store, name: &Name) -> Result<Option<Admitted>, String> {
@@ -258,13 +258,14 @@ fn admitted(store: &dyn Store, name: &Name) -> Result<Option<Admitted>, String> 
     };
     let record: serde_json::Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
     match record["schema"].as_str() {
-        Some(schema) if schema == Admission::SCHEMA || schema == ADMISSION_BEFORE => {
+        Some(schema) if schema == Admission::SCHEMA || ADMISSIONS_BEFORE.contains(&schema) => {
             serde_json::from_value(record).map(Some).map_err(|e| e.to_string())
         }
         schema => Err(format!(
-            "its schema is {}, and this provable reads {} and {ADMISSION_BEFORE}",
+            "its schema is {}, and this provable reads {} and {}",
             schema.unwrap_or("not said"),
-            Admission::SCHEMA
+            Admission::SCHEMA,
+            ADMISSIONS_BEFORE.join(", ")
         )),
     }
 }
@@ -342,7 +343,20 @@ pub fn gather_at(options: &Options, commit: String) -> Result<Chain, String> {
         (true, Some(shared)) => Some(crate::shared::Place {
             objects: crate::objects::Objects::of(&shared.url)?,
             url: shared.url.clone(),
-            reads: None,
+            // The authority the gate read the cache as, as this machine has it: had by
+            // name for this reading, and gone with it.
+            reads: match &shared.read_authority {
+                Some(authority) => Some(crate::deploy::machine_routes(None)?.acquire(authority).map_err(
+                    |refusal| {
+                        format!(
+                            "the passes are shared in {}, read as the authority {authority}, which this machine \
+                                 does not have: {refusal}",
+                            shared.url
+                        )
+                    },
+                )?),
+                None => None,
+            },
             keys: shared.keys.clone(),
         }),
         _ => None,

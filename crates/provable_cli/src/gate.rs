@@ -108,6 +108,10 @@ pub struct SharedFrom {
     pub url: String,
     /// The target's `passKeys`.
     pub keys: Vec<String>,
+    /// The authority the cache was read as, by name, when it asks for one: a machine that
+    /// reads the passes later has it by its own routes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub read_authority: Option<String>,
 }
 
 /// The gate's decision: a commit is admitted when every requirement is met. It reads
@@ -119,7 +123,7 @@ pub fn admits(requirements: &[Requirement]) -> bool {
 }
 
 impl Schema for Admission {
-    const SCHEMA: &'static str = "provable.admission.v5";
+    const SCHEMA: &'static str = "provable.admission.v6";
 }
 
 #[derive(Debug)]
@@ -1025,6 +1029,7 @@ pub fn gate(nix: &dyn Nix, options: &GateOptions) -> Result<GateReport, String> 
         shared: place.map(|place| SharedFrom {
             url: place.url.clone(),
             keys: place.keys.clone(),
+            read_authority: place.reads.as_ref().map(|reads| reads.authority.clone()),
         }),
     };
     let record = Name::new(format!("admissions/{}/{commit}/{run}.json", options.target)).map_err(|e| e.to_string())?;
