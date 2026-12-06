@@ -190,6 +190,15 @@ fn failed_here(state: &Path, name: &str) -> Option<String> {
     runs.sort();
     let suffix = format!("_{name}.json");
     for run in runs.into_iter().rev() {
+        // A recheck tries passes again and says nothing of a check that has none: the run
+        // that says how the check ended is the newest that was not one.
+        let rechecks = fs::read(run.join("run.json"))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+            .is_some_and(|said| said["command"] == "recheck");
+        if rechecks {
+            continue;
+        }
         let Some(step) = fs::read_dir(run.join("steps")).ok().and_then(|steps| {
             steps.flatten().map(|entry| entry.path()).find(|step| {
                 step.file_name()

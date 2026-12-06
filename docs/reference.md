@@ -385,7 +385,9 @@ before its command starts, while it waits, so a sample shows whom it waits for.
 - `--wait SECONDS`: wait for an event the selector chooses, the step's end, the step's word
   that it was reused (whatever the selector chooses), or the run's process ending with the
   step unfinished, and return at the first; at most this long. Without it, the sample
-  returns at once. A wait on a running step also ends on silence, when the check's recorded
+  returns at once. A wait that begins before any run has recorded anything of the step
+  waits for one too, and fails for want of one only when its time is up. A wait on a
+  running step also ends on silence, when the check's recorded
   runs in this state folder say it is past what is normal: its command has run longer than
   half again the longest of them and five seconds (`overdue`), has added nothing to its
   log for twice the longest silence any of them measured (`quiet`), or has sent no event

@@ -13560,6 +13560,17 @@ fn the_gate_waits_for_another_systems_passes() {
     )
     .unwrap();
     assert!(!ran.all_passed());
+    // A recheck started behind that run has a step of the check too, which ran nothing:
+    // it is not the run that says how the check ended at this commit. (It was once read as
+    // that, and the gate that asked was told only that there was no pass.)
+    let behind = its_state.path().join("runs/20990101T000000000Z-1");
+    fs::create_dir_all(behind.join("steps")).unwrap();
+    fs::write(
+        behind.join("run.json"),
+        r#"{"schema":"provable.run.v1","run":"20990101T000000000Z-1","pid":1,"started":"2099-01-01T00:00:00.000Z","command":"recheck","checks":["unit"]}"#,
+    )
+    .unwrap();
+    fs::write(behind.join("steps/01_unit.json"), r#"{"state":"NotStarted"}"#).unwrap();
     let judged = gate(
         &nix,
         &GateOptions {

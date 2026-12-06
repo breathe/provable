@@ -696,12 +696,21 @@ static SAMPLES: AtomicUsize = AtomicUsize::new(0);
 pub fn sample(asked: &Asked) -> Result<Value, String> {
     // The run is chosen once; within it, the step's record is looked for on each read, since
     // it is written only when the step ends.
-    let first = locate(&asked.state, &asked.check, asked.run.as_deref())?;
     let started = Instant::now();
     let deadline = asked
         .selector
         .wait
         .map(|seconds| started + Duration::from_secs(seconds));
+    // A wait that begins before any run has said what it is (a reader started beside the
+    // run it means to read) waits for one, as it would for anything else, and does not end
+    // on there being nothing yet.
+    let first = loop {
+        match (locate(&asked.state, &asked.check, asked.run.as_deref()), deadline) {
+            (Ok(first), _) => break first,
+            (Err(_), Some(deadline)) if Instant::now() < deadline => std::thread::sleep(POLL),
+            (Err(why), _) => return Err(why),
+        }
+    };
     // What a wait's silence is compared with: the check's recorded runs, and how often this
     // step has woken a reader for silence already.
     let waits = deadline.is_some();
