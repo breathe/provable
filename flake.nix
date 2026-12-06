@@ -166,8 +166,13 @@
         ];
         # And on Linux, where a machine of that system runs them when the gate asks and
         # shares its passes: a change is run on each kind of machine before any follows it.
-        # (Taken out for the one commit that teaches that machine to check a commit with
-        # the provable the commit builds: until it has that, its keys are not the gate's.)
+        checks.x86_64-linux = [
+          "fmt"
+          "clippy"
+          "compile"
+          "tests"
+          "proofs"
+        ];
         builds.aarch64-darwin = [
           "provable"
           "enclave-key"
