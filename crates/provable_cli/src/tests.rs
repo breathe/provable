@@ -14597,7 +14597,48 @@ fn a_steps_silence_is_judged_by_its_recorded_runs() {
         longest_seconds: Some(60.0),
         longest_quiet_seconds: Some(20.0),
         longest_event_gap_seconds: Some(15.0),
+        // Two tests it said the result of: one quick, one that takes a while.
+        tests: [("app::quick".to_owned(), (3, 0.4)), ("app::slow".to_owned(), (3, 14.0))].into(),
     };
+    // One test of a running step, past twice the longest it ever took (and no less than the
+    // floor), is said by name, long before the step itself is overdue. One never seen
+    // before has nothing to be compared with.
+    let running = |tests: &[(&str, f64)]| -> Vec<(String, Duration)> {
+        tests
+            .iter()
+            .map(|(test, ran)| (test.to_string(), seconds(*ran)))
+            .collect()
+    };
+    use crate::sample::test_overdue;
+    assert_eq!(
+        test_overdue(&normal, 0, &running(&[("app::quick", 9.0), ("app::slow", 27.0)])),
+        None
+    );
+    assert_eq!(test_overdue(&normal, 0, &running(&[("app::new", 9000.0)])), None);
+    let wake = test_overdue(&normal, 0, &running(&[("app::quick", 11.0), ("app::slow", 20.0)])).unwrap();
+    assert_eq!(
+        (
+            wake.reason.as_str(),
+            wake.test.as_deref(),
+            wake.observed_ms,
+            wake.threshold_ms
+        ),
+        ("test_overdue", Some("app::quick"), 11_000, 10_000)
+    );
+    assert!(
+        wake.from.contains("app::quick has run 11.0 s")
+            && wake.from.contains("3 recorded runs")
+            && wake.from.contains("0.4 s"),
+        "{}",
+        wake.from
+    );
+    // Of two past theirs, the one furthest past; and doubled for a reader woken before.
+    let wake = test_overdue(&normal, 0, &running(&[("app::quick", 11.0), ("app::slow", 60.0)])).unwrap();
+    assert_eq!((wake.test.as_deref(), wake.threshold_ms), (Some("app::slow"), 28_000));
+    assert_eq!(
+        test_overdue(&normal, 1, &running(&[("app::quick", 19.0), ("app::slow", 55.0)])),
+        None
+    );
     let after = thresholds(&normal, 0);
     assert_eq!(
         (after.overdue, after.quiet, after.eventless),
@@ -14652,6 +14693,149 @@ fn a_steps_silence_is_judged_by_its_recorded_runs() {
         ..normal
     };
     assert_eq!(due(&unmeasured, 0, &silent(10.0, 9000.0, 9000.0)), None);
+}
+
+/// A test that hangs is said by name. A step's command says when each test starts and
+/// ends; one that started and has not ended is running, and a sample says which and for how
+/// long. A wait ends when one has run past twice the longest it ever took, naming it, well
+/// before the step is overdue. And a step stopped with a test still running says which
+/// never finished, in its cause and to whoever reads it after.
+#[test]
+fn a_test_that_hangs_is_named_while_it_runs_and_after() {
+    use crate::sample::{Asked, Selector, first_line, history, sample};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::{Duration, Instant};
+    let store = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let src = store.path().join("src");
+    fs::create_dir(&src).unwrap();
+    fs::write(src.join("a.txt"), "one").unwrap();
+    // Two tests, as a test runner's relay says them: one quick, one that takes four
+    // seconds, and hangs when a file its key does not hold is there.
+    let hang = store.path().join("hang");
+    let tool = acts(
+        store.path(),
+        "tool",
+        &[
+            "event test_started name=app::quick",
+            "event test name=app::quick outcome=passed seconds:=0.1",
+            "event test_started name=app::slow",
+            "sleep 4",
+            "say still here",
+            &format!("file {} absent || sleep 120", hang.display()),
+            "event test name=app::slow outcome=passed seconds:=4",
+        ],
+    );
+    let run = |stop: Arc<AtomicBool>| {
+        let (store, state, tool, src) = (
+            store.path().to_path_buf(),
+            state.path().to_path_buf(),
+            tool.clone(),
+            src.clone(),
+        );
+        std::thread::spawn(move || {
+            let nix = FakeNix::new(&store, vec![spec("unit", &tool, &src)]);
+            let options = Options {
+                flake: PathBuf::from("."),
+                state,
+                only: vec![],
+                cache: no_cache(),
+                interrupted: stop,
+                recheck: true,
+            };
+            let report = check(&nix, &options).unwrap();
+            (report.run.clone(), report.outcomes.into_iter().next().unwrap().record)
+        })
+    };
+    let asked = |run: Option<String>, wait: Option<u64>| Asked {
+        state: state.path().into(),
+        check: "unit".into(),
+        run,
+        selector: Selector {
+            kind: Some("never".into()),
+            after: 0,
+            lines: 5,
+            wait,
+        },
+    };
+
+    // It passes: what each test took is what the next run's are compared with.
+    let (_, record) = run(Default::default()).join().unwrap();
+    assert_eq!(record.state, State::Succeeded, "{record:#?}");
+    let normal = history(state.path(), "unit", "another-run");
+    assert_eq!(
+        normal.tests,
+        [("app::quick".to_owned(), (1, 0.1)), ("app::slow".to_owned(), (1, 4.0))].into()
+    );
+
+    // It hangs in the slow test. A wait of two minutes ends on that test, by name, when it
+    // has run past twice its four seconds and the floor, before the step is overdue.
+    fs::write(&hang, "").unwrap();
+    let runs = || fs::read_dir(state.path().join("runs")).unwrap().count();
+    let before = runs();
+    let stop = Arc::new(AtomicBool::new(false));
+    let hung = run(stop.clone());
+    let began = Instant::now();
+    while runs() == before || !sample(&asked(None, None)).is_ok_and(|found| found["step"] == "running") {
+        assert!(began.elapsed() < Duration::from_secs(30), "the run never began");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let found = sample(&asked(None, Some(120))).unwrap();
+    assert!(
+        began.elapsed() < Duration::from_secs(60),
+        "it waited out a test that hung"
+    );
+    assert_eq!(found["woke"], "silence", "{found:#}");
+    let wake = &found["wake"];
+    assert_eq!(
+        (&wake["reason"], &wake["test"]),
+        (&serde_json::json!("test_overdue"), &serde_json::json!("app::slow")),
+        "{found:#}"
+    );
+    assert!(
+        wake["from"]
+            .as_str()
+            .unwrap()
+            .contains("the longest it took in the 1 recorded runs"),
+        "{wake}"
+    );
+    // What is running, and for how long: the one test, the other having ended.
+    let tests = &found["tests"];
+    assert_eq!(
+        (&tests["ended"], &tests["failed"]),
+        (&serde_json::json!(1), &serde_json::json!([]))
+    );
+    assert_eq!(tests["running"][0]["name"], "app::slow");
+    assert!(tests["running"][0]["running_ms"].as_u64() >= Some(10_000), "{tests}");
+    let line = first_line(&found);
+    assert!(
+        line.contains("running; 1 tests running, the longest app::slow for "),
+        "{line}"
+    );
+
+    // Stopped with it still running: the step's cause names the test that never finished,
+    // and so does a reader of it afterwards.
+    stop.store(true, Ordering::SeqCst);
+    let (stopped, record) = hung.join().unwrap();
+    assert_ne!(record.state, State::Succeeded);
+    let cause = record.cause.as_ref().unwrap();
+    assert!(
+        cause.summary.contains("1 tests did not finish: app::slow"),
+        "{}",
+        cause.summary
+    );
+    assert_eq!(
+        cause.details["tests"],
+        serde_json::json!({ "failed": [], "unfinished": ["app::slow"] })
+    );
+    let after = sample(&asked(Some(stopped), None)).unwrap();
+    assert_eq!(after["tests"]["unfinished"], serde_json::json!(["app::slow"]));
+    assert!(
+        first_line(&after).ends_with("; 1 tests did not finish: app::slow"),
+        "{}",
+        first_line(&after)
+    );
 }
 
 /// A wait on a running step ends early when the step has run longer than its recorded runs

@@ -12,14 +12,17 @@ pub use provable_events::testing::{Outcome, TestEvent};
 use serde_json::Value;
 use std::io::{BufRead, Write};
 
-/// What a line of a test runner's structured report says, when it says a test or a binary's
-/// tests ended: the format libtest writes as JSON, which cargo-nextest writes too
-/// (`--message-format libtest-json-plus`). A line that starts something, or is no such
-/// line, says nothing here.
+/// What a line of a test runner's structured report says, when it says a test started or
+/// ended, or a binary's tests all ended: the format libtest writes as JSON, which
+/// cargo-nextest writes too (`--message-format libtest-json-plus`). A line that says a
+/// binary's tests are starting, or is no such line, says nothing here.
 pub fn reported(line: &str) -> Option<TestEvent> {
     let said: Value = serde_json::from_str(line).ok()?;
     let seconds = said["exec_time"].as_f64();
     match (said["type"].as_str()?, said["event"].as_str()?) {
+        ("test", "started") => Some(TestEvent::TestStarted {
+            name: said["name"].as_str()?.to_owned(),
+        }),
         ("test", event) => Some(TestEvent::Test {
             name: said["name"].as_str()?.to_owned(),
             outcome: match event {
@@ -155,6 +158,7 @@ mod tests {
         assert_eq!(
             sent,
             [
+                serde_json::json!({ "kind": "test_started", "name": "app::app$tests::adds" }),
                 serde_json::json!({ "kind": "test", "name": "app::app$tests::adds", "outcome": "passed", "seconds": 0.062463666 }),
                 serde_json::json!({ "kind": "test", "name": "app::app$tests::divides", "outcome": "failed", "seconds": 1.5 }),
                 serde_json::json!({ "kind": "test", "name": "app::app$tests::slow", "outcome": "ignored" }),
@@ -186,7 +190,11 @@ mod tests {
 
     #[test]
     fn a_line_that_ends_nothing_says_nothing() {
-        assert_eq!(reported(r#"{"type":"test","event":"started","name":"a"}"#), None);
+        assert_eq!(reported(r#"{"type":"suite","event":"started","test_count":3}"#), None);
+        assert_eq!(
+            reported(r#"{"type":"test","event":"started","name":"a"}"#),
+            Some(TestEvent::TestStarted { name: "a".into() })
+        );
         assert_eq!(reported("not json"), None);
         assert_eq!(reported(r#"{"type":"bench","event":"ok"}"#), None);
         assert!(matches!(

@@ -185,39 +185,41 @@ fn failed_here(state: &Path, name: &str) -> Option<String> {
         // as what they are, and not found by what a log line looks like.
         // Each is read into the type its sender made it from: one of a test event's kinds
         // that does not read as one was sent wrongly, and is counted, never passed over.
-        use provable_events::testing::{KINDS, Outcome, TestEvent};
-        let (mut failed, mut unread) = (vec![], 0usize);
-        for entry in crate::events::read(&crate::events::file(&run, name)).unwrap_or_default() {
-            let Some(event) = entry.event.filter(|_| entry.by == "command") else {
-                continue;
+        // And a test that started and never ended, where the step was stopped, is named.
+        let said = crate::events::read(&crate::events::file(&run, name)).unwrap_or_default();
+        if let Some(tests) = crate::events::tests(&said)
+            && (!tests.failed.is_empty() || !tests.running.is_empty() || tests.unread > 0)
+        {
+            let some = |names: Vec<&String>| {
+                let more = match names.len().saturating_sub(6) {
+                    0 => String::new(),
+                    more => format!(" and {more} more"),
+                };
+                let named: Vec<&str> = names.iter().take(6).map(|name| name.as_str()).collect();
+                format!("{}{more}", named.join(", "))
             };
-            if !event["kind"].as_str().is_some_and(|kind| KINDS.contains(&kind)) {
-                continue;
+            let mut parts = vec![];
+            if !tests.failed.is_empty() {
+                parts.push(format!(
+                    "{} tests failed: {}",
+                    tests.failed.len(),
+                    some(tests.failed.iter().collect())
+                ));
             }
-            match serde_json::from_value::<TestEvent>(event) {
-                Ok(TestEvent::Test {
-                    name,
-                    outcome: Outcome::Failed,
-                    ..
-                }) => failed.push(name),
-                Ok(_) => {}
-                Err(_) => unread += 1,
+            if !tests.running.is_empty() {
+                parts.push(format!(
+                    "{} tests did not finish: {}",
+                    tests.running.len(),
+                    some(tests.running.iter().map(|(name, _)| name).collect())
+                ));
             }
-        }
-        if !failed.is_empty() || unread > 0 {
-            let more = match failed.len().saturating_sub(6) {
-                0 => String::new(),
-                more => format!(" and {more} more"),
-            };
-            let unread = match unread {
-                0 => String::new(),
-                unread => format!("; {unread} of its test events could not be read as one"),
-            };
+            if tests.unread > 0 {
+                parts.push(format!("{} of its test events could not be read as one", tests.unread));
+            }
             let run = run.file_name()?.to_string_lossy().into_owned();
             return Some(format!(
-                "its newest run there (run {run}) failed: {summary}: {} tests failed: {}{more}{unread}",
-                failed.len(),
-                failed.iter().take(6).cloned().collect::<Vec<_>>().join(", ")
+                "its newest run there (run {run}) failed: {summary}: {}",
+                parts.join("; ")
             ));
         }
         // A step that sent no such events: from the whole log where it is here, else from

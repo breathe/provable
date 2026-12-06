@@ -392,6 +392,41 @@ fn reached_into_home(log: &Path, home: &Path, own: &[PathBuf]) -> Vec<String> {
         .collect()
 }
 
+/// What a step's command said of its tests, for the cause of a step that did not pass: the
+/// tests that failed and the ones that started and never finished, as details and as
+/// words. None when it said nothing of any, or none failed and all finished.
+fn tests_said(run_dir: &Path, check: &str) -> Option<(serde_json::Value, String)> {
+    let said = crate::events::read(&crate::events::file(run_dir, check)).ok()?;
+    let tests = crate::events::tests(&said)?;
+    let unfinished: Vec<&String> = tests.running.iter().map(|(test, _)| test).collect();
+    if tests.failed.is_empty() && unfinished.is_empty() {
+        return None;
+    }
+    let some = |names: &[&String]| {
+        let named: Vec<&str> = names.iter().take(3).map(|name| name.as_str()).collect();
+        match names.len().saturating_sub(3) {
+            0 => named.join(", "),
+            more => format!("{} and {more} more", named.join(", ")),
+        }
+    };
+    let mut words = vec![];
+    if !tests.failed.is_empty() {
+        let failed: Vec<&String> = tests.failed.iter().collect();
+        words.push(format!("{} tests failed: {}", failed.len(), some(&failed)));
+    }
+    if !unfinished.is_empty() {
+        words.push(format!(
+            "{} tests did not finish: {}",
+            unfinished.len(),
+            some(&unfinished)
+        ));
+    }
+    Some((
+        json!({ "failed": tests.failed, "unfinished": unfinished }),
+        words.join("; "),
+    ))
+}
+
 /// The last `lines` lines of a log, for a failed check's cause.
 fn tail(path: &Path, lines: usize) -> Vec<String> {
     let text = fs::read(path)
@@ -1358,15 +1393,22 @@ fn one(
         "supervision".into(),
         serde_json::to_value(&supervision).expect("plain data"),
     );
+    // What the command said of its tests before it ended or was stopped: which failed, and
+    // which had started and never finished.
+    let tests = tests_said(run_dir, &spec.name);
+    let and_tests = tests.as_ref().map(|(_, said)| format!("; {said}")).unwrap_or_default();
     let stopped = |code: &str, why: String| {
-        let summary = format!("{} {why}; see {log_relative}", spec.name);
-        let details = json!({
+        let summary = format!("{} {why}{and_tests}; see {log_relative}", spec.name);
+        let mut details = json!({
             "group": supervision.group,
             "signals": supervision.signals,
             "timeout": spec.timeout,
             "log_tail": tail(&log_path, 20),
             "scratch": scratch.display().to_string(),
         });
+        if let Some((tests, _)) = &tests {
+            details["tests"] = tests.clone();
+        }
         cause(code, summary, details, vec![log_relative.clone()])
     };
     if !supervision.gone {
@@ -1535,7 +1577,7 @@ fn one(
             spec.name, hid[0]
         )
     } else if reached.is_empty() {
-        format!("{} ended with {ended}; see {log_relative}", spec.name)
+        format!("{} ended with {ended}{and_tests}; see {log_relative}", spec.name)
     } else {
         format!(
             "{} ended with {ended}, and its log says it reached for a network, which is cut for a check that \
@@ -1554,6 +1596,9 @@ fn one(
     }
     if !hid.is_empty() {
         details["home_refused"] = json!(hid);
+    }
+    if let Some((tests, _)) = &tests {
+        details["tests"] = tests.clone();
     }
     finish(
         record,

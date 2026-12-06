@@ -49,6 +49,12 @@ pub mod testing {
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
     pub enum TestEvent {
+        /// One test started: until it ends it is running, and a reader can say which test
+        /// that is and for how long.
+        TestStarted {
+            /// As the runner names it.
+            name: String,
+        },
         /// One test ended.
         Test {
             /// As the runner names it.
@@ -80,7 +86,7 @@ pub mod testing {
 
     /// The kinds of event this type is: an event of one of them that does not read as the
     /// type was sent wrongly, and one of any other kind is someone else's.
-    pub const KINDS: [&str; 2] = ["test", "tests"];
+    pub const KINDS: [&str; 3] = ["test_started", "test", "tests"];
 }
 
 /// The variable that names the channel: the file an event is added to.

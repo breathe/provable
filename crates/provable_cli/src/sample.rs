@@ -48,7 +48,12 @@ impl Event {
 
 /// The events recorded for a step, in order, each with its place.
 pub fn events(recorded: &Path) -> std::io::Result<Vec<Event>> {
-    Ok(crate::events::read(recorded)?
+    Ok(told(crate::events::read(recorded)?))
+}
+
+/// Recorded entries as a sample holds them, each with its place.
+fn told(entries: Vec<crate::events::Entry>) -> Vec<Event> {
+    entries
         .into_iter()
         .enumerate()
         .map(|(place, entry)| Event {
@@ -61,7 +66,7 @@ pub fn events(recorded: &Path) -> std::io::Result<Vec<Event>> {
             log_bytes: entry.log_bytes,
             by: entry.by,
         })
-        .collect())
+        .collect()
 }
 
 /// What a sample asks for.
@@ -120,7 +125,7 @@ pub struct SampleRecord {
 }
 
 impl Schema for SampleRecord {
-    const SCHEMA: &'static str = "provable.sample.v4";
+    const SCHEMA: &'static str = "provable.sample.v5";
 }
 
 /// What a check's recorded runs make normal: of its runs in this state folder that ran its
@@ -138,6 +143,9 @@ pub struct History {
     /// start to the first, or the last to its end), in seconds, of the runs whose command
     /// sent any: a command may print all the while and say nothing has changed.
     pub longest_event_gap_seconds: Option<f64>,
+    /// Each test its command said the result of, when it passed: in how many of the runs,
+    /// and the longest it took, in seconds.
+    pub tests: std::collections::BTreeMap<String, (usize, f64)>,
 }
 
 /// Why a wait ended on silence: the step has run longer than its recorded runs make normal
@@ -150,6 +158,9 @@ pub struct Wake {
     pub threshold_ms: u64,
     /// Where the threshold came from, in words.
     pub from: String,
+    /// The test that has run too long, when that is why (`test_overdue`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub test: Option<String>,
 }
 
 /// How many of a check's recorded runs a wait compares with, and how many runs back it looks
@@ -201,12 +212,17 @@ pub fn history(state: &Path, check: &str, but: &str) -> History {
         }
         // The times of what the step and its command said, in order: the longest stretch
         // between them, where the command said anything.
-        let said = events(&located.events).unwrap_or_default();
+        let said = crate::events::read(&located.events).unwrap_or_default();
         if said.iter().any(|event| event.by == "command") {
             let times: Vec<i64> = said.iter().filter_map(|event| millis(&event.at)).collect();
             if let Some(gap) = times.windows(2).map(|pair| pair[1] - pair[0]).max() {
                 found.longest_event_gap_seconds = longer(found.longest_event_gap_seconds, gap as f64 / 1000.0);
             }
+        }
+        // And how long each of its tests took, where it said: the longest of each.
+        for (test, seconds) in crate::events::tests(&said).map(|tests| tests.took).unwrap_or_default() {
+            let (runs, longest) = found.tests.entry(test).or_insert((0, 0.0));
+            (*runs, *longest) = (*runs + 1, longest.max(seconds));
         }
     }
     found
@@ -285,12 +301,49 @@ pub fn due(history: &History, earlier: u32, now: &Silence) -> Option<Wake> {
             observed_ms: observed.as_millis() as u64,
             threshold_ms: threshold.as_millis() as u64,
             from: after.from.clone(),
+            test: None,
         }),
         _ => None,
     };
     past("overdue", now.elapsed, after.overdue)
         .or_else(|| past("quiet", now.quiet, after.quiet))
         .or_else(|| past("eventless", now.eventless, after.eventless))
+}
+
+/// Whether one test of a running step has run too long (`test_overdue`): of the tests that
+/// started and have not ended, each with how long it has run, the one furthest past twice
+/// the longest it took in the check's recorded runs (and no less than the floor). A test
+/// with no recorded run has nothing to be compared with. A step's other tests go on while
+/// one hangs, so this is noticed long before the step is overdue, and it names the test.
+pub fn test_overdue(history: &History, earlier: u32, running: &[(String, Duration)]) -> Option<Wake> {
+    let again = 2f64.powi(earlier.min(16) as i32);
+    running
+        .iter()
+        .filter_map(|(test, ran)| {
+            let (runs, longest) = history.tests.get(test)?;
+            let threshold = Duration::from_secs_f64((longest * 2.0).max(QUIET_FLOOR.as_secs_f64()) * again);
+            (*ran > threshold).then(|| {
+                let wake = Wake {
+                    reason: "test_overdue".into(),
+                    observed_ms: ran.as_millis() as u64,
+                    threshold_ms: threshold.as_millis() as u64,
+                    from: format!(
+                        "{test} has run {:.1} s; the longest it took in the {runs} recorded runs where it passed is \
+                         {longest:.1} s, and a test is overdue past twice that (at least {} s){}",
+                        ran.as_secs_f64(),
+                        QUIET_FLOOR.as_secs(),
+                        match earlier {
+                            0 => String::new(),
+                            earlier => format!(", doubled {earlier} times for the earlier wakes of this step"),
+                        }
+                    ),
+                    test: Some(test.clone()),
+                };
+                (*ran - threshold, wake)
+            })
+        })
+        .max_by_key(|(over, _)| *over)
+        .map(|(_, wake)| wake)
 }
 
 /// How often a wait reads the step's log.
@@ -426,6 +479,8 @@ fn step_state(step: &Path) -> Option<String> {
 struct Read {
     log: String,
     events: Vec<Event>,
+    /// What its command said of its tests, when it said anything of any.
+    tests: Option<crate::events::Tests>,
     step_state: Option<String>,
 }
 
@@ -441,10 +496,12 @@ fn read(located: &Located) -> Result<Read, String> {
         Err(error) => return Err(format!("{}: {error}", located.log.display())),
     };
     let log = String::from_utf8_lossy(&bytes).into_owned();
-    let events = events(&located.events).map_err(|error| format!("{}: {error}", located.events.display()))?;
+    let entries =
+        crate::events::read(&located.events).map_err(|error| format!("{}: {error}", located.events.display()))?;
     Ok(Read {
         log,
-        events,
+        tests: crate::events::tests(&entries),
+        events: told(entries),
         step_state,
     })
 }
@@ -555,15 +612,34 @@ fn silence(located: &Located, found: &Read, read_at: &str, normal: &History, ear
         .filter_map(|event| millis(&event.at))
         .max()
         .map(|last| Duration::from_millis(now.saturating_sub(last).max(0) as u64));
-    due(
-        normal,
-        earlier,
-        &Silence {
-            elapsed: Some(elapsed),
-            quiet,
-            eventless,
-        },
-    )
+    // A test that hangs is said before the step it hangs: it is the narrower fact.
+    test_overdue(normal, earlier, &running(found, now)).or_else(|| {
+        due(
+            normal,
+            earlier,
+            &Silence {
+                elapsed: Some(elapsed),
+                quiet,
+                eventless,
+            },
+        )
+    })
+}
+
+/// The step's tests that started and have not ended, each with how long it has run at
+/// `now` (milliseconds since 1970), the longest first.
+fn running(found: &Read, now: i64) -> Vec<(String, Duration)> {
+    let mut running: Vec<(String, Duration)> = found
+        .tests
+        .iter()
+        .flat_map(|tests| &tests.running)
+        .filter_map(|(test, started)| {
+            let ran = now.saturating_sub(millis(started)?).max(0) as u64;
+            Some((test.clone(), Duration::from_millis(ran)))
+        })
+        .collect();
+    running.sort_by_key(|test| std::cmp::Reverse(test.1));
+    running
 }
 
 /// What a reader is told first, before anything it asked for: the check, the run that was
@@ -579,7 +655,38 @@ pub fn first_line(found: &Value) -> String {
         ("ended", Some(state)) => format!("ended ({state})"),
         (word, _) => word.to_owned(),
     };
-    format!("provable sample: {} in run {}: {state}", text("check"), text("run"))
+    // And of its tests, what a reader most needs: which is running longest, while it runs;
+    // which never finished, once it is over.
+    let names = |tests: &Value| {
+        let named: Vec<&str> = tests
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|test| test.as_str().or(test["name"].as_str()))
+            .collect();
+        (named.len(), named.into_iter().take(3).collect::<Vec<_>>().join(", "))
+    };
+    let tests = match (&found["tests"]["running"], &found["tests"]["unfinished"]) {
+        (running, _) if running.as_array().is_some_and(|running| !running.is_empty()) => format!(
+            "; {} tests running, the longest {} for {:.1} s",
+            names(running).0,
+            running[0]["name"].as_str().unwrap_or_default(),
+            running[0]["running_ms"].as_u64().unwrap_or(0) as f64 / 1000.0
+        ),
+        (_, unfinished) if unfinished.as_array().is_some_and(|unfinished| !unfinished.is_empty()) => {
+            let (count, named) = names(unfinished);
+            format!(
+                "; {count} tests did not finish: {named}{}",
+                if count > 3 { ", …" } else { "" }
+            )
+        }
+        _ => String::new(),
+    };
+    format!(
+        "provable sample: {} in run {}: {state}{tests}",
+        text("check"),
+        text("run")
+    )
 }
 
 static SAMPLES: AtomicUsize = AtomicUsize::new(0);
@@ -676,9 +783,27 @@ pub fn sample(asked: &Asked) -> Result<Value, String> {
     provable_records::create(&store, &name, &record).map_err(|e| format!("{name}: {e}"))?;
 
     let stands = reused(&found.events);
+    // What its command said of its tests: how many ended, which failed, and which started
+    // and have not ended: running now with how long each has, or, the step being over,
+    // never finished.
+    let in_flight = running(&found, millis(&at).unwrap_or(0));
+    let tests = found.tests.as_ref().map(|tests| {
+        let mut said = json!({ "ended": tests.ended, "failed": tests.failed, "unread": tests.unread });
+        match found.step_state {
+            None => {
+                said["running"] = in_flight
+                    .iter()
+                    .map(|(test, ran)| json!({ "name": test, "running_ms": ran.as_millis() as u64 }))
+                    .collect()
+            }
+            Some(_) => said["unfinished"] = in_flight.iter().map(|(test, _)| json!(test)).collect(),
+        }
+        said
+    });
     Ok(json!({
         "run": located.run,
         "check": asked.check,
+        "tests": tests,
         "step": step_word(&found, stands.as_ref()),
         "reused": stands.as_ref().map(|stands| evidence(&asked.state, &asked.check, stands)),
         "running": found.step_state.is_none() && stands.is_none(),

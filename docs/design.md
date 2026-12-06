@@ -1479,7 +1479,19 @@ nothing to its log for twice its longest recorded silence (`quiet`), or has sent
 for twice its longest recorded stretch between events (`eventless`), the last two no less
 than ten seconds. How long it has run is from the step's own `started` event; how long it
 has printed nothing is from the log file's time; how long since an event is from the last
-one's own. These are fixed rules a reader can
+one's own.
+
+Where a step's command says when each of its tests starts and ends, a wait looks first at
+the tests: one that started and has not ended is running, and one that has run past twice
+the longest it took in the check's recorded runs (and no less than ten seconds) ends the
+wait by name (`test_overdue`). A step's other tests go on while one hangs, so its log
+grows and its events keep coming, and by the step's own measures it is not silent until
+everything else has finished: a hung test in a step of seventy seconds was seen when the
+step was overdue, past a hundred, and nothing said which test. Now it is seen about half a
+minute after that test hangs, and named. A step that is stopped with tests still running
+says which never finished, in its cause and in its answer to a gate elsewhere, beside the
+ones that failed. A test seen for the first time has no run to be compared with, and is
+left to the step's measures. These are fixed rules a reader can
 check by hand, in place of the expected-cost comparison a longer history would allow
 (the time lost if the step is stuck, times how likely that is now, against the cost of one
 look); that is not built.
