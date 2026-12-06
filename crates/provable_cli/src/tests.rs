@@ -2248,7 +2248,7 @@ fn the_gate_admits_a_commit_on_evidence_alone() {
     assert_eq!(first.locks, [("test-system".to_owned(), LockOutcome::Incomplete)]);
     let recorded: serde_json::Value =
         serde_json::from_slice(&fs::read(state.path().join(first.record.as_str())).unwrap()).unwrap();
-    assert_eq!(recorded["schema"], "provable.admission.v3");
+    assert_eq!(recorded["schema"], "provable.admission.v4");
     assert_eq!(recorded["admitted"], false);
     assert!(
         nix.realised.borrow().is_empty() && nix.built.borrow().is_empty(),
@@ -13848,4 +13848,341 @@ fn a_deployment_replaces_a_service_while_it_is_stopped_and_goes_back_when_it_is_
     assert!(output.contains("declares no service"), "{output}");
     let _ = fs::remove_file(&declared);
     let _ = fs::remove_file(folder.join(format!("{name}.lock")));
+}
+
+/// The records behind an admitted commit are read together afterwards: the admission names
+/// the pass each check rests on, the pass is read under that key with what was seen of it
+/// since, and the channel's move that named the commit is found, wherever the channel is
+/// now, with whether a pinned key signed it. A pass that last failed, or is gone, or a
+/// commit no move names, breaks the chain and is said. And Lean judges each chain as this
+/// does: the model the theorems are about is the one the command reads by.
+#[test]
+fn the_records_behind_an_admitted_commit_are_read_as_one_chain() {
+    use crate::evidence::{Chain, Options as Asked, complete, gaps, gather, lean_term};
+    use crate::gate::{GateOptions, gate};
+    use crate::nix::{Offered, Target};
+    let store = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    let repo = tempfile::tempdir().unwrap();
+    let keys = tempfile::tempdir().unwrap();
+    let (key, public) = ssh_key(keys.path(), "channel");
+    let ids = commits(repo.path(), &["one", "two"]);
+    let src = store.path().join("src");
+    fs::create_dir(&src).unwrap();
+    fs::write(src.join("a.txt"), "one").unwrap();
+    let pass = acts(store.path(), "pass", &[]);
+    let nix = FakeNix::new(store.path(), vec![spec("unit", &pass, &src)]);
+    let out = store.path().join("tool-out").display().to_string();
+    fs::create_dir(&out).unwrap();
+    nix.cached.borrow_mut().insert(out.clone());
+    let tool = crate::nix::Entry {
+        outputs: [("out".to_owned(), out)].into(),
+        ..entry("tool", false)
+    };
+    nix.targets.borrow_mut().insert(
+        "main".into(),
+        Target {
+            checks: [("test-system".to_owned(), vec!["unit".to_owned()])].into(),
+            builds: [("test-system".to_owned(), vec!["tool".to_owned()])].into(),
+            channel: [(
+                "test-system".to_owned(),
+                [("tool".to_owned(), Offered::Build { build: "tool".into() })].into(),
+            )]
+            .into(),
+            channel_keys: vec![public.clone()],
+            channel_authority: Some("channel".into()),
+            ..Default::default()
+        },
+    );
+    let gated = |commit: &str| {
+        *nix.builds.borrow_mut() = Some(builds(Some(commit), vec![tool.clone()]));
+        gate(
+            &nix,
+            &GateOptions {
+                flake: repo.path().into(),
+                state: state.path().into(),
+                target: "main".into(),
+                commit: Some(commit.to_owned()),
+                cache: crate::nix::CacheOverride {
+                    routes: provable_trust::Routes::parse(&format!("channel={}", key.display())).unwrap(),
+                    ..Default::default()
+                },
+                cache_root: cache.path().into(),
+                wait: Default::default(),
+                wait_poll: Default::default(),
+                publish: true,
+                hints: vec![],
+            },
+        )
+        .unwrap()
+    };
+    let chain = |commit: &str| {
+        gather(&Asked {
+            flake: repo.path().into(),
+            state: state.path().into(),
+            target: "main".into(),
+            commit: Some(commit.to_owned()),
+        })
+    };
+    // Each chain judged here, for Lean to judge too.
+    let mut judged: Vec<Chain> = vec![];
+    let mut keep = |chain: &Chain| judged.push(chain.clone());
+
+    // Nothing judged the commit yet: there is no chain to read, and the way to one is said.
+    let none = chain(&ids[0]).unwrap_err();
+    assert!(
+        none.contains("no admission") && none.contains("provable gate main --rev"),
+        "{none}"
+    );
+
+    // Refused, for want of a pass: the chain is of that refusal, and not complete.
+    assert!(!gated(&ids[0]).admission.admitted);
+    let refused = chain(&ids[0]).unwrap();
+    assert!(!complete(&refused) && !refused.admitted, "{refused:#?}");
+    assert!(
+        gaps(&refused)
+            .iter()
+            .any(|gap| gap.contains("check test-system/unit is not met"))
+    );
+    keep(&refused);
+
+    // The check passes and the gate admits: every link is there.
+    let checked = check(
+        &nix,
+        &Options {
+            flake: PathBuf::from("."),
+            state: state.path().into(),
+            only: vec![],
+            cache: no_cache(),
+            interrupted: Default::default(),
+            recheck: false,
+        },
+    )
+    .unwrap();
+    assert!(checked.all_passed());
+    let report = gated(&ids[0]);
+    assert!(
+        report.admission.admitted && matches!(report.channel, Some(Ok(_))),
+        "{report:#?}"
+    );
+    let whole = chain(&ids[0]).unwrap();
+    assert!(complete(&whole) && gaps(&whole).is_empty(), "{whole:#?}");
+    assert_eq!(
+        whole.admission,
+        report.record.to_string(),
+        "the newest that admitted it"
+    );
+    assert_eq!(
+        (&whole.admission_target, &whole.admission_commit),
+        (&"main".to_owned(), &ids[0])
+    );
+    let unit = whole
+        .requirements
+        .iter()
+        .find(|r| r.name == "check test-system/unit")
+        .unwrap();
+    let link = unit.pass.clone().unwrap();
+    assert_eq!(
+        link.held.as_ref(),
+        Some(&link.named),
+        "the record is under the key the admission names"
+    );
+    assert!(
+        link.confined.is_some() && link.signed_by.is_none() && link.runs == 0,
+        "{link:?}"
+    );
+    assert!(
+        whole
+            .requirements
+            .iter()
+            .any(|r| r.name == "build test-system/tool" && r.pass.is_none())
+    );
+    let named = whole.channel.clone().unwrap();
+    assert!(named.names == ids[0] && named.signed, "{named:?}");
+    keep(&whole);
+
+    // The pass runs again and fails: the newest observation decides, and the chain breaks
+    // though no record of it changed. It passes again: whole, with the failure counted.
+    let again = |run: &str, agreed: bool| {
+        let name = provable_records::Name::new(format!("rechecks/{}/{run}.json", link.named)).unwrap();
+        let observed = crate::check::Recheck {
+            key: link.named.clone(),
+            check: "unit".into(),
+            pass_run: link.run.clone().unwrap(),
+            run: run.into(),
+            state: if agreed { "Succeeded" } else { "Failed" }.into(),
+            agreed,
+            outputs_agreed: None,
+        };
+        provable_records::create(&DirectoryStore::new(state.path()), &name, &observed).unwrap();
+    };
+    again("20300101T000000000Z-1", false);
+    let failed = chain(&ids[0]).unwrap();
+    assert!(!complete(&failed), "{failed:#?}");
+    assert!(
+        gaps(&failed)
+            .iter()
+            .any(|gap| gap.contains("failed the last time it ran again")),
+        "{:?}",
+        gaps(&failed)
+    );
+    keep(&failed);
+    again("20300101T000000000Z-2", true);
+    let passed = chain(&ids[0]).unwrap();
+    let seen = passed.requirements.iter().find_map(|r| r.pass.clone()).unwrap();
+    assert!(
+        complete(&passed) && (seen.runs, seen.failed, seen.newest_failed) == (2, 1, false),
+        "{seen:?}"
+    );
+    keep(&passed);
+
+    // The channel moves on to the next commit: the first commit's chain is still whole, by
+    // the move that named it, and the second has its own.
+    assert!(gated(&ids[1]).admission.admitted);
+    let earlier = chain(&ids[0]).unwrap();
+    let later = chain(&ids[1]).unwrap();
+    assert!(complete(&earlier) && complete(&later), "{earlier:#?} {later:#?}");
+    assert_ne!(earlier.channel.as_ref().unwrap().at, later.channel.as_ref().unwrap().at);
+    keep(&later);
+
+    // A key the target does not pin signed nothing: the same move, judged by another key.
+    let (_, other_public) = ssh_key(keys.path(), "other");
+    let by_other = crate::channel::named(repo.path(), "main", &ids[0], &[other_public])
+        .unwrap()
+        .unwrap();
+    assert!(by_other.names == ids[0] && !by_other.signed, "{by_other:?}");
+    // And a commit no move named is said to be so, with what the channel names now.
+    let unnamed = crate::channel::named(
+        repo.path(),
+        "main",
+        "0000000000000000000000000000000000000000",
+        &[public],
+    )
+    .unwrap()
+    .unwrap();
+    assert!(unnamed.names == ids[1] && !unnamed.signed, "{unnamed:?}");
+
+    // The pass record goes: the admission still names it, and nothing stands behind that.
+    fs::remove_file(state.path().join(format!("verdicts/{}.json", link.named))).unwrap();
+    let gone = chain(&ids[0]).unwrap();
+    assert!(!complete(&gone), "{gone:#?}");
+    assert!(
+        gaps(&gone)
+            .iter()
+            .any(|gap| gap.contains("is not among this machine's records")),
+        "{:?}",
+        gaps(&gone)
+    );
+    keep(&gone);
+
+    // What records here did not show, made by hand from the whole chain: each way a link
+    // can fail to hold, and each way it holds.
+    let with = |change: &dyn Fn(&mut Chain)| {
+        let mut changed = whole.clone();
+        change(&mut changed);
+        changed
+    };
+    let pass_of = |chain: &mut Chain, change: &dyn Fn(&mut crate::evidence::PassLink)| {
+        change(chain.requirements.iter_mut().find_map(|r| r.pass.as_mut()).unwrap())
+    };
+    let made: Vec<(Chain, bool)> = vec![
+        (with(&|c| c.admission_commit = ids[1].clone()), false),
+        (with(&|c| c.admission_target = "other".into()), false),
+        (with(&|c| c.channel.as_mut().unwrap().signed = false), false),
+        (with(&|c| c.channel.as_mut().unwrap().names = ids[1].clone()), false),
+        (with(&|c| c.channel = None), true),
+        (with(&|c| pass_of(c, &|p| p.held = Some("another".into()))), false),
+        (
+            with(&|c| {
+                c.require_confined = true;
+                pass_of(c, &|p| p.confined = Some("inherited".into()))
+            }),
+            false,
+        ),
+        (
+            with(&|c| {
+                c.require_confined = true;
+                pass_of(c, &|p| p.confined = Some("none".into()))
+            }),
+            false,
+        ),
+        (
+            with(&|c| {
+                c.require_confined = true;
+                pass_of(c, &|p| p.confined = Some("provable".into()))
+            }),
+            true,
+        ),
+        // A host check's pass says nothing of confinement.
+        (
+            with(&|c| {
+                c.require_confined = true;
+                pass_of(c, &|p| p.confined = None)
+            }),
+            true,
+        ),
+        // Unconfined, where the target does not ask.
+        (with(&|c| pass_of(c, &|p| p.confined = Some("none".into()))), true),
+        // Another machine's, taken signed; and one nothing vouches for.
+        (
+            with(&|c| {
+                pass_of(c, &|p| {
+                    p.held = None;
+                    p.confined = None;
+                    p.signed_by = Some("mldsa65 \"quoted\\key".into())
+                })
+            }),
+            true,
+        ),
+        (with(&|c| pass_of(c, &|p| p.held = None)), false),
+    ];
+    for (chain, expected) in &made {
+        assert_eq!(complete(chain), *expected, "{chain:#?}");
+        assert_eq!(gaps(chain).is_empty(), *expected, "{:?} {chain:#?}", gaps(chain));
+        judged.push(chain.clone());
+    }
+    for chain in &judged {
+        assert_eq!(complete(chain), gaps(chain).is_empty(), "{chain:#?}");
+    }
+
+    // Lean judges every one of them by `Chain.complete`, and each file's statement is what
+    // this judged: the file checks only where the two agree.
+    let proofs = tempfile::tempdir().unwrap();
+    let model = Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("Cargo and nextest set it when a test runs"))
+        .join("../../proofs/evidence.lean");
+    fs::copy(&model, proofs.path().join("evidence.lean")).unwrap_or_else(|e| panic!("{}: {e}", model.display()));
+    let mut chains = String::from("import evidence\nopen Provable\n\n");
+    for (index, chain) in judged.iter().enumerate() {
+        chains.push_str(&lean_term(chain, &format!("chain_{index}")));
+        chains.push('\n');
+    }
+    fs::write(proofs.path().join("chains.lean"), &chains).unwrap();
+    let lean = |args: &[&str]| {
+        let output = std::process::Command::new("lean")
+            .args(args)
+            .current_dir(proofs.path())
+            .env("LEAN_PATH", proofs.path())
+            .output()
+            .expect("lean, which the flake's shell has");
+        assert!(
+            output.status.success(),
+            "lean {args:?}: {}{}\n{chains}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    };
+    lean(&["-o", "evidence.olean", "evidence.lean"]);
+    lean(&["chains.lean"]);
+    // And a statement that is not so does not check: the file is no formality.
+    let wrong = chains.replacen("chain_0.complete = false", "chain_0.complete = true", 1);
+    assert_ne!(wrong, chains);
+    fs::write(proofs.path().join("wrong.lean"), wrong).unwrap();
+    let refused = std::process::Command::new("lean")
+        .arg("wrong.lean")
+        .current_dir(proofs.path())
+        .env("LEAN_PATH", proofs.path())
+        .output()
+        .unwrap();
+    assert!(!refused.status.success());
 }

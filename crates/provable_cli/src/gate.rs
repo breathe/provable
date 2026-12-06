@@ -50,7 +50,7 @@ pub struct GateOptions {
 }
 
 /// One thing a target requires, and whether the commit meets it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct Requirement {
     /// `check`, `build`, `channel` (an offer of the target's channel), or `lock`: that the
     /// commit's lock for a system contradicts none already written.
@@ -64,6 +64,16 @@ pub struct Requirement {
     /// Why it is not met.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub why: Option<String>,
+    /// For a check met by a pass: the key the pass is under, so the record names the pass
+    /// and whoever reads it later can read the pass too (see `evidence`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pass: Option<String>,
+    /// And the pinned key that signed that pass, when it was taken from another machine.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub signed_by: Option<String>,
+    /// Whether the check is a host check, whose pass says nothing of how it was confined.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub host: bool,
 }
 
 /// The gate's answer for one target and commit.
@@ -77,6 +87,13 @@ pub struct Admission {
     pub at: String,
     pub admitted: bool,
     pub requirements: Vec<Requirement>,
+    /// Whether the target takes only passes made under provable's own confinement.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub require_confined: bool,
+    /// The keys the target pins for its channel, when it has one: what a move of the channel
+    /// to this commit must be signed by.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub channel_keys: Option<Vec<String>>,
 }
 
 /// The gate's decision: a commit is admitted when every requirement is met. It reads
@@ -88,7 +105,7 @@ pub fn admits(requirements: &[Requirement]) -> bool {
 }
 
 impl Schema for Admission {
-    const SCHEMA: &'static str = "provable.admission.v3";
+    const SCHEMA: &'static str = "provable.admission.v4";
 }
 
 #[derive(Debug)]
@@ -313,9 +330,7 @@ pub fn gate(nix: &dyn Nix, options: &GateOptions) -> Result<GateReport, String> 
                     kind: "check",
                     system: system.clone(),
                     name: name.to_owned(),
-                    met: false,
-                    evidence: None,
-                    why: None,
+                    ..Default::default()
                 };
                 let Some((declared, item)) = named(&specs, name) else {
                     let mut requirement = unmet(name);
@@ -403,6 +418,9 @@ pub fn gate(nix: &dyn Nix, options: &GateOptions) -> Result<GateReport, String> 
                         }
                         Ok(Some(pass)) => {
                             requirement.met = true;
+                            requirement.pass = Some(key.to_string());
+                            requirement.signed_by = records.taken(&pass_name(&key));
+                            requirement.host = spec.host;
                             if item.is_none() {
                                 let named = (pass_name(&key).to_string(), pass.outputs.clone());
                                 passed.insert((system.clone(), spec.name.clone()), named);
@@ -595,6 +613,7 @@ pub fn gate(nix: &dyn Nix, options: &GateOptions) -> Result<GateReport, String> 
                         met: false,
                         evidence: None,
                         why: Some(why.clone()),
+                        ..Default::default()
                     });
                 }
                 continue;
@@ -738,6 +757,7 @@ pub fn gate(nix: &dyn Nix, options: &GateOptions) -> Result<GateReport, String> 
                 met,
                 evidence,
                 why,
+                ..Default::default()
             });
         }
         let lock = if held.values().all(Result::is_ok) {
@@ -823,9 +843,7 @@ pub fn gate(nix: &dyn Nix, options: &GateOptions) -> Result<GateReport, String> 
                 kind: "channel",
                 system: system.clone(),
                 name: name.clone(),
-                met: false,
-                evidence: None,
-                why: None,
+                ..Default::default()
             };
             match offer {
                 Err(why) => requirement.why = Some(why),
@@ -861,6 +879,7 @@ pub fn gate(nix: &dyn Nix, options: &GateOptions) -> Result<GateReport, String> 
             met,
             evidence,
             why,
+            ..Default::default()
         });
     }
     let admitted = admits(&requirements);
@@ -872,6 +891,8 @@ pub fn gate(nix: &dyn Nix, options: &GateOptions) -> Result<GateReport, String> 
         at: timestamp(SystemTime::now()),
         admitted,
         requirements,
+        require_confined: target.require_confined,
+        channel_keys: (!target.channel.is_empty()).then(|| target.channel_keys.clone()),
     };
     let record = Name::new(format!("admissions/{}/{commit}/{run}.json", options.target)).map_err(|e| e.to_string())?;
     provable_records::create(&store, &record, &admission).map_err(|e| format!("{record}: {e}"))?;

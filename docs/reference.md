@@ -265,6 +265,43 @@ commit. What the target requires on another system is not made here; the gate sa
 missing. Exit status: 0 admitted, 1 when a check, a build or the gate did not let it be, 2
 when it could not be tried, 130 when it was interrupted.
 
+### `provable evidence [--flake DIR] [--state DIR] [--rev COMMIT] [--lean FILE] TARGET`
+
+Reads together the records behind a commit of a target, as they are now, and says whether
+the chain is complete. It runs nothing, evaluates nothing and reaches no other machine: it
+reads this machine's state folder and the repository's channel ref.
+
+The chain is: the newest admission of the commit that admitted it (with none, the newest);
+for each check that admission says is met, the pass it names, read under that key, with
+how its run was confined and what has been seen of it since (how often it ran again, how
+often that failed, whether the newest failed); and, for a target with a channel, the move
+of the channel that named the commit, wherever the channel is now, and whether a key the
+admission says the target pins signed it (and co-signed it, where a co-signing key is
+pinned). It is complete when the admission is of this target and commit and admitted it,
+every requirement is met, every pass read here is under the key the admission names, did
+not fail the last time it ran again and was made under provable's own confinement where
+the target takes only such passes (`requireConfined`; a host check's pass aside), and the
+channel named the commit signed by a pinned key. A pass another machine made is not read
+here: the chain says it was taken signed, and by which key. A build, a channel offer and a
+lock are the admission's word, with what it said they stand on.
+
+Each link is printed, and each that does not hold with why. `proofs/evidence.lean` states
+the same chain and judgement and proves what a complete chain means.
+
+| Option | Default | Meaning |
+|---|---|---|
+| `--flake DIR` | `.` | A folder of the Git repository whose channel ref is read. |
+| `--state DIR` | `<flake>/.provable` | Where the admissions, passes and rechecks are read. |
+| `--rev COMMIT` | the repository's HEAD | The commit whose chain to read. |
+| `--lean FILE` | none | Also write the chain to FILE as a term of `proofs/evidence.lean`, with what provable judged of it as a statement Lean decides. The file imports `evidence`, so it is checked with that file compiled where Lean looks: `lean -o DIR/evidence.olean proofs/evidence.lean`, then `LEAN_PATH=DIR lean FILE`, which succeeds only if Lean's `Chain.complete` says of these records what provable said. |
+
+An admission written before admissions named their passes (`provable.admission.v3` and
+earlier) cannot be read as a chain: `provable gate --rev COMMIT TARGET` judges the commit
+again from the passes there are, runs nothing, and writes one that can.
+
+Exit status: 0 when the chain is complete, 1 when a link does not hold, 2 when it could not
+be gathered (no admission of the commit, not a Git repository).
+
 ### `provable deploy want|run|qualify|status|wait|back|approve|bless|confirm|revoke NAME …`
 
 A machine's deployments of what followed channels offer: the first, machine-local slice of
@@ -593,7 +630,7 @@ not starting with `.`:
 | `<state>/runs/<run>/steps/NN_<check>.json` | `check` | One step record per check, or per member of a family (`NN_<check>.<item>.json`), reached or not (`provable.step.v1`). `output.generated.files` lists the files a check with `generates` wrote, when all equal the committed ones; `output.host` is the home folder and `PATH` a host check was given; `output.borrows` says of the services a check borrowed which it held (`held`: `service`, `mode`, and `here`, whether this machine declares it) and what is wrong with any that was not given back as it was (`not_returned`); `output.exclusive` lists the machine-wide locks a check held (`name`, and when it waited for one, `waited_seconds` and the `holder` it waited for); `output.confined` is what kept any other check's command to its own folders (`provable`: provable's sandbox profile; `inherited`: the sandbox provable itself runs in, which forbids applying another; `provable` is a sandbox profile on macOS and namespaces made by bubblewrap on Linux; `none`: nothing, where provable was built without bubblewrap or on another system); `output.network` is that check's network (`cut`: provable's confinement cut it, on macOS but for the machine's loopback, the check's own sockets and the Nix daemon, on Linux to a loopback of the check's own; `declared`: the check declares `network`; `open`: it declares none and nothing of provable's cut it), and a failed check whose network was cut and whose log shows it reached for one lists the lines under `details.network_refused` of its cause. `output.item` names a member's item (`variable`, `check`, `name`, `manifest`, `from`, where it is in the producer's outputs, and `step`, the producer's step in this run), and `output.reuse.item` the item that moved its key, with the `files` that differ. `output.phases` lists, in order, how long each part of the step took (`key`, `realise`, `manifest`, `explain`, `shell`, `copy` or `slot` and `sync`, `copy_consumed`, `item`, `exclusive`, `command`, `evict`, `outputs`), as far as the step got; `output.consumes` names, by variable, the outputs the step consumed (`check`, `path`, `manifest`, and `step`, the record of the step that made or reused them in this run); `output.reuse`, when the outputs a check consumes moved its key, lists them under `consumed` (`variable`, `check`, `earlier`, `now`, and the `files` that differ); `output.outputs` names the outputs the step holds, made or reused (`path`, `manifest`, `root`), the outputs its root let go for them (`released`: `path`, whether `deleted`, and an `error` when Nix could not be asked), other checks' outputs let go for the budget (`evicted`: `root`, `last_used`, `bytes`, `released`), or, for a pass that stands without its outputs, `path`, `manifest` and `"held": false`, and, when a pass's collected outputs were made again and came out different, `differs_from_pass` (the pass, the path it names and the files that differ); `output.source` is the commit the flake was at and whether its tree differed from it, when it is in a Git repository; `output.evaluation_seconds` is the run's evaluation of the flake, before any step. `output.waited_for_run_seconds` is how long the run waited for another run in the same checkout, when it did; `output.run_lock_error` is why that lock could not be taken, when the cache folder cannot be used. |
 | `<state>/runs/<run>/logs/<check>.log` | `check` | The command's standard output and error. |
 | `<state>/runs/<run>/steps/NN_<entry>.json` | `build` | One step record per build entry (`provable.step.v1`, kind `build`, keyed by its derivation). When it builds, `output.built` lists each derivation Nix built and the machine that built it (`null`: this one), and `output.substituted` each path fetched instead and from where, read from Nix's machine-readable log. |
-| `<state>/admissions/<target>/<commit>/<run>.json` | `gate` | The gate's answer (`provable.admission.v3`): the commit, the reference evaluated, whether it was admitted, and each requirement (a `check`, a `build`, a `channel` offer, or a `lock` that must contradict none already written) with its evidence or why it is not met. `admitted` is true exactly when every requirement is met. One per judgement, never overwritten. |
+| `<state>/admissions/<target>/<commit>/<run>.json` | `gate` | The gate's answer (`provable.admission.v4`): the commit, the reference evaluated, whether it was admitted, and each requirement (a `check`, a `build`, a `channel` offer, or a `lock` that must contradict none already written) with its evidence or why it is not met. A check met by a pass names it: `pass`, the key the pass is under; `signed_by`, the pinned key that signed it when it was taken from another machine; `host`, when it is a host check. `require_confined` says the target takes only passes made under provable's own confinement, and `channel_keys` lists the keys the target pins for its channel, when it has one. `admitted` is true exactly when every requirement is met. One per judgement, never overwritten. `evidence` reads it. |
 | `provable/machine.json` in the user's configuration folder (`XDG_CONFIG_HOME`, else `~/.config`) | read by `build`, `gate`, `admit`, `deploy` | What a machine knows of itself, for when no variable says (`provable.machine.v1`): `binary_cache`, as `PROVABLE_BINARY_CACHE` holds it; `authorities`, as `PROVABLE_AUTHORITIES` does (the routes, or the file they are in); `hints`, a list of `host:port`. Each is optional. A variable that is set and not empty is taken over the file's word. provable does not write it: a machine's configuration does. |
 | `provable/passes/<key>.json` in the binary cache's folder or object store | `gate` | A pass as it is shared between machines (`provable.shared_pass.v1`), when the target names `passKeys`: the key, the pass record byte for byte as the machine that made it keeps it (`record`), and that machine's signature (`algorithm`: `mldsa65`, `public`, `signature`, in base64), which is the ML-DSA-65 signature of three lines: `provable-pass-v1`, the key, and the SHA-256 of the record. Written once, by a gate with `passAuthority`; one that is there is left as it is. |
 | `provable/answers/<target>/<commit>/<system>.json` in the binary cache's folder or object store | `gate --no-channel` | What the machine of that system says became of its part of the commit (`provable.answer.v1`): `target`, `commit`, `system`, `at`, and `unmet`, each requirement of that system the commit does not meet there (`kind`, `name`, `why`), signed with ML-DSA-65 as a shared pass is (`algorithm`, `public`, `signature`). A gate that waits for that system reads it, and takes it only when a key in the target's `passKeys` signed it. The first answer for a commit stands. |

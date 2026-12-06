@@ -184,6 +184,12 @@ cache. It runs and builds nothing, so work checked and built before it was commi
 for the commit that holds exactly that work. A refusal says which check lacks a pass and
 which files changed; every judgement is recorded under `.provable/admissions/`.
 
+`provable evidence main` reads back what stands behind an admitted commit, as the records
+are now: the admission, the pass each check rests on and how it fared each time it ran
+again, and the channel's signed move that named the commit. It says whether that chain is
+complete and which link is not, and `--lean FILE` writes the chain for Lean to judge by
+the definition its proofs are about (`proofs/evidence.lean`).
+
 ## Development
 
 provable checks itself: the flake declares `fmt` (`cargo fmt --check`), `clippy` (warnings

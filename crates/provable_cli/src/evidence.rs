@@ -1,0 +1,453 @@
+//! `provable evidence`: the records behind an admitted commit, read together.
+//!
+//! Each record was checked when it was made: a pass under its key, each run of that pass
+//! again, the admission that names the passes it rests on, the channel's move that names
+//! the commit. This reads them afterwards, as they are now, and says whether the chain is
+//! complete: the admission is of this commit and admitted it, each pass it names is still
+//! here under that key and did not fail the last time it ran, and the channel named the
+//! commit signed by a key the target pinned. It runs nothing, evaluates nothing, and reaches
+//! no other machine: a pass another machine made is said to have been taken signed, not
+//! read.
+//!
+//! `proofs/evidence.lean` states the same chain ([`Chain`]) and the same judgement
+//! ([`complete`]) and proves what a complete chain means; a change here is a change there,
+//! and a test holds the two to each other by having Lean judge chains this writes
+//! ([`lean`]).
+
+use crate::channel;
+use crate::check::observed;
+use crate::gate::Admission;
+use provable_records::{DirectoryStore, Name, Schema, Store};
+use provable_verdict::Pass;
+use serde::Deserialize;
+use std::path::PathBuf;
+
+pub struct Options {
+    /// A folder of the repository whose channel refs are read.
+    pub flake: PathBuf,
+    /// Where the admissions, passes and rechecks are.
+    pub state: PathBuf,
+    pub target: String,
+    /// The commit; the repository's HEAD when unset.
+    pub commit: Option<String>,
+}
+
+/// A pass, as a chain holds it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PassLink {
+    /// The key the admission names for the check.
+    pub named: String,
+    /// The key the pass record itself holds; none when this machine does not have the
+    /// record.
+    pub held: Option<String>,
+    /// How its run was confined (`provable`, `inherited`, `none`); none for a pass not read
+    /// here, or a host check's.
+    pub confined: Option<String>,
+    /// How often it was run again, and how often that failed.
+    pub runs: usize,
+    pub failed: usize,
+    /// Whether the newest of those runs failed.
+    pub newest_failed: bool,
+    /// The pinned key that signed it, when it was taken from another machine.
+    pub signed_by: Option<String>,
+    /// The run that made it, and why its record could not be read: for whoever reads the
+    /// chain, and no part of the judgement.
+    pub run: Option<String>,
+    pub unread: Option<String>,
+}
+
+/// One thing the target requires of the commit, as the admission lists it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RequirementLink {
+    /// Its kind, system and name, as one name.
+    pub name: String,
+    pub met: bool,
+    /// The pass it rests on, when it is a check that was met.
+    pub pass: Option<PassLink>,
+    /// What the admission said it stands on, or why it was not met: its words, for whoever
+    /// reads the chain.
+    pub said: Option<String>,
+}
+
+/// The channel's part: the commit it names, and whether a pinned key signed that.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChannelLink {
+    pub names: String,
+    pub signed: bool,
+    /// The channel's own commit that says so; none when the channel was never published
+    /// in this repository.
+    pub at: Option<String>,
+}
+
+/// The records behind one commit of one target.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Chain {
+    pub target: String,
+    pub commit: String,
+    /// The admission record read.
+    pub admission: String,
+    pub admitted: bool,
+    pub admission_target: String,
+    pub admission_commit: String,
+    pub requirements: Vec<RequirementLink>,
+    pub require_confined: bool,
+    /// None for a target with no channel.
+    pub channel: Option<ChannelLink>,
+}
+
+impl PassLink {
+    /// As `PassLink.holds` in `proofs/evidence.lean`.
+    pub fn holds(&self, require_confined: bool) -> bool {
+        match &self.held {
+            Some(key) => {
+                *key == self.named
+                    && !self.newest_failed
+                    && (!require_confined || self.confined.as_deref() == Some("provable") || self.confined.is_none())
+            }
+            None => self.signed_by.is_some(),
+        }
+    }
+}
+
+impl RequirementLink {
+    /// As `RequirementLink.holds` there.
+    pub fn holds(&self, require_confined: bool) -> bool {
+        self.met && self.pass.as_ref().is_none_or(|pass| pass.holds(require_confined))
+    }
+}
+
+/// Whether the chain is complete: as `Chain.complete` there, clause for clause.
+pub fn complete(chain: &Chain) -> bool {
+    chain.admitted
+        && chain.admission_target == chain.target
+        && chain.admission_commit == chain.commit
+        && chain
+            .requirements
+            .iter()
+            .all(|requirement| requirement.holds(chain.require_confined))
+        && chain
+            .channel
+            .as_ref()
+            .is_none_or(|channel| channel.names == chain.commit && channel.signed)
+}
+
+/// Each link that does not hold, in words: none exactly when the chain is complete.
+pub fn gaps(chain: &Chain) -> Vec<String> {
+    let mut gaps = vec![];
+    if !chain.admitted {
+        gaps.push(format!("{} refused the commit", chain.admission));
+    }
+    if chain.admission_target != chain.target || chain.admission_commit != chain.commit {
+        gaps.push(format!(
+            "{} is of {} at {}, not of this target and commit",
+            chain.admission, chain.admission_target, chain.admission_commit
+        ));
+    }
+    for requirement in &chain.requirements {
+        if !requirement.met {
+            gaps.push(format!(
+                "{} is not met: {}",
+                requirement.name,
+                requirement.said.as_deref().unwrap_or("the admission does not say why")
+            ));
+        }
+        let Some(pass) = &requirement.pass else { continue };
+        match &pass.held {
+            None if pass.signed_by.is_none() => gaps.push(format!(
+                "{}: the pass the admission names ({}) is not among this machine's records{}, and the admission does \
+                 not say a pinned key signed it",
+                requirement.name,
+                short(&pass.named),
+                match &pass.unread {
+                    Some(why) => format!(" ({why})"),
+                    None => String::new(),
+                }
+            )),
+            None => {}
+            Some(key) => {
+                if *key != pass.named {
+                    gaps.push(format!(
+                        "{}: the record under the key the admission names ({}) is a pass under another ({})",
+                        requirement.name,
+                        short(&pass.named),
+                        short(key)
+                    ));
+                }
+                if pass.newest_failed {
+                    gaps.push(format!(
+                        "{}: its pass failed the last time it ran again ({} of {} runs since failed)",
+                        requirement.name, pass.failed, pass.runs
+                    ));
+                }
+                if chain.require_confined && !matches!(pass.confined.as_deref(), Some("provable") | None) {
+                    gaps.push(format!(
+                        "{}: its pass was made where {}, and the target takes only passes made under provable's own \
+                         confinement",
+                        requirement.name,
+                        match pass.confined.as_deref() {
+                            Some("inherited") => "a sandbox around provable confined the check",
+                            _ => "nothing confined the check",
+                        }
+                    ));
+                }
+            }
+        }
+    }
+    match &chain.channel {
+        None => {}
+        Some(ChannelLink { at: None, .. }) => gaps.push(format!(
+            "{} has never been published in this repository",
+            channel::reference(&chain.target)
+        )),
+        Some(named) => {
+            if named.names != chain.commit {
+                gaps.push(format!(
+                    "no move of {} names this commit; it names {} now",
+                    channel::reference(&chain.target),
+                    named.names
+                ));
+            } else if !named.signed {
+                gaps.push(format!(
+                    "{} named this commit at {}, and no key the target pins for its channel signed that",
+                    channel::reference(&chain.target),
+                    named.at.as_deref().unwrap_or_default()
+                ));
+            }
+        }
+    }
+    gaps
+}
+
+/// The start of a key, to say which one.
+fn short(key: &str) -> String {
+    key.chars().take(12).collect()
+}
+
+/// An admission, as it is read back.
+#[derive(Deserialize)]
+struct Admitted {
+    target: String,
+    commit: String,
+    admitted: bool,
+    requirements: Vec<Required>,
+    #[serde(default)]
+    require_confined: bool,
+    #[serde(default)]
+    channel_keys: Option<Vec<String>>,
+}
+
+#[derive(Deserialize)]
+struct Required {
+    kind: String,
+    system: String,
+    name: String,
+    met: bool,
+    #[serde(default)]
+    evidence: Option<String>,
+    #[serde(default)]
+    why: Option<String>,
+    #[serde(default)]
+    pass: Option<String>,
+    #[serde(default)]
+    signed_by: Option<String>,
+    #[serde(default)]
+    host: bool,
+}
+
+impl Schema for Admitted {
+    const SCHEMA: &'static str = Admission::SCHEMA;
+}
+
+/// The chain behind `target` at a commit, from this machine's records and the repository's
+/// channel ref: the newest admission that admitted the commit, or with none the newest.
+pub fn gather(options: &Options) -> Result<Chain, String> {
+    let commit = channel::commit_of(&options.flake, options.commit.as_deref().unwrap_or("HEAD"))?;
+    let store = DirectoryStore::new(&options.state);
+    let prefix = Name::new(format!("admissions/{}/{commit}", options.target)).map_err(|e| e.to_string())?;
+    let mut names = store.list(&prefix).map_err(|e| format!("{prefix}: {e}"))?;
+    names.sort_by_key(Name::to_string);
+    let again = format!(
+        "run provable gate {} --rev {commit}, which judges from the passes there are and runs nothing",
+        options.target
+    );
+    if names.is_empty() {
+        return Err(format!(
+            "no admission of {} at {commit} is in {}; {again}",
+            options.target,
+            options.state.display()
+        ));
+    }
+    // Run ids sort as time does: the newest that admitted it, else the newest.
+    let mut read: Vec<(Name, Admitted)> = vec![];
+    let mut unread = vec![];
+    for name in names {
+        match provable_records::read::<Admitted>(&store, &name) {
+            Ok(Some(admission)) => read.push((name, admission)),
+            Ok(None) => {}
+            Err(error) => unread.push(format!("{name}: {error}")),
+        }
+    }
+    let chosen = read
+        .iter()
+        .rposition(|(_, admission)| admission.admitted)
+        .or(read.len().checked_sub(1));
+    let Some(chosen) = chosen else {
+        return Err(format!(
+            "no admission of {} at {commit} can be read as this provable writes one (an earlier provable's does \
+             not name the passes it rests on): {}; {again}",
+            options.target,
+            unread.join("; ")
+        ));
+    };
+    let (name, admission) = read.swap_remove(chosen);
+
+    let requirements = admission
+        .requirements
+        .into_iter()
+        .map(|required| {
+            let pass = required.pass.as_ref().map(|key| {
+                let record = Name::new(format!("verdicts/{key}.json"))
+                    .map_err(|e| e.to_string())
+                    .and_then(|record| provable_records::read::<Pass>(&store, &record).map_err(|e| e.to_string()));
+                let seen = observed(&store, key);
+                let (held, unread) = match record {
+                    Ok(held) => (held, None),
+                    Err(why) => (None, Some(why)),
+                };
+                PassLink {
+                    named: key.clone(),
+                    // A host check's pass says nothing of confinement; another's that says
+                    // nothing was made before passes said, where nothing is known to have
+                    // confined it.
+                    confined: held.as_ref().and_then(|pass| match required.host {
+                        true => None,
+                        false => Some(pass.confined.clone().unwrap_or_else(|| "none".into())),
+                    }),
+                    run: held.as_ref().map(|pass| pass.run.clone()),
+                    held: held.map(|pass| pass.key.to_string()),
+                    runs: seen.runs,
+                    failed: seen.failed,
+                    newest_failed: seen.newest_failed.is_some(),
+                    signed_by: required.signed_by.clone(),
+                    unread,
+                }
+            });
+            RequirementLink {
+                name: format!("{} {}/{}", required.kind, required.system, required.name),
+                met: required.met,
+                pass,
+                said: required.evidence.or(required.why),
+            }
+        })
+        .collect();
+
+    let channel = match &admission.channel_keys {
+        None => None,
+        Some(keys) => Some(match channel::named(&options.flake, &options.target, &commit, keys)? {
+            Some(named) => ChannelLink {
+                names: named.names,
+                signed: named.signed,
+                at: Some(named.at),
+            },
+            None => ChannelLink {
+                names: String::new(),
+                signed: false,
+                at: None,
+            },
+        }),
+    };
+    Ok(Chain {
+        target: options.target.clone(),
+        commit,
+        admission: name.to_string(),
+        admitted: admission.admitted,
+        admission_target: admission.target,
+        admission_commit: admission.commit,
+        requirements,
+        require_confined: admission.require_confined,
+        channel,
+    })
+}
+
+/// The chain as a term of `proofs/evidence.lean`, with what this provable judged of it as a
+/// statement Lean decides: a file that checks only if Lean's `Chain.complete` says of these
+/// records what [`complete`] said. `name` is the definition's name.
+pub fn lean_term(chain: &Chain, name: &str) -> String {
+    let text = |text: &str| {
+        let mut quoted = String::from("\"");
+        for character in text.chars() {
+            match character {
+                '"' => quoted.push_str("\\\""),
+                '\\' => quoted.push_str("\\\\"),
+                '\n' => quoted.push_str("\\n"),
+                other => quoted.push(other),
+            }
+        }
+        quoted.push('"');
+        quoted
+    };
+    let option = |value: &Option<String>| match value {
+        Some(value) => format!("some {}", text(value)),
+        None => "none".into(),
+    };
+    let mut out = format!(
+        "def {name} : Chain := {{\n  target := {}\n  commit := {}\n  admitted := {}\n  admission_target := {}\n  \
+         admission_commit := {}\n  requirements := [",
+        text(&chain.target),
+        text(&chain.commit),
+        chain.admitted,
+        text(&chain.admission_target),
+        text(&chain.admission_commit)
+    );
+    for (index, requirement) in chain.requirements.iter().enumerate() {
+        let pass = match &requirement.pass {
+            None => "none".to_owned(),
+            Some(pass) => format!(
+                "some {{ named := {}, held := {}, confined := {}, runs := {}, failed := {}, newest_failed := {}, \
+                 signed_by := {} }}",
+                text(&pass.named),
+                option(&pass.held),
+                match pass.confined.as_deref() {
+                    None => "none",
+                    Some("provable") => "some .provable",
+                    Some("inherited") => "some .inherited",
+                    Some(_) => "some .nothing",
+                },
+                pass.runs,
+                pass.failed,
+                pass.newest_failed,
+                option(&pass.signed_by)
+            ),
+        };
+        out.push_str(&format!(
+            "{}\n    {{ name := {}, met := {}, pass := {pass} }}",
+            if index == 0 { "" } else { "," },
+            text(&requirement.name),
+            requirement.met
+        ));
+    }
+    out.push_str(&format!(
+        "]\n  require_confined := {}\n  channel := {} }}\n\nexample : {name}.complete = {} := by decide\n",
+        chain.require_confined,
+        match &chain.channel {
+            None => "none".to_owned(),
+            Some(channel) => format!("some ({}, {})", text(&channel.names), channel.signed),
+        },
+        complete(chain)
+    ));
+    out
+}
+
+/// A Lean file of one gathered chain: see [`lean_term`]. It imports the model, so it is
+/// checked with `proofs/evidence.lean` compiled where Lean looks.
+pub fn lean(chain: &Chain) -> String {
+    format!(
+        "/-\nThe records behind {} at {}, as provable evidence gathered them from\n{}.\nLean decides whether the \
+         chain is complete, by the definition the theorems of evidence.lean are about.\n-/\nimport evidence\nopen \
+         Provable\n\n{}",
+        chain.target,
+        chain.commit,
+        chain.admission,
+        lean_term(chain, "gathered")
+    )
+}

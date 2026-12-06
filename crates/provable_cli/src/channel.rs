@@ -489,6 +489,105 @@ pub fn current(flake: &Path, target: &str) -> Result<Option<(String, Channel)>, 
     Ok(Some((at, channel)))
 }
 
+/// What a target's channel says of one commit, read from the repository holding `flake`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Named {
+    /// The commit the channel's record names: `commit` itself where a move of the channel
+    /// named it, else what the channel names now.
+    pub names: String,
+    /// The channel's own commit that holds that record.
+    pub at: String,
+    /// Whether that commit is signed by one of `keys`, and co-signed by one when any of them
+    /// is a co-signing key.
+    pub signed: bool,
+}
+
+/// The move of `target`'s channel that named `commit`, wherever in the channel's history it
+/// is, and whether the keys pinned for the channel signed it; where no move named it, what
+/// the channel names now. `None` when the channel has never been published here. With no
+/// key pinned nothing is signed by a pinned key.
+pub fn named(flake: &Path, target: &str, commit: &str, keys: &[String]) -> Result<Option<Named>, String> {
+    let Some((tip, now)) = current(flake, target)? else {
+        return Ok(None);
+    };
+    // A move's message names its commit; its record is what is believed.
+    let said = format!("{target} at {commit}");
+    let moves = git(
+        flake,
+        &[
+            "log",
+            "--format=%H",
+            "--fixed-strings",
+            "--grep",
+            &said,
+            &reference(target),
+        ],
+        None,
+    )?;
+    let moved = moves.lines().find(|at| {
+        git(flake, &["show", &format!("{at}:channel.json")], None)
+            .ok()
+            .and_then(|record| Channel::decode(record.as_bytes()).ok())
+            .is_some_and(|channel| channel.commit == commit)
+    });
+    let Some(at) = moved else {
+        return Ok(Some(Named {
+            names: now.commit,
+            at: tip,
+            signed: false,
+        }));
+    };
+    let pinned: Vec<String> = keys.iter().filter(|key| !cosigns(key)).cloned().collect();
+    let signed = !pinned.is_empty() && signed_by(flake, at, &pinned)?;
+    // The second signature, where a pinned key asks for one: by a pinned key, over this
+    // commit's record and flake.
+    let cosigned = if keys.iter().any(|key| cosigns(key)) {
+        match cosignature(flake, at) {
+            Some(held)
+                if keys
+                    .iter()
+                    .any(|key| bare(key) == format!("{} {}", held.algorithm, held.public)) =>
+            {
+                // Byte for byte: the signature is over what the files hash to.
+                let held_at = |file: &str| -> Result<Vec<u8>, String> {
+                    let output = Command::new("git")
+                        .arg("-C")
+                        .arg(flake)
+                        .args(["show", &format!("{at}:{file}")])
+                        .output()
+                        .map_err(|e| format!("git show {at}:{file}: {e}"))?;
+                    match output.status.success() {
+                        true => Ok(output.stdout),
+                        false => Err(format!(
+                            "git show {at}:{file}: {}",
+                            String::from_utf8_lossy(&output.stderr).trim()
+                        )),
+                    }
+                };
+                let message = cosigned(target, held.moves, &held_at("channel.json")?, &held_at("flake.nix")?);
+                crate::shared::verifies(&held.public, &message, &held.signature)?
+            }
+            _ => false,
+        }
+    } else {
+        true
+    };
+    Ok(Some(Named {
+        names: commit.to_owned(),
+        at: at.to_owned(),
+        signed: signed && cosigned,
+    }))
+}
+
+/// The commit `revision` names in the repository holding `flake`.
+pub fn commit_of(flake: &Path, revision: &str) -> Result<String, String> {
+    git(
+        flake,
+        &["rev-parse", "--verify", &format!("{revision}^{{commit}}")],
+        None,
+    )
+}
+
 /// The root folder of a target's channel in a repository: one for all its checkouts.
 pub fn root(cache: &Path, repository: &str, target: &str) -> PathBuf {
     cache

@@ -546,7 +546,7 @@ limit of assumption (B) for what is built, measured.
 
 ### What the decisions are stated to do
 
-Three decisions and one protocol are stated in Lean beside reuse, each as a function of what it is given,
+Three decisions, one protocol and one reading of records are stated in Lean beside reuse, each as a function of what it is given,
 and the `proofs` check holds every file to each commit (`proofs/prove.sh` fails on a Lean
 file it does not name). Each has a function in the code that reads nothing and is tested
 against the same cases; a change to one is a change to the other.
@@ -557,15 +557,31 @@ against the same cases; a change to one is a change to the other.
 | [channel.lean](../proofs/channel.lean) | A good offer is taken when what is named is an ancestor of it; otherwise what is named stays. Good is "admitted" for the gate that moves a channel and "signed by a pinned key" for a follower. | Whatever is offered, in any order, by whoever can write the ref: what is named never goes back, and was offered good. A follower that starts with nothing follows only admitted commits, if the pinned key signs only those. |
 | [hold.lean](../proofs/hold.lean) | A token releases a hold when it is live, not revoked, for this deployment, within its kind's limit, signed by a pinned key, and of this id and path (an approval) or of the scope the command judged the plan within, confirmed (a blessing) (`hold::judged`, then the signature). | A release is by a pinned key. A deployment that pins none is never released. An approval is of one id and path. A blessing needs the command's word and a confirmation. A revocation voids everything issued up to its second. Nothing releases past its kind's limit, whatever expiry was signed. |
 | [service.lean](../proofs/service.lean) | Who may change a running service: one holder at a time; whoever holds it stops it through its agent, works while nothing runs, and starts it through its agent. No code follows it yet but the restart itself (`provable service`): it is the protocol a deployment and a check that borrows a service are to follow. | A borrowed service always comes back as it was, however the check ended. A deployment replaces the copy only while nothing runs, and wherever it stops leaves the service stopped or running one whole version, the last that qualified when it is not healthy. At most one instance, as long as only the agent starts it; and what breaks when something else does. The registration stays at the place, and a copy elsewhere that asks the system about it takes it. |
+| [evidence.lean](../proofs/evidence.lean) | The records behind an admitted commit, read together afterwards: a chain is complete when the admission is of this target and commit and admitted it, every requirement is met, each pass read here is under the key the admission names, did not fail the last time it ran again and was confined as the target asks, each pass not read here was taken signed by a pinned key, and the channel's move named the commit signed by a pinned key (`evidence::complete`, over the chain `provable evidence` gathers). | A complete chain is of one commit. Every pass it read holds under the named key and did not last fail. Where the target asks, each was made under provable's own confinement. What this machine did not read was signed. The channel names the commit the chain is of. One pass whose newest run failed breaks the chain, whatever else it holds. |
+
+Facts the system makes reach these statements in one place so far. `provable evidence
+--lean FILE` writes the chain it gathered from a machine's records as a term of
+`evidence.lean`, with what the code judged of it as a statement Lean decides: the file
+checks only if the Lean definition, the one the theorems are about, says of those records
+what the code said. So for a real admission the theorems apply to the records themselves,
+not to a model someone wrote of them, and the code's judgement and Lean's are compared on
+that chain and not only on a test's. The test of `evidence` does the same for each way a
+link holds or fails. What is observed and not only recorded is in the chain too: how often
+each pass ran again and how that ended, so a complete chain rests on passes that held when
+tried, where that was tried.
 
 What these are not. Each is a model: the proofs are of the Lean functions, and the code
 agrees with them as far as its tests show and its reviewers read. They assume what they
 say they assume (Git's ancestry is reflexive and transitive, a signature check is sound,
 a key signs only what its holder means, a pass was recorded only after its command
 passed), and none says the code finds its evidence truly: that the key computed is the
-commit's, that the cache's signature was checked. Not built: a second decision, compiled
-from the Lean and run on the same records as the code's, which would turn "agrees as far
-as tests show" into a comparison on every judgement.
+commit's, that the cache's signature was checked. Not built, but for
+`evidence`: a second decision, compiled from the Lean and run on the same records as the
+code's, which would turn "agrees as far as tests show" into a comparison on every
+judgement. A chain says its records are all there and agree, and which were read and which
+taken signed: not that a record is true of the world, and nothing of a build beyond the
+admission's word that the cache held it signed. It is read on the machine that gated; the
+rechecks it counts are that machine's, since observations are not shared between machines.
 
 ### Stopping a check
 

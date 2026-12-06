@@ -55,6 +55,9 @@
           ./Cargo.toml
           ./nix
           ./templates
+          # The model `provable evidence` reads by: its test has Lean judge the chains it
+          # writes.
+          ./proofs/evidence.lean
         ];
       };
     in

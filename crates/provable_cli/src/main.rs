@@ -11,6 +11,7 @@
 //! provable build [--flake DIR] [--state DIR] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [ENTRY ...]
 //! provable gate [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--rev COMMIT] [--no-channel] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--wait SECONDS] [--hint HOST:PORT ...] TARGET
 //! provable admit [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--cache-budget SIZE] [--cache-slot-limit SIZE] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--wait SECONDS] [--hint HOST:PORT ...] [--then-recheck] TARGET
+//! provable evidence [--flake DIR] [--state DIR] [--rev COMMIT] [--lean FILE] TARGET
 //! provable deploy want NAME [--repository DIR] --target TARGET --commit COMMIT --path PATH --command PROGRAM [--verify PROGRAM] [--qualified-authority NAME] [--routes FILE] [--qualified-remote REMOTE] [--approved-by KEY ...] [--approve-authority NAME] [--service NAME] [--log FILE] [--timeout SECONDS] [--retry-interval SECONDS]
 //! provable deploy run NAME [--force] [--agent]
 //! provable deploy approve NAME --id ID [--for SECONDS] [--authority NAME] [--routes FILE]
@@ -42,7 +43,8 @@
 //! `check` does, for its entries. `gate` exits 0 when the commit is admitted, 1 when it is
 //! refused, 2 when it could not be judged. `admit` exits 0 when the commit is admitted, 1 when
 //! a check, a build or the gate did not let it be, 2 when it could not be tried, 130 when it
-//! was interrupted. `deploy run` exits 0 when the wanted path is
+//! was interrupted. `evidence` exits 0 when the chain behind the commit is complete, 1 when a
+//! link of it does not hold, 2 when it could not be gathered. `deploy run` exits 0 when the wanted path is
 //! deployed (or nothing is wanted), 1 when not yet, held or failed (with `--agent`, always 0);
 //! `deploy approve`, `bless`, `confirm` and `revoke` exit 0 when their record was written;
 //! `deploy qualify` exits 0 when the verify command says the deployed path qualifies, 1 when
@@ -124,6 +126,7 @@ const USAGE: &str = "usage: provable check [--flake DIR] [--state DIR] [--cache 
        provable build [--flake DIR] [--state DIR] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [ENTRY ...]
        provable gate [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--rev COMMIT] [--no-channel] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--wait SECONDS] [--hint HOST:PORT ...] TARGET
        provable admit [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--cache-budget SIZE] [--cache-slot-limit SIZE] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--wait SECONDS] [--hint HOST:PORT ...] [--then-recheck] TARGET
+       provable evidence [--flake DIR] [--state DIR] [--rev COMMIT] [--lean FILE] TARGET
        provable deploy want NAME [--repository DIR] --target TARGET --commit COMMIT --path PATH --command PROGRAM [--verify PROGRAM] [--qualified-authority NAME] [--routes FILE] [--qualified-remote REMOTE] [--approved-by KEY ...] [--approve-authority NAME] [--service NAME] [--log FILE] [--timeout SECONDS] [--retry-interval SECONDS]
        provable deploy run NAME [--force] [--agent]
        provable deploy approve NAME --id ID [--for SECONDS] [--authority NAME] [--routes FILE]
@@ -182,6 +185,9 @@ enum Request {
     Recheck(Options, std::time::Duration),
     Build(BuildOptions),
     Gate(GateOptions),
+    /// The records behind a commit, read together; and a file to write the chain to as a
+    /// Lean term.
+    Evidence(provable_cli::evidence::Options, Option<PathBuf>),
     Admit(AdmitOptions, bool),
     Run(RunOptions),
     /// The checks whose generated files to write into the working tree; all when empty.
@@ -665,6 +671,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
                     | "build"
                     | "gate"
                     | "admit"
+                    | "evidence"
                     | "run"
                     | "update"
                     | "shell-env"
@@ -793,6 +800,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
     };
     let (mut flake, mut state, mut words, mut rest) = (PathBuf::from("."), None, vec![], vec![]);
     let (mut cache_root, mut budget, mut rev) = (None, None, None);
+    let mut lean: Option<PathBuf> = None;
     let mut wait = std::time::Duration::ZERO;
     let mut hints: Vec<String> = vec![];
     let (mut format, mut within, mut deferred) = (None, vec![], false);
@@ -810,7 +818,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
             "--state"
                 if matches!(
                     command.as_str(),
-                    "check" | "recheck" | "build" | "gate" | "admit" | "run" | "update"
+                    "check" | "recheck" | "build" | "gate" | "admit" | "evidence" | "run" | "update"
                 ) =>
             {
                 state = Some(PathBuf::from(args.next().ok_or("--state needs a directory")?))
@@ -825,7 +833,10 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
                 given_routes.push(args.next().ok_or("--authority needs NAME=FILE")?)
             }
             "--no-channel" if command == "gate" => publish = false,
-            "--rev" if command == "gate" => rev = Some(args.next().ok_or("--rev needs a commit")?),
+            "--rev" if command == "gate" || command == "evidence" => {
+                rev = Some(args.next().ok_or("--rev needs a commit")?)
+            }
+            "--lean" if command == "evidence" => lean = Some(PathBuf::from(args.next().ok_or("--lean needs a file")?)),
             "--hint" if matches!(command.as_str(), "gate" | "admit") => {
                 hints.push(args.next().ok_or("--hint needs HOST:PORT")?)
             }
@@ -985,6 +996,18 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
                 hints,
             })),
             Err(_) => Err(format!("provable gate takes one target\n{USAGE}")),
+        },
+        "evidence" => match <[String; 1]>::try_from(words) {
+            Ok([target]) => Ok(Request::Evidence(
+                provable_cli::evidence::Options {
+                    state: state.unwrap_or_else(|| flake.join(".provable")),
+                    flake,
+                    target,
+                    commit: rev,
+                },
+                lean,
+            )),
+            Err(_) => Err(format!("provable evidence takes one target\n{USAGE}")),
         },
         "admit" => match <[String; 1]>::try_from(words) {
             Ok([target]) => Ok(Request::Admit(
@@ -1187,6 +1210,90 @@ fn recheck_behind(options: &Options, ran: std::time::Duration) {
         ),
         Err(why) => eprintln!("provable: {why}"),
     }
+}
+
+/// The chain behind a commit, link by link; its exit status.
+fn say_evidence(chain: &provable_cli::evidence::Chain) -> ExitCode {
+    use provable_cli::evidence::{complete, gaps};
+    let start = |key: &str| key.chars().take(12).collect::<String>();
+    let whole = complete(chain);
+    println!(
+        "provable evidence: {} at {}: {}",
+        chain.target,
+        chain.commit,
+        if whole { "complete" } else { "not complete" }
+    );
+    println!(
+        "  {}: {}{}",
+        chain.admission,
+        if chain.admitted { "admitted" } else { "refused" },
+        if chain.require_confined {
+            "; the target takes only passes made under provable's own confinement"
+        } else {
+            ""
+        }
+    );
+    for requirement in &chain.requirements {
+        let stands = match &requirement.pass {
+            None => requirement.said.clone().unwrap_or_default(),
+            Some(pass) => {
+                let again = match (pass.runs, pass.failed) {
+                    (0, _) => "never run again".to_owned(),
+                    (runs, 0) => format!("ran again {runs} times and passed each"),
+                    (runs, failed) if pass.newest_failed => {
+                        format!("ran again {runs} times, {failed} failed, the newest among them")
+                    }
+                    (runs, failed) => format!("ran again {runs} times, {failed} failed, the newest passed"),
+                };
+                match (&pass.held, &pass.signed_by) {
+                    (Some(_), _) => format!(
+                        "pass {} (run {}) read here, {}; {again}",
+                        start(&pass.named),
+                        pass.run.as_deref().unwrap_or_default(),
+                        match pass.confined.as_deref() {
+                            Some("provable") => "made under provable's confinement",
+                            Some("inherited") => "made inside a sandbox around provable",
+                            Some(_) => "made where nothing confined it",
+                            None => "a host check's",
+                        }
+                    ),
+                    (None, Some(signer)) => format!(
+                        "pass {} not read here: made on another machine, taken signed by {}",
+                        start(&pass.named),
+                        provable_cli::shared::short(signer)
+                    ),
+                    (None, None) => format!("pass {} is not among this machine's records", start(&pass.named)),
+                }
+            }
+        };
+        println!(
+            "  {}: {}; {stands}",
+            requirement.name,
+            if requirement.met { "met" } else { "not met" }
+        );
+    }
+    if let Some(channel) = &chain.channel {
+        let reference = provable_cli::channel::reference(&chain.target);
+        match &channel.at {
+            Some(at) if channel.names == chain.commit => println!(
+                "  {reference}: named this commit at {at}, {}",
+                if channel.signed {
+                    "signed by a key the target pins"
+                } else {
+                    "not signed by a key the target pins"
+                }
+            ),
+            Some(at) => println!(
+                "  {reference}: at {at} it names {}, and no move of it named this commit",
+                channel.names
+            ),
+            None => println!("  {reference}: never published in this repository"),
+        }
+    }
+    for gap in gaps(chain) {
+        println!("  does not hold: {gap}");
+    }
+    if whole { ExitCode::SUCCESS } else { ExitCode::from(1) }
 }
 
 /// The gate's answer, said; its exit status.
@@ -1656,6 +1763,21 @@ fn main() -> ExitCode {
             Ok(built) => say_built(&built, &options.state),
             Err(message) => {
                 eprintln!("provable build: {message}");
+                ExitCode::from(2)
+            }
+        },
+        Request::Evidence(options, lean) => match provable_cli::evidence::gather(&options) {
+            Ok(chain) => {
+                if let Some(file) = &lean
+                    && let Err(error) = std::fs::write(file, provable_cli::evidence::lean(&chain))
+                {
+                    eprintln!("provable evidence: {}: {error}", file.display());
+                    return ExitCode::from(2);
+                }
+                say_evidence(&chain)
+            }
+            Err(message) => {
+                eprintln!("provable evidence: {message}");
                 ExitCode::from(2)
             }
         },
