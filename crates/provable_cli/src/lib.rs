@@ -20,6 +20,7 @@ pub mod objects;
 pub mod recheck;
 pub mod roots;
 pub mod run;
+pub mod sample;
 pub mod scratch;
 pub mod service;
 pub mod shared;

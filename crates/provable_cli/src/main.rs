@@ -127,6 +127,7 @@ const USAGE: &str = "usage: provable check [--flake DIR] [--state DIR] [--cache 
        provable gate [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--rev COMMIT] [--no-channel] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--wait SECONDS] [--hint HOST:PORT ...] TARGET
        provable admit [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--cache-budget SIZE] [--cache-slot-limit SIZE] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--wait SECONDS] [--hint HOST:PORT ...] [--then-recheck] TARGET
        provable evidence [--flake DIR] [--state DIR] [--rev COMMIT] [--lean FILE] TARGET
+       provable sample [--flake DIR] [--state DIR] [--run RUN] [--kind KIND] [--after N] [--lines N] [--wait SECONDS] CHECK
        provable deploy want NAME [--repository DIR] --target TARGET --commit COMMIT --path PATH --command PROGRAM [--verify PROGRAM] [--qualified-authority NAME] [--routes FILE] [--qualified-remote REMOTE] [--approved-by KEY ...] [--approve-authority NAME] [--service NAME] [--log FILE] [--timeout SECONDS] [--retry-interval SECONDS]
        provable deploy run NAME [--force] [--agent]
        provable deploy approve NAME --id ID [--for SECONDS] [--authority NAME] [--routes FILE]
@@ -216,6 +217,8 @@ enum Request {
         command: Vec<String>,
     },
     Deploy(DeployRequest),
+    /// Read a check's step, while it runs or after, aimed by a selector.
+    Sample(provable_cli::sample::Asked),
     /// Tell machines to look.
     HintSend(Vec<String>),
     /// Run a command each time this machine is told to look.
@@ -764,6 +767,44 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
                 }
             };
             return Ok(Request::Service(ServiceAsked { request, holding }));
+        }
+        Some(c) if c == "sample" => {
+            let wrong = |what: &str| format!("provable sample: {what}\n{USAGE}");
+            let (mut flake, mut state, mut run, mut check) = (PathBuf::from("."), None, None, None);
+            let mut selector = provable_cli::sample::Selector {
+                kind: None,
+                after: 0,
+                lines: 20,
+                wait: None,
+            };
+            while let Some(arg) = args.next() {
+                let mut value = |what: &str| args.next().ok_or_else(|| wrong(&format!("{arg} needs {what}")));
+                let number = |given: String, option: &str| {
+                    given
+                        .parse::<u64>()
+                        .map_err(|_| wrong(&format!("{option} takes a number, not {given:?}")))
+                };
+                match arg.as_str() {
+                    "--flake" => flake = PathBuf::from(value("a directory")?),
+                    "--state" => state = Some(PathBuf::from(value("a directory")?)),
+                    "--run" => run = Some(value("a run")?),
+                    "--kind" => selector.kind = Some(value("an event kind")?),
+                    "--after" => selector.after = number(value("a number of events")?, "--after")? as usize,
+                    "--lines" => selector.lines = number(value("a number of lines")?, "--lines")? as usize,
+                    "--wait" => selector.wait = Some(number(value("a number of seconds")?, "--wait")?),
+                    "-h" | "--help" => return Err(USAGE.into()),
+                    other if other.starts_with('-') => return Err(wrong(&format!("unexpected {other:?}"))),
+                    other if check.is_none() => check = Some(other.to_owned()),
+                    other => return Err(wrong(&format!("one check, not also {other:?}"))),
+                }
+            }
+            let check = check.ok_or_else(|| wrong("it needs a check"))?;
+            return Ok(Request::Sample(provable_cli::sample::Asked {
+                state: state.unwrap_or_else(|| flake.join(".provable")),
+                check,
+                run,
+                selector,
+            }));
         }
         Some(c) if c == "hint" => {
             let wrong = || {
@@ -1470,6 +1511,16 @@ fn main() -> ExitCode {
     };
     match request {
         Request::Deploy(request) => deploy_main(request),
+        Request::Sample(asked) => match provable_cli::sample::sample(&asked) {
+            Ok(found) => {
+                println!("{}", serde_json::to_string_pretty(&found).expect("JSON"));
+                ExitCode::SUCCESS
+            }
+            Err(why) => {
+                eprintln!("provable sample: {why}");
+                ExitCode::FAILURE
+            }
+        },
         Request::HintSend(to) => {
             let mut reached = true;
             for (machine, told) in provable_cli::hint::send(&to) {

@@ -302,6 +302,35 @@ again from the passes there are, runs nothing, and writes one that can.
 Exit status: 0 when the chain is complete, 1 when a link does not hold, 2 when it could not
 be gathered (no admission of the commit, not a Git repository).
 
+### `provable sample [--flake DIR] [--state DIR] [--run RUN] [--kind KIND] [--after N] [--lines N] [--wait SECONDS] CHECK`
+
+Reads a check's step, while it runs or after it ends, and prints what it found as JSON. It
+changes nothing it reads; it records itself (`<state>/samples/…`, below). See
+docs/design.md, Sampling a run, and when to look.
+
+A step's command says a change of state as an *event*: a line of its own output that starts
+`provable-event: ` and continues with a JSON object, whose `kind` names what changed
+(`provable-event: {"kind": "state", "state": "Replicating", "progress": 99}`). The line goes
+to the step's log like any other; nothing else is needed. A line with the prefix whose rest
+is not a JSON object is an event that could not be read: it is returned, with the line, as
+`unreadable`.
+
+- `--run RUN`: the run to read; without it, the newest run with a log for the check.
+- `--kind KIND`: only events whose `kind` is this (events that could not be read are always
+  returned).
+- `--after N`: only events after the N-th, so a reader asks only for what is new to it.
+  Default 0.
+- `--lines N`: how many of the log's last lines to print (`tail`). Default 20.
+- `--wait SECONDS`: wait for an event the selector chooses, or for the step's end, and return
+  at the first; at most this long. Without it, the sample returns at once.
+
+It prints `run`, `check`, `running` (true while the step has no record of its end), `state`
+(the step record's), `woke` (`now`, `event`, `end` or `time`), `waited_ms`, `log`,
+`log_bytes`, `log_events` (all events so far), `events` (each chosen: `index`, its place
+among the log's events from 1; `byte`, where its line starts; and `event`, or `unreadable`),
+`tail` and `record`, the sample record it wrote. Exit 0 when it read the step, 1 when there
+is none to read.
+
 ### `provable deploy want|run|qualify|status|wait|back|approve|bless|confirm|revoke NAME …`
 
 A machine's deployments of what followed channels offer: the first, machine-local slice of
@@ -624,6 +653,7 @@ not starting with `.`:
 | Path | Written by | Meaning |
 |---|---|---|
 | `<state>/verdicts/<key>.json` | `check` | A pass, created once under its key (`provable.pass.v10`): its key's fields (`provable.key.v9`), how the run that made it was confined (`confined`, `network`, as the step's `output.confined` and `output.network`), its run and step record, its inputs' manifest, its outputs if it declares any (their store path and their manifest), the commit it ran from and whether the tree differed from it, and the provable executable that ran it. |
+| `<state>/samples/<run>/<check>/<at>-<pid>-<n>.json` | `sample` | One read of a step (`provable.sample.v1`): the `run` and `check`, when it read (`at`), the `selector` (`kind`, `after`, `lines`, `wait`), how far it read (`log_bytes`, `log_events`), the places of the events it returned (`returned`), the step's state from its record if it had ended (`step_state`), why it returned (`woke`: `now`, `event`, `end` or `time`) and `waited_ms`. It holds positions and counts, not what was returned: the log is the source, so a sample can be replayed from it and judged against it. |
 | `<state>/rechecks/<key>/<run>.json` | `check --recheck`, and `check` of a pass whose newest run failed | One observation of a pass (`provable.recheck.v1`): the `key`, the `check`, the run that made the pass (`pass_run`), the `run` that ran it again with its `state`, `agreed`, false when the command failed, and for a check with outputs that passed again `outputs_agreed`, false when it made outputs that are not the pass's (which are kept; the step names what it made under `output.outputs.made_again`). A run that was interrupted, timed out or could not start records none. The step says the same in `output.recheck`, and why it ran in `output.reuse` (`outcome`: `recheck`, or `contradicted` with the run that contradicted it, `by`). The gate reads these: a check whose newest run under its key failed is not met, and one that failed and has passed since is met, with the counts in its evidence. They are this machine's own and are not shared. |
 | `<state>/remade/<key>/<run>.json` | `check` | Outputs made under a key whose pass names others that the store no longer has, or that the check replaces every run (`provable.remade.v1`): `key`, `run`, `at` and the `outputs` (`path`, `manifest`). The newest stands for the pass's outputs wherever the pass is read. The step that wrote it names it in `output.outputs.remade` (`record`, and the `earlier` path). |
 | `<state>/manifests/<sha256>.json` | `check` | The manifest of a pass's inputs, or of its outputs (`provable.manifest.v1`): each path, and for a file its SHA-256 and executable bit, for a link its target. Named by the hash of its record, so passes of the same tree share one. |
