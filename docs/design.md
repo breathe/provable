@@ -1380,6 +1380,27 @@ machine follows it, where before it was run on one kind and found wrong on the o
 Not built: a shared pass's outputs fetched to a machine that offers them on a channel;
 and passes shared by anything but a gate.
 
+### One command to land a commit
+
+Taking a commit to its target was `provable admit` with things around it that only the
+person or agent typing knew: fetch the channel's ref first, set three variables, pass the
+wait, push the branch after, and cut the output down with another program. Each was a
+place to get it wrong, and one was got wrong: output piped through a filter gave the
+filter's exit status to what came next, and a failed check was walked past. What was
+around the command is now in it or declared:
+
+- **The channel is caught up by the gate.** Before it publishes, the gate takes what the
+  channel's remote names when that is ahead of this checkout's ref.
+- **The wait and the recheck are the target's** (`wait`, `recheckAfter`).
+- **Where the commit lands is the target's** (`land`): once the channel names the commit,
+  the gate pushes it to the branch, so the branch follows the channel and never leads it.
+- **What the machine knows of itself is in one file** (`provable/machine.json`), for every
+  shell, service and agent on it, where it was three variables each had to set.
+- **`--brief`** says only what needs attention, so nothing is piped.
+
+So landing a commit is `provable admit TARGET`, and its exit status is the whole answer.
+Not built: chains a project declares for itself beyond check, build, gate and land.
+
 ### Nix builders and runners
 
 Two different things run work elsewhere, and provable keeps them apart.

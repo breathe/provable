@@ -113,6 +113,11 @@ pub struct GateReport {
     /// What sharing this machine's own passes did, or why they were not shared, when the
     /// target names keys for shared passes.
     pub shared: Option<Result<Sharing, String>>,
+    /// Whether the target asks for a recheck behind an admit (`recheckAfter`).
+    pub recheck_after: bool,
+    /// What landing the commit did, when the target says where an admitted commit lands and
+    /// its channel, if it has one, was published: the ref it was pushed to, or why not.
+    pub landed: Option<Result<String, String>>,
 }
 
 /// A wait for the builds of a system this machine is not.
@@ -126,6 +131,11 @@ pub struct Waited {
     pub held: bool,
     /// Whether the wait was for that system's passes, shared, and not for its builds.
     pub passes: bool,
+}
+
+/// The wait a gate was told on its command line; none when it was told none.
+fn wait_told(options: &GateOptions) -> Option<std::time::Duration> {
+    (!options.wait.is_zero()).then_some(options.wait)
 }
 
 pub fn gate(nix: &dyn Nix, options: &GateOptions) -> Result<GateReport, String> {
@@ -164,6 +174,11 @@ pub fn gate(nix: &dyn Nix, options: &GateOptions) -> Result<GateReport, String> 
         }
     };
     segment("target", &options.target)?;
+    // How long to wait for another system's part: as told, else as the target declares.
+    let wait = match wait_told(options) {
+        Some(told) => told,
+        None => std::time::Duration::from_secs(target.wait.unwrap_or(0)),
+    };
     segment("commit", &commit)?;
 
     fs::create_dir_all(&options.state).map_err(|e| format!("{}: {e}", options.state.display()))?;
@@ -384,7 +399,7 @@ pub fn gate(nix: &dyn Nix, options: &GateOptions) -> Result<GateReport, String> 
         systems
     };
     let lacked = lacking(&checked);
-    if !options.wait.is_zero() && !lacked.is_empty() && place.is_some() {
+    if !wait.is_zero() && !lacked.is_empty() && place.is_some() {
         let asked = signers(options, target)
             .and_then(|signers| want(&options.flake, &options.target, &commit, &signers.publication(target)));
         if asked.is_ok() {
@@ -400,10 +415,10 @@ pub fn gate(nix: &dyn Nix, options: &GateOptions) -> Result<GateReport, String> 
                 ),
                 Err(why) => format!("no machine was asked ({why})"),
             },
-            options.wait.as_secs()
+            wait.as_secs()
         );
-        while waits_began.elapsed() < options.wait && !lacking(&checked).is_empty() {
-            std::thread::sleep(options.wait_poll.min(options.wait));
+        while waits_began.elapsed() < wait && !lacking(&checked).is_empty() {
+            std::thread::sleep(options.wait_poll.min(wait));
             (checked, passed) = judge_checks()?;
         }
         let still = lacking(&checked);
@@ -455,7 +470,7 @@ pub fn gate(nix: &dyn Nix, options: &GateOptions) -> Result<GateReport, String> 
         // and what is waited for is the output paths this evaluation names, so no build
         // of another commit ends the wait.
         let mut waiting = None;
-        if *system != local_system && !options.wait.is_zero() {
+        if *system != local_system && !wait.is_zero() {
             let needed: Vec<String> = builds
                 .entries
                 .iter()
@@ -485,13 +500,13 @@ pub fn gate(nix: &dyn Nix, options: &GateOptions) -> Result<GateReport, String> 
                         ),
                         Err(why) => format!("no machine was asked ({why})"),
                     },
-                    options.wait.as_secs()
+                    wait.as_secs()
                 );
                 let began = std::time::Instant::now();
                 let mut held = false;
                 // One wait's length for the whole gate: what waiting for passes used is gone.
-                while waits_began.elapsed() < options.wait {
-                    std::thread::sleep(options.wait_poll.min(options.wait));
+                while waits_began.elapsed() < wait {
+                    std::thread::sleep(options.wait_poll.min(wait));
                     if !lacks() {
                         held = true;
                         break;
@@ -780,7 +795,20 @@ pub fn gate(nix: &dyn Nix, options: &GateOptions) -> Result<GateReport, String> 
             share(&store, place, writes.as_ref(), &signer, &own)
         })),
     };
+    // An admitted commit lands where the target says, once its channel names it: the branch
+    // follows the channel and never leads it.
+    let landed = match (&target.land, admitted && options.publish, &channel) {
+        (Some(land), true, None | Some(Ok(_))) => Some(crate::channel::land(
+            &options.flake,
+            &land.remote,
+            &commit,
+            &land.branch,
+        )),
+        _ => None,
+    };
     Ok(GateReport {
+        recheck_after: target.recheck_after,
+        landed,
         taken: records.takes(),
         shared,
         admission,

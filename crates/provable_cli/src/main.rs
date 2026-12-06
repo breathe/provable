@@ -1,16 +1,16 @@
 //! `provable`: the command.
 //!
 //! ```text
-//! provable check [--flake DIR] [--state DIR] [--cache DIR] [--cache-budget SIZE] [--cache-slot-limit SIZE] [--recheck] [--then-recheck] [--target TARGET | CHECK ...]
-//! provable recheck [--flake DIR] [--state DIR] [--cache DIR] [--budget SECONDS]
+//! provable check [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--cache-budget SIZE] [--cache-slot-limit SIZE] [--recheck] [--then-recheck] [--target TARGET | CHECK ...]
+//! provable recheck [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--budget SECONDS]
 //! provable run [--flake DIR] [--state DIR] [--cache DIR] CHECK [-- COMMAND ...]
 //! provable update [--flake DIR] [--state DIR] [--cache DIR] [CHECK ...]
 //! provable shell-env [--flake DIR] [--cache DIR] [--format FORMAT] [--within DIR ...] [--deferred] [SHELL]
 //! provable shell-hook bash|fish|zsh [--cache DIR] DIR ...
 //! provable shell [--flake DIR] [--cache DIR] [SHELL] [-- COMMAND ...]
 //! provable build [--flake DIR] [--state DIR] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [ENTRY ...]
-//! provable gate [--flake DIR] [--state DIR] [--cache DIR] [--rev COMMIT] [--no-channel] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--wait SECONDS] [--hint HOST:PORT ...] TARGET
-//! provable admit [--flake DIR] [--state DIR] [--cache DIR] [--cache-budget SIZE] [--cache-slot-limit SIZE] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--wait SECONDS] [--hint HOST:PORT ...] [--then-recheck] TARGET
+//! provable gate [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--rev COMMIT] [--no-channel] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--wait SECONDS] [--hint HOST:PORT ...] TARGET
+//! provable admit [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--cache-budget SIZE] [--cache-slot-limit SIZE] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--wait SECONDS] [--hint HOST:PORT ...] [--then-recheck] TARGET
 //! provable deploy want NAME [--repository DIR] --target TARGET --commit COMMIT --path PATH --command PROGRAM [--verify PROGRAM] [--qualified-authority NAME] [--routes FILE] [--qualified-remote REMOTE] [--approved-by KEY ...] [--approve-authority NAME] [--log FILE] [--timeout SECONDS] [--retry-interval SECONDS]
 //! provable deploy run NAME [--force] [--agent]
 //! provable deploy approve NAME --id ID [--for SECONDS] [--authority NAME] [--routes FILE]
@@ -68,16 +68,24 @@ const AUTHORITIES_VARIABLE: &str = "PROVABLE_AUTHORITIES";
 const HINTS_VARIABLE: &str = "PROVABLE_HINTS";
 use std::process::ExitCode;
 
-const USAGE: &str = "usage: provable check [--flake DIR] [--state DIR] [--cache DIR] [--cache-budget SIZE] [--cache-slot-limit SIZE] [--recheck] [--then-recheck] [--target TARGET | CHECK ...]
-       provable recheck [--flake DIR] [--state DIR] [--cache DIR] [--budget SECONDS]
+/// Whether only what needs attention is said: what did not pass, what is not met, and the
+/// verdict. Set once, from the command line.
+static BRIEF: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn brief() -> bool {
+    BRIEF.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+const USAGE: &str = "usage: provable check [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--cache-budget SIZE] [--cache-slot-limit SIZE] [--recheck] [--then-recheck] [--target TARGET | CHECK ...]
+       provable recheck [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--budget SECONDS]
        provable run [--flake DIR] [--state DIR] [--cache DIR] CHECK [-- COMMAND ...]
        provable update [--flake DIR] [--state DIR] [--cache DIR] [CHECK ...]
        provable shell-env [--flake DIR] [--cache DIR] [--format FORMAT] [--within DIR ...] [--deferred] [SHELL]
        provable shell-hook bash|fish|zsh [--cache DIR] DIR ...
        provable shell [--flake DIR] [--cache DIR] [SHELL] [-- COMMAND ...]
        provable build [--flake DIR] [--state DIR] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [ENTRY ...]
-       provable gate [--flake DIR] [--state DIR] [--cache DIR] [--rev COMMIT] [--no-channel] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--wait SECONDS] [--hint HOST:PORT ...] TARGET
-       provable admit [--flake DIR] [--state DIR] [--cache DIR] [--cache-budget SIZE] [--cache-slot-limit SIZE] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--wait SECONDS] [--hint HOST:PORT ...] [--then-recheck] TARGET
+       provable gate [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--rev COMMIT] [--no-channel] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--wait SECONDS] [--hint HOST:PORT ...] TARGET
+       provable admit [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--cache-budget SIZE] [--cache-slot-limit SIZE] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--wait SECONDS] [--hint HOST:PORT ...] [--then-recheck] TARGET
        provable deploy want NAME [--repository DIR] --target TARGET --commit COMMIT --path PATH --command PROGRAM [--verify PROGRAM] [--qualified-authority NAME] [--routes FILE] [--qualified-remote REMOTE] [--approved-by KEY ...] [--approve-authority NAME] [--log FILE] [--timeout SECONDS] [--retry-interval SECONDS]
        provable deploy run NAME [--force] [--agent]
        provable deploy approve NAME --id ID [--for SECONDS] [--authority NAME] [--routes FILE]
@@ -294,7 +302,7 @@ fn authority(
     let program = match helper {
         Some(program) => program,
         None => {
-            let named = std::env::var(AUTHORITIES_VARIABLE).unwrap_or_default();
+            let named = provable_cli::machine::told(AUTHORITIES_VARIABLE).unwrap_or_default();
             let routes = if named.starts_with('/') && !named.contains('=') {
                 provable_trust::Routes::read(std::path::Path::new(&named))?
             } else {
@@ -331,7 +339,7 @@ fn authority(
 fn machine_routes(file: Option<PathBuf>) -> Result<provable_trust::Routes, String> {
     let named = match file {
         Some(file) => file.display().to_string(),
-        None => std::env::var(AUTHORITIES_VARIABLE).unwrap_or_default(),
+        None => provable_cli::machine::told(AUTHORITIES_VARIABLE).unwrap_or_default(),
     };
     if named.starts_with('/') && !named.contains('=') {
         provable_trust::Routes::read(std::path::Path::new(&named))
@@ -717,6 +725,9 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
                 within.push(PathBuf::from(args.next().ok_or("--within needs a directory")?))
             }
             "--deferred" if command == "shell-env" => deferred = true,
+            "--brief" if matches!(command.as_str(), "check" | "recheck" | "gate" | "admit") => {
+                BRIEF.store(true, std::sync::atomic::Ordering::Relaxed)
+            }
             "--recheck" if command == "check" => recheck = true,
             "--then-recheck" if command == "check" || command == "admit" => then_recheck = true,
             "--budget" if command == "recheck" => {
@@ -742,11 +753,11 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
     // A machine's binary cache, when no flag names one: a Nix store URL, which may carry the
     // signing key as `secret-key=FILE`.
     if binary_cache.url.is_none() && matches!(command.as_str(), "build" | "gate" | "admit") {
-        binary_cache.url = std::env::var(BINARY_CACHE_VARIABLE).ok().filter(|url| !url.is_empty());
+        binary_cache.url = provable_cli::machine::told(BINARY_CACHE_VARIABLE);
     }
     // How this machine has each authority: the variable's routes, then the flags' over them.
     if matches!(command.as_str(), "build" | "gate" | "admit") {
-        let named = std::env::var(AUTHORITIES_VARIABLE).unwrap_or_default();
+        let named = provable_cli::machine::told(AUTHORITIES_VARIABLE).unwrap_or_default();
         // The variable holds the routes themselves, or names the file a machine wrote them in.
         binary_cache.routes = if named.starts_with('/') && !named.contains('=') {
             provable_trust::Routes::read(std::path::Path::new(&named))?
@@ -762,7 +773,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
     }
     // The machines to tell: the flags', or without any the variable's.
     if hints.is_empty() {
-        hints = std::env::var(HINTS_VARIABLE)
+        hints = provable_cli::machine::told(HINTS_VARIABLE)
             .unwrap_or_default()
             .split(',')
             .map(str::trim)
@@ -944,6 +955,10 @@ fn print(report: &Report, command: &str, what: &str) {
     let width = report.outcomes.iter().map(|o| o.name.len()).max().unwrap_or(0);
     for outcome in &report.outcomes {
         let record = &outcome.record;
+        // Told to be brief: a check that passed or was reused is counted below, not listed.
+        if brief() && record.state.is_success() {
+            continue;
+        }
         let detail = match (&record.cause, record.output.get("reuse_summary")) {
             (Some(cause), _) => cause.summary.clone(),
             (None, Some(serde_json::Value::String(summary))) => summary.clone(),
@@ -961,6 +976,18 @@ fn print(report: &Report, command: &str, what: &str) {
                 println!("    | {line}");
             }
         }
+    }
+    if brief() {
+        let reused = report
+            .outcomes
+            .iter()
+            .filter(|o| o.record.state == provable_steps::State::Reused)
+            .count();
+        let passed = report.outcomes.iter().filter(|o| o.record.state.is_success()).count();
+        println!(
+            "  {passed} passed ({reused} reused), {} did not",
+            report.outcomes.len() - passed
+        );
     }
     // Reuse claims a check with a pass would pass again: how often that was tried, and held.
     if let Some((now, ever)) = &report.rechecked {
@@ -1044,6 +1071,9 @@ fn say_gated(report: &provable_cli::gate::GateReport, state: &std::path::Path) -
         .max()
         .unwrap_or(0);
     for requirement in &admission.requirements {
+        if brief() && requirement.met {
+            continue;
+        }
         let name = format!("{} {}/{}", requirement.kind, requirement.system, requirement.name);
         let state = if requirement.met { "met" } else { "not met" };
         let detail = requirement
@@ -1054,6 +1084,9 @@ fn say_gated(report: &provable_cli::gate::GateReport, state: &std::path::Path) -
         println!("  {name:width$}  {state:7}  {detail}");
     }
     for (system, lock) in &report.locks {
+        if brief() && !matches!(lock, LockOutcome::Conflict(_)) {
+            continue;
+        }
         match lock {
             LockOutcome::Written(name) => {
                 println!("lock {system}: {} (written)", state.join(name.as_str()).display())
@@ -1155,10 +1188,22 @@ fn say_gated(report: &provable_cli::gate::GateReport, state: &std::path::Path) -
     }
     // Said at every gate, whatever it judged: where the pinned keys are on their way to
     // post-quantum ones, and the next step.
-    for next in &report.trust {
+    for next in report.trust.iter().filter(|_| !brief()) {
         println!("trust: {next}");
     }
-    if admission.admitted && published {
+    // Where the admitted commit landed, when the target says where one does.
+    let landed = match &report.landed {
+        None => true,
+        Some(Ok(reference)) => {
+            println!("landed: {reference} names this commit");
+            true
+        }
+        Some(Err(why)) => {
+            println!("landed: not landed: {why}");
+            false
+        }
+    };
+    if admission.admitted && published && landed {
         ExitCode::SUCCESS
     } else {
         ExitCode::from(1)
@@ -1364,17 +1409,20 @@ fn main() -> ExitCode {
                 }
             };
             let state = options.state.clone();
+            // The target may ask for the recheck itself (`recheckAfter`).
+            let asked = std::cell::Cell::new(then_recheck);
             let mut said = |step: Step| match step {
                 Step::Checked(report) => print(report, "check", "checks"),
                 Step::Built(built) => {
                     let _ = say_built(built, &state);
                 }
                 Step::Gated(report) => {
+                    asked.set(asked.get() || report.recheck_after);
                     let _ = say_gated(report, &state);
                 }
             };
             let ended = admit(&NixCli, &options, &mut said);
-            if then_recheck && !matches!(ended, Ok(Ended::Checks { interrupted: true }) | Err(_)) {
+            if asked.get() && !matches!(ended, Ok(Ended::Checks { interrupted: true }) | Err(_)) {
                 let checked = Options {
                     flake: options.flake.clone(),
                     state: options.state.clone(),

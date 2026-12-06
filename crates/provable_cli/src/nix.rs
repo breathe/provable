@@ -373,6 +373,24 @@ pub struct Target {
     /// With it, the channel also gives the commit's own flake outputs, read from its source.
     #[serde(default, rename = "channelSource")]
     pub channel_source: Option<ChannelSource>,
+    /// How many seconds a gate waits for what a machine of another system must make, when
+    /// it is not told on its command line.
+    #[serde(default)]
+    pub wait: Option<u64>,
+    /// Whether `admit` starts a recheck behind itself once the gate has answered.
+    #[serde(default, rename = "recheckAfter")]
+    pub recheck_after: bool,
+    /// Where an admitted commit lands: the branch of a remote it is pushed to.
+    #[serde(default)]
+    pub land: Option<Land>,
+}
+
+/// `provable.targets.<name>.land`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Land {
+    /// A Git remote of the gating checkout, by name or URL.
+    pub remote: String,
+    pub branch: String,
 }
 
 /// `provable.targets.<name>.channelSource`.

@@ -667,6 +667,43 @@ pub fn signed_by(repository: &Path, commit: &str, keys: &[String]) -> Result<boo
 
 /// Push the channel's commit `at` to `reference` of `remote` (a remote's name or a URL),
 /// never forced: a remote whose ref is not an ancestor of `at` refuses it.
+/// Push the admitted `commit` to `branch` of `remote`, never forced: a branch that has moved
+/// to something the commit is not after refuses it. The ref it now names.
+pub fn land(flake: &Path, remote: &str, commit: &str, branch: &str) -> Result<String, String> {
+    let reference = format!("refs/heads/{branch}");
+    git(
+        flake,
+        &["push", "--quiet", remote, &format!("{commit}:{reference}")],
+        None,
+    )
+    .map(|_| format!("{reference} of {remote}"))
+    .map_err(|error| format!("{reference} could not be pushed to {remote}: {error}"))
+}
+
+/// Move this checkout's `reference` forward to what `remote` names, when that is ahead of
+/// it: a channel is published by every machine that gates, and one that publishes on top of
+/// what it last saw is refused by a remote another has moved since. Forward only, and, where
+/// the target pins keys, only to a commit one of them signed: whoever can write the remote's
+/// ref does not thereby move this one. A remote that cannot be asked, or has no such ref,
+/// changes nothing; the push that follows says what is wrong with it.
+fn catch_up(flake: &Path, remote: &str, reference: &str, keys: &[String]) {
+    if git(flake, &["fetch", "--quiet", remote, reference], None).is_err() {
+        return;
+    }
+    let Ok(theirs) = git(flake, &["rev-parse", "--verify", "--quiet", "FETCH_HEAD"], None) else {
+        return;
+    };
+    let ours = git(flake, &["rev-parse", "--verify", "--quiet", reference], None).ok();
+    let ahead = match &ours {
+        None => true,
+        Some(ours) => *ours != theirs && git(flake, &["merge-base", "--is-ancestor", ours, &theirs], None).is_ok(),
+    };
+    let pinned: Vec<String> = keys.iter().filter(|key| !cosigns(key)).cloned().collect();
+    if ahead && (pinned.is_empty() || signed_by(flake, &theirs, &pinned).unwrap_or(false)) {
+        let _ = git(flake, &["update-ref", reference, &theirs], None);
+    }
+}
+
 fn push(flake: &Path, remote: &str, at: &str, reference: &str) -> Result<(), String> {
     git(flake, &["push", "--quiet", remote, &format!("{at}:{reference}")], None)
         .map(|_| ())
@@ -924,6 +961,11 @@ pub fn publish(
         Some(source) => push(flake, remote, &channel.commit, &source.reference),
         None => Ok(()),
     };
+    // Another machine that gates may have moved the channel where it is published since
+    // this checkout last looked: what the remote names is taken first.
+    if let Some(remote) = remote {
+        catch_up(flake, remote, &reference, to.keys);
+    }
     let before = current(flake, &channel.target)?;
     if let Some((at, named)) = &before {
         // Signed by a key the target pins, whichever machine's: a target may pin the keys

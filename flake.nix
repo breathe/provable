@@ -234,6 +234,14 @@
         # passes it made beside the builds, signed by its post-quantum key, and takes the
         # ones the other shared, when one of these keys signed them.
         passAuthority = "provable-channel-pq";
+        # A gate told no wait waits this long for the Linux machine's checks and builds; an
+        # admit starts a recheck behind itself; and an admitted commit lands on main.
+        wait = 900;
+        recheckAfter = true;
+        land = {
+          remote = "origin";
+          branch = "main";
+        };
         passKeys = [
           (lib.removeSuffix "\n" (builtins.readFile ./keys/channel_mldsa65.pub))
           (lib.removeSuffix "\n" (builtins.readFile ./keys/channel_mldsa65_2.pub))

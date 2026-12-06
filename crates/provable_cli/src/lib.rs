@@ -13,6 +13,7 @@ pub mod gate;
 pub mod hint;
 pub mod hold;
 pub mod hook;
+pub mod machine;
 pub mod nix;
 pub mod objects;
 pub mod recheck;

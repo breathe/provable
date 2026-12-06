@@ -141,7 +141,7 @@ pub fn admit(nix: &dyn Nix, options: &AdmitOptions, said: &mut dyn FnMut(Step)) 
         },
     )?;
     said(Step::Gated(&report));
-    let published = !matches!(report.channel, Some(Err(_)));
+    let published = !matches!(report.channel, Some(Err(_))) && !matches!(report.landed, Some(Err(_)));
     Ok(if report.admission.admitted && published {
         Ended::Admitted
     } else {

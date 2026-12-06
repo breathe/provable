@@ -1646,11 +1646,19 @@ fn the_reference_names_every_option_variable_and_attribute() {
             "provable.targets.<name>.channelAuthority",
             "provable.targets.<name>.channelCosigner",
             "provable.targets.<name>.channelSource",
+            "provable.targets.<name>.wait",
+            "provable.targets.<name>.recheckAfter",
+            "provable.targets.<name>.land",
             "provable.targets.<name>.passKeys",
             "provable.targets.<name>.passAuthority"
         ]
     );
     assert!(nix.contains("rename = \"channelRemote\"") && nix.contains("rename = \"channelSource\""));
+    assert!(
+        nix.contains("pub wait: Option<u64>")
+            && nix.contains("rename = \"recheckAfter\"")
+            && nix.contains("pub land: Option<Land>")
+    );
     let target = &nix[nix.find("pub struct Target").unwrap()..];
     let target = &target[..target.find('}').unwrap()];
     assert!(target.contains("pub checks:") && target.contains("pub builds:") && target.contains("pub channel:"));
@@ -6259,6 +6267,74 @@ fn the_gate_pushes_the_channel_to_its_remote_before_moving_it() {
         report.channel
     );
     assert_eq!(named(&remote), *at);
+
+    // Another machine that gates moved the channel on the remote since this checkout
+    // looked: the gate takes what the remote names before it publishes, where publishing on
+    // top of what it last saw would be refused. Nobody fetches by hand.
+    let tree = run_in(repo.path(), "git", &["rev-parse", &format!("{at}^{{tree}}")]);
+    let theirs = run_in(
+        repo.path(),
+        "git",
+        &[
+            "-c",
+            "user.name=other",
+            "-c",
+            "user.email=other@example.invalid",
+            "commit-tree",
+            tree.trim(),
+            "-p",
+            at,
+            "-m",
+            "moved by another machine",
+        ],
+    );
+    let theirs = theirs.trim();
+    run_in(
+        repo.path(),
+        "git",
+        &[
+            "push",
+            "--quiet",
+            remote.to_str().unwrap(),
+            &format!("{theirs}:refs/provable/channel/main"),
+        ],
+    );
+    assert_eq!((named(repo.path()), named(&remote)), (at.clone(), theirs.to_owned()));
+    let report = gated();
+    assert!(
+        matches!(&report.channel, Some(Ok(Published::Unchanged { pushed: Some(_), .. }))),
+        "{:#?}",
+        report.channel
+    );
+    assert_eq!(
+        (named(repo.path()), named(&remote)),
+        (theirs.to_owned(), theirs.to_owned())
+    );
+
+    // A target that says where an admitted commit lands: once the channel names the commit,
+    // it is pushed to that branch of that remote, by the gate, and the report says so. A
+    // branch that cannot be pushed is said, and the gate's answer is then no success.
+    let landing = |branch: &str| {
+        let mut targets = nix.targets.borrow_mut();
+        let declared = targets.get_mut("main").unwrap();
+        declared.land = Some(crate::nix::Land {
+            remote: remote.display().to_string(),
+            branch: branch.into(),
+        });
+    };
+    landing("main");
+    let report = gated();
+    assert_eq!(
+        report.landed,
+        Some(Ok(format!("refs/heads/main of {}", remote.display())))
+    );
+    assert_eq!(run_in(&remote, "git", &["rev-parse", "refs/heads/main"]).trim(), ids[0]);
+    landing("not a branch name");
+    let report = gated();
+    let Some(Err(why)) = &report.landed else {
+        panic!("{:#?}", report.landed)
+    };
+    assert!(why.contains("could not be pushed"), "{why}");
 }
 
 /// A fresh SSH key pair without a passphrase in `dir`, named `name`: the secret key's path
@@ -12641,6 +12717,16 @@ fn the_gate_waits_for_another_systems_passes() {
         "{waited:?}"
     );
 
+    // A target may say how long its gates wait, for a gate told nothing: a fresh machine,
+    // told no wait, still waits and is admitted on the pass that is shared.
+    nix.targets.borrow_mut().get_mut("main").unwrap().wait = Some(30);
+    let fresh = tempfile::tempdir().unwrap();
+    let nowhere = tempfile::tempdir().unwrap();
+    nix.shares.set(Some((2, there.path().into(), nowhere.path().into())));
+    let report = gated(fresh.path(), nowhere.path(), &gating_routes, 0);
+    assert!(report.admission.admitted, "{:#?}", report.admission);
+    assert!(report.waited[0].passes && report.waited[0].held, "{:?}", report.waited);
+    nix.targets.borrow_mut().get_mut("main").unwrap().wait = None;
     // A pass that never arrives: the wait ends, and the commit is refused as without one.
     let other = store.path().join("src2");
     fs::create_dir(&other).unwrap();
@@ -12842,4 +12928,34 @@ fn a_recheck_starts_what_fits_its_time_before_what_does_not() {
         ("a_slow", State::Succeeded)
     );
     assert_eq!(done.tally.rechecked, 2);
+}
+
+/// What a machine knows of itself is read from one file: where its binary cache is, how it
+/// has its authorities, which machines it tells to look. A machine with no such file knows
+/// nothing from it, and a file that is not one says why.
+#[test]
+fn a_machine_says_what_it_knows_of_itself_in_one_file() {
+    use crate::machine::{Machine, read};
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("machine.json");
+    assert_eq!(read(&file).unwrap(), Machine::default());
+    fs::write(
+        &file,
+        r#"{"schema":"provable.machine.v1","binary_cache":"file:///cache","authorities":"/etc/routes.json","hints":["builder:7377","other:7377"]}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        read(&file).unwrap(),
+        Machine {
+            binary_cache: Some("file:///cache".into()),
+            authorities: Some("/etc/routes.json".into()),
+            hints: vec!["builder:7377".into(), "other:7377".into()],
+        }
+    );
+    fs::write(&file, r#"{"schema":"provable.routes.v1"}"#).unwrap();
+    let why = read(&file).unwrap_err();
+    assert!(
+        why.contains("machine.json") && why.contains("provable.machine.v1"),
+        "{why}"
+    );
 }

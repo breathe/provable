@@ -110,7 +110,7 @@ pub struct Deployment {
 pub(crate) fn machine_routes(file: Option<&str>) -> Result<provable_trust::Routes, String> {
     let named = match file {
         Some(file) => file.to_owned(),
-        None => std::env::var("PROVABLE_AUTHORITIES").unwrap_or_default(),
+        None => crate::machine::told("PROVABLE_AUTHORITIES").unwrap_or_default(),
     };
     if named.starts_with('/') && !named.contains('=') {
         provable_trust::Routes::read(Path::new(&named))
