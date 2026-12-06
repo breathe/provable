@@ -38,6 +38,7 @@
 //! | `file FILE holds TEXT` | Holds when the file's first line is the text. |
 //! | `file FILE exists` / `file FILE absent` | Holds when there is, or is not, such a file or folder. |
 //! | `same FILE FILE` | Holds when both name one file or folder. |
+//! | `writable FILE` | Holds when the file can be opened to write. |
 //! | `remove-folder FOLDER` | Removes an empty folder. |
 //! | `chdir FOLDER` | Makes the folder the working directory. |
 //! | `take NAME FILE` | Sets the name to the file's first line. |
@@ -195,6 +196,11 @@ impl Told {
                     return Err(format!("{} is not {}", one.display(), other.display()));
                 }
             }
+            Some("writable") => fs::File::options()
+                .write(true)
+                .open(word(1))
+                .map(drop)
+                .map_err(|e| io(&word(1), e))?,
             Some("remove-folder") => fs::remove_dir(word(1)).map_err(|e| io(&word(1), e))?,
             Some("chdir") => std::env::set_current_dir(word(1)).map_err(|e| io(&word(1), e))?,
             Some("take") => {

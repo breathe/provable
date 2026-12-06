@@ -346,23 +346,18 @@ fn no_cache() -> CacheConfig {
     }
 }
 
-/// Where this test process finds `name`: a tool a test's own script needs by its place,
-/// since no system promises one (`/bin` holds little but `sh` on some).
-fn tool(name: &str) -> String {
-    std::env::var_os("PATH")
-        .into_iter()
-        .flat_map(|path| std::env::split_paths(&path).collect::<Vec<_>>())
-        .map(|dir| dir.join(name))
-        .find(|file| file.is_file())
-        .unwrap_or_else(|| panic!("{name} is on no folder of PATH"))
-        .display()
-        .to_string()
-}
-
 /// The program a test's check runs in place of a script: provable's own test tool (see
 /// `src/test_tool.rs`), built beside this test program, copied to `name` in `dir` and told
 /// its `steps`. It uses nothing of the machine's, and a step that does not hold says which.
 fn acts(dir: &Path, name: &str, steps: &[&str]) -> String {
+    let path = test_tool_as(dir, name);
+    fs::write(format!("{}.steps", path.display()), steps.join("\n")).unwrap();
+    path.to_str().unwrap().into()
+}
+
+/// The test tool copied to `name` in `dir`, with no steps beside it: for a command a flake
+/// declares, which gives the steps as its arguments after `--steps`.
+fn test_tool_as(dir: &Path, name: &str) -> PathBuf {
     // This test program is somewhere under the folder Cargo built into, and the tool is in
     // that folder: the nearest one above that holds it.
     let built = std::env::current_exe().unwrap();
@@ -373,17 +368,7 @@ fn acts(dir: &Path, name: &str, steps: &[&str]) -> String {
         .unwrap_or_else(|| panic!("the test tool is in no folder above {}", built.display()));
     let path = dir.join(name);
     fs::copy(&tool, &path).unwrap_or_else(|error| panic!("the test tool {}: {error}", tool.display()));
-    fs::write(format!("{}.steps", path.display()), steps.join("\n")).unwrap();
-    path.to_str().unwrap().into()
-}
-
-/// A script a test's check runs. A check with no shell is given no `PATH`: a script that
-/// needs more than the shell's own words names the tool by its place ([`tool`]).
-fn script(dir: &Path, name: &str, body: &str) -> String {
-    let path = dir.join(name);
-    fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
-    path.to_str().unwrap().into()
+    path
 }
 
 fn spec(name: &str, program: &str, inputs: &Path) -> Spec {
@@ -636,18 +621,17 @@ fn real_nix_evaluates_runs_and_reuses_a_flake_check() {
     let state = tempfile::tempdir().unwrap();
     fs::create_dir(flake.path().join("src")).unwrap();
     fs::write(flake.path().join("src/value.txt"), "42\n").unwrap();
-    script(
-        flake.path(),
-        "check.sh",
-        r#"read value < value.txt; test "$value" = 42"#,
-    );
+    test_tool_as(flake.path(), "tool");
     let system = NixCli.system().unwrap();
     fs::write(
         flake.path().join("flake.nix"),
         format!(
             r#"{{
   outputs = {{ self }}: {{
-    provable.checks.{system:?}.answer = {{ command = [ ./check.sh ]; inputs = ./src; }};
+    provable.checks.{system:?}.answer = {{
+      command = [ ./tool "--steps" "take value value.txt" "is $value 42" ];
+      inputs = ./src;
+    }};
   }};
 }}
 "#
@@ -682,10 +666,15 @@ fn a_check_gets_absolute_paths_from_a_relative_state_directory() {
     std::env::set_current_dir(cwd.path()).unwrap();
     let src = store.path().join("src");
     fs::create_dir(&src).unwrap();
-    let program = script(
+    let program = acts(
         store.path(),
         "moves",
-        r#"cd / && test -d "$HOME" && test -d "$TMPDIR" && case $TMPDIR in /*) ;; *) exit 9 ;; esac"#,
+        &[
+            "chdir /",
+            "file $HOME exists",
+            "file $TMPDIR exists",
+            "starts $TMPDIR / || exit 9",
+        ],
     );
     let nix = FakeNix::new(store.path(), vec![spec("moves", &program, &src)]);
     let options = Options {
@@ -736,17 +725,22 @@ fn a_check_runs_in_its_shell_and_a_shell_hook_is_refused() {
     fs::write(src.join("a.txt"), "one").unwrap();
     let bin = store.path().join("tool/bin");
     fs::create_dir_all(&bin).unwrap();
-    script(
+    acts(
         &bin,
         "tool",
-        &format!(
+        &[
             // What ran says so on its own output, which is its log: a check may write nowhere
             // else but its own folders.
-            r#"echo ran
-test "$1" = arg && test "$GREETING" = hi && test -z "$LOCAL_ONLY$buildInputs$TZ$NIX_ENFORCE_PURITY" \
-  && test "$NIX_BUILD_TOP" = "$TMPDIR" \
-  && test "$HOME" -ef .. && test "$PATH" = {bin:?} && echo two > a.txt && echo ok"#
-        ),
+            "say ran",
+            "is $1 arg",
+            "is $GREETING hi",
+            "empty $LOCAL_ONLY$buildInputs$TZ$NIX_ENFORCE_PURITY",
+            "is $NIX_BUILD_TOP $TMPDIR",
+            "same $HOME ..",
+            &format!("is $PATH {}", bin.display()),
+            "write a.txt two",
+            "say ok",
+        ],
     );
     let shell = |n: &str| ShellRef {
         path: store.path().join(format!("shell-{n}")).to_str().unwrap().into(),
@@ -888,11 +882,12 @@ fn shell_env_exports_the_shell_and_run_reproduces_a_check() {
     fs::write(src.join("a.txt"), "one").unwrap();
     let bin = store.path().join("bin");
     fs::create_dir(&bin).unwrap();
-    script(&bin, "cat", &format!(r#"exec {} "$@""#, tool("cat")));
-    script(
+    // A `cat` of the shell's own, for the command the session asks to run in it.
+    acts(&bin, "cat", &["take line $1", "say $line"]);
+    acts(
         &bin,
         "tool",
-        r#"test "$GREETING" = "it's" && test -w a.txt && echo ran > ../ran"#,
+        &["is $GREETING it's", "writable a.txt", "write ../ran ran"],
     );
     let shell = ShellRef {
         path: store.path().join("shell").to_str().unwrap().into(),
@@ -1458,12 +1453,9 @@ fn checks_are_supervised_timeout_interrupt_and_strays() {
         let pid: i32 = said.trim().parse().unwrap();
         let started = std::time::Instant::now();
         while started.elapsed() < std::time::Duration::from_secs(2) {
-            if std::process::Command::new(tool("kill"))
-                .args(["-0", &pid.to_string()])
-                .stderr(std::process::Stdio::null())
-                .status()
-                .is_ok_and(|s| !s.success())
-            {
+            // Asked of the system, with no signal sent: no such process.
+            let process = rustix::process::Pid::from_raw(pid).unwrap();
+            if rustix::process::test_kill_process(process) == Err(rustix::io::Errno::SRCH) {
                 return true;
             }
             std::thread::sleep(std::time::Duration::from_millis(20));
@@ -2695,13 +2687,16 @@ fn real_nix_gate_admits_a_commit_from_work_done_before_it() {
     let system = NixCli.system().unwrap();
     fs::create_dir(repo.path().join("src")).unwrap();
     fs::write(repo.path().join("src/value.txt"), "42\n").unwrap();
-    script(repo.path(), "check.sh", r#"read value < value.txt; test "$value" = 42"#);
+    test_tool_as(repo.path(), "tool");
     fs::write(
         repo.path().join("flake.nix"),
         format!(
             r#"{{
   outputs = {{ self }}: {{
-    provable.checks.{system:?}.answer = {{ command = [ ./check.sh ]; inputs = ./src; }};
+    provable.checks.{system:?}.answer = {{
+      command = [ ./tool "--steps" "take value value.txt" "is $value 42" ];
+      inputs = ./src;
+    }};
     provable.binaryCache = {{ url = "file://{cache}"; publicKeys = [ "{public}" ]; signAuthority = "signer"; }};
     provable.builds.{system:?}.greeting = derivation {{
       name = "greeting";
@@ -3782,19 +3777,19 @@ fn outputs_that_cannot_be_stored_and_held_make_no_pass() {
     let cache = tempfile::tempdir().unwrap();
     let src = store.path().join("src");
     fs::create_dir(&src).unwrap();
-    let producing = |name: &str, body: &str, variable: &str| Spec {
+    let producing = |name: &str, steps: &[&str], variable: &str| Spec {
         outputs: Some(variable.into()),
-        ..spec(name, &script(store.path(), name, body), &src)
+        ..spec(name, &acts(store.path(), name, steps), &src)
     };
     let specs = vec![
-        producing("a_removed", &format!(r#"{} "$OUT""#, tool("rmdir")), "OUT"),
-        producing("b_failed", r#"echo half > "$OUT/half.txt"; exit 1"#, "OUT"),
-        producing("c_home", "exit 0", "HOME"),
+        producing("a_removed", &["remove-folder $OUT"], "OUT"),
+        producing("b_failed", &["write $OUT/half.txt half", "exit 1"], "OUT"),
+        producing("c_home", &[], "HOME"),
         Spec {
             cache: vec!["KEPT".into()],
-            ..producing("d_cache", "exit 0", "KEPT")
+            ..producing("d_cache", &[], "KEPT")
         },
-        producing("e_good", r#"echo ok > "$OUT/ok.txt""#, "OUT"),
+        producing("e_good", &["write $OUT/ok.txt ok"], "OUT"),
     ];
     let nix = FakeNix::new(store.path(), specs);
     let mut options = Options {
@@ -3912,18 +3907,18 @@ fn real_nix_stores_holds_and_remakes_a_checks_outputs() {
     // Unique to this run, so the outputs are in no store before it.
     let value = format!("{:?} {}", std::time::SystemTime::now(), std::process::id());
     fs::write(flake.path().join("src/value.txt"), format!("{value}\n")).unwrap();
-    script(
-        flake.path(),
-        "check.sh",
-        r#"read value < value.txt; echo "$value" > "$OUT/value.txt"; : > "$OUT/empty""#,
-    );
+    test_tool_as(flake.path(), "tool");
     let system = NixCli.system().unwrap();
     fs::write(
         flake.path().join("flake.nix"),
         format!(
             r#"{{
   outputs = {{ self }}: {{
-    provable.checks.{system:?}.answer = {{ command = [ ./check.sh ]; inputs = ./src; outputs = "OUT"; }};
+    provable.checks.{system:?}.answer = {{
+      command = [ ./tool "--steps" "take value value.txt" "write $OUT/value.txt $value" "fill $OUT/empty 0" ];
+      inputs = ./src;
+      outputs = "OUT";
+    }};
   }};
 }}
 "#
@@ -4267,33 +4262,12 @@ fn real_nix_a_check_consumes_outputs_and_is_reused_when_they_are_the_same() {
     fs::write(flake.path().join("src/value.txt"), format!("{value}\n")).unwrap();
     fs::write(flake.path().join("src/note.txt"), "first\n").unwrap();
     fs::write(flake.path().join("data/expected.txt"), format!("{value}\n")).unwrap();
-    script(
-        flake.path(),
-        "compile.sh",
-        r#"read value < value.txt; echo "$value" > "$OUT/value.txt""#,
-    );
-    // The outputs are in the store, so they cannot be written; the consumer reads them
-    // beside its own inputs.
-    script(
-        flake.path(),
-        "link.sh",
-        r#"case "$OBJECTS" in /nix/store/*-compile-outputs) ;; *) exit 3 ;; esac
-if touch "$OBJECTS/written" 2>/dev/null; then exit 4; fi
-read made < "$OBJECTS/value.txt"; read expected < expected.txt; test "$made" = "$expected""#,
-    );
-    // A host check that generates a committed file, with a tool of the machine.
-    script(
-        flake.path(),
-        "pin.sh",
-        r#"cat expected.txt > "$GENERATED/expected.txt""#,
-    );
-    // A member is given a copy of its item, outside the store.
-    script(
-        flake.path(),
-        "each.sh",
-        r#"case "$ITEM" in /nix/store/*) exit 5 ;; */item/value.txt) ;; *) exit 6 ;; esac
-read made < "$ITEM"; read expected < expected.txt; test "$made" = "$expected""#,
-    );
+    // One program for the four commands, each told its steps in the flake:
+    // - `link`: the outputs are in the store, so they cannot be written; the consumer reads
+    //   them beside its own inputs.
+    // - `pin`: a host check that generates a committed file.
+    // - `tests`: a member is given a copy of its item, outside the store.
+    test_tool_as(flake.path(), "tool");
     let system = NixCli.system().unwrap();
     fs::write(
         flake.path().join("flake.nix"),
@@ -4301,10 +4275,39 @@ read made < "$ITEM"; read expected < expected.txt; test "$made" = "$expected""#,
             r#"{{
   outputs = {{ self }}: {{
     provable.checks.{system:?} = {{
-      compile = {{ command = [ ./compile.sh ]; inputs = ./src; outputs = "OUT"; }};
-      link = {{ command = [ ./link.sh ]; inputs = ./data; consumes = {{ OBJECTS = "compile"; }}; }};
-      tests = {{ command = [ ./each.sh ]; inputs = ./data; each = {{ ITEM = "compile"; }}; needs = [ "pin" ]; }};
-      pin = {{ command = [ ./pin.sh ]; inputs = ./data; generates = "GENERATED"; always = true; host = true; }};
+      compile = {{
+        command = [ ./tool "--steps" "take value value.txt" "write $OUT/value.txt $value" ];
+        inputs = ./src;
+        outputs = "OUT";
+      }};
+      link = {{
+        command = [
+          ./tool "--steps"
+          "starts $OBJECTS /nix/store/ && ends $OBJECTS -compile-outputs || exit 3"
+          "write $OBJECTS/written x && exit 4 || say it cannot be written"
+          "take made $OBJECTS/value.txt" "take expected expected.txt" "is $made $expected"
+        ];
+        inputs = ./data;
+        consumes = {{ OBJECTS = "compile"; }};
+      }};
+      tests = {{
+        command = [
+          ./tool "--steps"
+          "starts $ITEM /nix/store/ && exit 5 || say it is a copy"
+          "ends $ITEM /item/value.txt || exit 6"
+          "take made $ITEM" "take expected expected.txt" "is $made $expected"
+        ];
+        inputs = ./data;
+        each = {{ ITEM = "compile"; }};
+        needs = [ "pin" ];
+      }};
+      pin = {{
+        command = [ ./tool "--steps" "take line expected.txt" "write $GENERATED/expected.txt $line" ];
+        inputs = ./data;
+        generates = "GENERATED";
+        always = true;
+        host = true;
+      }};
     }};
   }};
 }}
@@ -4382,16 +4385,21 @@ fn a_family_is_one_step_for_each_item_and_each_runs_again_only_when_its_item_dif
     let data = store.path().join("data");
     fs::create_dir(&data).unwrap();
     // Each .txt file becomes one item; note.md changes the producer's key and no item.
-    let compile = script(
+    let compile = acts(
         store.path(),
         "compile",
-        r#"for f in *.txt; do read line < "$f" && echo "$line" > "$OUT/${f%.txt}" || exit 1; done"#,
+        &["each *.txt take line $it && write $OUT/$stem $line"],
     );
     // A member reads its item, and says what else is in the folder that holds it.
-    let test = script(
+    let test = acts(
         store.path(),
         "test",
-        r#"read line < "$BINARY" && echo "tested $line" && for f in "${BINARY%/*}"/*; do echo "sees ${f##*/}"; done"#,
+        &[
+            "take line $BINARY",
+            "say tested $line",
+            "parent beside $BINARY",
+            "each $beside/* say sees $name",
+        ],
     );
     // Named so that the family sorts first: it still runs second.
     let producer = |src: &Path| Spec {
@@ -5025,13 +5033,13 @@ fn generated_content_must_be_what_is_committed_and_update_writes_it() {
         }
         src
     };
-    let observe = script(
+    let observe = acts(
         store.path(),
         "observe",
-        &format!(
-            r#"read version < {} && echo "tool $version" > "$GENERATED/pin.txt""#,
-            fact.display()
-        ),
+        &[
+            &format!("take version {}", fact.display()),
+            "write $GENERATED/pin.txt tool $version",
+        ],
     );
     let build = acts(store.path(), "build", &[]);
     let specs = |src: &Path| {
@@ -5199,14 +5207,16 @@ fn a_host_check_runs_a_program_of_the_machine_with_the_callers_home() {
     fs::create_dir(&src).unwrap();
     fs::write(src.join("a.txt"), "one").unwrap();
     let home = std::env::var("HOME").unwrap();
-    // `cat` is found on the system's PATH; HOME is the caller's, not the scratch folder.
-    let tool = script(
+    // HOME is the caller's, not the scratch folder, and PATH the system's.
+    let tool = acts(
         machine.path(),
         "tool",
-        &format!(
-            r#"test "$HOME" = "$1" && test "$PATH" = {} && cat a.txt"#,
-            crate::check::HOST_PATH
-        ),
+        &[
+            "is $HOME $1",
+            &format!("is $PATH {}", crate::check::HOST_PATH),
+            "take line a.txt",
+            "say $line",
+        ],
     );
     let on_host = |host: bool| Spec {
         host,
@@ -5263,16 +5273,16 @@ fn a_consumer_may_take_a_writable_copy_of_what_it_consumes() {
     let src = store.path().join("src");
     fs::create_dir(&src).unwrap();
     fs::write(src.join("a.txt"), "one\n").unwrap();
-    let compile = script(
-        store.path(),
-        "compile",
-        r#"read line < a.txt && echo "$line" > "$OUT/copy""#,
-    );
+    let compile = acts(store.path(), "compile", &["take line a.txt", "write $OUT/copy $line"]);
     // Writes beside what it reads, which the store would refuse.
-    let test = script(
+    let test = acts(
         store.path(),
         "test",
-        r#"read line < "$BUILD/copy" && echo "result $line" > "$BUILD/result" && echo "at $BUILD""#,
+        &[
+            "take line $BUILD/copy",
+            "write $BUILD/result result $line",
+            "say at $BUILD",
+        ],
     );
     let specs = |copies: &[&str]| {
         vec![
@@ -5349,11 +5359,15 @@ fn a_check_is_confined_to_its_folders_and_a_host_check_is_not() {
     let mut bystander = std::process::Command::new("/bin/sleep").arg("60").spawn().unwrap();
     let bystander_id = bystander.id().to_string();
     // Its own folders take writes; the rest is attempted, and the command passes either way.
-    let tool = script(
+    let tool = acts(
         store.path(),
         "tool",
-        r#"echo in > "$TMPDIR/in" && echo in > here && echo in > /dev/null || exit 1
-        (echo out > "$1") 2>/dev/null; (echo out > "$2") 2>/dev/null; kill "$3" 2>/dev/null; exit 0"#,
+        &[
+            "write $TMPDIR/in in && write here in && write /dev/null in || exit 1",
+            "write $1 out || say refused",
+            "write $2 out || say refused",
+            "signal $3 || say refused",
+        ],
     );
     let declared = |host: bool| Spec {
         host,
@@ -5448,11 +5462,13 @@ fn a_check_reaches_no_network_unless_it_declares_one() {
     let own = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = own.local_addr().unwrap().port().to_string();
     // 3: loopback did not answer. Otherwise: whether the service did, said as a tool says it.
-    let tool = script(
+    let tool = acts(
         store.path(),
         "tool",
-        r#"/usr/bin/nc -z -w 2 127.0.0.1 "$2" || exit 3
-        /usr/bin/nc -w 2 -U "$1" </dev/null || { echo "tool: (6) Could not resolve host: api.example" >&2; exit 6; }"#,
+        &[
+            "reach tcp 127.0.0.1:$2 || exit 3",
+            "reach unix $1 || fail 6 tool: (6) Could not resolve host: api.example",
+        ],
     );
     let declared = |network: bool| Spec {
         network,
