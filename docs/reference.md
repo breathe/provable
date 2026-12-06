@@ -277,11 +277,12 @@ commit. What the target requires on another system is not made here; the gate sa
 missing. Exit status: 0 admitted, 1 when a check, a build or the gate did not let it be, 2
 when it could not be tried, 130 when it was interrupted.
 
-### `provable evidence [--flake DIR] [--state DIR] [--rev COMMIT] [--lean FILE] TARGET`
+### `provable evidence [--flake DIR] [--state DIR] [--rev COMMIT] [--shared] [--lean FILE] TARGET`
 
 Reads together the records behind a commit of a target, as they are now, and says whether
-the chain is complete. It runs nothing, evaluates nothing and reaches no other machine: it
-reads this machine's state folder and the repository's channel ref.
+the chain is complete. It runs nothing and evaluates nothing, and without `--shared` it
+reaches no other machine: it reads this machine's state folder and the repository's
+channel ref.
 
 The chain is: the newest admission of the commit that admitted it (with none, the newest);
 for each check that admission says is met, the pass it names, read under that key, with
@@ -294,8 +295,15 @@ every requirement is met, every pass read here is under the key the admission na
 not fail the last time it ran again and was made under provable's own confinement where
 the target takes only such passes (`requireConfined`; a host check's pass aside), and the
 channel named the commit signed by a pinned key. A pass another machine made is not read
-here: the chain says it was taken signed, and by which key. A build, a channel offer and a
-lock are the admission's word, with what it said they stand on.
+here: the chain says it was taken signed, and by which key, on the admission's word. With
+`--shared` each such pass is read from where the admission says passes were shared
+(`shared.url`, the binary cache) and its signature checked here against the keys the
+admission pinned (`shared.keys`); it is then judged as a pass read here is (its own key,
+how its run was confined), and one that cannot be read so, or whose signature does not
+verify, does not hold. The cache is asked with the credentials its URL names. What other
+machines saw of a pass since (their rechecks) is not shared yet, so `ran again` counts
+this machine's runs only. A build, a channel offer and a lock are the admission's word,
+with what it said they stand on.
 
 Each link is printed, and each that does not hold with why. `proofs/evidence.lean` states
 the same chain and judgement and proves what a complete chain means.
@@ -305,9 +313,12 @@ the same chain and judgement and proves what a complete chain means.
 | `--flake DIR` | `.` | A folder of the Git repository whose channel ref is read. |
 | `--state DIR` | `<flake>/.provable` | Where the admissions, passes and rechecks are read. |
 | `--rev COMMIT` | the repository's HEAD | The commit whose chain to read. |
+| `--shared` | off | Read each pass another machine made from where the admission says passes were shared, and check its signature here. |
 | `--lean FILE` | none | Also write the chain to FILE as a term of `proofs/evidence.lean`, with what provable judged of it as a statement Lean decides. The file imports `evidence`, so it is checked with that file compiled where Lean looks: `lean -o DIR/evidence.olean proofs/evidence.lean`, then `LEAN_PATH=DIR lean FILE`, which succeeds only if Lean's `Chain.complete` says of these records what provable said. |
 
-An admission written before admissions named their passes (`provable.admission.v3` and
+An admission written before it said where shared passes were looked for
+(`provable.admission.v4`) is read as one that does not say, so `--shared` has nothing to
+ask for it. An admission written before admissions named their passes (`provable.admission.v3` and
 earlier) cannot be read as a chain: `provable gate --rev COMMIT TARGET` judges the commit
 again from the passes there are, runs nothing, and writes one that can.
 
@@ -808,7 +819,7 @@ not starting with `.`:
 | `<state>/runs/<run>/logs/<check>.log` | `check` | The command's standard output and error, after one header line, and nothing else: no line of it means anything to provable. A step whose command never ran has none. |
 | `<state>/runs/<run>/events/<check>.jsonl` | `check` | The step's events, one JSON object to a line, added to and never rewritten, written only by provable: `at`, when the event happened; `log_bytes`, how many bytes the step's log held then, which is the event's place in the command's output; `by`, `provable` or `command`; and `event`, an object with a `kind`, or `unreadable`, what a command sent that is no event, with why. A command's event is placed by the sender's own word for when and where, when that can be so (a time not after now, a place not past the log's end), and otherwise where provable found it. `sample` reads it. |
 | `<state>/runs/<run>/steps/NN_<entry>.json` | `build` | One step record per build entry (`provable.step.v1`, kind `build`, keyed by its derivation). When it builds, `output.built` lists each derivation Nix built and the machine that built it (`null`: this one), and `output.substituted` each path fetched instead and from where, read from Nix's machine-readable log; `processes` holds the one `nix build`, and `output.quiet_seconds` the longest it went without adding to the log. A build's run has `run.json` too (its `command` `build`, its `checks` the entries' names), and each entry is read by `provable sample ENTRY` as a check's step is: `logs/<entry>.log` holds what the builders printed and what Nix said of the build, as it was said (none for an entry the cache held), and `events/<entry>.jsonl` the step's `started` and `ended`, `{"kind": "reused", "check", "from"}` for an entry the binary cache held, signed, and `{"kind": "build", "entry", "phase", …}` as each part is done: `cache_asked` (`binary_cache`, and how many outputs are `missing`), `building` (`drv`, `machine`) for each derivation Nix starts, `fetching` (`path`, `from`) for each path it fetches instead, `built` and `pushed` (`ok`, `seconds`). |
-| `<state>/admissions/<target>/<commit>/<run>.json` | `gate` | The gate's answer (`provable.admission.v4`): the commit, the reference evaluated, whether it was admitted, and each requirement (a `check`, a `build`, a `channel` offer, or a `lock` that must contradict none already written) with its evidence or why it is not met. A check met by a pass names it: `pass`, the key the pass is under; `signed_by`, the pinned key that signed it when it was taken from another machine; `host`, when it is a host check. `require_confined` says the target takes only passes made under provable's own confinement, and `channel_keys` lists the keys the target pins for its channel, when it has one. `admitted` is true exactly when every requirement is met. One per judgement, never overwritten. `evidence` reads it. |
+| `<state>/admissions/<target>/<commit>/<run>.json` | `gate` | The gate's answer (`provable.admission.v5`): the commit, the reference evaluated, whether it was admitted, and each requirement (a `check`, a `build`, a `channel` offer, or a `lock` that must contradict none already written) with its evidence or why it is not met. A check met by a pass names it: `pass`, the key the pass is under; `signed_by`, the pinned key that signed it when it was taken from another machine; `host`, when it is a host check. `require_confined` says the target takes only passes made under provable's own confinement, and `channel_keys` lists the keys the target pins for its channel, when it has one; `shared`, for a target that pins keys for shared passes, says where those were looked for (`url`, the binary cache) and the keys one had to be signed by (`keys`). `admitted` is true exactly when every requirement is met. One per judgement, never overwritten. `evidence` reads it. |
 | `provable/machine.json` in the user's configuration folder (`XDG_CONFIG_HOME`, else `~/.config`) | read by `build`, `gate`, `admit`, `deploy` | What a machine knows of itself, for when no variable says (`provable.machine.v1`): `binary_cache`, as `PROVABLE_BINARY_CACHE` holds it; `authorities`, as `PROVABLE_AUTHORITIES` does (the routes, or the file they are in); `hints`, a list of `host:port`. Each is optional. A variable that is set and not empty is taken over the file's word. provable does not write it: a machine's configuration does. |
 | `provable/passes/<key>.json` in the binary cache's folder or object store | `gate` | A pass as it is shared between machines (`provable.shared_pass.v1`), when the target names `passKeys`: the key, the pass record byte for byte as the machine that made it keeps it (`record`), and that machine's signature (`algorithm`: `mldsa65`, `public`, `signature`, in base64), which is the ML-DSA-65 signature of three lines: `provable-pass-v1`, the key, and the SHA-256 of the record. Written once, by a gate with `passAuthority`; one that is there is left as it is. |
 | `provable/working/<target>/<commit>/<system>.json` in the binary cache's folder or object store | `gate --taking` | That a machine of that system took the request for its part of the commit, and when (`provable.working.v1`): `target`, `commit`, `system`, `at`, signed with ML-DSA-65 as a shared pass is (`algorithm`, `public`, `signature`, over five lines: `provable-working-v1`, the target, the commit, the system and the time). A gate that waits for that system reads it, and takes it only when a key in the target's `passKeys` signed it. The first for a commit stands. |

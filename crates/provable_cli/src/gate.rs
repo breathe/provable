@@ -94,6 +94,20 @@ pub struct Admission {
     /// to this commit must be signed by.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub channel_keys: Option<Vec<String>>,
+    /// Where the passes other machines shared were looked for, and the keys one had to be
+    /// signed by, when the target pins any: with these, whoever reads the admission later
+    /// can read such a pass itself and check its signature (see `evidence`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shared: Option<SharedFrom>,
+}
+
+/// Where shared passes are, and whose are taken, as an admission records it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, serde::Deserialize)]
+pub struct SharedFrom {
+    /// The binary cache they are kept beside the builds of, by its URL.
+    pub url: String,
+    /// The target's `passKeys`.
+    pub keys: Vec<String>,
 }
 
 /// The gate's decision: a commit is admitted when every requirement is met. It reads
@@ -105,7 +119,7 @@ pub fn admits(requirements: &[Requirement]) -> bool {
 }
 
 impl Schema for Admission {
-    const SCHEMA: &'static str = "provable.admission.v4";
+    const SCHEMA: &'static str = "provable.admission.v5";
 }
 
 #[derive(Debug)]
@@ -1008,6 +1022,10 @@ pub fn gate(nix: &dyn Nix, options: &GateOptions) -> Result<GateReport, String> 
         requirements,
         require_confined: target.require_confined,
         channel_keys: (!target.channel.is_empty()).then(|| target.channel_keys.clone()),
+        shared: place.map(|place| SharedFrom {
+            url: place.url.clone(),
+            keys: place.keys.clone(),
+        }),
     };
     let record = Name::new(format!("admissions/{}/{commit}/{run}.json", options.target)).map_err(|e| e.to_string())?;
     provable_records::create(&store, &record, &admission).map_err(|e| format!("{record}: {e}"))?;

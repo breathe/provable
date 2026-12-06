@@ -122,7 +122,7 @@ impl Place {
 
     /// The record `name` as it is shared, checked: a pass by its signature and its key, a
     /// manifest by its name. None when nothing is shared under the name.
-    fn take(&self, name: &Name) -> Result<Option<Taken>, String> {
+    pub(crate) fn take(&self, name: &Name) -> Result<Option<Taken>, String> {
         let Some((object, pass, hash)) = object(name) else {
             return Ok(None);
         };

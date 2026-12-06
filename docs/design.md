@@ -573,7 +573,12 @@ not to a model someone wrote of them, and the code's judgement and Lean's are co
 that chain and not only on a test's. The test of `evidence` does the same for each way a
 link holds or fails. What is observed and not only recorded is in the chain too: how often
 each pass ran again and how that ended, so a complete chain rests on passes that held when
-tried, where that was tried.
+tried, where that was tried. And what another machine made need not be taken on the
+admission's word: the admission says where shared passes were looked for and which keys
+were pinned, and `provable evidence --shared` reads each such pass from there and checks
+its signature itself, after which the pass is judged as one of this machine's own (its
+key, how its run was confined). Not built: other machines' observations of a pass since
+(their rechecks) shared signed, so that `ran again` counts every machine's runs.
 
 What these are not. Each is a model: the proofs are of the Lean functions, and the code
 agrees with them as far as its tests show and its reviewers read. They assume what they

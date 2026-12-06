@@ -2425,7 +2425,7 @@ fn the_gate_admits_a_commit_on_evidence_alone() {
     assert_eq!(first.locks, [("test-system".to_owned(), LockOutcome::Incomplete)]);
     let recorded: serde_json::Value =
         serde_json::from_slice(&fs::read(state.path().join(first.record.as_str())).unwrap()).unwrap();
-    assert_eq!(recorded["schema"], "provable.admission.v4");
+    assert_eq!(recorded["schema"], "provable.admission.v5");
     assert_eq!(recorded["admitted"], false);
     assert!(
         nix.realised.borrow().is_empty() && nix.built.borrow().is_empty(),
@@ -12237,6 +12237,62 @@ fn a_gate_takes_the_passes_another_machine_shared_signed() {
     );
     assert!(!second.path().join("verdicts").exists());
 
+    // The evidence behind that admission, read on the second machine. As it stands, each
+    // pass is taken on the admission's word that a pinned key signed it. Asked to, it
+    // reads each from where the admission says they are shared and checks the signature
+    // itself, against the keys the admission pinned: then it knows the pass's own key and
+    // how its run was confined, as for a pass of its own.
+    let evidence = |shared: bool| {
+        crate::evidence::gather_at(
+            &crate::evidence::Options {
+                flake: PathBuf::from("."),
+                state: second.path().into(),
+                target: "main".into(),
+                commit: None,
+                shared,
+            },
+            "c0ffee".into(),
+        )
+        .unwrap()
+    };
+    let on_its_word = evidence(false);
+    assert!(crate::evidence::complete(&on_its_word), "{on_its_word:#?}");
+    for requirement in &on_its_word.requirements {
+        let pass = requirement.pass.as_ref().unwrap();
+        assert!(
+            pass.held.is_none() && pass.signed_by.is_some() && pass.read_from.is_none(),
+            "{pass:#?}"
+        );
+    }
+    let read = evidence(true);
+    assert!(crate::evidence::complete(&read), "{read:#?}");
+    for requirement in &read.requirements {
+        let pass = requirement.pass.as_ref().unwrap();
+        assert_eq!(pass.held.as_ref(), Some(&pass.named), "{pass:#?}");
+        assert_eq!(
+            pass.read_from,
+            Some(format!("file://{}", shared.path().display())),
+            "{pass:#?}"
+        );
+        assert_eq!(
+            pass.signed_by.as_ref().map(|key| format!("mldsa65 {key}")),
+            Some(first_key.clone())
+        );
+        assert!(pass.confined.is_some() && pass.run.is_some(), "{pass:#?}");
+    }
+    // A shared pass that was changed since is not taken on the admission's word: the
+    // chain does not hold, and says what was found.
+    let kept = fs::read(&passes()[0]).unwrap();
+    let mut changed: crate::shared::SharedPass = provable_records::decode(&kept).unwrap();
+    changed.record = changed.record.replace("\"run\"", "\"run\" ");
+    fs::write(&passes()[0], provable_records::encode(&changed).unwrap()).unwrap();
+    let forged = evidence(true);
+    assert!(!crate::evidence::complete(&forged), "{forged:#?}");
+    let gaps = crate::evidence::gaps(&forged).join("\n");
+    assert!(gaps.contains("does not verify"), "{gaps}");
+    assert!(crate::evidence::complete(&evidence(false)));
+    fs::write(&passes()[0], kept).unwrap();
+
     // A target that pins only another key takes none of them, and says which key signed.
     let unpinned = gated(second.path(), &second_routes, target(&[&second_key], Some("passes")));
     assert!(!unpinned.admission.admitted);
@@ -15770,6 +15826,7 @@ fn the_records_behind_an_admitted_commit_are_read_as_one_chain() {
             state: state.path().into(),
             target: "main".into(),
             commit: Some(commit.to_owned()),
+            shared: false,
         })
     };
     // Each chain judged here, for Lean to judge too.

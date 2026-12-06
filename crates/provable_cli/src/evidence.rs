@@ -5,9 +5,12 @@
 //! the commit. This reads them afterwards, as they are now, and says whether the chain is
 //! complete: the admission is of this commit and admitted it, each pass it names is still
 //! here under that key and did not fail the last time it ran, and the channel named the
-//! commit signed by a key the target pinned. It runs nothing, evaluates nothing, and reaches
-//! no other machine: a pass another machine made is said to have been taken signed, not
-//! read.
+//! commit signed by a key the target pinned. It runs nothing and evaluates nothing. As it
+//! stands it reaches no other machine: a pass another machine made is said to have been
+//! taken signed, not read. Asked to (`shared`), it reads each such pass from where the
+//! admission says passes were shared and checks its signature itself against the keys the
+//! admission pinned, and then judges it as a pass of this machine's own; one it cannot
+//! read so does not hold.
 //!
 //! `proofs/evidence.lean` states the same chain ([`Chain`]) and the same judgement
 //! ([`complete`]) and proves what a complete chain means; a change here is a change there,
@@ -30,6 +33,10 @@ pub struct Options {
     pub target: String,
     /// The commit; the repository's HEAD when unset.
     pub commit: Option<String>,
+    /// Read the passes other machines made from where they are shared, and check each
+    /// one's signature here, where the admission says where that is and which keys it
+    /// pinned: the one thing this then asks of another machine.
+    pub shared: bool,
 }
 
 /// A pass, as a chain holds it.
@@ -54,6 +61,8 @@ pub struct PassLink {
     /// chain, and no part of the judgement.
     pub run: Option<String>,
     pub unread: Option<String>,
+    /// Where it was read from and checked now, when not from this machine's records.
+    pub read_from: Option<String>,
 }
 
 /// One thing the target requires of the commit, as the admission lists it.
@@ -154,8 +163,8 @@ pub fn gaps(chain: &Chain) -> Vec<String> {
         let Some(pass) = &requirement.pass else { continue };
         match &pass.held {
             None if pass.signed_by.is_none() => gaps.push(format!(
-                "{}: the pass the admission names ({}) is not among this machine's records{}, and the admission does \
-                 not say a pinned key signed it",
+                "{}: the pass the admission names ({}) is not among this machine's records{}, and no signature of a \
+                 pinned key stands for it",
                 requirement.name,
                 short(&pass.named),
                 match &pass.unread {
@@ -234,6 +243,30 @@ struct Admitted {
     require_confined: bool,
     #[serde(default)]
     channel_keys: Option<Vec<String>>,
+    #[serde(default)]
+    shared: Option<crate::gate::SharedFrom>,
+}
+
+/// The admission before it said where shared passes were looked for: read as one that
+/// does not say.
+const ADMISSION_BEFORE: &str = "provable.admission.v4";
+
+/// The admission `name` of `store`, when it is one this provable reads as a chain.
+fn admitted(store: &dyn Store, name: &Name) -> Result<Option<Admitted>, String> {
+    let Some(bytes) = store.read(name).map_err(|e| e.to_string())? else {
+        return Ok(None);
+    };
+    let record: serde_json::Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+    match record["schema"].as_str() {
+        Some(schema) if schema == Admission::SCHEMA || schema == ADMISSION_BEFORE => {
+            serde_json::from_value(record).map(Some).map_err(|e| e.to_string())
+        }
+        schema => Err(format!(
+            "its schema is {}, and this provable reads {} and {ADMISSION_BEFORE}",
+            schema.unwrap_or("not said"),
+            Admission::SCHEMA
+        )),
+    }
 }
 
 #[derive(Deserialize)]
@@ -254,14 +287,15 @@ struct Required {
     host: bool,
 }
 
-impl Schema for Admitted {
-    const SCHEMA: &'static str = Admission::SCHEMA;
-}
-
 /// The chain behind `target` at a commit, from this machine's records and the repository's
 /// channel ref: the newest admission that admitted the commit, or with none the newest.
 pub fn gather(options: &Options) -> Result<Chain, String> {
     let commit = channel::commit_of(&options.flake, options.commit.as_deref().unwrap_or("HEAD"))?;
+    gather_at(options, commit)
+}
+
+/// As [`gather`], of the commit `commit` as an admission names it.
+pub fn gather_at(options: &Options, commit: String) -> Result<Chain, String> {
     let store = DirectoryStore::new(&options.state);
     let prefix = Name::new(format!("admissions/{}/{commit}", options.target)).map_err(|e| e.to_string())?;
     let mut names = store.list(&prefix).map_err(|e| format!("{prefix}: {e}"))?;
@@ -281,7 +315,7 @@ pub fn gather(options: &Options) -> Result<Chain, String> {
     let mut read: Vec<(Name, Admitted)> = vec![];
     let mut unread = vec![];
     for name in names {
-        match provable_records::read::<Admitted>(&store, &name) {
+        match admitted(&store, &name) {
             Ok(Some(admission)) => read.push((name, admission)),
             Ok(None) => {}
             Err(error) => unread.push(format!("{name}: {error}")),
@@ -301,19 +335,56 @@ pub fn gather(options: &Options) -> Result<Chain, String> {
     };
     let (name, admission) = read.swap_remove(chosen);
 
+    // Where the passes of other machines are shared, when that is to be asked: the place
+    // and the keys the admission itself names, so what is checked now is what the gate
+    // checked then.
+    let place = match (options.shared, &admission.shared) {
+        (true, Some(shared)) => Some(crate::shared::Place {
+            objects: crate::objects::Objects::of(&shared.url)?,
+            url: shared.url.clone(),
+            reads: None,
+            keys: shared.keys.clone(),
+        }),
+        _ => None,
+    };
     let requirements = admission
         .requirements
         .into_iter()
-        .map(|required| {
+        .map(|mut required| {
             let pass = required.pass.as_ref().map(|key| {
-                let record = Name::new(format!("verdicts/{key}.json"))
-                    .map_err(|e| e.to_string())
+                let name = Name::new(format!("verdicts/{key}.json")).map_err(|e| e.to_string());
+                let record = name
+                    .clone()
                     .and_then(|record| provable_records::read::<Pass>(&store, &record).map_err(|e| e.to_string()));
                 let seen = observed(&store, key);
-                let (held, unread) = match record {
+                let (mut held, mut unread) = match record {
                     Ok(held) => (held, None),
                     Err(why) => (None, Some(why)),
                 };
+                // A pass that is not here and that the admission took signed is read from
+                // where it is shared, its signature checked against the pinned keys. One
+                // that cannot be read so is not taken on the admission's word: that was
+                // what was asked not to be done.
+                let mut read_from = None;
+                if let (None, Some(_), Some(place)) = (&held, &required.signed_by, &place) {
+                    let taken = name.and_then(|name| place.take(&name)).and_then(|taken| match taken {
+                        Some((bytes, Some(signer))) => provable_records::decode::<Pass>(&bytes)
+                            .map(|pass| (pass, signer))
+                            .map_err(|e| format!("what is shared in {} is not a pass: {e}", place.url)),
+                        Some((_, None)) | None => Err(format!("nothing is shared for it in {}", place.url)),
+                    });
+                    match taken {
+                        Ok((pass, signer)) => {
+                            held = Some(pass);
+                            required.signed_by = Some(signer);
+                            read_from = Some(place.url.clone());
+                        }
+                        Err(why) => {
+                            required.signed_by = None;
+                            unread = Some(why);
+                        }
+                    }
+                }
                 PassLink {
                     named: key.clone(),
                     // A host check's pass says nothing of confinement; another's that says
@@ -330,6 +401,7 @@ pub fn gather(options: &Options) -> Result<Chain, String> {
                     newest_failed: seen.newest_failed.is_some(),
                     signed_by: required.signed_by.clone(),
                     unread,
+                    read_from,
                 }
             });
             RequirementLink {

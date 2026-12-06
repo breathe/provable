@@ -11,7 +11,7 @@
 //! provable build [--flake DIR] [--state DIR] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [ENTRY ...]
 //! provable gate [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--rev COMMIT] [--no-channel] [--taking] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--wait SECONDS] [--hint HOST:PORT ...] TARGET
 //! provable admit [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--cache-budget SIZE] [--cache-slot-limit SIZE] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--wait SECONDS] [--hint HOST:PORT ...] [--then-recheck] TARGET
-//! provable evidence [--flake DIR] [--state DIR] [--rev COMMIT] [--lean FILE] TARGET
+//! provable evidence [--flake DIR] [--state DIR] [--rev COMMIT] [--shared] [--lean FILE] TARGET
 //! provable deploy want NAME [--repository DIR] --target TARGET --commit COMMIT --path PATH --command PROGRAM [--verify PROGRAM] [--qualified-authority NAME] [--routes FILE] [--qualified-remote REMOTE] [--approved-by KEY ...] [--approve-authority NAME] [--service NAME] [--from STORE] [--log FILE] [--timeout SECONDS] [--retry-interval SECONDS]
 //! provable deploy run NAME [--force] [--agent]
 //! provable deploy approve NAME --id ID [--for SECONDS] [--authority NAME] [--routes FILE]
@@ -126,7 +126,7 @@ const USAGE: &str = "usage: provable check [--flake DIR] [--state DIR] [--cache 
        provable build [--flake DIR] [--state DIR] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [ENTRY ...]
        provable gate [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--rev COMMIT] [--no-channel] [--taking] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--wait SECONDS] [--hint HOST:PORT ...] TARGET
        provable admit [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--cache-budget SIZE] [--cache-slot-limit SIZE] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--wait SECONDS] [--hint HOST:PORT ...] [--then-recheck] TARGET
-       provable evidence [--flake DIR] [--state DIR] [--rev COMMIT] [--lean FILE] TARGET
+       provable evidence [--flake DIR] [--state DIR] [--rev COMMIT] [--shared] [--lean FILE] TARGET
        provable sample [--flake DIR] [--state DIR] [--deployment NAME] [--run RUN] [--kind KIND] [--after N] [--lines N] [--wait SECONDS] CHECK
        provable sample --report [--flake DIR] [--state DIR] [--deployment NAME] [--run RUN] CHECK
        provable deploy want NAME [--repository DIR] --target TARGET --commit COMMIT --path PATH --command PROGRAM [--verify PROGRAM] [--qualified-authority NAME] [--routes FILE] [--qualified-remote REMOTE] [--approved-by KEY ...] [--approve-authority NAME] [--service NAME] [--from STORE] [--log FILE] [--timeout SECONDS] [--retry-interval SECONDS]
@@ -884,6 +884,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
     let mut of_target: Option<String> = None;
     let mut publish = true;
     let mut taking = false;
+    let mut shared = false;
     let mut given_routes: Vec<String> = vec![];
     let mut slot_limit = DEFAULT_SLOT_LIMIT;
     let mut binary_cache = CacheOverride::default();
@@ -912,6 +913,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
             "--rev" if command == "gate" || command == "evidence" => {
                 rev = Some(args.next().ok_or("--rev needs a commit")?)
             }
+            "--shared" if command == "evidence" => shared = true,
             "--lean" if command == "evidence" => lean = Some(PathBuf::from(args.next().ok_or("--lean needs a file")?)),
             "--hint" if matches!(command.as_str(), "gate" | "admit") => {
                 hints.push(args.next().ok_or("--hint needs HOST:PORT")?)
@@ -1086,6 +1088,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
                     flake,
                     target,
                     commit: rev,
+                    shared,
                 },
                 lean,
             )),
@@ -1340,9 +1343,16 @@ fn say_evidence(chain: &provable_cli::evidence::Chain) -> ExitCode {
                 };
                 match (&pass.held, &pass.signed_by) {
                     (Some(_), _) => format!(
-                        "pass {} (run {}) read here, {}; {again}",
+                        "pass {} (run {}) {}, {}; {again}",
                         start(&pass.named),
                         pass.run.as_deref().unwrap_or_default(),
+                        match (&pass.read_from, &pass.signed_by) {
+                            (Some(from), Some(signer)) => format!(
+                                "made on another machine, read from {from} and its signature by {} checked here",
+                                provable_cli::shared::short(signer)
+                            ),
+                            _ => "read here".to_owned(),
+                        },
                         match pass.confined.as_deref() {
                             Some("provable") => "made under provable's confinement",
                             Some("inherited") => "made inside a sandbox around provable",
@@ -1351,7 +1361,7 @@ fn say_evidence(chain: &provable_cli::evidence::Chain) -> ExitCode {
                         }
                     ),
                     (None, Some(signer)) => format!(
-                        "pass {} not read here: made on another machine, taken signed by {}",
+                        "pass {} not read here: made on another machine, taken signed by {} (--shared reads it and checks that)",
                         start(&pass.named),
                         provable_cli::shared::short(signer)
                     ),
