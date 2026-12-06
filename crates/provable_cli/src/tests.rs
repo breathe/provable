@@ -8508,6 +8508,8 @@ fn real_nix_a_channel_with_a_source_gives_the_commits_own_flake() {
     packages.{system:?} = {{
       {tool}
       {other}
+      # The same package under another name.
+      default = self.packages.{system:?}.tool;
     }};
     # A package another system has and this one does not.
     packages.elsewhere.only = throw "not evaluated here";
@@ -8533,7 +8535,8 @@ fn real_nix_a_channel_with_a_source_gives_the_commits_own_flake() {
     assert_eq!(given.names, ["lib"]);
     assert!(given.nar_hash.starts_with("sha256-"), "{given:?}");
     let packages = &given.packages[&system];
-    assert_eq!(packages.keys().collect::<Vec<_>>(), ["other", "tool"]);
+    assert_eq!(packages.keys().collect::<Vec<_>>(), ["default", "other", "tool"]);
+    assert_eq!(packages["default"], packages["tool"]);
     assert!(packages["other"].ends_with("-other.drv"), "{packages:?}");
     // The package that does not evaluate is left out, not fatal.
     assert!(given.packages["elsewhere"].is_empty(), "{given:?}");
@@ -8608,6 +8611,13 @@ fn real_nix_a_channel_with_a_source_gives_the_commits_own_flake() {
     // asks for no path of whoever evaluates it.
     assert_eq!(
         evaluated(&format!("packages.{system}.tool.fromSource.drvPath")),
+        packages["tool"]
+    );
+    // The offer lies over the package under every name the flake gives its derivation:
+    // which name is written does not decide whether what is used is what was admitted.
+    assert_eq!(evaluated(&format!("packages.{system}.default.outPath")), prebuilt);
+    assert_eq!(
+        evaluated(&format!("packages.{system}.default.fromSource.drvPath")),
         packages["tool"]
     );
     // What is not offered builds from the admitted source.

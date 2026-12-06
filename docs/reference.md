@@ -221,7 +221,10 @@ admitted commit's own flake, by the names the record lists: each is read from th
 source, fetched from `source.url` at `source.ref` by the commit and refused unless its hash is `nar_hash`
 (`builtins.getFlake`, with the commit's own lock file for its inputs), and
 `packages.<system>` holds every package the commit's flake has for the system, the offers
-lying over those of their names. An offer needs no source, so nothing is fetched until
+lying over those of their names, and an offered build over every name the flake gives its
+derivation (the record names each package's derivation and each offer's): where `default`
+and `tool` are one package and `tool` is offered, both are the offer, so which name a
+consumer writes does not decide whether it uses what was admitted. An offer needs no source, so nothing is fetched until
 another output is used; a package that is not offered is built from the admitted source.
 An offered build's path must be in the store of the machine that evaluates what names it,
 or in a store it fetches from. Two attributes of the offer ask nothing of that machine:
