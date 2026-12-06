@@ -1,6 +1,12 @@
 # Helpers for declaring provable checks in a flake. A project takes them from provable's flake
-# as `provable.lib`; they are plain functions over nixpkgs' `lib`.
-{ lib }:
+# as `provable.lib`; they are plain functions over nixpkgs' `lib`. `crates` is provable's
+# own crates folder, which the flake gives: the event tools are built from two of them.
+# Imported alone, with none, there are no event tools and `cargo` runs its tests without
+# sending their results.
+{
+  lib,
+  crates ? null,
+}:
 let
   # Every attribute a check may have: see docs/reference.md, Flake attributes.
   known = [
@@ -80,6 +86,42 @@ rec {
           fi
         '')
       ];
+    };
+
+  # The programs that send events for what cannot send its own (docs/design.md, Sampling a
+  # run): `provable-test-events`, which runs a test command and sends each result it
+  # reports, and `provable-event`, which sends one event made from a script's words. A
+  # package of their own, built from the two small crates alone in a workspace of their own
+  # (nix/event_tools), so it is built again only when they change. `cargo` below uses the
+  # first; a check whose script sends events has this package in its shell, or names
+  # `${provable.lib.eventTools pkgs}/bin/provable-event` in its command.
+  eventTools =
+    pkgs:
+    let
+      # Each crate as a store path of its own, named by its content alone: the package is
+      # then built again only when one of the two changes, not with the rest of provable.
+      crate =
+        name:
+        builtins.path {
+          path = crates + "/${name}";
+          inherit name;
+        };
+    in
+    assert lib.assertMsg (crates != null)
+      "provable.lib.eventTools: this library was imported without provable's crates; take it from provable's flake (provable.lib)";
+    pkgs.rustPlatform.buildRustPackage {
+      pname = "provable-event-tools";
+      version = "0.0.0";
+      src = pkgs.runCommand "provable-event-tools-source" { } ''
+        mkdir -p $out/crates
+        cp -r ${crate "provable_events"} $out/crates/provable_events
+        cp -r ${crate "provable_event_tools"} $out/crates/provable_event_tools
+        cp ${./event_tools/Cargo.toml} $out/Cargo.toml
+        cp ${./event_tools/Cargo.lock} $out/Cargo.lock
+      '';
+      cargoLock.lockFile = ./event_tools/Cargo.lock;
+      # Their tests run as checks of provable's own workspace.
+      doCheck = false;
     };
 
   # A Cargo workspace's checks: `fmt` (`cargo fmt --check`), `clippy` (warnings denied),
@@ -199,7 +241,12 @@ rec {
       '';
       # Runs the one binary in TEST from the working directory, a copy of `data`: nextest
       # points the binary's paths at TEST and the workspace's at the copy, and wants the
-      # folder of the binary's package to be there.
+      # folder of the binary's package to be there. Each test's result is sent as an event
+      # as it ends: nextest reports them on its standard output as libtest does, and
+      # `provable-test-events` sends what it reports; what a person reads is on standard
+      # error as ever.
+      relayed = crates != null;
+      relay = lib.optionalString relayed "${eventTools pkgs}/bin/provable-test-events -- ";
       run = pkgs.writeShellScript "provable-cargo-test" ''
         set -euo pipefail
         package=$(${jq} -r '."rust-binaries"[]."package-id"' "$TEST/binaries.json")
@@ -207,9 +254,11 @@ rec {
           | select(.id == $p) | .manifest_path | ltrimstr($root + "/") | rtrimstr("Cargo.toml")' \
           "$TEST/cargo.json")
         ${core}/mkdir -p "./$folder"
-        exec cargo nextest run --binaries-metadata "$TEST/binaries.json" \
+        ${lib.optionalString relayed "export NEXTEST_EXPERIMENTAL_LIBTEST_JSON=1"}
+        exec ${relay}cargo nextest run --binaries-metadata "$TEST/binaries.json" \
           --cargo-metadata "$TEST/cargo.json" --target-dir-remap "$TEST/target" \
-          --workspace-remap "$PWD" --no-fail-fast --no-tests pass
+          --workspace-remap "$PWD" --no-fail-fast --no-tests pass \
+          ${lib.optionalString relayed "--message-format libtest-json-plus"}
       '';
     in
     {

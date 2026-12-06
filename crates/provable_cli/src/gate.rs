@@ -181,8 +181,32 @@ fn failed_here(state: &Path, name: &str) -> Option<String> {
             return None;
         }
         let summary = record["cause"]["summary"].as_str().unwrap_or_default();
-        // From the whole log where it is here, else from the end of it the record kept: the
-        // lines that name what failed and where it stopped.
+        // The tests that failed, where the step said each test's result as an event: read
+        // as what they are, and not found by what a log line looks like.
+        let failed: Vec<String> = crate::events::read(&crate::events::file(&run, name))
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|entry| {
+                let event = entry.event.as_ref()?;
+                (entry.by == "command" && event["kind"] == "test" && event["outcome"] == "failed")
+                    .then(|| event["name"].as_str().map(str::to_owned))?
+            })
+            .collect();
+        if !failed.is_empty() {
+            let more = match failed.len().saturating_sub(6) {
+                0 => String::new(),
+                more => format!(" and {more} more"),
+            };
+            let run = run.file_name()?.to_string_lossy().into_owned();
+            return Some(format!(
+                "its newest run there (run {run}) failed: {summary}: {} tests failed: {}{more}",
+                failed.len(),
+                failed.iter().take(6).cloned().collect::<Vec<_>>().join(", ")
+            ));
+        }
+        // A step that sent no such events: from the whole log where it is here, else from
+        // the end of it the record kept, the lines that name what failed and where it
+        // stopped.
         let log = record["processes"][0]["logs"][0]
             .as_str()
             .and_then(|log| fs::read_to_string(log).ok());

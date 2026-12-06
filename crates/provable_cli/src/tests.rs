@@ -12993,7 +12993,17 @@ fn the_gate_waits_for_another_systems_passes() {
     // its passes are shared. A check that failed there ends the wait of the gate that asked:
     // it stops at once and says what that machine said, where it would have waited its whole
     // time and known only that no pass came.
-    let failing = acts(store.path(), "failing", &["warn broken", "exit 3"]);
+    // Its command says each test's result as it ends, as a test runner's relay does.
+    let failing = acts(
+        store.path(),
+        "failing",
+        &[
+            "event test name=app::adds outcome=passed",
+            "event test name=app::divides outcome=failed seconds:=1.5",
+            "warn FAIL a line that only looks like a failed test",
+            "exit 3",
+        ],
+    );
     let third = store.path().join("src3");
     fs::create_dir(&third).unwrap();
     fs::write(third.join("a.txt"), "three\n").unwrap();
@@ -13047,6 +13057,12 @@ fn the_gate_waits_for_another_systems_passes() {
     let why = report.admission.requirements[0].why.clone().unwrap();
     assert!(
         why.starts_with("the machine of other-system that was asked says it is not met there: "),
+        "{why}"
+    );
+    // Which tests failed there is read from what the step said of each, as data: the one
+    // that failed by name, and nothing a log line merely looks like.
+    assert!(
+        why.contains("1 tests failed: app::divides") && !why.contains("app::adds") && !why.contains("only looks like"),
         "{why}"
     );
 }
@@ -14377,8 +14393,7 @@ fn a_reused_step_says_so_and_where_its_evidence_is() {
 /// A check's command says what changes while it runs on the channel it is given, and what
 /// it sends is recorded among the step's events with when it happened and where in the
 /// command's output it fell, exactly: the sender says how much it had printed. Nothing the
-/// command prints is an event. `provable event` sends one for a program with no type of its
-/// own, and says nothing where there is no channel.
+/// command prints is an event.
 #[test]
 fn a_command_sends_events_on_its_channel_and_they_are_placed_in_its_output() {
     use crate::sample::{Asked, Selector, sample};
@@ -14465,48 +14480,36 @@ fn a_command_sends_events_on_its_channel_and_they_are_placed_in_its_output() {
         (&found["events"][0]["by"], &found["events"][0]["event"]["done"]),
         (&serde_json::json!("command"), &serde_json::json!(3))
     );
+}
 
-    // `provable event`, for a program with no type to send: on the channel it is given.
-    let built = std::env::current_exe().unwrap();
-    let provable = built
-        .ancestors()
-        .map(|folder| folder.join("provable"))
-        .find(|provable| provable.is_file())
-        .expect("the provable command is built beside this test program");
-    let channel = store.path().join("channel.jsonl");
-    fs::write(&channel, "").unwrap();
-    let send = |channel: Option<&Path>, words: &[&str]| {
-        let mut command = std::process::Command::new(&provable);
-        command.arg("event").args(words).env_remove(provable_events::VARIABLE);
-        if let Some(channel) = channel {
-            command.env(provable_events::VARIABLE, channel);
-        }
-        let output = command.output().unwrap();
-        (
-            output.status.code(),
-            String::from_utf8_lossy(&output.stderr).into_owned(),
-        )
+/// The event tools are built as a package in a workspace of their own, whose manifest says
+/// of the workspace what the repository's says: every line of it but its members is a line
+/// of the repository's `Cargo.toml`, and its members are the two event crates.
+#[test]
+fn the_event_tools_workspace_says_what_the_repositorys_does() {
+    let whole = include_str!("../../../Cargo.toml");
+    let tools = include_str!("../../../nix/event_tools/Cargo.toml");
+    let lines = |text: &'static str| -> Vec<&'static str> {
+        text.lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty() && !line.starts_with('#'))
+            .collect()
     };
+    let whole = lines(whole);
+    for line in lines(tools) {
+        assert!(
+            whole.contains(&line),
+            "nix/event_tools/Cargo.toml says {line:?}, which Cargo.toml does not"
+        );
+    }
+    let members: Vec<&str> = lines(tools)
+        .into_iter()
+        .filter(|line| line.starts_with("\"crates/"))
+        .collect();
     assert_eq!(
-        send(Some(&channel), &["state", "name=Replicating", "progress:=99"]).0,
-        Some(0)
+        members,
+        ["\"crates/provable_events\",", "\"crates/provable_event_tools\","]
     );
-    let sent: provable_events::Sent = serde_json::from_str(fs::read_to_string(&channel).unwrap().trim()).unwrap();
-    assert_eq!(
-        sent.event,
-        serde_json::json!({ "kind": "state", "name": "Replicating", "progress": 99 })
-    );
-    // With no channel it says nothing and succeeds, so a script runs the same by hand; what
-    // is no event, or a channel that is not there, is an error it is told.
-    assert_eq!(send(None, &["state", "name=x"]), (Some(0), String::new()));
-    let (status, said) = send(Some(&channel), &["state", "progress:=ninety"]);
-    assert!(status == Some(2) && said.contains("is not JSON"), "{status:?} {said}");
-    let (status, said) = send(Some(&store.path().join("none/channel")), &["state"]);
-    assert!(
-        status == Some(2) && said.contains("the event channel"),
-        "{status:?} {said}"
-    );
-    assert_eq!(fs::read_to_string(&channel).unwrap().lines().count(), 1);
 }
 
 /// When a step's silence is worth a look comes from what its recorded runs make normal: it

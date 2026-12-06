@@ -45,6 +45,8 @@
           # The tests hold this catalogue and the Nix helpers to the code, when they compile.
           ./docs/reference.md
           ./nix/lib.nix
+          # And the event tools' own workspace to this one.
+          ./nix/event_tools/Cargo.toml
         ];
       };
       # What the tests read when they run: the Nix helpers and the templates. A change here
@@ -63,7 +65,10 @@
     in
     {
       # Helpers for declaring checks, for any project: `provable.lib`.
-      lib = import ./nix/lib.nix { lib = nixpkgs.lib; };
+      lib = import ./nix/lib.nix {
+        lib = nixpkgs.lib;
+        crates = ./crates;
+      };
 
       # A new project that provable checks from its first commit: `nix flake init -t`.
       templates.cargo = {

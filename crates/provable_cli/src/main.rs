@@ -127,7 +127,6 @@ const USAGE: &str = "usage: provable check [--flake DIR] [--state DIR] [--cache 
        provable gate [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--rev COMMIT] [--no-channel] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--wait SECONDS] [--hint HOST:PORT ...] TARGET
        provable admit [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--cache-budget SIZE] [--cache-slot-limit SIZE] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--wait SECONDS] [--hint HOST:PORT ...] [--then-recheck] TARGET
        provable evidence [--flake DIR] [--state DIR] [--rev COMMIT] [--lean FILE] TARGET
-       provable event KIND [NAME=TEXT | NAME:=JSON] ...
        provable sample [--flake DIR] [--state DIR] [--run RUN] [--kind KIND] [--after N] [--lines N] [--wait SECONDS] CHECK
        provable sample --report [--flake DIR] [--state DIR] [--run RUN] CHECK
        provable deploy want NAME [--repository DIR] --target TARGET --commit COMMIT --path PATH --command PROGRAM [--verify PROGRAM] [--qualified-authority NAME] [--routes FILE] [--qualified-remote REMOTE] [--approved-by KEY ...] [--approve-authority NAME] [--service NAME] [--log FILE] [--timeout SECONDS] [--retry-interval SECONDS]
@@ -222,9 +221,6 @@ enum Request {
     /// Read a check's step, while it runs or after, aimed by a selector.
     Sample(provable_cli::sample::Asked),
     /// How well a check's step was looked at: recall, precision and staleness of its samples.
-    /// Send an event on the channel this process was given: its kind, and its fields as
-    /// words.
-    Event(String, Vec<String>),
     SampleReport {
         state: PathBuf,
         check: String,
@@ -778,12 +774,6 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
                 }
             };
             return Ok(Request::Service(ServiceAsked { request, holding }));
-        }
-        Some(c) if c == "event" => {
-            let Some(kind) = args.next().filter(|kind| !kind.starts_with('-')) else {
-                return Err(format!("provable event takes a kind, then its fields\n{USAGE}"));
-            };
-            return Ok(Request::Event(kind, args.collect()));
         }
         Some(c) if c == "sample" => {
             let wrong = |what: &str| format!("provable sample: {what}\n{USAGE}");
@@ -1537,23 +1527,6 @@ fn main() -> ExitCode {
     };
     match request {
         Request::Deploy(request) => deploy_main(request),
-        Request::Event(kind, fields) => {
-            // What a command that is not written in Rust says: sent where provable gave it a
-            // channel, and nothing at all where it gave none, so a script runs the same by
-            // hand.
-            let sent =
-                provable_events::from_words(&kind, &fields).and_then(|event| match provable_events::Channel::given() {
-                    Some(channel) => channel.send(event).map_err(|error| error.to_string()),
-                    None => Ok(()),
-                });
-            match sent {
-                Ok(()) => ExitCode::SUCCESS,
-                Err(why) => {
-                    eprintln!("provable event: {why}");
-                    ExitCode::from(2)
-                }
-            }
-        }
         Request::SampleReport { state, check, run } => {
             match provable_cli::sample::report(&state, &check, run.as_deref()) {
                 Ok(found) => {

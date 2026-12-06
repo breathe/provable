@@ -2,6 +2,7 @@
 resolver = "3"
 members = [
     "crates/provable_events",
+    "crates/provable_event_tools",
     "crates/provable_records",
     "crates/provable_steps",
     "crates/provable_supervise",

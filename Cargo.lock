@@ -146,6 +146,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "provable-event-tools"
+version = "0.0.0"
+dependencies = [
+ "provable-events",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "provable-events"
 version = "0.0.0"
 dependencies = [

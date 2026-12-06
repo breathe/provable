@@ -45,6 +45,7 @@ only once it exists and is tested.
 | `provable-promote` | `land`, `check`, `deploy`, `qualify`, `publish`; switching through a plugin. | Planned. A first, machine-local slice of `deploy` and `qualify` exists: `provable deploy want/run/qualify/status/wait` (see A target's channel, Deployed and Qualified) |
 | `provable-cli` | The one `provable` binary. | `check`, `run`, `shell-env`, `shell`, `shell-hook`, `build`, `gate`, `sample` |
 | `provable-events` | What a program provable runs depends on to say what changes while it runs: a typed value sent on the channel it is given. It holds nothing else of provable, and does nothing where no channel is given. | Sending; a declared schema checked on arrival is not built. |
+| `provable-event-tools` | The programs that send for what cannot send its own: `provable-test-events`, a test runner's results; `provable-event`, a script's words. A package of their own. | Both. |
 
 Later, designed for now so they need no record changes:
 - `provable-graph`: steps as a dependency graph with a parallelism bound. Until it has a
@@ -1334,12 +1335,27 @@ end.
 serializes to an object with a `kind` (`provable_events::emit`): an enum whose variants are
 the kinds, with real types in them, says a task's events in one place, and nothing else
 can be sent. The crate has no part of provable in it and does nothing where no channel is
-given, so a program behaves the same run by hand. A program in another language, or a
-shell script, runs `provable event KIND NAME=TEXT NAME:=JSON …`, which builds the object
-and sends it the same way; nobody writes JSON to a file by hand. Not built yet: a check
-declaring the schema of its events, derived from the type, so that provable refuses at
-arrival what the type could not have made, and `provable event` refuses it where it is
-called.
+given, so a program behaves the same run by hand. Not built yet: a check declaring the
+schema of its events, derived from the type, so that provable refuses at arrival what the
+type could not have made.
+
+**What cannot send its own.** Two things have no type of theirs to send, and each has a
+small program that sends for it, in a package of their own that is no part of the
+`provable` command (`provable.lib.eventTools`). A script has words: `provable-event KIND
+NAME=TEXT NAME:=JSON …` builds the object from them and sends it, so nobody writes JSON to
+a file by hand. A test runner reports each test's result in a format of its own:
+`provable-test-events` runs the test command, reads what it reports, and sends each result
+as a typed event; `provable.lib.cargo` runs every test binary under it. A reader is then
+woken by a test that failed while the others still run, and the machine that answers a
+gate elsewhere names the tests that failed from what the step said of each, where it used
+to look for lines of a log that began with `FAIL`.
+
+A check's command reaches these programs as it reaches any tool: from the shell the check
+uses, or by its place in the store. provable puts nothing on a command's `PATH` and copies
+nothing into its folders, and a check cannot run the `provable` it was started by: that
+one may be a build in a checkout under the home folder, which a check does not read. The
+package is built from the two event crates alone, in a workspace of their own, so
+changing provable does not build it again.
 
 provable says the step's own changes on the same record, so every check can be sampled
 whether or not its command sends anything: `{"kind": "step", "check": …, "phase":
@@ -2345,10 +2361,9 @@ channel persisted apart from the log would be a second account of what happened.
 by its tools for other readers: a compiler's diagnostics and artifacts as JSON, a test
 runner's result for each test, a program's own tracing spans with their fields, probes a
 profiler reads. Each is turned into events by an adapter beside the tool (a wrapper that
-reads its structured output and writes event lines, a tracing subscriber that does), not by
-provable learning each format. The first worth having is a test's result as an event: a
-gate's answer to another machine now finds failed tests by matching words in a log, which
-is reading what was never meant as a signal.
+reads its structured output and sends events, a tracing subscriber that does), not by
+provable learning each format. The first is built: a test's result as an event
+(`provable-test-events`, under Sampling a run).
 
 **What it would take, in order**, each useful alone: declared samplers on a check, run during
 its step; declared rates, used by the wake policy and checked against the events; `holds`,
