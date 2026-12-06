@@ -1341,6 +1341,13 @@ fn say_evidence(chain: &provable_cli::evidence::Chain) -> ExitCode {
                     }
                     (runs, failed) => format!("ran again {runs} times, {failed} failed, the newest passed"),
                 };
+                // Of those, the runs another machine saw, shared signed; and what could
+                // not be read of what other machines shared.
+                let again = match (pass.elsewhere, &pass.unseen) {
+                    (0, None) => again,
+                    (elsewhere, None) => format!("{again} ({elsewhere} of them on another machine, shared signed)"),
+                    (_, Some(why)) => format!("{again}; what other machines saw of it could not be read: {why}"),
+                };
                 match (&pass.held, &pass.signed_by) {
                     (Some(_), _) => format!(
                         "pass {} (run {}) {}, {}; {again}",
@@ -1550,8 +1557,14 @@ fn say_gated(report: &provable_cli::gate::GateReport, state: &std::path::Path) -
     }
     match &report.shared {
         Some(Ok(shared)) if shared.written + shared.there > 0 => println!(
-            "passes: of those this machine made, {} shared now in {} and {} there already",
-            shared.written, shared.url, shared.there
+            "passes: of those this machine made, {} shared now in {} and {} there already{}",
+            shared.written,
+            shared.url,
+            shared.there,
+            match shared.rechecks {
+                0 => String::new(),
+                runs => format!("; and {runs} runs of them again, as this machine saw them end"),
+            }
         ),
         Some(Ok(_)) | None => {}
         Some(Err(why)) => println!("passes: not shared: {why}"),

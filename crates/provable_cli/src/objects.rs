@@ -230,6 +230,79 @@ impl Objects {
         }
     }
 
+    /// The names of the objects under the folder `prefix` (which ends with no `/`), in
+    /// order; none when there is no such folder. A store is asked for them a page at a
+    /// time (`ListObjectsV2`).
+    pub fn list(&self, prefix: &str, with: Option<&Acquired>) -> Result<Vec<String>, String> {
+        let mut names = vec![];
+        match self {
+            Objects::Folder(folder) => {
+                let mut folders = vec![folder.join(prefix)];
+                while let Some(within) = folders.pop() {
+                    let entries = match fs::read_dir(&within) {
+                        Ok(entries) => entries,
+                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                        Err(error) => return Err(format!("{}: {error}", within.display())),
+                    };
+                    for entry in entries.flatten() {
+                        let path = entry.path();
+                        if path.is_dir() {
+                            folders.push(path);
+                        } else if let Some(name) = path.strip_prefix(folder).ok().and_then(Path::to_str) {
+                            names.push(name.to_owned());
+                        }
+                    }
+                }
+            }
+            Objects::Store { .. } => {
+                // Every byte that is not a letter, a digit or one of `-._~` as its code.
+                let coded = |text: &str| -> String {
+                    text.bytes()
+                        .map(|byte| match byte {
+                            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
+                                (byte as char).to_string()
+                            }
+                            other => format!("%{other:02X}"),
+                        })
+                        .collect()
+                };
+                let within = |text: &str, tag: &str| -> Vec<String> {
+                    text.split(&format!("<{tag}>"))
+                        .skip(1)
+                        .filter_map(|rest| rest.split_once(&format!("</{tag}>")).map(|(value, _)| value))
+                        .map(|value| {
+                            value
+                                .replace("&lt;", "<")
+                                .replace("&gt;", ">")
+                                .replace("&quot;", "\"")
+                                .replace("&apos;", "'")
+                                .replace("&amp;", "&")
+                        })
+                        .collect()
+                };
+                let mut next: Option<String> = None;
+                loop {
+                    let mut asked = format!("?list-type=2&prefix={}", coded(&format!("{prefix}/")));
+                    if let Some(token) = &next {
+                        asked = format!("?continuation-token={}&{}", coded(token), &asked[1..]);
+                    }
+                    let (status, body) = self.request(&asked, with, None)?;
+                    if status != "200" {
+                        return Err(self.refused(&asked, with, &status, &body));
+                    }
+                    let page = String::from_utf8_lossy(&body);
+                    names.extend(within(&page, "Key"));
+                    next = within(&page, "NextContinuationToken").into_iter().next();
+                    if next.is_none() || within(&page, "IsTruncated").first().map(String::as_str) != Some("true") {
+                        break;
+                    }
+                }
+            }
+        }
+        names.sort();
+        Ok(names)
+    }
+
     /// Keep `bytes` as the object `name`, unless there is one: whether it was written.
     pub fn put(&self, name: &str, bytes: &[u8], with: Option<&Acquired>) -> Result<bool, String> {
         if self.get(name, with)?.is_some() {

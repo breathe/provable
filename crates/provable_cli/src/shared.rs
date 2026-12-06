@@ -256,6 +256,8 @@ pub struct Sharing {
     pub written: usize,
     /// How many were there already.
     pub there: usize,
+    /// How many runs of those passes again were signed and written now.
+    pub rechecks: usize,
 }
 
 /// The key a machine signs the passes it shares with: the hardware's helper and the key's
@@ -308,23 +310,7 @@ pub fn share(
         }
         let public = match &public {
             Some(public) => public.clone(),
-            None => {
-                let line = signer.helper.public(&signer.handle)?;
-                let mut words = line.split_whitespace();
-                let (algorithm, key) = (words.next().unwrap_or_default(), words.next().unwrap_or_default());
-                if algorithm != COSIGN {
-                    return Err(format!(
-                        "the key that signs shared passes is {algorithm:?}: only an {COSIGN} key signs one"
-                    ));
-                }
-                if !place.pinned(key) {
-                    return Err(format!(
-                        "this machine's key ({COSIGN} {}) is not among the target's passKeys, so no gate would take a pass it signed",
-                        short(key)
-                    ));
-                }
-                public.insert(key.to_owned()).clone()
-            }
+            None => public.insert(signing_key(signer, place)?).clone(),
         };
         let text = String::from_utf8(record).map_err(|e| format!("{name}: {e}"))?;
         let signature = signer
@@ -345,6 +331,157 @@ pub fn share(
         }
     }
     Ok(sharing)
+}
+
+/// The public key a machine signs what it shares with, when it is one the target pins.
+fn signing_key(signer: &Signer, place: &Place) -> Result<String, String> {
+    let line = signer.helper.public(&signer.handle)?;
+    let mut words = line.split_whitespace();
+    let (algorithm, key) = (words.next().unwrap_or_default(), words.next().unwrap_or_default());
+    if algorithm != COSIGN {
+        return Err(format!(
+            "the key that signs shared passes is {algorithm:?}: only an {COSIGN} key signs one"
+        ));
+    }
+    if !place.pinned(key) {
+        return Err(format!(
+            "this machine's key ({COSIGN} {}) is not among the target's passKeys, so no gate would take a pass it signed",
+            short(key)
+        ));
+    }
+    Ok(key.to_owned())
+}
+
+/// One run of a pass again, as it is shared (`provable/rechecks/<key>/<run>.json` beside
+/// the passes): the record the machine that ran it keeps, and that machine's signature.
+/// What a machine has seen of a pass since it was made is evidence as the pass is, and a
+/// reader on another machine counts it only when a pinned key signed it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SharedRecheck {
+    /// The key of the pass that ran again, and the run that ran it.
+    pub key: String,
+    pub run: String,
+    /// The recheck record, byte for byte as the machine that made it keeps it.
+    pub record: String,
+    pub algorithm: String,
+    pub public: String,
+    /// The signature over [`signed_recheck`], in base64.
+    pub signature: String,
+}
+
+impl Schema for SharedRecheck {
+    const SCHEMA: &'static str = "provable.shared_recheck.v1";
+}
+
+/// What a shared recheck's signature is over: the pass's key, the run, and the SHA-256 of
+/// the record, each on a line.
+pub fn signed_recheck(key: &str, run: &str, record: &[u8]) -> Vec<u8> {
+    format!("provable-recheck-v1\n{key}\n{run}\n{}\n", hex(record)).into_bytes()
+}
+
+/// What this machine has shared already, so that a gate asks the cache only about what is
+/// new: `shared/rechecks/<key>/<run>.json` in its own folder, written once the object is
+/// there.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct SharedMark {
+    /// Where it was shared.
+    url: String,
+}
+
+impl Schema for SharedMark {
+    const SCHEMA: &'static str = "provable.shared_mark.v1";
+}
+
+/// Share what this machine saw of the passes `passes` when it ran them again: each run of
+/// one that it has not shared is signed and written beside the passes; how many were.
+pub fn share_rechecks(
+    local: &dyn Store,
+    place: &Place,
+    writes: Option<&Acquired>,
+    signer: &Signer,
+    passes: &[Name],
+) -> Result<usize, String> {
+    let mut public: Option<String> = None;
+    let mut written = 0;
+    for pass in passes {
+        let Some((_, true, key)) = object(pass) else { continue };
+        for (name, recheck) in crate::check::observations(local, &key) {
+            let mark = Name::new(format!("shared/{name}")).map_err(|e| e.to_string())?;
+            if local.read(&mark).map_err(|e| format!("{mark}: {e}"))?.is_some() {
+                continue;
+            }
+            let record = local
+                .read(&name)
+                .map_err(|e| format!("{name}: {e}"))?
+                .ok_or(format!("{name} is no longer in this machine's records"))?;
+            let text = String::from_utf8(record).map_err(|e| format!("{name}: {e}"))?;
+            let public = match &public {
+                Some(public) => public.clone(),
+                None => public.insert(signing_key(signer, place)?).clone(),
+            };
+            let signature = signer
+                .helper
+                .sign_bytes(&signer.handle, &signed_recheck(&key, &recheck.run, text.as_bytes()))?;
+            let shared = SharedRecheck {
+                key: key.clone(),
+                run: recheck.run.clone(),
+                record: text,
+                algorithm: COSIGN.into(),
+                public,
+                signature: base64(&signature),
+            };
+            let bytes = provable_records::encode(&shared).map_err(|e| e.to_string())?;
+            let to = format!("provable/rechecks/{key}/{}.json", recheck.run);
+            written += usize::from(place.objects.put(&to, &bytes, writes)?);
+            provable_records::create(local, &mark, &SharedMark { url: place.url.clone() })
+                .map_err(|e| format!("{mark}: {e}"))?;
+        }
+    }
+    Ok(written)
+}
+
+impl Place {
+    /// Each run of the pass under `key` again that is shared, checked: signed by a pinned
+    /// key, for that key and run. One that is there and cannot be taken is said, never
+    /// passed over: what it says might be that the pass failed.
+    pub fn observed(&self, key: &str) -> Result<Vec<crate::check::Recheck>, String> {
+        let mut seen = vec![];
+        for name in self
+            .objects
+            .list(&format!("provable/rechecks/{key}"), self.reads.as_ref())?
+        {
+            let Some(bytes) = self.objects.get(&name, self.reads.as_ref())? else {
+                continue;
+            };
+            let at = self.objects.named(&name);
+            let shared: SharedRecheck =
+                provable_records::decode(&bytes).map_err(|e| format!("{at} is not a shared recheck: {e}"))?;
+            if shared.algorithm != COSIGN || !self.pinned(&shared.public) {
+                return Err(format!(
+                    "{at} is signed by {} {}, which is not among the target's passKeys",
+                    shared.algorithm,
+                    short(&shared.public)
+                ));
+            }
+            let recheck: crate::check::Recheck = provable_records::decode(shared.record.as_bytes())
+                .map_err(|e| format!("{at} holds no recheck: {e}"))?;
+            if shared.key != key || recheck.key != key || recheck.run != shared.run {
+                return Err(format!("{at} holds a recheck of another pass or run"));
+            }
+            if !verifies(
+                &shared.public,
+                &signed_recheck(&shared.key, &shared.run, shared.record.as_bytes()),
+                &shared.signature,
+            )? {
+                return Err(format!(
+                    "{at}: its signature by {COSIGN} {} does not verify",
+                    short(&shared.public)
+                ));
+            }
+            seen.push(recheck);
+        }
+        Ok(seen)
+    }
 }
 
 /// A shared record's bytes, and for a pass the key that signed it.

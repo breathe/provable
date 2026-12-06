@@ -577,8 +577,11 @@ tried, where that was tried. And what another machine made need not be taken on 
 admission's word: the admission says where shared passes were looked for and which keys
 were pinned, and `provable evidence --shared` reads each such pass from there and checks
 its signature itself, after which the pass is judged as one of this machine's own (its
-key, how its run was confined). Not built: other machines' observations of a pass since
-(their rechecks) shared signed, so that `ran again` counts every machine's runs.
+key, how its run was confined). What a machine sees of its passes when it runs them again
+is shared the same way, each run signed, by its next gate; and `evidence --shared` counts
+every machine's runs of a pass, so that a pass which last failed anywhere does not hold
+on a machine that never ran it. (The gate itself still judges a pass taken from another
+machine by its signature alone, and does not read what was seen of it since.)
 
 What these are not. Each is a model: the proofs are of the Lean functions, and the code
 agrees with them as far as its tests show and its reviewers read. They assume what they

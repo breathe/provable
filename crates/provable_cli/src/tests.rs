@@ -12233,6 +12233,7 @@ fn a_gate_takes_the_passes_another_machine_shared_signed() {
             url: format!("file://{}", shared.path().display()),
             written: 0,
             there: 0,
+            rechecks: 0,
         }))
     );
     assert!(!second.path().join("verdicts").exists());
@@ -12292,6 +12293,91 @@ fn a_gate_takes_the_passes_another_machine_shared_signed() {
     assert!(gaps.contains("does not verify"), "{gaps}");
     assert!(crate::evidence::complete(&evidence(false)));
     fs::write(&passes()[0], kept).unwrap();
+
+    // What the first machine sees of its passes when it runs them again is evidence too,
+    // and reaches the second the same way: the first's next gate shares each run signed,
+    // once, and the second's evidence counts the runs it finds signed by a pinned key.
+    let observes = |run: &str, key: &str, agreed: bool| {
+        let name = provable_records::Name::new(format!("rechecks/{key}/{run}.json")).unwrap();
+        let observed = crate::check::Recheck {
+            key: key.into(),
+            check: "compile".into(),
+            pass_run: ran.run.clone(),
+            run: run.into(),
+            state: if agreed { "Succeeded" } else { "Failed" }.into(),
+            agreed,
+            outputs_agreed: None,
+        };
+        provable_records::create(&DirectoryStore::new(first.path()), &name, &observed).unwrap();
+        name
+    };
+    let compiled = read.requirements[0].pass.as_ref().unwrap().named.clone();
+    observes("20300101T000000000Z-1", &compiled, true);
+    let sharing = gated(first.path(), &first_routes, target(&both, Some("passes")))
+        .shared
+        .unwrap()
+        .unwrap();
+    assert_eq!(sharing.rechecks, 1, "{sharing:?}");
+    let again = gated(first.path(), &first_routes, target(&both, Some("passes")))
+        .shared
+        .unwrap()
+        .unwrap();
+    assert_eq!(again.rechecks, 0, "{again:?}");
+    let seen = evidence(true);
+    let pass = seen.requirements[0].pass.as_ref().unwrap();
+    assert_eq!((pass.runs, pass.failed, pass.elsewhere), (1, 0, 1), "{pass:#?}");
+    assert!(crate::evidence::complete(&seen));
+    // The first machine then sees it fail. Its own gate refuses the pass; what it shared
+    // of it before stands, and once the failure is shared the second machine's chain does
+    // not hold either, though no record on the second machine changed. Read on the
+    // admission's word alone, it still would.
+    let failed = observes("20300101T000001000Z-1", &compiled, false);
+    let signer = crate::shared::Signer {
+        helper: provable_trust::hardware::Helper {
+            program: helper.clone(),
+        },
+        handle: keys.path().join("first.handle"),
+    };
+    let place = crate::shared::Place {
+        objects: crate::objects::Objects::of(&format!("file://{}", shared.path().display())).unwrap(),
+        url: format!("file://{}", shared.path().display()),
+        reads: None,
+        keys: vec![first_key.clone(), second_key.clone()],
+    };
+    let pass_name = provable_records::Name::new(format!("verdicts/{compiled}.json")).unwrap();
+    let written = crate::shared::share_rechecks(
+        &DirectoryStore::new(first.path()),
+        &place,
+        None,
+        &signer,
+        std::slice::from_ref(&pass_name),
+    )
+    .unwrap();
+    assert_eq!(written, 1);
+    let seen = evidence(true);
+    let pass = seen.requirements[0].pass.as_ref().unwrap();
+    assert_eq!((pass.runs, pass.failed, pass.elsewhere), (2, 1, 2), "{pass:#?}");
+    assert!(pass.newest_failed && !crate::evidence::complete(&seen), "{seen:#?}");
+    assert!(crate::evidence::complete(&evidence(false)));
+    // A shared run that a pinned key did not sign is said, not passed over or counted.
+    let shared_run = shared
+        .path()
+        .join(format!("provable/rechecks/{compiled}/20300101T000001000Z-1.json"));
+    let kept = fs::read(&shared_run).unwrap();
+    let mut changed: crate::shared::SharedRecheck = provable_records::decode(&kept).unwrap();
+    changed.record = changed.record.replace("\"agreed\":false", "\"agreed\":true");
+    fs::write(&shared_run, provable_records::encode(&changed).unwrap()).unwrap();
+    let forged = evidence(true);
+    let pass = forged.requirements[0].pass.as_ref().unwrap();
+    assert!(
+        pass.unseen
+            .as_deref()
+            .is_some_and(|why| why.contains("does not verify")),
+        "{pass:#?}"
+    );
+    // The failure is taken back out, so that what follows is as it was.
+    fs::remove_file(&shared_run).unwrap();
+    fs::remove_file(first.path().join(failed.as_str())).unwrap();
 
     // A target that pins only another key takes none of them, and says which key signed.
     let unpinned = gated(second.path(), &second_routes, target(&[&second_key], Some("passes")));
@@ -12374,6 +12460,36 @@ fn objects_beside_a_cache_are_read_and_written_with_signed_requests() {
                     kept.insert(path, body);
                     ("200 OK", vec![])
                 }
+                // A listing, as an object store gives one: two names to a page, the next
+                // page asked for by the token the last one gave.
+                (true, _) if path.contains("?") => {
+                    let query = path.split_once('?').unwrap().1;
+                    let asked = |name: &str| {
+                        query
+                            .split('&')
+                            .find_map(|pair| pair.strip_prefix(&format!("{name}=")))
+                            .map(|value| value.replace("%2F", "/"))
+                    };
+                    let prefix = format!("/bucket/{}", asked("prefix").unwrap_or_default());
+                    let from: usize = asked("continuation-token").and_then(|at| at.parse().ok()).unwrap_or(0);
+                    let names: Vec<&String> = kept.keys().filter(|name| name.starts_with(&prefix)).collect();
+                    let mut page = String::from("<ListBucketResult>");
+                    for name in names.iter().skip(from).take(2) {
+                        page.push_str(&format!(
+                            "<Contents><Key>{}</Key></Contents>",
+                            name.trim_start_matches("/bucket/")
+                        ));
+                    }
+                    match names.len() > from + 2 {
+                        true => page.push_str(&format!(
+                            "<IsTruncated>true</IsTruncated><NextContinuationToken>{}</NextContinuationToken>",
+                            from + 2
+                        )),
+                        false => page.push_str("<IsTruncated>false</IsTruncated>"),
+                    }
+                    page.push_str("</ListBucketResult>");
+                    ("200 OK", page.into_bytes())
+                }
                 (true, _) => match kept.get(&path) {
                     Some(bytes) => ("200 OK", bytes.clone()),
                     None => ("404 Not Found", b"<Code>NoSuchKey</Code>".to_vec()),
@@ -12432,6 +12548,28 @@ fn objects_beside_a_cache_are_read_and_written_with_signed_requests() {
         "{put}"
     );
     assert!(seen.iter().all(|head| !head.contains("a-secret-word")), "{seen:?}");
+
+    // What is under a folder is listed, over as many pages as the store gives, and
+    // nothing of another folder is; a folder with nothing is empty.
+    for run in ["a", "b", "c"] {
+        let name = format!("provable/rechecks/key/{run}.json");
+        assert_eq!(objects.put(&name, b"{}", Some(&writer)), Ok(true));
+    }
+    assert_eq!(
+        objects.list("provable/rechecks/key", Some(&writer)).unwrap(),
+        [
+            "provable/rechecks/key/a.json",
+            "provable/rechecks/key/b.json",
+            "provable/rechecks/key/c.json"
+        ]
+    );
+    assert_eq!(objects.list("provable/passes", Some(&writer)).unwrap(), [name]);
+    assert_eq!(
+        objects.list("provable/rechecks/other", Some(&writer)).unwrap(),
+        Vec::<String>::new()
+    );
+    let refused = objects.list("provable/passes", Some(&stranger)).unwrap_err();
+    assert!(refused.contains("answered 403 to the authority stranger"), "{refused}");
 
     // Refused: what the store answered, and to whom; with no credentials, said so.
     let refused = objects.get(name, Some(&stranger)).unwrap_err();

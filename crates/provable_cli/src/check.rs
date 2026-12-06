@@ -175,16 +175,30 @@ pub struct Observed {
 /// What `rechecks/<key>/` holds, read in the order the runs began. A record that cannot be
 /// read is not counted.
 pub fn observed(store: &dyn Store, key: &str) -> Observed {
-    let mut seen = Observed::default();
+    summed(observations(store, key).into_iter().map(|(_, recheck)| recheck))
+}
+
+/// Each run of a pass again that `rechecks/<key>/` holds, with its record's name, in the
+/// order the runs began.
+pub fn observations(store: &dyn Store, key: &str) -> Vec<(Name, Recheck)> {
     let Ok(prefix) = Name::new(format!("rechecks/{key}")) else {
-        return seen;
+        return vec![];
     };
     let mut names = store.list(&prefix).unwrap_or_default();
     names.sort();
-    for name in names {
-        let Ok(Some(recheck)) = provable_records::read::<Recheck>(store, &name) else {
-            continue;
-        };
+    names
+        .into_iter()
+        .filter_map(|name| {
+            let recheck = provable_records::read::<Recheck>(store, &name).ok()??;
+            Some((name, recheck))
+        })
+        .collect()
+}
+
+/// What runs of a pass again come to, given in the order they began.
+pub fn summed(rechecks: impl Iterator<Item = Recheck>) -> Observed {
+    let mut seen = Observed::default();
+    for recheck in rechecks {
         seen.runs += 1;
         seen.failed += usize::from(!recheck.agreed);
         seen.newest_failed = (!recheck.agreed).then_some(recheck.run);

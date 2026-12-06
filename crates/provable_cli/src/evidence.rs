@@ -18,7 +18,7 @@
 //! ([`lean`]).
 
 use crate::channel;
-use crate::check::observed;
+use crate::check::{observations, summed};
 use crate::gate::Admission;
 use provable_records::{DirectoryStore, Name, Schema, Store};
 use provable_verdict::Pass;
@@ -63,6 +63,10 @@ pub struct PassLink {
     pub unread: Option<String>,
     /// Where it was read from and checked now, when not from this machine's records.
     pub read_from: Option<String>,
+    /// How many of `runs` were another machine's, shared signed and checked now; and why
+    /// what other machines shared of it could not be read, when it could not.
+    pub elsewhere: usize,
+    pub unseen: Option<String>,
 }
 
 /// One thing the target requires of the commit, as the admission lists it.
@@ -370,7 +374,27 @@ pub fn gather_at(options: &Options, commit: String) -> Result<Chain, String> {
                 let record = name
                     .clone()
                     .and_then(|record| provable_records::read::<Pass>(&store, &record).map_err(|e| e.to_string()));
-                let seen = observed(&store, key);
+                // What was seen of it since: this machine's runs of it again, and, asked to,
+                // those other machines shared signed; each run once, in the order they
+                // began (a run's id begins with its time).
+                let mut runs: std::collections::BTreeMap<String, crate::check::Recheck> = observations(&store, key)
+                    .into_iter()
+                    .map(|(_, recheck)| (recheck.run.clone(), recheck))
+                    .collect();
+                let here = runs.len();
+                let mut unseen = None;
+                if let Some(place) = &place {
+                    match place.observed(key) {
+                        Ok(shared) => {
+                            for recheck in shared {
+                                runs.entry(recheck.run.clone()).or_insert(recheck);
+                            }
+                        }
+                        Err(why) => unseen = Some(why),
+                    }
+                }
+                let elsewhere = runs.len() - here;
+                let seen = summed(runs.into_values());
                 let (mut held, mut unread) = match record {
                     Ok(held) => (held, None),
                     Err(why) => (None, Some(why)),
@@ -416,6 +440,8 @@ pub fn gather_at(options: &Options, commit: String) -> Result<Chain, String> {
                     signed_by: required.signed_by.clone(),
                     unread,
                     read_from,
+                    elsewhere,
+                    unseen,
                 }
             });
             RequirementLink {

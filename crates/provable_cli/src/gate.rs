@@ -1093,7 +1093,10 @@ pub fn gate(nix: &dyn Nix, options: &GateOptions) -> Result<GateReport, String> 
                 (Ok(writes), _) => writes.clone(),
                 (Err(why), _) => return Err(why.clone()),
             };
-            share(&store, place, writes.as_ref(), &signer, &own)
+            let mut sharing = share(&store, place, writes.as_ref(), &signer, &own)?;
+            // And what this machine saw of them when it ran them again.
+            sharing.rechecks = crate::shared::share_rechecks(&store, place, writes.as_ref(), &signer, &own)?;
+            Ok(sharing)
         })),
     };
     // A gate that publishes nothing answers for its system, once its passes are shared: the
