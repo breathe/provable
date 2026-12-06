@@ -107,11 +107,22 @@ pub struct SampleRecord {
     /// ended and the step never did), or `time`.
     pub woke: String,
     pub waited_ms: u64,
+    /// The first read, when the sample began: when, and how far into the log it went. An
+    /// event past `began_events` was written during the wait, so it was seen within one poll
+    /// of being written.
+    pub began_at: String,
+    pub began_bytes: u64,
+    pub began_events: usize,
+    /// How often a wait read the log, in milliseconds.
+    pub poll_ms: u64,
 }
 
 impl Schema for SampleRecord {
-    const SCHEMA: &'static str = "provable.sample.v1";
+    const SCHEMA: &'static str = "provable.sample.v2";
 }
+
+/// How often a wait reads the step's log.
+const POLL: Duration = Duration::from_millis(200);
 
 /// What a run says of itself when it starts (`runs/<run>/run.json`): which process runs it,
 /// for which provable command, and which checks it means to run.
@@ -284,12 +295,15 @@ pub fn sample(asked: &Asked) -> Result<Value, String> {
         .selector
         .wait
         .map(|seconds| started + Duration::from_secs(seconds));
+    let mut began: Option<(String, u64, usize)> = None;
     let (located, found, woke) = loop {
         let located = locate(&asked.state, &asked.check, Some(&first.run))?;
+        let read_at = provable_steps::timestamp(SystemTime::now());
         // Whether the process running the run is gone, read before the step: a run that
         // ended normally has written the step's record by then.
         let gone = run_record(&asked.state.join("runs"), &located.run).is_some_and(|record| !alive(record.pid));
         let found = read(&located)?;
+        began.get_or_insert((read_at, found.log.len() as u64, found.events.len()));
         let any = !selected(&found.events, &asked.selector).is_empty();
         match deadline {
             None => break (located, found, "now"),
@@ -299,7 +313,7 @@ pub fn sample(asked: &Asked) -> Result<Value, String> {
             // slow step and a dead one are told apart here, not at the timeout.
             Some(_) if gone => break (located, found, "gone"),
             Some(deadline) if Instant::now() >= deadline => break (located, found, "time"),
-            Some(_) => std::thread::sleep(Duration::from_millis(200)),
+            Some(_) => std::thread::sleep(POLL),
         }
     };
     let waited_ms = started.elapsed().as_millis() as u64;
@@ -320,6 +334,10 @@ pub fn sample(asked: &Asked) -> Result<Value, String> {
         step_state: found.step_state.clone(),
         woke: woke.to_owned(),
         waited_ms,
+        began_at: began.as_ref().map(|b| b.0.clone()).unwrap_or_default(),
+        began_bytes: began.as_ref().map_or(0, |b| b.1),
+        began_events: began.as_ref().map_or(0, |b| b.2),
+        poll_ms: POLL.as_millis() as u64,
     };
     let store = DirectoryStore::new(&asked.state);
     let stamp: String = at.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
@@ -680,5 +698,233 @@ mod runs {
         assert_eq!(found["woke"], "gone");
         assert!(found["waited_ms"].as_u64().unwrap() < 5_000, "{found}");
         assert_eq!(found["running"], true, "no record of its end");
+    }
+}
+
+/// Milliseconds since 1970 of a timestamp as provable writes them
+/// (`YYYY-MM-DDTHH:MM:SS.mmmZ`); none for anything else.
+fn millis(at: &str) -> Option<i64> {
+    let b = at.as_bytes();
+    if b.len() != 24 || b[4] != b'-' || b[10] != b'T' || b[19] != b'.' || b[23] != b'Z' {
+        return None;
+    }
+    let n = |from: usize, to: usize| at.get(from..to)?.parse::<i64>().ok();
+    let (y, m, d) = (n(0, 4)?, n(5, 7)?, n(8, 10)?);
+    let (hh, mm, ss, ms) = (n(11, 13)?, n(14, 16)?, n(17, 19)?, n(20, 23)?);
+    // Days from the civil date (Howard Hinnant's algorithm).
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    Some((((days * 24 + hh) * 60 + mm) * 60 + ss) * 1000 + ms)
+}
+
+/// How well a step was looked at, from its log and the samples taken of it: which events a
+/// reader asked for were seen (recall), which samples found something (precision), and how
+/// long each seen event waited to be seen, at most (staleness). From records alone.
+pub fn report(state: &Path, check: &str, run: Option<&str>) -> Result<Value, String> {
+    let located = locate(state, check, run)?;
+    let found = read(&located)?;
+    let folder = state.join("samples").join(&located.run).join(check);
+    let mut samples: Vec<(String, Value)> = fs::read_dir(&folder)
+        .map(|entries| {
+            entries
+                .filter_map(|entry| entry.ok())
+                .filter_map(|entry| {
+                    let name = entry.file_name().into_string().ok()?;
+                    let value: Value = serde_json::from_slice(&fs::read(entry.path()).ok()?).ok()?;
+                    Some((name, value))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    samples.sort_by(|a, b| a.1["at"].as_str().cmp(&b.1["at"].as_str()));
+
+    // What any reader asked for: events of the kinds its selector names, or all.
+    let kinds: Vec<Option<String>> = samples
+        .iter()
+        .map(|(_, s)| s["selector"]["kind"].as_str().map(str::to_owned))
+        .collect();
+    let wanted = |event: &Event| {
+        kinds
+            .iter()
+            .any(|kind| kind.is_none() || kind.as_deref() == event.kind())
+    };
+    // Every read whose extent is known: when, and how many events the log held then.
+    let mut reads: Vec<(i64, usize)> = vec![];
+    for (_, s) in &samples {
+        if let (Some(at), Some(n)) = (s["began_at"].as_str().and_then(millis), s["began_events"].as_u64()) {
+            reads.push((at, n as usize));
+        }
+        if let (Some(at), Some(n)) = (s["at"].as_str().and_then(millis), s["log_events"].as_u64()) {
+            reads.push((at, n as usize));
+        }
+    }
+
+    let mut seen = vec![];
+    let mut missed = vec![];
+    for event in found.events.iter().filter(|e| wanted(e)) {
+        let by = samples.iter().find(|(_, s)| {
+            s["returned"]
+                .as_array()
+                .is_some_and(|r| r.iter().any(|i| i.as_u64() == Some(event.index as u64)))
+        });
+        let Some((name, s)) = by else {
+            missed.push(json!({ "index": event.index, "kind": event.kind() }));
+            continue;
+        };
+        let poll = s["poll_ms"].as_u64();
+        let began_events = s["began_events"].as_u64().map(|n| n as usize);
+        let waited = s["waited_ms"].as_u64().unwrap_or(0) > 0;
+        let looked = s["began_at"]
+            .as_str()
+            .and_then(millis)
+            .or_else(|| s["at"].as_str().and_then(millis));
+        // Written during the sample's own wait: seen within one poll of being written.
+        // Otherwise: no later than the first look that had it, and no earlier than the last
+        // read that did not.
+        let (bound_ms, because) = match (began_events, poll) {
+            (Some(n), Some(poll)) if waited && event.index > n => (Some(poll as i64), "written during the wait"),
+            _ => {
+                let absent = looked.and_then(|looked| {
+                    reads
+                        .iter()
+                        .filter(|(at, n)| *at <= looked && *n < event.index)
+                        .map(|(at, _)| *at)
+                        .max()
+                });
+                match (looked, absent) {
+                    (Some(looked), Some(absent)) => (Some(looked - absent), "since the last read without it"),
+                    _ => (None, "written before the first look"),
+                }
+            }
+        };
+        seen.push(json!({
+            "index": event.index,
+            "kind": event.kind(),
+            "seen_by": name,
+            "staleness_ms_at_most": bound_ms,
+            "because": because,
+        }));
+    }
+    let useful: Vec<&String> = samples
+        .iter()
+        .filter(|(_, s)| {
+            s["returned"].as_array().is_some_and(|r| !r.is_empty())
+                || matches!(s["woke"].as_str(), Some("end") | Some("gone"))
+        })
+        .map(|(name, _)| name)
+        .collect();
+    let empty: Vec<&String> = samples
+        .iter()
+        .map(|(name, _)| name)
+        .filter(|name| !useful.contains(name))
+        .collect();
+    let wanted_count = seen.len() + missed.len();
+    Ok(json!({
+        "run": located.run,
+        "check": check,
+        "state": found.step_state,
+        "samples": samples.len(),
+        "events": found.events.len(),
+        "recall": { "wanted": wanted_count, "seen": seen.len(), "missed": missed },
+        "precision": { "samples": samples.len(), "useful": useful.len(), "empty": empty },
+        "staleness": seen,
+        "staleness_ms_at_most": seen.iter().filter_map(|s| s["staleness_ms_at_most"].as_i64()).max(),
+    }))
+}
+
+#[cfg(test)]
+mod reports {
+    use super::*;
+    use std::io::Write;
+
+    #[test]
+    fn timestamps_read_back_as_milliseconds() {
+        assert_eq!(millis("1970-01-01T00:00:00.000Z"), Some(0));
+        assert_eq!(millis("1970-01-02T00:00:01.250Z"), Some(86_401_250));
+        assert_eq!(
+            millis("2026-12-06T04:26:49.077Z").unwrap() - millis("2026-12-06T04:26:48.000Z").unwrap(),
+            1_077
+        );
+        assert_eq!(millis("not a time"), None);
+    }
+
+    #[test]
+    fn a_report_says_what_was_seen_missed_and_how_late() {
+        let state = tempfile::tempdir().unwrap();
+        let run = "20261206T050000000Z-1";
+        let logs = state.path().join("runs").join(run).join("logs");
+        fs::create_dir_all(&logs).unwrap();
+        let log = logs.join("job.log");
+        fs::write(&log, "provable-event: {\"kind\": \"state\", \"state\": \"A\"}\n").unwrap();
+        let append = |line: &str| {
+            let mut file = fs::OpenOptions::new().append(true).open(&log).unwrap();
+            writeln!(file, "{line}").unwrap();
+        };
+        let ask = |kind: Option<&str>, after: usize, wait: Option<u64>| Asked {
+            state: state.path().to_owned(),
+            check: "job".into(),
+            run: Some(run.into()),
+            selector: Selector {
+                kind: kind.map(str::to_owned),
+                after,
+                lines: 0,
+                wait,
+            },
+        };
+
+        // Seen at once: event 1, already there before any look.
+        sample(&ask(Some("state"), 0, None)).unwrap();
+        // A wait that an event written during it ends: event 3 (event 2 is another kind).
+        let writer = {
+            let log = log.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(400));
+                let mut file = fs::OpenOptions::new().append(true).open(&log).unwrap();
+                writeln!(file, "provable-event: {{\"kind\": \"progress\", \"n\": 1}}").unwrap();
+                writeln!(file, "provable-event: {{\"kind\": \"state\", \"state\": \"B\"}}").unwrap();
+            })
+        };
+        sample(&ask(Some("state"), 1, Some(30))).unwrap();
+        writer.join().unwrap();
+        // Event 4 is written and nobody asks again before a look that finds nothing new of its
+        // kind; event 5 is written after every look.
+        append("provable-event: {\"kind\": \"state\", \"state\": \"C\"}");
+        sample(&ask(Some("other"), 0, None)).unwrap();
+        std::thread::sleep(Duration::from_millis(50));
+        sample(&ask(Some("state"), 3, None)).unwrap();
+        append("provable-event: {\"kind\": \"state\", \"state\": \"D\"}");
+
+        let found = report(state.path(), "job", Some(run)).unwrap();
+        assert_eq!(found["samples"], 4);
+        assert_eq!(found["events"], 5);
+        // Wanted: the state events (1, 3, 4, 5); the progress event no reader asked for.
+        assert_eq!(found["recall"]["wanted"], 4);
+        assert_eq!(found["recall"]["seen"], 3);
+        assert_eq!(found["recall"]["missed"][0]["index"], 5);
+        // The sample asking for "other" found nothing: it is the one empty one.
+        assert_eq!(found["precision"]["useful"], 3);
+        assert_eq!(found["precision"]["empty"].as_array().unwrap().len(), 1);
+
+        let by_index = |i: u64| {
+            found["staleness"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|s| s["index"] == i)
+                .unwrap()
+                .clone()
+        };
+        assert_eq!(by_index(1)["because"], "written before the first look");
+        assert_eq!(by_index(1)["staleness_ms_at_most"], Value::Null);
+        // Written during the wait: within one poll.
+        assert_eq!(by_index(3)["because"], "written during the wait");
+        assert_eq!(by_index(3)["staleness_ms_at_most"], 200);
+        // Event 4 was absent at the wait's last read and present at the next look.
+        assert_eq!(by_index(4)["because"], "since the last read without it");
+        assert!(by_index(4)["staleness_ms_at_most"].as_i64().unwrap() >= 0);
     }
 }

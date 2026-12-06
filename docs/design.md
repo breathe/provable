@@ -1260,7 +1260,7 @@ provable made it and the key says under which rules.
   keying on the contract follows the rule that a key holds what can change the result.
   Explain names `runner` when it differs.
 
-### Sampling a run, and when to look (events, run records, lock waits and `provable sample` built; the rest not yet)
+### Sampling a run, and when to look (events, run records, lock waits, `provable sample` and its report built; the wake policy not yet)
 
 Explain answers "why did it end this way", after the end. An agent waiting on a step needs
 the same evidence before the end: what has happened so far, whether that is what it was
@@ -1329,7 +1329,7 @@ returned. A sample record is what makes the quality of looking measurable, below
 positions and counts, not a copy of what was returned: the log is the source, and a later
 reader replays a sample from it.
 
-**What a reader can be held to (not built yet).** Because the log is whole and every sample
+**What a reader can be held to** (`provable sample --report`). Because the log is whole and every sample
 says what it saw, three measures come from records alone, after the fact:
 
 - *Recall:* of the changes of state in the log, how many did a reader's samples return?
@@ -1345,7 +1345,11 @@ says what it saw, three measures come from records alone, after the fact:
   mean provable reads the command's output through a pipe instead of handing it the file,
   which is not settled.)
 
-These are measures of an agent's attention, as time to explain is a measure of the tool,
+A sample records not only how far it read when it returned but where it began (`began_at`,
+`began_events`): an event past the start of a wait was written during it, and so was seen
+within one poll; any other is bounded by the last read without it and the first look with
+it, and one already there at the first look has no bound, which the report says rather than
+guessing. These are measures of an agent's attention, as time to explain is a measure of the tool,
 and they belong in the same place: a case in docs/time_to_explain.md is a staleness or a
 recall that someone noticed by hand.
 
