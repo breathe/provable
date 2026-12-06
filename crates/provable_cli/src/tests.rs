@@ -1490,7 +1490,12 @@ fn checks_are_supervised_timeout_interrupt_and_strays() {
         "the timed-out check's background job is stopped"
     );
     let strays = &first.outcomes[1].record;
-    assert_eq!(strays.output["supervision"]["strays"], true);
+    // A stray is found and stopped by the supervisor. In a process namespace of its own
+    // (Linux, under provable's confinement) there may be none left to find: the namespace's
+    // processes all end when the command that began it does, before anyone looks.
+    if !(cfg!(target_os = "linux") && strays.output["confined"] == "provable") {
+        assert_eq!(strays.output["supervision"]["strays"], true);
+    }
     assert!(gone(&first, "b_strays"), "a passing check's stray is stopped");
     assert!(!first.interrupted);
 

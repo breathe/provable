@@ -164,14 +164,32 @@ fn failed_here(state: &Path, name: &str) -> Option<String> {
             return None;
         }
         let summary = record["cause"]["summary"].as_str().unwrap_or_default();
-        let told: Vec<&str> = record["cause"]["details"]["log_tail"]
+        // From the whole log where it is here, else from the end of it the record kept: the
+        // lines that name what failed and where it stopped.
+        let log = record["processes"][0]["logs"][0]
+            .as_str()
+            .and_then(|log| fs::read_to_string(log).ok());
+        let kept: Vec<String> = record["cause"]["details"]["log_tail"]
             .as_array()
             .into_iter()
             .flatten()
-            .filter_map(|line| line.as_str())
-            .filter(|line| line.contains("FAIL") || line.contains("error") || line.contains("panicked"))
-            .take(4)
+            .filter_map(|line| line.as_str().map(str::to_owned))
             .collect();
+        let lines: Vec<String> = match &log {
+            Some(log) => log.lines().map(str::to_owned).collect(),
+            None => kept,
+        };
+        let mut told: Vec<String> = vec![];
+        for line in &lines {
+            let line = line.trim();
+            let names = line.starts_with("FAIL ") || line.contains("panicked at") || line.starts_with("assertion ");
+            if names && !told.iter().any(|said| said == line) {
+                told.push(line.chars().take(300).collect());
+            }
+            if told.len() == 6 {
+                break;
+            }
+        }
         let run = run.file_name()?.to_string_lossy().into_owned();
         return Some(match told.is_empty() {
             true => format!("its newest run there (run {run}) failed: {summary}"),
