@@ -486,6 +486,25 @@ fn took(store: &dyn Store, step_record: &str) -> Option<f64> {
 /// [`check`], and with `until`, as a recheck behind another run does it: only a check that
 /// has a pass runs, to try the pass, and none starts once the time is up.
 pub(crate) fn check_within(nix: &dyn Nix, options: &Options, until: Option<Within>) -> Result<Report, String> {
+    // The run says that it is beginning before it evaluates the flake, which is where a
+    // run's first seconds go: a reader waiting for it finds it then, and how long each
+    // beginning took is recorded. And why it ended, when it ends with no report.
+    let (state, run) = crate::sample::begin(&options.state)?;
+    let report = check_begun(nix, options, until, &state, &run);
+    if let Err(why) = &report {
+        crate::sample::stopped(&state, &run, why);
+    }
+    report
+}
+
+fn check_begun(
+    nix: &dyn Nix,
+    options: &Options,
+    until: Option<Within>,
+    state: &Path,
+    run: &str,
+) -> Result<Report, String> {
+    let (state, run) = (state.to_path_buf(), run.to_owned());
     let evaluation = Instant::now();
     let system = nix.system()?;
     let mut specs = nix.checks(&options.flake, &system)?;
@@ -556,20 +575,7 @@ pub(crate) fn check_within(nix: &dyn Nix, options: &Options, until: Option<Withi
         }
     }
 
-    fs::create_dir_all(&options.state).map_err(|e| format!("{}: {e}", options.state.display()))?;
-    // Absolute, so every path a check is given (HOME, TMPDIR, its scratch folder) still
-    // names the same place after the check changes directory.
-    let state = options
-        .state
-        .canonicalize()
-        .map_err(|e| format!("{}: {e}", options.state.display()))?;
-    // The state directory is never anyone's source.
-    let ignore = state.join(".gitignore");
-    if !ignore.exists() {
-        fs::write(&ignore, "*\n").map_err(|e| format!("{}: {e}", ignore.display()))?;
-    }
     let store = DirectoryStore::new(&state);
-    let run = run_id(SystemTime::now());
     let run_dir = state.join("runs").join(&run);
     // The run says what it is before any step, so a reader that started it can find it while
     // it runs, before any step has a log (`provable sample`).

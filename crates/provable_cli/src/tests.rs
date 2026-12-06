@@ -650,8 +650,30 @@ fn a_check_outside_the_store_fails_unkeyed_and_an_unknown_name_is_refused() {
             .contains("no shell")
     );
 
+    // A run says it is beginning before it says what it runs, at a time no later.
+    let said = |file: &str| -> serde_json::Value {
+        serde_json::from_slice(&fs::read(report.run_dir.join(file)).unwrap()).unwrap()
+    };
+    let (beginning, begun) = (said("beginning.json"), said("run.json"));
+    assert_eq!(beginning["schema"], "provable.run_beginning.v1");
+    assert_eq!(beginning["pid"], std::process::id());
+    assert!(beginning["started"].as_str().unwrap() <= begun["started"].as_str().unwrap());
+    assert!(!report.run_dir.join("stopped.json").exists());
+
+    // And one that ends with no report says why where a reader finds it, having never said
+    // what it runs.
     options.only = vec!["nope".into()];
-    assert!(check(&nix, &options).unwrap_err().contains("no check named"));
+    let why = check(&nix, &options).unwrap_err();
+    assert!(why.contains("no check named"));
+    let mut runs: Vec<PathBuf> = fs::read_dir(state.path().join("runs"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    runs.sort();
+    let last = runs.last().unwrap();
+    assert!(last.join("beginning.json").is_file() && !last.join("run.json").exists());
+    let stopped: serde_json::Value = serde_json::from_slice(&fs::read(last.join("stopped.json")).unwrap()).unwrap();
+    assert_eq!(stopped["why"], why.as_str());
 }
 
 /// The whole path through the real `nix` command: a flake with no inputs declares a check

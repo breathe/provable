@@ -29,4 +29,6 @@ pub mod shell;
 pub mod tree;
 
 #[cfg(test)]
+mod properties;
+#[cfg(test)]
 mod tests;

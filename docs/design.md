@@ -1480,9 +1480,28 @@ process lives, and the steps the newest runs mean to run), so that a wrong folde
 name and a run that never began are told apart from the message. A named run that is over
 and never meant the step ends the wait at once. And because a reader that looks before its
 run has said what it is reads an earlier run that has the step, a step that ended a minute
-or more before the read says how long before, first. What is not built: a run saying that
-it is beginning before it evaluates, which would let a wait tell "beginning" from "never
-started" and bound the first by what earlier beginnings took.
+or more before the read says how long before, first.
+
+A run says that it is beginning the moment its process starts on it
+(`runs/<run>/beginning.json`), before it evaluates the flake, and says why it ended when it
+ends with no report (`stopped.json`). So the wait before a run is short and mostly the
+other kind: a run that is beginning is the run read, its step `not started`; a run that
+ends while beginning ends the wait with its own error, which before only whoever started
+it read; and one that has been beginning for more than twice the longest of the recorded
+beginnings wakes the wait as any silence does. How long a beginning took is the time from
+the one record to the other, kept for every run: the same measure a step's command has,
+for the part of a run that had none. What stays unbounded is only a reader that starts
+before the process it waits for does.
+
+**Each part of a run has a measured length, and a wait is bounded by it.** That is the
+rule the above follows, stated once: for every part a reader can wait on (a run beginning,
+a step's command, a test, the silence between two lines or two events, a deployment's
+attempt), a record says when it started and when it ended, the newest records of the same
+part say what is normal, and a wait past that is woken with the comparison in words. A
+part with no such records is a part whose delay can be neither explained when it is long
+nor driven down when it is not. Parts that have none yet: a gate's wait for another
+machine (it has a length and no history read back), a follower's interval, and what a
+shell hook takes.
 
 Every sample is recorded create-only under `<state>/samples/<run>/<check>/`: when it was
 taken, by which selector, how far into the log it read (bytes and events), and what it

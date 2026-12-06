@@ -369,6 +369,149 @@ impl Schema for RunRecord {
     const SCHEMA: &'static str = "provable.run.v1";
 }
 
+/// What a run says the moment its process starts on it (`runs/<run>/beginning.json`), before
+/// it evaluates the flake and so before it can say which checks it means to run: that it is
+/// beginning, and which process it is. A reader waiting for the run finds it by this, tells
+/// a run that is beginning from one that never started, and learns from the two records how
+/// long beginnings take.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunBeginning {
+    pub run: String,
+    pub pid: u32,
+    pub started: String,
+    pub command: String,
+}
+
+impl Schema for RunBeginning {
+    const SCHEMA: &'static str = "provable.run_beginning.v1";
+}
+
+/// Why a run ended without a report (`runs/<run>/stopped.json`): what it said as it failed,
+/// which until then only whoever started it read.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunStopped {
+    pub run: String,
+    pub at: String,
+    pub why: String,
+}
+
+impl Schema for RunStopped {
+    const SCHEMA: &'static str = "provable.run_stopped.v1";
+}
+
+/// Begin a run in `state`: make the folder, which is never anyone's source, name the run,
+/// and say that it is beginning. The state folder as resolved, and the run's id.
+pub fn begin(state: &Path) -> Result<(PathBuf, String), String> {
+    fs::create_dir_all(state).map_err(|e| format!("{}: {e}", state.display()))?;
+    // Absolute, so every path a check is given (HOME, TMPDIR, its scratch folder) still
+    // names the same place after the check changes directory.
+    let state = state.canonicalize().map_err(|e| format!("{}: {e}", state.display()))?;
+    let ignore = state.join(".gitignore");
+    if !ignore.exists() {
+        fs::write(&ignore, "*\n").map_err(|e| format!("{}: {e}", ignore.display()))?;
+    }
+    let run = crate::check::run_id(SystemTime::now());
+    let beginning = RunBeginning {
+        run: run.clone(),
+        pid: std::process::id(),
+        started: provable_steps::timestamp(SystemTime::now()),
+        command: std::env::args().nth(1).unwrap_or_default(),
+    };
+    let name = Name::new(format!("runs/{run}/beginning.json")).map_err(|e| e.to_string())?;
+    provable_records::create(&DirectoryStore::new(&state), &name, &beginning).map_err(|e| format!("{name}: {e}"))?;
+    Ok((state, run))
+}
+
+/// Say why the run ended without a report. That it could not be said changes nothing: the
+/// run's own error is what its caller is given.
+pub fn stopped(state: &Path, run: &str, why: &str) {
+    let record = RunStopped {
+        run: run.to_owned(),
+        at: provable_steps::timestamp(SystemTime::now()),
+        why: why.to_owned(),
+    };
+    if let Ok(name) = Name::new(format!("runs/{run}/stopped.json")) {
+        let _ = provable_records::create(&DirectoryStore::new(state), &name, &record);
+    }
+}
+
+fn run_beginning(runs: &Path, run: &str) -> Option<RunBeginning> {
+    provable_records::decode(&fs::read(runs.join(run).join("beginning.json")).ok()?).ok()
+}
+
+fn run_stopped(runs: &Path, run: &str) -> Option<String> {
+    let stopped: RunStopped = provable_records::decode(&fs::read(runs.join(run).join("stopped.json")).ok()?).ok()?;
+    Some(stopped.why)
+}
+
+/// A run that is beginning: it has said so, and has not yet said what it runs.
+fn beginning(runs: &Path, run: &str) -> Option<RunBeginning> {
+    match run_record(runs, run) {
+        Some(_) => None,
+        None => run_beginning(runs, run),
+    }
+}
+
+/// How long the newest runs of `state` took to begin, the run `but` aside: from each one's
+/// word that it was beginning to its word of what it runs, in seconds; how many, and the
+/// longest.
+fn beginnings(state: &Path, but: &str) -> (usize, f64) {
+    let runs = state.join("runs");
+    let mut names: Vec<String> = fs::read_dir(&runs)
+        .map(|entries| {
+            entries
+                .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+                .collect()
+        })
+        .unwrap_or_default();
+    names.sort();
+    let took: Vec<f64> = names
+        .iter()
+        .rev()
+        .filter(|run| *run != but)
+        .take(HISTORY_LOOKS)
+        .filter_map(|run| {
+            let began = millis(&run_beginning(&runs, run)?.started)?;
+            let said = millis(&run_record(&runs, run)?.started)?;
+            Some((said - began).max(0) as f64 / 1000.0)
+        })
+        .take(HISTORY_RUNS)
+        .collect();
+    (took.len(), took.iter().copied().fold(0.0, f64::max))
+}
+
+/// When a run that is beginning has been at it too long: past twice the longest of `runs`
+/// recorded beginnings, and no less than the floor, doubled for each earlier wake.
+pub fn beginning_threshold(longest: f64, earlier: u32) -> Duration {
+    let again = 2f64.powi(earlier.min(16) as i32);
+    Duration::from_secs_f64((longest * 2.0).max(QUIET_FLOOR.as_secs_f64()) * again)
+}
+
+/// Whether the run at `located` has been beginning for too long, at the read made at
+/// `read_at` (`beginning_overdue`). With no recorded beginning there is nothing to compare
+/// with, and the wait goes on.
+fn beginning_overdue(state: &Path, run: &str, read_at: &str, earlier: u32) -> Option<Wake> {
+    let began = beginning(&state.join("runs"), run)?;
+    let (runs, longest) = beginnings(state, run);
+    if runs == 0 {
+        return None;
+    }
+    let at = Duration::from_millis((millis(read_at)? - millis(&began.started)?).max(0) as u64);
+    let threshold = beginning_threshold(longest, earlier);
+    (at > threshold).then(|| Wake {
+        reason: "beginning_overdue".into(),
+        observed_ms: at.as_millis() as u64,
+        threshold_ms: threshold.as_millis() as u64,
+        from: format!(
+            "the run said it was beginning {:.1} s ago and has not said what it runs; the longest of the {runs} \
+             recorded runs here took {longest:.1} s to, and a beginning is overdue past twice that (at least {} s)",
+            at.as_secs_f64(),
+            QUIET_FLOOR.as_secs()
+        ),
+        test: None,
+    })
+}
+
 /// Whether a run means to run `check`: by its name, or as a member of a family it names.
 fn plans(record: &RunRecord, check: &str) -> bool {
     record.checks.iter().any(|name| {
@@ -414,11 +557,20 @@ pub fn locate(state: &Path, check: &str, run: Option<&str>) -> Result<Located, S
     let has = |run: &str| events_of(run).is_file() || log_of(run).is_file();
     let run = match run {
         Some(run) => {
-            let planned = run_record(&runs, run).is_some_and(|record| plans(&record, check));
+            // A run that is beginning has not said what it runs: it may yet mean this check.
+            let said = run_record(&runs, run);
+            let planned = match &said {
+                Some(record) => plans(record, check),
+                None => run_beginning(&runs, run).is_some(),
+            };
             if !has(run) && !planned {
                 return Err(format!(
-                    "run {run} recorded nothing of {check} (looked for {})",
-                    events_of(run).display()
+                    "run {run} recorded nothing of {check} (looked for {}){}",
+                    events_of(run).display(),
+                    match said {
+                        Some(record) => format!("; it means to run {}", record.checks.join(", ")),
+                        None => String::new(),
+                    }
                 ));
             }
             run.to_owned()
@@ -434,16 +586,23 @@ pub fn locate(state: &Path, check: &str, run: Option<&str>) -> Result<Located, S
             // before the check's step has started: not a recheck started behind another
             // run, and not an older run that has a log already. Only when none is running is
             // it the newest run with a log.
-            let running = names.iter().rev().find(|run| {
-                run_record(&runs, run)
-                    .is_some_and(|record| record.command != "recheck" && plans(&record, check) && alive(record.pid))
+            // One that is beginning has not said what it runs, and is the run a reader that
+            // started it means, before an earlier run that has the step already.
+            let running = names.iter().rev().find(|run| match run_record(&runs, run) {
+                Some(record) => record.command != "recheck" && plans(&record, check) && alive(record.pid),
+                None => run_beginning(&runs, run)
+                    .is_some_and(|beginning| beginning.command != "recheck" && alive(beginning.pid)),
             });
             match running {
                 Some(run) => run.clone(),
+                // Or a newer one that ended while beginning: it never said what it runs, it
+                // is the run last asked for, and why it ended is what a reader needs.
                 None => names
                     .into_iter()
                     .rev()
-                    .find(|run| has(run))
+                    .find(|run| {
+                        has(run) || beginning(&runs, run).is_some_and(|beginning| beginning.command != "recheck")
+                    })
                     .ok_or_else(|| format!("no run under {} recorded anything of {check}", runs.display()))?,
             }
         }
@@ -741,6 +900,12 @@ pub fn first_line(found: &Value) -> String {
                 None => format!("ended ({state})"),
             }
         }
+        // A step that has not started, in a run that never got to it or has not yet.
+        ("not started", _) => match (found["run_stopped"].as_str(), found["run_beginning"].as_bool()) {
+            (Some(why), _) => format!("not started: the run ended with no report, saying: {why}"),
+            (None, Some(true)) => "not started: the run is beginning and has not said what it runs".to_owned(),
+            _ => "not started".to_owned(),
+        },
         (word, _) => word.to_owned(),
     };
     // And of its tests, what a reader most needs: which is running longest, while it runs;
@@ -836,7 +1001,12 @@ pub fn sample(asked: &Asked) -> Result<Value, String> {
         let read_at = provable_steps::timestamp(SystemTime::now());
         // Whether the process running the run is gone, read before the step: a run that
         // ended normally has written the step's record by then.
-        let gone = run_record(&asked.state.join("runs"), &located.run).is_some_and(|record| !alive(record.pid));
+        let runs = asked.state.join("runs");
+        let gone = match run_record(&runs, &located.run) {
+            Some(record) => !alive(record.pid),
+            // A run that ended while it was beginning never said what it runs.
+            None => run_beginning(&runs, &located.run).is_some_and(|beginning| !alive(beginning.pid)),
+        };
         let found = read(&located)?;
         let any = !selected(&found.events, &asked.selector).is_empty();
         match deadline {
@@ -853,7 +1023,8 @@ pub fn sample(asked: &Asked) -> Result<Value, String> {
             Some(_) => {
                 // Silence that its recorded runs do not make normal is worth a look before
                 // the time is up: a slow step and a stuck one part ways here.
-                wake = silence(&located, &found, &read_at, &normal, earlier);
+                wake = silence(&located, &found, &read_at, &normal, earlier)
+                    .or_else(|| beginning_overdue(&asked.state, &located.run, &read_at, earlier));
                 if wake.is_some() {
                     break (located, found, "silence");
                 }
@@ -934,6 +1105,10 @@ pub fn sample(asked: &Asked) -> Result<Value, String> {
         "policy": policy,
         "waited_ms": waited_ms,
         "run_awaited_ms": record.run_awaited_ms,
+        // The run itself, where the step has not started: whether it is still beginning
+        // (it has not said what it runs), and why it ended, when it ended with no report.
+        "run_beginning": beginning(&asked.state.join("runs"), &located.run).is_some(),
+        "run_stopped": run_stopped(&asked.state.join("runs"), &located.run),
         "ended_at": ended_at,
         "log": located.log.display().to_string(),
         "log_bytes": record.log_bytes,
@@ -1202,6 +1377,193 @@ mod runs {
 
     fn log(state: &Path, run: &str, check: &str, text: &str) {
         fixture(state, run, check, text);
+    }
+
+    /// A run that said it was beginning `ago` before now.
+    fn write_beginning(state: &Path, run: &str, pid: u32, command: &str, ago: Duration) {
+        let dir = state.join("runs").join(run);
+        fs::create_dir_all(&dir).unwrap();
+        let record = RunBeginning {
+            run: run.into(),
+            pid,
+            started: provable_steps::timestamp(SystemTime::now() - ago),
+            command: command.into(),
+        };
+        fs::write(dir.join("beginning.json"), provable_records::encode(&record).unwrap()).unwrap();
+    }
+
+    #[test]
+    fn a_run_that_is_beginning_is_the_one_a_reader_means_before_it_says_what_it_runs() {
+        let state = tempfile::tempdir().unwrap();
+        // An earlier run has the step, ended.
+        let earlier = "20261206T030000000Z-1";
+        write_run(state.path(), earlier, u32::MAX, "check", &["slow"]);
+        log(state.path(), earlier, "slow", "then\n");
+        // A run is beginning: it is read, and said to be beginning.
+        let run = "20261206T040000000Z-1";
+        write_beginning(state.path(), run, std::process::id(), "check", Duration::ZERO);
+        let found = sample(&asked(state.path(), "slow", None)).unwrap();
+        assert_eq!(
+            (found["run"].as_str(), found["step"].as_str()),
+            (Some(run), Some("not started"))
+        );
+        assert_eq!(found["run_beginning"], true, "{found}");
+        assert!(first_line(&found).ends_with("the run is beginning and has not said what it runs"));
+        // A recheck that is beginning is not what a reader means.
+        write_beginning(
+            state.path(),
+            "20261206T050000000Z-1",
+            std::process::id(),
+            "recheck",
+            Duration::ZERO,
+        );
+        assert_eq!(sample(&asked(state.path(), "slow", None)).unwrap()["run"], run);
+        // It says what it runs, and the step starts: a wait begun before either returns on it.
+        let folder = state.path().to_owned();
+        let writer = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            write_run(&folder, run, std::process::id(), "check", &["slow"]);
+            fixture_event(&folder, run, "slow", "{\"kind\": \"step\", \"phase\": \"started\"}");
+        });
+        let found = sample(&asked(state.path(), "slow", Some(30))).unwrap();
+        writer.join().unwrap();
+        assert_eq!(
+            (found["woke"].as_str(), found["run"].as_str()),
+            (Some("event"), Some(run))
+        );
+        assert_eq!(found["run_beginning"], false, "{found}");
+    }
+
+    #[test]
+    fn a_run_that_ended_while_beginning_ends_a_wait_and_says_why() {
+        let state = tempfile::tempdir().unwrap();
+        let run = "20261206T040000000Z-1";
+        write_beginning(state.path(), run, u32::MAX, "check", Duration::ZERO);
+        stopped(state.path(), run, "error: attribute 'checks' missing");
+        let began = Instant::now();
+        let found = sample(&asked(state.path(), "slow", Some(30))).unwrap();
+        assert!(began.elapsed() < Duration::from_secs(5));
+        assert_eq!(found["woke"], "gone", "{found}");
+        assert_eq!(found["run_stopped"], "error: attribute 'checks' missing");
+        assert!(
+            first_line(&found)
+                .ends_with("not started: the run ended with no report, saying: error: attribute 'checks' missing"),
+            "{}",
+            first_line(&found)
+        );
+        // A run that says what it runs, and not this step, is not waited on.
+        let other = "20261206T050000000Z-1";
+        write_beginning(state.path(), other, std::process::id(), "check", Duration::ZERO);
+        let folder = state.path().to_owned();
+        let writer = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            write_run(&folder, other, std::process::id(), "check", &["fmt"]);
+        });
+        let why = sample(&asked(state.path(), "slow", Some(30))).unwrap_err();
+        writer.join().unwrap();
+        assert!(
+            why.contains("recorded nothing of slow") && why.contains("it means to run fmt"),
+            "{why}"
+        );
+    }
+
+    #[test]
+    fn a_beginning_longer_than_recorded_beginnings_wakes_a_wait() {
+        let state = tempfile::tempdir().unwrap();
+        // With no recorded beginning there is nothing to compare with: the wait runs its time.
+        let run = "20261206T040000000Z-1";
+        write_beginning(state.path(), run, std::process::id(), "check", Duration::from_secs(60));
+        assert_eq!(sample(&asked(state.path(), "slow", Some(1))).unwrap()["woke"], "time");
+        // One recorded run took two seconds to begin: sixty is long past twice that and the floor.
+        let earlier = "20261206T030000000Z-1";
+        fs::create_dir_all(state.path().join("runs").join(earlier)).unwrap();
+        let began = RunBeginning {
+            run: earlier.into(),
+            pid: u32::MAX,
+            started: "2026-12-06T03:59:58.000Z".into(),
+            command: "check".into(),
+        };
+        fs::write(
+            state.path().join("runs").join(earlier).join("beginning.json"),
+            provable_records::encode(&began).unwrap(),
+        )
+        .unwrap();
+        write_run(state.path(), earlier, u32::MAX, "check", &["fmt"]);
+        let found = sample(&asked(state.path(), "slow", Some(30))).unwrap();
+        assert_eq!(found["woke"], "silence", "{found}");
+        assert_eq!(found["wake"]["reason"], "beginning_overdue", "{found}");
+        assert_eq!(found["wake"]["threshold_ms"], 10_000, "{found}");
+        assert!(
+            found["wake"]["from"]
+                .as_str()
+                .unwrap()
+                .contains("the longest of the 1 recorded runs here took 2.0 s")
+        );
+    }
+
+    /// The rule the thresholds are held to, over every history and count of earlier wakes: a
+    /// wait is never woken sooner for having been woken before, nor sooner than the floor.
+    #[test]
+    fn no_threshold_falls_for_an_earlier_wake_or_below_the_floor() {
+        use proptest::prelude::*;
+        let seconds = || prop::option::of(0.0f64..100_000.0);
+        crate::properties::holds(
+            &(seconds(), seconds(), seconds(), 0u32..40),
+            |(longest, quiet, gap, earlier)| {
+                let history = History {
+                    runs: 1,
+                    longest_seconds: longest,
+                    longest_quiet_seconds: quiet,
+                    longest_event_gap_seconds: gap,
+                    tests: Default::default(),
+                };
+                let (now, next) = (thresholds(&history, earlier), thresholds(&history, earlier + 1));
+                for (now, next) in [
+                    (now.overdue, next.overdue),
+                    (now.quiet, next.quiet),
+                    (now.eventless, next.eventless),
+                ] {
+                    prop_assert_eq!(now.is_some(), next.is_some());
+                    if let (Some(now), Some(next)) = (now, next) {
+                        prop_assert!(next >= now, "{:?} then {:?}", now, next);
+                    }
+                }
+                prop_assert!(now.quiet.is_none_or(|quiet| quiet >= QUIET_FLOOR));
+                prop_assert!(now.eventless.is_none_or(|gap| gap >= QUIET_FLOOR));
+                prop_assert!(beginning_threshold(longest.unwrap_or(0.0), earlier) >= QUIET_FLOOR);
+                prop_assert!(
+                    beginning_threshold(longest.unwrap_or(0.0), earlier + 1)
+                        >= beginning_threshold(longest.unwrap_or(0.0), earlier)
+                );
+                Ok(())
+            },
+        );
+    }
+
+    /// A run record may name any process number and any checks: reading it never panics,
+    /// and a run means to run a name only when it names it or the family it is of.
+    #[test]
+    fn any_run_record_is_read_without_a_panic() {
+        use proptest::prelude::*;
+        crate::properties::holds(
+            &(any::<u32>(), prop::collection::vec("[a-z.]{0,6}", 0..4), "[a-z.]{0,8}"),
+            |(pid, checks, check)| {
+                let record = RunRecord {
+                    run: "r".into(),
+                    pid,
+                    started: String::new(),
+                    command: "check".into(),
+                    checks: checks.clone(),
+                };
+                let _ = alive(pid);
+                let means = plans(&record, &check);
+                let named = checks
+                    .iter()
+                    .any(|name| *name == check || check.starts_with(&format!("{name}.")));
+                prop_assert_eq!(means, named);
+                Ok(())
+            },
+        );
     }
 
     fn asked(state: &Path, check: &str, wait: Option<u64>) -> Asked {
