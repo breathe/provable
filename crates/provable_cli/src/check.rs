@@ -751,7 +751,8 @@ pub(crate) fn check_within(nix: &dyn Nix, options: &Options, until: Option<Withi
                 _ => {}
             }
             // The step's end, in its log before its record: a reader that sees the record has
-            // seen the event. Only a step whose command ran has a log to say it in.
+            // seen the event. Only a step whose command ran, or that was reused and said so,
+            // has a log to say it in.
             let log = run_dir.join("logs").join(format!("{}.log", spec.name));
             if log.is_file() {
                 let ended = json!({
@@ -1021,6 +1022,20 @@ fn one(
                 if let Some(outputs) = outputs.filter(|_| gone) {
                     let named = json!({ "path": outputs.path, "manifest": outputs.manifest, "held": false });
                     record.output.insert("outputs".into(), named);
+                }
+                // That nothing will run here, and where its evidence is, said as an event:
+                // a reader of this step is told at once, and is not left to take a step that
+                // ended with nothing in it for one that ran and said nothing.
+                let reused = json!({
+                    "kind": "reused",
+                    "check": spec.name,
+                    "pass": pass,
+                    "run": found.run,
+                });
+                let written = log_begun(&run_dir.join(format!("logs/{}.log", spec.name)), spec)
+                    .and_then(|mut log| writeln!(log, "{}{reused}", crate::sample::EVENT_PREFIX));
+                if let Err(error) = written {
+                    record.output.insert("event_error".into(), error.to_string().into());
                 }
                 said(
                     &mut record,

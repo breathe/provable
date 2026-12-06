@@ -103,8 +103,9 @@ pub struct SampleRecord {
     /// The step's state from its record, or none while no record of its end exists.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub step_state: Option<String>,
-    /// Why the sample returned: `now` (no wait), `event`, `end`, `gone` (the run's process
-    /// ended and the step never did), or `time`.
+    /// Why the sample returned: `now` (no wait), `reused` (the step said nothing runs in this
+    /// run), `event`, `end`, `gone` (the run's process ended and the step never did), or
+    /// `time`.
     pub woke: String,
     pub waited_ms: u64,
     /// The first read, when the sample began: when, and how far into the log it went. An
@@ -282,6 +283,88 @@ fn selected<'a>(events: &'a [Event], selector: &Selector) -> Vec<&'a Event> {
         .collect()
 }
 
+/// What a reused step says of itself: nothing ran in its run, and its evidence is a pass
+/// made by another.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Reused {
+    /// The run that made the pass.
+    run: String,
+    pass: String,
+}
+
+/// The step's own word that it was reused: its `reused` event.
+fn reused(events: &[Event]) -> Option<Reused> {
+    let event = events.iter().find(|event| event.kind() == Some("reused"))?;
+    let value = event.value.as_ref().ok()?;
+    Some(Reused {
+        run: value.get("run")?.as_str()?.to_owned(),
+        pass: value.get("pass").and_then(Value::as_str).unwrap_or_default().to_owned(),
+    })
+}
+
+/// What a reader is told of a reused step: that nothing ran, where its evidence is, when that
+/// run's step ended, and that run's events, each said to be of that run and not this one.
+fn evidence(state: &Path, check: &str, stands: &Reused) -> Value {
+    let there = locate(state, check, Some(&stands.run)).ok();
+    let ended = there
+        .as_ref()
+        .and_then(|there| there.step.as_deref())
+        .and_then(|step| serde_json::from_slice::<Value>(&fs::read(step).ok()?).ok())
+        .and_then(|record| record.get("ended")?.as_str().map(str::to_owned));
+    let events = there.as_ref().and_then(|there| read(there).ok()).map(|read| {
+        read.events
+            .iter()
+            .map(|event| match &event.value {
+                Ok(value) => json!({ "from_run": stands.run, "index": event.index, "event": value }),
+                Err(why) => json!({ "from_run": stands.run, "index": event.index, "unreadable": why }),
+            })
+            .collect::<Vec<_>>()
+    });
+    json!({
+        "run": stands.run,
+        "pass": stands.pass,
+        "ended": ended,
+        "said": format!(
+            "nothing ran in this run and nothing will: its evidence is the pass made in run {}{}",
+            stands.run,
+            match &ended {
+                Some(ended) => format!(", which ended {ended}"),
+                None => String::new(),
+            }
+        ),
+        // That run's events, when its log is on this machine: of that run, not of this one.
+        "events": events,
+    })
+}
+
+/// A step's state as a reader is told it first: `reused` (nothing ran in this run), `ended`
+/// (its record is written), `running` (its log has begun), or `not started`.
+fn step_word(found: &Read, stands: Option<&Reused>) -> &'static str {
+    match (stands, &found.step_state) {
+        (Some(_), _) => "reused",
+        (None, Some(state)) if state == "Reused" => "reused",
+        (None, Some(_)) => "ended",
+        (None, None) if found.log.is_empty() => "not started",
+        (None, None) => "running",
+    }
+}
+
+/// What a reader is told first, before anything it asked for: the check, the run that was
+/// chosen for it, and the step's state there. A step where nothing ran says so here, where
+/// it cannot be read past. From what a sample or a report returned.
+pub fn first_line(found: &Value) -> String {
+    let text = |field: &str| found[field].as_str().unwrap_or_default();
+    let state = match (text("step"), found["state"].as_str()) {
+        ("reused", _) => found["reused"]["said"]
+            .as_str()
+            .map(|said| format!("reused: {said}"))
+            .unwrap_or_else(|| "reused: nothing ran in this run".to_owned()),
+        ("ended", Some(state)) => format!("ended ({state})"),
+        (word, _) => word.to_owned(),
+    };
+    format!("provable sample: {} in run {}: {state}", text("check"), text("run"))
+}
+
 static SAMPLES: AtomicUsize = AtomicUsize::new(0);
 
 /// Take a sample: read the step, waiting with `selector.wait` for a selected event or the
@@ -307,6 +390,9 @@ pub fn sample(asked: &Asked) -> Result<Value, String> {
         let any = !selected(&found.events, &asked.selector).is_empty();
         match deadline {
             None => break (located, found, "now"),
+            // A reused step will say nothing more, whatever was asked for: a wait ends on
+            // its word that nothing runs here, and is not left to the step's record.
+            Some(_) if reused(&found.events).is_some() => break (located, found, "reused"),
             Some(_) if any => break (located, found, "event"),
             Some(_) if found.step_state.is_some() => break (located, found, "end"),
             // The run's process is gone and the step never ended: it will not end now. A
@@ -351,10 +437,13 @@ pub fn sample(asked: &Asked) -> Result<Value, String> {
     .map_err(|e| e.to_string())?;
     provable_records::create(&store, &name, &record).map_err(|e| format!("{name}: {e}"))?;
 
+    let stands = reused(&found.events);
     Ok(json!({
         "run": located.run,
         "check": asked.check,
-        "running": found.step_state.is_none(),
+        "step": step_word(&found, stands.as_ref()),
+        "reused": stands.as_ref().map(|stands| evidence(&asked.state, &asked.check, stands)),
+        "running": found.step_state.is_none() && stands.is_none(),
         "state": found.step_state,
         "woke": woke,
         "waited_ms": waited_ms,
@@ -728,6 +817,34 @@ pub fn report(state: &Path, check: &str, run: Option<&str>) -> Result<Value, Str
     let located = locate(state, check, run)?;
     let found = read(&located)?;
     let folder = state.join("samples").join(&located.run).join(check);
+    // A step where nothing ran is not scored: zeros would read as a step watched poorly,
+    // and there was nothing to watch. It says where the evidence is instead.
+    let stands = reused(&found.events);
+    if stands.is_some() || found.step_state.as_deref() == Some("Reused") {
+        let taken = fs::read_dir(&folder).map(|entries| entries.count()).unwrap_or(0);
+        let reused = stands.as_ref().map(|stands| evidence(state, check, stands));
+        let why = match &reused {
+            Some(reused) => format!(
+                "nothing ran in this run; reused from run {}{}",
+                reused["run"].as_str().unwrap_or_default(),
+                match reused["ended"].as_str() {
+                    Some(ended) => format!(" at {ended}"),
+                    None => String::new(),
+                }
+            ),
+            None => "nothing ran in this run; it was reused".to_owned(),
+        };
+        return Ok(json!({
+            "run": located.run,
+            "check": check,
+            "step": "reused",
+            "state": found.step_state,
+            "scored": false,
+            "why": why,
+            "reused": reused,
+            "samples": taken,
+        }));
+    }
     let mut samples: Vec<(String, Value)> = fs::read_dir(&folder)
         .map(|entries| {
             entries
@@ -826,7 +943,9 @@ pub fn report(state: &Path, check: &str, run: Option<&str>) -> Result<Value, Str
     Ok(json!({
         "run": located.run,
         "check": check,
+        "step": step_word(&found, None),
         "state": found.step_state,
+        "scored": true,
         "samples": samples.len(),
         "events": found.events.len(),
         "recall": { "wanted": wanted_count, "seen": seen.len(), "missed": missed },

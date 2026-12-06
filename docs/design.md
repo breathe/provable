@@ -1273,6 +1273,22 @@ never (case 27). And a step that is slow looks like one that is stuck until its 
 (case 24). The answer is the same as for everything else here: the evidence is recorded,
 and reading it is a recorded operation of its own.
 
+The rules a change here is held to, each argued below:
+
+- **The log is the ground truth.** An event is a marked line of the step's one log, never a
+  separate channel that could disagree with what the command printed.
+- **Silence is never the signal.** A step in which nothing happened says so: one that was
+  reused, one that waits for a lock, a run whose process died. A reader is not left to
+  read an absence.
+- **A reader is told first what it is reading.** The run chosen for it and the step's state
+  there come before anything it asked for.
+- **Looking is recorded and changes nothing.** Every sample says what it read, so how well
+  a step was watched is judged from records alone; and nothing is scored where there was
+  nothing to watch.
+- **What happened, what was looked at, and when to look stay apart.** The command writes
+  the first, a sample the second, the history of earlier runs the third. Sampling never
+  steers the command.
+
 **Events: the command says what changed, in its own log.** A step's command writes an
 event as one line of its output: `provable-event: ` followed by a JSON object whose
 `kind` names what changed (`{"kind": "state", "state": "Replicating", "progress": 99}`).
@@ -1291,6 +1307,15 @@ log's header, and `{"kind": "step", "check": …, "phase": "ended", "state": …
 as its last line, written before the step's record. A reader that sees the record has seen
 the end; the cause of a failed step quotes the command's last lines, taken before the end
 was written.
+
+A reused step says so. Reuse is the commonest end of a step, and before it said anything a
+reused step had no log: sampling one looked the same as watching a run in which nothing
+happened, and a report of it gave zeros, which read as a step watched poorly (a trial
+"measured" a reused check and was understood only afterwards). So a step that is reused
+writes `{"kind": "reused", "check": …, "pass": …, "run": …}`, naming the run whose pass
+stands in for it, and then its end. A sample of it wakes on that word whatever it asked
+for, says first that nothing ran in this run and where the evidence is, and offers that
+run's events as that run's and not this one's. A report of it scores nothing and says why.
 
 A wait says what it waits for. A wait for a lock is the silence that looks most like slow
 work: a deployment held a service's turn and called a service command that asked for the
@@ -2242,6 +2267,23 @@ effects happened, and a consumer downstream depends on those observations, at th
 rates, rather than on a promise or a timer. A consumer may even start on a running
 task's observations, "once the build has its first artifact", rather than on its end:
 dataflow over partial results, with the same records behind it.
+
+**Channels: a kind of event, declared and typed.** An event's `kind` is a channel in all but
+declaration. Declaring it (`events.progress = { … }`, not an attribute yet) would give the
+kind a type its lines are checked against (one that does not match is recorded as that, as
+an unreadable line is now), a rate, and a name that stays the same across runs so their
+histories compare. It stays a view over the log: the log is the store, a channel is its
+lines of one kind in order, and `--kind` with `--after` is already a cursor on one. A
+channel persisted apart from the log would be a second account of what happened.
+
+**Draining what tools already say.** Much of what a step could report is already encoded
+by its tools for other readers: a compiler's diagnostics and artifacts as JSON, a test
+runner's result for each test, a program's own tracing spans with their fields, probes a
+profiler reads. Each is turned into events by an adapter beside the tool (a wrapper that
+reads its structured output and writes event lines, a tracing subscriber that does), not by
+provable learning each format. The first worth having is a test's result as an event: a
+gate's answer to another machine now finds failed tests by matching words in a log, which
+is reading what was never meant as a signal.
 
 **What it would take, in order**, each useful alone: declared samplers on a check, run during
 its step; declared rates, used by the wake policy and checked against the events; `holds`,

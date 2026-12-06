@@ -14252,6 +14252,133 @@ fn a_deployment_replaces_a_service_while_it_is_stopped_and_goes_back_when_it_is_
     let _ = fs::remove_file(folder.join(format!("{name}.lock")));
 }
 
+/// A reused step says so. Nothing ran in its run, and a reader is told that at once and
+/// where the evidence is: the step writes one event naming the run that made its pass, a
+/// sample of it wakes on that event whatever it asked for and offers that run's events as
+/// that run's, and a report declines to score it, since there was nothing to watch.
+#[test]
+fn a_reused_step_says_so_and_where_its_evidence_is() {
+    use crate::sample::{Asked, Selector, first_line, report, sample};
+    use serde_json::json;
+    let store = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let src = store.path().join("src");
+    fs::create_dir(&src).unwrap();
+    fs::write(src.join("a.txt"), "one").unwrap();
+    let tool = acts(
+        store.path(),
+        "tool",
+        &[r#"say provable-event: {"kind": "state", "state": "done"}"#],
+    );
+    let nix = FakeNix::new(store.path(), vec![spec("unit", &tool, &src)]);
+    let options = Options {
+        flake: PathBuf::from("."),
+        state: state.path().into(),
+        only: vec![],
+        cache: no_cache(),
+        interrupted: Default::default(),
+        recheck: false,
+    };
+    let ran = check(&nix, &options).unwrap();
+    assert_eq!(states(&ran), [("unit".into(), State::Succeeded)]);
+    let again = check(&nix, &options).unwrap();
+    assert_eq!(states(&again), [("unit".into(), State::Reused)]);
+
+    // The reused step's log: its header, that it was reused and from which run, its end.
+    let log = fs::read_to_string(again.run_dir.join("logs/unit.log")).unwrap();
+    let events = crate::sample::events(&log);
+    let kinds: Vec<_> = events
+        .iter()
+        .map(|event| event.value.as_ref().unwrap()["kind"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(kinds, ["reused", "step"], "{log}");
+    let said = events[0].value.as_ref().unwrap();
+    assert_eq!(said["run"], ran.run.as_str());
+    assert!(said["pass"].as_str().unwrap().starts_with("verdicts/"), "{said}");
+    assert_eq!(events[1].value.as_ref().unwrap()["state"], "Reused");
+    assert!(!log.contains("\"state\": \"done\""), "nothing ran here: {log}");
+
+    // A sample of the newest run, waiting for a kind the step will never say: it wakes at
+    // once on the step's word, says what the step is first, and offers the other run's
+    // events as that run's.
+    let asked = |kind: Option<&str>, wait: Option<u64>| Asked {
+        state: state.path().into(),
+        check: "unit".into(),
+        run: None,
+        selector: Selector {
+            kind: kind.map(str::to_owned),
+            after: 0,
+            lines: 5,
+            wait,
+        },
+    };
+    let began = std::time::Instant::now();
+    let found = sample(&asked(Some("never"), Some(30))).unwrap();
+    assert!(
+        began.elapsed() < std::time::Duration::from_secs(10),
+        "it waited on a step that will say nothing"
+    );
+    assert_eq!(found["run"], again.run.as_str());
+    assert_eq!(
+        (&found["step"], &found["woke"], &found["running"]),
+        (&json!("reused"), &json!("reused"), &json!(false))
+    );
+    assert_eq!(found["reused"]["run"], ran.run.as_str());
+    let theirs = found["reused"]["events"].as_array().unwrap();
+    assert!(
+        theirs
+            .iter()
+            .any(|event| event["from_run"] == ran.run.as_str() && event["event"]["state"] == "done"),
+        "{found:#}"
+    );
+    assert!(
+        found["events"].as_array().unwrap().is_empty(),
+        "this run said nothing of that kind"
+    );
+    let line = first_line(&found);
+    assert!(
+        line.starts_with(&format!(
+            "provable sample: unit in run {}: reused: nothing ran in this run",
+            again.run
+        )) && line.contains(&ran.run),
+        "{line}"
+    );
+
+    // The run that ran is told as that: ended, with its own events.
+    let theirs = sample(&Asked {
+        run: Some(ran.run.clone()),
+        ..asked(Some("state"), None)
+    })
+    .unwrap();
+    assert_eq!(
+        (&theirs["step"], &theirs["reused"]),
+        (&json!("ended"), &serde_json::Value::Null)
+    );
+    assert_eq!(theirs["events"][0]["event"]["state"], "done");
+    assert!(
+        first_line(&theirs).ends_with("ended (Succeeded)"),
+        "{}",
+        first_line(&theirs)
+    );
+
+    // A report of the reused step scores nothing and says why; of the run that ran, it scores.
+    let unscored = report(state.path(), "unit", None).unwrap();
+    assert_eq!(unscored["scored"], false);
+    let why = unscored["why"].as_str().unwrap();
+    assert!(
+        why.starts_with(&format!("nothing ran in this run; reused from run {} at ", ran.run)),
+        "{why}"
+    );
+    assert!(
+        unscored.get("recall").is_none() && unscored.get("precision").is_none(),
+        "{unscored:#}"
+    );
+    assert_eq!(unscored["samples"], 1);
+    let scored = report(state.path(), "unit", Some(&ran.run)).unwrap();
+    assert_eq!(scored["scored"], true);
+    assert_eq!(scored["recall"]["seen"], 1, "{scored:#}");
+}
+
 /// A deployment's log holds every run of it, whoever ran it. The agent's standard output is
 /// the log; a run by hand, or by a configuration's activation, says what it did on its own
 /// standard output and in the log as well.

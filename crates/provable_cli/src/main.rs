@@ -1530,6 +1530,7 @@ fn main() -> ExitCode {
         Request::SampleReport { state, check, run } => {
             match provable_cli::sample::report(&state, &check, run.as_deref()) {
                 Ok(found) => {
+                    eprintln!("{}", provable_cli::sample::first_line(&found));
                     println!("{}", serde_json::to_string_pretty(&found).expect("JSON"));
                     ExitCode::SUCCESS
                 }
@@ -1541,6 +1542,7 @@ fn main() -> ExitCode {
         }
         Request::Sample(asked) => match provable_cli::sample::sample(&asked) {
             Ok(found) => {
+                eprintln!("{}", provable_cli::sample::first_line(&found));
                 println!("{}", serde_json::to_string_pretty(&found).expect("JSON"));
                 ExitCode::SUCCESS
             }
