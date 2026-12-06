@@ -22,8 +22,30 @@
             builtins.mapAttrs (
               system: _:
               builtins.mapAttrs (name: _: admitted.packages.${system}.${name}) (source.packages.${system} or { })
-              // (offers.${system} or { })
+              // builtins.mapAttrs (fromSource system) (offers.${system} or { })
             ) (source.packages // offers);
+          # An offered build is a path that must be in the store of whoever evaluates what
+          # names it. `fromSource` is the same output as the admitted source's own
+          # derivation, held to the derivation the record names: evaluating it needs the
+          # source and no path, so a machine of any system can, and what is built from it
+          # takes the path from the store or a cache that has it, or builds it.
+          fromSource =
+            system: name: offered:
+            let
+              record = channel.systems.${system}.offers.${name};
+              package = admitted.packages.${system}.${name};
+            in
+            if (record.of or "check") != "build" || !((source.packages.${system} or { }) ? ${name}) then
+              offered
+            else
+              offered
+              // {
+                fromSource =
+                  assert
+                    builtins.unsafeDiscardStringContext package.drvPath == record.drv
+                    || throw "provable channel: the source admitted at ${channel.commit} gives ${name} the derivation ${builtins.unsafeDiscardStringContext package.drvPath} for ${system}, and ${record.drv} was offered";
+                  package;
+              };
         in
         builtins.listToAttrs (
           map (name: {
