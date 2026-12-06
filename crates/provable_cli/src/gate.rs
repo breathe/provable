@@ -220,11 +220,16 @@ fn failed_here(state: &Path, name: &str) -> Option<String> {
             if tests.unread > 0 {
                 parts.push(format!("{} of its test events could not be read as one", tests.unread));
             }
+            // The step's own cause names its tests already: what it said is not said twice.
+            parts.retain(|part| !summary.contains(part.split(':').next().unwrap_or(part)));
             let run = run.file_name()?.to_string_lossy().into_owned();
-            return Some(format!(
-                "its newest run there (run {run}) failed: {summary}: {}",
-                parts.join("; ")
-            ));
+            return Some(match parts.is_empty() {
+                true => format!("its newest run there (run {run}) failed: {summary}"),
+                false => format!(
+                    "its newest run there (run {run}) failed: {summary}: {}",
+                    parts.join("; ")
+                ),
+            });
         }
         // A step that sent no such events: from the whole log where it is here, else from
         // the end of it the record kept, the lines that name what failed and where it
