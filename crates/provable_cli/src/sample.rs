@@ -104,8 +104,8 @@ pub struct SampleRecord {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub step_state: Option<String>,
     /// Why the sample returned: `now` (no wait), `reused` (the step said nothing runs in this
-    /// run), `event`, `end`, `gone` (the run's process ended and the step never did), or
-    /// `time`.
+    /// run), `event`, `end`, `gone` (the run's process ended and the step never did),
+    /// `silence` (it is past what its recorded runs make normal: see `wake`), or `time`.
     pub woke: String,
     pub waited_ms: u64,
     /// The first read, when the sample began: when, and how far into the log it went. An
@@ -116,10 +116,146 @@ pub struct SampleRecord {
     pub began_events: usize,
     /// How often a wait read the log, in milliseconds.
     pub poll_ms: u64,
+    /// For a wait: what its silence was compared with, or why with nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub policy: Option<String>,
+    /// For a sample that woke on silence (`woke` is `silence`): which, and by how much.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wake: Option<Wake>,
 }
 
 impl Schema for SampleRecord {
-    const SCHEMA: &'static str = "provable.sample.v2";
+    const SCHEMA: &'static str = "provable.sample.v3";
+}
+
+/// What a check's recorded runs make normal: of its runs in this state folder that ran its
+/// command and passed, the newest few.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct History {
+    /// How many such runs were found.
+    pub runs: usize,
+    /// The longest its command took, in seconds.
+    pub longest_seconds: Option<f64>,
+    /// The longest its command went without adding to its log, in seconds, of the runs that
+    /// measured it.
+    pub longest_quiet_seconds: Option<f64>,
+}
+
+/// Why a wait ended on silence: the step has run longer than its recorded runs make normal
+/// (`overdue`), or has said nothing for longer than they did (`quiet`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Wake {
+    pub reason: String,
+    pub observed_ms: u64,
+    pub threshold_ms: u64,
+    /// Where the threshold came from, in words.
+    pub from: String,
+}
+
+/// How many of a check's recorded runs a wait compares with, and how many runs back it looks
+/// for them.
+const HISTORY_RUNS: usize = 20;
+const HISTORY_LOOKS: usize = 400;
+
+/// What the recorded runs of `check` make normal, the run `but` aside.
+pub fn history(state: &Path, check: &str, but: &str) -> History {
+    let runs = state.join("runs");
+    let mut names: Vec<String> = fs::read_dir(&runs)
+        .map(|entries| {
+            entries
+                .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+                .collect()
+        })
+        .unwrap_or_default();
+    names.sort();
+    let mut found = History::default();
+    let longer = |held: Option<f64>, seen: f64| Some(held.map_or(seen, |held: f64| held.max(seen)));
+    for run in names.iter().rev().filter(|run| *run != but).take(HISTORY_LOOKS) {
+        if found.runs == HISTORY_RUNS {
+            break;
+        }
+        let Ok(located) = locate(state, check, Some(run)) else {
+            continue;
+        };
+        let Some(record) = located
+            .step
+            .as_deref()
+            .and_then(|step| serde_json::from_slice::<Value>(&fs::read(step).ok()?).ok())
+        else {
+            continue;
+        };
+        // Only a run whose command ran and passed says what is normal: a reused step ran
+        // nothing, and a failed one may be the hang a wait is there to notice.
+        let process = &record["processes"][0];
+        let took = match (
+            process["started"].as_str().and_then(millis),
+            process["ended"].as_str().and_then(millis),
+        ) {
+            (Some(started), Some(ended)) if record["state"] == "Succeeded" => (ended - started) as f64 / 1000.0,
+            _ => continue,
+        };
+        found.runs += 1;
+        found.longest_seconds = longer(found.longest_seconds, took);
+        if let Some(quiet) = record["output"]["quiet_seconds"].as_f64() {
+            found.longest_quiet_seconds = longer(found.longest_quiet_seconds, quiet);
+        }
+    }
+    found
+}
+
+/// The least a quiet stretch is before it is worth a look, whatever the history says: a
+/// command that has always been chatty is not looked at for pausing a few seconds.
+const QUIET_FLOOR: Duration = Duration::from_secs(10);
+/// What is added to a step's longest run before it is overdue, beside half again.
+const OVERDUE_SLACK: Duration = Duration::from_secs(5);
+
+/// When a running step's silence is worth a look, from what its recorded runs make normal:
+/// how long its command may run before it is overdue, how long it may say nothing, and
+/// where each came from. Each earlier wake of this step doubles both, so a reader that
+/// looked and went back to waiting is not woken again at once.
+pub fn thresholds(history: &History, earlier: u32) -> (Option<Duration>, Option<Duration>, String) {
+    let again = 2f64.powi(earlier.min(16) as i32);
+    let overdue = history
+        .longest_seconds
+        .map(|longest| Duration::from_secs_f64((longest * 1.5 + OVERDUE_SLACK.as_secs_f64()) * again));
+    let quiet = history
+        .longest_quiet_seconds
+        .map(|longest| Duration::from_secs_f64((longest * 2.0).max(QUIET_FLOOR.as_secs_f64()) * again));
+    let said = |seconds: Option<f64>| seconds.map_or("unmeasured".to_owned(), |seconds| format!("{seconds:.1} s"));
+    let from = match history.runs {
+        0 => "none: no recorded run of this check ran its command and passed here, so the wait ends only on what \
+              was asked for, the step's end, or its time"
+            .to_owned(),
+        runs => format!(
+            "{runs} recorded runs that passed: the longest took {}, and the longest went {} without output; \
+             overdue past half again the first plus {} s, quiet past twice the second (at least {} s){}",
+            said(history.longest_seconds),
+            said(history.longest_quiet_seconds),
+            OVERDUE_SLACK.as_secs(),
+            QUIET_FLOOR.as_secs(),
+            match earlier {
+                0 => String::new(),
+                earlier => format!(", each doubled {earlier} times for the earlier wakes of this step"),
+            }
+        ),
+    };
+    (overdue, quiet, from)
+}
+
+/// Whether a running step's silence is worth a look now: it has run for `elapsed` and said
+/// nothing for `quiet`.
+pub fn due(history: &History, earlier: u32, elapsed: Option<Duration>, quiet: Option<Duration>) -> Option<Wake> {
+    let (overdue_after, quiet_after, from) = thresholds(history, earlier);
+    let past = |reason: &str, observed: Option<Duration>, threshold: Option<Duration>| match (observed, threshold) {
+        (Some(observed), Some(threshold)) if observed > threshold => Some(Wake {
+            reason: reason.to_owned(),
+            observed_ms: observed.as_millis() as u64,
+            threshold_ms: threshold.as_millis() as u64,
+            from: from.clone(),
+        }),
+        _ => None,
+    };
+    past("overdue", elapsed, overdue_after).or_else(|| past("quiet", quiet, quiet_after))
 }
 
 /// How often a wait reads the step's log.
@@ -349,6 +485,27 @@ fn step_word(found: &Read, stands: Option<&Reused>) -> &'static str {
     }
 }
 
+/// Whether a running step's silence is worth a look, at the read made at `read_at`: how long
+/// its command has run, from its own `started` event, and how long its log has not grown,
+/// from the file's time, against what its recorded runs make normal. A step whose command
+/// has not started, or that has ended, has no silence to judge.
+fn silence(located: &Located, found: &Read, read_at: &str, normal: &History, earlier: u32) -> Option<Wake> {
+    if found.step_state.is_some() {
+        return None;
+    }
+    let started = found.events.iter().find_map(|event| {
+        let value = event.value.as_ref().ok()?;
+        (value["kind"] == "step" && value["phase"] == "started").then(|| value["at"].as_str().and_then(millis))?
+    })?;
+    let now = millis(read_at)?;
+    let elapsed = Duration::from_millis(now.saturating_sub(started).max(0) as u64);
+    let quiet = fs::metadata(&located.log)
+        .and_then(|meta| meta.modified())
+        .ok()
+        .and_then(|changed| SystemTime::now().duration_since(changed).ok());
+    due(normal, earlier, Some(elapsed), quiet)
+}
+
 /// What a reader is told first, before anything it asked for: the check, the run that was
 /// chosen for it, and the step's state there. A step where nothing ran says so here, where
 /// it cannot be read past. From what a sample or a report returned.
@@ -379,6 +536,23 @@ pub fn sample(asked: &Asked) -> Result<Value, String> {
         .wait
         .map(|seconds| started + Duration::from_secs(seconds));
     let mut began: Option<(String, u64, usize)> = None;
+    // What a wait's silence is compared with: the check's recorded runs, and how often this
+    // step has woken a reader for silence already.
+    let waits = deadline.is_some();
+    let normal = match waits {
+        true => history(&asked.state, &asked.check, &first.run),
+        false => History::default(),
+    };
+    let earlier = fs::read_dir(asked.state.join("samples").join(&first.run).join(&asked.check))
+        .map(|entries| {
+            entries
+                .filter_map(|entry| serde_json::from_slice::<Value>(&fs::read(entry.ok()?.path()).ok()?).ok())
+                .filter(|sample| sample["woke"] == "silence")
+                .count() as u32
+        })
+        .unwrap_or(0);
+    let policy = waits.then(|| thresholds(&normal, earlier).2);
+    let mut wake: Option<Wake> = None;
     let (located, found, woke) = loop {
         let located = locate(&asked.state, &asked.check, Some(&first.run))?;
         let read_at = provable_steps::timestamp(SystemTime::now());
@@ -386,7 +560,7 @@ pub fn sample(asked: &Asked) -> Result<Value, String> {
         // ended normally has written the step's record by then.
         let gone = run_record(&asked.state.join("runs"), &located.run).is_some_and(|record| !alive(record.pid));
         let found = read(&located)?;
-        began.get_or_insert((read_at, found.log.len() as u64, found.events.len()));
+        began.get_or_insert((read_at.clone(), found.log.len() as u64, found.events.len()));
         let any = !selected(&found.events, &asked.selector).is_empty();
         match deadline {
             None => break (located, found, "now"),
@@ -399,7 +573,15 @@ pub fn sample(asked: &Asked) -> Result<Value, String> {
             // slow step and a dead one are told apart here, not at the timeout.
             Some(_) if gone => break (located, found, "gone"),
             Some(deadline) if Instant::now() >= deadline => break (located, found, "time"),
-            Some(_) => std::thread::sleep(POLL),
+            Some(_) => {
+                // Silence that its recorded runs do not make normal is worth a look before
+                // the time is up: a slow step and a stuck one part ways here.
+                wake = silence(&located, &found, &read_at, &normal, earlier);
+                if wake.is_some() {
+                    break (located, found, "silence");
+                }
+                std::thread::sleep(POLL)
+            }
         }
     };
     let waited_ms = started.elapsed().as_millis() as u64;
@@ -424,6 +606,8 @@ pub fn sample(asked: &Asked) -> Result<Value, String> {
         began_bytes: began.as_ref().map_or(0, |b| b.1),
         began_events: began.as_ref().map_or(0, |b| b.2),
         poll_ms: POLL.as_millis() as u64,
+        policy: policy.clone(),
+        wake: wake.clone(),
     };
     let store = DirectoryStore::new(&asked.state);
     let stamp: String = at.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
@@ -446,6 +630,8 @@ pub fn sample(asked: &Asked) -> Result<Value, String> {
         "running": found.step_state.is_none() && stands.is_none(),
         "state": found.step_state,
         "woke": woke,
+        "wake": wake,
+        "policy": policy,
         "waited_ms": waited_ms,
         "log": located.log.display().to_string(),
         "log_bytes": record.log_bytes,
@@ -926,11 +1112,52 @@ pub fn report(state: &Path, check: &str, run: Option<&str>) -> Result<Value, Str
             "because": because,
         }));
     }
+    // Each wake on silence, judged by what became of the step: one whose step then passed
+    // woke its reader for a step that was only slow, and its threshold was early; one whose
+    // step ended any other way, or has not ended, found what it was there to find.
+    let ended = located
+        .step
+        .as_deref()
+        .and_then(|step| serde_json::from_slice::<Value>(&fs::read(step).ok()?).ok())
+        .and_then(|record| record["ended"].as_str().and_then(millis));
+    let wakes: Vec<Value> = samples
+        .iter()
+        .filter(|(_, s)| s["woke"] == "silence")
+        .map(|(name, s)| {
+            let later = match (ended, s["at"].as_str().and_then(millis)) {
+                (Some(ended), Some(at)) => format!(" {:.1} s later", (ended - at).max(0) as f64 / 1000.0),
+                _ => String::new(),
+            };
+            let (found, then) = match found.step_state.as_deref() {
+                None => (true, "the step has not ended: still silent, or stuck".to_owned()),
+                Some("Succeeded") => (
+                    false,
+                    format!("the step passed{later}: it was slow, not stuck, and the threshold was early"),
+                ),
+                Some(state) => (true, format!("the step ended {state}{later}")),
+            };
+            json!({
+                "sample": name,
+                "reason": s["wake"]["reason"],
+                "observed_ms": s["wake"]["observed_ms"],
+                "threshold_ms": s["wake"]["threshold_ms"],
+                "from": s["wake"]["from"],
+                "found": found,
+                "then": then,
+            })
+        })
+        .collect();
+    let found_by_wake = |name: &String| {
+        wakes
+            .iter()
+            .any(|wake| wake["sample"] == name.as_str() && wake["found"] == true)
+    };
     let useful: Vec<&String> = samples
         .iter()
-        .filter(|(_, s)| {
+        .filter(|(name, s)| {
             s["returned"].as_array().is_some_and(|r| !r.is_empty())
                 || matches!(s["woke"].as_str(), Some("end") | Some("gone"))
+                || found_by_wake(name)
         })
         .map(|(name, _)| name)
         .collect();
@@ -950,6 +1177,7 @@ pub fn report(state: &Path, check: &str, run: Option<&str>) -> Result<Value, Str
         "events": found.events.len(),
         "recall": { "wanted": wanted_count, "seen": seen.len(), "missed": missed },
         "precision": { "samples": samples.len(), "useful": useful.len(), "empty": empty },
+        "wakes": wakes,
         "staleness": seen,
         "staleness_ms_at_most": seen.iter().filter_map(|s| s["staleness_ms_at_most"].as_i64()).max(),
     }))

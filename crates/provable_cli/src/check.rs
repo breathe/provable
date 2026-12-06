@@ -1309,7 +1309,13 @@ fn one(
             }
         }
     }
-    let (process, supervised) = phases.time("command", || launch(spec, &prepared, &log_path, limits, interrupted));
+    let (process, supervised, quiet) =
+        phases.time("command", || launch(spec, &prepared, &log_path, limits, interrupted));
+    // The longest the command went without adding to its log: what a later run's silence
+    // is compared with (docs/design.md, Sampling a run, the wake policy).
+    if let Some(quiet) = quiet {
+        record.output.insert("quiet_seconds".into(), quiet.into());
+    }
     // Given back whatever became of the command, in the reverse of the order taken: started
     // again when it was stopped, and asked its health. A service that is not as it was is
     // said in the step, which the run then fails by (see `returned`).
@@ -2324,7 +2330,7 @@ fn launch(
     log_path: &Path,
     limits: Limits,
     interrupted: &AtomicBool,
-) -> (Process, Result<Supervision, String>) {
+) -> (Process, Result<Supervision, String>, Option<f64>) {
     let mut process = Process {
         program: prepared.program.clone(),
         arguments: prepared.arguments.clone(),
@@ -2335,16 +2341,18 @@ fn launch(
         signal: None,
         logs: vec![log_path.display().to_string()],
     };
+    let mut quiet = None;
     let result = (|| -> std::io::Result<Supervision> {
         // Begun already when the step waited for a service's turn: what it said then stays.
         let mut log = log_begun(log_path, spec)?;
         // The step's own events, in its log beside any its command writes (docs/design.md,
-        // Sampling a run): its start here, its end when its record is written.
+        // Sampling a run): its start here, its end when its record is written. The start
+        // says when, so a reader knows how long the command has run.
         writeln!(
             log,
             "{}{}",
             crate::sample::EVENT_PREFIX,
-            json!({ "kind": "step", "check": spec.name, "phase": "started" })
+            json!({ "kind": "step", "check": spec.name, "phase": "started", "at": process.started })
         )?;
         let mut command = prepared.confinement.command(&prepared.program, &prepared.arguments);
         command
@@ -2354,16 +2362,63 @@ fn launch(
             .stdin(Stdio::null())
             .stdout(log.try_clone()?)
             .stderr(log);
-        provable_supervise::run(command, limits, interrupted)
+        let watching = Quiet::watch(log_path);
+        let supervised = provable_supervise::run(command, limits, interrupted);
+        quiet = Some(watching.longest());
+        supervised
     })();
     process.ended = Some(timestamp(SystemTime::now()));
     match result {
         Ok(supervision) => {
             process.exit_code = supervision.status.and_then(|s| s.code());
             process.signal = supervision.status.and_then(|s| s.signal());
-            (process, Ok(supervision))
+            (process, Ok(supervision), quiet)
         }
-        Err(error) => (process, Err(error.to_string())),
+        Err(error) => (process, Err(error.to_string()), quiet),
+    }
+}
+
+/// The longest a command goes without adding to its log, measured while it runs: the log's
+/// size is looked at a few times a second, by its metadata, and never read. The command is
+/// given the file itself, so this is the only place its silences can be timed.
+struct Quiet {
+    stop: std::sync::mpsc::Sender<()>,
+    watcher: std::thread::JoinHandle<Duration>,
+}
+
+impl Quiet {
+    /// How often the log's size is looked at.
+    const EVERY: Duration = Duration::from_millis(250);
+
+    fn watch(log: &Path) -> Quiet {
+        let (stop, stopped) = std::sync::mpsc::channel::<()>();
+        let log = log.to_path_buf();
+        let watcher = std::thread::spawn(move || {
+            let size = || fs::metadata(&log).map(|meta| meta.len()).unwrap_or(0);
+            let (mut held, mut since, mut longest) = (size(), Instant::now(), Duration::ZERO);
+            loop {
+                // Told to stop, or whoever would tell is gone: the last stretch counts too.
+                let over = !matches!(
+                    stopped.recv_timeout(Self::EVERY),
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+                );
+                let now = size();
+                if now != held || over {
+                    longest = longest.max(since.elapsed());
+                    (held, since) = (now, Instant::now());
+                }
+                if over {
+                    return longest;
+                }
+            }
+        });
+        Quiet { stop, watcher }
+    }
+
+    /// Stop watching: the longest stretch, in seconds.
+    fn longest(self) -> f64 {
+        let _ = self.stop.send(());
+        self.watcher.join().map(|longest| longest.as_secs_f64()).unwrap_or(0.0)
     }
 }
 

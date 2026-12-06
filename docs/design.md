@@ -1260,7 +1260,7 @@ provable made it and the key says under which rules.
   keying on the contract follows the rule that a key holds what can change the result.
   Explain names `runner` when it differs.
 
-### Sampling a run, and when to look (events, run records, lock waits, `provable sample` and its report built; the wake policy not yet)
+### Sampling a run, and when to look (events, run records, lock waits, `provable sample`, its report and the wake policy built)
 
 Explain answers "why did it end this way", after the end. An agent waiting on a step needs
 the same evidence before the end: what has happened so far, whether that is what it was
@@ -1378,22 +1378,51 @@ guessing. These are measures of an agent's attention, as time to explain is a me
 and they belong in the same place: a case in docs/time_to_explain.md is a staleness or a
 recall that someone noticed by hand.
 
-**When to look: a wake policy (not built yet).** `--wait` wakes a reader when what it asked
-for arrives. The other half is waking it when silence becomes informative. provable records
-how long every step took and, with events, how long passed between them. For a step of a
-kind it has seen before, that history says what is ordinary: a quota request decided in
-about thirty seconds, a first plan that registers resource providers in two or three
-minutes with no output. While a step is inside its ordinary range, waking the reader
-costs its attention and teaches it nothing. Past that range, the chance that the step is
-stuck rather than slow rises, and a look (the log's tail, a probe of the far side) is likely
-to find out why sooner than the timeout would. So a wait ends at the first of: a selected
-event; the step's end; or the point where the expected cost of waiting longer (the time
-lost if the step is stuck, times how likely that is now) exceeds the cost of one look. A
-step with no history may declare where to start (`expect.within = "10m"`, not an attribute
-yet); its recorded runs take over as they accumulate. Each wake is recorded with its
-reason (event, end, silence) and what the next sample found, so the policy is judged by
-the same records: a wake that found nothing new was early; an event that was already old
-when a wake saw it was late.
+**When to look: the wake policy.** `--wait` wakes a reader when what it asked for arrives.
+The other half is waking it when silence becomes informative. For a check provable has run
+before, its recorded runs say what is ordinary: a quota request decided in about thirty
+seconds, a first plan that registers resource providers in two or three minutes with no
+output. While a step is inside its ordinary range, waking the reader costs its attention
+and teaches it nothing. Past that range, the chance that the step is stuck rather than slow
+rises, and a look (the log's tail, a probe of the far side) is likely to find out why
+sooner than the timeout would. The reader is woken at the rate the information becomes
+observable, and does not sit blocked when waiting less would have shown the problem.
+
+What is ordinary is measured, per check, in the state folder a wait reads:
+
+- *How long its command takes.* From the step records of its runs that ran the command and
+  passed, the newest twenty. A reused step ran nothing and a failed one may be the hang a
+  wait is there to notice, so neither counts.
+- *How long its command goes without output.* The log's lines carry no times, and the
+  command is handed the file, so provable times the silences itself while the command runs:
+  it looks at the log's size a few times a second, by its metadata, and records the longest
+  stretch without growth in the step (`output.quiet_seconds`).
+
+A wait on a running step then ends on silence (`woke`: `silence`) when the command has run
+longer than half again its longest recorded run and five seconds (`overdue`), or has added
+nothing to its log for twice its longest recorded silence, and no less than ten seconds
+(`quiet`). How long it has run is from the step's own `started` event, which says when; how
+long it has said nothing is from the log file's time. These are fixed rules a reader can
+check by hand, in place of the expected-cost comparison a longer history would allow
+(the time lost if the step is stuck, times how likely that is now, against the cost of one
+look); that is not built.
+
+- **A reader woken once is not woken again at once.** Each earlier wake of the step, read
+  from its sample records, doubles both thresholds.
+- **With nothing to compare with, the wait is as it was**, and says so (`policy`: `none: no
+  recorded run …`): it ends on what was asked for, the step's end, or its time. A check may
+  later declare where to start (`expect.within = "10m"`, not an attribute yet); its recorded
+  runs take over as they accumulate.
+- **A reused step has no silence to judge**: it has said that nothing runs, and a wait ends
+  on that.
+- **Every wake is recorded with its reason**, what was observed, the threshold, and where
+  the threshold came from in words (`wake`), and every wait records what it compared with
+  (`policy`). The report judges each wake by what became of the step: one whose step then
+  passed woke its reader for a step that was only slow, and its threshold was early; one
+  whose step ended any other way, or has not ended, found what it was there to find.
+- **History is per check and per state folder.** A check that has only ever passed
+  elsewhere has none here, and the slow run that woke a reader early is part of what is
+  normal for the next.
 
 This keeps three things apart that ad hoc loops mix: what happened (the log and its events,
 written by the command), what was looked at (samples, written by provable for the reader),

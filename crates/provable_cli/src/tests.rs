@@ -14379,6 +14379,229 @@ fn a_reused_step_says_so_and_where_its_evidence_is() {
     assert_eq!(scored["recall"]["seen"], 1, "{scored:#}");
 }
 
+/// When a step's silence is worth a look comes from what its recorded runs make normal: it
+/// is overdue past half again its longest run and a little, quiet past twice its longest
+/// silence and no less than a floor, each doubled for every earlier wake of the step; and
+/// with no recorded run there is nothing to compare with, which is said.
+#[test]
+fn a_steps_silence_is_judged_by_its_recorded_runs() {
+    use crate::sample::{History, due, thresholds};
+    use std::time::Duration;
+    let seconds = Duration::from_secs_f64;
+    let none = History::default();
+    let (overdue, quiet, from) = thresholds(&none, 0);
+    assert!(
+        overdue.is_none() && quiet.is_none() && from.starts_with("none: no recorded run"),
+        "{from}"
+    );
+    assert_eq!(due(&none, 0, Some(seconds(9000.0)), Some(seconds(9000.0))), None);
+
+    let normal = History {
+        runs: 3,
+        longest_seconds: Some(60.0),
+        longest_quiet_seconds: Some(20.0),
+    };
+    let (overdue, quiet, from) = thresholds(&normal, 0);
+    assert_eq!((overdue, quiet), (Some(seconds(95.0)), Some(seconds(40.0))));
+    assert!(
+        from.contains("3 recorded runs") && from.contains("60.0 s") && from.contains("20.0 s"),
+        "{from}"
+    );
+    // Inside what is normal: no wake. Past either: a wake that says which, and by how much.
+    assert_eq!(due(&normal, 0, Some(seconds(94.0)), Some(seconds(39.0))), None);
+    let wake = due(&normal, 0, Some(seconds(50.0)), Some(seconds(41.0))).unwrap();
+    assert_eq!(
+        (wake.reason.as_str(), wake.observed_ms, wake.threshold_ms),
+        ("quiet", 41_000, 40_000)
+    );
+    let wake = due(&normal, 0, Some(seconds(96.0)), Some(seconds(1.0))).unwrap();
+    assert_eq!((wake.reason.as_str(), wake.threshold_ms), ("overdue", 95_000));
+    // A reader that was woken and went back to waiting is woken next at twice as long.
+    assert_eq!(due(&normal, 1, Some(seconds(96.0)), Some(seconds(41.0))), None);
+    let (overdue, quiet, from) = thresholds(&normal, 1);
+    assert_eq!((overdue, quiet), (Some(seconds(190.0)), Some(seconds(80.0))));
+    assert!(from.contains("doubled 1 times"), "{from}");
+    // A command that was always chatty is not looked at for a pause under the floor, and one
+    // whose silences were never measured is judged by its length alone.
+    let chatty = History {
+        longest_quiet_seconds: Some(0.3),
+        ..normal.clone()
+    };
+    assert_eq!(thresholds(&chatty, 0).1, Some(seconds(10.0)));
+    let unmeasured = History {
+        longest_quiet_seconds: None,
+        ..normal
+    };
+    assert_eq!(due(&unmeasured, 0, Some(seconds(10.0)), Some(seconds(9000.0))), None);
+}
+
+/// A wait on a running step ends early when the step has run longer than its recorded runs
+/// make normal: the reader is woken to look while a slow step and a stuck one still look
+/// alike, and is told the threshold and where it came from. The wake is recorded, and the
+/// report judges it by what became of the step: found, when the step did not pass; early,
+/// when it was only slow. A step with no recorded run to compare with waits as before, and
+/// says so.
+#[test]
+fn a_wait_ends_when_a_step_is_silent_past_what_its_runs_make_normal() {
+    use crate::sample::{Asked, Selector, history, report, sample};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::{Duration, Instant};
+    let store = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let src = store.path().join("src");
+    fs::create_dir(&src).unwrap();
+    fs::write(src.join("a.txt"), "one").unwrap();
+    // What the command does is told by files its key does not hold: nothing, a hang, or a
+    // run slower than any before it that still passes.
+    let (hang, slow) = (store.path().join("hang"), store.path().join("slow"));
+    let tool = acts(
+        store.path(),
+        "tool",
+        &[
+            "say working",
+            &format!("file {} absent || sleep 120", hang.display()),
+            &format!("file {} absent || sleep 8", slow.display()),
+        ],
+    );
+    let stop = Arc::new(AtomicBool::new(false));
+    // A run of the check, from its own thread, though it has a pass: its report's run.
+    let run = |stop: Arc<AtomicBool>| {
+        let (store, state, tool, src) = (
+            store.path().to_path_buf(),
+            state.path().to_path_buf(),
+            tool.clone(),
+            src.clone(),
+        );
+        std::thread::spawn(move || {
+            let nix = FakeNix::new(&store, vec![spec("unit", &tool, &src)]);
+            let options = Options {
+                flake: PathBuf::from("."),
+                state,
+                only: vec![],
+                cache: no_cache(),
+                interrupted: stop,
+                recheck: true,
+            };
+            let report = check(&nix, &options).unwrap();
+            (report.run.clone(), report.outcomes[0].record.state)
+        })
+    };
+    let runs = || {
+        fs::read_dir(state.path().join("runs"))
+            .map(|runs| runs.count())
+            .unwrap_or(0)
+    };
+    let asked = |run: Option<String>, wait: Option<u64>| Asked {
+        state: state.path().into(),
+        check: "unit".into(),
+        run,
+        selector: Selector {
+            kind: Some("never".into()),
+            after: 0,
+            lines: 5,
+            wait,
+        },
+    };
+    // Its next run has begun: a sample without a run would otherwise read the one before.
+    let begun = |before: usize| {
+        let began = Instant::now();
+        while runs() == before || !sample(&asked(None, None)).is_ok_and(|found| found["step"] == "running") {
+            assert!(began.elapsed() < Duration::from_secs(30), "the run never began");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+
+    // The first run: nothing to compare with. A wait says so, and ends on the step's end.
+    let (first, state_of_first) = run(stop.clone()).join().unwrap();
+    assert_eq!(state_of_first, State::Succeeded);
+    let found = sample(&asked(Some(first.clone()), Some(1))).unwrap();
+    assert_eq!(found["woke"], "end");
+    assert!(
+        found["policy"].as_str().unwrap().starts_with("none: no recorded run"),
+        "{found:#}"
+    );
+    // What it measured of itself is what the next run is compared with.
+    let normal = history(state.path(), "unit", "another-run");
+    assert_eq!(normal.runs, 1);
+    let longest = normal.longest_seconds.unwrap();
+    assert!(
+        longest < 5.0 && normal.longest_quiet_seconds.is_some_and(|quiet| quiet <= longest + 1.0),
+        "{normal:?}"
+    );
+
+    // It hangs: a wait of two minutes ends in seconds, on the silence, saying by how much
+    // and from what.
+    fs::write(&hang, "").unwrap();
+    let before = runs();
+    let hung = run(stop.clone());
+    begun(before);
+    let began = Instant::now();
+    let found = sample(&asked(None, Some(120))).unwrap();
+    assert!(
+        began.elapsed() < Duration::from_secs(60),
+        "it waited out a step that hung"
+    );
+    assert_eq!(
+        (&found["woke"], &found["step"]),
+        (&serde_json::json!("silence"), &serde_json::json!("running"))
+    );
+    let wake = &found["wake"];
+    assert_eq!(wake["reason"], "overdue");
+    assert!(wake["observed_ms"].as_u64() > wake["threshold_ms"].as_u64(), "{wake}");
+    assert!(
+        wake["from"].as_str().unwrap().contains("1 recorded runs that passed"),
+        "{wake}"
+    );
+    // Woken once, a reader that waits again is not woken at once: the threshold has doubled.
+    let again = sample(&asked(None, Some(1))).unwrap();
+    assert_eq!(again["woke"], "time", "{again:#}");
+    assert!(
+        again["policy"].as_str().unwrap().contains("doubled 1 times"),
+        "{again:#}"
+    );
+    stop.store(true, Ordering::SeqCst);
+    let (hung, state_of_hung) = hung.join().unwrap();
+    assert_ne!(state_of_hung, State::Succeeded);
+    // The report: the wake found a step that did not pass.
+    let judged = report(state.path(), "unit", Some(&hung)).unwrap();
+    let wakes = judged["wakes"].as_array().unwrap();
+    assert_eq!(wakes.len(), 1, "{judged:#}");
+    assert_eq!(
+        (&wakes[0]["found"], &wakes[0]["reason"]),
+        (&serde_json::json!(true), &serde_json::json!("overdue"))
+    );
+    assert!(
+        wakes[0]["then"].as_str().unwrap().starts_with("the step ended "),
+        "{judged:#}"
+    );
+    assert!(judged["precision"]["useful"].as_u64() >= Some(1), "{judged:#}");
+    fs::remove_file(&hang).unwrap();
+
+    // It is only slow, and passes: the wake was early, and the report says so.
+    fs::write(&slow, "").unwrap();
+    let stop = Arc::new(AtomicBool::new(false));
+    let before = runs();
+    let slower = run(stop);
+    begun(before);
+    let found = sample(&asked(None, Some(120))).unwrap();
+    assert_eq!(found["woke"], "silence", "{found:#}");
+    let (slower, state_of_slower) = slower.join().unwrap();
+    assert_eq!(state_of_slower, State::Succeeded);
+    let judged = report(state.path(), "unit", Some(&slower)).unwrap();
+    let wake = &judged["wakes"][0];
+    assert_eq!(wake["found"], false, "{judged:#}");
+    assert!(
+        wake["then"]
+            .as_str()
+            .unwrap()
+            .contains("slow, not stuck, and the threshold was early"),
+        "{judged:#}"
+    );
+    // And the slow run is now part of what is normal: the next one is compared with it.
+    assert!(history(state.path(), "unit", "another-run").longest_seconds.unwrap() >= 8.0);
+}
+
 /// A deployment's log holds every run of it, whoever ran it. The agent's standard output is
 /// the log; a run by hand, or by a configuration's activation, says what it did on its own
 /// standard output and in the log as well.
