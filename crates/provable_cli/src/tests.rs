@@ -5075,10 +5075,11 @@ fn generated_content_must_be_what_is_committed_and_update_writes_it() {
     let store = tempfile::tempdir().unwrap();
     let state = tempfile::tempdir().unwrap();
     let cache = tempfile::tempdir().unwrap();
-    let host = tempfile::tempdir().unwrap();
     let tree = tempfile::tempdir().unwrap();
-    // A fact of the machine, outside the store and outside every key.
-    let fact = host.path().join("tool_version");
+    // A fact of the machine, outside every key. It is in the store's folder, and no input,
+    // because a check reads nothing of the home folder, and where a check runs these tests
+    // every temporary folder is inside its home.
+    let fact = store.path().join("tool_version");
     fs::write(&fact, "1\n").unwrap();
     let source = |name: &str, pin: Option<&str>| {
         let src = store.path().join(name);
@@ -12642,12 +12643,13 @@ fn a_recheck_runs_a_pass_again_and_records_whether_it_held() {
     use crate::gate::{GateOptions, gate};
     let store = tempfile::tempdir().unwrap();
     let state = tempfile::tempdir().unwrap();
-    let elsewhere = tempfile::tempdir().unwrap();
     let src = store.path().join("src");
     fs::create_dir(&src).unwrap();
     fs::write(src.join("a.txt"), "one").unwrap();
-    // What the command reads is no input of the check: its key does not hold it.
-    let flag = elsewhere.path().join("flag");
+    // What the command reads is no input of the check: its key does not hold it. It is in
+    // the store's folder because a check reads nothing of the home folder, and where a check
+    // runs these tests every temporary folder is inside its home.
+    let flag = store.path().join("flag");
     let tool = acts(store.path(), "tool", &["file $1 absent"]);
     let nix = FakeNix::new(
         store.path(),
