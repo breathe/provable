@@ -450,9 +450,10 @@ pub fn running_as(program: &Path) -> Vec<u32> {
         .filter_map(|entry| {
             let process: u32 = entry.file_name().to_string_lossy().parse().ok()?;
             let runs = fs::read_link(entry.path().join("exe")).ok()? == program;
-            // Its words, each ended by a zero byte: one, and it had no arguments.
+            // Its words, each ended by a zero byte: exactly one, and it had no arguments. A
+            // process that is still starting has none to read yet, and is not counted.
             let words = fs::read(entry.path().join("cmdline")).ok()?;
-            let bare = words.iter().filter(|byte| **byte == 0).count() <= 1;
+            let bare = !words.is_empty() && words.iter().filter(|byte| **byte == 0).count() == 1;
             (runs && bare).then_some(process)
         })
         .collect();
