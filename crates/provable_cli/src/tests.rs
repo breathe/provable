@@ -14285,26 +14285,28 @@ fn a_step_says_which_marked_data_was_in_what_its_command_left() {
     let src = store.path().join("src");
     fs::create_dir(&src).unwrap();
     fs::write(src.join("a.txt"), "one").unwrap();
-    // Planted outside every input: a file a tool might look for, in a temporary folder.
+    // Planted where the command can read it on every system: among one check's inputs. A
+    // marker in a place a system's confinement hides never reaches the command, which is the
+    // confinement's test and not this one's; what is tested here is what is said of one that
+    // does. The other check has the same file and does not print it.
     let ambient = tempfile::tempdir().unwrap();
     let marks = ambient.path().join("marks");
-    let planted = crate::marks::plant(&marks, &ambient.path().join("credentials"), Some("a credentials file")).unwrap();
+    let planted = crate::marks::plant(&marks, &src.join("credentials"), Some("a credentials file")).unwrap();
     let reads = acts(
         store.path(),
         "reads",
         &[
             "say building",
-            "take found $1",
+            "take found credentials",
             "say using $found",
             "event progress token=$found",
         ],
     );
     let clean = acts(store.path(), "clean", &["say building"]);
-    let mut reading = spec("reads", &reads, &src);
-    reading
-        .command
-        .push(ambient.path().join("credentials").display().to_string());
-    let nix = FakeNix::new(store.path(), vec![spec("clean", &clean, &src), reading]);
+    let nix = FakeNix::new(
+        store.path(),
+        vec![spec("clean", &clean, &src), spec("reads", &reads, &src)],
+    );
     let ran = check(
         &nix,
         &Options {
@@ -14341,7 +14343,7 @@ fn a_step_says_which_marked_data_was_in_what_its_command_left() {
     );
     assert!(seen.iter().all(|seen| seen.marker == planted.marker), "{seen:?}");
     // The record names the marker by its hash, and never holds it.
-    let marker = fs::read_to_string(ambient.path().join("credentials")).unwrap();
+    let marker = fs::read_to_string(src.join("credentials")).unwrap();
     let record = serde_json::to_string(&ran.outcomes[1].record.output["marks"]).unwrap();
     assert!(!record.contains(marker.trim()), "{record}");
     assert_eq!(
