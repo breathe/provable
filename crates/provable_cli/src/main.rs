@@ -1469,7 +1469,7 @@ fn say_evidence(chain: &provable_cli::evidence::Chain) -> ExitCode {
             (bytes + marks.bytes, seen + marks.seen.len())
         });
         println!(
-            "  marked data: {} in the output of the {} steps scanned here ({bytes} bytes of logs and events){}",
+            "  marked data: {} in what the {} steps scanned left ({bytes} bytes of logs, events and outputs){}",
             match seen {
                 0 => "none".to_owned(),
                 seen => format!("{seen} seen"),
@@ -1477,9 +1477,8 @@ fn say_evidence(chain: &provable_cli::evidence::Chain) -> ExitCode {
             scanned.len(),
             match passes.len() - scanned.len() {
                 0 => String::new(),
-                unscanned => format!(
-                    "; {unscanned} passes' steps are not read here (made on another machine, or before steps were scanned)"
-                ),
+                unscanned =>
+                    format!("; {unscanned} passes say nothing of it (not read here, or made before steps were scanned)"),
             }
         );
     }
