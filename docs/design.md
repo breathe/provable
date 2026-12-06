@@ -911,7 +911,15 @@ None of that is provable's. So provable asks, and something else answers.
   the words. Provable names no such program.
 - **How long it watches.** As long as the run holds its lease, which is a pipe: when the
   run ends, or the provable that started it dies, the pipe closes and the observer stops.
-  No length is agreed beforehand, and nothing is left watching by a run that is gone. It
+  No length is agreed beforehand, and nothing is left watching by a run that is gone. An
+  observer may still stop of its own accord after a time, so that a run that is stopped
+  and holding its pipe does not keep the machine's one trace for ever. A run that lives
+  writes a line on the pipe each minute, which moves that time on: the run does not have
+  to read a warning in time to act on it, and the time never comes under a run that is
+  alive. An observer always says in its last line why it stopped, and when it stopped
+  while the run held its lease, each step that ends afterwards says it was not observed
+  and gives that reason: a trace that ended early is never read as a step that opened
+  nothing. It
   writes as things happen, so whoever reads is woken by the next event, not by a timer:
   a step is read once the observer has written something later than the step's end, and
   is said to be `behind` when two seconds pass without that.

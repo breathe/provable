@@ -25,7 +25,11 @@
 //!   - `{"kind":"open","at_ms":…,"pid":…,"path":…,"mode":"r"|"w"|"rw"}` for every open that
 //!     succeeded, with the file's whole path;
 //!   - `{"kind":"lost","at_ms":…}` when the kernel says events were dropped;
-//!   - last, `{"kind":"observed","from_ms":…,"to_ms":…,"events":…}`.
+//!   - last, `{"kind":"observed","from_ms":…,"to_ms":…,"events":…,"ended":…}`, where
+//!     `ended` is why it stopped: `lease`, or what stopped it while its lease was held.
+//!
+//!   It may stop of its own accord after a time. Provable writes `{"renew":true}` and a
+//!   newline on the pipe each minute while the run lives, which moves that time on.
 //!
 //!   `at_ms` is milliseconds since 1970.
 //!
@@ -48,6 +52,8 @@ const READY: Duration = Duration::from_secs(10);
 const CATCH_UP: Duration = Duration::from_secs(2);
 /// How long an observer has to write its last line and exit once its lease closes.
 const LAST: Duration = Duration::from_secs(5);
+/// How often a run renews its lease on its observer.
+const RENEW: Duration = Duration::from_secs(60);
 const POLL: Duration = Duration::from_millis(20);
 /// The largest an observer's file is kept past its run: 1 MiB.
 pub const KEPT_BYTES: u64 = 1 << 20;
@@ -97,7 +103,14 @@ pub(crate) enum Line {
     Lost {
         at_ms: i64,
     },
-    Observed {},
+    /// It will stop of its own accord at a time, unless its lease is renewed before then.
+    Expiring {},
+    Observed {
+        /// Why it stopped: `lease` when its lease closed, and anything else (`backstop`,
+        /// `died`) when it stopped while the run still held it.
+        #[serde(default)]
+        ended: Option<String>,
+    },
 }
 
 /// What a step record says of what was observed of it (`output.observed`).
@@ -146,10 +159,52 @@ fn is_zero(count: &usize) -> bool {
     *count == 0
 }
 
+/// A lease held on an observer: its pipe, written to every so often for as long as the
+/// run lives, and closed when this is dropped. An observer may stop of its own accord
+/// after a time, so that it cannot watch for ever where something has gone wrong, and a
+/// line on the pipe (`{"renew":true}`) moves that time on. A run that is alive says so
+/// more often than any such time, so one never stops under a run that still wants it;
+/// one that is stopped, and says nothing, is let go of.
+struct Lease {
+    closing: Option<std::sync::mpsc::Sender<()>>,
+    kept: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Lease {
+    fn keep<W: std::io::Write + Send + 'static>(mut pipe: W, every: Duration) -> Lease {
+        let (closing, closed) = std::sync::mpsc::channel::<()>();
+        let kept = std::thread::spawn(move || {
+            while closed.recv_timeout(every) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+                // An observer that is gone has closed its end: there is no lease to keep.
+                if pipe
+                    .write_all(b"{\"renew\":true}\n")
+                    .and_then(|()| pipe.flush())
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
+        Lease {
+            closing: Some(closing),
+            kept: Some(kept),
+        }
+    }
+}
+
+impl Drop for Lease {
+    fn drop(&mut self) {
+        drop(self.closing.take());
+        if let Some(kept) = self.kept.take() {
+            let _ = kept.join();
+        }
+    }
+}
+
 /// An observer started for a run.
 pub struct Observer {
     child: Child,
-    lease: Option<ChildStdin>,
+    lease: Option<Lease>,
     out: PathBuf,
     pub name: String,
     pub version: String,
@@ -212,7 +267,7 @@ impl Observer {
             }) => match proven(&out) {
                 Ok(proven_path_bytes) => Ok(Observer {
                     child,
-                    lease,
+                    lease: lease.map(|pipe| Lease::keep(pipe, RENEW)),
                     out,
                     name,
                     version,
@@ -238,7 +293,10 @@ impl Observer {
     /// What was observed of the step whose command ran from `started_ms` to `ended_ms`:
     /// the opens of every process descended from one this process started in that time,
     /// with those under none of `own` (the step's folders, the store) listed.
-    pub fn step(&self, started_ms: i64, ended_ms: i64, own: &[PathBuf]) -> Observed {
+    ///
+    /// An observer that said its last while the run still held its lease stopped watching
+    /// of its own accord: the step is then not observed, and the error says why it stopped.
+    pub fn step(&self, started_ms: i64, ended_ms: i64, own: &[PathBuf]) -> Result<Observed, String> {
         // The observer writes as things happen, a little behind: the step is read once it
         // has written something later than the step's end, or has had long enough to.
         let began = Instant::now();
@@ -246,9 +304,18 @@ impl Observer {
             let lines = read(&self.out);
             let reached = lines.iter().any(|line| match line {
                 Ok(Line::Fork { at_ms, .. } | Line::Open { at_ms, .. } | Line::Lost { at_ms }) => *at_ms > ended_ms,
-                Ok(Line::Observed {}) => true,
+                Ok(Line::Observed { .. }) => true,
                 _ => false,
             });
+            if let Some(ended) = lines.iter().find_map(|line| match line {
+                Ok(Line::Observed { ended }) => Some(ended.clone()),
+                _ => None,
+            }) {
+                return Err(format!(
+                    "the observer stopped watching before the step's end ({}), while the run still held its lease",
+                    ended.unwrap_or_else(|| "it did not say why".into())
+                ));
+            }
             if reached || began.elapsed() > CATCH_UP {
                 break (lines, !reached);
             }
@@ -266,7 +333,7 @@ impl Observer {
         observed.version = self.version.clone();
         observed.covers = self.covers.clone();
         observed.behind = behind;
-        observed
+        Ok(observed)
     }
 
     /// Close the lease and wait for the observer to write its last line and exit; whether
@@ -285,7 +352,7 @@ impl Observer {
                 _ => std::thread::sleep(POLL),
             }
         }
-        let said_its_last = matches!(read(&self.out).last(), Some(Ok(Line::Observed {})));
+        let said_its_last = matches!(read(&self.out).last(), Some(Ok(Line::Observed { .. })));
         // Each step holds its part. Every event of a run can be large, and is the run's
         // alone: past the limit it is removed with the run's end, so none accrues per run.
         if fs::metadata(&self.out).is_ok_and(|file| file.len() > KEPT_BYTES) {
@@ -520,6 +587,32 @@ not a line
         let after = attribute(&said, 1, 250, 400, &own, 20);
         assert_eq!((after.processes, after.opens, after.lost), (1, 1, false));
         assert_eq!(after.paths, [("/etc/after".to_owned(), "r".to_owned())]);
+    }
+
+    /// A lease is renewed for as long as it is held, by a line on its pipe each time, and
+    /// its pipe closes when it is let go.
+    #[test]
+    fn a_lease_is_renewed_while_it_is_held_and_closed_when_let_go() {
+        struct Pipe(std::sync::mpsc::Sender<Vec<u8>>);
+        impl std::io::Write for Pipe {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.0.send(bytes.to_vec()).map_err(std::io::Error::other)?;
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let (pipe, read) = std::sync::mpsc::channel();
+        let lease = Lease::keep(Pipe(pipe), Duration::from_millis(10));
+        for _ in 0..3 {
+            let line = read.recv_timeout(Duration::from_secs(10)).unwrap();
+            assert_eq!(line, b"{\"renew\":true}\n");
+        }
+        drop(lease);
+        // Whatever was written before it was let go, and then the end of the pipe.
+        while read.recv_timeout(Duration::from_secs(10)).is_ok() {}
+        assert_eq!(read.try_recv(), Err(std::sync::mpsc::TryRecvError::Disconnected));
     }
 
     /// Over any lines an observer might write: reading them never panics, nothing is

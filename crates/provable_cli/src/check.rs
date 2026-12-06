@@ -807,7 +807,10 @@ fn check_begun(
                             PathBuf::from(nix.store()),
                         ]
                         .map(|folder| folder.canonicalize().unwrap_or(folder));
-                        serde_json::to_value(observer.step(started, ended, &own)).unwrap_or_default()
+                        match observer.step(started, ended, &own) {
+                            Ok(observed) => serde_json::to_value(observed).unwrap_or_default(),
+                            Err(why) => json!({ "not_observed": why }),
+                        }
                     }
                     (Ok(_), None) => json!({ "not_observed": "the step does not say when its command started" }),
                     (Err(why), _) => json!({ "not_observed": why }),

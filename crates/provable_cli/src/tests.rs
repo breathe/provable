@@ -14507,6 +14507,30 @@ fn a_run_says_what_the_machines_observer_saw_of_each_step() {
         why.contains("it cannot watch: busy: another tool holds the trace"),
         "{why}"
     );
+    // One that stops watching of its own accord while the step `unit` runs, and says so
+    // in its last line: the step is not observed, and says why the observer stopped.
+    let stops = acts(
+        store.path(),
+        "stops",
+        &[
+            r#"append $4 {"kind":"observer","name":"scripted","version":"3","ready":true}"#,
+            "parent logs $4",
+            &proves,
+            "await $logs/logs/unit.log",
+            r#"append $4 {"kind":"expiring","at_ms":$NOW_MS,"deadline_ms":$NOW_MS}"#,
+            r#"append $4 {"kind":"observed","from_ms":0,"to_ms":$NOW_MS,"events":1,"ended":"backstop"}"#,
+        ],
+    );
+    let state = tempfile::tempdir().unwrap();
+    let ran = crate::check::check_observed(&nix, &options(state.path()), Some(Path::new(&stops))).unwrap();
+    let unit_step = ran.outcomes.iter().find(|outcome| outcome.name == "unit").unwrap();
+    assert_eq!(unit_step.record.state, State::Succeeded);
+    let why = unit_step.record.output["observed"]["not_observed"].as_str().unwrap();
+    assert!(
+        why.contains("the observer stopped watching before the step's end (backstop)"),
+        "{why}"
+    );
+
     // One whose paths come cut short, as a kernel's trace may give them: it says it is
     // ready, and reports this process's open of the long path with part of the name gone.
     // The run is not observed, and says what it opened and what the observer wrote. One
