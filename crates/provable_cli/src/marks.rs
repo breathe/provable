@@ -48,30 +48,12 @@ impl Schema for Marker {
     const SCHEMA: &'static str = "provable.marker.v1";
 }
 
-/// One marker seen in something scanned.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Seen {
-    /// The marker's hash.
-    pub marker: String,
-    /// What it was in: `log`, `events`, or a file's path.
-    #[serde(rename = "in")]
-    pub within: String,
-    /// The line it was on, from 1, and the byte it started at.
-    pub line: usize,
-    pub byte: usize,
-}
+/// What a step record says of the scan (`output.marks`), and the pass made from the step
+/// with it: defined with the pass, which carries it between machines.
+pub use provable_verdict::{Scanned, Seen};
 
-/// What a step record says of the scan (`output.marks`): what was scanned and how much, so
-/// that "none seen" is a statement about something, and each marker seen.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
-pub struct Scanned {
-    pub scanned: Vec<String>,
-    pub bytes: u64,
-    pub seen: Vec<Seen>,
-    /// Why something that should have been scanned was not.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub unread: Vec<String>,
-}
+/// The most markers one step's record lists: a file full of them says so and no more.
+pub const SEEN_LIMIT: usize = 100;
 
 /// Where this machine's markers are written down: `$HOME/.local/state/provable-marks`.
 pub fn default_root() -> Option<PathBuf> {
@@ -114,11 +96,13 @@ pub fn find(bytes: &[u8]) -> Vec<(usize, &str)> {
     let of_body = |byte: &u8| ALPHABET.contains(byte);
     let mut found = vec![];
     let mut from = 0;
-    while let Some(at) = bytes[from..]
-        .windows(START.len())
-        .position(|window| window == START.as_bytes())
-    {
+    // By its first byte, then the rest: most of what is scanned holds neither.
+    while let Some(at) = bytes[from..].iter().position(|byte| *byte == START.as_bytes()[0]) {
         let start = from + at;
+        if !bytes[start..].starts_with(START.as_bytes()) {
+            from = start + 1;
+            continue;
+        }
         let body = &bytes[start + START.len()..];
         let length = body.iter().take_while(|byte| of_body(byte)).count();
         if length == BODY {
@@ -149,17 +133,108 @@ pub fn seen(bytes: &[u8], within: &str) -> Vec<Seen> {
 pub fn scan(files: &[(&str, &Path)]) -> Scanned {
     let mut scanned = Scanned::default();
     for (within, path) in files {
-        match fs::read(path) {
-            Ok(bytes) => {
-                scanned.bytes += bytes.len() as u64;
-                scanned.seen.extend(seen(&bytes, within));
+        match fs::File::open(path).and_then(|file| stream(file, within)) {
+            Ok((bytes, seen)) => {
+                scanned.bytes += bytes;
+                scanned.seen.extend(seen);
                 scanned.scanned.push((*within).to_owned());
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => scanned.scanned.push((*within).to_owned()),
             Err(error) => scanned.unread.push(format!("{within}: {error}")),
         }
     }
+    limit(&mut scanned);
     scanned
+}
+
+/// Add to `scanned` every file under `folder`, each named `<named>/<its path there>`: what a
+/// check left in its outputs, where a marker means something no key holds is in what the
+/// check made. Links are not followed: what they lead to is not in the folder.
+pub fn scan_folder(scanned: &mut Scanned, named: &str, folder: &Path) {
+    let mut folders = vec![folder.to_path_buf()];
+    let mut files: Vec<PathBuf> = vec![];
+    while let Some(next) = folders.pop() {
+        let entries = match fs::read_dir(&next) {
+            Ok(entries) => entries,
+            Err(error) => {
+                scanned.unread.push(format!("{}: {error}", next.display()));
+                continue;
+            }
+        };
+        for entry in entries.flatten() {
+            match entry.file_type() {
+                Ok(kind) if kind.is_dir() => folders.push(entry.path()),
+                Ok(kind) if kind.is_file() => files.push(entry.path()),
+                _ => {}
+            }
+        }
+    }
+    // In order of name, so a record says the same thing each time.
+    files.sort();
+    for file in files {
+        let within = format!("{named}/{}", file.strip_prefix(folder).unwrap_or(&file).display());
+        match fs::File::open(&file).and_then(|opened| stream(opened, &within)) {
+            Ok((bytes, seen)) => {
+                scanned.bytes += bytes;
+                scanned.seen.extend(seen);
+            }
+            Err(error) => scanned.unread.push(format!("{within}: {error}")),
+        }
+    }
+    scanned.scanned.push(named.to_owned());
+    limit(scanned);
+}
+
+/// Keep the first [`SEEN_LIMIT`] markers seen, and say that there were more.
+fn limit(scanned: &mut Scanned) {
+    if scanned.seen.len() > SEEN_LIMIT {
+        let more = scanned.seen.len() - SEEN_LIMIT;
+        scanned.seen.truncate(SEEN_LIMIT);
+        scanned
+            .unread
+            .push(format!("{more} more markers were seen than the {SEEN_LIMIT} listed"));
+    }
+}
+
+/// How much is read at a time.
+const CHUNK: usize = 1 << 20;
+
+/// Every marker in what `from` holds, read a part at a time so that a large file is never
+/// held whole: how many bytes were read, and each marker with its place in the whole.
+pub fn stream(mut from: impl std::io::Read, within: &str) -> std::io::Result<(u64, Vec<Seen>)> {
+    // What must follow a marker's start to know it whole: its body and one byte more.
+    let whole = START.len() + BODY + 1;
+    let (mut held, mut seen): (Vec<u8>, Vec<Seen>) = (vec![], vec![]);
+    // Where `held` starts in the whole, and how many lines end before it.
+    let (mut at, mut lines) = (0usize, 0usize);
+    let mut chunk = vec![0u8; CHUNK];
+    loop {
+        let read = from.read(&mut chunk)?;
+        held.extend_from_slice(&chunk[..read]);
+        let last = read == 0;
+        // A marker that starts in the last few bytes held may run on into what is not read
+        // yet: it is left for the next part, which begins with those bytes.
+        let settled = match last {
+            true => held.len(),
+            false => held.len().saturating_sub(whole),
+        };
+        for (start, marker) in find(&held) {
+            if start < settled {
+                seen.push(Seen {
+                    marker: hash(marker),
+                    within: within.to_owned(),
+                    line: lines + held[..start].iter().filter(|byte| **byte == b'\n').count() + 1,
+                    byte: at + start,
+                });
+            }
+        }
+        if last {
+            return Ok(((at + held.len()) as u64, seen));
+        }
+        lines += held[..settled].iter().filter(|byte| **byte == b'\n').count();
+        at += settled;
+        held.drain(..settled);
+    }
 }
 
 /// Write down where `marker` was planted.
@@ -251,6 +326,39 @@ mod tests {
                         .any(|seen| seen.marker == hash(&marker) && seen.byte == before.len())
                 );
                 prop_assert!(!serde_json::to_string(&seen).unwrap().contains(&marker));
+                Ok(())
+            },
+        );
+    }
+
+    /// What is read a part at a time is scanned as the whole would be, wherever the parts
+    /// fall: the same markers, at the same bytes and lines.
+    #[test]
+    fn a_marker_is_found_the_same_however_the_reading_is_cut() {
+        /// Gives what it holds a few bytes at a time.
+        struct Cut<'a>(&'a [u8], usize);
+        impl std::io::Read for Cut<'_> {
+            fn read(&mut self, into: &mut [u8]) -> std::io::Result<usize> {
+                let give = self.1.min(self.0.len()).min(into.len());
+                into[..give].copy_from_slice(&self.0[..give]);
+                self.0 = &self.0[give..];
+                Ok(give)
+            }
+        }
+        let part = || {
+            prop_oneof![
+                any::<[u8; 17]>().prop_map(|random| spelled(&random).into_bytes()),
+                prop::collection::vec(prop_oneof![Just(b'\n'), Just(b'p'), Just(b' '), any::<u8>()], 0..60),
+                Just(START.as_bytes().to_vec()),
+            ]
+        };
+        crate::properties::holds(
+            &(prop::collection::vec(part(), 0..12), 1usize..80),
+            |(parts, at_a_time)| {
+                let text = parts.concat();
+                let (bytes, cut) = stream(Cut(&text, at_a_time), "log").unwrap();
+                prop_assert_eq!(bytes, text.len() as u64);
+                prop_assert_eq!(cut, seen(&text, "log"));
                 Ok(())
             },
         );

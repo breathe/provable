@@ -437,11 +437,7 @@ pub fn gather_at(options: &Options, commit: String) -> Result<Chain, String> {
                         true => None,
                         false => Some(pass.confined.clone().unwrap_or_else(|| "none".into())),
                     }),
-                    marks: held.as_ref().and_then(|pass| {
-                        let step = store.read(&Name::new(&pass.step_record).ok()?).ok()??;
-                        let step: serde_json::Value = serde_json::from_slice(&step).ok()?;
-                        serde_json::from_value(step.get("output")?.get("marks")?.clone()).ok()
-                    }),
+                    marks: held.as_ref().and_then(|pass| pass.marks.clone()),
                     run: held.as_ref().map(|pass| pass.run.clone()),
                     held: held.map(|pass| pass.key.to_string()),
                     runs: seen.runs,

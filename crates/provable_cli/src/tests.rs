@@ -533,7 +533,7 @@ fn a_pass_is_reused_a_failure_runs_again_and_a_changed_input_is_named() {
         .unwrap(),
     )
     .unwrap();
-    assert_eq!(stored_pass["schema"], "provable.pass.v10");
+    assert_eq!(stored_pass["schema"], "provable.pass.v11");
     assert_eq!(stored_pass["key_inputs"]["runner"], crate::check::RUNNER);
     assert_eq!(stored_pass["source"], stored.output["source"]);
     assert!(
@@ -3828,7 +3828,7 @@ fn a_checks_latest_outputs_are_held_and_the_ones_it_lets_go_are_deleted() {
         serde_json::from_slice(&fs::read(state.path().join(format!("verdicts/{key}.json"))).unwrap()).unwrap()
     };
     let pass = stored_pass(&key);
-    assert_eq!(pass["schema"], "provable.pass.v10");
+    assert_eq!(pass["schema"], "provable.pass.v11");
     assert_eq!(pass["key_inputs"]["outputs"], "OUT");
     assert_eq!(pass["outputs"]["path"], made.to_str().unwrap());
     let manifest = fs::read_to_string(state.path().join(pass["outputs"]["manifest"].as_str().unwrap())).unwrap();
@@ -4337,7 +4337,7 @@ fn a_check_consumes_another_checks_outputs_and_runs_again_only_when_they_differ(
     let key = first.outcomes[1].record.key.clone().unwrap();
     let pass: serde_json::Value =
         serde_json::from_slice(&fs::read(state.path().join(format!("verdicts/{key}.json"))).unwrap()).unwrap();
-    assert_eq!(pass["schema"], "provable.pass.v10");
+    assert_eq!(pass["schema"], "provable.pass.v11");
     assert_eq!(pass["key_inputs"]["consumes"]["OBJECTS"]["path"], made["path"]);
 
     let second = check(&nix, &options).unwrap();
@@ -4719,7 +4719,7 @@ fn a_family_is_one_step_for_each_item_and_each_runs_again_only_when_its_item_dif
     let key_a = member.record.key.clone().unwrap();
     let pass: serde_json::Value =
         serde_json::from_slice(&fs::read(state.path().join(format!("verdicts/{key_a}.json"))).unwrap()).unwrap();
-    assert_eq!(pass["schema"], "provable.pass.v10");
+    assert_eq!(pass["schema"], "provable.pass.v11");
     assert_eq!(pass["key_inputs"]["check"], "a_tests.a");
     assert_eq!(pass["key_inputs"]["item"]["manifest"], item["manifest"]);
 
@@ -5337,7 +5337,7 @@ fn generated_content_must_be_what_is_committed_and_update_writes_it() {
     let key = pin.key.clone().unwrap();
     let pass: serde_json::Value =
         serde_json::from_slice(&fs::read(state.path().join(format!("verdicts/{key}.json"))).unwrap()).unwrap();
-    assert_eq!(pass["schema"], "provable.pass.v10");
+    assert_eq!(pass["schema"], "provable.pass.v11");
     assert_eq!(pass["key_inputs"]["generates"], "GENERATED");
 
     // It runs every time, pass or no pass, and says so; the other check is reused.
@@ -14303,9 +14303,27 @@ fn a_step_says_which_marked_data_was_in_what_its_command_left() {
         ],
     );
     let clean = acts(store.path(), "clean", &["say building"]);
+    // And one that prints nothing of it and writes it into what it makes.
+    let makes = acts(
+        store.path(),
+        "makes",
+        &[
+            "take found credentials",
+            "write $OUT/config.txt first",
+            "append $OUT/config.txt key=$found",
+        ],
+    );
+    let cache = tempfile::tempdir().unwrap();
     let nix = FakeNix::new(
         store.path(),
-        vec![spec("clean", &clean, &src), spec("reads", &reads, &src)],
+        vec![
+            spec("clean", &clean, &src),
+            Spec {
+                outputs: Some("OUT".into()),
+                ..spec("makes", &makes, &src)
+            },
+            spec("reads", &reads, &src),
+        ],
     );
     let ran = check(
         &nix,
@@ -14313,18 +14331,42 @@ fn a_step_says_which_marked_data_was_in_what_its_command_left() {
             flake: PathBuf::from("."),
             state: state.path().into(),
             only: vec![],
-            cache: no_cache(),
+            cache: CacheConfig {
+                root: cache.path().into(),
+                budget: Some(1 << 30),
+                slot_limit: crate::cache::DEFAULT_SLOT_LIMIT,
+            },
             interrupted: Default::default(),
             recheck: false,
         },
     )
     .unwrap();
-    // Both passed: a finding is recorded, and decides nothing.
+    // All passed: a finding is recorded, and decides nothing.
     assert_eq!(
         states(&ran),
-        [("clean".into(), State::Succeeded), ("reads".into(), State::Succeeded)],
+        [
+            ("clean".into(), State::Succeeded),
+            ("makes".into(), State::Succeeded),
+            ("reads".into(), State::Succeeded)
+        ],
         "{ran:#?}"
     );
+    // In what a check made: the file of its outputs, and the line. And the pass made from
+    // the step says the same, so it is read wherever the pass is taken.
+    let made: crate::marks::Scanned = serde_json::from_value(ran.outcomes[1].record.output["marks"].clone()).unwrap();
+    assert_eq!(made.scanned, ["log", "events", "outputs"]);
+    let places: Vec<(&str, usize)> = made.seen.iter().map(|seen| (seen.within.as_str(), seen.line)).collect();
+    assert_eq!(places, [("outputs/config.txt", 2)], "{made:?}");
+    let passes: Vec<provable_verdict::Pass> = fs::read_dir(state.path().join("verdicts"))
+        .unwrap()
+        .map(|entry| provable_records::decode(&fs::read(entry.unwrap().path()).unwrap()).unwrap())
+        .collect();
+    assert_eq!(passes.len(), 3);
+    assert!(
+        passes.iter().any(|pass| pass.marks.as_ref() == Some(&made)),
+        "{passes:#?}"
+    );
+    assert!(passes.iter().all(|pass| pass.marks.is_some()));
     let marks_of = |name: &str| -> crate::marks::Scanned {
         let outcome = ran.outcomes.iter().find(|outcome| outcome.name == name).unwrap();
         serde_json::from_value(outcome.record.output["marks"].clone()).unwrap()
@@ -14344,7 +14386,7 @@ fn a_step_says_which_marked_data_was_in_what_its_command_left() {
     assert!(seen.iter().all(|seen| seen.marker == planted.marker), "{seen:?}");
     // The record names the marker by its hash, and never holds it.
     let marker = fs::read_to_string(src.join("credentials")).unwrap();
-    let record = serde_json::to_string(&ran.outcomes[1].record.output["marks"]).unwrap();
+    let record = serde_json::to_string(&ran.outcomes[2].record.output["marks"]).unwrap();
     assert!(!record.contains(marker.trim()), "{record}");
     assert_eq!(
         crate::marks::planted(&marks, &seen[0].marker).as_deref(),

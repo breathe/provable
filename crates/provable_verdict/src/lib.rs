@@ -207,10 +207,44 @@ pub struct Pass {
     /// And that run's network: `cut`, `declared` or `open`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub network: Option<String>,
+    /// What the run that made the pass left was scanned for marked data, and what was in
+    /// it; none for a pass made before steps were scanned. It travels with the pass, so a
+    /// machine that takes the pass reads what was seen where it was made.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub marks: Option<Scanned>,
 }
 
 impl Schema for Pass {
-    const SCHEMA: &'static str = "provable.pass.v10";
+    const SCHEMA: &'static str = "provable.pass.v11";
+    /// v10 says nothing of marked data, and is a pass all the same.
+    const BEFORE: &'static [&'static str] = &["provable.pass.v10"];
+}
+
+/// One marker of marked data seen in something scanned: a string planted where nothing a
+/// flake declares should consume it, named by its hash and never held.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Seen {
+    /// The marker's SHA-256, in hex.
+    pub marker: String,
+    /// What it was in: `log`, `events`, or a file's path (`outputs/…` for a file a check
+    /// left in its outputs).
+    #[serde(rename = "in")]
+    pub within: String,
+    /// The line it was on, from 1, and the byte it started at.
+    pub line: usize,
+    pub byte: usize,
+}
+
+/// What was scanned for marked data and how much, so that "none seen" is a statement
+/// about something, and each marker seen.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct Scanned {
+    pub scanned: Vec<String>,
+    pub bytes: u64,
+    pub seen: Vec<Seen>,
+    /// Why something that should have been scanned was not.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unread: Vec<String>,
 }
 
 /// A pass's outputs: the folder its command filled, added to the Nix store.

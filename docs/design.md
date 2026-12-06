@@ -864,15 +864,17 @@ in the records a commit's evidence is read from, that one was read.
   credential is, a credentials file where a tool looks for one, the shared temporary
   folder, any place Nix does not capture. Where each was planted is written down under its
   hash (`provable mark`); the marker is kept nowhere but where it was planted.
-- **Where it is looked for.** In what a step's command left that provable itself writes:
-  the step's log and its events, once, when the command ends, whatever became of it. The
-  step's record says what was scanned, how much, and each marker in it by hash and line.
-  A step that saw none says what was looked through, so that "none" is a statement about
-  something.
-- **In the chain.** A pass names the step that made it, so `provable evidence` reads the
-  finding with the pass: which marker, where it was in the step's output, where it was
-  planted. A marker in a step's output is something no key holds having reached what the
-  step did, which is what a key is there to rule out.
+- **Where it is looked for.** In what a step's command left: the step's log and its
+  events, and every file of the outputs folder of a check that declares one, once, when
+  the command ends, whatever became of it. The step's record says what was scanned, how
+  much, and each marker in it by hash, file and line. A step that saw none says what was
+  looked through, so that "none" is a statement about something. A marker in a check's
+  outputs is in what the check made, and goes wherever that does.
+- **In the chain.** The pass made from the step holds what the scan found, so it goes
+  where the pass goes: a machine that takes another's pass, signed, reads what was seen
+  where it was made. `provable evidence` prints it with the pass: which marker, where it
+  was in what the step left, where it was planted. A marker there is something no key
+  holds having reached what the step did, which is what a key is there to rule out.
 - **A finding is evidence, and policy decides what it does.** The scan records and
   refuses nothing: a step is not failed for a marker, and a chain is not incomplete for
   one. That is the rule for every detection provable makes: what was seen is always
@@ -883,13 +885,49 @@ in the records a commit's evidence is read from, that one was read.
   or printed in another form, is not seen. A command that knows the shape can avoid
   printing one. So it answers "did something undeclared reach what this step said", for
   tools that are not trying to hide it, and nothing about a tool that is.
-- **Not built.** Scanning a check's outputs and a build's, where a marker would mean an
-  undeclared input is in an artifact. The finding carried in the pass itself, so that it
-  travels to another machine with the pass and a gate can judge by it (a new version of
-  the pass, which every machine and consumer takes together). A control: a check that
-  prints a marker on purpose, so that each run shows the scan sees what it should. The
-  same scan over what an agent reads, run by its harness on each tool result, and how a
-  session's findings are tied to a commit.
+- **Not built.** Scanning what a build made (a store path Nix built, where a marker would
+  mean an impure input) and what a deployment's command left. A gate that judges by a
+  finding, for a target that asks. A control: a check that prints a marker on purpose, so
+  that each run shows the scan sees what it should. The same scan over what an agent
+  reads, run by its harness on each tool result, and how a session's findings are tied to
+  a commit.
+
+### An observer of what a step's processes do (a design; nothing of it is built)
+
+Markers say what flowed. What was read and never printed needs something that watches the
+kernel, which takes a privilege, code for one system, and a process that outlives a step.
+None of that is provable's. So provable asks, and something else answers.
+
+- **What is asked.** For the processes of one step (provable journals each with when it
+  started and ended): which files they opened, to read or to write, which programs they
+  started, between the step's start and its end. And of the answer itself: who observed,
+  at which version, over which window, and whether anything was lost.
+- **Who answers.** Any program a machine declares as its observer, started beside the
+  step with the step's first process, writing one event to a line (`exec`, `fork`,
+  `exit`, `open` with the path and whether to read or write) and a last line that says
+  the window, the version and what was lost. Provable names no such program. On macOS one
+  exists in part: a monitor's root helper reads the kernel's trace buffer, the mechanism
+  the system's own file-activity tools use, which works with system protection on and
+  needs no entitlement. What it has today sums bytes by file for at most thirty seconds
+  and gives one answer at the end; what is asked here is the same reading, kept as
+  events, filtered to a process tree, and as long as a step.
+- **What it costs, which decides when.** The kernel has one trace buffer for the whole
+  machine: one observed step at a time, taken as a machine-wide lock is, and other
+  tracing tools find it busy meanwhile. Measured on that helper, reading every file call
+  of a busy machine is three to ten hundredths of a processor while it runs, and the
+  kernel cannot filter by process. So it is not always on: it is for a run of a check
+  again, asked for, where nothing waits on the result.
+- **What a step then says.** That it was observed, by what, how completely, and which
+  opened files are in none of: its inputs, its scratch and kept folders, the store paths
+  its key names, and a short list of the system's own. Those are findings, as a marker
+  is: recorded with the step and the pass, deciding nothing unless a target asks. A step
+  that was not observed says so, and a pass is true of its key either way.
+- **What has to be settled first.** Whether a trace as long as a step is acceptable on
+  the machine it runs on (the helper bounds every trace to thirty seconds on purpose),
+  with what ends it if the observer dies; and a measurement of the narrower reading
+  (opens and process starts only), which should cost much less and has not been taken.
+  On Linux nothing exists yet: the same events are there to be had, by a helper with the
+  privilege, and that is a second program to the same line format.
 
 ### What confines a check, by system
 
@@ -990,7 +1028,12 @@ are built; the rest are not.
   again differ from the pass's.
 
 A family member's item in the key is the newest schema version (`provable.key.v9`,
-`provable.pass.v10`); a pass of an earlier schema is neither reused nor compared with.
+`provable.pass.v11`); a pass of an earlier schema is neither reused nor compared with, but
+for the one before (`provable.pass.v10`), which differs only by what a pass may lack and is
+read as a pass that lacks it. A record type says which earlier versions it still reads
+(`Schema::BEFORE`): only ones that differ by fields that may be absent, so that a change
+of that kind does not make every machine run every check again, and does not need every
+machine to change at once.
 
 ### Checks keyed by what they consume (outputs, consuming and families built; the rest not yet)
 

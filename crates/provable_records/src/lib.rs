@@ -23,6 +23,10 @@ use std::path::PathBuf;
 /// A record type: its schema names the type and its version, as `<owner>.<type>.v<n>`.
 pub trait Schema {
     const SCHEMA: &'static str;
+    /// Earlier versions that are still read as this type: each differs from `SCHEMA` only
+    /// by fields a record may lack, which read as absent. A record is always written as
+    /// `SCHEMA`. None for most types: an earlier version is then not this type.
+    const BEFORE: &'static [&'static str] = &[];
 }
 
 /// What a create did.
@@ -114,12 +118,13 @@ pub fn encode<T: Serialize + Schema>(record: &T) -> Result<Vec<u8>, Error> {
     Ok(bytes)
 }
 
-/// The record in `bytes`, refused unless its `schema` is `T`'s.
+/// The record in `bytes`, refused unless its `schema` is `T`'s, or an earlier one `T` says
+/// it still reads.
 pub fn decode<T: DeserializeOwned + Schema>(bytes: &[u8]) -> Result<T, Error> {
     let mut value: serde_json::Value = serde_json::from_slice(bytes).map_err(Error::Json)?;
     let found = value.as_object_mut().and_then(|object| object.remove("schema"));
     match found {
-        Some(serde_json::Value::String(schema)) if schema == T::SCHEMA => {
+        Some(serde_json::Value::String(schema)) if schema == T::SCHEMA || T::BEFORE.contains(&schema.as_str()) => {
             serde_json::from_value(value).map_err(Error::Json)
         }
         Some(other) => Err(Error::Schema {

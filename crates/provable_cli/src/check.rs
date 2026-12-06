@@ -1372,7 +1372,13 @@ fn one(
         if let Some(events) = &events {
             files.push(("events", events));
         }
-        crate::marks::scan(&files)
+        let mut scanned = crate::marks::scan(&files);
+        // And what it left in its outputs folder, for a check that declares one: a marker
+        // there is in what the check made, and goes wherever that does.
+        if let Some(outputs) = prepared.outputs.as_deref().filter(|outputs| outputs.is_dir()) {
+            crate::marks::scan_folder(&mut scanned, "outputs", outputs);
+        }
+        scanned
     });
     record
         .output
@@ -1576,6 +1582,7 @@ fn one(
                     provable: provable.into(),
                     confined: prepared.confinement.by().map(str::to_owned),
                     network: prepared.confinement.network(spec.network).map(str::to_owned),
+                    marks: Some(scanned.clone()),
                 },
             )
         });
