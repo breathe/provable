@@ -946,10 +946,18 @@ None of that is provable's. So provable asks, and something else answers.
   events, filtered to a process tree, and as long as a step.
 - **What it costs, which decides when.** The kernel has one trace buffer for the whole
   machine: one observed step at a time, taken as a machine-wide lock is, and other
-  tracing tools find it busy meanwhile. Measured on that helper, reading every file call
-  of a busy machine is three to ten hundredths of a processor while it runs, and the
-  kernel cannot filter by process. So it is not always on: it is for a run of a check
-  again, asked for, where nothing waits on the result.
+  tracing tools find it busy meanwhile. Measured there with a cold build running, about
+  1.2 million kernel events a second across the machine: the kernel's filter by process
+  does not follow the processes a process starts, so the whole machine is read and the
+  tree is picked out by the reader; its filter by kind cannot tell an open from any other
+  system call, so reading opens alone saves nothing; a reader that does little else took
+  about a fifth of a processor; and events were lost once in 45 seconds with a 64 MiB
+  buffer, and 38 times with 16. Paths came whole, up to about 390 bytes. A path cannot be
+  had afterwards from the open file: by the time an open is read the file is often
+  closed and its number used again, so the answer may name another file. A path is
+  therefore taken from what the kernel looked up, or said to be unresolved, which was
+  about one open in forty. So it is not always on: it is for a run of a check again,
+  asked for, where nothing waits on the result.
 - **What a step then says.** That it was observed, by what, covering which kinds, and
   how completely (events lost, the observer behind, lines unread); how many processes
   descended from its command and how many files they opened; and of those the ones
@@ -960,8 +968,7 @@ None of that is provable's. So provable asks, and something else answers.
   observed says why, and a pass is true of its key either way.
 - **Not built.** A real observer: on macOS the monitor's helper has to keep events where
   it now sums them, follow a tree, and hold a trace for as long as its lease, which its
-  owner has agreed to; and the narrower reading (opens and process starts only) has to be
-  measured, since that decides how often a run can be observed. On Linux nothing exists
+  owner has agreed to. On Linux nothing exists
   yet: a second program to the same lines. On provable's side: the store narrowed to the
   closure a check's key names, a list of the system's own files that are not findings,
   the finding carried in the pass, a recheck that asks for an observer by itself, and the
