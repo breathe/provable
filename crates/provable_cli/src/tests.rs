@@ -13295,6 +13295,7 @@ fn a_service_is_restarted_in_stages_that_are_each_confirmed() {
         running: running.then_some(settle),
         if_running: false,
         while_stopped: None,
+        program: None,
         within: std::time::Duration::from_secs(10),
     };
     // Waiting is counted, not done; and what is run while stopped is recorded.
@@ -13310,9 +13311,20 @@ fn a_service_is_restarted_in_stages_that_are_each_confirmed() {
             Err("install ended with exit status: 1".into())
         }
     };
+    // The processes that run the program outside its agent, and whether they end when asked.
+    let copies: RefCell<Vec<u32>> = RefCell::new(vec![]);
+    let ends = std::cell::Cell::new(true);
+    let running = |_: &Path| copies.borrow().clone();
+    let end = |process: u32| {
+        if ends.get() {
+            copies.borrow_mut().retain(|copy| *copy != process);
+        }
+    };
     let hands = Hands {
         pause: &pause,
         run: &run,
+        running: &running,
+        end: &end,
     };
 
     // Its property list changed and the job takes five looks to go: it is waited out, the
@@ -13416,6 +13428,41 @@ fn a_service_is_restarted_in_stages_that_are_each_confirmed() {
     );
     assert_eq!(*launchd.calls.borrow(), ["bootout"]);
     swap_ok.set(true);
+
+    // A copy of the program that a person opened is not the agent's to stop, and what is
+    // swapped would be swapped under it: told the program's place, the stop ends it too,
+    // before the command runs, and says so.
+    ran.borrow_mut().clear();
+    *copies.borrow_mut() = vec![777];
+    let launchd = SlowLaunchd::new(true, 0, true);
+    let placed = Agent {
+        program: Some(PathBuf::from("/Applications/app.app/Contents/MacOS/app")),
+        ..swapping.clone()
+    };
+    let did = restart(&launchd, &placed, &hands).unwrap();
+    assert_eq!(did.outside, [777]);
+    assert!(copies.borrow().is_empty());
+    assert_eq!(*ran.borrow(), ["install the app"]);
+    // One that does not end when asked: a failure to stop, and nothing is swapped.
+    ran.borrow_mut().clear();
+    *copies.borrow_mut() = vec![778];
+    ends.set(false);
+    let launchd = SlowLaunchd::new(true, 0, true);
+    let failed = restart(&launchd, &placed, &hands).unwrap_err();
+    assert_eq!(failed.stage, Stage::Stop);
+    assert!(failed.why.contains("started outside its agent"), "{}", failed.why);
+    assert!(ran.borrow().is_empty());
+    // And one that runs beside the agent's after the start: not confirmed.
+    let launchd = SlowLaunchd::new(true, 0, true);
+    let beside = Agent {
+        while_stopped: None,
+        ..placed.clone()
+    };
+    let failed = restart(&launchd, &beside, &hands).unwrap_err();
+    assert_eq!(failed.stage, Stage::Confirm);
+    assert!(failed.why.contains("which its agent did not start"), "{}", failed.why);
+    copies.borrow_mut().clear();
+    ends.set(true);
 
     // A property list that cannot be read is said before anything is stopped.
     let launchd = SlowLaunchd::new(true, 0, true);

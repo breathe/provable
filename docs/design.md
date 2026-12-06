@@ -1475,6 +1475,10 @@ own; provable's module for its own agents does.
 - **What replaces the program runs while it is stopped.** A command given after `--` runs
   between the confirmed stop and the start: an application whose bundle is swapped under
   it may load the rest of itself from the new one.
+- **A copy opened outside its agent is ended too** (`--program`): the agent's stop does not
+  reach a copy a person opened, and the swap would happen under it. Told the program's
+  place, the stop ends such a copy and waits for it, and the confirm fails when one runs
+  beside the agent's. It is the half of "only the agent starts it" that can be acted on.
 - **An idle agent may be left idle** (`--if-running`): one that an interval starts is not
   started for having a new program to start.
 - **One restart of a label at a time.** A deployment and a configuration's activation may

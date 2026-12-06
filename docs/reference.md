@@ -404,7 +404,7 @@ reachable only by machines trusted to make this one look (a private network's ad
 What is then done is what the interval does: a ref is read, and only what a named key
 signed is acted on.
 
-### `provable service restart launchd LABEL --plist FILE [--installed FILE] [--domain DOMAIN] [--running] [--settle SECONDS] [--if-running] [--within SECONDS] [-- COMMAND ...]`, `provable service restart systemd UNIT [--user] [--within SECONDS]`, `provable service remove launchd LABEL [--installed FILE] [--domain DOMAIN] [--within SECONDS]`
+### `provable service restart launchd LABEL --plist FILE [--installed FILE] [--domain DOMAIN] [--running] [--settle SECONDS] [--if-running] [--program PATH] [--within SECONDS] [-- COMMAND ...]`, `provable service restart systemd UNIT [--user] [--within SECONDS]`, `provable service remove launchd LABEL [--installed FILE] [--domain DOMAIN] [--within SECONDS]`
 
 Brings a long-lived program to what is declared of it, in stages that are each confirmed,
 so that no project writes the stop, the swap and the start itself. A stage that does not
@@ -416,7 +416,9 @@ a time: a second waits for the first (`<state>/provable-service/<LABEL>.lock`, w
 `restart launchd`:
 1. **Stop**, when `FILE` differs from the installed property list or a `COMMAND` is given,
    and launchd has the agent: it is unloaded, and waited for until launchd no longer has
-   it.
+   it. With `--program`, any process that runs that program and that the agent did not
+   start (one a person opened) is then asked to end and waited for too: the agent's stop
+   does not reach it, and what is swapped would be swapped under it.
 2. **Swap**: the installed list is replaced whole, kept as `FILE` is (who may read and
    write it); then `COMMAND` runs, with nothing running the agent. It is what replaces the
    program the agent runs, which must not be swapped under it. A `COMMAND` that fails
@@ -443,6 +445,7 @@ active as a new process.
 | `--domain DOMAIN` | `gui/<this user's id>` | The launchd domain the agent is loaded into. |
 | `--running` | off | The agent should be running once started: a program that stays. Without it, an agent that is loaded is confirmed, since one that is started when something asks, or does its work and exits, has no process to show. |
 | `--settle SECONDS` | `2` | With `--running`: how long after it starts the agent must still be running as the process it started as. |
+| `--program PATH` | | The program the agent runs, by its place. A stop then also ends a copy of it running outside the agent, and with `--running` the confirm fails when another process runs it beside the agent's. |
 | `--if-running` | off | Leave alone an agent that is loaded, whose list is the same, and that is not running: one an interval or a socket starts is not started for having a new program to start. |
 | `-- COMMAND ...` | | Run the command while the agent is stopped. |
 | `--user` | off | The unit is one of the user's own manager (`systemctl --user`). |

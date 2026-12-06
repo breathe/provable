@@ -114,6 +114,11 @@ pub struct Agent {
     /// start: what replaces the program it runs, which must not be swapped under it. With
     /// one, the agent is stopped whether or not its property list changed.
     pub while_stopped: Option<Vec<String>>,
+    /// The program the agent runs, by its place. With it, a stop also ends any process that
+    /// runs that program and that the agent did not start (one a person opened): the agent's
+    /// stop does not reach it, and what is swapped would be swapped under it. And once
+    /// started, the one process that runs the program must be the agent's.
+    pub program: Option<PathBuf>,
     /// How long each stage may take.
     pub within: Duration,
 }
@@ -169,6 +174,8 @@ pub struct Restarted {
     pub now: Option<u32>,
     /// How long each stage it went through took, in order.
     pub took: Vec<(Stage, Duration)>,
+    /// Each process that ran the program outside its agent and was ended by the stop.
+    pub outside: Vec<u32>,
 }
 
 /// How often a stage looks while it waits.
@@ -197,6 +204,10 @@ pub struct Hands<'a> {
     pub pause: &'a dyn Fn(Duration),
     /// Run the command; an error is why it did not succeed.
     pub run: &'a dyn Fn(&[String]) -> Result<(), String>,
+    /// The processes that run a program now, by its place.
+    pub running: &'a dyn Fn(&Path) -> Vec<u32>,
+    /// Ask a process to end.
+    pub end: &'a dyn Fn(u32),
 }
 
 /// What launchd last said of how a job that is not running ended, for a failure's reason.
@@ -234,6 +245,7 @@ pub fn restart(launchd: &dyn Launchd, agent: &Agent, hands: &Hands) -> Result<Re
             before,
             now: None,
             took,
+            outside: vec![],
         });
     }
 
@@ -253,6 +265,30 @@ pub fn restart(launchd: &dyn Launchd, agent: &Agent, hands: &Hands) -> Result<Re
         }
         loaded = false;
         took.push((Stage::Stop, began.elapsed()));
+    }
+    // A copy of the program that something else started is not the agent's to stop, and is
+    // still running: it is asked to end, and waited for, before anything is swapped.
+    let mut outside: Vec<u32> = vec![];
+    if let (true, Some(program)) = (stops, &agent.program) {
+        let began = Instant::now();
+        outside = (hands.running)(program);
+        for process in &outside {
+            (hands.end)(*process);
+        }
+        if !outside.is_empty() && !until(agent.within, pause, || (hands.running)(program).is_empty()) {
+            return Err(failed(
+                Stage::Stop,
+                format!(
+                    "{} still runs as process {:?}, started outside its agent, {}s after it was asked to end",
+                    program.display(),
+                    (hands.running)(program),
+                    agent.within.as_secs()
+                ),
+            ));
+        }
+        if !outside.is_empty() {
+            took.push((Stage::Stop, began.elapsed()));
+        }
     }
     if stops {
         let began = Instant::now();
@@ -328,8 +364,25 @@ pub fn restart(launchd: &dyn Launchd, agent: &Agent, hands: &Hands) -> Result<Re
             ));
         }
     }
+    // And the one process that runs the program is the agent's.
+    if let (Some(program), Some(started)) = (&agent.program, now) {
+        let others: Vec<u32> = (hands.running)(program)
+            .into_iter()
+            .filter(|process| *process != started)
+            .collect();
+        if agent.running.is_some() && !others.is_empty() {
+            return Err(failed(
+                Stage::Confirm,
+                format!(
+                    "{} also runs as process {others:?}, which its agent did not start",
+                    program.display()
+                ),
+            ));
+        }
+    }
     took.push((Stage::Confirm, began.elapsed()));
     Ok(Restarted {
+        outside,
         did: match (stops, was_loaded) {
             (true, _) => Did::Replaced,
             (false, true) => Did::Restarted,
@@ -376,6 +429,35 @@ pub fn remove(
             why: format!("{}: {error}", installed.display()),
         }),
     }
+}
+
+/// The processes that run `program` now, by its place, this one aside: asked of the system
+/// (`ps` on macOS, `/proc` on Linux), with no tool of the machine's but that.
+pub fn running_as(program: &Path) -> Vec<u32> {
+    let own = std::process::id();
+    #[cfg(target_os = "linux")]
+    let found: Vec<u32> = fs::read_dir("/proc")
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| {
+            let process: u32 = entry.file_name().to_string_lossy().parse().ok()?;
+            (fs::read_link(entry.path().join("exe")).ok()? == program).then_some(process)
+        })
+        .collect();
+    #[cfg(not(target_os = "linux"))]
+    let found: Vec<u32> = Command::new("/bin/ps")
+        .args(["-axo", "pid=,comm="])
+        .output()
+        .map(|output| String::from_utf8_lossy(&output.stdout).into_owned())
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|line| {
+            let (process, path) = line.trim().split_once(char::is_whitespace)?;
+            (Path::new(path.trim()) == program).then(|| process.parse().ok())?
+        })
+        .collect();
+    found.into_iter().filter(|process| *process != own).collect()
 }
 
 /// Hold the lock of `label` until what is returned is dropped: two that restart one service
@@ -467,5 +549,6 @@ pub fn restart_unit(unit: &str, user: bool, within: Duration) -> Result<Restarte
         before,
         now,
         took: vec![],
+        outside: vec![],
     })
 }

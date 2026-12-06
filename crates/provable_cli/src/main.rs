@@ -28,7 +28,7 @@
 //! provable hint listen HOST:PORT -- COMMAND ...
 //! provable hint send HOST:PORT ...
 //! provable hint drain
-//! provable service restart launchd LABEL --plist FILE [--installed FILE] [--domain DOMAIN] [--running] [--settle SECONDS] [--if-running] [--within SECONDS] [-- COMMAND ...]
+//! provable service restart launchd LABEL --plist FILE [--installed FILE] [--domain DOMAIN] [--running] [--settle SECONDS] [--if-running] [--program PATH] [--within SECONDS] [-- COMMAND ...]
 //! provable service restart systemd UNIT [--user] [--within SECONDS]
 //! provable service remove launchd LABEL [--installed FILE] [--domain DOMAIN] [--within SECONDS]
 //! ```
@@ -82,6 +82,7 @@ enum ServiceRequest {
         running: Option<std::time::Duration>,
         if_running: bool,
         while_stopped: Option<Vec<String>>,
+        program: Option<PathBuf>,
         within: std::time::Duration,
     },
     Remove {
@@ -132,7 +133,7 @@ const USAGE: &str = "usage: provable check [--flake DIR] [--state DIR] [--cache 
        provable hint listen HOST:PORT -- COMMAND ...
        provable hint send HOST:PORT ...
        provable hint drain
-       provable service restart launchd LABEL --plist FILE [--installed FILE] [--domain DOMAIN] [--running] [--settle SECONDS] [--if-running] [--within SECONDS] [-- COMMAND ...]
+       provable service restart launchd LABEL --plist FILE [--installed FILE] [--domain DOMAIN] [--running] [--settle SECONDS] [--if-running] [--program PATH] [--within SECONDS] [-- COMMAND ...]
        provable service restart systemd UNIT [--user] [--within SECONDS]
        provable service remove launchd LABEL [--installed FILE] [--domain DOMAIN] [--within SECONDS]
        provable --help";
@@ -667,6 +668,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
                 .filter(|name| !name.starts_with('-'))
                 .ok_or_else(|| wrong("it takes restart or remove, launchd or systemd, and a label or unit"))?;
             let (mut plist, mut installed, mut domain) = (None, None, None);
+            let mut program: Option<PathBuf> = None;
             let (mut running, mut if_running, mut user) = (false, false, false);
             let (mut within, mut settle) = (30u64, 2u64);
             let mut while_stopped: Option<Vec<String>> = None;
@@ -681,6 +683,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
                     "--plist" => plist = Some(PathBuf::from(value("a file")?)),
                     "--installed" => installed = Some(PathBuf::from(value("a file")?)),
                     "--domain" => domain = Some(value("a launchd domain")?),
+                    "--program" => program = Some(PathBuf::from(value("the program's place")?)),
                     "--running" => running = true,
                     "--if-running" => if_running = true,
                     "--user" => user = true,
@@ -708,6 +711,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
                     running: running.then(|| std::time::Duration::from_secs(settle)),
                     if_running,
                     while_stopped,
+                    program,
                     within,
                 })),
                 ("remove", "launchd") => Ok(Request::Service(ServiceRequest::Remove {
@@ -1391,6 +1395,7 @@ fn main() -> ExitCode {
                     running,
                     if_running,
                     while_stopped,
+                    program,
                     within,
                 } => {
                     let agent = Agent {
@@ -1401,11 +1406,19 @@ fn main() -> ExitCode {
                         running,
                         if_running,
                         while_stopped,
+                        program,
                         within,
+                    };
+                    let end = |process: u32| {
+                        if let Some(process) = i32::try_from(process).ok().and_then(rustix::process::Pid::from_raw) {
+                            let _ = rustix::process::kill_process(process, rustix::process::Signal::TERM);
+                        }
                     };
                     let hands = Hands {
                         pause: &pause,
                         run: &run,
+                        running: &provable_cli::service::running_as,
+                        end: &end,
                     };
                     restart(&Launchctl, &agent, &hands).map(|did| {
                         let took: Vec<String> = did
@@ -1416,12 +1429,17 @@ fn main() -> ExitCode {
                         match did.did {
                             Did::Left => format!("{label}: left as it is: loaded, unchanged and not running"),
                             done => format!(
-                                "{label}: {}; it ran as {}, and now runs as {} ({})",
+                                "{label}: {}{}; it ran as {}, and now runs as {} ({})",
                                 match done {
                                     Did::Replaced if did.was_loaded => "unloaded, replaced, loaded again",
                                     Did::Replaced => "installed and loaded",
                                     Did::Restarted => "restarted in place",
                                     _ => "found unloaded, loaded",
+                                },
+                                match did.outside.as_slice() {
+                                    [] => String::new(),
+                                    outside =>
+                                        format!(", after ending process {outside:?}, which ran it outside its agent"),
                                 },
                                 process(did.before),
                                 process(did.now),
