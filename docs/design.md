@@ -1409,6 +1409,36 @@ around the command is now in it or declared:
 So landing a commit is `provable admit TARGET`, and its exit status is the whole answer.
 Not built: chains a project declares for itself beyond check, build, gate and land.
 
+### Restarting a service
+
+Putting a new build or a new configuration of a long-lived program in place is stop, swap,
+start, and know that it runs. Each place that did it wrote the steps in shell and got one
+wrong in its own way. Two did the same thing wrong: `launchctl bootout` returns while the
+job is still ending, a `bootstrap` straight after fails with an input/output error, and
+the agent is left unloaded with nothing to say so. One of the two was provable's own
+module, which loads the follower.
+
+`provable service` is those steps written once (see the reference). Each stage waits for
+what it did to be true, and one that does not get there in its time is a failure that
+names the stage. A project that deploys a service calls it and writes no ordering of its
+own; provable's module for its own agents does.
+
+- **Only what changed is done.** A changed property list is unload, wait, swap, load. The
+  same list is a restart in place, and an agent found unloaded is loaded: the state a
+  restart that was walked away from leaves is mended by the next one.
+- **Confirmed means running, where it should run.** With `--running` the agent must run as
+  a process that is not the one from before; an agent started only when something asks is
+  confirmed by being loaded.
+- **Tested against a launchd that is slow to let go**, which stands in for the real one in
+  the tests, and tried by hand against the real one: first load, restart in place,
+  replace, remove.
+
+Not built: a deployment that declares its services, so that provable restarts them as
+part of deploying and counts "running the expected build" in what it qualifies; the same
+contract held to a test on a real launchd and a real systemd, which the checks' confinement
+and the machines they run on do not offer yet; and reconciling what is declared with what
+is running, which this is the first half of.
+
 ### Nix builders and runners
 
 Two different things run work elsewhere, and provable keeps them apart.

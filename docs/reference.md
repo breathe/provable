@@ -404,6 +404,38 @@ reachable only by machines trusted to make this one look (a private network's ad
 What is then done is what the interval does: a ref is read, and only what a named key
 signed is acted on.
 
+### `provable service restart launchd LABEL --plist FILE [--installed FILE] [--domain DOMAIN] [--running] [--within SECONDS]`, `provable service restart systemd UNIT [--user] [--within SECONDS]`, `provable service remove launchd LABEL [--installed FILE] [--domain DOMAIN] [--within SECONDS]`
+
+Brings a long-lived program to what is declared of it, in stages that are each confirmed,
+so that no project writes the stop, the swap and the start itself. A stage that does not
+get there in its time ends the command with status 1, saying which stage (`stop`, `swap`,
+`start`, `confirm`) and why; nothing is carried on past it.
+
+`restart launchd`: when `FILE` differs from the installed property list, the agent is
+unloaded if launchd has it, waited for until launchd no longer has it, the installed list
+is replaced whole, and the agent is loaded. When they are the same, a loaded agent is
+restarted in place (`kickstart -k`) and one found unloaded is loaded. Then it is
+confirmed: launchd has the agent, and with `--running` it runs as a process that is not
+the one from before. It prints what it did and the process before and now.
+
+`remove launchd`: the agent is unloaded, waited for, and its installed property list
+removed.
+
+`restart systemd`: `systemctl restart UNIT` (which waits for the stop), then confirmed
+active as a new process.
+
+| Option | Default | Meaning |
+|---|---|---|
+| `--plist FILE` | | The property list the agent should be loaded from, as it was made. |
+| `--installed FILE` | `~/Library/LaunchAgents/<LABEL>.plist` | Where the property list the agent is loaded from is kept. |
+| `--domain DOMAIN` | `gui/<this user's id>` | The launchd domain the agent is loaded into. |
+| `--running` | off | The agent should be running once started: a program that stays. Without it, an agent that is loaded is confirmed, since one that is started when something asks, or does its work and exits, has no process to show. |
+| `--user` | off | The unit is one of the user's own manager (`systemctl --user`). |
+| `--within SECONDS` | `30` | How long each stage may take. |
+
+Exit status: 0 done and confirmed, 1 a stage did not get there, 2 when the command line
+is wrong.
+
 ## Environment variables
 
 provable reads few variables and sets as few as it can. Anything not listed here is neither
@@ -744,7 +776,7 @@ person nothing. `provable.namedAgents = true` has provable install its agents it
 that waits for the Nix store and runs the agent's program, so macOS shows `provable-follow`
 and `provable-deploy-<name>`. An activation step
 (`provableAgents`) unloads and removes those no longer declared, then installs the rest
-and loads again only those that changed (`…/provable/installed` lists what it installed); no
+and brings to what is declared only those that changed, through `provable service` (`…/provable/installed` lists what it installed); no
 `launchd.agents.provable-*` is then declared.
 
 #### Deployments

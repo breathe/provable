@@ -111,6 +111,7 @@ let
   namedAgents = import ./named_agents.nix { inherit pkgs lib; } {
     agents = lib.mapAttrs (_: agent: agent.config) cfg.agents;
     inherit home;
+    provable = cfg.package;
   };
   # `HOST:PORT`, apart: the port is what follows the last colon.
   hintAt =

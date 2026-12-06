@@ -28,6 +28,9 @@
 //! provable hint listen HOST:PORT -- COMMAND ...
 //! provable hint send HOST:PORT ...
 //! provable hint drain
+//! provable service restart launchd LABEL --plist FILE [--installed FILE] [--domain DOMAIN] [--running] [--within SECONDS]
+//! provable service restart systemd UNIT [--user] [--within SECONDS]
+//! provable service remove launchd LABEL [--installed FILE] [--domain DOMAIN] [--within SECONDS]
 //! ```
 //!
 //! `check` exits 0 when every check Succeeded or was Reused, 1 when any did not, 2 when the
@@ -68,6 +71,29 @@ const AUTHORITIES_VARIABLE: &str = "PROVABLE_AUTHORITIES";
 const HINTS_VARIABLE: &str = "PROVABLE_HINTS";
 use std::process::ExitCode;
 
+/// `provable service …`.
+enum ServiceRequest {
+    Restart {
+        label: String,
+        plist: PathBuf,
+        installed: Option<PathBuf>,
+        domain: Option<String>,
+        running: bool,
+        within: std::time::Duration,
+    },
+    Remove {
+        label: String,
+        installed: Option<PathBuf>,
+        domain: Option<String>,
+        within: std::time::Duration,
+    },
+    Unit {
+        unit: String,
+        user: bool,
+        within: std::time::Duration,
+    },
+}
+
 /// Whether only what needs attention is said: what did not pass, what is not met, and the
 /// verdict. Set once, from the command line.
 static BRIEF: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -103,6 +129,9 @@ const USAGE: &str = "usage: provable check [--flake DIR] [--state DIR] [--cache 
        provable hint listen HOST:PORT -- COMMAND ...
        provable hint send HOST:PORT ...
        provable hint drain
+       provable service restart launchd LABEL --plist FILE [--installed FILE] [--domain DOMAIN] [--running] [--within SECONDS]
+       provable service restart systemd UNIT [--user] [--within SECONDS]
+       provable service remove launchd LABEL [--installed FILE] [--domain DOMAIN] [--within SECONDS]
        provable --help";
 
 enum Request {
@@ -177,6 +206,8 @@ enum Request {
     },
     /// Take the hints waiting on the socket this was started with.
     HintDrain,
+    /// Bring a service to what is declared of it, or take one away: see `service`.
+    Service(ServiceRequest),
 }
 
 #[allow(clippy::large_enum_variant)]
@@ -624,6 +655,58 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
         }
         Some(c) if c == "deploy" => return parse_deploy(args),
         Some(c) if c == "authority" => return parse_authority(args),
+        Some(c) if c == "service" => {
+            let wrong = |what: &str| format!("provable service: {what}\n{USAGE}");
+            let action = args.next().unwrap_or_default();
+            let manager = args.next().unwrap_or_default();
+            let name = args
+                .next()
+                .filter(|name| !name.starts_with('-'))
+                .ok_or_else(|| wrong("it takes restart or remove, launchd or systemd, and a label or unit"))?;
+            let (mut plist, mut installed, mut domain) = (None, None, None);
+            let (mut running, mut user, mut within) = (false, false, 30u64);
+            while let Some(arg) = args.next() {
+                let mut value = |what: &str| args.next().ok_or_else(|| wrong(&format!("{arg} needs {what}")));
+                match arg.as_str() {
+                    "--plist" => plist = Some(PathBuf::from(value("a file")?)),
+                    "--installed" => installed = Some(PathBuf::from(value("a file")?)),
+                    "--domain" => domain = Some(value("a launchd domain")?),
+                    "--running" => running = true,
+                    "--user" => user = true,
+                    "--within" => {
+                        let seconds = value("a number of seconds")?;
+                        within = seconds
+                            .parse()
+                            .map_err(|_| wrong(&format!("--within takes a number of seconds, not {seconds:?}")))?;
+                    }
+                    "-h" | "--help" => return Err(USAGE.into()),
+                    other => return Err(wrong(&format!("unexpected {other:?}"))),
+                }
+            }
+            let within = std::time::Duration::from_secs(within);
+            return match (action.as_str(), manager.as_str()) {
+                ("restart", "launchd") => Ok(Request::Service(ServiceRequest::Restart {
+                    label: name,
+                    plist: plist.ok_or_else(|| wrong("restart launchd needs --plist FILE"))?,
+                    installed,
+                    domain,
+                    running,
+                    within,
+                })),
+                ("remove", "launchd") => Ok(Request::Service(ServiceRequest::Remove {
+                    label: name,
+                    installed,
+                    domain,
+                    within,
+                })),
+                ("restart", "systemd") => Ok(Request::Service(ServiceRequest::Unit {
+                    unit: name,
+                    user,
+                    within,
+                })),
+                _ => Err(wrong("it takes restart launchd, restart systemd or remove launchd")),
+            };
+        }
         Some(c) if c == "hint" => {
             let wrong = || {
                 format!(
@@ -1241,6 +1324,86 @@ fn main() -> ExitCode {
                 }
             }
             if reached { ExitCode::SUCCESS } else { ExitCode::from(1) }
+        }
+        Request::Service(request) => {
+            use provable_cli::service::{Agent, Launchctl, remove, restart, restart_unit};
+            // A person's agents are loaded into their own session, and kept where launchd
+            // looks for them.
+            let own = |domain: Option<String>| {
+                domain.unwrap_or_else(|| format!("gui/{}", rustix::process::getuid().as_raw()))
+            };
+            let kept = |installed: Option<PathBuf>, label: &str| {
+                installed.unwrap_or_else(|| {
+                    PathBuf::from(std::env::var_os("HOME").unwrap_or_default())
+                        .join("Library/LaunchAgents")
+                        .join(format!("{label}.plist"))
+                })
+            };
+            let pause = |long: std::time::Duration| std::thread::sleep(long);
+            let process = |pid: Option<u32>| pid.map_or("no process".to_owned(), |pid| format!("process {pid}"));
+            let outcome = match request {
+                ServiceRequest::Restart {
+                    label,
+                    plist,
+                    installed,
+                    domain,
+                    running,
+                    within,
+                } => {
+                    let agent = Agent {
+                        installed: kept(installed, &label),
+                        domain: own(domain),
+                        label: label.clone(),
+                        plist,
+                        running,
+                        within,
+                    };
+                    restart(&Launchctl, &agent, &pause).map(|did| {
+                        format!(
+                            "{label}: {}; it ran as {}, and now runs as {}",
+                            match (did.replaced, did.was_loaded) {
+                                (true, true) => "unloaded, its property list replaced, loaded again",
+                                (true, false) => "its property list installed, loaded",
+                                (false, true) => "restarted in place",
+                                (false, false) => "found unloaded, loaded",
+                            },
+                            process(did.before),
+                            process(did.now)
+                        )
+                    })
+                }
+                ServiceRequest::Remove {
+                    label,
+                    installed,
+                    domain,
+                    within,
+                } => remove(
+                    &Launchctl,
+                    &own(domain),
+                    &label,
+                    &kept(installed, &label),
+                    within,
+                    &pause,
+                )
+                .map(|()| format!("{label}: unloaded, and its property list removed")),
+                ServiceRequest::Unit { unit, user, within } => restart_unit(&unit, user, within).map(|did| {
+                    format!(
+                        "{unit}: restarted; it ran as {}, and now runs as {}",
+                        process(did.before),
+                        process(did.now)
+                    )
+                }),
+            };
+            match outcome {
+                Ok(said) => {
+                    println!("provable service: {said}");
+                    ExitCode::SUCCESS
+                }
+                Err(failed) => {
+                    eprintln!("provable service: it failed to {}: {}", failed.stage.said(), failed.why);
+                    ExitCode::from(1)
+                }
+            }
         }
         Request::HintDrain => {
             match provable_cli::hint::drain_standard_input() {

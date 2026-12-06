@@ -10303,7 +10303,12 @@ in {{
     assert_eq!(named["after"], serde_json::json!(["setupLaunchAgents"]));
     let script = named["data"].as_str().unwrap();
     assert!(
-        script.contains("launchctl bootstrap") && script.contains("launchctl bootout"),
+        // Loaded and unloaded by provable's own restart, which confirms each stage: the
+        // activation itself tells launchd nothing.
+        script.contains("service restart launchd \"provable.$name\"")
+            && script.contains("service remove launchd \"provable.$name\"")
+            && !script.contains("launchctl bootstrap")
+            && !script.contains("launchctl bootout"),
         "{script}"
     );
     // What it installs, built: a program and a property list for each agent.
@@ -10322,6 +10327,7 @@ in {{
                 r#"let pkgs = import {nixpkgs} {{ system = {system:?}; }}; in
                    (import {}/named_agents.nix {{ inherit pkgs; lib = pkgs.lib; }} {{
                      home = "/home/me";
+                     provable = "/nix/store/x-provable";
                      agents = {{
                        provable-follow = {{
                          ProgramArguments = [ "/home/me/.nix-profile/bin/provable-follow" ];
@@ -13068,5 +13074,166 @@ fn a_machine_says_what_it_knows_of_itself_in_one_file() {
     assert!(
         why.contains("machine.json") && why.contains("provable.machine.v1"),
         "{why}"
+    );
+}
+
+/// A launchd that is slow to let a job go, as the real one is: after `bootout` it still has
+/// the job for a number of looks, and a `bootstrap` in that time fails as the real one's
+/// does. What the restart steps were written for.
+struct SlowLaunchd {
+    loaded: std::cell::Cell<bool>,
+    process: std::cell::Cell<Option<u32>>,
+    /// How many more looks find the job after it was told to go.
+    leaving: std::cell::Cell<u32>,
+    /// How many looks a job takes to go.
+    slow: u32,
+    /// Whether a started job runs as a process.
+    runs: bool,
+    calls: RefCell<Vec<String>>,
+}
+
+impl SlowLaunchd {
+    fn new(loaded: bool, slow: u32, runs: bool) -> SlowLaunchd {
+        SlowLaunchd {
+            loaded: std::cell::Cell::new(loaded),
+            process: std::cell::Cell::new((loaded && runs).then_some(100)),
+            leaving: std::cell::Cell::new(0),
+            slow,
+            runs,
+            calls: RefCell::new(vec![]),
+        }
+    }
+    fn started(&self) {
+        self.loaded.set(true);
+        let next = self.process.get().unwrap_or(100) + 1;
+        self.process.set(self.runs.then_some(next));
+    }
+}
+
+impl crate::service::Launchd for SlowLaunchd {
+    fn print(&self, _: &str) -> Option<String> {
+        if self.leaving.get() > 0 {
+            self.leaving.set(self.leaving.get() - 1);
+            return Some("state = exiting\n".into());
+        }
+        self.loaded.get().then(|| match self.process.get() {
+            Some(process) => format!("state = running\n\tpid = {process}\n"),
+            None => "state = not running\n".into(),
+        })
+    }
+    fn bootout(&self, _: &str) -> Result<(), String> {
+        self.calls.borrow_mut().push("bootout".into());
+        self.loaded.set(false);
+        self.leaving.set(self.slow);
+        Ok(())
+    }
+    fn bootstrap(&self, _: &str, _: &Path) -> Result<(), String> {
+        self.calls.borrow_mut().push("bootstrap".into());
+        if self.leaving.get() > 0 {
+            return Err("Bootstrap failed: 5: Input/output error".into());
+        }
+        self.started();
+        Ok(())
+    }
+    fn kickstart(&self, _: &str) -> Result<(), String> {
+        self.calls.borrow_mut().push("kickstart".into());
+        self.started();
+        Ok(())
+    }
+}
+
+/// A service is restarted in stages that are each confirmed. A job that is slow to go is
+/// waited out before it is loaded again, where loading it at once fails and leaves it
+/// unloaded; one that never goes is a failure at that stage, with its property list as it
+/// was; only what changed is done; and a service that should be running is confirmed to
+/// run as a process that is not the one from before.
+#[test]
+fn a_service_is_restarted_in_stages_that_are_each_confirmed() {
+    use crate::service::{Agent, Stage, remove, restart};
+    let folder = tempfile::tempdir().unwrap();
+    let plist = folder.path().join("declared.plist");
+    let installed = folder.path().join("agents/app.plist");
+    fs::create_dir(folder.path().join("agents")).unwrap();
+    fs::write(&plist, "new").unwrap();
+    fs::write(&installed, "old").unwrap();
+    let agent = |running: bool| Agent {
+        label: "app".into(),
+        domain: "gui/501".into(),
+        plist: plist.clone(),
+        installed: installed.clone(),
+        running,
+        within: std::time::Duration::from_secs(10),
+    };
+    // Waiting is counted, not done.
+    let looks = std::cell::Cell::new(0u32);
+    let pause = |_: std::time::Duration| looks.set(looks.get() + 1);
+
+    // Its property list changed and the job takes five looks to go: it is waited out, the
+    // list replaced, the job loaded, and it runs as another process.
+    let launchd = SlowLaunchd::new(true, 5, true);
+    let did = restart(&launchd, &agent(true), &pause).unwrap();
+    assert_eq!(*launchd.calls.borrow(), ["bootout", "bootstrap"]);
+    assert!(did.replaced && did.was_loaded);
+    assert_eq!((did.before, did.now), (Some(100), Some(101)));
+    assert_eq!(fs::read_to_string(&installed).unwrap(), "new");
+    assert_eq!(looks.get(), 5);
+
+    // One that never goes: a failure at that stage, nothing loaded over it, and its
+    // property list as it was.
+    fs::write(&installed, "old").unwrap();
+    let launchd = SlowLaunchd::new(true, u32::MAX, true);
+    let failed = restart(&launchd, &agent(true), &pause).unwrap_err();
+    assert_eq!(failed.stage, Stage::Stop);
+    assert!(failed.why.contains("still has gui/501/app 10s after"), "{}", failed.why);
+    assert_eq!(*launchd.calls.borrow(), ["bootout"]);
+    assert_eq!(fs::read_to_string(&installed).unwrap(), "old");
+
+    // The same property list: restarted in place, never unloaded.
+    fs::write(&installed, "new").unwrap();
+    let launchd = SlowLaunchd::new(true, 5, true);
+    let did = restart(&launchd, &agent(true), &pause).unwrap();
+    assert_eq!(*launchd.calls.borrow(), ["kickstart"]);
+    assert!(!did.replaced && did.now == Some(101));
+
+    // Found unloaded, as a restart that was walked away from leaves it: loaded.
+    let launchd = SlowLaunchd::new(false, 5, true);
+    let did = restart(&launchd, &agent(true), &pause).unwrap();
+    assert_eq!(*launchd.calls.borrow(), ["bootstrap"]);
+    assert!(!did.replaced && !did.was_loaded && did.now.is_some());
+
+    // One that should be running and is only loaded: not confirmed. One that need not run
+    // (started when something asks) is confirmed by being loaded.
+    let launchd = SlowLaunchd::new(false, 0, false);
+    let failed = restart(&launchd, &agent(true), &pause).unwrap_err();
+    assert_eq!(failed.stage, Stage::Confirm);
+    assert!(failed.why.contains("loaded and not running"), "{}", failed.why);
+    let launchd = SlowLaunchd::new(false, 0, false);
+    assert!(restart(&launchd, &agent(false), &pause).is_ok());
+
+    // A property list that cannot be read is said before anything is stopped.
+    let launchd = SlowLaunchd::new(true, 0, true);
+    let missing = Agent {
+        plist: folder.path().join("no_such.plist"),
+        ..agent(true)
+    };
+    assert_eq!(restart(&launchd, &missing, &pause).unwrap_err().stage, Stage::Swap);
+    assert!(launchd.calls.borrow().is_empty());
+
+    // Taken away: unloaded, waited out, and its property list removed.
+    let launchd = SlowLaunchd::new(true, 3, true);
+    remove(
+        &launchd,
+        "gui/501",
+        "app",
+        &installed,
+        std::time::Duration::from_secs(10),
+        &pause,
+    )
+    .unwrap();
+    assert_eq!(*launchd.calls.borrow(), ["bootout"]);
+    assert!(!installed.exists());
+    assert_eq!(
+        crate::service::pid("\tstate = running\n\tpid = 4242\n\tprogram = /bin/x\n"),
+        Some(4242)
     );
 }

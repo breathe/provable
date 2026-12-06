@@ -20,6 +20,7 @@ pub mod recheck;
 pub mod roots;
 pub mod run;
 pub mod scratch;
+pub mod service;
 pub mod shared;
 pub mod shell;
 pub mod tree;

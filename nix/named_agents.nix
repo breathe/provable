@@ -8,14 +8,18 @@
 # which waits for the store and then runs the agent's program.
 #
 # What the follow module uses (`provable.namedAgents`) in place of home-manager's own
-# agents where those would be shown as "sh". The agents are installed and loaded by the
-# activation below: only what changed is loaded again, since each load is a notice to the
-# person, and what is no longer declared is unloaded and removed.
+# agents where those would be shown as "sh". The agents are installed by the activation
+# below and loaded by `provable service`, which waits for a job to be gone before it loads
+# it again and confirms that it is loaded: only what changed is loaded again, since each
+# load is a notice to the person, and what is no longer declared is unloaded and removed.
 { pkgs, lib }:
 {
   # Each agent by name, with its launchd configuration (`ProgramArguments` and the rest).
   agents,
   home,
+  # The provable command, which restarts an agent in stages that are each confirmed
+  # (`provable service`).
+  provable,
 }:
 let
   folder = "${home}/Library/Application Support/provable";
@@ -58,55 +62,41 @@ in
     loaded="$HOME/Library/LaunchAgents"
     domain="gui/$UID"
     mkdir -p "$folder/agents" "$loaded"
-    # Unload an agent and wait until launchd no longer has it. `bootout` returns while the
-    # job is still ending (a program that saves before it quits takes a moment), and loading
-    # it again before it has gone fails ("Bootstrap failed: 5: Input/output error"), which
-    # left the agent unloaded with nothing to say so.
-    unloaded() {
-      /bin/launchctl bootout "$1" 2> /dev/null || true
-      tries=0
-      while /bin/launchctl print "$1" > /dev/null 2>&1; do
-        tries=$((tries + 1))
-        if [ "$tries" -gt 100 ]; then
-          echo "provable: the agent ''${1##*/} is still loaded 10 seconds after it was told to go" >&2
-          return 1
-        fi
-        /bin/sleep 0.1
-      done
-    }
+    service=${lib.escapeShellArg "${provable}/bin/provable"}
     # What an earlier activation installed and this one does not declare goes, before
     # anything is loaded: an agent that is loaded below may listen where one that goes did.
     if [ -e "$folder/installed" ]; then
       while read -r name; do
         [ -n "$name" ] || continue
         if [ ! -e "$declared/entries/$name" ]; then
-          unloaded "$domain/provable.$name" || true
-          rm -f "$loaded/provable.$name.plist" "$folder/agents/$name"
+          "$service" service remove launchd "provable.$name" --installed "$loaded/provable.$name.plist" >&2 || true
+          rm -f "$folder/agents/$name"
         fi
       done < "$folder/installed"
     fi
-    # The programs first: an agent loaded below starts the current one.
     for entry in "$declared"/entries/*; do
       [ -e "$entry" ] || continue
       name=''${entry##*/}
+      plist="$declared/plists/provable.$name.plist"
+      # The program first: an agent started below starts the current one.
+      program=same
       if ! cmp -s "$entry" "$folder/agents/$name"; then
         install -m 555 "$entry" "$folder/agents/$name.new" && mv -f "$folder/agents/$name.new" "$folder/agents/$name"
-        # One that is running keeps the program it started with: start it again on this one,
-        # unless its property list changed too, which loads it again below.
-        if cmp -s "$declared/plists/provable.$name.plist" "$loaded/provable.$name.plist" \
-          && /bin/launchctl print "$domain/provable.$name" 2> /dev/null | /usr/bin/grep -q "pid = "; then
-          /bin/launchctl kickstart -k "$domain/provable.$name" || true
-        fi
+        program=changed
       fi
-    done
-    for plist in "$declared"/plists/*.plist; do
-      [ -e "$plist" ] || continue
-      file=''${plist##*/}
-      if cmp -s "$plist" "$loaded/$file"; then continue; fi
-      if [ -e "$loaded/$file" ]; then unloaded "$domain/''${file%.plist}" || true; fi
-      install -m 444 "$plist" "$loaded/$file.new" && mv -f "$loaded/$file.new" "$loaded/$file"
-      /bin/launchctl bootstrap "$domain" "$loaded/$file" \
-        || echo "provable: the agent ''${file%.plist} could not be loaded" >&2
+      # Left alone when nothing of it changed and launchd has it, and when only its program
+      # changed and it is not running: it starts the current one when it next starts.
+      # Otherwise brought to what is declared: unloaded, waited out and loaded again when its
+      # property list changed; restarted in place when only its program did; loaded when it
+      # was found unloaded.
+      if cmp -s "$plist" "$loaded/provable.$name.plist" \
+        && said=$(/bin/launchctl print "$domain/provable.$name" 2> /dev/null); then
+        if [ "$program" = same ]; then continue; fi
+        case "$said" in *"pid = "*) ;; *) continue ;; esac
+      fi
+      "$service" service restart launchd "provable.$name" --plist "$plist" \
+        --installed "$loaded/provable.$name.plist" >&2 \
+        || echo "provable: the agent provable.$name is not as declared; see the line above" >&2
     done
     ls "$declared/entries" > "$folder/installed"
   '';
