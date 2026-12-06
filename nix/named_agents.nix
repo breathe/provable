@@ -84,18 +84,17 @@ in
         install -m 555 "$entry" "$folder/agents/$name.new" && mv -f "$folder/agents/$name.new" "$folder/agents/$name"
         program=changed
       fi
-      # Left alone when nothing of it changed and launchd has it, and when only its program
-      # changed and it is not running: it starts the current one when it next starts.
-      # Otherwise brought to what is declared: unloaded, waited out and loaded again when its
-      # property list changed; restarted in place when only its program did; loaded when it
-      # was found unloaded.
-      if cmp -s "$plist" "$loaded/provable.$name.plist" \
-        && said=$(/bin/launchctl print "$domain/provable.$name" 2> /dev/null); then
-        if [ "$program" = same ]; then continue; fi
-        case "$said" in *"pid = "*) ;; *) continue ;; esac
+      # Left alone when nothing of it changed and launchd has it. Otherwise brought to what
+      # is declared: unloaded, waited out and loaded again when its property list changed;
+      # restarted in place when only its program did, unless it is not running, when it
+      # starts the current one the next time it starts (`--if-running`); loaded when it was
+      # found unloaded.
+      if [ "$program" = same ] && cmp -s "$plist" "$loaded/provable.$name.plist" \
+        && /bin/launchctl print "$domain/provable.$name" > /dev/null 2>&1; then
+        continue
       fi
       "$service" service restart launchd "provable.$name" --plist "$plist" \
-        --installed "$loaded/provable.$name.plist" >&2 \
+        --installed "$loaded/provable.$name.plist" --if-running >&2 \
         || echo "provable: the agent provable.$name is not as declared; see the line above" >&2
     done
     ls "$declared/entries" > "$folder/installed"

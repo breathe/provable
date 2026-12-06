@@ -404,22 +404,34 @@ reachable only by machines trusted to make this one look (a private network's ad
 What is then done is what the interval does: a ref is read, and only what a named key
 signed is acted on.
 
-### `provable service restart launchd LABEL --plist FILE [--installed FILE] [--domain DOMAIN] [--running] [--within SECONDS]`, `provable service restart systemd UNIT [--user] [--within SECONDS]`, `provable service remove launchd LABEL [--installed FILE] [--domain DOMAIN] [--within SECONDS]`
+### `provable service restart launchd LABEL --plist FILE [--installed FILE] [--domain DOMAIN] [--running] [--settle SECONDS] [--if-running] [--within SECONDS] [-- COMMAND ...]`, `provable service restart systemd UNIT [--user] [--within SECONDS]`, `provable service remove launchd LABEL [--installed FILE] [--domain DOMAIN] [--within SECONDS]`
 
 Brings a long-lived program to what is declared of it, in stages that are each confirmed,
 so that no project writes the stop, the swap and the start itself. A stage that does not
 get there in its time ends the command with status 1, saying which stage (`stop`, `swap`,
-`start`, `confirm`) and why; nothing is carried on past it.
+`start`, `confirm`) and why; nothing is carried on past it. One restart of a label runs at
+a time: a second waits for the first (`<state>/provable-service/<LABEL>.lock`, where
+`<state>` is `XDG_STATE_HOME` or `~/.local/state`).
 
-`restart launchd`: when `FILE` differs from the installed property list, the agent is
-unloaded if launchd has it, waited for until launchd no longer has it, the installed list
-is replaced whole, and the agent is loaded. When they are the same, a loaded agent is
-restarted in place (`kickstart -k`) and one found unloaded is loaded. Then it is
-confirmed: launchd has the agent, and with `--running` it runs as a process that is not
-the one from before. It prints what it did and the process before and now.
+`restart launchd`:
+1. **Stop**, when `FILE` differs from the installed property list or a `COMMAND` is given,
+   and launchd has the agent: it is unloaded, and waited for until launchd no longer has
+   it.
+2. **Swap**: the installed list is replaced whole, kept as `FILE` is (who may read and
+   write it); then `COMMAND` runs, with nothing running the agent. It is what replaces the
+   program the agent runs, which must not be swapped under it. A `COMMAND` that fails
+   leaves the agent stopped, and that is said.
+3. **Start**: an agent that was stopped, or was found unloaded, is loaded; one whose list
+   is the same and that was not stopped is restarted in place (`kickstart -k`).
+4. **Confirm**: launchd has the agent. With `--running`, it runs as a process that is not
+   the one from before, and is still that process `--settle` seconds later: a program that
+   starts and exits at once, because a copy of it already runs outside the agent, was
+   started and restarted nothing, and the failure says what launchd last said of it.
+
+It prints what it did, the process before and now, and how long each stage took.
 
 `remove launchd`: the agent is unloaded, waited for, and its installed property list
-removed.
+removed; when neither was there it says there was nothing to take away.
 
 `restart systemd`: `systemctl restart UNIT` (which waits for the stop), then confirmed
 active as a new process.
@@ -430,11 +442,14 @@ active as a new process.
 | `--installed FILE` | `~/Library/LaunchAgents/<LABEL>.plist` | Where the property list the agent is loaded from is kept. |
 | `--domain DOMAIN` | `gui/<this user's id>` | The launchd domain the agent is loaded into. |
 | `--running` | off | The agent should be running once started: a program that stays. Without it, an agent that is loaded is confirmed, since one that is started when something asks, or does its work and exits, has no process to show. |
+| `--settle SECONDS` | `2` | With `--running`: how long after it starts the agent must still be running as the process it started as. |
+| `--if-running` | off | Leave alone an agent that is loaded, whose list is the same, and that is not running: one an interval or a socket starts is not started for having a new program to start. |
+| `-- COMMAND ...` | | Run the command while the agent is stopped. |
 | `--user` | off | The unit is one of the user's own manager (`systemctl --user`). |
 | `--within SECONDS` | `30` | How long each stage may take. |
 
 Exit status: 0 done and confirmed, 1 a stage did not get there, 2 when the command line
-is wrong.
+is wrong or the label's lock cannot be had.
 
 ## Environment variables
 

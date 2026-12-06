@@ -1455,12 +1455,23 @@ own; provable's module for its own agents does.
 - **Only what changed is done.** A changed property list is unload, wait, swap, load. The
   same list is a restart in place, and an agent found unloaded is loaded: the state a
   restart that was walked away from leaves is mended by the next one.
-- **Confirmed means running, where it should run.** With `--running` the agent must run as
-  a process that is not the one from before; an agent started only when something asks is
+- **Confirmed means running, where it should run, and still running.** With `--running`
+  the agent must run as a process that is not the one from before and still be that
+  process a couple of seconds later. The first use on a real service showed why: the
+  program was already running outside its agent, the agent's new copy saw it and exited
+  at once by design, and the restart said "now runs as process 19725" of a process that
+  was gone, having restarted nothing. An agent started only when something asks is
   confirmed by being loaded.
+- **What replaces the program runs while it is stopped.** A command given after `--` runs
+  between the confirmed stop and the start: an application whose bundle is swapped under
+  it may load the rest of itself from the new one.
+- **An idle agent may be left idle** (`--if-running`): one that an interval starts is not
+  started for having a new program to start.
+- **One restart of a label at a time.** A deployment and a configuration's activation may
+  both restart one service in one switch; the second waits for the first.
 - **Tested against a launchd that is slow to let go**, which stands in for the real one in
-  the tests, and tried by hand against the real one: first load, restart in place,
-  replace, remove.
+  the tests, and used on real services by another repository, whose report is what the
+  four points above came from.
 
 Not built: a deployment that declares its services, so that provable restarts them as
 part of deploying and counts "running the expected build" in what it qualifies; the same

@@ -17,7 +17,12 @@
 //! 3. **Start**: `bootstrap` when it was unloaded (by the stop, or found so); when only what
 //!    it runs changed, `kickstart -k`, which restarts it in place.
 //! 4. **Confirm**: launchd has the job; and, for one that should be running, it runs as a
-//!    process that is not the one from before.
+//!    process that is not the one from before, and still does a while later. A program
+//!    that starts and exits at once, because a copy of it already runs outside the agent,
+//!    was started and restarted nothing.
+//!
+//! A command may be given to run while the agent is stopped, between the stop and the
+//! start: what replaces the program it runs. One restart of a label runs at a time.
 //!
 //! For a systemd unit `systemctl restart` already waits for the stop, so the steps are
 //! restart and confirm.
@@ -96,9 +101,19 @@ pub struct Agent {
     pub plist: PathBuf,
     /// Where the property list it is loaded from is kept.
     pub installed: PathBuf,
-    /// Whether it should be running once started: a program that stays, not one that is
-    /// started when something asks or does its work and exits.
-    pub running: bool,
+    /// When it should be running once started (a program that stays, not one that is
+    /// started when something asks or does its work and exits): how long after it starts
+    /// it must still be running as the process it started as. A program that starts and
+    /// exits at once, because another copy of it runs outside the agent, was started and is
+    /// not running.
+    pub running: Option<Duration>,
+    /// Leave alone an agent that is loaded, unchanged and not running: one started by an
+    /// interval or a socket is not started for having a new program to start.
+    pub if_running: bool,
+    /// A command to run while the agent is stopped, between the confirmed stop and the
+    /// start: what replaces the program it runs, which must not be swapped under it. With
+    /// one, the agent is stopped whether or not its property list changed.
+    pub while_stopped: Option<Vec<String>>,
     /// How long each stage may take.
     pub within: Duration,
 }
@@ -130,17 +145,30 @@ pub struct Failed {
     pub why: String,
 }
 
+/// What was done to an agent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Did {
+    /// Unloaded, what it is loaded from or what it runs replaced, and loaded again.
+    Replaced,
+    /// Restarted in place.
+    Restarted,
+    /// Found unloaded, and loaded.
+    Loaded,
+    /// Left as it was: loaded, unchanged and not running.
+    Left,
+}
+
 /// What a restart did.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Restarted {
-    /// Whether the property list was replaced, and the job so unloaded and loaded again;
-    /// else it was restarted in place, or loaded for having been found unloaded.
-    pub replaced: bool,
+    pub did: Did,
     /// Whether launchd had the job before.
     pub was_loaded: bool,
     /// The process it ran as before, and runs as now.
     pub before: Option<u32>,
     pub now: Option<u32>,
+    /// How long each stage it went through took, in order.
+    pub took: Vec<(Stage, Duration)>,
 }
 
 /// How often a stage looks while it waits.
@@ -163,8 +191,27 @@ fn until(within: Duration, pause: &dyn Fn(Duration), mut there: impl FnMut() -> 
     }
 }
 
+/// What a restart is given to act with: how it waits, and how it runs the command that is
+/// to run while the agent is stopped. A test gives ones that only count and record.
+pub struct Hands<'a> {
+    pub pause: &'a dyn Fn(Duration),
+    /// Run the command; an error is why it did not succeed.
+    pub run: &'a dyn Fn(&[String]) -> Result<(), String>,
+}
+
+/// What launchd last said of how a job that is not running ended, for a failure's reason.
+fn ended(printed: &str) -> String {
+    printed
+        .lines()
+        .map(str::trim)
+        .find(|line| line.starts_with("last exit code") || line.starts_with("last terminating signal"))
+        .map(|line| format!(" ({line})"))
+        .unwrap_or_default()
+}
+
 /// Bring `agent` to what is declared of it, each stage confirmed.
-pub fn restart(launchd: &dyn Launchd, agent: &Agent, pause: &dyn Fn(Duration)) -> Result<Restarted, Failed> {
+pub fn restart(launchd: &dyn Launchd, agent: &Agent, hands: &Hands) -> Result<Restarted, Failed> {
+    let pause = hands.pause;
     let target = format!("{}/{}", agent.domain, agent.label);
     let failed = |stage: Stage, why: String| Failed { stage, why };
     let declared = fs::read(&agent.plist).map_err(|error| {
@@ -177,36 +224,67 @@ pub fn restart(launchd: &dyn Launchd, agent: &Agent, pause: &dyn Fn(Duration)) -
     let printed = launchd.print(&target);
     let was_loaded = printed.is_some();
     let before = printed.as_deref().and_then(pid);
+    let mut took: Vec<(Stage, Duration)> = vec![];
+
+    // Loaded, nothing of it changed, and not running: left, when asked to leave such alone.
+    if agent.if_running && was_loaded && before.is_none() && !replaced && agent.while_stopped.is_none() {
+        return Ok(Restarted {
+            did: Did::Left,
+            was_loaded,
+            before,
+            now: None,
+            took,
+        });
+    }
 
     let mut loaded = was_loaded;
-    if replaced {
-        if loaded {
-            launchd.bootout(&target).map_err(|why| failed(Stage::Stop, why))?;
-            if !until(agent.within, pause, || launchd.print(&target).is_none()) {
-                return Err(failed(
-                    Stage::Stop,
-                    format!(
-                        "launchd still has {target} {}s after it was told to let it go",
-                        agent.within.as_secs()
-                    ),
-                ));
-            }
-            loaded = false;
+    let stops = replaced || agent.while_stopped.is_some();
+    if stops && loaded {
+        let began = Instant::now();
+        launchd.bootout(&target).map_err(|why| failed(Stage::Stop, why))?;
+        if !until(agent.within, pause, || launchd.print(&target).is_none()) {
+            return Err(failed(
+                Stage::Stop,
+                format!(
+                    "launchd still has {target} {}s after it was told to let it go",
+                    agent.within.as_secs()
+                ),
+            ));
         }
-        // Whole or not at all: written beside its place, then given it.
-        let beside = agent.installed.with_extension(format!("{}.part", std::process::id()));
-        let swap = || -> std::io::Result<()> {
-            if let Some(folder) = agent.installed.parent() {
-                fs::create_dir_all(folder)?;
-            }
-            fs::write(&beside, &declared)?;
-            fs::rename(&beside, &agent.installed)
-        };
-        swap().map_err(|error| {
-            let _ = fs::remove_file(&beside);
-            failed(Stage::Swap, format!("{}: {error}", agent.installed.display()))
-        })?;
+        loaded = false;
+        took.push((Stage::Stop, began.elapsed()));
     }
+    if stops {
+        let began = Instant::now();
+        if replaced {
+            // Whole or not at all: written beside its place, as the declared one is kept
+            // (who may read and write it), then given its place.
+            let beside = agent.installed.with_extension(format!("{}.part", std::process::id()));
+            let swap = || -> std::io::Result<()> {
+                if let Some(folder) = agent.installed.parent() {
+                    fs::create_dir_all(folder)?;
+                }
+                fs::write(&beside, &declared)?;
+                fs::set_permissions(&beside, fs::metadata(&agent.plist)?.permissions())?;
+                fs::rename(&beside, &agent.installed)
+            };
+            swap().map_err(|error| {
+                let _ = fs::remove_file(&beside);
+                failed(Stage::Swap, format!("{}: {error}", agent.installed.display()))
+            })?;
+        }
+        // What replaces the program it runs, while nothing runs it.
+        if let Some(command) = &agent.while_stopped {
+            (hands.run)(command).map_err(|why| {
+                failed(
+                    Stage::Swap,
+                    format!("the command to run while it was stopped did not succeed, and it is left stopped: {why}"),
+                )
+            })?;
+        }
+        took.push((Stage::Swap, began.elapsed()));
+    }
+    let began = Instant::now();
     if loaded {
         launchd.kickstart(&target).map_err(|why| failed(Stage::Start, why))?;
     } else {
@@ -214,33 +292,59 @@ pub fn restart(launchd: &dyn Launchd, agent: &Agent, pause: &dyn Fn(Duration)) -
             .bootstrap(&agent.domain, &agent.installed)
             .map_err(|why| failed(Stage::Start, why))?;
     }
-    // Confirmed: launchd has it, and one that should be running runs as a new process.
+    took.push((Stage::Start, began.elapsed()));
+
+    // Confirmed: launchd has it; and one that should be running runs as a new process, and
+    // still does a while later.
+    let began = Instant::now();
     let mut now = None;
     let there = until(agent.within, pause, || match launchd.print(&target) {
         None => false,
         Some(printed) => {
             now = pid(&printed);
-            !agent.running || now.is_some_and(|now| Some(now) != before)
+            agent.running.is_none() || now.is_some_and(|now| Some(now) != before)
         }
     });
     if !there {
         let why = match (launchd.print(&target), now) {
             (None, _) => format!("launchd does not have {target} after it was started"),
-            (Some(_), None) => format!("{target} is loaded and not running"),
+            (Some(printed), None) => format!("{target} is loaded and not running{}", ended(&printed)),
             (Some(_), Some(same)) => format!("{target} still runs as process {same}, the one from before"),
         };
         return Err(failed(Stage::Confirm, why));
     }
+    if let (Some(settle), Some(started)) = (agent.running, now) {
+        pause(settle);
+        let printed = launchd.print(&target);
+        if printed.as_deref().and_then(pid) != Some(started) {
+            return Err(failed(
+                Stage::Confirm,
+                format!(
+                    "{target} started as process {started} and was not running as it {}s later{}: what it starts \
+                     may exit because the program already runs outside the agent",
+                    settle.as_secs(),
+                    printed.as_deref().map(ended).unwrap_or_default()
+                ),
+            ));
+        }
+    }
+    took.push((Stage::Confirm, began.elapsed()));
     Ok(Restarted {
-        replaced,
+        did: match (stops, was_loaded) {
+            (true, _) => Did::Replaced,
+            (false, true) => Did::Restarted,
+            (false, false) => Did::Loaded,
+        },
         was_loaded,
         before,
         now,
+        took,
     })
 }
 
 /// Unload `label` from `domain` and wait until launchd no longer has it, then remove the
-/// property list it was loaded from: for an agent that is no longer declared.
+/// property list it was loaded from: for an agent that is no longer declared. Whether there
+/// was anything to take away.
 pub fn remove(
     launchd: &dyn Launchd,
     domain: &str,
@@ -248,13 +352,14 @@ pub fn remove(
     installed: &Path,
     within: Duration,
     pause: &dyn Fn(Duration),
-) -> Result<(), Failed> {
+) -> Result<bool, Failed> {
     let target = format!("{domain}/{label}");
     let failed = |why: String| Failed {
         stage: Stage::Stop,
         why,
     };
-    if launchd.print(&target).is_some() {
+    let was_loaded = launchd.print(&target).is_some();
+    if was_loaded {
         launchd.bootout(&target).map_err(failed)?;
         if !until(within, pause, || launchd.print(&target).is_none()) {
             return Err(failed(format!(
@@ -264,13 +369,52 @@ pub fn remove(
         }
     }
     match fs::remove_file(installed) {
-        Ok(()) => Ok(()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Ok(()) => Ok(true),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(was_loaded),
         Err(error) => Err(Failed {
             stage: Stage::Swap,
             why: format!("{}: {error}", installed.display()),
         }),
     }
+}
+
+/// Hold the lock of `label` until what is returned is dropped: two that restart one service
+/// at once (a deployment and a configuration's activation) take their turns, where their
+/// steps would otherwise interleave. `<state>/provable-service/<label>.lock`.
+pub fn locked(label: &str) -> Result<fs::File, String> {
+    let state = std::env::var_os("XDG_STATE_HOME")
+        .filter(|folder| !folder.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/state")))
+        .ok_or("no state folder: set HOME or XDG_STATE_HOME")?;
+    let folder = state.join("provable-service");
+    fs::create_dir_all(&folder).map_err(|error| format!("{}: {error}", folder.display()))?;
+    let name: String = label
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let path = folder.join(format!("{name}.lock"));
+    let lock = fs::File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&path)
+        .map_err(|error| format!("{}: {error}", path.display()))?;
+    match lock.try_lock() {
+        Ok(()) => {}
+        Err(fs::TryLockError::WouldBlock) => {
+            eprintln!("provable service: another restart of {label} is under way; waiting for it");
+            lock.lock().map_err(|error| format!("{}: {error}", path.display()))?;
+        }
+        Err(fs::TryLockError::Error(error)) => return Err(format!("{}: {error}", path.display())),
+    }
+    Ok(lock)
 }
 
 /// Restart the systemd unit `unit` and confirm it is active as a new process. `user`: a
@@ -318,9 +462,10 @@ pub fn restart_unit(unit: &str, user: bool, within: Duration) -> Result<Restarte
         });
     }
     Ok(Restarted {
-        replaced: false,
+        did: Did::Restarted,
         was_loaded: before.is_some(),
         before,
         now,
+        took: vec![],
     })
 }

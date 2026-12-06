@@ -28,7 +28,7 @@
 //! provable hint listen HOST:PORT -- COMMAND ...
 //! provable hint send HOST:PORT ...
 //! provable hint drain
-//! provable service restart launchd LABEL --plist FILE [--installed FILE] [--domain DOMAIN] [--running] [--within SECONDS]
+//! provable service restart launchd LABEL --plist FILE [--installed FILE] [--domain DOMAIN] [--running] [--settle SECONDS] [--if-running] [--within SECONDS] [-- COMMAND ...]
 //! provable service restart systemd UNIT [--user] [--within SECONDS]
 //! provable service remove launchd LABEL [--installed FILE] [--domain DOMAIN] [--within SECONDS]
 //! ```
@@ -78,7 +78,10 @@ enum ServiceRequest {
         plist: PathBuf,
         installed: Option<PathBuf>,
         domain: Option<String>,
-        running: bool,
+        /// How long after it starts it must still be running, when it should be.
+        running: Option<std::time::Duration>,
+        if_running: bool,
+        while_stopped: Option<Vec<String>>,
         within: std::time::Duration,
     },
     Remove {
@@ -129,7 +132,7 @@ const USAGE: &str = "usage: provable check [--flake DIR] [--state DIR] [--cache 
        provable hint listen HOST:PORT -- COMMAND ...
        provable hint send HOST:PORT ...
        provable hint drain
-       provable service restart launchd LABEL --plist FILE [--installed FILE] [--domain DOMAIN] [--running] [--within SECONDS]
+       provable service restart launchd LABEL --plist FILE [--installed FILE] [--domain DOMAIN] [--running] [--settle SECONDS] [--if-running] [--within SECONDS] [-- COMMAND ...]
        provable service restart systemd UNIT [--user] [--within SECONDS]
        provable service remove launchd LABEL [--installed FILE] [--domain DOMAIN] [--within SECONDS]
        provable --help";
@@ -664,20 +667,32 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
                 .filter(|name| !name.starts_with('-'))
                 .ok_or_else(|| wrong("it takes restart or remove, launchd or systemd, and a label or unit"))?;
             let (mut plist, mut installed, mut domain) = (None, None, None);
-            let (mut running, mut user, mut within) = (false, false, 30u64);
+            let (mut running, mut if_running, mut user) = (false, false, false);
+            let (mut within, mut settle) = (30u64, 2u64);
+            let mut while_stopped: Option<Vec<String>> = None;
             while let Some(arg) = args.next() {
                 let mut value = |what: &str| args.next().ok_or_else(|| wrong(&format!("{arg} needs {what}")));
+                let seconds = |given: String, option: &str| {
+                    given
+                        .parse::<u64>()
+                        .map_err(|_| wrong(&format!("{option} takes a number of seconds, not {given:?}")))
+                };
                 match arg.as_str() {
                     "--plist" => plist = Some(PathBuf::from(value("a file")?)),
                     "--installed" => installed = Some(PathBuf::from(value("a file")?)),
                     "--domain" => domain = Some(value("a launchd domain")?),
                     "--running" => running = true,
+                    "--if-running" => if_running = true,
                     "--user" => user = true,
-                    "--within" => {
-                        let seconds = value("a number of seconds")?;
-                        within = seconds
-                            .parse()
-                            .map_err(|_| wrong(&format!("--within takes a number of seconds, not {seconds:?}")))?;
+                    "--within" => within = seconds(value("a number of seconds")?, "--within")?,
+                    "--settle" => settle = seconds(value("a number of seconds")?, "--settle")?,
+                    // What follows is the command to run while the agent is stopped.
+                    "--" => {
+                        let command: Vec<String> = args.by_ref().collect();
+                        if command.is_empty() {
+                            return Err(wrong("-- needs a command"));
+                        }
+                        while_stopped = Some(command);
                     }
                     "-h" | "--help" => return Err(USAGE.into()),
                     other => return Err(wrong(&format!("unexpected {other:?}"))),
@@ -690,7 +705,9 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
                     plist: plist.ok_or_else(|| wrong("restart launchd needs --plist FILE"))?,
                     installed,
                     domain,
-                    running,
+                    running: running.then(|| std::time::Duration::from_secs(settle)),
+                    if_running,
+                    while_stopped,
                     within,
                 })),
                 ("remove", "launchd") => Ok(Request::Service(ServiceRequest::Remove {
@@ -1326,7 +1343,7 @@ fn main() -> ExitCode {
             if reached { ExitCode::SUCCESS } else { ExitCode::from(1) }
         }
         Request::Service(request) => {
-            use provable_cli::service::{Agent, Launchctl, remove, restart, restart_unit};
+            use provable_cli::service::{Agent, Did, Hands, Launchctl, locked, remove, restart, restart_unit};
             // A person's agents are loaded into their own session, and kept where launchd
             // looks for them.
             let own = |domain: Option<String>| {
@@ -1340,7 +1357,31 @@ fn main() -> ExitCode {
                 })
             };
             let pause = |long: std::time::Duration| std::thread::sleep(long);
+            // The command to run while an agent is stopped: its own output is its own.
+            let run = |command: &[String]| -> Result<(), String> {
+                let status = std::process::Command::new(&command[0])
+                    .args(&command[1..])
+                    .status()
+                    .map_err(|error| format!("{} could not be started: {error}", command[0]))?;
+                if status.success() {
+                    Ok(())
+                } else {
+                    Err(format!("{} ended with {status}", command[0]))
+                }
+            };
             let process = |pid: Option<u32>| pid.map_or("no process".to_owned(), |pid| format!("process {pid}"));
+            // One restart of a label at a time.
+            let name = match &request {
+                ServiceRequest::Restart { label, .. } | ServiceRequest::Remove { label, .. } => label.clone(),
+                ServiceRequest::Unit { unit, .. } => unit.clone(),
+            };
+            let _turn = match locked(&name) {
+                Ok(lock) => lock,
+                Err(why) => {
+                    eprintln!("provable service: {why}");
+                    return ExitCode::from(2);
+                }
+            };
             let outcome = match request {
                 ServiceRequest::Restart {
                     label,
@@ -1348,6 +1389,8 @@ fn main() -> ExitCode {
                     installed,
                     domain,
                     running,
+                    if_running,
+                    while_stopped,
                     within,
                 } => {
                     let agent = Agent {
@@ -1356,20 +1399,35 @@ fn main() -> ExitCode {
                         label: label.clone(),
                         plist,
                         running,
+                        if_running,
+                        while_stopped,
                         within,
                     };
-                    restart(&Launchctl, &agent, &pause).map(|did| {
-                        format!(
-                            "{label}: {}; it ran as {}, and now runs as {}",
-                            match (did.replaced, did.was_loaded) {
-                                (true, true) => "unloaded, its property list replaced, loaded again",
-                                (true, false) => "its property list installed, loaded",
-                                (false, true) => "restarted in place",
-                                (false, false) => "found unloaded, loaded",
-                            },
-                            process(did.before),
-                            process(did.now)
-                        )
+                    let hands = Hands {
+                        pause: &pause,
+                        run: &run,
+                    };
+                    restart(&Launchctl, &agent, &hands).map(|did| {
+                        let took: Vec<String> = did
+                            .took
+                            .iter()
+                            .map(|(stage, long)| format!("{} {:.1}s", stage.said(), long.as_secs_f64()))
+                            .collect();
+                        match did.did {
+                            Did::Left => format!("{label}: left as it is: loaded, unchanged and not running"),
+                            done => format!(
+                                "{label}: {}; it ran as {}, and now runs as {} ({})",
+                                match done {
+                                    Did::Replaced if did.was_loaded => "unloaded, replaced, loaded again",
+                                    Did::Replaced => "installed and loaded",
+                                    Did::Restarted => "restarted in place",
+                                    _ => "found unloaded, loaded",
+                                },
+                                process(did.before),
+                                process(did.now),
+                                took.join(", ")
+                            ),
+                        }
                     })
                 }
                 ServiceRequest::Remove {
@@ -1385,7 +1443,12 @@ fn main() -> ExitCode {
                     within,
                     &pause,
                 )
-                .map(|()| format!("{label}: unloaded, and its property list removed")),
+                .map(|there| match there {
+                    true => format!("{label}: unloaded, and its property list removed"),
+                    false => format!(
+                        "{label}: nothing to take away: launchd did not have it, and no property list was there"
+                    ),
+                }),
                 ServiceRequest::Unit { unit, user, within } => restart_unit(&unit, user, within).map(|did| {
                     format!(
                         "{unit}: restarted; it ran as {}, and now runs as {}",

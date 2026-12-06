@@ -13152,6 +13152,9 @@ struct SlowLaunchd {
     slow: u32,
     /// Whether a started job runs as a process.
     runs: bool,
+    /// Whether what it starts exits at once, as a program does that finds a copy of itself
+    /// already running outside the agent: seen running once, then not.
+    quits: bool,
     calls: RefCell<Vec<String>>,
 }
 
@@ -13163,6 +13166,7 @@ impl SlowLaunchd {
             leaving: std::cell::Cell::new(0),
             slow,
             runs,
+            quits: false,
             calls: RefCell::new(vec![]),
         }
     }
@@ -13180,13 +13184,19 @@ impl crate::service::Launchd for SlowLaunchd {
             return Some("state = exiting\n".into());
         }
         self.loaded.get().then(|| match self.process.get() {
-            Some(process) => format!("state = running\n\tpid = {process}\n"),
-            None => "state = not running\n".into(),
+            Some(process) => {
+                if self.quits {
+                    self.process.set(None);
+                }
+                format!("state = running\n\tpid = {process}\n")
+            }
+            None => "state = not running\n\tlast exit code = 0\n".into(),
         })
     }
     fn bootout(&self, _: &str) -> Result<(), String> {
         self.calls.borrow_mut().push("bootout".into());
         self.loaded.set(false);
+        self.process.set(None);
         self.leaving.set(self.slow);
         Ok(())
     }
@@ -13208,44 +13218,69 @@ impl crate::service::Launchd for SlowLaunchd {
 /// A service is restarted in stages that are each confirmed. A job that is slow to go is
 /// waited out before it is loaded again, where loading it at once fails and leaves it
 /// unloaded; one that never goes is a failure at that stage, with its property list as it
-/// was; only what changed is done; and a service that should be running is confirmed to
-/// run as a process that is not the one from before.
+/// was; only what changed is done; a service that should be running is confirmed to run as
+/// a new process and still to be running a while later; what replaces its program runs
+/// while it is stopped; and an agent that is idle may be left idle.
 #[test]
 fn a_service_is_restarted_in_stages_that_are_each_confirmed() {
-    use crate::service::{Agent, Stage, remove, restart};
+    use crate::service::{Agent, Did, Hands, Stage, remove, restart};
     let folder = tempfile::tempdir().unwrap();
     let plist = folder.path().join("declared.plist");
     let installed = folder.path().join("agents/app.plist");
     fs::create_dir(folder.path().join("agents")).unwrap();
     fs::write(&plist, "new").unwrap();
+    fs::set_permissions(&plist, fs::Permissions::from_mode(0o444)).unwrap();
     fs::write(&installed, "old").unwrap();
+    let settle = std::time::Duration::from_secs(2);
     let agent = |running: bool| Agent {
         label: "app".into(),
         domain: "gui/501".into(),
         plist: plist.clone(),
         installed: installed.clone(),
-        running,
+        running: running.then_some(settle),
+        if_running: false,
+        while_stopped: None,
         within: std::time::Duration::from_secs(10),
     };
-    // Waiting is counted, not done.
+    // Waiting is counted, not done; and what is run while stopped is recorded.
     let looks = std::cell::Cell::new(0u32);
     let pause = |_: std::time::Duration| looks.set(looks.get() + 1);
+    let ran: RefCell<Vec<String>> = RefCell::new(vec![]);
+    let swap_ok = std::cell::Cell::new(true);
+    let run = |command: &[String]| {
+        ran.borrow_mut().push(command.join(" "));
+        if swap_ok.get() {
+            Ok(())
+        } else {
+            Err("install ended with exit status: 1".into())
+        }
+    };
+    let hands = Hands {
+        pause: &pause,
+        run: &run,
+    };
 
     // Its property list changed and the job takes five looks to go: it is waited out, the
-    // list replaced, the job loaded, and it runs as another process.
+    // list replaced as the declared one is kept, the job loaded, and it runs as another
+    // process, still there after the settle.
     let launchd = SlowLaunchd::new(true, 5, true);
-    let did = restart(&launchd, &agent(true), &pause).unwrap();
+    let did = restart(&launchd, &agent(true), &hands).unwrap();
     assert_eq!(*launchd.calls.borrow(), ["bootout", "bootstrap"]);
-    assert!(did.replaced && did.was_loaded);
+    assert!(did.did == Did::Replaced && did.was_loaded);
     assert_eq!((did.before, did.now), (Some(100), Some(101)));
     assert_eq!(fs::read_to_string(&installed).unwrap(), "new");
-    assert_eq!(looks.get(), 5);
+    assert_eq!(fs::metadata(&installed).unwrap().permissions().mode() & 0o777, 0o444);
+    let stages: Vec<Stage> = did.took.iter().map(|(stage, _)| *stage).collect();
+    assert_eq!(stages, [Stage::Stop, Stage::Swap, Stage::Start, Stage::Confirm]);
+    // Five looks for it to go, and one wait to see it settle.
+    assert_eq!(looks.get(), 6);
 
     // One that never goes: a failure at that stage, nothing loaded over it, and its
     // property list as it was.
+    fs::set_permissions(&installed, fs::Permissions::from_mode(0o644)).unwrap();
     fs::write(&installed, "old").unwrap();
     let launchd = SlowLaunchd::new(true, u32::MAX, true);
-    let failed = restart(&launchd, &agent(true), &pause).unwrap_err();
+    let failed = restart(&launchd, &agent(true), &hands).unwrap_err();
     assert_eq!(failed.stage, Stage::Stop);
     assert!(failed.why.contains("still has gui/501/app 10s after"), "{}", failed.why);
     assert_eq!(*launchd.calls.borrow(), ["bootout"]);
@@ -13254,24 +13289,78 @@ fn a_service_is_restarted_in_stages_that_are_each_confirmed() {
     // The same property list: restarted in place, never unloaded.
     fs::write(&installed, "new").unwrap();
     let launchd = SlowLaunchd::new(true, 5, true);
-    let did = restart(&launchd, &agent(true), &pause).unwrap();
+    let did = restart(&launchd, &agent(true), &hands).unwrap();
     assert_eq!(*launchd.calls.borrow(), ["kickstart"]);
-    assert!(!did.replaced && did.now == Some(101));
+    assert!(did.did == Did::Restarted && did.now == Some(101));
 
     // Found unloaded, as a restart that was walked away from leaves it: loaded.
     let launchd = SlowLaunchd::new(false, 5, true);
-    let did = restart(&launchd, &agent(true), &pause).unwrap();
+    let did = restart(&launchd, &agent(true), &hands).unwrap();
     assert_eq!(*launchd.calls.borrow(), ["bootstrap"]);
-    assert!(!did.replaced && !did.was_loaded && did.now.is_some());
+    assert!(did.did == Did::Loaded && !did.was_loaded && did.now.is_some());
+
+    // What it starts exits at once, because the program already runs outside the agent: it
+    // ran as a new process for an instant, and the restart restarted nothing. That is a
+    // failure to confirm, which says what launchd last said of it.
+    let mut launchd = SlowLaunchd::new(false, 0, true);
+    launchd.quits = true;
+    let failed = restart(&launchd, &agent(true), &hands).unwrap_err();
+    assert_eq!(failed.stage, Stage::Confirm);
+    assert!(
+        failed
+            .why
+            .contains("started as process 101 and was not running as it 2s later")
+            && failed.why.contains("last exit code = 0")
+            && failed.why.contains("already runs outside the agent"),
+        "{}",
+        failed.why
+    );
 
     // One that should be running and is only loaded: not confirmed. One that need not run
     // (started when something asks) is confirmed by being loaded.
     let launchd = SlowLaunchd::new(false, 0, false);
-    let failed = restart(&launchd, &agent(true), &pause).unwrap_err();
+    let failed = restart(&launchd, &agent(true), &hands).unwrap_err();
     assert_eq!(failed.stage, Stage::Confirm);
     assert!(failed.why.contains("loaded and not running"), "{}", failed.why);
     let launchd = SlowLaunchd::new(false, 0, false);
-    assert!(restart(&launchd, &agent(false), &pause).is_ok());
+    assert!(restart(&launchd, &agent(false), &hands).is_ok());
+
+    // An agent that is loaded, unchanged and not running is left so, when asked: one that
+    // an interval starts is not started for having a new program to start.
+    let launchd = SlowLaunchd::new(true, 0, false);
+    let idle = Agent {
+        if_running: true,
+        ..agent(false)
+    };
+    assert_eq!(restart(&launchd, &idle, &hands).unwrap().did, Did::Left);
+    assert!(launchd.calls.borrow().is_empty());
+    // One that runs is restarted all the same.
+    let launchd = SlowLaunchd::new(true, 0, true);
+    assert_eq!(restart(&launchd, &idle, &hands).unwrap().did, Did::Restarted);
+
+    // What replaces its program runs while it is stopped, between the stop that was waited
+    // out and the start, though its property list is the same.
+    let launchd = SlowLaunchd::new(true, 3, true);
+    let swapping = Agent {
+        while_stopped: Some(vec!["install".into(), "the app".into()]),
+        ..agent(true)
+    };
+    let did = restart(&launchd, &swapping, &hands).unwrap();
+    assert_eq!(*launchd.calls.borrow(), ["bootout", "bootstrap"]);
+    assert_eq!(*ran.borrow(), ["install the app"]);
+    assert_eq!(did.did, Did::Replaced);
+    // When that command fails the agent is left stopped, and that is said.
+    swap_ok.set(false);
+    let launchd = SlowLaunchd::new(true, 3, true);
+    let failed = restart(&launchd, &swapping, &hands).unwrap_err();
+    assert_eq!(failed.stage, Stage::Swap);
+    assert!(
+        failed.why.contains("left stopped") && failed.why.contains("exit status: 1"),
+        "{}",
+        failed.why
+    );
+    assert_eq!(*launchd.calls.borrow(), ["bootout"]);
+    swap_ok.set(true);
 
     // A property list that cannot be read is said before anything is stopped.
     let launchd = SlowLaunchd::new(true, 0, true);
@@ -13279,22 +13368,17 @@ fn a_service_is_restarted_in_stages_that_are_each_confirmed() {
         plist: folder.path().join("no_such.plist"),
         ..agent(true)
     };
-    assert_eq!(restart(&launchd, &missing, &pause).unwrap_err().stage, Stage::Swap);
+    assert_eq!(restart(&launchd, &missing, &hands).unwrap_err().stage, Stage::Swap);
     assert!(launchd.calls.borrow().is_empty());
 
-    // Taken away: unloaded, waited out, and its property list removed.
+    // Taken away: unloaded, waited out, and its property list removed. A second time there
+    // is nothing to take away, which is said and is no failure.
     let launchd = SlowLaunchd::new(true, 3, true);
-    remove(
-        &launchd,
-        "gui/501",
-        "app",
-        &installed,
-        std::time::Duration::from_secs(10),
-        &pause,
-    )
-    .unwrap();
+    let within = std::time::Duration::from_secs(10);
+    assert!(remove(&launchd, "gui/501", "app", &installed, within, &pause).unwrap());
     assert_eq!(*launchd.calls.borrow(), ["bootout"]);
     assert!(!installed.exists());
+    assert!(!remove(&launchd, "gui/501", "app", &installed, within, &pause).unwrap());
     assert_eq!(
         crate::service::pid("\tstate = running\n\tpid = 4242\n\tprogram = /bin/x\n"),
         Some(4242)
