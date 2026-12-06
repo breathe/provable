@@ -522,6 +522,17 @@ pub(crate) fn check_within(nix: &dyn Nix, options: &Options, until: Option<Withi
     let store = DirectoryStore::new(&state);
     let run = run_id(SystemTime::now());
     let run_dir = state.join("runs").join(&run);
+    // The run says what it is before any step, so a reader that started it can find it while
+    // it runs, before any step has a log (`provable sample`).
+    let begun = crate::sample::RunRecord {
+        run: run.clone(),
+        pid: std::process::id(),
+        started: provable_steps::timestamp(SystemTime::now()),
+        command: std::env::args().nth(1).unwrap_or_default(),
+        checks: specs.iter().map(|s| s.name.clone()).collect(),
+    };
+    let begun_name = Name::new(format!("runs/{run}/run.json")).map_err(|e| e.to_string())?;
+    provable_records::create(&store, &begun_name, &begun).map_err(|e| format!("{begun_name}: {e}"))?;
 
     // A run that makes or reads outputs lets go of the ones a check held before, which
     // another run in this checkout may be reading: one such run at a time, held to the end.

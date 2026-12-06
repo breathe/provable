@@ -1260,7 +1260,7 @@ provable made it and the key says under which rules.
   keying on the contract follows the rule that a key holds what can change the result.
   Explain names `runner` when it differs.
 
-### Sampling a run, and when to look (events and `provable sample` built; the rest not yet)
+### Sampling a run, and when to look (events, run records and `provable sample` built; the rest not yet)
 
 Explain answers "why did it end this way", after the end. An agent waiting on a step needs
 the same evidence before the end: what has happened so far, whether that is what it was
@@ -1300,14 +1300,18 @@ the newest run of a check, or `--run RUN`, while it runs or after it ends, and r
   `--after N` (events after the N-th, so a reader asks only for what is new to it);
 - the log's last lines, `--lines N`, for what no event names.
 
-Which run a reader means is not settled: the newest run with a log for the check is the
-reader's own only when no other run is under way. A recheck started behind an earlier run
-(`--then-recheck`) writes logs for the same checks, so a reader that started `provable
-admit` and then sampled the newest run read the recheck's, which the admit had just stopped
-(its tests ended by `SIGTERM`), and was told of a failure that was not its run's. A run
-should name itself to the reader that started it, and a sample should prefer the run its
-reader is waiting on; until then a reader names `--run`. It reads files and changes none. With `--wait SECONDS`, it returns as soon as an event it
-selected is written or the step ends, and otherwise when the time is up: the reader is woken
+Which run a reader means: each run says what it is before any step, in
+`runs/<run>/run.json` (its process, the provable command that made it, the checks it means
+to run). Without `--run`, a sample reads the newest run that is still running, means to run
+the check, and is not a recheck started behind another run; that run may not have reached
+the check yet, and then the sample reads an empty log and, with `--wait`, waits for it. Only
+when no such run is running does it read the newest run with a log for the check. Before
+this, a reader that started `provable admit` and sampled the newest run read a recheck's
+tests, which the admit had just stopped, and was told of a failure that was not its run's
+(time to explain, case 30). It reads files and changes none. With `--wait SECONDS`, it returns as soon as an event it
+selected is written, the step ends, or the run's process is gone with the step unfinished
+(`gone`: a dead run is told from a slow one at once, not at the timeout), and otherwise when
+the time is up: the reader is woken
 by the information it asked for, at the rate it arrives, instead of by a timer.
 
 Every sample is recorded create-only under `<state>/samples/<run>/<check>/`: when it was

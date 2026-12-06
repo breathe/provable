@@ -103,13 +103,53 @@ pub struct SampleRecord {
     /// The step's state from its record, or none while no record of its end exists.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub step_state: Option<String>,
-    /// Why the sample returned: `now` (no wait), `event`, `end`, or `time`.
+    /// Why the sample returned: `now` (no wait), `event`, `end`, `gone` (the run's process
+    /// ended and the step never did), or `time`.
     pub woke: String,
     pub waited_ms: u64,
 }
 
 impl Schema for SampleRecord {
     const SCHEMA: &'static str = "provable.sample.v1";
+}
+
+/// What a run says of itself when it starts (`runs/<run>/run.json`): which process runs it,
+/// for which provable command, and which checks it means to run.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunRecord {
+    pub run: String,
+    pub pid: u32,
+    pub started: String,
+    /// The provable command that made the run: `check`, `admit`, `recheck`, ...
+    pub command: String,
+    /// The checks the run means to run, by declared name (a family by its own name).
+    pub checks: Vec<String>,
+}
+
+impl Schema for RunRecord {
+    const SCHEMA: &'static str = "provable.run.v1";
+}
+
+/// Whether a run means to run `check`: by its name, or as a member of a family it names.
+fn plans(record: &RunRecord, check: &str) -> bool {
+    record.checks.iter().any(|name| {
+        name == check
+            || check
+                .strip_prefix(name.as_str())
+                .is_some_and(|rest| rest.starts_with('.'))
+    })
+}
+
+/// Whether the process `pid` exists (one that may not be signalled still counts).
+fn alive(pid: u32) -> bool {
+    let Some(pid) = rustix::process::Pid::from_raw(pid as i32) else {
+        return false;
+    };
+    !matches!(rustix::process::test_kill_process(pid), Err(rustix::io::Errno::SRCH))
+}
+
+fn run_record(runs: &Path, run: &str) -> Option<RunRecord> {
+    provable_records::decode(&fs::read(runs.join(run).join("run.json")).ok()?).ok()
 }
 
 /// Where a check's step is in a run: its log, and the record of its end if there is one.
@@ -129,7 +169,8 @@ pub fn locate(state: &Path, check: &str, run: Option<&str>) -> Result<Located, S
     let log_of = |run: &str| runs.join(run).join("logs").join(format!("{check}.log"));
     let run = match run {
         Some(run) => {
-            if !log_of(run).is_file() {
+            let planned = run_record(&runs, run).is_some_and(|record| plans(&record, check));
+            if !log_of(run).is_file() && !planned {
                 return Err(format!(
                     "run {run} has no log for {check} (looked for {})",
                     log_of(run).display()
@@ -144,11 +185,22 @@ pub fn locate(state: &Path, check: &str, run: Option<&str>) -> Result<Located, S
                 .collect();
             // A run's id starts with its time, so the newest sorts last.
             names.sort();
-            names
-                .into_iter()
-                .rev()
-                .find(|run| log_of(run).is_file())
-                .ok_or_else(|| format!("no run under {} has a log for {check}", runs.display()))?
+            // The run a reader means is one still running that means to run the check, even
+            // before the check's step has started: not a recheck started behind another
+            // run, and not an older run that has a log already. Only when none is running is
+            // it the newest run with a log.
+            let running = names.iter().rev().find(|run| {
+                run_record(&runs, run)
+                    .is_some_and(|record| record.command != "recheck" && plans(&record, check) && alive(record.pid))
+            });
+            match running {
+                Some(run) => run.clone(),
+                None => names
+                    .into_iter()
+                    .rev()
+                    .find(|run| log_of(run).is_file())
+                    .ok_or_else(|| format!("no run under {} has a log for {check}", runs.display()))?,
+            }
         }
     };
     let steps = runs.join(&run).join("steps");
@@ -192,7 +244,12 @@ fn read(located: &Located) -> Result<Read, String> {
     // The record first: a step whose record exists has a whole log, so a read that sees the
     // record never sees a log shorter than the step's.
     let step_state = located.step.as_deref().and_then(step_state);
-    let bytes = fs::read(&located.log).map_err(|e| format!("{}: {e}", located.log.display()))?;
+    // A run that means to run the check may not have reached it: its log is not there yet.
+    let bytes = match fs::read(&located.log) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => vec![],
+        Err(error) => return Err(format!("{}: {error}", located.log.display())),
+    };
     let log = String::from_utf8_lossy(&bytes).into_owned();
     let events = events(&log);
     Ok(Read {
@@ -229,12 +286,18 @@ pub fn sample(asked: &Asked) -> Result<Value, String> {
         .map(|seconds| started + Duration::from_secs(seconds));
     let (located, found, woke) = loop {
         let located = locate(&asked.state, &asked.check, Some(&first.run))?;
+        // Whether the process running the run is gone, read before the step: a run that
+        // ended normally has written the step's record by then.
+        let gone = run_record(&asked.state.join("runs"), &located.run).is_some_and(|record| !alive(record.pid));
         let found = read(&located)?;
         let any = !selected(&found.events, &asked.selector).is_empty();
         match deadline {
             None => break (located, found, "now"),
             Some(_) if any => break (located, found, "event"),
             Some(_) if found.step_state.is_some() => break (located, found, "end"),
+            // The run's process is gone and the step never ended: it will not end now. A
+            // slow step and a dead one are told apart here, not at the timeout.
+            Some(_) if gone => break (located, found, "gone"),
             Some(deadline) if Instant::now() >= deadline => break (located, found, "time"),
             Some(_) => std::thread::sleep(Duration::from_millis(200)),
         }
@@ -484,5 +547,138 @@ mod tests {
         ender.join().unwrap();
         assert_eq!(found["woke"], "end");
         assert_eq!(found["state"], "Succeeded");
+    }
+}
+
+#[cfg(test)]
+mod runs {
+    use super::*;
+    use std::io::Write;
+
+    fn write_run(state: &Path, run: &str, pid: u32, command: &str, checks: &[&str]) {
+        let dir = state.join("runs").join(run);
+        fs::create_dir_all(&dir).unwrap();
+        let record = RunRecord {
+            run: run.into(),
+            pid,
+            started: "2026-12-06T04:00:00.000Z".into(),
+            command: command.into(),
+            checks: checks.iter().map(|c| c.to_string()).collect(),
+        };
+        fs::write(dir.join("run.json"), provable_records::encode(&record).unwrap()).unwrap();
+    }
+
+    fn log(state: &Path, run: &str, check: &str, text: &str) {
+        let logs = state.join("runs").join(run).join("logs");
+        fs::create_dir_all(&logs).unwrap();
+        fs::write(logs.join(format!("{check}.log")), text).unwrap();
+    }
+
+    fn asked(state: &Path, check: &str, wait: Option<u64>) -> Asked {
+        Asked {
+            state: state.to_owned(),
+            check: check.into(),
+            run: None,
+            selector: Selector {
+                kind: None,
+                after: 0,
+                lines: 5,
+                wait,
+            },
+        }
+    }
+
+    /// A process id that no process has now.
+    fn ended_pid() -> u32 {
+        let mut child = std::process::Command::new("true").spawn().unwrap();
+        let pid = child.id();
+        child.wait().unwrap();
+        pid
+    }
+
+    #[test]
+    fn the_run_a_reader_means_is_the_one_running_that_plans_the_check() {
+        // Case 30: an admit's run had not reached its tests; a recheck behind it had a log for
+        // them, and so did an older run. The reader meant the admit's.
+        let state = tempfile::tempdir().unwrap();
+        let me = std::process::id();
+        write_run(state.path(), "20261206T030000000Z-1", ended_pid(), "check", &["tests"]);
+        log(state.path(), "20261206T030000000Z-1", "tests.cli", "old\n");
+        write_run(
+            state.path(),
+            "20261206T032306866Z-2",
+            me,
+            "admit",
+            &["compile", "tests"],
+        );
+        write_run(state.path(), "20261206T032400000Z-3", me, "recheck", &["tests"]);
+        log(state.path(), "20261206T032400000Z-3", "tests.cli", "a recheck\n");
+
+        let found = sample(&asked(state.path(), "tests.cli", None)).unwrap();
+        assert_eq!(found["run"], "20261206T032306866Z-2");
+        assert_eq!(found["running"], true);
+        assert_eq!(found["log_bytes"], 0, "its step has not started: no log yet");
+
+        // A check the running run plans is read from that run, even with no log anywhere yet.
+        assert_eq!(
+            sample(&asked(state.path(), "compile", None)).unwrap()["run"],
+            "20261206T032306866Z-2"
+        );
+
+        // Once that run's process is gone, the newest run with a log is read: here the
+        // recheck's, since no other has one newer.
+        write_run(
+            state.path(),
+            "20261206T032306866Z-2",
+            ended_pid(),
+            "admit",
+            &["compile", "tests"],
+        );
+        let found = sample(&asked(state.path(), "tests.cli", None)).unwrap();
+        assert_eq!(found["run"], "20261206T032400000Z-3");
+        assert!(
+            sample(&asked(state.path(), "unplanned", None))
+                .unwrap_err()
+                .contains("no run under")
+        );
+    }
+
+    #[test]
+    fn a_wait_on_a_step_not_started_yet_returns_when_its_events_come() {
+        let state = tempfile::tempdir().unwrap();
+        let run = "20261206T040000000Z-1";
+        write_run(state.path(), run, std::process::id(), "check", &["slow"]);
+        let logs = state.path().join("runs").join(run).join("logs");
+        let writer = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(400));
+            fs::create_dir_all(&logs).unwrap();
+            let mut file = fs::File::create(logs.join("slow.log")).unwrap();
+            writeln!(file, "provable-event: {{\"kind\": \"step\", \"phase\": \"started\"}}").unwrap();
+        });
+        let found = sample(&asked(state.path(), "slow", Some(30))).unwrap();
+        writer.join().unwrap();
+        assert_eq!(found["woke"], "event");
+        assert_eq!(found["events"][0]["event"]["phase"], "started");
+    }
+
+    #[test]
+    fn a_wait_on_a_run_whose_process_is_gone_returns_at_once() {
+        // Case 24: a slow step and a dead one looked alike until the time was up.
+        let state = tempfile::tempdir().unwrap();
+        let run = "20261206T040000000Z-1";
+        write_run(state.path(), run, ended_pid(), "check", &["dead"]);
+        log(
+            state.path(),
+            run,
+            "dead",
+            "provable-event: {\"kind\": \"step\", \"phase\": \"started\"}\nworking\n",
+        );
+        let mut waiting = asked(state.path(), "dead", Some(30));
+        waiting.run = Some(run.into());
+        waiting.selector.after = 1;
+        let found = sample(&waiting).unwrap();
+        assert_eq!(found["woke"], "gone");
+        assert!(found["waited_ms"].as_u64().unwrap() < 5_000, "{found}");
+        assert_eq!(found["running"], true, "no record of its end");
     }
 }
