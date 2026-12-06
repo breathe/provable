@@ -1281,6 +1281,16 @@ fn say_built(built: &provable_cli::build::BuildReport, state: &std::path::Path) 
     }
 }
 
+/// Whether the flake asks that every run of its checks start a recheck behind itself
+/// (`provable.recheckAfter`). Asked once the run has reported, so a flake that cannot be
+/// asked is one that does not.
+fn flake_rechecks(flake: &std::path::Path) -> bool {
+    NixCli
+        .homes(flake)
+        .map(|declared| declared.recheck_after)
+        .unwrap_or(false)
+}
+
 /// Start a recheck behind a run that took `ran`, and say so: the run does not wait for it.
 fn recheck_behind(options: &Options, ran: std::time::Duration) {
     let budget = provable_cli::recheck::budget(ran);
@@ -1865,7 +1875,9 @@ fn main() -> ExitCode {
             match check(&NixCli, &options) {
                 Ok(report) => {
                     print(&report, "check", "checks");
-                    if then_recheck && !report.interrupted {
+                    // Asked for here, or by the flake for every run; a run that was itself
+                    // a recheck has done it.
+                    if !report.interrupted && !options.recheck && (then_recheck || flake_rechecks(&options.flake)) {
                         recheck_behind(&options, began.elapsed());
                     }
                     if report.interrupted {
@@ -1985,7 +1997,9 @@ fn main() -> ExitCode {
                 }
             };
             let ended = admit(&NixCli, &options, &mut said);
-            if asked.get() && !matches!(ended, Ok(Ended::Checks { interrupted: true }) | Err(_)) {
+            if !matches!(ended, Ok(Ended::Checks { interrupted: true }) | Err(_))
+                && (asked.get() || flake_rechecks(&options.flake))
+            {
                 let checked = Options {
                     flake: options.flake.clone(),
                     state: options.state.clone(),

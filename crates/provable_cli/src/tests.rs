@@ -140,6 +140,7 @@ impl Nix for FakeNix {
             homes: self.homes.borrow().clone(),
             under_home: self.under_home.borrow().clone(),
             require_confined: self.require_confined.get(),
+            recheck_after: false,
         })
     }
     fn resolve(&self, _: &Path) -> Result<crate::nix::Resolved, String> {
@@ -694,6 +695,75 @@ fn real_nix_evaluates_runs_and_reuses_a_flake_check() {
 
     let second = check(&NixCli, &options).unwrap();
     assert_eq!(states(&second), [("answer".into(), State::Reused)]);
+}
+
+/// A flake that says so has every run of its checks start a recheck behind itself, with
+/// no flag; one that does not, does not. Through the command, with real Nix.
+#[test]
+fn real_nix_a_flake_asks_for_a_recheck_behind_every_run() {
+    let flake = tempfile::tempdir().unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    fs::create_dir(flake.path().join("src")).unwrap();
+    fs::write(flake.path().join("src/value.txt"), "42\n").unwrap();
+    test_tool_as(flake.path(), "tool");
+    let system = NixCli.system().unwrap();
+    let declare = |setting: &str| {
+        fs::write(
+            flake.path().join("flake.nix"),
+            format!(
+                r#"{{
+  outputs = {{ self }}: {{
+    {setting}
+    provable.checks.{system:?}.answer = {{
+      command = [ ./tool "--steps" "take value value.txt" "is $value 42" ];
+      inputs = ./src;
+    }};
+  }};
+}}
+"#
+            ),
+        )
+        .unwrap();
+    };
+    let built = std::env::current_exe().unwrap();
+    let provable = built
+        .ancestors()
+        .map(|folder| folder.join("provable"))
+        .find(|provable| provable.is_file())
+        .expect("the provable command is built beside this test program");
+    let checked = || {
+        let output = std::process::Command::new(&provable)
+            .args(["check", "--flake"])
+            .arg(flake.path())
+            .arg("--cache")
+            .arg(cache.path())
+            .output()
+            .unwrap();
+        let said = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(output.status.success(), "{said}");
+        said
+    };
+    declare("");
+    let said = checked();
+    assert!(!said.contains("recheck: started"), "{said}");
+    declare("provable.recheckAfter = true;");
+    let said = checked();
+    assert!(said.contains("recheck: started behind this run"), "{said}");
+    // It ran the pass again and said so in its log, which the run did not wait for.
+    let log = flake.path().join(".provable/recheck.log");
+    let began = std::time::Instant::now();
+    while !fs::read_to_string(&log).is_ok_and(|log| log.contains("passes ran again")) {
+        assert!(
+            began.elapsed() < std::time::Duration::from_secs(60),
+            "{:?}",
+            fs::read_to_string(&log)
+        );
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
 }
 
 /// A relative state directory still gives a check absolute HOME and TMPDIR, which hold after
@@ -1732,9 +1802,11 @@ fn the_reference_names_every_option_variable_and_attribute() {
             "provable.homes",
             "provable.underHome",
             "provable.checkedBy",
-            "provable.requireConfined"
+            "provable.requireConfined",
+            "provable.recheckAfter"
         ]
     );
+    assert!(nix.contains("recheckAfter = declared.recheckAfter or false"));
     assert!(nix.contains("declared.homes or [ ]") && nix.contains("declared.underHome or {{ }}"));
 }
 

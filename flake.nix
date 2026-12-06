@@ -165,6 +165,8 @@
       provable.checkedBy = "provable";
       # Its checks run only where provable confines them itself: a pass means one thing.
       provable.requireConfined = true;
+      # Every run of its checks tries passes again behind itself.
+      provable.recheckAfter = true;
 
       provable.targets.main = {
         checks.aarch64-darwin = [

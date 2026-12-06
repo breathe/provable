@@ -1778,7 +1778,10 @@ around the command is now in it or declared:
 
 - **The channel is caught up by the gate.** Before it publishes, the gate takes what the
   channel's remote names when that is ahead of this checkout's ref.
-- **The wait and the recheck are the target's** (`wait`, `recheckAfter`).
+- **The wait and the recheck are the target's** (`wait`, `recheckAfter`). A flake can
+  ask for the recheck behind every run of its checks too (`provable.recheckAfter`), so
+  that passes are tried again as a matter of course and not when someone remembers the
+  flag; provable's own flake does.
 - **Where the commit lands is the target's** (`land`): once the channel names the commit,
   the gate pushes it to the branch, so the branch follows the channel and never leads it.
 - **What the machine knows of itself is in one file** (`provable/machine.json`), for every
