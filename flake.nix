@@ -291,6 +291,9 @@
                 ];
                 # The tests run as the check `tests`, which needs the Nix daemon a build has not.
                 doCheck = false;
+                # The Nix store's database is read with SQLite, linked as the shell links it.
+                nativeBuildInputs = [ pkgs.pkg-config ];
+                buildInputs = [ pkgs.sqlite ];
                 meta.mainProgram = "provable";
                 }
                 # On Linux a check is confined in namespaces made by bubblewrap, whose place
@@ -340,9 +343,12 @@
       devShells = forSystems (pkgs: {
         default = pkgs.mkShell (
           {
+          # The Nix store's database is read with SQLite, linked as the package links it.
+          buildInputs = [ pkgs.sqlite ];
           packages = [
             (rust pkgs)
             pkgs.cargo-nextest
+            pkgs.pkg-config
             # provable runs `nix`; its tests run it against real flakes.
             pkgs.nix
             # On macOS the shell points DEVELOPER_DIR at Nix's SDK, where the system's

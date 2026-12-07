@@ -3,7 +3,7 @@
 //! [`NixCli`] runs the `nix` command; tests supply their own.
 
 use provable_trust::{Acquired, Routes};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -560,6 +560,149 @@ pub trait Nix {
     /// commit when the input is taken (`provable.takes.<input>.also`); empty when it says
     /// none.
     fn take_also(&self, flake: &Path, input: &str) -> Result<Vec<String>, String>;
+    /// The newest registration in the store, and every path registered after `after`
+    /// (none when `after` is none), as the store itself numbers them.
+    fn registered(&self, _after: Option<u64>) -> Result<Registrations, String> {
+        Err("this Nix does not say what its store registered".into())
+    }
+}
+
+/// A path Nix's store registered, as the store's database has it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Registered {
+    /// Its row: the store numbers registrations in the order they are made.
+    pub id: u64,
+    pub path: String,
+    pub nar_size: u64,
+    /// Built on this machine (Nix's `ultimate`), not fetched or copied in.
+    pub built_here: bool,
+    /// The names of the keys whose signatures it carries (`cache.example-1` of
+    /// `cache.example-1:<signature>`).
+    pub signers: Vec<String>,
+}
+
+/// The store's newest registration, and the paths registered after the one asked about.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Registrations {
+    pub newest: u64,
+    pub after: Vec<Registered>,
+}
+
+/// The version of Nix's store database whose layout [`registered_in`] reads: the number
+/// in `<state>/db/schema`. Another is not read, and the step says so.
+pub const STORE_SCHEMA: &str = "10";
+
+/// What [`Registrations`] the store database under Nix's state folder `state` (usually
+/// `/nix/var/nix`) holds. The database is Nix's, readable by any user and read here
+/// without writing: one read, of a table its rows are added to in order. A store whose
+/// daemon is writing is waited for, up to two seconds.
+pub fn registered_in(state: &Path, after: Option<u64>) -> Result<Registrations, String> {
+    let schema = state.join("db/schema");
+    let version = std::fs::read_to_string(&schema).map_err(|e| format!("{}: {e}", schema.display()))?;
+    if version.trim() != STORE_SCHEMA {
+        return Err(format!(
+            "{} says version {}, and only version {STORE_SCHEMA} is read",
+            schema.display(),
+            version.trim()
+        ));
+    }
+    let file = state.join("db/db.sqlite");
+    let failed = |e: rusqlite::Error| format!("{}: {e}", file.display());
+    let mut db = rusqlite::Connection::open_with_flags(
+        &file,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .map_err(failed)?;
+    db.busy_timeout(std::time::Duration::from_secs(2)).map_err(failed)?;
+    // One read, so the newest and the rows after agree.
+    let read = db.transaction().map_err(failed)?;
+    let newest: Option<i64> = read
+        .query_row("SELECT max(id) FROM ValidPaths", [], |row| row.get(0))
+        .map_err(failed)?;
+    let newest = newest.unwrap_or(0) as u64;
+    let mut found = vec![];
+    if let Some(after) = after {
+        let mut rows = read
+            .prepare("SELECT id, path, narSize, ultimate, sigs FROM ValidPaths WHERE id > ?1 AND id <= ?2 ORDER BY id")
+            .map_err(failed)?;
+        let mapped = rows
+            .query_map([after as i64, newest as i64], |row| {
+                let sigs: Option<String> = row.get(4)?;
+                Ok(Registered {
+                    id: row.get::<_, i64>(0)? as u64,
+                    path: row.get(1)?,
+                    nar_size: row.get::<_, Option<i64>>(2)?.unwrap_or(0) as u64,
+                    built_here: row.get::<_, Option<i64>>(3)?.unwrap_or(0) != 0,
+                    signers: sigs
+                        .unwrap_or_default()
+                        .split_whitespace()
+                        .filter_map(|sig| sig.split_once(':').map(|(name, _)| name.to_owned()))
+                        .collect(),
+                })
+            })
+            .map_err(failed)?;
+        for registered in mapped {
+            found.push(registered.map_err(failed)?);
+        }
+    }
+    Ok(Registrations { newest, after: found })
+}
+
+/// What a phase added to the store, as a step record says it (`output.store`).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct Added {
+    pub paths: usize,
+    pub bytes: u64,
+    /// By where each came from: `built_here`, the name of the first key that signed it, or
+    /// `unsigned`.
+    pub from: BTreeMap<String, Count>,
+    /// The largest, at most [`ADDED_LARGEST`], largest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub largest: Vec<AddedPath>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct Count {
+    pub paths: usize,
+    pub bytes: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AddedPath {
+    pub path: String,
+    pub bytes: u64,
+    pub from: String,
+}
+
+/// How many of the largest paths a phase added are named.
+pub const ADDED_LARGEST: usize = 20;
+
+impl Added {
+    pub fn of(registered: &[Registered]) -> Added {
+        let mut added = Added::default();
+        let mut named = vec![];
+        for path in registered {
+            let from = match (path.built_here, path.signers.first()) {
+                (true, _) => "built_here".to_owned(),
+                (false, Some(signer)) => signer.clone(),
+                (false, None) => "unsigned".to_owned(),
+            };
+            added.paths += 1;
+            added.bytes += path.nar_size;
+            let count = added.from.entry(from.clone()).or_default();
+            count.paths += 1;
+            count.bytes += path.nar_size;
+            named.push(AddedPath {
+                path: path.path.clone(),
+                bytes: path.nar_size,
+                from,
+            });
+        }
+        named.sort_by(|a, b| b.bytes.cmp(&a.bytes).then(a.path.cmp(&b.path)));
+        named.truncate(ADDED_LARGEST);
+        added.largest = named;
+        added
+    }
 }
 
 /// Applied to a flake: what [`Outputs`] holds. A package is named with its derivation, which
@@ -741,6 +884,12 @@ fn run_locked(command: &mut Command, flake: &str) -> Result<String, String> {
 }
 
 impl Nix for NixCli {
+    fn registered(&self, after: Option<u64>) -> Result<Registrations, String> {
+        // Where Nix keeps its state, as Nix itself is told it.
+        let state = std::env::var_os("NIX_STATE_DIR").map_or_else(|| PathBuf::from("/nix/var/nix"), PathBuf::from);
+        registered_in(&state, after)
+    }
+
     fn take_also(&self, flake: &Path, input: &str) -> Result<Vec<String>, String> {
         let reference = self.resolve(flake)?.reference;
         let expression = format!(

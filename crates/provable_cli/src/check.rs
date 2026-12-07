@@ -90,6 +90,48 @@ pub struct Phase {
     pub seconds: f64,
 }
 
+/// What the Nix store gained while a step ran, phase by phase: an observation, read from
+/// the store's own numbering of what it registered, and no part of the step's key or its
+/// verdict. Nix fetched or built those paths for whoever asked while the phase ran: the
+/// step, or anything else on the machine then, which this cannot tell apart. A path the
+/// store had kept is not among them, so after a garbage collection the same step shows
+/// what that cost it.
+pub struct StoreWatch {
+    /// The newest registration read, or why the store could not be read.
+    last: Result<u64, String>,
+    said: serde_json::Map<String, serde_json::Value>,
+}
+
+impl StoreWatch {
+    pub fn start(nix: &dyn Nix) -> StoreWatch {
+        StoreWatch {
+            last: nix.registered(None).map(|read| read.newest),
+            said: Default::default(),
+        }
+    }
+
+    /// What the store gained since the last mark, as `phase`, written to `record` at once,
+    /// so that a step that ends early says what it got to.
+    pub fn mark(&mut self, nix: &dyn Nix, phase: &str, record: &mut StepRecord) {
+        if let Ok(after) = self.last {
+            match nix.registered(Some(after)) {
+                Ok(read) => {
+                    let added = crate::nix::Added::of(&read.after);
+                    self.said
+                        .insert(phase.into(), serde_json::to_value(added).expect("JSON"));
+                    self.last = Ok(read.newest);
+                }
+                Err(why) => self.last = Err(why),
+            }
+        }
+        let mut said = self.said.clone();
+        if let Err(why) = &self.last {
+            said.insert("unread".into(), why.clone().into());
+        }
+        record.output.insert("store".into(), serde_json::Value::Object(said));
+    }
+}
+
 impl Phases {
     /// Run `f`, recording how long it took as `phase`.
     pub fn time<T>(&mut self, phase: &'static str, f: impl FnOnce() -> T) -> T {
@@ -1192,7 +1234,11 @@ fn one(
 
     // The check will run. Its inputs are built first, since they may be a derivation's
     // output; their manifest is what explain compares now and what the pass will record.
-    if let Err(refused) = realise(nix, spec, phases) {
+    // What the store gains from here on is observed, phase by phase (`output.store`).
+    let mut gained = StoreWatch::start(nix);
+    let realised = realise(nix, spec, phases);
+    gained.mark(nix, "realise", &mut record);
+    if let Err(refused) = realised {
         return finish(
             record,
             State::Failed,
@@ -1448,8 +1494,11 @@ fn one(
             }
         }
     }
+    // Its shell and copies are made by now: what that fetched or built.
+    gained.mark(nix, "prepare", &mut record);
     let (process, supervised, quiet) =
         phases.time("command", || launch(spec, &prepared, &log_path, limits, interrupted));
+    gained.mark(nix, "command", &mut record);
     // The longest the command went without adding to its log: what a later run's silence
     // is compared with (docs/design.md, Sampling a run, the wake policy).
     if let Some(quiet) = quiet {

@@ -60,6 +60,10 @@ struct FakeNix {
     /// Every link made a root, and each path deleted, in order.
     links: RefCell<Vec<PathBuf>>,
     deleted: RefCell<Vec<String>>,
+    /// The store's registrations, and those it makes as it is asked: each time it is read,
+    /// the next of `registers` is registered first. None: the store cannot be read.
+    registrations: RefCell<Option<Vec<crate::nix::Registered>>>,
+    registers: RefCell<std::collections::VecDeque<Vec<crate::nix::Registered>>>,
 }
 
 impl FakeNix {
@@ -93,11 +97,29 @@ impl FakeNix {
             accessed: Default::default(),
             links: Default::default(),
             deleted: Default::default(),
+            registrations: RefCell::new(Some(vec![])),
+            registers: Default::default(),
         }
     }
 }
 
 impl Nix for FakeNix {
+    fn registered(&self, after: Option<u64>) -> Result<crate::nix::Registrations, String> {
+        let mut registrations = self.registrations.borrow_mut();
+        let Some(registrations) = registrations.as_mut() else {
+            return Err("the store's database could not be read".into());
+        };
+        if let Some(next) = self.registers.borrow_mut().pop_front() {
+            registrations.extend(next);
+        }
+        Ok(crate::nix::Registrations {
+            newest: registrations.last().map_or(0, |path| path.id),
+            after: match after {
+                Some(after) => registrations.iter().filter(|path| path.id > after).cloned().collect(),
+                None => vec![],
+            },
+        })
+    }
     fn take_also(&self, _: &Path, _: &str) -> Result<Vec<String>, String> {
         Ok(self.also.borrow().clone())
     }
@@ -1325,6 +1347,15 @@ fn real_nix_runs_a_check_in_its_shell_and_refuses_a_shell_hook() {
     );
     let answer = &first.outcomes[0].record;
     assert!(answer.processes[0].program.starts_with("/nix/store/"), "{answer:#?}");
+    // This machine's store was read for what each phase gained: its database is Nix's own.
+    let gained = &answer.output["store"];
+    assert!(
+        gained.get("unread").is_none()
+            && ["realise", "prepare", "command"]
+                .iter()
+                .all(|phase| gained[phase].is_object()),
+        "{gained}"
+    );
     assert!(answer.output["shell"].as_str().unwrap().starts_with("/nix/store/"));
     let hooked = first.outcomes[1].record.cause.as_ref().unwrap();
     assert_eq!(hooked.code, "shell_hook_refused", "{hooked:#?}");
@@ -5686,6 +5717,167 @@ const OUTSIDE: &str = if cfg!(target_os = "macos") {
 } else {
     "/tmp"
 };
+
+fn registered(id: u64, bytes: u64, built_here: bool, signers: &[&str]) -> crate::nix::Registered {
+    crate::nix::Registered {
+        id,
+        path: format!("/nix/store/{id:032}-p{id}"),
+        nar_size: bytes,
+        built_here,
+        signers: signers.iter().map(|s| s.to_string()).collect(),
+    }
+}
+
+/// What the store gained while a step ran is observed phase by phase, from the store's own
+/// numbering: what its inputs, its shell and its command had Nix fetch or build, by where
+/// each came from. The rule: what Nix did for a step after a garbage collection is
+/// evidence, not something a cut network hides.
+#[test]
+fn a_step_says_what_the_store_gained_while_it_ran() {
+    let store = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let src = store.path().join("src");
+    fs::create_dir(&src).unwrap();
+    fs::write(src.join("a.txt"), "one").unwrap();
+    let tool = acts(store.path(), "tool", &["say ran"]);
+    let nix = FakeNix::new(
+        store.path(),
+        vec![Spec {
+            realise: vec![],
+            ..spec("unit", &tool, &src)
+        }],
+    );
+    // Before anything, the store had registered one path; then its inputs were built here,
+    // its shell was fetched, and the command had two paths fetched or copied in.
+    *nix.registrations.borrow_mut() = Some(vec![registered(1, 9, true, &[])]);
+    nix.registers.borrow_mut().extend([
+        vec![],
+        vec![registered(2, 100, true, &[])],
+        vec![registered(3, 5000, false, &["cache.example-1", "other-1"])],
+        vec![
+            registered(4, 3, false, &["cache.example-1"]),
+            registered(5, 7, false, &[]),
+        ],
+    ]);
+    let options = Options {
+        flake: PathBuf::from("."),
+        state: state.path().into(),
+        only: vec![],
+        cache: no_cache(),
+        interrupted: Default::default(),
+        recheck: false,
+    };
+    let report = check(&nix, &options).unwrap();
+    assert_eq!(states(&report), [("unit".into(), State::Succeeded)], "{report:#?}");
+    let said = &report.outcomes[0].record.output["store"];
+    assert_eq!(
+        said["realise"],
+        serde_json::json!({"paths": 1, "bytes": 100, "from": {"built_here": {"paths": 1, "bytes": 100}},
+            "largest": [{"path": registered(2, 0, true, &[]).path, "bytes": 100, "from": "built_here"}]})
+    );
+    // A path is said to come from the first key that signed it.
+    assert_eq!(
+        said["prepare"]["from"],
+        serde_json::json!({"cache.example-1": {"paths": 1, "bytes": 5000}})
+    );
+    assert_eq!(
+        (&said["command"]["paths"], &said["command"]["bytes"]),
+        (&2.into(), &10.into())
+    );
+    assert_eq!(
+        said["command"]["from"]["unsigned"],
+        serde_json::json!({"paths": 1, "bytes": 7})
+    );
+    // Largest first.
+    assert_eq!(said["command"]["largest"][0]["bytes"], 7);
+    assert!(said.get("unread").is_none(), "{said}");
+
+    // Reused, the step runs nothing and fetches nothing, and reads no store.
+    let again = check(&nix, &options).unwrap();
+    assert_eq!(states(&again), [("unit".into(), State::Reused)]);
+    assert!(!again.outcomes[0].record.output.contains_key("store"));
+
+    // A store that cannot be read is said so, and the step is what it would have been.
+    *nix.registrations.borrow_mut() = None;
+    let other = acts(store.path(), "other", &["say ran"]);
+    *nix.specs.borrow_mut() = vec![Spec {
+        realise: vec![],
+        ..spec("unit", &other, &src)
+    }];
+    let unread = check(&nix, &options).unwrap();
+    assert_eq!(states(&unread), [("unit".into(), State::Succeeded)]);
+    assert_eq!(
+        unread.outcomes[0].record.output["store"],
+        serde_json::json!({"unread": "the store's database could not be read"})
+    );
+}
+
+/// The store's database is read as Nix lays it out: rows numbered in the order they are
+/// registered, whether each was built here, and the keys that signed it. Another layout is
+/// not read.
+#[test]
+fn the_stores_database_says_what_was_registered_after_a_point() {
+    let state = tempfile::tempdir().unwrap();
+    fs::create_dir(state.path().join("db")).unwrap();
+    fs::write(state.path().join("db/schema"), "10").unwrap();
+    let db = rusqlite::Connection::open(state.path().join("db/db.sqlite")).unwrap();
+    // The table as Nix 2 makes it (`src/libstore/schema.sql`).
+    db.execute_batch(
+        "CREATE TABLE ValidPaths (
+            id integer primary key autoincrement not null,
+            path text unique not null,
+            hash text not null,
+            registrationTime integer not null,
+            deriver text,
+            narSize integer,
+            ultimate integer,
+            sigs text,
+            ca text
+        );
+        INSERT INTO ValidPaths (path, hash, registrationTime, narSize, ultimate, sigs) VALUES
+            ('/nix/store/a', 'h', 1, 10, NULL, NULL),
+            ('/nix/store/b', 'h', 2, 20, 1, ''),
+            ('/nix/store/c', 'h', 3, NULL, 0, 'cache.example-1:AAAA other-1:BBBB');",
+    )
+    .unwrap();
+    drop(db);
+    let read = crate::nix::registered_in(state.path(), None).unwrap();
+    assert_eq!((read.newest, read.after.len()), (3, 0));
+    let read = crate::nix::registered_in(state.path(), Some(1)).unwrap();
+    assert_eq!(
+        read.after,
+        [
+            registered_at(2, "/nix/store/b", 20, true, &[]),
+            registered_at(3, "/nix/store/c", 0, false, &["cache.example-1", "other-1"])
+        ]
+    );
+    assert!(
+        crate::nix::registered_in(state.path(), Some(3))
+            .unwrap()
+            .after
+            .is_empty()
+    );
+
+    fs::write(state.path().join("db/schema"), "11").unwrap();
+    let refused = crate::nix::registered_in(state.path(), Some(0)).unwrap_err();
+    assert!(
+        refused.contains("says version 11, and only version 10 is read"),
+        "{refused}"
+    );
+
+    // A phase that added more than are named names the largest.
+    let many: Vec<crate::nix::Registered> = (1..=25).map(|id| registered(id, id * 10, true, &[])).collect();
+    let added = crate::nix::Added::of(&many);
+    assert_eq!((added.paths, added.largest.len()), (25, crate::nix::ADDED_LARGEST));
+    assert_eq!((added.largest[0].bytes, added.largest[19].bytes), (250, 60));
+}
+
+fn registered_at(id: u64, path: &str, bytes: u64, built_here: bool, signers: &[&str]) -> crate::nix::Registered {
+    crate::nix::Registered {
+        path: path.into(),
+        ..registered(id, bytes, built_here, signers)
+    }
+}
 
 /// A check whose network provable cut is started with Nix told to substitute, and no other
 /// check is told anything.

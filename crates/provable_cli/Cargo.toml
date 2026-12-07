@@ -32,6 +32,9 @@ rustix = { version = "1", features = ["fs", "process"] }
 # on PATH has a say in whether a signature holds.
 ml-dsa = { version = "0.1", default-features = false, features = ["alloc"] }
 sha2.workspace = true
+# Reads the Nix store's database. Linked against the system's SQLite (nixpkgs' `sqlite`,
+# found by pkg-config), as nixpkgs builds Rust: the package and the checks link the same.
+rusqlite = "0.43.0"
 
 [dev-dependencies]
 tempfile.workspace = true

@@ -900,6 +900,33 @@ in the records a commit's evidence is read from, that one was read.
   reads, run by its harness on each tool result, and how a session's findings are tied to
   a commit.
 
+### What the store gained while a step ran (built)
+
+A step's key is what is predicted: the same inputs give the same result. What Nix did to
+get those inputs is not. A path the store kept costs nothing; one a garbage collection
+removed is fetched again from a binary cache, or built, and that depends on the machine's
+history, its caches and its network, not on the commit. Hidden, it shows up only as a step
+that was slow, or failed where its network was cut (time-to-explain case 36). So it is
+observed, and recorded beside the prediction, as evidence of what the world did:
+
+- **Read from the store's own numbering.** Nix's database numbers what the store
+  registers, in order, and says of each path whether it was built here and which keys
+  signed it. A step reads the newest number before its inputs are realised and after each
+  phase, and records what came between (`output.store`: `realise`, `prepare`, `command`),
+  by where it came from, with the largest by name. Reading it takes a tenth of a second;
+  asking Nix for the whole store took over eight.
+- **Where it came from is checkable.** A fetched path carries the signature of the cache
+  that served it, and that key's name is what the record says; one built here says so.
+- **What it does not say.** Who asked. Anything else on the machine that added to the
+  store during the phase is counted too, so it is an upper bound on what the step cost,
+  and exact when nothing else ran. It is read without writing, from a layout Nix does not
+  promise: a store whose layout has another version number is not read, and the step
+  says so rather than guess.
+- **What it is for.** Knowing what garbage collection costs each check, and then
+  deciding what to keep. Not built: a check that keeps fetching the same paths after each
+  collection having them held by a root of its own, as its shell is, with a bound and a
+  time after which it is let go; and a summary over runs of what each check fetched.
+
 ### An observer of what a step's processes do (built; one observer exists, on macOS)
 
 Markers say what flowed. What was read and never printed needs something that watches the
