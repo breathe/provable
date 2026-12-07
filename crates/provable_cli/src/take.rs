@@ -289,6 +289,88 @@ pub fn takes(state: &Path, input: &str) -> Vec<TakeRecord> {
     records
 }
 
+/// Where one repository is with the newest commit of an input that any of those asked
+/// about has a take of, as its own records say.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Stands {
+    /// It took that commit: admitted through its own gate and pushed.
+    At(TakeRecord),
+    /// It tried that commit and found something about the two together; it does not try
+    /// again until its branch or the input's channel moves.
+    Held(TakeRecord),
+    /// It tried that commit and the take did not finish or could not be carried out; it
+    /// tries again.
+    Unsettled(TakeRecord),
+    /// It has no take of that commit; its newest take, when it has any, is of another.
+    Behind(Option<TakeRecord>),
+}
+
+/// The newest commit of `input` that a take in any of `folders` is of, and where each
+/// folder's repository is with it. Read from the folders' records alone: no remote is
+/// asked, so this is what was found out when each take ran. A repository whose lock was
+/// moved to the commit by hand has no take of it, and is said to be behind.
+pub fn taken(input: &str, folders: &[PathBuf]) -> (Option<String>, Vec<(PathBuf, Stands)>) {
+    let all: Vec<(PathBuf, Vec<TakeRecord>)> = folders
+        .iter()
+        .map(|folder| (folder.clone(), takes(&folder.join(".provable"), input)))
+        .collect();
+    let newest = all
+        .iter()
+        .flat_map(|(_, records)| records)
+        .max_by(|a, b| a.at.cmp(&b.at))
+        .map(|record| record.commit.clone());
+    let stands = all
+        .into_iter()
+        .map(|(folder, mut records)| {
+            let of_newest = records
+                .iter()
+                .rposition(|record| Some(&record.commit) == newest.as_ref());
+            let stands = match of_newest.map(|at| records.swap_remove(at)) {
+                None => Stands::Behind(records.pop()),
+                Some(record) if matches!(record.ended, TakeEnded::Admitted { .. }) => Stands::At(record),
+                Some(record) if record.ended.holds() => Stands::Held(record),
+                Some(record) => Stands::Unsettled(record),
+            };
+            (folder, stands)
+        })
+        .collect();
+    (newest, stands)
+}
+
+fn short(commit: &str) -> String {
+    commit.chars().take(12).collect()
+}
+
+/// One line for where a repository is, for a person.
+pub fn stands_said(folder: &Path, stands: &Stands) -> String {
+    let folder = folder.display();
+    match stands {
+        Stands::At(record) => format!("{folder}: at {}, admitted {}", short(&record.commit), record.at),
+        Stands::Held(record) => format!(
+            "{folder}: held at {}: {} was tried {} and ended {}: {}",
+            short(&record.from),
+            short(&record.commit),
+            record.at,
+            record.ended.name(),
+            record.said
+        ),
+        Stands::Unsettled(record) => format!(
+            "{folder}: not yet at {}: tried {} and ended {}, which is tried again: {}",
+            short(&record.commit),
+            record.at,
+            record.ended.name(),
+            record.said
+        ),
+        Stands::Behind(Some(record)) => format!(
+            "{folder}: no take of it; its newest is of {}, {} and ended {}",
+            short(&record.commit),
+            record.at,
+            record.ended.name()
+        ),
+        Stands::Behind(None) => format!("{folder}: no take recorded"),
+    }
+}
+
 /// Take what the channel of `options.input` admitted, when the branch's lock names
 /// something else: see the module. `update` moves the input in the lock file of the
 /// checkout it is given (Nix's part), and `admit` takes that checkout's commit through the
@@ -385,7 +467,6 @@ pub fn take(
         ],
     )?;
     let at = provable_steps::timestamp(SystemTime::now());
-    let short = |commit: &str| commit.chars().take(12).collect::<String>();
     let worked = (|| -> Result<(TakeEnded, String), String> {
         // What else the repository says moves with this input (`provable.takes`), read
         // from the branch as it is, before anything is changed.

@@ -1157,12 +1157,19 @@ taking repository's own gate:
 - **Who runs it.** A machine that gates the repository, from its one follower
   (`provable.take.<name>` in the home-manager module), after its followers and builders:
   on the interval, and at once when a gate elsewhere tells the machine to look.
+- **Where everyone is, read and not asked.** `provable taken INPUT DIR ...` reads the
+  takes of several repositories on one machine and says, for the newest commit any of
+  them has a take of, which is at it, which is held and at what, which will try again,
+  and which has no take of it. It asks no remote and reads no lock: it is what the
+  takes found, when they found it. Before it, the answer came from asking whoever kept
+  each repository, one at a time.
 - **Not built.** An input that publishes no channel (an upstream's branch): the read is
   then an observation with a time, as above. The input's own gate reading what the
   repositories that use it found, before it moves its channel: that would keep a commit
   that breaks a named repository from being offered at all, and would make every one of
-  those repositories' checks a condition of the input's own gate. One view over the
-  records of several repositories. The NixOS module has no such option yet.
+  those repositories' checks a condition of the input's own gate. The same view over
+  repositories on other machines, which needs their records shared. The NixOS module
+  has no such option yet.
 
 ### Explain from records
 

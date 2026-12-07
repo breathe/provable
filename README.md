@@ -21,7 +21,7 @@ Built today, on macOS and Linux:
   what a binary cache holds, running nothing; passes are shared between machines, signed;
   `evidence` reads the chain behind an admitted commit.
 - **Builds** (`provable build`): built, pushed to a binary cache, read back and locked.
-- **Channels and deployment** (`provable deploy`, `take`, `hint`, `service`): an admitted
+- **Channels and deployment** (`provable deploy`, `take`, `taken`, `hint`, `service`): an admitted
   commit is published for machines to follow, a deployment is run until it is proven,
   and a repository takes what an input's gate admitted through its own gate.
 - **Looking at a run** (`provable sample`, `mark`): what a step is doing now, and whether

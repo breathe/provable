@@ -127,6 +127,7 @@ const USAGE: &str = "usage: provable check [--flake DIR] [--state DIR] [--cache 
        provable build [--flake DIR] [--state DIR] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [ENTRY ...]
        provable gate [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--rev COMMIT] [--no-channel] [--taking] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--wait SECONDS] [--hint HOST:PORT ...] TARGET
        provable take [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--branch BRANCH] [--remote REMOTE] [--channel TARGET] [--signed-by KEY ...] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--wait SECONDS] [--hint HOST:PORT ...] INPUT TARGET
+       provable taken INPUT [DIR ...]
        provable admit [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--cache-budget SIZE] [--cache-slot-limit SIZE] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--wait SECONDS] [--hint HOST:PORT ...] [--then-recheck] TARGET
        provable evidence [--flake DIR] [--state DIR] [--rev COMMIT] [--shared] [--lean FILE] TARGET
        provable sample [--flake DIR] [--state DIR] [--deployment NAME] [--run RUN] [--kind KIND] [--after N] [--lines N] [--wait SECONDS] CHECK
@@ -236,6 +237,11 @@ enum Request {
         state: PathBuf,
         check: String,
         run: Option<String>,
+    },
+    /// Where each of some repositories is with the newest commit of an input any took.
+    Taken {
+        input: String,
+        folders: Vec<PathBuf>,
     },
     /// Tell machines to look.
     HintSend(Vec<String>),
@@ -796,6 +802,24 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
                 }
             };
             return Ok(Request::Service(ServiceAsked { request, holding }));
+        }
+        Some(c) if c == "taken" => {
+            let wrong = |what: &str| format!("provable taken: {what}\n{USAGE}");
+            let mut words = vec![];
+            for arg in args {
+                match arg.as_str() {
+                    "-h" | "--help" => return Err(USAGE.into()),
+                    other if other.starts_with('-') => return Err(wrong(&format!("unexpected {other:?}"))),
+                    _ => words.push(arg),
+                }
+            }
+            let mut words = words.into_iter();
+            let input = words.next().ok_or_else(|| wrong("it needs a flake input"))?;
+            let mut folders: Vec<PathBuf> = words.map(PathBuf::from).collect();
+            if folders.is_empty() {
+                folders.push(PathBuf::from("."));
+            }
+            return Ok(Request::Taken { input, folders });
         }
         Some(c) if c == "sample" => {
             let wrong = |what: &str| format!("provable sample: {what}\n{USAGE}");
@@ -1826,6 +1850,21 @@ fn main() -> ExitCode {
     };
     match request {
         Request::Deploy(request) => deploy_main(request),
+        Request::Taken { input, folders } => {
+            use provable_cli::take::Stands;
+            let (newest, stands) = provable_cli::take::taken(&input, &folders);
+            match &newest {
+                Some(commit) => println!("provable taken: the newest commit of {input} a take here is of is {commit}"),
+                None => println!("provable taken: no take of {input} is recorded here"),
+            }
+            for (folder, stands) in &stands {
+                println!("  {}", provable_cli::take::stands_said(folder, stands));
+            }
+            match stands.iter().all(|(_, stands)| matches!(stands, Stands::At(_))) {
+                true => ExitCode::SUCCESS,
+                false => ExitCode::from(1),
+            }
+        }
         Request::SampleReport { state, check, run } => {
             match provable_cli::sample::report(&state, &check, run.as_deref()) {
                 Ok(found) => {

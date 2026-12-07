@@ -318,6 +318,21 @@ tried and did not end admitted and pushed, now or before (held); 2 when it could
 started (the branch, the lock or the channel could not be read, or the channel's commit is
 not signed by a named key).
 
+### `provable taken INPUT [DIR ...]`
+
+Says where each repository in `DIR ...` (the current folder, with none) is with the flake
+input `INPUT`, from the records of takes in each one's `.provable/takes/INPUT/`. It reads
+those records and nothing else: no remote is asked and no lock file is read, so it says
+what each take found when it ran.
+
+The first line names the newest commit of the input that a take in any of the folders is
+of. Then one line for each folder, by the newest record it has of that commit: `at` it
+(admitted and pushed), `held` (it ended in a finding, with the ending and what the record
+said), `not yet at` it (the take was cut short or could not be carried out, and is tried
+again), or with no take of it (and what its newest take is of, when it has one). A
+repository whose lock was moved to the commit by hand has no take of it. Exit status: 0
+when every folder is at the commit, 1 otherwise.
+
 ### `provable evidence [--flake DIR] [--state DIR] [--rev COMMIT] [--shared] [--lean FILE] TARGET`
 
 Reads together the records behind a commit of a target, as they are now, and says whether

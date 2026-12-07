@@ -17078,6 +17078,50 @@ fn a_repository_takes_what_an_inputs_gate_admitted_through_its_own_gate() {
     assert!(!old("provable.take.v1", "error", "").ended.holds());
     assert!(!old("provable.take.v2", "not_pushed", r#","made":"m""#).ended.holds());
 
+    // Where several repositories are with the newest commit any of them has a take of is
+    // read from their records alone. Four repositories: one took it, one is held by its
+    // checks, one was interrupted after an earlier refusal of the same commit (the newest
+    // record of the commit decides), and one only has a take of the commit before.
+    let folders = tempfile::tempdir().unwrap();
+    let wrote = |folder: &str, at: &str, commit: &str, ended: &str, rest: &str| {
+        let record = format!(
+            r#"{{"schema":"provable.take.v3","input":"dep","commit":"{commit}","channel_commit":"d","from":"a","branch":"main","branch_at":"b","at":"{at}","said":"s","ended":"{ended}"{rest}}}"#
+        );
+        let takes = folders.path().join(folder).join(".provable/takes/dep");
+        fs::create_dir_all(&takes).unwrap();
+        fs::write(takes.join(format!("{at}-{commit}.json")), record).unwrap();
+    };
+    wrote("took", "t1", "old", "admitted", r#","made":"m""#);
+    wrote("took", "t3", "new", "admitted", r#","made":"m""#);
+    wrote("held", "t2", "new", "checks_failed", r#","made":"m","failed":["unit"]"#);
+    wrote("again", "t2", "new", "gate_refused", r#","made":"m""#);
+    wrote("again", "t4", "new", "interrupted", r#","made":"m""#);
+    wrote("behind", "t1", "old", "admitted", r#","made":"m""#);
+    fs::create_dir(folders.path().join("none")).unwrap();
+    let asked: Vec<PathBuf> = ["took", "held", "again", "behind", "none"]
+        .iter()
+        .map(|folder| folders.path().join(folder))
+        .collect();
+    use crate::take::Stands;
+    let (newest, stands) = crate::take::taken("dep", &asked);
+    assert_eq!(newest.as_deref(), Some("new"));
+    let stands: Vec<Stands> = stands.into_iter().map(|(_, stands)| stands).collect();
+    assert!(
+        matches!(&stands[..], [
+            Stands::At(took),
+            Stands::Held(held),
+            Stands::Unsettled(again),
+            Stands::Behind(Some(behind)),
+            Stands::Behind(None),
+        ] if took.at == "t3" && held.ended.name() == "checks_failed" && again.at == "t4" && behind.commit == "old"),
+        "{stands:?}"
+    );
+    let said = crate::take::stands_said(Path::new("held"), &stands[1]);
+    assert_eq!(said, "held: held at a: new was tried t2 and ended checks_failed: s");
+    // With no take anywhere there is no newest commit, and nobody is at it.
+    let (newest, stands) = crate::take::taken("other", &asked);
+    assert!(newest.is_none() && stands.iter().all(|(_, stands)| stands == &Stands::Behind(None)));
+
     // A channel commit no named key signed is not taken.
     let pinned = TakeOptions {
         signed_by: vec!["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJ7d0u0xq0s9l9W1l3yqg1mJ8p0m0l3c9v6Yk5Xw2s4a".into()],
