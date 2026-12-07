@@ -14453,6 +14453,10 @@ fn a_run_says_what_the_machines_observer_saw_of_each_step() {
             r#"append $4 {"kind":"open","at_ms":$NOW_MS,"pid":4242,"path":"/etc/hosts","mode":"r"}"#,
             r#"append $4 {"kind":"open","at_ms":$NOW_MS,"pid":4242,"path":"/dev/null","mode":"w"}"#,
             r#"append $4 {"kind":"open","at_ms":$NOW_MS,"pid":4242,"path":"/home/someone/.netrc","mode":"r","ok":false}"#,
+            // One the system started for the step, whose program is in a folder of the
+            // run's: the observer was told those folders ($5 is `--under`, $6 the first).
+            r#"append $4 {"kind":"fork","at_ms":$NOW_MS,"pid":777,"ppid":1,"adopted":"program $5 $6"}"#,
+            r#"append $4 {"kind":"open","at_ms":$NOW_MS,"pid":777,"path":"/etc/services","mode":"r"}"#,
             "sleep 1.6",
             r#"append $4 {"kind":"lost","at_ms":$NOW_MS}"#,
             "await-input",
@@ -14480,7 +14484,9 @@ fn a_run_says_what_the_machines_observer_saw_of_each_step() {
         "{why}"
     );
     let seen = observed("unit");
-    assert_eq!((seen.processes, seen.opens), (1, 3), "{seen:?}");
+    // The process this one started, and the one the system started that the observer
+    // followed for where its program is: both are the step's.
+    assert_eq!((seen.processes, seen.opens, seen.adopted), (2, 4, 1), "{seen:?}");
     assert_eq!(seen.covers, ["fork", "open"]);
     // The path it was proven to report whole is longer than any the step opened.
     assert!(seen.proven_path_bytes > 240 && seen.longer == 0, "{seen:?}");
@@ -14489,9 +14495,16 @@ fn a_run_says_what_the_machines_observer_saw_of_each_step() {
         seen.paths,
         [
             ("/etc/hosts".to_owned(), "r".to_owned()),
+            ("/etc/services".to_owned(), "r".to_owned()),
             ("/home/someone/.netrc".to_owned(), "-".to_owned())
         ],
         "{seen:?}"
+    );
+    // The observer was given the run's own scratch folder to follow programs under.
+    let told = fs::read_to_string(ran.run_dir.join("observed.jsonl")).unwrap();
+    assert!(
+        told.contains(r#""adopted":"program --under "#) && told.contains(&format!("provable-{}", ran.run)),
+        "{told}"
     );
     assert_eq!(seen.outside["/etc/hosts"], 1);
     // What came after its end was waited for, and was not its own.

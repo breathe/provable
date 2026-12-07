@@ -947,11 +947,21 @@ None of that is provable's. So provable asks, and something else answers.
   in any of them would change what the step does; a library looks for a configuration
   under `/usr/local`; tools look for files in the home folder that the confinement hides,
   and are refused; and each reads the system's locale files. None of those is in a key.
-- **What an observer misses, and cannot say.** It follows the processes that descend from
-  the run. A process that the system's service manager starts for a step (an application
-  a test asks to be opened, a service reached by name) descends from that manager and is
-  not followed: what it opens is no part of what the step is said to have opened, and the
-  step record does not say so. A step that works that way is observed in part only.
+- **A process the system starts for a step.** An observer follows the processes that
+  descend from the run. An application a test asks to be opened, or a service reached by
+  name, is started by the system's service manager and descends from that. Nothing the
+  system records ties such a process to whoever asked for it. What does identify it is
+  where its program is: a step makes the program it has opened, in a folder of the run's.
+  So the observer is told the run's own folders (its scratch and the cache), and one that
+  can follows a program there that the system starts, and the services the system holds
+  that program responsible for, and says of each why it is followed. Such a process is
+  the step's whose command was running: one command runs at a time. A step says how many
+  of its processes were followed that way, and the observer says which ways of following
+  it has, so that a step observed by descent alone is not read as one that had no such
+  process. Still missed, and no record says so: a program that ended before the observer
+  read its start; a script the system starts, which is its interpreter and in no folder
+  of the run's; and the services of a process that is not an application, which the
+  system holds a whole terminal session responsible for.
 - **How much it could not place.** In that run about one open in five was `unresolved`:
   mostly a file opened by a name relative to a folder that was gone before the observer
   could look, and what is left of a path after a relative link. They are counted and not
@@ -991,9 +1001,8 @@ None of that is provable's. So provable asks, and something else answers.
   and a key may be watched many times. A run of a pass again is already shared signed
   between machines and read by `provable evidence`, which then says for each pass what
   the newest watched run of it saw, and how many passes have none.
-- **Not built.** On Linux nothing exists yet: a second program to the same lines. A way
-  for a step to say that some of its work was done by processes the observer did not
-  follow. On provable's side: the store narrowed to the closure a check's key names, a
+- **Not built.** On Linux nothing exists yet: a second program to the same lines. On
+  provable's side: the store narrowed to the closure a check's key names, a
   target that asks for what was observed (nothing is refused for it), a recheck that asks
   for an observer by itself, and the machine-wide lock that one trace buffer calls for.
 - **A step with no process seen was not observed.** Provable starts a step's command, so

@@ -7,9 +7,12 @@
 //! the run and reads what it writes. Provable names no such program; this is all it asks
 //! of one:
 //!
-//! - It is started as `PROGRAM --root PID --out FILE`, with a pipe on its standard input.
-//!   `PID` is the provable that runs the checks. It follows that process and every process
-//!   descended from it from the moment it is ready. Once it is, provable opens a file with
+//! - It is started as `PROGRAM --root PID --out FILE --under DIR …`, with a pipe on its
+//!   standard input. `PID` is the provable that runs the checks. It follows that process
+//!   and every process descended from it from the moment it is ready. Each `DIR` is a
+//!   folder of the run's own: one that can also follows a program there that the system
+//!   starts, which descends from nothing of the run's, and writes its `fork` with
+//!   `"adopted"` saying why. Once it is, provable opens a file with
 //!   a long path beside `FILE` and looks for that open with the path whole: a kernel's
 //!   trace may cut a long path short, and an observer that cannot be shown to report one
 //!   whole observes nothing for the run. The pipe is its lease: when it closes, because
@@ -79,11 +82,18 @@ pub(crate) enum Line {
         /// The kinds of event it writes: what it does not cover it does not see.
         #[serde(default)]
         covers: Vec<String>,
+        /// Which processes it follows: `descendants`, and what else it said.
+        #[serde(default)]
+        follows: Vec<String>,
     },
     Fork {
         at_ms: i64,
         pid: i64,
         ppid: i64,
+        /// Why it follows a process that does not descend from the run, when it does: the
+        /// system started it, and its program is in a folder of the run's.
+        #[serde(default)]
+        adopted: Option<String>,
     },
     Exec {},
     Exit {},
@@ -131,6 +141,13 @@ pub struct Observed {
     pub observer: String,
     pub version: String,
     pub covers: Vec<String>,
+    /// Which processes the observer said it follows (`descendants`, and for one given the
+    /// run's folders, the programs under them that the system starts), and how many of
+    /// the step's processes it followed for that and not by descent.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub follows: Vec<String>,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub adopted: usize,
     /// The length of the path the observer reported whole when the run proved it, before
     /// any step, and how many of the step's opens were of a longer path: those were not
     /// proven to be whole.
@@ -225,6 +242,7 @@ pub struct Observer {
     pub name: String,
     pub version: String,
     pub covers: Vec<String>,
+    pub follows: Vec<String>,
     /// The length of the path it reported whole before any step.
     pub proven_path_bytes: usize,
     /// How long it took to say it was ready: a part of the run with a measured length.
@@ -235,7 +253,12 @@ impl Observer {
     /// Start `program` to watch this process's descendants, writing to
     /// `<run_dir>/observed.jsonl`, and wait for it to say it is ready. The error is why the
     /// run is not observed; the run goes on without.
-    pub fn start(program: &Path, run_dir: &Path) -> Result<Observer, String> {
+    ///
+    /// `under` are the run's own folders, where its steps make the programs they run: the
+    /// observer is given each that exists (`--under DIR`), and one that can follows a
+    /// program there that the system starts for a step, which descends from nothing of
+    /// the run's.
+    pub fn start(program: &Path, run_dir: &Path, under: &[PathBuf]) -> Result<Observer, String> {
         // The folder as the kernel names it: what the observer reports of a file in it is
         // compared with this.
         let run_dir = fs::canonicalize(run_dir).map_err(|error| format!("{}: {error}", run_dir.display()))?;
@@ -247,6 +270,12 @@ impl Observer {
             .arg(std::process::id().to_string())
             .arg("--out")
             .arg(&out)
+            .args(
+                under
+                    .iter()
+                    .filter_map(|folder| fs::canonicalize(folder).ok())
+                    .flat_map(|folder| ["--under".into(), folder.into_os_string()]),
+            )
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -279,6 +308,7 @@ impl Observer {
                 version,
                 ready: true,
                 covers,
+                follows,
                 ..
             }) => match proven(&out) {
                 Ok(proven_path_bytes) => Ok(Observer {
@@ -289,6 +319,7 @@ impl Observer {
                     name,
                     version,
                     covers,
+                    follows,
                     proven_path_bytes,
                     ready_seconds: began.elapsed().as_secs_f64(),
                 }),
@@ -378,6 +409,7 @@ impl Observer {
         observed.observer = self.name.clone();
         observed.version = self.version.clone();
         observed.covers = self.covers.clone();
+        observed.follows = self.follows.clone();
         observed.behind = behind;
         Ok(observed)
     }
@@ -563,10 +595,21 @@ pub(crate) fn attribute(
             continue;
         };
         match line {
-            Line::Fork { at_ms, pid, ppid } => {
+            Line::Fork {
+                at_ms,
+                pid,
+                ppid,
+                adopted,
+            } => {
                 let within = (started_ms..=ended_ms).contains(at_ms);
                 if (*ppid == root && within) || processes.contains(ppid) {
                     processes.insert(*pid);
+                } else if adopted.is_some() && within {
+                    // One the system started, which the observer follows because its
+                    // program is in a folder of the run's: the step's, since one step's
+                    // command runs at a time.
+                    processes.insert(*pid);
+                    observed.adopted += 1;
                 }
             }
             Line::Open {
@@ -776,7 +819,12 @@ not a line
             ]
         };
         let line = prop_oneof![
-            (0i64..100, pid(), pid()).prop_map(|(at_ms, pid, ppid)| Ok(Line::Fork { at_ms, pid, ppid })),
+            (0i64..100, pid(), pid(), any::<bool>()).prop_map(|(at_ms, pid, ppid, adopted)| Ok(Line::Fork {
+                at_ms,
+                pid,
+                ppid,
+                adopted: adopted.then(|| "program under /own".to_owned())
+            })),
             (0i64..100, pid(), path(), "[rwx]{0,2}", any::<bool>(), any::<bool>()).prop_map(
                 |(at_ms, pid, path, mode, ok, resolved)| Ok(Line::Open {
                     at_ms,

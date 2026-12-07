@@ -633,8 +633,14 @@ fn check_begun(
     // to the run's end. One that cannot watch does not stop the run; each step says why
     // it was not observed.
     let observing = observer.map(|program| {
-        let started =
-            crate::observe::Observer::start(program, &run_dir).map_err(|why| format!("{}: {why}", program.display()));
+        let started = crate::observe::Observer::start(program, &run_dir, &{
+            // The folders the run's steps make programs in: the run's scratch, and the
+            // cache with their build folders and outputs.
+            let scratch = scratch::temporary().join(format!("{}{run}", scratch::RUN_PREFIX));
+            let _ = fs::create_dir_all(&scratch);
+            [scratch, options.cache.root.clone()]
+        })
+        .map_err(|why| format!("{}: {why}", program.display()));
         match &started {
             Ok(observer) => eprintln!(
                 "provable check: observed by {} {} (ready in {:.1}s)",
