@@ -108,6 +108,25 @@ let
       inherit (cfg) routes;
       provable = cfg.package;
     };
+  # Each repository this machine keeps at the newest admitted commit of an input (`taker.nix`).
+  takeProgram =
+    name: take:
+    import ./taker.nix { inherit pkgs lib; } {
+      inherit name;
+      inherit (take)
+        flake
+        input
+        target
+        channel
+        branch
+        remote
+        signedBy
+        binaryCache
+        wait
+        ;
+      inherit (cfg) routes;
+      provable = cfg.package;
+    };
   # The agents shown under their own names where home-manager would show them as "sh".
   ownAgents = cfg.namedAgents && !named;
   namedAgents = import ./named_agents.nix { inherit pkgs lib; } {
@@ -130,6 +149,7 @@ let
     builders = lib.mapAttrsToList (
       name: _: "${home}/.nix-profile/bin/provable-build-${name}"
     ) cfg.build;
+    takers = lib.mapAttrsToList (name: _: "${home}/.nix-profile/bin/provable-take-${name}") cfg.take;
     programs = lib.mapAttrsToList (name: _: {
       inherit name;
       program = "${home}/.nix-profile/bin/provable-follow-${name}";
@@ -207,15 +227,17 @@ in
       description = "Where this machine listens to be told to look (`HOST:PORT`, an address of its own that only machines it trusts to make it look can reach, such as a private network's): a gate elsewhere that asks for a build or moves a channel says so (`provable gate --hint`), and the machine's one follower runs at once and not at its next interval. A hint carries nothing and decides nothing. `null`: the interval alone.";
     };
     build = import ./build_options.nix { inherit lib; };
+    take = import ./take_options.nix { inherit lib; };
   };
 
-  config = lib.mkIf (cfg.follow != { } || cfg.build != { } || cfg.deployments != { }) {
+  config = lib.mkIf (cfg.follow != { } || cfg.build != { } || cfg.take != { } || cfg.deployments != { }) {
     assertions = [ (own.clash cfg.follow cfg.deployments) ];
     home.packages = [
       all
     ]
     ++ lib.mapAttrsToList program cfg.follow
     ++ lib.mapAttrsToList buildProgram cfg.build
+    ++ lib.mapAttrsToList takeProgram cfg.take
     ++ lib.mapAttrsToList deployProgram deployments;
 
     # The agents run the programs through the profile, so their property lists do not change
@@ -247,6 +269,7 @@ in
           StartInterval = lib.foldl' lib.min 86400 (
             lib.mapAttrsToList (_: follow: follow.interval) cfg.follow
             ++ lib.mapAttrsToList (_: build: build.interval) cfg.build
+            ++ lib.mapAttrsToList (_: take: take.interval) cfg.take
           );
           RunAtLoad = true;
           ProcessType = "Background";

@@ -1044,7 +1044,9 @@ network. And reads, on either system.
 
 ### The lock file and inputs that move
 
-provable never writes a project's `flake.lock`. It evaluates with `--no-update-lock-file`,
+A check, a build and a gate never write a project's `flake.lock`; one command does, in a
+checkout of its own, to make a commit that is then gated (`provable take`, below).
+provable evaluates with `--no-update-lock-file`,
 so a missing lock, or one that does not lock every input, fails with a message that says
 to run `nix flake lock`, rather than being locked by whoever ran the check. A check run
 does not change the source it checks. Only that flag: probed with Nix 2.35, adding
@@ -1069,6 +1071,59 @@ time T":
 
 Reading again on a schedule is the read run periodically: an unmoved head costs one
 request and reused passes.
+
+### A repository takes what an input's gate admitted (built for an input that publishes a channel)
+
+The first of those two, for the inputs where "the newest revision worth having" has an
+answer already: a repository whose own gate publishes a channel. Its channel says which
+commit it admitted. A repository that uses it through a flake input was at that commit
+only when someone moved the lock, and learnt that a newer one breaks it only then, days
+later, from whoever happened to try.
+
+`provable take INPUT TARGET` moves the lock as soon as the channel moves, and through the
+taking repository's own gate:
+
+1. It asks the input's source what its channel names, reads that commit into a
+   repository of its own, checks its signature against the keys it was given, and reads
+   the admitted commit from the channel's record.
+2. When the branch's lock names something else, it checks the branch out as its remote
+   has it, in a checkout of its own, moves the input there, and commits the lock file:
+   one commit, one file.
+3. That commit is admitted as `provable admit` admits one: the target's checks, its
+   builds, its gate, its channel.
+4. Admitted, the commit is pushed to the branch, never forced. Refused, nothing is
+   pushed.
+
+- **Both outcomes are records.** `takes/<input>/` holds one for every take: the commit
+  the input's gate admitted, the commit the lock named before, the branch and where it
+  was, the commit that was made, how it ended, and for a refusal the run and the checks
+  that did not pass. So "this commit of the input breaks that repository, at this check"
+  is written down minutes after the input's gate admitted it, by the repository it
+  breaks, with the run to read.
+- **A refusal holds until something moves.** The same commit of the input on the same
+  commit of the branch would end the same way, so it is not tried again. It is tried
+  when the channel names another commit, or the branch moves: someone made it pass, or
+  the input was fixed.
+- **Only what was admitted.** The lock is moved by Nix to what the input's source names,
+  and that must be the commit the channel admitted (or the channel's own commit, for an
+  input locked to the channel). A source whose branch is ahead of its channel is not
+  taken: the take ends there and says so.
+- **Nobody's work is touched.** The checkout a person or an agent works in is asked for
+  its remote and its objects, and is never written to. The branch moves on the remote,
+  so a checkout with commits that are not pushed has to be brought onto it, as after
+  anyone else's push; a lock move conflicts only with another change to the lock file.
+- **What it costs.** Checks are keyed by what they read. A repository that keeps provable
+  out of what its checks run with reuses every pass, and a take is an evaluation and a
+  gate. One that builds against the input runs what depends on it.
+- **Who runs it.** A machine that gates the repository, from its one follower
+  (`provable.take.<name>` in the home-manager module), after its followers and builders:
+  on the interval, and at once when a gate elsewhere tells the machine to look.
+- **Not built.** An input that publishes no channel (an upstream's branch): the read is
+  then an observation with a time, as above. The input's own gate reading what the
+  repositories that use it found, before it moves its channel: that would keep a commit
+  that breaks a named repository from being offered at all, and would make every one of
+  those repositories' checks a condition of the input's own gate. One view over the
+  records of several repositories. The NixOS module has no such option yet.
 
 ### Explain from records
 
@@ -2468,6 +2523,7 @@ it is itself recorded.
 |---|---|---|
 | Evidence | step records, verdicts | Kept. A verdict that a lock or a pin depends on is never removed. Optional pruning by age. |
 | Logs | `logs/*.log` | Kept for N days or within a size budget. |
+| A take's checkout and the channel it read | `<state>/take/<input>.checkout`, `<state>/take/<input>.git` | `provable take`'s: one checkout for each input, made for a take and removed when it ends, however it ends; the next take removes one that a killed take left. The repository holds the input's channel commits only, which are small. The checkout's checks use build folders of their own in the cache, which the cache's budget bounds as it does any checkout's. |
 | An observer's events | `runs/<run>/observed.jsonl` | The run's, for the run: each step records its part, and the file is removed when the run ends if it is over 1 MiB. |
 | A builder's checkout | `~/.local/state/provable-build/<name>.checkout` | One for each repository a machine builds for, made for a build and removed when it ends; the build's records beside it are evidence, and what it built is the binary cache's and Nix's to keep. |
 | Scratch | a check's scratch folder | Removed on a pass, with its run's folder. On a failure, kept until that check's next step, or 7 days when it never runs again: one per check. `provable run` keeps one per check the same way. |

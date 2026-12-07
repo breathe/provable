@@ -1,0 +1,384 @@
+//! `provable take`: a repository takes the newest commit of an input that its publisher's
+//! gate admitted, through its own gate.
+//!
+//! A repository that uses another through a flake input is behind it until someone moves
+//! the lock, and nobody learns that a newer commit breaks it until someone does. This
+//! does it as soon as the publisher's channel moves: it asks the channel what it admitted,
+//! and when the lock names something else, it moves the lock on a commit of its own, in a
+//! checkout of its own, and takes that commit through the repository's own target as
+//! `provable admit` does. Admitted, the commit is pushed to the branch, and the repository
+//! is at the newest proved commit of its input with its own evidence that it works there.
+//! Refused, nothing is pushed, and the record says which commit of the input this
+//! repository does not pass with, and at what.
+//!
+//! Either way a record is written (`takes/<input>/<at>-<commit>.json`), so that the
+//! question "which of the repositories that use it is at this commit, and which is held,
+//! and why" has an answer that was written down when it was found out. A commit that was
+//! refused is not tried again until the channel names another, or the repository's branch
+//! moves: one of the two has to change for the answer to.
+//!
+//! The checkout a person works in is never written to. The work is done in a checkout of
+//! this command's, made for the run and removed after it.
+
+use crate::admit::Ended;
+use crate::nix::Nix;
+use provable_records::{DirectoryStore, Name, Schema, Store};
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+
+pub struct TakeOptions {
+    /// A checkout of the repository that takes: asked for its remote and its objects, and
+    /// never written to.
+    pub flake: PathBuf,
+    pub state: PathBuf,
+    /// The flake input to move.
+    pub input: String,
+    /// The branch the lock is moved on, and the remote it is on.
+    pub branch: String,
+    pub remote: String,
+    /// The publisher's target, whose channel says what it admitted.
+    pub channel: String,
+    /// SSH public keys, one of which must have signed the channel's commit for it to be
+    /// taken; none: any commit the ref names is.
+    pub signed_by: Vec<String>,
+}
+
+/// What became of the commit made for a take, as whoever admits says it.
+pub struct Taken {
+    pub ended: Ended,
+    /// The run of the checks, and the checks that did not pass.
+    pub run: Option<String>,
+    pub failed: Vec<String>,
+}
+
+/// One take, as it ended: `takes/<input>/<at>-<commit>.json`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TakeRecord {
+    pub input: String,
+    /// The commit the publisher's gate admitted, the commit of its channel that says so,
+    /// and the commit the lock named before.
+    pub commit: String,
+    pub channel_commit: String,
+    pub from: String,
+    /// The branch, the commit it was at, and the commit made on it that moves the lock.
+    pub branch: String,
+    pub branch_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub made: Option<String>,
+    pub at: String,
+    /// `admitted`, or where it stopped: `lock` (the input does not fetch the admitted
+    /// commit), `checks`, `builds`, `refused` (by the gate), `not_pushed`, `error`.
+    pub ended: String,
+    /// In words, for whoever reads it.
+    pub said: String,
+    /// The run of this repository's checks, and those that did not pass.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub failed: Vec<String>,
+}
+
+impl Schema for TakeRecord {
+    const SCHEMA: &'static str = "provable.take.v1";
+}
+
+/// How a take ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Took {
+    /// The publisher has no channel for the target yet.
+    NoChannel { url: String, reference: String },
+    /// The lock names what the channel admitted.
+    Current { commit: String },
+    /// This commit was tried from this commit of the branch before, and did not get
+    /// through: nothing has changed that could change that.
+    Held(TakeRecord),
+    /// Tried now: admitted and pushed, or not, as the record says.
+    Tried(TakeRecord),
+}
+
+fn git(dir: &Path, arguments: &[&str]) -> Result<String, String> {
+    let output = std::process::Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(arguments)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .map_err(|e| format!("git {}: {e}", arguments.join(" ")))?;
+    if !output.status.success() {
+        return Err(format!(
+            "git {} in {} ended with {}: {}",
+            arguments.join(" "),
+            dir.display(),
+            output.status,
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+}
+
+/// The Git source the lock file names for `input`, and the commit it is locked to.
+fn locked(lock: &str, input: &str) -> Result<(String, String), String> {
+    let lock: serde_json::Value = serde_json::from_str(lock).map_err(|e| format!("flake.lock: {e}"))?;
+    let key = lock["nodes"]["root"]["inputs"][input]
+        .as_str()
+        .ok_or(format!("flake.lock has no input {input:?}"))?;
+    let node = &lock["nodes"][key]["locked"];
+    match (node["type"].as_str(), node["url"].as_str(), node["rev"].as_str()) {
+        (Some("git"), Some(url), Some(rev)) => Ok((url.to_owned(), rev.to_owned())),
+        _ => Err(format!(
+            "flake.lock does not lock the input {input:?} to a commit of a Git source (git+ssh or git+https), so its \
+             channel cannot be asked"
+        )),
+    }
+}
+
+/// The records of takes of `commit` for `input`, oldest first.
+fn tried(store: &dyn Store, input: &str, commit: &str) -> Vec<TakeRecord> {
+    let Ok(prefix) = Name::new(format!("takes/{input}")) else {
+        return vec![];
+    };
+    // A record's name begins with when it was made.
+    let mut names = store.list(&prefix).unwrap_or_default();
+    names.sort();
+    names
+        .into_iter()
+        .filter_map(|name| provable_records::read::<TakeRecord>(store, &name).ok()?)
+        .filter(|record| record.commit == commit)
+        .collect()
+}
+
+/// Every take recorded for `input`, oldest first by when it was made.
+pub fn takes(state: &Path, input: &str) -> Vec<TakeRecord> {
+    let store = DirectoryStore::new(state);
+    let Ok(prefix) = Name::new(format!("takes/{input}")) else {
+        return vec![];
+    };
+    let mut records: Vec<TakeRecord> = store
+        .list(&prefix)
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|name| provable_records::read::<TakeRecord>(&store, &name).ok()?)
+        .collect();
+    records.sort_by(|a, b| a.at.cmp(&b.at));
+    records
+}
+
+/// Take what the channel of `options.input` admitted, when the branch's lock names
+/// something else: see the module. `update` moves the input in the lock file of the
+/// checkout it is given (Nix's part), and `admit` takes that checkout's commit through the
+/// repository's target.
+pub fn take(
+    nix: &dyn Nix,
+    options: &TakeOptions,
+    admit: &mut dyn FnMut(&Path) -> Result<Taken, String>,
+) -> Result<Took, String> {
+    let flake = &options.flake;
+    let folder = options.state.join("take");
+    fs::create_dir_all(&folder).map_err(|e| format!("{}: {e}", folder.display()))?;
+    // One take of an input at a time in a state folder.
+    let held =
+        fs::File::create(folder.join(format!("{}.lock", options.input))).map_err(|e| format!("take lock: {e}"))?;
+    held.lock().map_err(|e| format!("take lock: {e}"))?;
+
+    // The branch as its remote has it: what is taken is committed on top of that, whatever
+    // the checkout holds.
+    git(flake, &["fetch", "--quiet", &options.remote, &options.branch])?;
+    let branch_at = git(flake, &["rev-parse", "FETCH_HEAD"])?;
+    let lock = git(flake, &["show", &format!("{branch_at}:flake.lock")])?;
+    let (url, from) = locked(&lock, &options.input)?;
+
+    // What the publisher's channel names, read into a repository of this command's.
+    let reference = crate::channel::reference(&options.channel);
+    let named = git(flake, &["ls-remote", &url, &reference])?;
+    let Some(channel_commit) = named.split_whitespace().next().map(str::to_owned) else {
+        return Ok(Took::NoChannel { url, reference });
+    };
+    let holding = folder.join(format!("{}.git", options.input));
+    if !holding.is_dir() {
+        git(&folder, &["init", "--quiet", "--bare", &holding.display().to_string()])?;
+    }
+    git(
+        &holding,
+        &["fetch", "--quiet", &url, &format!("+{reference}:{reference}")],
+    )?;
+    if git(&holding, &["rev-parse", &reference])? != channel_commit {
+        return Err(format!("{reference} of {url} moved while it was being read"));
+    }
+    let keys: Vec<String> = options
+        .signed_by
+        .iter()
+        .filter(|key| !key.starts_with("mldsa65 "))
+        .cloned()
+        .collect();
+    if !keys.is_empty() && !crate::channel::signed_by(&holding, &channel_commit, &keys)? {
+        return Err(format!(
+            "{reference} of {url} names {channel_commit}, which is not signed by a key named for it (--signed-by); \
+             not taking it"
+        ));
+    }
+    let record = git(&holding, &["show", &format!("{channel_commit}:channel.json")])?;
+    let record: serde_json::Value =
+        serde_json::from_str(&record).map_err(|e| format!("channel.json of {channel_commit}: {e}"))?;
+    let commit = record["commit"]
+        .as_str()
+        .ok_or(format!("channel.json of {channel_commit} names no commit"))?
+        .to_owned();
+    // An input may be locked to the publisher's branch, or to its channel.
+    if from == commit || from == channel_commit {
+        return Ok(Took::Current { commit });
+    }
+
+    let store = DirectoryStore::new(&options.state);
+    if let Some(before) = tried(&store, &options.input, &commit)
+        .into_iter()
+        .rfind(|before| before.branch == options.branch)
+        && before.ended != "admitted"
+        && before.branch_at == branch_at
+    {
+        return Ok(Took::Held(before));
+    }
+
+    // A checkout of this command's, at the branch as the remote has it.
+    let checkout = folder.join(format!("{}.checkout", options.input));
+    let remove = || {
+        let _ = fs::remove_dir_all(&checkout);
+        let _ = git(flake, &["worktree", "prune"]);
+    };
+    remove();
+    git(
+        flake,
+        &[
+            "worktree",
+            "add",
+            "--quiet",
+            "--detach",
+            "--force",
+            &checkout.display().to_string(),
+            &branch_at,
+        ],
+    )?;
+    let at = provable_steps::timestamp(SystemTime::now());
+    let mut made = None;
+    let mut run = None;
+    let mut failed = vec![];
+    let short = |commit: &str| commit.chars().take(12).collect::<String>();
+    let worked = (|| -> Result<(&str, String), String> {
+        nix.update_input(&checkout, &options.input)?;
+        let now = fs::read_to_string(checkout.join("flake.lock")).map_err(|e| format!("flake.lock: {e}"))?;
+        let (_, got) = locked(&now, &options.input)?;
+        if got != commit && got != channel_commit {
+            return Ok((
+                "lock",
+                format!(
+                    "{reference} of {url} says {commit} is admitted, and the input {} fetches {got}: what the input \
+                     names is not what the channel admitted",
+                    options.input
+                ),
+            ));
+        }
+        git(
+            &checkout,
+            &[
+                "commit",
+                "--quiet",
+                "-m",
+                &format!(
+                    "Take {}'s provable channel to {}\n\nThe commit its gate admitted, which {} of {url} names.",
+                    options.input,
+                    short(&commit),
+                    reference
+                ),
+                "--",
+                "flake.lock",
+            ],
+        )?;
+        let moved = git(&checkout, &["rev-parse", "HEAD"])?;
+        made = Some(moved.clone());
+        let taken = admit(&checkout)?;
+        run = taken.run;
+        failed = taken.failed;
+        Ok(match taken.ended {
+            Ended::Admitted => {
+                // Never forced: a branch that moved meanwhile refuses it, and the next take
+                // starts from where it is then.
+                match git(
+                    &checkout,
+                    &[
+                        "push",
+                        "--quiet",
+                        &options.remote,
+                        &format!("{moved}:refs/heads/{}", options.branch),
+                    ],
+                ) {
+                    Ok(_) => (
+                        "admitted",
+                        format!(
+                            "{} is at {}, admitted and pushed to {} of {}",
+                            options.input,
+                            short(&commit),
+                            options.branch,
+                            options.remote
+                        ),
+                    ),
+                    Err(why) => ("not_pushed", format!("admitted, and not pushed: {why}")),
+                }
+            }
+            Ended::Checks { interrupted: true } => ("error", "interrupted while its checks ran".to_owned()),
+            Ended::Checks { .. } => (
+                "checks",
+                format!(
+                    "with {} at {} these checks do not pass: {}",
+                    options.input,
+                    short(&commit),
+                    failed.join(", ")
+                ),
+            ),
+            Ended::Builds => (
+                "builds",
+                format!(
+                    "with {} at {} a build entry was not built and read back",
+                    options.input,
+                    short(&commit)
+                ),
+            ),
+            Ended::Refused => (
+                "refused",
+                format!(
+                    "with {} at {} the gate did not admit the commit",
+                    options.input,
+                    short(&commit)
+                ),
+            ),
+        })
+    })();
+    remove();
+    let (ended, said) = match worked {
+        Ok((ended, said)) => (ended, said),
+        Err(why) => ("error", why),
+    };
+    let record = TakeRecord {
+        input: options.input.clone(),
+        commit: commit.clone(),
+        channel_commit,
+        from,
+        branch: options.branch.clone(),
+        branch_at,
+        made,
+        at: at.clone(),
+        ended: ended.to_owned(),
+        said,
+        run,
+        failed,
+    };
+    let name = Name::new(format!(
+        "takes/{}/{}-{}.json",
+        options.input,
+        at.replace([':', '.'], ""),
+        short(&commit)
+    ))
+    .map_err(|e| e.to_string())?;
+    provable_records::create(&store, &name, &record).map_err(|e| format!("{name}: {e}"))?;
+    Ok(Took::Tried(record))
+}

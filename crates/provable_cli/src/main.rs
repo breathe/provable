@@ -126,6 +126,7 @@ const USAGE: &str = "usage: provable check [--flake DIR] [--state DIR] [--cache 
        provable shell [--flake DIR] [--cache DIR] [SHELL] [-- COMMAND ...]
        provable build [--flake DIR] [--state DIR] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [ENTRY ...]
        provable gate [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--rev COMMIT] [--no-channel] [--taking] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--wait SECONDS] [--hint HOST:PORT ...] TARGET
+       provable take [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--branch BRANCH] [--remote REMOTE] [--channel TARGET] [--signed-by KEY ...] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--wait SECONDS] [--hint HOST:PORT ...] INPUT TARGET
        provable admit [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--cache-budget SIZE] [--cache-slot-limit SIZE] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--wait SECONDS] [--hint HOST:PORT ...] [--then-recheck] TARGET
        provable evidence [--flake DIR] [--state DIR] [--rev COMMIT] [--shared] [--lean FILE] TARGET
        provable sample [--flake DIR] [--state DIR] [--deployment NAME] [--run RUN] [--kind KIND] [--after N] [--lines N] [--wait SECONDS] CHECK
@@ -192,6 +193,8 @@ enum Request {
     /// The recheck a run starts behind itself: passes tried again, for so long at most.
     Recheck(Options, std::time::Duration),
     Build(BuildOptions),
+    /// Take the newest admitted commit of an input through this repository's own target.
+    Take(provable_cli::take::TakeOptions, AdmitOptions),
     Gate(GateOptions),
     /// Say only that this machine has taken a request for its part of a commit.
     Taking(GateOptions),
@@ -699,6 +702,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
                     | "build"
                     | "gate"
                     | "admit"
+                    | "take"
                     | "evidence"
                     | "run"
                     | "update"
@@ -935,6 +939,10 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
     let mut recheck = false;
     let mut then_recheck = false;
     let mut observer: Option<PathBuf> = None;
+    let mut take_branch = "main".to_owned();
+    let mut take_remote = "origin".to_owned();
+    let mut take_channel = "main".to_owned();
+    let mut take_signed_by: Vec<String> = vec![];
     let mut recheck_budget = provable_cli::recheck::AT_LEAST;
     let mut of_target: Option<String> = None;
     let mut publish = true;
@@ -949,18 +957,18 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
             "--state"
                 if matches!(
                     command.as_str(),
-                    "check" | "recheck" | "build" | "gate" | "admit" | "evidence" | "run" | "update"
+                    "check" | "recheck" | "build" | "gate" | "admit" | "take" | "evidence" | "run" | "update"
                 ) =>
             {
                 state = Some(PathBuf::from(args.next().ok_or("--state needs a directory")?))
             }
-            "--binary-cache" if matches!(command.as_str(), "build" | "gate" | "admit") => {
+            "--binary-cache" if matches!(command.as_str(), "build" | "gate" | "admit" | "take") => {
                 binary_cache.url = Some(args.next().ok_or("--binary-cache needs a Nix store URL")?)
             }
-            "--public-key" if matches!(command.as_str(), "build" | "gate" | "admit") => binary_cache
+            "--public-key" if matches!(command.as_str(), "build" | "gate" | "admit" | "take") => binary_cache
                 .public_keys
                 .push(args.next().ok_or("--public-key needs a key, name:base64")?),
-            "--authority" if matches!(command.as_str(), "build" | "gate" | "admit") => {
+            "--authority" if matches!(command.as_str(), "build" | "gate" | "admit" | "take") => {
                 given_routes.push(args.next().ok_or("--authority needs NAME=FILE")?)
             }
             "--no-channel" if command == "gate" => publish = false,
@@ -970,10 +978,10 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
             }
             "--shared" if command == "evidence" => shared = true,
             "--lean" if command == "evidence" => lean = Some(PathBuf::from(args.next().ok_or("--lean needs a file")?)),
-            "--hint" if matches!(command.as_str(), "gate" | "admit") => {
+            "--hint" if matches!(command.as_str(), "gate" | "admit" | "take") => {
                 hints.push(args.next().ok_or("--hint needs HOST:PORT")?)
             }
-            "--wait" if matches!(command.as_str(), "gate" | "admit") => {
+            "--wait" if matches!(command.as_str(), "gate" | "admit" | "take") => {
                 let seconds = args.next().ok_or("--wait needs a number of seconds")?;
                 wait = std::time::Duration::from_secs(
                     seconds
@@ -984,7 +992,16 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
             "--cache"
                 if matches!(
                     command.as_str(),
-                    "check" | "recheck" | "gate" | "admit" | "run" | "update" | "shell-env" | "shell" | "shell-hook"
+                    "check"
+                        | "recheck"
+                        | "gate"
+                        | "admit"
+                        | "take"
+                        | "run"
+                        | "update"
+                        | "shell-env"
+                        | "shell"
+                        | "shell-hook"
                 ) =>
             {
                 cache_root = Some(PathBuf::from(args.next().ok_or("--cache needs a directory")?))
@@ -1003,7 +1020,13 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
                 within.push(PathBuf::from(args.next().ok_or("--within needs a directory")?))
             }
             "--deferred" if command == "shell-env" => deferred = true,
-            "--brief" if matches!(command.as_str(), "check" | "recheck" | "gate" | "admit") => {
+            "--branch" if command == "take" => take_branch = args.next().ok_or("--branch needs a branch")?,
+            "--remote" if command == "take" => take_remote = args.next().ok_or("--remote needs a Git remote")?,
+            "--channel" if command == "take" => take_channel = args.next().ok_or("--channel needs a target")?,
+            "--signed-by" if command == "take" => {
+                take_signed_by.push(args.next().ok_or("--signed-by needs an SSH public key")?)
+            }
+            "--brief" if matches!(command.as_str(), "check" | "recheck" | "gate" | "admit" | "take") => {
                 BRIEF.store(true, std::sync::atomic::Ordering::Relaxed)
             }
             "--recheck" if command == "check" => recheck = true,
@@ -1033,11 +1056,11 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
     }
     // A machine's binary cache, when no flag names one: a Nix store URL, which may carry the
     // signing key as `secret-key=FILE`.
-    if binary_cache.url.is_none() && matches!(command.as_str(), "build" | "gate" | "admit") {
+    if binary_cache.url.is_none() && matches!(command.as_str(), "build" | "gate" | "admit" | "take") {
         binary_cache.url = provable_cli::machine::told(BINARY_CACHE_VARIABLE);
     }
     // How this machine has each authority: the variable's routes, then the flags' over them.
-    if matches!(command.as_str(), "build" | "gate" | "admit") {
+    if matches!(command.as_str(), "build" | "gate" | "admit" | "take") {
         let named = provable_cli::machine::told(AUTHORITIES_VARIABLE).unwrap_or_default();
         // The variable holds the routes themselves, or names the file a machine wrote them in.
         binary_cache.routes = if named.starts_with('/') && !named.contains('=') {
@@ -1152,6 +1175,35 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
                 lean,
             )),
             Err(_) => Err(format!("provable evidence takes one target\n{USAGE}")),
+        },
+        "take" => match <[String; 2]>::try_from(words) {
+            Ok([input, target]) => {
+                let state = state.unwrap_or_else(|| flake.join(".provable"));
+                Ok(Request::Take(
+                    provable_cli::take::TakeOptions {
+                        flake: flake.clone(),
+                        state: state.clone(),
+                        input,
+                        branch: take_branch,
+                        remote: take_remote,
+                        channel: take_channel,
+                        signed_by: take_signed_by,
+                    },
+                    AdmitOptions {
+                        state,
+                        flake,
+                        target,
+                        cache,
+                        binary_cache,
+                        wait,
+                        hints,
+                        interrupted: Default::default(),
+                    },
+                ))
+            }
+            Err(_) => Err(format!(
+                "provable take takes an input and the target the commit that moves it is admitted to\n{USAGE}"
+            )),
         },
         "admit" => match <[String; 1]>::try_from(words) {
             Ok([target]) => Ok(Request::Admit(
@@ -2250,6 +2302,97 @@ fn main() -> ExitCode {
                 }
                 Err(message) => {
                     eprintln!("provable recheck: {message}");
+                    ExitCode::from(2)
+                }
+            }
+        }
+        Request::Take(taking, mut options) => {
+            warn_if_stale(&NixCli);
+            options.interrupted = match provable_supervise::interrupt_flag() {
+                Ok(flag) => flag,
+                Err(error) => {
+                    eprintln!("provable take: interrupts cannot be caught: {error}");
+                    return ExitCode::from(2);
+                }
+            };
+            let state = options.state.clone();
+            // The commit that moves the lock is admitted as `provable admit` admits one, in
+            // the checkout made for it, with this repository's records.
+            let mut admit_there = |checkout: &std::path::Path| {
+                let there = AdmitOptions {
+                    flake: checkout.into(),
+                    state: options.state.clone(),
+                    target: options.target.clone(),
+                    cache: options.cache.clone(),
+                    binary_cache: options.binary_cache.clone(),
+                    wait: options.wait,
+                    hints: options.hints.clone(),
+                    interrupted: options.interrupted.clone(),
+                };
+                let mut run = None;
+                let mut failed = vec![];
+                let mut said = |step: Step| match step {
+                    Step::Checked(report) => {
+                        run = Some(report.run.clone());
+                        failed = report
+                            .outcomes
+                            .iter()
+                            .filter(|outcome| !outcome.record.state.is_success())
+                            .map(|outcome| outcome.name.clone())
+                            .collect();
+                        print(report, "check", "checks")
+                    }
+                    Step::Built(built) => {
+                        let _ = say_built(built, &state);
+                    }
+                    Step::Gated(report) => {
+                        let _ = say_gated(report, &state);
+                    }
+                };
+                let ended = admit(&NixCli, &there, &mut said)?;
+                Ok(provable_cli::take::Taken { ended, run, failed })
+            };
+            use provable_cli::take::Took;
+            match provable_cli::take::take(&NixCli, &taking, &mut admit_there) {
+                Ok(Took::NoChannel { url, reference }) => {
+                    println!(
+                        "provable take: {url} has no {reference} yet; nothing to take for {}",
+                        taking.input
+                    );
+                    ExitCode::SUCCESS
+                }
+                Ok(Took::Current { commit }) => {
+                    println!(
+                        "provable take: {} is at {commit}, the commit its channel admitted; nothing to take",
+                        taking.input
+                    );
+                    ExitCode::SUCCESS
+                }
+                Ok(Took::Held(before)) => {
+                    println!(
+                        "provable take: {} is held at {}: {} was tried at {} from this commit of {} ({}) and ended {}: {}. \
+                         It is tried again when the channel names another commit or {} moves",
+                        taking.input,
+                        before.from,
+                        before.commit,
+                        before.at,
+                        before.branch,
+                        before.branch_at,
+                        before.ended,
+                        before.said,
+                        before.branch
+                    );
+                    ExitCode::from(1)
+                }
+                Ok(Took::Tried(record)) => {
+                    println!("provable take: {}: {}", record.ended, record.said);
+                    match record.ended.as_str() {
+                        "admitted" => ExitCode::SUCCESS,
+                        _ => ExitCode::from(1),
+                    }
+                }
+                Err(message) => {
+                    eprintln!("provable take: {message}");
                     ExitCode::from(2)
                 }
             }

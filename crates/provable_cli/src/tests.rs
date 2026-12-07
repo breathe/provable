@@ -44,6 +44,8 @@ struct FakeNix {
     /// The fake binary cache: the paths it holds, and whether their signatures verify.
     cached: RefCell<std::collections::BTreeSet<String>>,
     signatures_verify: std::cell::Cell<bool>,
+    /// The commit an input's source names when its lock is moved (`update_input`).
+    updates_to: RefCell<Option<String>>,
     /// What was signed where the cache holds it, and whether that makes signatures verify:
     /// it does when they failed for lack of this key's signature, not for another reason.
     signed: RefCell<Vec<String>>,
@@ -80,6 +82,7 @@ impl FakeNix {
             evaluated_at: Default::default(),
             cached: Default::default(),
             signatures_verify: std::cell::Cell::new(true),
+            updates_to: Default::default(),
             signed: Default::default(),
             signing_cures: Default::default(),
             built: Default::default(),
@@ -92,6 +95,16 @@ impl FakeNix {
 }
 
 impl Nix for FakeNix {
+    fn update_input(&self, flake: &Path, input: &str) -> Result<(), String> {
+        // What the input's source names now, as the test says it.
+        let rev = self.updates_to.borrow().clone().ok_or("the input cannot be fetched")?;
+        let path = flake.join("flake.lock");
+        let mut lock: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        let key = lock["nodes"]["root"]["inputs"][input].as_str().unwrap().to_owned();
+        lock["nodes"][&key]["locked"]["rev"] = rev.into();
+        fs::write(&path, serde_json::to_string_pretty(&lock).unwrap()).unwrap();
+        Ok(())
+    }
     fn store(&self) -> &str {
         &self.store
     }
@@ -16710,4 +16723,200 @@ fn the_records_behind_an_admitted_commit_are_read_as_one_chain() {
         .output()
         .unwrap();
     assert!(!refused.status.success());
+}
+
+/// `provable take`: a repository takes the commit of an input that the input's gate
+/// admitted, on a commit of its own that goes through its own gate. Refused, nothing is
+/// pushed, the record says which commit of the input it does not pass with and at what, and
+/// it is not tried again until the channel or the branch moves. Admitted, the commit that
+/// moves the lock is pushed to the branch. The checkout a person works in is never written
+/// to. Git is real here; moving a lock is Nix's part and admitting is `admit`'s, and both
+/// are scripted.
+#[test]
+fn a_repository_takes_what_an_inputs_gate_admitted_through_its_own_gate() {
+    use crate::admit::Ended;
+    use crate::take::{TakeOptions, Taken, Took, take, takes};
+    let all = tempfile::tempdir().unwrap();
+    let all_path = all.path().canonicalize().unwrap();
+    let git = |dir: &Path, args: &[&str]| {
+        let mut with = vec!["-c", "user.name=test", "-c", "user.email=test@example.invalid"];
+        with.extend(args);
+        run_in(dir, "git", &with).trim().to_owned()
+    };
+    // The publisher: a commit, and a channel whose record says the gate admitted it.
+    let publisher = all_path.join("publisher");
+    fs::create_dir(&publisher).unwrap();
+    git(&publisher, &["init", "-q", "-b", "main"]);
+    let publish = |text: &str| {
+        fs::write(publisher.join("a.txt"), text).unwrap();
+        git(&publisher, &["add", "a.txt"]);
+        git(&publisher, &["commit", "-q", "-m", text]);
+        let admitted = git(&publisher, &["rev-parse", "HEAD"]);
+        git(&publisher, &["checkout", "-q", "-B", "channel"]);
+        fs::write(publisher.join("channel.json"), format!(r#"{{"commit":"{admitted}"}}"#)).unwrap();
+        git(&publisher, &["add", "channel.json"]);
+        git(&publisher, &["commit", "-q", "-m", "channel"]);
+        git(&publisher, &["update-ref", "refs/provable/channel/main", "HEAD"]);
+        git(&publisher, &["checkout", "-q", "main"]);
+        admitted
+    };
+    let first = publish("one");
+    let second = publish("two");
+
+    // The repository that takes: its remote, and the checkout a person works in, whose
+    // lock names the publisher's first commit.
+    let origin = all_path.join("origin.git");
+    git(
+        &all_path,
+        &["init", "-q", "--bare", "-b", "main", origin.to_str().unwrap()],
+    );
+    let work = all_path.join("work");
+    git(
+        &all_path,
+        &["clone", "-q", origin.to_str().unwrap(), work.to_str().unwrap()],
+    );
+    git(&work, &["config", "user.name", "test"]);
+    git(&work, &["config", "user.email", "test@example.invalid"]);
+    git(&work, &["checkout", "-q", "-b", "main"]);
+    let lock = serde_json::json!({
+        "nodes": {
+            "root": { "inputs": { "dep": "dep" } },
+            "dep": { "locked": { "type": "git", "url": format!("file://{}", publisher.display()), "rev": first } }
+        },
+        "root": "root", "version": 7
+    });
+    fs::write(work.join("flake.lock"), serde_json::to_string_pretty(&lock).unwrap()).unwrap();
+    git(&work, &["add", "flake.lock"]);
+    git(&work, &["commit", "-q", "-m", "lock"]);
+    git(&work, &["push", "-q", "origin", "main"]);
+    let began = git(&work, &["rev-parse", "HEAD"]);
+    // Work a person has not committed, which no take may touch.
+    fs::write(work.join("notes.txt"), "mine").unwrap();
+
+    let state = tempfile::tempdir().unwrap();
+    let store = tempfile::tempdir().unwrap();
+    let nix = FakeNix::new(store.path(), vec![]);
+    let options = TakeOptions {
+        flake: work.clone(),
+        state: state.path().into(),
+        input: "dep".into(),
+        branch: "main".into(),
+        remote: "origin".into(),
+        channel: "main".into(),
+        signed_by: vec![],
+    };
+    let remote_main = || git(&origin, &["rev-parse", "refs/heads/main"]);
+    let asked = std::cell::Cell::new(0);
+    let ends = |ended: Ended, failed: &[&str]| {
+        let failed: Vec<String> = failed.iter().map(|name| (*name).to_owned()).collect();
+        let second = second.clone();
+        let asked = &asked;
+        move |checkout: &Path| -> Result<Taken, String> {
+            asked.set(asked.get() + 1);
+            // What is admitted is a commit of the checkout made for it, whose lock names
+            // the admitted commit.
+            let lock = fs::read_to_string(checkout.join("flake.lock")).unwrap();
+            assert!(lock.contains(&second), "{lock}");
+            assert_eq!(run_in(checkout, "git", &["status", "--porcelain"]), "");
+            Ok(Taken {
+                ended,
+                run: Some("run-1".into()),
+                failed: failed.clone(),
+            })
+        }
+    };
+
+    // The input's source names something the channel did not admit: nothing is committed.
+    *nix.updates_to.borrow_mut() = Some("f".repeat(40));
+    let Took::Tried(record) = take(&nix, &options, &mut ends(Ended::Admitted, &[])).unwrap() else {
+        panic!("not tried");
+    };
+    assert_eq!(
+        (record.ended.as_str(), record.made.is_none(), asked.get()),
+        ("lock", true, 0)
+    );
+    assert!(
+        record.said.contains("is not what the channel admitted"),
+        "{}",
+        record.said
+    );
+
+    // It fetches the admitted commit, and this repository's checks do not pass with it:
+    // nothing is pushed, and the record says which commit and which checks.
+    *nix.updates_to.borrow_mut() = Some(second.clone());
+    // (The lock case above holds this commit until something moves; the branch does.)
+    fs::write(work.join("b.txt"), "b").unwrap();
+    git(&work, &["add", "b.txt"]);
+    git(&work, &["commit", "-q", "-m", "work"]);
+    git(&work, &["push", "-q", "origin", "main"]);
+    let pushed = git(&work, &["rev-parse", "HEAD"]);
+    let Took::Tried(record) = take(
+        &nix,
+        &options,
+        &mut ends(Ended::Checks { interrupted: false }, &["unit"]),
+    )
+    .unwrap() else {
+        panic!("not tried");
+    };
+    assert_eq!(record.ended, "checks");
+    assert_eq!(
+        (record.commit.as_str(), record.from.as_str()),
+        (second.as_str(), first.as_str())
+    );
+    assert_eq!(
+        (record.failed.clone(), record.run.clone()),
+        (vec!["unit".to_owned()], Some("run-1".to_owned()))
+    );
+    assert_eq!(record.branch_at, pushed);
+    assert!(
+        record.said.contains("these checks do not pass: unit"),
+        "{}",
+        record.said
+    );
+    assert_eq!(remote_main(), pushed);
+    // The person's checkout is as it was, and the take's own is gone.
+    assert_eq!(git(&work, &["rev-parse", "HEAD"]), pushed);
+    assert_eq!(git(&work, &["status", "--porcelain"]), "?? notes.txt");
+    assert_eq!(git(&work, &["worktree", "list"]).lines().count(), 1);
+
+    // Nothing moved: it is held, and nothing runs.
+    let before = asked.get();
+    let Took::Held(held) = take(&nix, &options, &mut ends(Ended::Admitted, &[])).unwrap() else {
+        panic!("not held");
+    };
+    assert_eq!((held.ended.as_str(), asked.get()), ("checks", before));
+
+    // The branch moves (someone made it pass): tried again, admitted, and pushed on top.
+    fs::write(work.join("b.txt"), "fixed").unwrap();
+    git(&work, &["commit", "-q", "-am", "fix"]);
+    git(&work, &["push", "-q", "origin", "main"]);
+    let fixed = git(&work, &["rev-parse", "HEAD"]);
+    let Took::Tried(record) = take(&nix, &options, &mut ends(Ended::Admitted, &[])).unwrap() else {
+        panic!("not tried");
+    };
+    assert_eq!(record.ended, "admitted", "{record:?}");
+    let made = record.made.clone().unwrap();
+    assert_eq!(remote_main(), made);
+    assert_eq!(git(&origin, &["rev-parse", &format!("{made}^")]), fixed);
+    assert!(git(&origin, &["show", &format!("{made}:flake.lock")]).contains(&second));
+    assert_eq!(git(&origin, &["show", "--name-only", "--format=", &made]), "flake.lock");
+    assert_eq!(git(&work, &["status", "--porcelain"]), "?? notes.txt");
+
+    // And then the lock names what the channel admitted.
+    assert_eq!(
+        take(&nix, &options, &mut ends(Ended::Admitted, &[])).unwrap(),
+        Took::Current { commit: second.clone() }
+    );
+    // Every take was written down, in the order they were made.
+    let ended: Vec<String> = takes(state.path(), "dep").into_iter().map(|take| take.ended).collect();
+    assert_eq!(ended, ["lock", "checks", "admitted"]);
+    assert_ne!(began, made);
+
+    // A channel commit no named key signed is not taken.
+    let pinned = TakeOptions {
+        signed_by: vec!["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJ7d0u0xq0s9l9W1l3yqg1mJ8p0m0l3c9v6Yk5Xw2s4a".into()],
+        ..options
+    };
+    let refused = take(&nix, &pinned, &mut ends(Ended::Admitted, &[])).unwrap_err();
+    assert!(refused.contains("not signed by a key named for it"), "{refused}");
 }

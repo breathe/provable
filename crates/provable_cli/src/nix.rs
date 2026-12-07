@@ -552,6 +552,10 @@ pub trait Nix {
     fn sign(&self, url: &str, key: &Path, paths: &[String], with: Option<&Acquired>) -> Result<(), String>;
     /// The public key of the secret key in `secret`, as `name:base64`.
     fn public_key(&self, secret: &Path) -> Result<String, String>;
+    /// Move `input` in the lock file of the flake in the folder `flake` to what its source
+    /// names now, fetched now and not from what Nix remembers of it. The one place provable
+    /// writes a lock file: for `provable take`, in a checkout of its own.
+    fn update_input(&self, flake: &Path, input: &str) -> Result<(), String>;
 }
 
 /// Applied to a flake: what [`Outputs`] holds. A package is named with its derivation, which
@@ -733,6 +737,13 @@ fn run_locked(command: &mut Command, flake: &str) -> Result<String, String> {
 }
 
 impl Nix for NixCli {
+    fn update_input(&self, flake: &Path, input: &str) -> Result<(), String> {
+        run(nix()
+            .args(["flake", "update", "--refresh", input, "--flake"])
+            .arg(flake))
+        .map(drop)
+    }
+
     fn store(&self) -> &str {
         "/nix/store"
     }

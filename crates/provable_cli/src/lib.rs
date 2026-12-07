@@ -28,6 +28,7 @@ pub mod scratch;
 pub mod service;
 pub mod shared;
 pub mod shell;
+pub mod take;
 pub mod tree;
 
 #[cfg(test)]

@@ -278,6 +278,38 @@ commit. What the target requires on another system is not made here; the gate sa
 missing. Exit status: 0 admitted, 1 when a check, a build or the gate did not let it be, 2
 when it could not be tried, 130 when it was interrupted.
 
+### `provable take [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--branch BRANCH] [--remote REMOTE] [--channel TARGET] [--signed-by KEY ...] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--wait SECONDS] [--hint HOST:PORT ...] INPUT TARGET`
+
+Takes the newest commit of the flake input `INPUT` that the input's own gate admitted,
+through this repository's target `TARGET`.
+
+It fetches `BRANCH` from `REMOTE`, reads from that commit's `flake.lock` the Git source the
+input is locked to, and asks that source what `refs/provable/channel/<channel>` names. It
+fetches that commit into `<state>/take/<INPUT>.git`, refuses one that no key given with
+`--signed-by` signed (when any is given), and reads the admitted commit from its
+`channel.json`. When the lock names that commit, or the channel's own commit, there is
+nothing to take. Otherwise it checks the branch out, as the remote has it, into
+`<state>/take/<INPUT>.checkout`, has Nix move the input there to what its source names now,
+fetched now, commits `flake.lock` alone, and admits that commit as `provable admit TARGET` does, with
+this repository's state folder. Admitted, the commit is pushed to `BRANCH` of `REMOTE`,
+never forced. The checkout is removed however it ends. The checkout `--flake` names is
+never written to.
+
+Every take that was tried writes a record (Files, `takes/`). A commit of the input that
+was tried from the commit the branch is at, and did not end admitted, is not tried again:
+it is held until the channel names another commit or the branch moves.
+
+| Option | Default | Meaning |
+|---|---|---|
+| `--branch BRANCH` | `main` | The branch the lock is moved on. |
+| `--remote REMOTE` | `origin` | The Git remote of the checkout that has the branch, by name or URL. |
+| `--channel TARGET` | `main` | The input's target, whose channel says what its gate admitted. |
+| `--signed-by KEY` | none | An SSH public key that may have signed the input's channel commit; repeatable. With any, a commit none of them signed is not taken. A co-signing key (`mldsa65 …`) given here is not checked by this command. |
+
+The other options are `provable admit`'s. Exit status: 0 when the input is at the admitted
+commit, taken now or already there, or its source has no channel yet; 1 when the commit was
+tried and not admitted, now or before (held); 2 when it could not be tried.
+
 ### `provable evidence [--flake DIR] [--state DIR] [--rev COMMIT] [--shared] [--lean FILE] TARGET`
 
 Reads together the records behind a commit of a target, as they are now, and says whether
@@ -873,6 +905,8 @@ not starting with `.`:
 |---|---|---|
 | `<state>/verdicts/<key>.json` | `check` | A pass, created once under its key (`provable.pass.v11`; a `provable.pass.v10` pass, which says nothing of marked data, is still read and reused): its key's fields (`provable.key.v9`), how the run that made it was confined (`confined`, `network`, as the step's `output.confined` and `output.network`), what the run left was scanned for marked data and what was in it (`marks`, as the step's `output.marks`), its run and step record, its inputs' manifest, its outputs if it declares any (their store path and their manifest), the commit it ran from and whether the tree differed from it, and the provable executable that ran it. |
 | `<state>/samples/<run>/<check>/<at>-<pid>-<n>.json` | `sample` | One read of a step (`provable.sample.v6`; earlier versions are still read by `--report`): the `run` and `check`, when it read (`at`), the `selector` (`kind`, `after`, `lines`, `wait`), how far it read (`log_bytes`, `log_events`), the places of the events it returned (`returned`), the step's state from its record if it had ended (`step_state`), why it returned (`woke`: `now`, `reused`, `event`, `end`, `gone`, `silence` or `time`), `waited_ms`, for a wait how much of it went before any run had the step (`run_awaited_ms`), what a wait compared the step's silence with (`policy`), and, when it woke on silence, `wake` (`reason`, `observed_ms`, `threshold_ms`, `from`, and for a test that ran too long, `test`). `--report` reads them. It holds positions and counts, not what was returned: the log is the source, so a sample can be replayed from it and judged against it. |
+| `<state>/takes/<input>/<at>-<commit>.json` | `take` | One take of an input's admitted commit, as it ended (`provable.take.v1`): the `input`, the `commit` its gate admitted, the `channel_commit` that says so, the commit the lock named before (`from`), the `branch` and the commit it was at (`branch_at`), the commit `made` on it that moves the lock (none when it did not get that far), `at`, how it `ended` (`admitted`; `lock`, the input's source does not name the admitted commit; `checks`; `builds`; `refused`, by the gate; `not_pushed`; `error`), that `said` in words, and for one whose checks ran the `run` and the checks that `failed`. |
+| `<state>/take/<input>.git`, `<state>/take/<input>.checkout`, `<state>/take/<input>.lock` | `take` | The input's channel commits as they were read; the checkout a take is made in, removed when it ends; and the lock that keeps takes of an input to one at a time. |
 | `<state>/rechecks/<key>/<run>.json` | `check --recheck`, and `check` of a pass whose newest run failed | One observation of a pass (`provable.recheck.v2`; `v1`, which said nothing of an observer, is still read): what the machine's observer saw of the run when it had one (`observed`, as the step's `output.observed`), the `key`, the `check`, the run that made the pass (`pass_run`), the `run` that ran it again with its `state`, `agreed`, false when the command failed, and for a check with outputs that passed again `outputs_agreed`, false when it made outputs that are not the pass's (which are kept; the step names what it made under `output.outputs.made_again`). A run that was interrupted, timed out or could not start records none. The step says the same in `output.recheck`, and why it ran in `output.reuse` (`outcome`: `recheck`, or `contradicted` with the run that contradicted it, `by`). The gate reads these: a check whose newest run under its key failed is not met, and one that failed and has passed since is met, with the counts in its evidence. They are this machine's own and are not shared. |
 | `<state>/remade/<key>/<run>.json` | `check` | Outputs made under a key whose pass names others that the store no longer has, or that the check replaces every run (`provable.remade.v1`): `key`, `run`, `at` and the `outputs` (`path`, `manifest`). The newest stands for the pass's outputs wherever the pass is read. The step that wrote it names it in `output.outputs.remade` (`record`, and the `earlier` path). |
 | `<state>/manifests/<sha256>.json` | `check` | The manifest of a pass's inputs, or of its outputs (`provable.manifest.v1`): each path, and for a file its SHA-256 and executable bit, for a link its target. Named by the hash of its record, so passes of the same tree share one. |
@@ -1223,6 +1257,27 @@ as `PROVABLE_AUTHORITIES`. When that succeeds it runs `provable check --target <
 or a check failed or the request was refused, in `<name>.failed` with the reason in `<name>.refused`:
 a failed request is not tried again until another is made. Only the newest request is
 ever built.
+
+`provable.take.<name>` (the home-manager module) keeps a repository on this machine at the
+newest commit of a flake input that the input's gate admitted (`provable take`).
+
+| Option | Default | Meaning |
+|---|---|---|
+| `provable.take.<name>.flake` | | A checkout of the repository that takes, on this machine: asked for its remote and its objects, never written to. Its state folder holds the records. |
+| `provable.take.<name>.input` | `provable` | The flake input to move. |
+| `provable.take.<name>.target` | `main` | The repository's own target, which the commit that moves the lock is admitted to. |
+| `provable.take.<name>.channel` | `main` | The input's target, whose channel says what its gate admitted. |
+| `provable.take.<name>.branch` | `main` | The branch the lock is moved on. |
+| `provable.take.<name>.remote` | `origin` | The Git remote of the checkout that has the branch. |
+| `provable.take.<name>.signedBy` | `[ ]` | SSH public keys, one of which must have signed the input's channel commit. |
+| `provable.take.<name>.binaryCache` | `null` | This machine's binary cache for the repository's gate (`PROVABLE_BINARY_CACHE`). `null`: the flake's. |
+| `provable.take.<name>.wait` | `900` | Seconds the repository's gate waits for what a machine of another system must make. |
+| `provable.take.<name>.interval` | `300` | Seconds between looks; the machine's one follower runs at the smallest interval any channel, build or take names. |
+
+It adds the program `provable-take-<name>` (`nix/taker.nix`), which the machine's one
+follower runs after the followers and the builders, without their lock: `provable.package`
+as `provable take`, with `provable.routes` as `PROVABLE_AUTHORITIES`. What it says goes to
+the follower's log; what became of each take is in the repository's records.
 
 ### `nixosModules.follow`
 

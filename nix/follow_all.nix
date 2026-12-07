@@ -13,6 +13,9 @@
   programs,
   # Each program that builds what a gate elsewhere asked for (`builder.nix`).
   builders ? [ ],
+  # Each program that keeps a repository at the newest admitted commit of an input
+  # (`taker.nix`).
+  takers ? [ ],
   # The provable command, when this follower may be started by a hint: by a connection to
   # a socket the service manager owns and hands it (`provable.hint.listen`).
   hinted ? null,
@@ -66,4 +69,9 @@ pkgs.writeShellScriptBin "provable-follow" ''
   ${lib.concatMapStrings (builder: ''
     ${lib.escapeShellArg builder} || true
   '') builders}
+  # Then each repository that takes an input's newest admitted commit does: last, since
+  # it runs a repository's checks and its gate.
+  ${lib.concatMapStrings (taker: ''
+    ${lib.escapeShellArg taker} || true
+  '') takers}
 ''
