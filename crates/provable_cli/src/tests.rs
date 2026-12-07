@@ -16677,6 +16677,24 @@ fn the_records_behind_an_admitted_commit_are_read_as_one_chain() {
     );
     let whole = chain(&ids[0]).unwrap();
     assert!(complete(&whole) && gaps(&whole).is_empty(), "{whole:#?}");
+    // For a program the same chain is one document, judged the same way.
+    let said = crate::evidence::json(&whole);
+    assert_eq!(
+        (&said["schema"], &said["complete"], &said["gaps"]),
+        (&"provable.evidence.v1".into(), &true.into(), &serde_json::json!([]))
+    );
+    assert_eq!(said["chain"]["commit"], ids[0].as_str());
+    let requirement = &said["chain"]["requirements"][0];
+    assert_eq!(
+        (&requirement["met"], &requirement["pass"]["named"].is_string()),
+        (&true.into(), &true)
+    );
+    let refused_said = crate::evidence::json(&refused);
+    assert_eq!(refused_said["complete"], false);
+    assert!(
+        refused_said["gaps"].as_array().is_some_and(|gaps| !gaps.is_empty()),
+        "{refused_said}"
+    );
     assert_eq!(
         whole.admission,
         report.record.to_string(),

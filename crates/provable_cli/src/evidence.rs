@@ -22,7 +22,7 @@ use crate::check::{observations, summed};
 use crate::gate::Admission;
 use provable_records::{DirectoryStore, Name, Schema, Store};
 use provable_verdict::Pass;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
 pub struct Options {
@@ -40,7 +40,7 @@ pub struct Options {
 }
 
 /// A pass, as a chain holds it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct PassLink {
     /// The key the admission names for the check.
     pub named: String,
@@ -79,7 +79,7 @@ pub struct PassLink {
 }
 
 /// One thing the target requires of the commit, as the admission lists it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct RequirementLink {
     /// Its kind, system and name, as one name.
     pub name: String,
@@ -92,7 +92,7 @@ pub struct RequirementLink {
 }
 
 /// The channel's part: the commit it names, and whether a pinned key signed that.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ChannelLink {
     pub names: String,
     pub signed: bool,
@@ -102,7 +102,7 @@ pub struct ChannelLink {
 }
 
 /// The records behind one commit of one target.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Chain {
     pub target: String,
     pub commit: String,
@@ -564,6 +564,17 @@ pub fn lean_term(chain: &Chain, name: &str) -> String {
 
 /// A Lean file of one gathered chain: see [`lean_term`]. It imports the model, so it is
 /// checked with `proofs/evidence.lean` compiled where Lean looks.
+/// What `provable evidence --json` writes: the chain as it was read, whether it is
+/// complete, and each gap, for a program to read as the lines are for a person.
+pub fn json(chain: &Chain) -> serde_json::Value {
+    serde_json::json!({
+        "schema": "provable.evidence.v1",
+        "complete": complete(chain),
+        "gaps": gaps(chain),
+        "chain": chain,
+    })
+}
+
 pub fn lean(chain: &Chain) -> String {
     format!(
         "/-\nThe records behind {} at {}, as provable evidence gathered them from\n{}.\nLean decides whether the \

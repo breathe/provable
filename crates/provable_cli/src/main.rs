@@ -11,7 +11,7 @@
 //! provable build [--flake DIR] [--state DIR] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [ENTRY ...]
 //! provable gate [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--rev COMMIT] [--no-channel] [--taking] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--wait SECONDS] [--hint HOST:PORT ...] TARGET
 //! provable admit [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--cache-budget SIZE] [--cache-slot-limit SIZE] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--wait SECONDS] [--hint HOST:PORT ...] [--then-recheck] TARGET
-//! provable evidence [--flake DIR] [--state DIR] [--rev COMMIT] [--shared] [--lean FILE] TARGET
+//! provable evidence [--flake DIR] [--state DIR] [--rev COMMIT] [--shared] [--lean FILE] [--json] TARGET
 //! provable deploy want NAME [--repository DIR] --target TARGET --commit COMMIT --path PATH --command PROGRAM [--verify PROGRAM] [--qualified-authority NAME] [--routes FILE] [--qualified-remote REMOTE] [--approved-by KEY ...] [--approve-authority NAME] [--service NAME] [--from STORE] [--log FILE] [--timeout SECONDS] [--retry-interval SECONDS]
 //! provable deploy run NAME [--force] [--agent]
 //! provable deploy approve NAME --id ID [--for SECONDS] [--authority NAME] [--routes FILE]
@@ -129,7 +129,7 @@ const USAGE: &str = "usage: provable check [--flake DIR] [--state DIR] [--cache 
        provable take [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--branch BRANCH] [--remote REMOTE] [--channel TARGET] [--signed-by KEY ...] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--wait SECONDS] [--hint HOST:PORT ...] INPUT TARGET
        provable taken [--json] INPUT [DIR ...]
        provable admit [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--cache-budget SIZE] [--cache-slot-limit SIZE] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--wait SECONDS] [--hint HOST:PORT ...] [--then-recheck] TARGET
-       provable evidence [--flake DIR] [--state DIR] [--rev COMMIT] [--shared] [--lean FILE] TARGET
+       provable evidence [--flake DIR] [--state DIR] [--rev COMMIT] [--shared] [--lean FILE] [--json] TARGET
        provable sample [--flake DIR] [--state DIR] [--deployment NAME] [--run RUN] [--kind KIND] [--after N] [--lines N] [--wait SECONDS] CHECK
        provable sample --report [--flake DIR] [--state DIR] [--deployment NAME] [--run RUN] CHECK
        provable deploy want NAME [--repository DIR] --target TARGET --commit COMMIT --path PATH --command PROGRAM [--verify PROGRAM] [--qualified-authority NAME] [--routes FILE] [--qualified-remote REMOTE] [--approved-by KEY ...] [--approve-authority NAME] [--service NAME] [--from STORE] [--log FILE] [--timeout SECONDS] [--retry-interval SECONDS]
@@ -201,7 +201,8 @@ enum Request {
     Taking(GateOptions),
     /// The records behind a commit, read together; and a file to write the chain to as a
     /// Lean term.
-    Evidence(provable_cli::evidence::Options, Option<PathBuf>),
+    /// The options, the file Lean is given the chain in, and whether it is said as JSON.
+    Evidence(provable_cli::evidence::Options, Option<PathBuf>, bool),
     Admit(AdmitOptions, bool),
     Run(RunOptions),
     /// The checks whose generated files to write into the working tree; all when empty.
@@ -976,6 +977,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
     let mut publish = true;
     let mut taking = false;
     let mut shared = false;
+    let mut evidence_json = false;
     let mut given_routes: Vec<String> = vec![];
     let mut slot_limit = DEFAULT_SLOT_LIMIT;
     let mut binary_cache = CacheOverride::default();
@@ -1005,6 +1007,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
                 rev = Some(args.next().ok_or("--rev needs a commit")?)
             }
             "--shared" if command == "evidence" => shared = true,
+            "--json" if command == "evidence" => evidence_json = true,
             "--lean" if command == "evidence" => lean = Some(PathBuf::from(args.next().ok_or("--lean needs a file")?)),
             "--hint" if matches!(command.as_str(), "gate" | "admit" | "take") => {
                 hints.push(args.next().ok_or("--hint needs HOST:PORT")?)
@@ -1201,6 +1204,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
                     shared,
                 },
                 lean,
+                evidence_json,
             )),
             Err(_) => Err(format!("provable evidence takes one target\n{USAGE}")),
         },
@@ -2288,13 +2292,21 @@ fn main() -> ExitCode {
                 ExitCode::from(2)
             }
         },
-        Request::Evidence(options, lean) => match provable_cli::evidence::gather(&options) {
+        Request::Evidence(options, lean, json) => match provable_cli::evidence::gather(&options) {
             Ok(chain) => {
                 if let Some(file) = &lean
                     && let Err(error) = std::fs::write(file, provable_cli::evidence::lean(&chain))
                 {
                     eprintln!("provable evidence: {}: {error}", file.display());
                     return ExitCode::from(2);
+                }
+                if json {
+                    let said = provable_cli::evidence::json(&chain);
+                    println!("{}", serde_json::to_string_pretty(&said).expect("JSON"));
+                    return match provable_cli::evidence::complete(&chain) {
+                        true => ExitCode::SUCCESS,
+                        false => ExitCode::from(1),
+                    };
                 }
                 say_evidence(&chain)
             }

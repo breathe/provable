@@ -337,7 +337,7 @@ when every folder is at the commit, 1 otherwise.
 |---|---|---|
 | `--json` | off | Say it as one JSON document, for a program (`provable.taken.v1`): the `input`, the `newest` commit (or null), and `repositories`, each with its `folder`, where it `stands` (`at`, `held`, `unsettled` for one that tries again, `behind` for one with no take of it) and the `take` record that says so, as the record has it (for `behind`, its newest take of another commit, or null). |
 
-### `provable evidence [--flake DIR] [--state DIR] [--rev COMMIT] [--shared] [--lean FILE] TARGET`
+### `provable evidence [--flake DIR] [--state DIR] [--rev COMMIT] [--shared] [--lean FILE] [--json] TARGET`
 
 Reads together the records behind a commit of a target, as they are now, and says whether
 the chain is complete. It runs nothing and evaluates nothing, and without `--shared` it
@@ -373,7 +373,11 @@ not so signed is said on the pass's line and not counted. A build, a channel off
 with what it said they stand on.
 
 Each link is printed, and each that does not hold with why. `proofs/evidence.lean` states
-the same chain and judgement and proves what a complete chain means.
+the same chain and judgement and proves what a complete chain means. With `--json` the
+same is one JSON document instead, for a program (`provable.evidence.v1`): whether it is
+`complete`, the `gaps` in words, and the `chain` as it was read (the admission, each
+requirement with the pass it rests on and all that is known of that pass, the channel).
+The exit status is the same.
 
 Marked data is printed with the chain and is no part of whether it is complete. Under a
 pass that says what its step was scanned for, each marker that was in what the step left:
@@ -391,6 +395,7 @@ another machine's are read too.
 | `--rev COMMIT` | the repository's HEAD | The commit whose chain to read. |
 | `--shared` | off | Read each pass another machine made from where the admission says passes were shared, and check its signature here. |
 | `--lean FILE` | none | Also write the chain to FILE as a term of `proofs/evidence.lean`, with what provable judged of it as a statement Lean decides. The file imports `evidence`, so it is checked with that file compiled where Lean looks: `lean -o DIR/evidence.olean proofs/evidence.lean`, then `LEAN_PATH=DIR lean FILE`, which succeeds only if Lean's `Chain.complete` says of these records what provable said. |
+| `--json` | off | Say the chain as one JSON document (`provable.evidence.v1`) instead of lines: `complete`, `gaps`, and the `chain` as it was read. |
 
 An admission written before it said where shared passes were looked for
 (`provable.admission.v4`) is read as one that does not say, so `--shared` has nothing to
