@@ -1107,7 +1107,7 @@ taking repository's own gate:
    the admitted commit from the channel's record.
 2. When the branch's lock names something else, it checks the branch out as its remote
    has it, in a checkout of its own, moves the input there, and commits the lock file:
-   one commit, one file.
+   one commit.
 3. That commit is admitted as `provable admit` admits one: the target's checks, its
    builds, its gate, its channel.
 4. Admitted, the commit is pushed to the branch, never forced. Refused, nothing is
@@ -1123,6 +1123,15 @@ taking repository's own gate:
   commit of the branch would end the same way, so it is not tried again. It is tried
   when the channel names another commit, or the branch moves: someone made it pass, or
   the input was fixed.
+- **One commit takes the input whole.** A repository may name the input's commit in more
+  than its `flake.lock`: one that also builds against the input's crates pins the same
+  source in `Cargo.lock`, and checks that the two agree. Moving one of them makes a
+  commit that its own check refuses, every time. The first repository tried showed this.
+  So a repository says what else moves with an input (`provable.takes.<input>.also`, a
+  command told the commit), and the take runs it in the same checkout, in the
+  repository's development shell, before the commit: what it changes is in the same
+  commit, and the record lists the files. The command is the repository's, as its checks
+  are.
 - **Only what was admitted.** The lock is moved by Nix to what the input's source names,
   and that must be the commit the channel admitted (or the channel's own commit, for an
   input locked to the channel). A source whose branch is ahead of its channel is not

@@ -46,6 +46,8 @@ struct FakeNix {
     signatures_verify: std::cell::Cell<bool>,
     /// The commit an input's source names when its lock is moved (`update_input`).
     updates_to: RefCell<Option<String>>,
+    /// What the flake says moves with an input that is taken (`provable.takes`).
+    also: RefCell<Vec<String>>,
     /// What was signed where the cache holds it, and whether that makes signatures verify:
     /// it does when they failed for lack of this key's signature, not for another reason.
     signed: RefCell<Vec<String>>,
@@ -83,6 +85,7 @@ impl FakeNix {
             cached: Default::default(),
             signatures_verify: std::cell::Cell::new(true),
             updates_to: Default::default(),
+            also: Default::default(),
             signed: Default::default(),
             signing_cures: Default::default(),
             built: Default::default(),
@@ -95,6 +98,9 @@ impl FakeNix {
 }
 
 impl Nix for FakeNix {
+    fn take_also(&self, _: &Path, _: &str) -> Result<Vec<String>, String> {
+        Ok(self.also.borrow().clone())
+    }
     fn update_input(&self, flake: &Path, input: &str) -> Result<(), String> {
         // What the input's source names now, as the test says it.
         let rev = self.updates_to.borrow().clone().ok_or("the input cannot be fetched")?;
@@ -1840,9 +1846,11 @@ fn the_reference_names_every_option_variable_and_attribute() {
             "provable.underHome",
             "provable.checkedBy",
             "provable.requireConfined",
+            "provable.takes.<input>.also",
             "provable.recheckAfter"
         ]
     );
+    assert!(nix.contains(".provable or {{ }}).takes or {{ }})") && nix.contains(".also or [ ]"));
     assert!(nix.contains("recheckAfter = declared.recheckAfter or false"));
     assert!(nix.contains("declared.homes or [ ]") && nix.contains("declared.underHome or {{ }}"));
 }
@@ -16748,7 +16756,16 @@ fn the_records_behind_an_admitted_commit_are_read_as_one_chain() {
 #[test]
 fn a_repository_takes_what_an_inputs_gate_admitted_through_its_own_gate() {
     use crate::admit::Ended;
-    use crate::take::{TakeOptions, Taken, Took, take, takes};
+    use crate::take::{TakeOptions, Taken, Took, takes};
+    // What the repository says moves with the input is run in the take's checkout: here it
+    // writes another lock that names the input's commit.
+    let also_ran = RefCell::new(vec![]);
+    let take = |nix: &FakeNix, options: &TakeOptions, admit: &mut dyn FnMut(&Path) -> Result<Taken, String>| {
+        crate::take::take(nix, options, admit, &mut |checkout, words, commit| {
+            also_ran.borrow_mut().push((words.to_vec(), commit.to_owned()));
+            fs::write(checkout.join("other.lock"), commit).map_err(|e| e.to_string())
+        })
+    };
     let all = tempfile::tempdir().unwrap();
     let all_path = all.path().canonicalize().unwrap();
     let git = |dir: &Path, args: &[&str]| {
@@ -16904,15 +16921,28 @@ fn a_repository_takes_what_an_inputs_gate_admitted_through_its_own_gate() {
     git(&work, &["commit", "-q", "-am", "fix"]);
     git(&work, &["push", "-q", "origin", "main"]);
     let fixed = git(&work, &["rev-parse", "HEAD"]);
+    // The repository now says what else names the input's commit and how it is moved:
+    // that runs in the same checkout, and what it changes is in the same commit.
+    assert!(also_ran.borrow().is_empty());
+    *nix.also.borrow_mut() = vec!["move-other-lock".into()];
     let Took::Tried(record) = take(&nix, &options, &mut ends(Ended::Admitted, &[])).unwrap() else {
         panic!("not tried");
     };
     assert_eq!(record.ended, "admitted", "{record:?}");
+    assert_eq!(
+        *also_ran.borrow(),
+        [(vec!["move-other-lock".to_owned()], second.clone())]
+    );
+    assert_eq!(record.moved, ["flake.lock", "other.lock"]);
     let made = record.made.clone().unwrap();
     assert_eq!(remote_main(), made);
     assert_eq!(git(&origin, &["rev-parse", &format!("{made}^")]), fixed);
     assert!(git(&origin, &["show", &format!("{made}:flake.lock")]).contains(&second));
-    assert_eq!(git(&origin, &["show", "--name-only", "--format=", &made]), "flake.lock");
+    assert_eq!(
+        git(&origin, &["show", "--name-only", "--format=", &made]),
+        "flake.lock\nother.lock"
+    );
+    assert_eq!(git(&origin, &["show", &format!("{made}:other.lock")]), second);
     assert_eq!(git(&work, &["status", "--porcelain"]), "?? notes.txt");
 
     // And then the lock names what the channel admitted.

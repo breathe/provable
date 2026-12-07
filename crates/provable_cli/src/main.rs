@@ -2353,7 +2353,34 @@ fn main() -> ExitCode {
                 Ok(provable_cli::take::Taken { ended, run, failed })
             };
             use provable_cli::take::Took;
-            match provable_cli::take::take(&NixCli, &taking, &mut admit_there) {
+            // What the repository says moves with the input runs in its development shell,
+            // in the take's checkout, told the commit taken.
+            let mut also = |checkout: &std::path::Path, words: &[String], commit: &str| -> Result<(), String> {
+                let provable = std::env::current_exe().map_err(|e| format!("this program: {e}"))?;
+                let output = std::process::Command::new(provable)
+                    .args(["shell", "--flake"])
+                    .arg(checkout)
+                    .arg("--")
+                    // `{commit}` in a word is the commit taken.
+                    .args(words.iter().map(|word| word.replace("{commit}", commit)))
+                    .current_dir(checkout)
+                    .stdin(std::process::Stdio::null())
+                    .output()
+                    .map_err(|e| format!("{}: {e}", words.join(" ")))?;
+                match output.status.success() {
+                    true => Ok(()),
+                    false => {
+                        let said = String::from_utf8_lossy(&output.stderr);
+                        let last: Vec<&str> = said.lines().rev().take(8).collect();
+                        Err(format!(
+                            "{}: {}",
+                            output.status,
+                            last.into_iter().rev().collect::<Vec<_>>().join(" | ")
+                        ))
+                    }
+                }
+            };
+            match provable_cli::take::take(&NixCli, &taking, &mut admit_there, &mut also) {
                 Ok(Took::NoChannel { url, reference }) => {
                     println!(
                         "provable take: {url} has no {reference} yet; nothing to take for {}",

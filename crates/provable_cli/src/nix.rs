@@ -556,6 +556,10 @@ pub trait Nix {
     /// names now, fetched now and not from what Nix remembers of it. The one place provable
     /// writes a lock file: for `provable take`, in a checkout of its own.
     fn update_input(&self, flake: &Path, input: &str) -> Result<(), String>;
+    /// The command the flake in the folder `flake` says moves what else names `input`'s
+    /// commit when the input is taken (`provable.takes.<input>.also`); empty when it says
+    /// none.
+    fn take_also(&self, flake: &Path, input: &str) -> Result<Vec<String>, String>;
 }
 
 /// Applied to a flake: what [`Outputs`] holds. A package is named with its derivation, which
@@ -737,6 +741,34 @@ fn run_locked(command: &mut Command, flake: &str) -> Result<String, String> {
 }
 
 impl Nix for NixCli {
+    fn take_also(&self, flake: &Path, input: &str) -> Result<Vec<String>, String> {
+        let reference = self.resolve(flake)?.reference;
+        let expression = format!(
+            "(((builtins.getFlake {}).provable or {{ }}).takes or {{ }}).{} or {{ }}",
+            nix_string(&reference),
+            nix_string(input)
+        );
+        let json = run_locked(
+            nix().args([
+                "eval",
+                "--json",
+                "--impure",
+                "--option",
+                "flake-registry",
+                "",
+                "--expr",
+                &format!("({expression}).also or [ ]"),
+            ]),
+            &flake.display().to_string(),
+        )?;
+        serde_json::from_str(&json).map_err(|e| {
+            format!(
+                "provable.takes.{input}.also of {} is not a list of words: {e}",
+                flake.display()
+            )
+        })
+    }
+
     fn update_input(&self, flake: &Path, input: &str) -> Result<(), String> {
         run(nix()
             .args(["flake", "update", "--refresh", input, "--flake"])

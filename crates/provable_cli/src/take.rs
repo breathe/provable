@@ -69,7 +69,8 @@ pub struct TakeRecord {
     pub made: Option<String>,
     pub at: String,
     /// `admitted`, or where it stopped: `lock` (the input does not fetch the admitted
-    /// commit), `checks`, `builds`, `refused` (by the gate), `not_pushed`, `error`.
+    /// commit), `also` (the repository's own command for what moves with the input did
+    /// not succeed), `checks`, `builds`, `refused` (by the gate), `not_pushed`, `error`.
     pub ended: String,
     /// In words, for whoever reads it.
     pub said: String,
@@ -78,11 +79,20 @@ pub struct TakeRecord {
     pub run: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub failed: Vec<String>,
+    /// The files the commit that was made changes: the lock file, and whatever the
+    /// repository's own command moved with it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub moved: Vec<String>,
 }
 
 impl Schema for TakeRecord {
-    const SCHEMA: &'static str = "provable.take.v1";
+    const SCHEMA: &'static str = "provable.take.v2";
+    const BEFORE: &'static [&'static str] = &["provable.take.v1"];
 }
+
+/// Runs what a repository says moves with an input: in the checkout, the command's words,
+/// and the commit taken.
+pub type Also<'a> = dyn FnMut(&Path, &[String], &str) -> Result<(), String> + 'a;
 
 /// How a take ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -173,6 +183,7 @@ pub fn take(
     nix: &dyn Nix,
     options: &TakeOptions,
     admit: &mut dyn FnMut(&Path) -> Result<Taken, String>,
+    also: &mut Also,
 ) -> Result<Took, String> {
     let flake = &options.flake;
     let folder = options.state.join("take");
@@ -264,7 +275,11 @@ pub fn take(
     let mut run = None;
     let mut failed = vec![];
     let short = |commit: &str| commit.chars().take(12).collect::<String>();
+    let mut changed = vec![];
     let worked = (|| -> Result<(&str, String), String> {
+        // What else the repository says moves with this input (`provable.takes`), read
+        // from the branch as it is, before anything is changed.
+        let with = nix.take_also(&checkout, &options.input)?;
         nix.update_input(&checkout, &options.input)?;
         let now = fs::read_to_string(checkout.join("flake.lock")).map_err(|e| format!("flake.lock: {e}"))?;
         let (_, got) = locked(&now, &options.input)?;
@@ -278,6 +293,22 @@ pub fn take(
                 ),
             ));
         }
+        // A repository may name the input's commit in more than its lock file (another
+        // lock that pins the same source). Its own command moves those, in the same
+        // checkout, and they go in the same commit: one commit takes the input whole.
+        if !with.is_empty()
+            && let Err(why) = also(&checkout, &with, &commit)
+        {
+            return Ok((
+                "also",
+                format!(
+                    "the command the repository says moves with {} ({}) did not succeed: {why}",
+                    options.input,
+                    with.join(" ")
+                ),
+            ));
+        }
+        git(&checkout, &["add", "--all"])?;
         git(
             &checkout,
             &[
@@ -290,11 +321,14 @@ pub fn take(
                     short(&commit),
                     reference
                 ),
-                "--",
-                "flake.lock",
             ],
         )?;
-        let moved = git(&checkout, &["rev-parse", "HEAD"])?;
+        let head = git(&checkout, &["rev-parse", "HEAD"])?;
+        changed = git(&checkout, &["show", "--name-only", "--format=", &head])?
+            .lines()
+            .map(str::to_owned)
+            .collect();
+        let moved = head;
         made = Some(moved.clone());
         let taken = admit(&checkout)?;
         run = taken.run;
@@ -371,6 +405,7 @@ pub fn take(
         said,
         run,
         failed,
+        moved: changed,
     };
     let name = Name::new(format!(
         "takes/{}/{}-{}.json",
