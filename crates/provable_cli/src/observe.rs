@@ -220,6 +220,8 @@ pub struct Observer {
     child: Child,
     lease: Option<Lease>,
     out: PathBuf,
+    /// Where in its file the next step is read from.
+    read_to: std::cell::Cell<u64>,
     pub name: String,
     pub version: String,
     pub covers: Vec<String>,
@@ -283,6 +285,7 @@ impl Observer {
                     child,
                     lease: lease.map(|pipe| Lease::keep(pipe, RENEW)),
                     out,
+                    read_to: std::cell::Cell::new(0),
                     name,
                     version,
                     covers,
@@ -313,14 +316,21 @@ impl Observer {
     pub fn step(&self, started_ms: i64, ended_ms: i64, own: &[PathBuf]) -> Result<Observed, String> {
         // The observer writes as things happen, a little behind: the step is read once it
         // has written something later than the step's end, or has had long enough to.
+        // Only what it wrote since the step before is read: a step's events come after
+        // those of the step before it, and a run's file may hold millions of lines.
         let began = Instant::now();
+        let from = self.read_to.get();
         let (lines, behind) = loop {
-            let lines = read(&self.out);
-            let reached = lines.iter().any(|line| match line {
+            let (lines, places) = read_from(&self.out, from);
+            let later = lines.iter().position(|line| match line {
                 Ok(Line::Fork { at_ms, .. } | Line::Open { at_ms, .. } | Line::Lost { at_ms }) => *at_ms > ended_ms,
                 Ok(Line::Observed { .. }) => true,
                 _ => false,
             });
+            let reached = later.is_some();
+            // The next step is read from the first thing later than this one's end.
+            self.read_to
+                .set(later.map_or(places.last().copied().unwrap_or(from), |later| places[later]));
             if let Some(ended) = lines.iter().find_map(|line| match line {
                 Ok(Line::Observed { ended }) => Some(ended.clone()),
                 _ => None,
@@ -348,6 +358,20 @@ impl Observer {
             &places,
             self.proven_path_bytes,
         );
+        // Provable started the step's command, so at least one process descends from this
+        // one in the step's time. With none, the observer did not write the command's
+        // start (it was lost, or written late), and what it wrote of the step is not the
+        // step's: saying that nothing was opened would be saying what was not seen.
+        if observed.processes == 0 {
+            return Err(format!(
+                "the observer wrote no process started by this run while the step's command ran{}",
+                match (observed.lost, behind) {
+                    (true, _) => ": events were lost",
+                    (false, true) => ": it had not written up to the step's end",
+                    (false, false) => ", though it wrote later things and said nothing was lost",
+                }
+            ));
+        }
         if let Some(system) = &mut observed.system {
             system.build = system_build();
         }
@@ -374,7 +398,10 @@ impl Observer {
                 _ => std::thread::sleep(POLL),
             }
         }
-        let said_its_last = matches!(read(&self.out).last(), Some(Ok(Line::Observed { .. })));
+        let said_its_last = matches!(
+            read_from(&self.out, self.read_to.get()).0.last(),
+            Some(Ok(Line::Observed { .. }))
+        );
         // Each step holds its part. Every event of a run can be large, and is the run's
         // alone: past the limit it is removed with the run's end, so none accrues per run.
         if fs::metadata(&self.out).is_ok_and(|file| file.len() > KEPT_BYTES) {
@@ -450,12 +477,29 @@ fn proven(out: &Path) -> Result<usize, String> {
 
 /// Each whole line of the observer's file, read or not.
 fn read(out: &Path) -> Vec<Result<Line, ()>> {
-    let text = fs::read_to_string(out).unwrap_or_default();
-    let whole = text.rfind('\n').map_or(0, |end| end + 1);
-    text[..whole]
-        .lines()
-        .map(|line| serde_json::from_str(line).map_err(|_| ()))
-        .collect()
+    read_from(out, 0).0
+}
+
+/// Each whole line of the observer's file from the byte `from`, which is the start of a
+/// line, read or not; and where in the file each begins, with where the last ends after.
+fn read_from(out: &Path, from: u64) -> (Vec<Result<Line, ()>>, Vec<u64>) {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut bytes = vec![];
+    let _ = fs::File::open(out).and_then(|mut file| {
+        file.seek(SeekFrom::Start(from))?;
+        file.read_to_end(&mut bytes)
+    });
+    let whole = bytes.iter().rposition(|byte| *byte == b'\n').map_or(0, |end| end + 1);
+    let mut lines = vec![];
+    let mut places = vec![];
+    let mut at = from;
+    for line in bytes[..whole].split_inclusive(|byte| *byte == b'\n') {
+        places.push(at);
+        at += line.len() as u64;
+        lines.push(serde_json::from_slice(line).map_err(|_| ()));
+    }
+    places.push(at);
+    (lines, places)
 }
 
 /// The folder a path is counted under: its first two parts.

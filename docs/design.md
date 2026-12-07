@@ -995,9 +995,14 @@ None of that is provable's. So provable asks, and something else answers.
   for a step to say that some of its work was done by processes the observer did not
   follow. On provable's side: the store narrowed to the closure a check's key names, a
   target that asks for what was observed (nothing is refused for it), a recheck that asks
-  for an observer by itself, the machine-wide lock that one trace buffer calls for, and
-  reading the observer's file a step at a time (each step reads all of it, which a run
-  of millions of opens makes slow).
+  for an observer by itself, and the machine-wide lock that one trace buffer calls for.
+- **A step with no process seen was not observed.** Provable starts a step's command, so
+  one process at least descends from it in the step's time. When the observer wrote
+  none, the step says it was not observed, and does not say that it opened nothing. The
+  first runs under a real observer had five such steps of eighteen, each after a step
+  of millions of opens: provable read the observer's whole file at every step, fell
+  seconds behind it, and read the next step before its events were there. Each step now
+  reads only what was written since the step before, and the same run had none.
 
 ### What confines a check, by system
 

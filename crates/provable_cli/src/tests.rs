@@ -14458,15 +14458,14 @@ fn a_run_says_what_the_machines_observer_saw_of_each_step() {
         let outcome = ran.outcomes.iter().find(|outcome| outcome.name == name).unwrap();
         serde_json::from_value(outcome.record.output["observed"].clone()).unwrap()
     };
-    // The step before: nothing descended from this process while its command ran, as far
-    // as the observer said, and the observer had not written past its end when it was read.
-    let before = observed("later");
-    assert_eq!(
-        (before.processes, before.opens, before.behind),
-        (0, 0, true),
-        "{before:?}"
+    // The step before. Its command ran, and the observer wrote no process of it: that is not a step that
+    // opened nothing, and it says it was not observed.
+    let before = ran.outcomes.iter().find(|outcome| outcome.name == "later").unwrap();
+    let why = before.record.output["observed"]["not_observed"].as_str().unwrap();
+    assert!(
+        why.contains("the observer wrote no process started by this run while the step's command ran"),
+        "{why}"
     );
-    assert_eq!((before.observer.as_str(), before.version.as_str()), ("scripted", "3"));
     let seen = observed("unit");
     assert_eq!((seen.processes, seen.opens), (1, 3), "{seen:?}");
     assert_eq!(seen.covers, ["fork", "open"]);
