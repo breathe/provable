@@ -16816,7 +16816,7 @@ fn the_records_behind_an_admitted_commit_are_read_as_one_chain() {
 #[test]
 fn a_repository_takes_what_an_inputs_gate_admitted_through_its_own_gate() {
     use crate::admit::Ended;
-    use crate::take::{TakeOptions, Taken, Took, takes};
+    use crate::take::{TakeEnded, TakeOptions, Taken, Took, takes};
     // What the repository says moves with the input is run in the take's checkout: here it
     // writes another lock that names the input's commit.
     let also_ran = RefCell::new(vec![]);
@@ -16921,10 +16921,8 @@ fn a_repository_takes_what_an_inputs_gate_admitted_through_its_own_gate() {
     let Took::Tried(record) = take(&nix, &options, &mut ends(Ended::Admitted, &[])).unwrap() else {
         panic!("not tried");
     };
-    assert_eq!(
-        (record.ended.as_str(), record.made.is_none(), asked.get()),
-        ("lock", true, 0)
-    );
+    assert_eq!((&record.ended, asked.get()), (&TakeEnded::LockNotMoved, 0));
+    assert!(record.ended.holds() && record.ended.made().is_none());
     assert!(
         record.said.contains("is not what the channel admitted"),
         "{}",
@@ -16940,6 +16938,15 @@ fn a_repository_takes_what_an_inputs_gate_admitted_through_its_own_gate() {
     git(&work, &["commit", "-q", "-m", "work"]);
     git(&work, &["push", "-q", "origin", "main"]);
     let pushed = git(&work, &["rev-parse", "HEAD"]);
+    // A take stopped from outside while its checks ran learnt nothing of the commit: it
+    // is written down as that, holds nothing, and the next take tries the same commit.
+    let Took::Tried(record) = take(&nix, &options, &mut ends(Ended::Checks { interrupted: true }, &[])).unwrap() else {
+        panic!("not tried");
+    };
+    assert!(
+        matches!(record.ended, TakeEnded::Interrupted { .. }) && !record.ended.holds(),
+        "{record:?}"
+    );
     let Took::Tried(record) = take(
         &nix,
         &options,
@@ -16948,14 +16955,20 @@ fn a_repository_takes_what_an_inputs_gate_admitted_through_its_own_gate() {
     .unwrap() else {
         panic!("not tried");
     };
-    assert_eq!(record.ended, "checks");
     assert_eq!(
         (record.commit.as_str(), record.from.as_str()),
         (second.as_str(), first.as_str())
     );
+    let TakeEnded::ChecksFailed { commit, failed } = &record.ended else {
+        panic!("{record:?}");
+    };
     assert_eq!(
-        (record.failed.clone(), record.run.clone()),
-        (vec!["unit".to_owned()], Some("run-1".to_owned()))
+        (failed.clone(), commit.run.clone(), commit.moved.clone()),
+        (
+            vec!["unit".to_owned()],
+            Some("run-1".to_owned()),
+            vec!["flake.lock".to_owned()]
+        )
     );
     assert_eq!(record.branch_at, pushed);
     assert!(
@@ -16974,7 +16987,7 @@ fn a_repository_takes_what_an_inputs_gate_admitted_through_its_own_gate() {
     let Took::Held(held) = take(&nix, &options, &mut ends(Ended::Admitted, &[])).unwrap() else {
         panic!("not held");
     };
-    assert_eq!((held.ended.as_str(), asked.get()), ("checks", before));
+    assert_eq!((held.ended.name(), asked.get()), ("checks_failed", before));
 
     // The branch moves (someone made it pass): tried again, admitted, and pushed on top.
     fs::write(work.join("b.txt"), "fixed").unwrap();
@@ -16988,13 +17001,15 @@ fn a_repository_takes_what_an_inputs_gate_admitted_through_its_own_gate() {
     let Took::Tried(record) = take(&nix, &options, &mut ends(Ended::Admitted, &[])).unwrap() else {
         panic!("not tried");
     };
-    assert_eq!(record.ended, "admitted", "{record:?}");
+    let TakeEnded::Admitted { commit } = &record.ended else {
+        panic!("{record:?}");
+    };
     assert_eq!(
         *also_ran.borrow(),
         [(vec!["move-other-lock".to_owned()], second.clone())]
     );
-    assert_eq!(record.moved, ["flake.lock", "other.lock"]);
-    let made = record.made.clone().unwrap();
+    assert_eq!(commit.moved, ["flake.lock", "other.lock"]);
+    let made = commit.made.clone();
     assert_eq!(remote_main(), made);
     assert_eq!(git(&origin, &["rev-parse", &format!("{made}^")]), fixed);
     assert!(git(&origin, &["show", &format!("{made}:flake.lock")]).contains(&second));
@@ -17011,9 +17026,57 @@ fn a_repository_takes_what_an_inputs_gate_admitted_through_its_own_gate() {
         Took::Current { commit: second.clone() }
     );
     // Every take was written down, in the order they were made.
-    let ended: Vec<String> = takes(state.path(), "dep").into_iter().map(|take| take.ended).collect();
-    assert_eq!(ended, ["lock", "checks", "admitted"]);
+    let ended: Vec<&str> = takes(state.path(), "dep")
+        .iter()
+        .map(|take| take.ended.name())
+        .collect();
+    assert_eq!(ended, ["lock_not_moved", "interrupted", "checks_failed", "admitted"]);
     assert_ne!(began, made);
+    // The record says its ending under `ended`, with what there was by then beside it.
+    let written = fs::read_dir(state.path().join("takes/dep"))
+        .unwrap()
+        .map(|entry| fs::read_to_string(entry.unwrap().path()).unwrap())
+        .find(|text| text.contains(r#""ended":"checks_failed""#))
+        .unwrap();
+    let written: serde_json::Value = serde_json::from_str(&written).unwrap();
+    assert_eq!(written["schema"], "provable.take.v3");
+    assert_eq!(
+        (&written["failed"][0], &written["run"]),
+        (&"unit".into(), &"run-1".into())
+    );
+    assert!(written["made"].is_string(), "{written}");
+
+    // Records of the versions before are read into the same endings: each old name is one
+    // of the new, and whether it holds is what the ending says, not a comparison of words.
+    let old = |schema: &str, ended: &str, rest: &str| -> crate::take::TakeRecord {
+        provable_records::decode(
+            format!(
+                r#"{{"schema":"{schema}","input":"dep","commit":"c","channel_commit":"d","from":"a","branch":"main","branch_at":"b","at":"t","said":"s","ended":"{ended}"{rest}}}"#
+            )
+            .as_bytes(),
+        )
+        .unwrap()
+    };
+    let checks = old(
+        "provable.take.v1",
+        "checks",
+        r#","made":"m","run":"r","failed":["pin"]"#,
+    );
+    assert!(
+        matches!(&checks.ended, TakeEnded::ChecksFailed { failed, .. } if failed == &["pin"]) && checks.ended.holds()
+    );
+    assert_eq!(old("provable.take.v1", "lock", "").ended, TakeEnded::LockNotMoved);
+    assert_eq!(old("provable.take.v2", "also", "").ended, TakeEnded::CompanionFailed);
+    let refused = old("provable.take.v2", "refused", r#","made":"m","moved":["flake.lock"]"#);
+    assert!(matches!(refused.ended, TakeEnded::GateRefused { .. }) && refused.ended.holds());
+    let admitted = old(
+        "provable.take.v2",
+        "admitted",
+        r#","made":"m","run":"r","moved":["flake.lock"]"#,
+    );
+    assert!(matches!(admitted.ended, TakeEnded::Admitted { .. }) && !admitted.ended.holds());
+    assert!(!old("provable.take.v1", "error", "").ended.holds());
+    assert!(!old("provable.take.v2", "not_pushed", r#","made":"m""#).ended.holds());
 
     // A channel commit no named key signed is not taken.
     let pinned = TakeOptions {

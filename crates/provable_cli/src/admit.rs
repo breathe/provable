@@ -47,8 +47,11 @@ pub enum Ended {
     },
     /// An entry was not built and read back, or its lock was refused; nothing was judged.
     Builds,
-    /// The gate refused the commit, or could not publish its channel.
+    /// The gate judged the commit and did not admit it.
     Refused,
+    /// The gate admitted the commit, and its channel could not be published or the commit
+    /// could not be landed: nothing is wrong with the commit.
+    NotPublished,
     Admitted,
 }
 
@@ -142,9 +145,9 @@ pub fn admit(nix: &dyn Nix, options: &AdmitOptions, said: &mut dyn FnMut(Step)) 
     )?;
     said(Step::Gated(&report));
     let published = !matches!(report.channel, Some(Err(_))) && !matches!(report.landed, Some(Err(_)));
-    Ok(if report.admission.admitted && published {
-        Ended::Admitted
-    } else {
-        Ended::Refused
+    Ok(match (report.admission.admitted, published) {
+        (true, true) => Ended::Admitted,
+        (true, false) => Ended::NotPublished,
+        (false, _) => Ended::Refused,
     })
 }

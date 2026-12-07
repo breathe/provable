@@ -1123,6 +1123,17 @@ taking repository's own gate:
   commit of the branch would end the same way, so it is not tried again. It is tried
   when the channel names another commit, or the branch moves: someone made it pass, or
   the input was fixed.
+- **Only a finding holds, and the type says which.** A take's ending is one of a fixed
+  set, each holding what there was by then and no more: no commit before one was made,
+  no run before checks ran. Whether an ending holds is asked of the ending, and every
+  ending answers: those that are a finding about the two commits together hold (the lock
+  could not be moved, the repository's own command failed, checks or builds failed, the
+  gate refused); those where the take was cut short or the trouble was in carrying it
+  out do not (interrupted, an error, admitted and not published or not pushed), since
+  nothing was learnt of the commit. The first records held an ending as a word, and
+  compared it with "admitted" to decide: an interrupted take then held a commit nobody
+  had judged, and the gate's "did not admit" and "admitted and could not publish" were
+  one word. `provable admit` tells those two apart now, for whoever reads how it ended.
 - **One commit takes the input whole.** A repository may name the input's commit in more
   than its `flake.lock`: one that also builds against the input's crates pins the same
   source in `Cargo.lock`, and checks that the two agree. Moving one of them makes a

@@ -2405,16 +2405,16 @@ fn main() -> ExitCode {
                         before.at,
                         before.branch,
                         before.branch_at,
-                        before.ended,
+                        before.ended.name(),
                         before.said,
                         before.branch
                     );
                     ExitCode::from(1)
                 }
                 Ok(Took::Tried(record)) => {
-                    println!("provable take: {}: {}", record.ended, record.said);
-                    match record.ended.as_str() {
-                        "admitted" => ExitCode::SUCCESS,
+                    println!("provable take: {}: {}", record.ended.name(), record.said);
+                    match record.ended {
+                        provable_cli::take::TakeEnded::Admitted { .. } => ExitCode::SUCCESS,
                         _ => ExitCode::from(1),
                     }
                 }
@@ -2475,7 +2475,10 @@ fn main() -> ExitCode {
                     let at = match ended {
                         Ended::Checks { .. } => "a check did not pass, so nothing was built or judged",
                         Ended::Builds => "the build did not succeed, so nothing was judged",
-                        _ => "the gate did not admit the commit",
+                        Ended::NotPublished => {
+                            "the gate admitted the commit, and its channel was not published or the commit not landed"
+                        }
+                        Ended::Refused | Ended::Admitted => "the gate did not admit the commit",
                     };
                     println!("provable admit: {at}");
                     ExitCode::from(1)

@@ -65,29 +65,143 @@ pub struct TakeRecord {
     /// The branch, the commit it was at, and the commit made on it that moves the lock.
     pub branch: String,
     pub branch_at: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub made: Option<String>,
     pub at: String,
-    /// `admitted`, or where it stopped: `lock` (the input does not fetch the admitted
-    /// commit), `also` (the repository's own command for what moves with the input did
-    /// not succeed), `checks`, `builds`, `refused` (by the gate), `not_pushed`, `error`.
-    pub ended: String,
     /// In words, for whoever reads it.
     pub said: String,
-    /// The run of this repository's checks, and those that did not pass.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub run: Option<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub failed: Vec<String>,
-    /// The files the commit that was made changes: the lock file, and whatever the
-    /// repository's own command moved with it.
+    /// How it ended (`ended`), with what there was by then.
+    #[serde(flatten)]
+    pub ended: TakeEnded,
+}
+
+/// The commit a take made, and what it changes: the lock file, and whatever the
+/// repository's own command moved with it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Made {
+    pub made: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub moved: Vec<String>,
+    /// The run of the repository's checks, when its target has any for this system.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<String>,
+}
+
+/// How a take ended. Each ending holds what there was by then and no more: no commit
+/// before one was made, no run before checks ran.
+///
+/// The names before `v3` are still read (`lock`, `also`, `checks`, `builds`, `refused`,
+/// `not_pushed`): `refused` then meant a commit the gate did not admit or a channel that
+/// could not be published, and is read as the first, which holds; `error` meant an
+/// interrupted take too, and neither holds.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "ended", rename_all = "snake_case")]
+pub enum TakeEnded {
+    /// The input's source does not name the commit its channel admitted: nothing was
+    /// committed.
+    #[serde(alias = "lock")]
+    LockNotMoved,
+    /// The repository's own command for what moves with the input did not succeed:
+    /// nothing was committed.
+    #[serde(alias = "also")]
+    CompanionFailed,
+    /// The commit was made, and these checks of the repository's did not pass with it.
+    #[serde(alias = "checks")]
+    ChecksFailed {
+        #[serde(flatten)]
+        commit: Made,
+        failed: Vec<String>,
+    },
+    /// A build entry was not built and read back.
+    #[serde(alias = "builds")]
+    BuildsFailed {
+        #[serde(flatten)]
+        commit: Made,
+    },
+    /// The gate judged the commit and did not admit it.
+    #[serde(alias = "refused")]
+    GateRefused {
+        #[serde(flatten)]
+        commit: Made,
+    },
+    /// The gate admitted the commit and could not publish its channel or land it.
+    ChannelNotPublished {
+        #[serde(flatten)]
+        commit: Made,
+    },
+    /// Admitted, and the commit could not be pushed to the branch.
+    #[serde(alias = "not_pushed")]
+    AdmittedNotPushed {
+        #[serde(flatten)]
+        commit: Made,
+    },
+    /// Admitted and pushed to the branch.
+    Admitted {
+        #[serde(flatten)]
+        commit: Made,
+    },
+    /// Stopped from outside while the commit's checks ran: nothing was learnt of it.
+    Interrupted {
+        #[serde(flatten)]
+        commit: Made,
+    },
+    /// The take itself could not be carried out.
+    Error,
+}
+
+impl TakeEnded {
+    /// The name the record holds for it.
+    pub fn name(&self) -> &'static str {
+        match self {
+            TakeEnded::LockNotMoved => "lock_not_moved",
+            TakeEnded::CompanionFailed => "companion_failed",
+            TakeEnded::ChecksFailed { .. } => "checks_failed",
+            TakeEnded::BuildsFailed { .. } => "builds_failed",
+            TakeEnded::GateRefused { .. } => "gate_refused",
+            TakeEnded::ChannelNotPublished { .. } => "channel_not_published",
+            TakeEnded::AdmittedNotPushed { .. } => "admitted_not_pushed",
+            TakeEnded::Admitted { .. } => "admitted",
+            TakeEnded::Interrupted { .. } => "interrupted",
+            TakeEnded::Error => "error",
+        }
+    }
+
+    /// Whether the same commit of the input, taken from the same commit of the branch,
+    /// would end the same way: then it is held, and not tried until one of the two moves.
+    /// That is so when the ending is a finding about the two commits together. It is not
+    /// when the take was cut short or the trouble was in carrying it out (publishing,
+    /// pushing, an interruption, an error): nothing was learnt, and it is tried again.
+    pub fn holds(&self) -> bool {
+        match self {
+            TakeEnded::LockNotMoved
+            | TakeEnded::CompanionFailed
+            | TakeEnded::ChecksFailed { .. }
+            | TakeEnded::BuildsFailed { .. }
+            | TakeEnded::GateRefused { .. } => true,
+            TakeEnded::ChannelNotPublished { .. }
+            | TakeEnded::AdmittedNotPushed { .. }
+            | TakeEnded::Admitted { .. }
+            | TakeEnded::Interrupted { .. }
+            | TakeEnded::Error => false,
+        }
+    }
+
+    /// The commit that was made, where the take got that far.
+    pub fn made(&self) -> Option<&Made> {
+        match self {
+            TakeEnded::LockNotMoved | TakeEnded::CompanionFailed | TakeEnded::Error => None,
+            TakeEnded::ChecksFailed { commit, .. }
+            | TakeEnded::BuildsFailed { commit }
+            | TakeEnded::GateRefused { commit }
+            | TakeEnded::ChannelNotPublished { commit }
+            | TakeEnded::AdmittedNotPushed { commit }
+            | TakeEnded::Admitted { commit }
+            | TakeEnded::Interrupted { commit } => Some(commit),
+        }
+    }
 }
 
 impl Schema for TakeRecord {
-    const SCHEMA: &'static str = "provable.take.v2";
-    const BEFORE: &'static [&'static str] = &["provable.take.v1"];
+    const SCHEMA: &'static str = "provable.take.v3";
+    const BEFORE: &'static [&'static str] = &["provable.take.v1", "provable.take.v2"];
 }
 
 /// Runs what a repository says moves with an input: in the checkout, the command's words,
@@ -245,7 +359,7 @@ pub fn take(
     if let Some(before) = tried(&store, &options.input, &commit)
         .into_iter()
         .rfind(|before| before.branch == options.branch)
-        && before.ended != "admitted"
+        && before.ended.holds()
         && before.branch_at == branch_at
     {
         return Ok(Took::Held(before));
@@ -271,12 +385,8 @@ pub fn take(
         ],
     )?;
     let at = provable_steps::timestamp(SystemTime::now());
-    let mut made = None;
-    let mut run = None;
-    let mut failed = vec![];
     let short = |commit: &str| commit.chars().take(12).collect::<String>();
-    let mut changed = vec![];
-    let worked = (|| -> Result<(&str, String), String> {
+    let worked = (|| -> Result<(TakeEnded, String), String> {
         // What else the repository says moves with this input (`provable.takes`), read
         // from the branch as it is, before anything is changed.
         let with = nix.take_also(&checkout, &options.input)?;
@@ -285,7 +395,7 @@ pub fn take(
         let (_, got) = locked(&now, &options.input)?;
         if got != commit && got != channel_commit {
             return Ok((
-                "lock",
+                TakeEnded::LockNotMoved,
                 format!(
                     "{reference} of {url} says {commit} is admitted, and the input {} fetches {got}: what the input \
                      names is not what the channel admitted",
@@ -300,7 +410,7 @@ pub fn take(
             && let Err(why) = also(&checkout, &with, &commit)
         {
             return Ok((
-                "also",
+                TakeEnded::CompanionFailed,
                 format!(
                     "the command the repository says moves with {} ({}) did not succeed: {why}",
                     options.input,
@@ -323,16 +433,18 @@ pub fn take(
                 ),
             ],
         )?;
-        let head = git(&checkout, &["rev-parse", "HEAD"])?;
-        changed = git(&checkout, &["show", "--name-only", "--format=", &head])?
+        let moved = git(&checkout, &["rev-parse", "HEAD"])?;
+        let changed = git(&checkout, &["show", "--name-only", "--format=", &moved])?
             .lines()
             .map(str::to_owned)
             .collect();
-        let moved = head;
-        made = Some(moved.clone());
         let taken = admit(&checkout)?;
-        run = taken.run;
-        failed = taken.failed;
+        let failed = taken.failed;
+        let commit_made = Made {
+            made: moved.clone(),
+            moved: changed,
+            run: taken.run,
+        };
         Ok(match taken.ended {
             Ended::Admitted => {
                 // Never forced: a branch that moved meanwhile refuses it, and the next take
@@ -347,7 +459,7 @@ pub fn take(
                     ],
                 ) {
                     Ok(_) => (
-                        "admitted",
+                        TakeEnded::Admitted { commit: commit_made },
                         format!(
                             "{} is at {}, admitted and pushed to {} of {}",
                             options.input,
@@ -356,21 +468,42 @@ pub fn take(
                             options.remote
                         ),
                     ),
-                    Err(why) => ("not_pushed", format!("admitted, and not pushed: {why}")),
+                    Err(why) => (
+                        TakeEnded::AdmittedNotPushed { commit: commit_made },
+                        format!("admitted, and not pushed: {why}"),
+                    ),
                 }
             }
-            Ended::Checks { interrupted: true } => ("error", "interrupted while its checks ran".to_owned()),
-            Ended::Checks { .. } => (
-                "checks",
-                format!(
+            Ended::Checks { interrupted: true } => (
+                TakeEnded::Interrupted { commit: commit_made },
+                "interrupted while its checks ran".to_owned(),
+            ),
+            Ended::Checks { .. } => {
+                let said = format!(
                     "with {} at {} these checks do not pass: {}",
                     options.input,
                     short(&commit),
                     failed.join(", ")
+                );
+                (
+                    TakeEnded::ChecksFailed {
+                        commit: commit_made,
+                        failed,
+                    },
+                    said,
+                )
+            }
+            Ended::NotPublished => (
+                TakeEnded::ChannelNotPublished { commit: commit_made },
+                format!(
+                    "with {} at {} the gate admitted the commit, and its channel was not published or the commit \
+                     not landed",
+                    options.input,
+                    short(&commit)
                 ),
             ),
             Ended::Builds => (
-                "builds",
+                TakeEnded::BuildsFailed { commit: commit_made },
                 format!(
                     "with {} at {} a build entry was not built and read back",
                     options.input,
@@ -378,7 +511,7 @@ pub fn take(
                 ),
             ),
             Ended::Refused => (
-                "refused",
+                TakeEnded::GateRefused { commit: commit_made },
                 format!(
                     "with {} at {} the gate did not admit the commit",
                     options.input,
@@ -390,7 +523,7 @@ pub fn take(
     remove();
     let (ended, said) = match worked {
         Ok((ended, said)) => (ended, said),
-        Err(why) => ("error", why),
+        Err(why) => (TakeEnded::Error, why),
     };
     let record = TakeRecord {
         input: options.input.clone(),
@@ -399,14 +532,19 @@ pub fn take(
         from,
         branch: options.branch.clone(),
         branch_at,
-        made,
         at: at.clone(),
-        ended: ended.to_owned(),
         said,
-        run,
-        failed,
-        moved: changed,
+        ended,
     };
+    // An error is tried again, and one that comes back word for word is not written
+    // again: the record of the first says it, and none accrues for each look.
+    if record.ended == TakeEnded::Error
+        && tried(&store, &options.input, &commit).last().is_some_and(|before| {
+            before.ended == TakeEnded::Error && before.said == record.said && before.branch_at == record.branch_at
+        })
+    {
+        return Ok(Took::Tried(record));
+    }
     let name = Name::new(format!(
         "takes/{}/{}-{}.json",
         options.input,
