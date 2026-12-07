@@ -109,6 +109,24 @@ impl Confinement {
         }
     }
 
+    /// What a command under this confinement is given as Nix's settings (`NIX_CONFIG`), when
+    /// it is `given` these: nothing to change, but for a network provable cut. The Nix
+    /// daemon is left reachable so that a check can ask Nix for what it needs, and the
+    /// daemon fetches it, outside the confinement. But Nix's command, finding no network
+    /// of its own, tells the daemon not to fetch: what is not in the store must then be
+    /// built from source, which needs the network it does not have, and a store whose
+    /// garbage was collected fails every such check. So `substitute = true` is said, first:
+    /// a setting the check's shell gives, which comes after, still decides.
+    pub fn nix_config(&self, given: Option<&str>) -> Option<String> {
+        match self {
+            Confinement::Provable { network_cut: true, .. } => Some(match given {
+                Some(given) => format!("{SUBSTITUTE}\n{given}"),
+                None => SUBSTITUTE.to_owned(),
+            }),
+            _ => None,
+        }
+    }
+
     /// The command that starts `program` with `arguments` under this confinement.
     pub fn command(&self, program: &str, arguments: &[String]) -> Command {
         match self {
@@ -181,6 +199,12 @@ const DEVICES: &[&str] = &[
 /// reaches it: a test of real Nix builds through it, and what it builds is named by its
 /// inputs.
 pub const NIX_DAEMON_SOCKET: &str = "/nix/var/nix/daemon-socket/socket";
+
+/// The variable Nix reads settings from, after its configuration files.
+pub const NIX_CONFIG: &str = "NIX_CONFIG";
+
+/// The setting a command whose network provable cut is given (`Confinement::nix_config`).
+const SUBSTITUTE: &str = "substitute = true";
 
 /// The profile of a check that may write under each of `writable`: every other write is
 /// denied, and so is a signal to a process outside the sandbox. With `cut`, the network is

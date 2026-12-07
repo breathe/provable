@@ -2473,6 +2473,9 @@ pub fn prepare(
         &[Path::new("/nix/store"), Path::new("/usr"), Path::new("/bin")],
     );
     let confinement = Confinement::of(spec.host, &writable, spec.network, hidden.as_ref());
+    if let Some(config) = confinement.nix_config(environment.get(crate::confine::NIX_CONFIG).map(String::as_str)) {
+        environment.insert(crate::confine::NIX_CONFIG.into(), config);
+    }
     Ok(Prepared {
         confinement,
         hidden_home: hidden.map(|hidden| (hidden.folder, writable)),

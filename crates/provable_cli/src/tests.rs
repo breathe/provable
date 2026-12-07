@@ -5687,6 +5687,76 @@ const OUTSIDE: &str = if cfg!(target_os = "macos") {
     "/tmp"
 };
 
+/// A check whose network provable cut is started with Nix told to substitute, and no other
+/// check is told anything.
+#[test]
+fn a_check_whose_network_is_cut_still_has_the_nix_daemon_substitute() {
+    // The rule: the Nix daemon is left reachable so that a confined check gets from Nix
+    // what it asks for. Nix's command, finding no network of its own, turned the daemon's
+    // fetching off, so on a machine whose garbage had been collected every check that
+    // asked Nix for a build failed: what was gone had to be built from source, offline.
+    use crate::confine::Confinement;
+    let cut = Confinement::Provable {
+        start: vec![],
+        network_cut: true,
+        home_hidden: true,
+    };
+    assert_eq!(cut.nix_config(None).as_deref(), Some("substitute = true"));
+    // Said first, so a setting the check's own shell gives still decides.
+    assert_eq!(
+        cut.nix_config(Some("substitute = false\nsandbox = true")).as_deref(),
+        Some("substitute = true\nsubstitute = false\nsandbox = true")
+    );
+    // Nothing is said where provable cut nothing: Nix finds the network as it is.
+    let open = Confinement::Provable {
+        start: vec![],
+        network_cut: false,
+        home_hidden: true,
+    };
+    let inherited = Confinement::Inherited {
+        why: "a sandbox".into(),
+    };
+    for nothing_cut in [open, inherited, Confinement::Host, Confinement::None] {
+        assert_eq!(nothing_cut.nix_config(Some("a = b")), None, "{nothing_cut:?}");
+    }
+
+    // And a check's command is started with it, when provable's confinement cut its
+    // network: the step's log has what its environment held.
+    let store = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let src = store.path().join("src");
+    fs::create_dir(&src).unwrap();
+    let tool = acts(store.path(), "tool", &["say given:$NIX_CONFIG"]);
+    let declared = |network: bool| Spec {
+        realise: vec![],
+        network,
+        ..spec("unit", &tool, &src)
+    };
+    let nix = FakeNix::new(store.path(), vec![declared(false)]);
+    let options = Options {
+        flake: PathBuf::from("."),
+        state: state.path().into(),
+        only: vec![],
+        cache: no_cache(),
+        interrupted: Default::default(),
+        recheck: false,
+    };
+    let report = check(&nix, &options).unwrap();
+    assert_eq!(states(&report), [("unit".into(), State::Succeeded)], "{report:#?}");
+    let log = fs::read_to_string(report.run_dir.join("logs/unit.log")).unwrap();
+    let network = report.outcomes[0].record.output["network"].as_str().unwrap().to_owned();
+    let given = match network.as_str() {
+        "cut" => "given:substitute = true",
+        _ => "given:",
+    };
+    assert!(log.lines().any(|line| line == given), "{network}: {log}");
+    // A check that declares its network is given nothing.
+    *nix.specs.borrow_mut() = vec![declared(true)];
+    let report = check(&nix, &options).unwrap();
+    let log = fs::read_to_string(report.run_dir.join("logs/unit.log")).unwrap();
+    assert!(log.lines().any(|line| line == "given:"), "{log}");
+}
+
 /// A check that is not a host check writes only in the folders provable gave it and signals
 /// only what it started; a host check is not confined. Provable's own sandbox is applied
 /// unless provable already runs in one that forbids it, and the record says which.

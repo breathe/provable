@@ -789,6 +789,14 @@ check then gets store paths, and its network is cut.
   a test of real Nix still builds. Loopback is a gap that stays: a service of the machine
   that listens there (a database, a proxy that forwards outward) answers a check, and
   what it answers is outside the key.
+- **Nix is told to substitute.** The daemon fetches what a check asks Nix for, outside
+  the confinement. But Nix's own command, finding no network of its own, tells the daemon
+  not to: what the store lacks is then built from source, which needs the network the
+  check does not have. On a machine whose store had just been collected, every real-Nix
+  test failed that way, wanting 709 derivations built (time-to-explain case 36). So a
+  check whose network provable cut is given `NIX_CONFIG` with `substitute = true` first,
+  before whatever its shell gives, which still decides. A check that declares its
+  network, or that provable did not confine, is given nothing.
 - **A check that must reach a network declares it** (`network = true;`). That is in its
   key, and its step says so (`output.network`: `declared`; otherwise `cut`, or `open`
   where nothing of provable's cut it). It is the exception, named, never the default.
