@@ -9,11 +9,31 @@ Provable builds, tests and deploys with Nix: every result carries its evidence.
   qualified before it.
 - Every credential is named, minted through one declared route, and audited at each use.
 
-Early work: today there are `provable check`, `provable run`, `provable shell-env`,
-`provable build`, `provable gate`, and `provable deploy` for a machine that follows a channel.
-[docs/reference.md](docs/reference.md) lists every option, environment variable, flake
-attribute and file. [docs/design.md](docs/design.md) is the target,
-and its crate table says what exists.
+It is a continuous integration system you run on your own machines: no service of anyone
+else's judges a commit, and what was judged can be read afterwards from records.
+
+Built today, on macOS and Linux:
+
+- **Checks with evidence** (`provable check`, `run`, `update`, `recheck`): each check runs
+  confined, its pass is reused until something it read changes, and passes are tried
+  again to see that they still hold.
+- **A gate** (`provable gate`, `admit`, `evidence`): a commit is admitted from passes and
+  what a binary cache holds, running nothing; passes are shared between machines, signed;
+  `evidence` reads the chain behind an admitted commit.
+- **Builds** (`provable build`): built, pushed to a binary cache, read back and locked.
+- **Channels and deployment** (`provable deploy`, `take`, `hint`, `service`): an admitted
+  commit is published for machines to follow, a deployment is run until it is proven,
+  and a repository takes what an input's gate admitted through its own gate.
+- **Looking at a run** (`provable sample`, `mark`): what a step is doing now, and whether
+  marked data or files outside a check's own folders reached it.
+- **Credentials by name** (`provable authority`): keys a machine's hardware holds.
+- **A shell that is the flake's** (`provable shell`, `shell-env`, `shell-hook`).
+
+Designed and not built: short-lived credentials from a broker with an audit, checks keyed
+per crate, and one task model for integration and production. [docs/design.md](docs/design.md)
+is the target and says of each part whether it exists. [docs/reference.md](docs/reference.md)
+lists every option, environment variable, flake attribute and file, and
+[SECURITY.md](SECURITY.md) says what provable protects against and what it does not.
 
 ## In your project
 

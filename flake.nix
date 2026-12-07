@@ -57,6 +57,10 @@
           ./Cargo.toml
           ./nix
           ./templates
+          # The front pages, which a test holds to the commands and record values the code
+          # has.
+          ./README.md
+          ./SECURITY.md
           # The model `provable evidence` reads by: its test has Lean judge the chains it
           # writes.
           ./proofs/evidence.lean

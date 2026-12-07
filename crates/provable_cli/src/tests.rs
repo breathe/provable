@@ -1855,6 +1855,66 @@ fn the_reference_names_every_option_variable_and_attribute() {
     assert!(nix.contains("declared.homes or [ ]") && nix.contains("declared.underHome or {{ }}"));
 }
 
+/// The front pages say what the code does. The README names every command the usage text
+/// has, and no other; SECURITY.md names every word the code writes for how a step was
+/// confined, what its network was and what it could read, and no other in those lists.
+#[test]
+fn the_front_pages_name_the_commands_and_the_confinement_the_code_has() {
+    use std::collections::BTreeSet;
+    let main = include_str!("main.rs");
+    let usage = &main[main.find("const USAGE").unwrap()..];
+    let usage = &usage[..usage.find("\";").unwrap()];
+    let commands: BTreeSet<&str> = usage
+        .lines()
+        .filter_map(|line| line.split_once("provable ").map(|(_, rest)| rest))
+        .filter_map(|rest| rest.split_whitespace().next())
+        .filter(|word| !word.starts_with('-'))
+        .collect();
+    assert!(commands.contains("check") && commands.contains("take"), "{commands:?}");
+    // Read when the test runs, not when it is built: a change to a front page then runs
+    // the tests again and builds nothing.
+    let root = Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("Cargo and nextest set it when a test runs"))
+        .join("../..");
+    let readme = fs::read_to_string(root.join("README.md")).unwrap();
+    let security = fs::read_to_string(root.join("SECURITY.md")).unwrap();
+    let (readme, security) = (readme.as_str(), security.as_str());
+    let opening = &readme[readme.find("Built today").unwrap()..readme.find("Designed and not built").unwrap()];
+    // Commands are named in the lines' parentheses: `provable check`, `run`, …
+    let named: BTreeSet<&str> = opening
+        .split('(')
+        .skip(1)
+        .filter_map(|part| part.split(')').next())
+        .flat_map(|inside| inside.split('`'))
+        .map(|word| word.trim_start_matches("provable "))
+        .filter(|word| !word.is_empty() && word.chars().all(|c| c.is_ascii_lowercase() || c == '-'))
+        .collect();
+    assert_eq!(named, commands, "the README's opening against the usage text");
+
+    let confine = include_str!("confine.rs");
+    let said = |field: &str| -> BTreeSet<&str> {
+        // "`output.<field>` is `a`, `b` or `c`", to the end of its clause, which may be
+        // on the next line: the words in code style there.
+        let begins = format!("`output.{field}` is");
+        let from = security
+            .find(&begins)
+            .unwrap_or_else(|| panic!("SECURITY.md does not say what output.{field} is"));
+        let clause = &security[from + begins.len()..];
+        let clause = &clause[..clause.find([';', '.']).unwrap()];
+        clause.split('`').skip(1).step_by(2).collect()
+    };
+    let written = |function: &str| -> BTreeSet<&str> {
+        let body = &confine[confine.find(&format!("pub fn {function}(")).unwrap()..];
+        let body = &body[..body.find("\n    }\n").unwrap()];
+        body.split("Some(\"")
+            .skip(1)
+            .filter_map(|rest| rest.split('"').next())
+            .collect()
+    };
+    assert_eq!(said("confined"), written("by"));
+    assert_eq!(said("network"), written("network"));
+    assert_eq!(said("reads"), written("reads"));
+}
+
 /// A pass holds nothing in the Nix store: its inputs may be collected, and a later miss still
 /// names the files that changed, from the pass's manifest. A reuse keeps the check's root
 /// folder in use, and roots unused past the TTL go, named in the step that removed them.
