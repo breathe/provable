@@ -127,6 +127,26 @@ let
       inherit (cfg) routes;
       provable = cfg.package;
     };
+  # Where the repositories this machine keeps at an input are with it: `provable taken`
+  # over the checkouts `take` names, so the list is declared once. With one input among
+  # them it needs no argument.
+  takenInputs = lib.unique (lib.mapAttrsToList (_: take: take.input) cfg.take);
+  takenProgram = pkgs.writeShellScriptBin "provable-taken" ''
+    set -euo pipefail
+    input="''${1:-${lib.optionalString (lib.length takenInputs == 1) (lib.head takenInputs)}}"
+    case "$input" in
+    ${lib.concatMapStrings (input: ''
+      ${lib.escapeShellArg input})
+        exec ${lib.escapeShellArg "${cfg.package}/bin/provable"} taken ${lib.escapeShellArg input} ${
+          lib.escapeShellArgs (
+            lib.mapAttrsToList (_: take: take.flake) (lib.filterAttrs (_: take: take.input == input) cfg.take)
+          )
+        } ;;
+    '') takenInputs}
+    "") echo "provable-taken: name an input: ${lib.concatStringsSep ", " takenInputs}" >&2; exit 2 ;;
+    *) echo "provable-taken: no repository here takes $input; those taken are: ${lib.concatStringsSep ", " takenInputs}" >&2; exit 2 ;;
+    esac
+  '';
   # The agents shown under their own names where home-manager would show them as "sh".
   ownAgents = cfg.namedAgents && !named;
   namedAgents = import ./named_agents.nix { inherit pkgs lib; } {
@@ -238,6 +258,7 @@ in
     ++ lib.mapAttrsToList program cfg.follow
     ++ lib.mapAttrsToList buildProgram cfg.build
     ++ lib.mapAttrsToList takeProgram cfg.take
+    ++ lib.optional (cfg.take != { }) takenProgram
     ++ lib.mapAttrsToList deployProgram deployments;
 
     # The agents run the programs through the profile, so their property lists do not change

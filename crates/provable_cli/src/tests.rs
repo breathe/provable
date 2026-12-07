@@ -10938,6 +10938,11 @@ fn real_nix_the_follow_module_evaluates_in_home_manager() {
       }};
       # And builds for one whose gate asks, when it does.
       provable.build.tool = {{ url = "/srv/git/tool"; signedBy = [ "ssh-ed25519 AAAA someone" ]; }};
+      # And keeps two repositories at the newest admitted commit of an input, and a third
+      # at another's.
+      provable.take.one = {{ flake = "/Users/me/one"; input = "dep"; }};
+      provable.take.two = {{ flake = "/Users/me/two"; input = "dep"; }};
+      provable.take.three = {{ flake = "/Users/me/three"; input = "other"; }};
       # And is told to look, on an address of its own.
       provable.hint.listen = "127.0.0.1:7411";
     }} ];
@@ -10956,6 +10961,8 @@ in {{
     (builtins.attrNames home.config.launchd.agents);
   follower = builtins.readFile "${{pkgs.lib.findFirst (package: package.name == "provable-follow") null
     home.config.home.packages}}/bin/provable-follow";
+  taken = builtins.readFile "${{pkgs.lib.findFirst (package: package.name == "provable-taken") null
+    home.config.home.packages}}/bin/provable-taken";
   deployWait = deployAgent.waitForNixStore;
   deployArguments = deployAgent.config.ProgramArguments;
   stackArguments = home.config.launchd.agents.provable-deploy-stack.config.ProgramArguments;
@@ -10994,9 +11001,23 @@ in {{
             "provable-follow",
             "provable-follow-app",
             "provable-build-tool",
+            "provable-take-one",
+            "provable-take-three",
+            "provable-take-two",
+            "provable-taken",
             "provable-deploy-app",
             "provable-deploy-stack"
         ])
+    );
+    // Where the repositories it keeps at an input are with it is asked of the checkouts
+    // `take` names, by input; with two inputs taken, one has to be named.
+    let taken = home["taken"].as_str().unwrap();
+    assert!(
+        taken.contains("taken dep /Users/me/one /Users/me/two ;;")
+            && taken.contains("taken other /Users/me/three ;;")
+            && taken.contains("input=\"${1:-}\"")
+            && taken.contains("name an input: dep, other"),
+        "{taken}"
     );
     // Told to look, the one follower's own agent starts: the socket is launchd's, handed
     // to the agent as its standard input, and no second agent waits on it. The follower

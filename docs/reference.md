@@ -1303,6 +1303,10 @@ follower runs after the followers and the builders, without their lock: `provabl
 as `provable take`, with `provable.routes` as `PROVABLE_AUTHORITIES`. What it says goes to
 the follower's log; what became of each take is in the repository's records.
 
+With any take it also adds `provable-taken [INPUT]`: `provable taken INPUT` over the
+checkouts (`flake`) of the takes of that input. `INPUT` may be left out when every take
+here is of one input.
+
 ### `nixosModules.follow`
 
 A NixOS module (`nix/nixos.nix`) that follows provable channels with the machine's own
