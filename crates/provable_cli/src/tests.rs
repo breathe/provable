@@ -17139,6 +17139,36 @@ fn a_repository_takes_what_an_inputs_gate_admitted_through_its_own_gate() {
     );
     let said = crate::take::stands_said(Path::new("held"), &stands[1]);
     assert_eq!(said, "held: held at a: new was tried t2 and ended checks_failed: s");
+    // For a program the same is one document: each repository's folder, where it stands,
+    // and the take that says so, as its record has it (or null).
+    let named: Vec<(PathBuf, Stands)> = ["took", "held", "again", "behind", "none"]
+        .iter()
+        .map(PathBuf::from)
+        .zip(stands.iter().cloned())
+        .collect();
+    let json = crate::take::taken_json("dep", Some("new"), &named);
+    assert_eq!(
+        (&json["schema"], &json["newest"]),
+        (&"provable.taken.v1".into(), &"new".into())
+    );
+    let repositories = json["repositories"].as_array().unwrap();
+    let each: Vec<(&str, &str)> = repositories
+        .iter()
+        .map(|r| (r["folder"].as_str().unwrap(), r["stands"].as_str().unwrap()))
+        .collect();
+    assert_eq!(
+        each,
+        [
+            ("took", "at"),
+            ("held", "held"),
+            ("again", "unsettled"),
+            ("behind", "behind"),
+            ("none", "behind")
+        ]
+    );
+    assert_eq!(repositories[1]["take"]["ended"], "checks_failed");
+    assert_eq!(repositories[1]["take"]["failed"][0], "unit");
+    assert!(repositories[4]["take"].is_null(), "{json}");
     // With no take anywhere there is no newest commit, and nobody is at it.
     let (newest, stands) = crate::take::taken("other", &asked);
     assert!(newest.is_none() && stands.iter().all(|(_, stands)| stands == &Stands::Behind(None)));

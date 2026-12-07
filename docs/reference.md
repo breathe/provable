@@ -318,7 +318,7 @@ tried and did not end admitted and pushed, now or before (held); 2 when it could
 started (the branch, the lock or the channel could not be read, or the channel's commit is
 not signed by a named key).
 
-### `provable taken INPUT [DIR ...]`
+### `provable taken [--json] INPUT [DIR ...]`
 
 Says where each repository in `DIR ...` (the current folder, with none) is with the flake
 input `INPUT`, from the records of takes in each one's `.provable/takes/INPUT/`. It reads
@@ -332,6 +332,10 @@ said), `not yet at` it (the take was cut short or could not be carried out, and 
 again), or with no take of it (and what its newest take is of, when it has one). A
 repository whose lock was moved to the commit by hand has no take of it. Exit status: 0
 when every folder is at the commit, 1 otherwise.
+
+| Option | Default | Meaning |
+|---|---|---|
+| `--json` | off | Say it as one JSON document, for a program (`provable.taken.v1`): the `input`, the `newest` commit (or null), and `repositories`, each with its `folder`, where it `stands` (`at`, `held`, `unsettled` for one that tries again, `behind` for one with no take of it) and the `take` record that says so, as the record has it (for `behind`, its newest take of another commit, or null). |
 
 ### `provable evidence [--flake DIR] [--state DIR] [--rev COMMIT] [--shared] [--lean FILE] TARGET`
 

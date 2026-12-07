@@ -291,7 +291,11 @@ pub fn takes(state: &Path, input: &str) -> Vec<TakeRecord> {
 
 /// Where one repository is with the newest commit of an input that any of those asked
 /// about has a take of, as its own records say.
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// Written for a program as `{"stands": "at" | "held" | "unsettled" | "behind", "take":
+/// the record, or null}`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "stands", content = "take", rename_all = "snake_case")]
 pub enum Stands {
     /// It took that commit: admitted through its own gate and pushed.
     At(TakeRecord),
@@ -335,6 +339,24 @@ pub fn taken(input: &str, folders: &[PathBuf]) -> (Option<String>, Vec<(PathBuf,
         })
         .collect();
     (newest, stands)
+}
+
+/// What `provable taken --json` writes: for a program to read, as the lines are for a
+/// person.
+pub fn taken_json(input: &str, newest: Option<&str>, stands: &[(PathBuf, Stands)]) -> serde_json::Value {
+    serde_json::json!({
+        "schema": "provable.taken.v1",
+        "input": input,
+        "newest": newest,
+        "repositories": stands
+            .iter()
+            .map(|(folder, stands)| {
+                let mut said = serde_json::to_value(stands).expect("JSON");
+                said["folder"] = folder.display().to_string().into();
+                said
+            })
+            .collect::<Vec<_>>(),
+    })
 }
 
 fn short(commit: &str) -> String {
