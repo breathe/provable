@@ -95,7 +95,13 @@ pub(crate) enum Line {
         #[serde(default)]
         adopted: Option<String>,
     },
-    Exec {},
+    Exec {
+        #[serde(default)]
+        pid: i64,
+        /// The program the process now runs.
+        #[serde(default)]
+        path: String,
+    },
     Exit {},
     Open {
         at_ms: i64,
@@ -132,6 +138,21 @@ pub struct System {
     pub opens: usize,
     pub folders: BTreeMap<String, usize>,
 }
+
+/// Opens the observer could not place, of one kind: by one `program` (empty when the
+/// observer did not say what the process ran), of one `path` as the kernel gave it; how
+/// many, and how many of those failed (the file was looked for and not opened).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct Unplaced {
+    pub program: String,
+    pub path: String,
+    pub opens: usize,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub failed: usize,
+}
+
+/// The most kinds of unplaced open one step's record lists.
+pub const UNPLACED_LIMIT: usize = 40;
 
 /// What a step record says of what was observed of it (`output.observed`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -172,6 +193,14 @@ pub struct Observed {
     /// How many opens were of a path the observer could not make whole.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub unresolved: usize,
+    /// Those opens by what is known of each: the program that made it and the path as the
+    /// kernel gave it, which is not whole (what follows a link, or a name relative to a
+    /// folder that could not be told). The most frequent first, up to a limit, with how
+    /// many kinds more there were.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unplaced: Vec<Unplaced>,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub unplaced_more: usize,
     /// How many paths more there were than are listed.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub more: usize,
@@ -589,6 +618,10 @@ pub(crate) fn attribute(
     };
     let mut processes: BTreeSet<i64> = BTreeSet::new();
     let mut paths: BTreeMap<String, BTreeSet<char>> = BTreeMap::new();
+    // What each of the step's processes runs, as the observer said it: a new process runs
+    // what the one that made it does, until it runs something else.
+    let mut programs: BTreeMap<i64, String> = BTreeMap::new();
+    let mut unplaced: BTreeMap<(String, String), (usize, usize)> = BTreeMap::new();
     for line in lines {
         let Ok(line) = line else {
             observed.unread += 1;
@@ -604,6 +637,9 @@ pub(crate) fn attribute(
                 let within = (started_ms..=ended_ms).contains(at_ms);
                 if (*ppid == root && within) || processes.contains(ppid) {
                     processes.insert(*pid);
+                    if let Some(program) = programs.get(ppid).cloned() {
+                        programs.insert(*pid, program);
+                    }
                 } else if adopted.is_some() && within {
                     // One the system started, which the observer follows because its
                     // program is in a folder of the run's: the step's, since one step's
@@ -628,6 +664,10 @@ pub(crate) fn attribute(
                 // told: counted, and not placed.
                 if !resolved {
                     observed.unresolved += 1;
+                    let kind = (programs.get(pid).cloned().unwrap_or_default(), path.clone());
+                    let (opens, failed) = unplaced.entry(kind).or_default();
+                    *opens += 1;
+                    *failed += usize::from(!ok);
                     continue;
                 }
                 let of_its_own = own.iter().any(|own| Path::new(path).starts_with(own))
@@ -657,11 +697,28 @@ pub(crate) fn attribute(
                     }
                 }
             }
+            Line::Exec { pid, path } if processes.contains(pid) && !path.is_empty() => {
+                programs.insert(*pid, path.clone());
+            }
             Line::Lost { at_ms } if (started_ms..=ended_ms).contains(at_ms) => observed.lost = true,
             _ => {}
         }
     }
     observed.processes = processes.len();
+    let mut kinds: Vec<Unplaced> = unplaced
+        .into_iter()
+        .map(|((program, path), (opens, failed))| Unplaced {
+            program,
+            path,
+            opens,
+            failed,
+        })
+        .collect();
+    // The most frequent first; the order of the map (program, then path) among equals.
+    kinds.sort_by_key(|kind| std::cmp::Reverse(kind.opens));
+    observed.unplaced_more = kinds.len().saturating_sub(UNPLACED_LIMIT);
+    kinds.truncate(UNPLACED_LIMIT);
+    observed.unplaced = kinds;
     observed.more = paths.len().saturating_sub(PATH_LIMIT);
     observed.paths = paths
         .into_iter()
@@ -738,6 +795,18 @@ not a line
         );
         assert!(observed.lost);
         assert_eq!((observed.unread, observed.more), (1, 0));
+        // The open that could not be placed is said by what is known of it: the program
+        // its process runs, which is the one the process that made it ran, and the path
+        // as the kernel gave it.
+        assert_eq!(
+            observed.unplaced,
+            [Unplaced {
+                program: "/nix/store/abc/bin/tool".into(),
+                path: "rel/name".into(),
+                opens: 1,
+                failed: 0
+            }]
+        );
         // Another step's window has its own processes, and nothing was lost in it.
         let after = attribute(&said, 1, 250, 400, &own, 20);
         assert_eq!((after.processes, after.opens, after.lost), (1, 1, false));
@@ -857,6 +926,9 @@ not a line
                 );
                 prop_assert!(observed.paths.len() <= PATH_LIMIT);
                 prop_assert!(observed.longer <= observed.opens);
+                prop_assert!(observed.unplaced.len() <= UNPLACED_LIMIT);
+                prop_assert!(observed.unplaced.iter().map(|kind| kind.opens).sum::<usize>() <= observed.unresolved);
+                prop_assert!(observed.unplaced.windows(2).all(|pair| pair[0].opens >= pair[1].opens));
                 prop_assert!(
                     observed
                         .paths

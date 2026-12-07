@@ -962,6 +962,16 @@ None of that is provable's. So provable asks, and something else answers.
   read its start; a script the system starts, which is its interpreter and in no folder
   of the run's; and the services of a process that is not an application, which the
   system holds a whole terminal session responsible for.
+- **What is known of an open that could not be placed is still said.** The kernel's trace
+  gives one path for an open, and when the path went through a link, only what follows
+  the last link: the folder the link was in is not given, and asking the system for the
+  path of the open file afterwards may name another file. Such an open has no whole
+  path, and it is not nothing either. The step lists them by kind: the program that made
+  the open and the path as it was given, with how many and how many failed. So "most of
+  what could not be placed is one tool reading a framework's own resources" or "is the
+  loader trying names that are not there" is read from the record and not supposed.
+  Not built: a path inferred and checked on the disk, said as inferred; a class for a
+  pinned toolchain's folder beside the system's.
 - **How much it could not place.** In that run about one open in five was `unresolved`:
   mostly a file opened by a name relative to a folder that was gone before the observer
   could look, and what is left of a path after a relative link. They are counted and not
