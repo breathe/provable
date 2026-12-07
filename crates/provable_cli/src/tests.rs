@@ -12331,6 +12331,7 @@ fn a_gate_takes_the_passes_another_machine_shared_signed() {
             state: if agreed { "Succeeded" } else { "Failed" }.into(),
             agreed,
             outputs_agreed: None,
+            observed: None,
         };
         provable_records::create(&DirectoryStore::new(first.path()), &name, &observed).unwrap();
         name
@@ -13206,7 +13207,9 @@ fn a_recheck_runs_a_pass_again_and_records_whether_it_held() {
     let recorded: serde_json::Value =
         serde_json::from_slice(&fs::read(state.path().join(format!("rechecks/{key}/{}.json", held.run))).unwrap())
             .unwrap();
-    assert_eq!(recorded["schema"], "provable.recheck.v1");
+    assert_eq!(recorded["schema"], "provable.recheck.v2");
+    // No observer watched it, and it says nothing of one.
+    assert!(recorded.get("observed").is_none(), "{recorded}");
     assert_eq!(recorded["pass_run"], first.run.as_str());
     assert_eq!(recorded["agreed"], true);
 
@@ -14507,6 +14510,35 @@ fn a_run_says_what_the_machines_observer_saw_of_each_step() {
         why.contains("it cannot watch: busy: another tool holds the trace"),
         "{why}"
     );
+    // The passes run again under the observer: what it saw is held with each run of a pass
+    // again, which is what is shared and read as evidence, and counted when they are
+    // summed. A record of the version before, which could say nothing of it, still reads.
+    let again = Options {
+        recheck: true,
+        ..options(state.path())
+    };
+    let ran = crate::check::check_observed(&nix, &again, Some(Path::new(&observer))).unwrap();
+    let unit_step = ran.outcomes.iter().find(|outcome| outcome.name == "unit").unwrap();
+    assert_eq!(unit_step.record.output["reuse"]["outcome"], "recheck", "{unit_step:#?}");
+    let key = unit_step.record.key.clone().unwrap().to_string();
+    let records = DirectoryStore::new(state.path());
+    let seen = crate::check::observed(&records, &key);
+    assert_eq!((seen.runs, seen.watched), (1, 1));
+    let watched = seen.newest_watched.unwrap();
+    assert_eq!(watched.observer, "scripted");
+    assert!(
+        watched.paths.contains(&("/etc/hosts".to_owned(), "r".to_owned())),
+        "{watched:?}"
+    );
+    let before: crate::check::Recheck = provable_records::decode(
+        format!(
+            r#"{{"schema":"provable.recheck.v1","key":"{key}","check":"unit","pass_run":"a","run":"b","state":"Succeeded","agreed":true}}"#
+        )
+        .as_bytes(),
+    )
+    .unwrap();
+    assert_eq!(before.observed, None);
+
     // One that stops watching of its own accord while the step `unit` runs, and says so
     // in its last line: the step is not observed, and says why the observer stopped.
     let stops = acts(
@@ -16507,6 +16539,7 @@ fn the_records_behind_an_admitted_commit_are_read_as_one_chain() {
             state: if agreed { "Succeeded" } else { "Failed" }.into(),
             agreed,
             outputs_agreed: None,
+            observed: None,
         };
         provable_records::create(&DirectoryStore::new(state.path()), &name, &observed).unwrap();
     };

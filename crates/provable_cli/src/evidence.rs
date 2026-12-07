@@ -53,6 +53,10 @@ pub struct PassLink {
     /// How often it was run again, and how often that failed.
     pub runs: usize,
     pub failed: usize,
+    /// How many of those runs an observer watched, and what the newest of them saw of the
+    /// command: for whoever reads the chain, and no part of the judgement.
+    pub watched: usize,
+    pub observed: Option<crate::observe::Observed>,
     /// Whether the newest of those runs failed.
     pub newest_failed: bool,
     /// The pinned key that signed it, when it was taken from another machine.
@@ -440,6 +444,8 @@ pub fn gather_at(options: &Options, commit: String) -> Result<Chain, String> {
                     marks: held.as_ref().and_then(|pass| pass.marks.clone()),
                     run: held.as_ref().map(|pass| pass.run.clone()),
                     held: held.map(|pass| pass.key.to_string()),
+                    watched: seen.watched,
+                    observed: seen.newest_watched.clone(),
                     runs: seen.runs,
                     failed: seen.failed,
                     newest_failed: seen.newest_failed.is_some(),

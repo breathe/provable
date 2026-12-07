@@ -979,12 +979,25 @@ None of that is provable's. So provable asks, and something else answers.
   what the step does may change, as with one it read. Those are findings, as a marker is:
   recorded with the step, deciding nothing unless a target asks. A step that was not
   observed says why, and a pass is true of its key either way.
+- **What the system shipped is counted apart.** On macOS the system as it was shipped is
+  on a volume of its own, signed and read-only, the same on every machine with the same
+  build. A file there is not this machine's: what a step read of it is fixed by the
+  build, which the record names, with how many opens by folder and no list of files. A
+  system has no other files that are left out: its preferences, `/etc` and `/usr/local`
+  are a machine's own and are listed. On a system built by Nix what is shipped is in the
+  store, and nothing is counted this way.
+- **Where the finding goes.** With the run of the pass again that was watched
+  (`rechecks/`), not in the pass: a pass is made once and an observation is of one run,
+  and a key may be watched many times. A run of a pass again is already shared signed
+  between machines and read by `provable evidence`, which then says for each pass what
+  the newest watched run of it saw, and how many passes have none.
 - **Not built.** On Linux nothing exists yet: a second program to the same lines. A way
   for a step to say that some of its work was done by processes the observer did not
-  follow. On provable's side: the store narrowed to the
-  closure a check's key names, a list of the system's own files that are not findings,
-  the finding carried in the pass, a recheck that asks for an observer by itself, and the
-  machine-wide lock that one trace buffer calls for.
+  follow. On provable's side: the store narrowed to the closure a check's key names, a
+  target that asks for what was observed (nothing is refused for it), a recheck that asks
+  for an observer by itself, the machine-wide lock that one trace buffer calls for, and
+  reading the observer's file a step at a time (each step reads all of it, which a run
+  of millions of opens makes slow).
 
 ### What confines a check, by system
 

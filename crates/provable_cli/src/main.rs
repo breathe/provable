@@ -1440,6 +1440,59 @@ fn say_evidence(chain: &provable_cli::evidence::Chain) -> ExitCode {
             requirement.name,
             if requirement.met { "met" } else { "not met" }
         );
+        // What an observer saw of its command, the newest time it was run again watched:
+        // the files outside the step's own folders, the store and the system's, by folder.
+        if let Some(observed) = requirement.pass.iter().find_map(|pass| pass.observed.as_ref()) {
+            let mut folders: Vec<(&String, &usize)> = observed.outside.iter().collect();
+            folders.sort_by(|a, b| b.1.cmp(a.1).then(a.0.cmp(b.0)));
+            let shown: Vec<String> = folders
+                .iter()
+                .take(6)
+                .map(|(folder, opens)| format!("{folder} {opens}"))
+                .collect();
+            let mut short = vec![];
+            if observed.unresolved > 0 {
+                short.push(format!("{} of its opens could not be placed", observed.unresolved));
+            }
+            if observed.lost {
+                short.push("events were lost".to_owned());
+            }
+            if observed.behind {
+                short.push("the observer was behind".to_owned());
+            }
+            println!(
+                "      observed by {} {}: {} processes made {} opens, {} of files that are the machine's own{}{}{}",
+                observed.observer,
+                observed.version,
+                observed.processes,
+                observed.opens,
+                observed.outside.values().sum::<usize>(),
+                match shown.is_empty() {
+                    true => String::new(),
+                    false => format!(
+                        " ({}{})",
+                        shown.join(", "),
+                        if folders.len() > shown.len() { ", …" } else { "" }
+                    ),
+                },
+                match &observed.system {
+                    Some(system) => format!(
+                        ", {} of the system's{}",
+                        system.opens,
+                        system
+                            .build
+                            .as_ref()
+                            .map(|build| format!(" (build {build})"))
+                            .unwrap_or_default()
+                    ),
+                    None => String::new(),
+                },
+                match short.is_empty() {
+                    true => String::new(),
+                    false => format!("; {}", short.join(", ")),
+                }
+            );
+        }
         // Marked data in what its step left: which marker, where this machine wrote down
         // that it was planted, and where in the step's output it was.
         for seen in requirement
@@ -1485,6 +1538,18 @@ fn say_evidence(chain: &provable_cli::evidence::Chain) -> ExitCode {
                 0 => String::new(),
                 unscanned =>
                     format!("; {unscanned} passes say nothing of it (not read here, or made before steps were scanned)"),
+            }
+        );
+    }
+    if !passes.is_empty() {
+        let watched = passes.iter().filter(|pass| pass.observed.is_some()).count();
+        println!(
+            "  observed: {watched} of the {} passes have a run of them again that an observer watched{}",
+            passes.len(),
+            if watched == 0 {
+                " (check --recheck --observer)"
+            } else {
+                ""
             }
         );
     }

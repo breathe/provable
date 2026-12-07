@@ -155,10 +155,16 @@ pub struct Recheck {
     /// names, byte for byte. The pass's are kept either way.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outputs_agreed: Option<bool>,
+    /// What the machine's observer saw of the run's command, when the run had one (see
+    /// `observe`): the files its processes opened outside the step's own folders. It is
+    /// held here, with the run of the pass again, so that it goes where that goes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub observed: Option<crate::observe::Observed>,
 }
 
 impl Schema for Recheck {
-    const SCHEMA: &'static str = "provable.recheck.v1";
+    const SCHEMA: &'static str = "provable.recheck.v2";
+    const BEFORE: &'static [&'static str] = &["provable.recheck.v1"];
 }
 
 /// What has been observed of a key since its pass: each run of the check under it again.
@@ -170,6 +176,9 @@ pub struct Observed {
     /// The newest of those runs, when its command failed: the freshest evidence says the
     /// check does not pass under this key, so its pass is not taken until it passes again.
     pub newest_failed: Option<String>,
+    /// How many of those runs an observer watched, and what the newest of them saw.
+    pub watched: usize,
+    pub newest_watched: Option<crate::observe::Observed>,
 }
 
 /// What `rechecks/<key>/` holds, read in the order the runs began. A record that cannot be
@@ -202,6 +211,10 @@ pub fn summed(rechecks: impl Iterator<Item = Recheck>) -> Observed {
         seen.runs += 1;
         seen.failed += usize::from(!recheck.agreed);
         seen.newest_failed = (!recheck.agreed).then_some(recheck.run);
+        if let Some(observed) = recheck.observed {
+            seen.watched += 1;
+            seen.newest_watched = Some(observed);
+        }
     }
     seen
 }
@@ -234,6 +247,12 @@ fn rechecked(store: &DirectoryStore, run: &str, record: &mut StepRecord, now: &m
         state: format!("{:?}", record.state),
         agreed: !failed,
         outputs_agreed,
+        // A step that says it was not observed holds a reason there and nothing seen.
+        observed: record
+            .output
+            .get("observed")
+            .filter(|said| said.get("not_observed").is_none())
+            .and_then(|said| serde_json::from_value(said.clone()).ok()),
     };
     record
         .output

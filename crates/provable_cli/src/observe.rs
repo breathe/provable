@@ -113,8 +113,18 @@ pub(crate) enum Line {
     },
 }
 
+/// The opens of files the operating system shipped: the system's `build`, how many, and
+/// how many by folder.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct System {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub build: Option<String>,
+    pub opens: usize,
+    pub folders: BTreeMap<String, usize>,
+}
+
 /// What a step record says of what was observed of it (`output.observed`).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct Observed {
     /// The observer, as it named itself, its version, and the kinds of event it said it
     /// writes: a kind it does not cover is not seen, and its absence here says nothing.
@@ -138,6 +148,10 @@ pub struct Observed {
     /// in order of path, up to a limit.
     pub outside: BTreeMap<String, usize>,
     pub paths: Vec<(String, String)>,
+    /// The opens of files the operating system shipped, where it keeps those apart: not
+    /// among `outside`, since they are the system's build and not this machine's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub system: Option<System>,
     /// How many opens were of a path the observer could not make whole.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub unresolved: usize,
@@ -321,14 +335,22 @@ impl Observer {
             }
             std::thread::sleep(POLL);
         };
+        let places = Places {
+            own,
+            system: SYSTEM,
+            not_system: NOT_SYSTEM,
+        };
         let mut observed = attribute(
             &lines,
             i64::from(std::process::id()),
             started_ms,
             ended_ms,
-            own,
+            &places,
             self.proven_path_bytes,
         );
+        if let Some(system) = &mut observed.system {
+            system.build = system_build();
+        }
         observed.observer = self.name.clone();
         observed.version = self.version.clone();
         observed.covers = self.covers.clone();
@@ -442,17 +464,49 @@ fn folder(path: &str) -> String {
     format!("/{}", parts.join("/"))
 }
 
+/// The folders that hold the operating system as it was shipped, where this system keeps
+/// it apart: on macOS the sealed system volume, which is signed, read-only, and the same
+/// on every machine with the same build of the system. A file there is not this
+/// machine's: it is fixed by the system's build, which the record names. Elsewhere none:
+/// on a system built by Nix what the system ships is in the store.
+#[cfg(target_os = "macos")]
+const SYSTEM: &[&str] = &["/System", "/usr", "/bin", "/sbin"];
+#[cfg(not(target_os = "macos"))]
+const SYSTEM: &[&str] = &[];
+/// And the folders under those that are this machine's own after all.
+const NOT_SYSTEM: &[&str] = &["/usr/local"];
+
+/// The build of the operating system, where its sealed folders say it.
+fn system_build() -> Option<String> {
+    let said = fs::read_to_string("/System/Library/CoreServices/SystemVersion.plist").ok()?;
+    let after = said.split("<key>ProductBuildVersion</key>").nth(1)?;
+    let build = after.split("<string>").nth(1)?.split("</string>").next()?;
+    Some(build.trim().to_owned())
+}
+
+/// Where a step's opens are placed: its `own` folders, and the system's.
+pub(crate) struct Places<'a> {
+    pub own: &'a [PathBuf],
+    pub system: &'a [&'a str],
+    pub not_system: &'a [&'a str],
+}
+
 /// A step's part of `lines`: the processes descended from one `root` started from
-/// `started_ms` to `ended_ms`, their opens, and of those the ones under none of `own` and
-/// not a device.
+/// `started_ms` to `ended_ms`, their opens, and of those the ones under none of the
+/// step's own folders and not a device; those in the system's folders counted apart.
 pub(crate) fn attribute(
     lines: &[Result<Line, ()>],
     root: i64,
     started_ms: i64,
     ended_ms: i64,
-    own: &[PathBuf],
+    places: &Places,
     proven: usize,
 ) -> Observed {
+    let own = places.own;
+    let of_system = |path: &str| {
+        let under = |folders: &[&str]| folders.iter().any(|folder| Path::new(path).starts_with(folder));
+        under(places.system) && !under(places.not_system)
+    };
     let mut observed = Observed {
         proven_path_bytes: proven,
         ..Observed::default()
@@ -493,6 +547,14 @@ pub(crate) fn attribute(
                     || path == "/dev"
                     || path.starts_with("/dev/");
                 if of_its_own {
+                    continue;
+                }
+                // What the system shipped is the same wherever that system is: counted
+                // by folder under the system's build, and not listed file by file.
+                if of_system(path) {
+                    let system = observed.system.get_or_insert_with(System::default);
+                    system.opens += 1;
+                    *system.folders.entry(folder(path)).or_default() += 1;
                     continue;
                 }
                 *observed.outside.entry(folder(path)).or_default() += 1;
@@ -559,7 +621,13 @@ not a line
 "#,
         );
         let own = [PathBuf::from("/scratch/unit"), PathBuf::from("/nix/store")];
+        let own = Places {
+            own: &own,
+            system: &[],
+            not_system: &[],
+        };
         let observed = attribute(&said, 1, 100, 200, &own, 19);
+        assert_eq!(observed.system, None);
         assert_eq!((observed.processes, observed.opens, observed.unresolved), (2, 8, 1));
         // Two of its opens were of a path longer than the observer was proven to report
         // whole: the library in the store and the token.
@@ -587,6 +655,39 @@ not a line
         let after = attribute(&said, 1, 250, 400, &own, 20);
         assert_eq!((after.processes, after.opens, after.lost), (1, 1, false));
         assert_eq!(after.paths, [("/etc/after".to_owned(), "r".to_owned())]);
+    }
+
+    /// Where a system keeps what it shipped apart, a step's opens there are counted by
+    /// folder and not listed, and a folder under those that is the machine's own is listed
+    /// as any other.
+    #[test]
+    fn what_the_system_shipped_is_counted_apart_from_what_is_the_machines() {
+        let said = lines(
+            r#"{"kind":"fork","at_ms":100,"pid":10,"ppid":1}
+{"kind":"open","at_ms":101,"pid":10,"path":"/usr/share/locale/en/LC_TIME","mode":"r"}
+{"kind":"open","at_ms":102,"pid":10,"path":"/usr/share/locale/en/LC_NUMERIC","mode":"r"}
+{"kind":"open","at_ms":103,"pid":10,"path":"/usr/bin/Info.plist","mode":"r","ok":false}
+{"kind":"open","at_ms":104,"pid":10,"path":"/usr/local/ssl/openssl.cnf","mode":"r","ok":false}
+{"kind":"open","at_ms":105,"pid":10,"path":"/usrlocal/x","mode":"r"}
+{"kind":"open","at_ms":106,"pid":10,"path":"/etc/hosts","mode":"r"}
+"#,
+        );
+        let places = Places {
+            own: &[],
+            system: &["/usr", "/bin"],
+            not_system: &["/usr/local"],
+        };
+        let observed = attribute(&said, 1, 100, 200, &places, 400);
+        let system = observed.system.unwrap();
+        assert_eq!(system.opens, 3);
+        assert_eq!(
+            system.folders,
+            BTreeMap::from([("/usr/bin".to_owned(), 1), ("/usr/share".to_owned(), 2)])
+        );
+        assert_eq!(
+            observed.paths.iter().map(|(path, _)| path.as_str()).collect::<Vec<_>>(),
+            ["/etc/hosts", "/usr/local/ssl/openssl.cnf", "/usrlocal/x"]
+        );
     }
 
     /// A lease is renewed for as long as it is held, by a line on its pipe each time, and
@@ -648,7 +749,20 @@ not a line
         crate::properties::holds(
             &(prop::collection::vec(line, 0..400), 0i64..100, 0i64..100, 0usize..12),
             |(lines, from, to, proven)| {
-                let observed = attribute(&lines, 1, from, to, &[PathBuf::from("/own")], proven);
+                let places = Places {
+                    own: &[PathBuf::from("/own")],
+                    system: &["/a"],
+                    not_system: &["/a/b"],
+                };
+                let observed = attribute(&lines, 1, from, to, &places, proven);
+                let of_system = observed.system.as_ref().map_or(0, |system| system.opens);
+                prop_assert!(observed.outside.values().sum::<usize>() + of_system <= observed.opens);
+                prop_assert!(
+                    observed
+                        .paths
+                        .iter()
+                        .all(|(path, _)| !path.starts_with("/a/") || path.starts_with("/a/b"))
+                );
                 prop_assert!(observed.paths.len() <= PATH_LIMIT);
                 prop_assert!(observed.longer <= observed.opens);
                 prop_assert!(
