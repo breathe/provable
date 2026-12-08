@@ -2666,6 +2666,85 @@ small), a scratch folder counts toward no size budget, and there is no `provable
 free-space floor. What provable does not own it does not remove: Nix copies a flake's
 source into the store when it changes, and those copies go when Nix collects garbage.
 
+## Direction: one evidence model, for faster feedback (not built, but where said)
+
+What the pieces above add up to: provable keeps a theory of a repository and the evidence
+for and against it. The theory says what a change can affect. Observations of what
+actually happened test it. Judgements decide from both. Every record is one of the three
+kinds, and they all serve one end: knowing sooner, and rightly, what a change did.
+
+**The three kinds of evidence.**
+
+| Kind | What it is | Records today | How deterministic |
+|---|---|---|---|
+| Prediction | What the theory says a change can affect: a function of the change alone | a check's key and its fields; a lock's store paths; what confines a check (`output.confined`, `network`, `reads`) | Fully. The same tree and flake give the same key on any machine. |
+| Observation | What was seen when something ran, by whom, over what span, and what it cannot tell apart | a step record and its phases; a pass (it passed, once, under its key); rechecks; events and samples; `output.observed`, `output.marks`, `output.store`; takes; a shared pass, as another machine's observation | From repeatable (a step whose key covers everything it asked) to the world's (networks, clocks, what else ran on the machine). Each says which it is, or its limits do. |
+| Judgement | A decision over other records, running nothing | admissions; explain; `evidence`; `taken`; what `recheck` concludes of a pass | Fully, over the records it reads. It can be run again from them, and `evidence --lean` states one as a term Lean checks. |
+
+Reuse is where the three meet. The key predicts that its fields decide the outcome. A pass
+is one observation of that outcome. Reusing the pass is a judgement that rests on the
+prediction (What reuse assumes). A recheck is a further observation that tests the
+prediction, and the newest run under a key decides. Store gains, the process observer and
+marked data observe the same claim from the side: whether a step reached past what its key
+covers.
+
+**What every record should share** (not built; each record now says these in its own way):
+- its schema;
+- what it is about: a key, a commit, a step;
+- which provable made it, on which machine and system;
+- when: an instant for a judgement, a span (start and end) for an observation;
+- what it rests on: the records it read, by path or digest, so a judgement's chain can be
+  walked without knowing each kind;
+- for an observation, its limits: what it cannot tell apart, as `output.store` says it
+  counts all the store gained, the step's and anything else's.
+
+The kinds stay many. What is shared is how a record is written (create-only, by one path),
+found and cited.
+
+**Faster feedback is the point, and the model has to keep it.** Evidence is what lets work
+be skipped safely: a pass is reused because its key is trusted. Four places could make the
+model slower. Each has a rule:
+
+- **The theory's precision is the speed.** A check reruns when anything its key covers
+  changes, so a coarse key reruns more than the change could affect. A finer key (a family
+  of members, outputs consumed by what reads them) reruns less. Observation keeps the finer
+  key honest: a recheck or a store gain contradicting it is recorded, not assumed away.
+- **Determinism comes from content, not from running cold.** A step is repeatable because
+  its inputs are named by content and reused when found. Running from an empty store or a
+  fresh copy proves nothing more and costs everything again. What the world costs instead is
+  recorded, and then avoided: `output.store` shows what a step fetched or copied each time.
+  Not built: the paths a check fetches again after every garbage collection, held by a root
+  the check owns, with a bound (Resources and cleanup).
+- **A verdict waits only for what its gate needs.**
+  - *The fast path* is the predicted reuse plus the checks the change can affect. It runs
+    cheapest and likeliest-to-fail first, and says each result as it ends (events, `sample`).
+  - *The assurance path* runs behind it: rechecks (built: `--then-recheck`), observers, the
+    other system's part (built: a gate waits only for what its target requires).
+  - Evidence keeps arriving after a verdict. It strengthens a pass or contradicts it, and a
+    contradiction is taken at the next run and the next gate, as a failed recheck is now.
+    Not built: a target that names which observations it requires, so main can take the fast
+    path's evidence where a release waits for more.
+- **Reading stays fast as records accumulate.** Records are small and create-only, so they
+  only grow. Not built: indexes over them for `taken`, `evidence` and a front end. Each would
+  be derived from records alone, deletable and made again, with one owner and a bound.
+
+**Time to signal.** Alongside time to explain (Practice), this is the measure of the tool:
+how long from a change to the first result that says something of it. That is the first
+failure, or all of the required passes. It is split into what was waited for (another run,
+a lock, the other system) and what was worked at, and into the checks' own commands and
+provable's part around them (key, realise, copy, record). The parts are recorded already:
+a run's `beginning.json` and `run.json`, each step's `output.phases`, `waited_seconds` and
+`waited_for_run_seconds`. Not built: a report of them over runs, and a budget for
+provable's own part, held as disk use is held, so that a new observation that slows every
+step is seen in its first run.
+
+**Order**, each useful alone:
+1. Time to signal, reported from what runs already record.
+2. Roots for what a check fetches again and again, from `output.store`.
+3. The shared fields, added to each record type as its schema next changes.
+4. Indexes over records, once a reader is slow without one.
+5. Targets that name the observations they require.
+
 ## Direction: one task model for CI and production (not built yet)
 
 Where the pieces above are meant to lead: CI assembled from Nix-defined tasks with
