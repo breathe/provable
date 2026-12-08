@@ -355,7 +355,9 @@ runs that ran, the time is split into `evaluation` (`output.evaluation_seconds`)
 `waited` (`output.waited_for_run_seconds` and the `exclusive` phase), `command` (the
 `command` phase), `provable` (every other phase of `output.phases`) and `unaccounted` (the
 rest), counting only steps that ended by the signal; and the five checks whose commands,
-and the five of provable's phases, took most. Exit status: 0, or 2 when the runs folder
+and the five of provable's phases, took most; and the five slowest tests, by the median of
+their passing runs, where a step's command said its tests as events (`test`, under
+`provable-event`): the slowest test is the least its step can take. Exit status: 0, or 2 when the runs folder
 cannot be read.
 
 | Option | Default | Meaning |
@@ -363,7 +365,7 @@ cannot be read.
 | `--flake DIR` | `.` | The flake whose state folder is read. |
 | `--state DIR` | `<flake>/.provable` | The state folder whose runs are read. |
 | `--runs N` | `100` | How many of the newest runs to read. |
-| `--json` | off | Say it as one JSON document (`provable.signal.v1`): `state`; `by_command`, one for each command, with its `command`, its `classes`, each with `runs`, `median_seconds` and `p90_seconds`, and `ran`, with its `split`, `commands` and `phases` (each `name` and `seconds`); and `runs`, newest first, each with `run`, `command`, `started`, `class`, `said` (`failed` with its `step`, or `passed`; null when no step ended), `seconds` and `split`. |
+| `--json` | off | Say it as one JSON document (`provable.signal.v1`): `state`; `by_command`, one for each command, with its `command`, its `classes`, each with `runs`, `median_seconds` and `p90_seconds`, and `ran`, with its `split`, `commands` and `phases` (each `name` and `seconds`) and `tests` (each `step`, `name`, `runs`, `median_seconds` and `longest_seconds`); and `runs`, newest first, each with `run`, `command`, `started`, `class`, `said` (`failed` with its `step`, or `passed`; null when no step ended), `seconds` and `split`. |
 
 ### `provable evidence [--flake DIR] [--state DIR] [--rev COMMIT] [--shared] [--lean FILE] [--json] TARGET`
 

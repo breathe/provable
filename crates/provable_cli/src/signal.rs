@@ -76,6 +76,9 @@ pub struct RunSignal {
     pub commands: BTreeMap<String, f64>,
     #[serde(skip)]
     pub phases: BTreeMap<String, f64>,
+    /// How long each test that passed took, by its step and name, as the step's events say.
+    #[serde(skip)]
+    pub tests: BTreeMap<(String, String), f64>,
 }
 
 /// The newest `runs` runs in `state`, newest first, each as far as its records say. A run
@@ -152,10 +155,17 @@ fn run_signal(folder: &Path, run: &str) -> Option<RunSignal> {
     let mut split = Split::default();
     let mut commands = BTreeMap::new();
     let mut phases = BTreeMap::new();
+    let mut tests = BTreeMap::new();
     for step in steps
         .iter()
         .filter(|step| at.is_some_and(|at| ended(step).is_some_and(|e| e <= at)))
     {
+        // Its tests, where its command said them as events: the slowest of them is the
+        // least the step can take.
+        let said = crate::events::read(&folder.join("events").join(format!("{}.jsonl", step.step))).unwrap_or_default();
+        for (test, took) in crate::events::tests(&said).map(|found| found.took).unwrap_or_default() {
+            tests.insert((step.step.clone(), test), took);
+        }
         let output = |name: &str| step.output.get(name).and_then(Value::as_f64).unwrap_or(0.0);
         // The run's own, said alike by each of its steps.
         split.evaluation = split.evaluation.max(output("evaluation_seconds"));
@@ -196,7 +206,41 @@ fn run_signal(folder: &Path, run: &str) -> Option<RunSignal> {
         split,
         commands,
         phases,
+        tests,
     })
+}
+
+/// The slowest tests over `signals`, by the median of their passing runs: each with its
+/// step, name, how many runs it passed in, and its median and longest seconds.
+fn slowest(signals: &[&RunSignal]) -> Vec<Value> {
+    let mut seen: BTreeMap<&(String, String), Vec<f64>> = BTreeMap::new();
+    for signal in signals {
+        for (test, took) in &signal.tests {
+            seen.entry(test).or_default().push(*took);
+        }
+    }
+    let mut ranked: Vec<(f64, f64, usize, &(String, String))> = seen
+        .into_iter()
+        .map(|(test, mut took)| {
+            took.sort_by(f64::total_cmp);
+            let median = quantile(&took, 0.5).unwrap_or(0.0);
+            (median, took[took.len() - 1], took.len(), test)
+        })
+        .collect();
+    ranked.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.3.cmp(b.3)));
+    ranked
+        .into_iter()
+        .take(NAMED)
+        .map(|(median, longest, runs, (step, name))| {
+            json!({
+                "step": step,
+                "name": name,
+                "runs": runs,
+                "median_seconds": rounded(median),
+                "longest_seconds": rounded(longest),
+            })
+        })
+        .collect()
 }
 
 /// The value at fraction `q` of `sorted`, by nearest rank.
@@ -273,7 +317,12 @@ fn of(signals: &[&RunSignal]) -> Value {
     let mut split = Split::default();
     let mut commands = BTreeMap::new();
     let mut phases = BTreeMap::new();
-    for signal in signals.iter().filter(|signal| signal.class == Class::Ran) {
+    let ran: Vec<&RunSignal> = signals
+        .iter()
+        .copied()
+        .filter(|signal| signal.class == Class::Ran)
+        .collect();
+    for signal in &ran {
         split.evaluation += signal.split.evaluation;
         split.waited += signal.split.waited;
         split.command += signal.split.command;
@@ -304,6 +353,7 @@ fn of(signals: &[&RunSignal]) -> Value {
             },
             "commands": named(commands),
             "phases": named(phases),
+            "tests": slowest(&ran),
         },
     })
 }
@@ -375,6 +425,22 @@ pub fn said(report: &Value) -> String {
             share(part("waited")),
             share(part("unaccounted")),
         ));
+        let tests: Vec<String> = group["ran"]["tests"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|test| {
+                let name = test["name"].as_str().unwrap_or_default();
+                format!(
+                    "{} {:.0}s",
+                    name.rsplit("::").next().unwrap_or(name),
+                    test["median_seconds"].as_f64().unwrap_or(0.0)
+                )
+            })
+            .collect();
+        if !tests.is_empty() {
+            lines.push(format!("  slowest tests, by median: {}", tests.join(", ")));
+        }
     }
     lines.join("\n")
 }
@@ -480,6 +546,23 @@ mod tests {
             Some("2026-12-08T10:00:30.000Z"),
             &[("command", 20.0)],
         );
+        // What the failing step's command said of its tests: one slow, one quick, one failed
+        // (which says nothing of how long a passing run takes), and something not a test.
+        let events = [
+            json!({ "kind": "test", "name": "crate::slow_one", "outcome": "passed", "seconds": 4.0 }),
+            json!({ "kind": "test", "name": "crate::quick_one", "outcome": "passed", "seconds": 0.5 }),
+            json!({ "kind": "test", "name": "crate::broken", "outcome": "failed", "seconds": 9.0 }),
+            json!({ "kind": "progress", "done": 3 }),
+        ];
+        let lines: String = events
+            .iter()
+            .map(|event| {
+                json!({ "at": "2026-12-08T10:00:09.000Z", "log_bytes": 0, "by": "command", "event": event }).to_string()
+                    + "\n"
+            })
+            .collect();
+        fs::create_dir_all(s.join("runs/r1/events")).expect("folder");
+        fs::write(s.join("runs/r1/events/tests.jsonl"), lines).expect("events");
 
         let signals = runs(s, RUNS).expect("read");
         let [signal] = signals.as_slice() else {
@@ -505,10 +588,18 @@ mod tests {
         assert_eq!(check["ran"]["commands"][0], json!({ "name": "tests", "seconds": 5.0 }));
         assert_eq!(check["ran"]["phases"][0], json!({ "name": "outputs", "seconds": 0.75 }));
         assert_eq!(check["classes"]["ran"]["median_seconds"], json!(10.0));
+        assert_eq!(
+            check["ran"]["tests"],
+            json!([
+                { "step": "tests", "name": "crate::slow_one", "runs": 1, "median_seconds": 4.0, "longest_seconds": 4.0 },
+                { "step": "tests", "name": "crate::quick_one", "runs": 1, "median_seconds": 0.5, "longest_seconds": 0.5 },
+            ])
+        );
+        let text = said(&report);
+        assert!(text.contains("commands 60% (tests 50%, fmt 10%)"), "{text}");
         assert!(
-            said(&report).contains("commands 60% (tests 50%, fmt 10%)"),
-            "{}",
-            said(&report)
+            text.contains("slowest tests, by median: slow_one 4s, quick_one 0s"),
+            "{text}"
         );
     }
 
