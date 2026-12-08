@@ -644,8 +644,13 @@ fn check_begun(
         }
         specs.retain(|s| wanted.contains(&s.name));
     }
-    // Every check after the checks whose outputs it consumes.
-    let specs: Vec<Spec> = order(&specs)?.into_iter().map(|index| specs[index].clone()).collect();
+    // Every check after the checks whose outputs it consumes; of the rest, what failed last
+    // first, then the quickest, by what earlier runs here recorded.
+    let names: Vec<String> = specs.iter().map(|spec| spec.name.clone()).collect();
+    let specs: Vec<Spec> = order_by(&specs, &ranks(&state, &names))?
+        .into_iter()
+        .map(|index| specs[index].clone())
+        .collect();
     // A check's name is one record-name segment, so it names files and never a path.
     for spec in &specs {
         if spec.name.contains('/') || Name::new(&spec.name).is_err() || spec.command.is_empty() {
@@ -2795,11 +2800,91 @@ pub fn members(
     Ok(found)
 }
 
+/// What a check's recorded runs say, for choosing which of the checks that may run next runs
+/// first: whether it failed in the newest run that ran it, and how long its command (all its
+/// members' commands, for a family) took there; none where no run here ran it.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Rank {
+    pub failed: bool,
+    pub seconds: Option<f64>,
+}
+
+/// How many of the newest runs `ranks` reads.
+pub const RANK_RUNS: usize = 20;
+
+/// The rank of each check named in `names` (a family by its own name), from the newest
+/// `RANK_RUNS` runs in `state` that ran it. A run that reused it says nothing of it.
+pub fn ranks(state: &Path, names: &[String]) -> BTreeMap<String, Rank> {
+    let runs = state.join("runs");
+    let mut folders: Vec<String> = fs::read_dir(&runs)
+        .map(|entries| {
+            entries
+                .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+                .collect()
+        })
+        .unwrap_or_default();
+    folders.sort();
+    // The check a step is of: its own name, or the longest family it is a member of.
+    let of = |step: &str| {
+        names
+            .iter()
+            .filter(|name| step == name.as_str() || step.starts_with(&format!("{name}.")))
+            .max_by_key(|name| name.len())
+            .cloned()
+    };
+    let mut found: BTreeMap<String, Rank> = BTreeMap::new();
+    for run in folders.iter().rev().take(RANK_RUNS) {
+        let steps: Vec<StepRecord> = fs::read_dir(runs.join(run).join("steps"))
+            .map(|entries| {
+                entries
+                    .filter_map(|entry| serde_json::from_slice(&fs::read(entry.ok()?.path()).ok()?).ok())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let mut here: BTreeMap<String, Rank> = BTreeMap::new();
+        for step in &steps {
+            let Some(name) = of(&step.step) else { continue };
+            let command: Option<f64> = step
+                .output
+                .get("phases")
+                .and_then(|phases| phases.as_array())
+                .into_iter()
+                .flatten()
+                .filter(|phase| phase["phase"] == "command")
+                .filter_map(|phase| phase["seconds"].as_f64())
+                .reduce(|a, b| a + b);
+            if command.is_none() && step.state != State::Failed {
+                continue;
+            }
+            let rank = here.entry(name).or_default();
+            rank.failed |= step.state == State::Failed;
+            if let Some(seconds) = command {
+                rank.seconds = Some(rank.seconds.unwrap_or(0.0) + seconds);
+            }
+        }
+        for (name, rank) in here {
+            found.entry(name).or_insert(rank);
+        }
+        if found.len() == names.len() {
+            break;
+        }
+    }
+    found
+}
+
 /// The order `specs` run in: every check after the checks whose outputs it consumes, and by
 /// name otherwise. An error names a check that consumes from no declared check, from a
 /// check that declares no outputs, from a family, or from itself through any number of
 /// others; or a check whose `each` names more than one variable.
 pub fn order(specs: &[Spec]) -> Result<Vec<usize>, String> {
+    order_by(specs, &BTreeMap::new())
+}
+
+/// The order `specs` run in, as `order`, but of the checks that may run next, the one
+/// `ranks` says failed in its newest run first, so that what failed is known again soonest;
+/// then the quickest by whole seconds, so that most is known soonest; then by name. A check
+/// no run here ran is taken as quick: nothing says it is not.
+pub fn order_by(specs: &[Spec], ranks: &BTreeMap<String, Rank>) -> Result<Vec<usize>, String> {
     for spec in specs {
         if spec.each.len() > 1 {
             return Err(format!(
@@ -2842,12 +2927,24 @@ pub fn order(specs: &[Spec]) -> Result<Vec<usize>, String> {
             }
         }
     }
+    let rank = |index: usize| ranks.get(&specs[index].name).copied().unwrap_or_default();
     let mut placed: Vec<usize> = vec![];
     while placed.len() < specs.len() {
-        let ready = (0..specs.len()).find(|index| {
-            !placed.contains(index)
-                && before(&specs[*index]).all(|producer| placed.iter().any(|p| &specs[*p].name == producer))
-        });
+        let ready = (0..specs.len())
+            .filter(|index| {
+                !placed.contains(index)
+                    && before(&specs[*index]).all(|producer| placed.iter().any(|p| &specs[*p].name == producer))
+            })
+            .min_by(|a, b| {
+                let (ra, rb) = (rank(*a), rank(*b));
+                // By whole seconds: checks a second apart or less keep their order by name, so
+                // the order does not turn on how a machine's timing happened to fall.
+                let whole = |rank: Rank| rank.seconds.unwrap_or(0.0).floor();
+                rb.failed
+                    .cmp(&ra.failed)
+                    .then_with(|| whole(ra).total_cmp(&whole(rb)))
+                    .then_with(|| a.cmp(b))
+            });
         match ready {
             Some(index) => placed.push(index),
             None => {

@@ -1286,19 +1286,19 @@ fn real_nix_runs_a_check_in_its_shell_and_refuses_a_shell_hook() {
     fs::create_dir(flake.path().join("src")).unwrap();
     fs::write(flake.path().join("src/value.txt"), "42\n").unwrap();
     let system = NixCli.system().unwrap();
-    // By its folder, not `nixpkgs_input`: the flake is not locked at first, which is what this
-    // test holds first, and Nix can lock a folder without the network a check does not have.
-    let nixpkgs_input = format!(
-        "path:{}",
-        std::env::var("PROVABLE_TEST_NIXPKGS")
-            .expect("PROVABLE_TEST_NIXPKGS names a nixpkgs source; the development shell sets it")
-    );
+    // nixpkgs is locked; a small folder is not, until the test locks it. A folder, so that
+    // Nix locks it without the network a check does not have.
+    let nixpkgs_input = nixpkgs_input(flake.path());
+    let extra = tempfile::tempdir().unwrap();
+    fs::write(extra.path().join("note"), "unlocked\n").unwrap();
+    let extra = extra.path().display();
     fs::write(
         flake.path().join("flake.nix"),
         format!(
             r#"{{
   inputs.nixpkgs.url = "{nixpkgs_input}";
-  outputs = {{ self, nixpkgs }}:
+  inputs.extra = {{ url = "path:{extra}"; flake = false; }};
+  outputs = {{ self, nixpkgs, extra }}:
     let
       pkgs = nixpkgs.legacyPackages.{system:?};
       shell = pkgs.mkShellNoCC {{ packages = [ pkgs.gitMinimal ]; ANSWER = "42"; }};
@@ -1334,14 +1334,15 @@ fn real_nix_runs_a_check_in_its_shell_and_refuses_a_shell_hook() {
         recheck: false,
     };
 
-    // An input the flake does not lock is refused, and provable writes no flake.lock: the
-    // project locks it.
+    // An input the flake does not lock is refused, and provable leaves flake.lock as it was:
+    // the project locks it.
+    let lock = fs::read_to_string(flake.path().join("flake.lock")).unwrap();
     let unlocked = check(&NixCli, &options).unwrap_err();
     assert!(
         unlocked.contains("does not lock every input") && unlocked.contains("run `nix flake lock`"),
         "{unlocked}"
     );
-    assert!(!flake.path().join("flake.lock").exists());
+    assert_eq!(fs::read_to_string(flake.path().join("flake.lock")).unwrap(), lock);
     run_in(flake.path(), "nix", &["flake", "lock"]);
 
     let first = check(&NixCli, &options).unwrap();
@@ -1383,9 +1384,11 @@ fn real_nix_runs_a_check_in_its_shell_and_refuses_a_shell_hook() {
     assert!(gc_roots(&env).contains(&root.display().to_string()), "{env:?}");
     assert_eq!(answer.output["roots"].get("pass"), None);
 
+    // What failed runs first now; the pass is reused after it.
     let second = check(&NixCli, &options).unwrap();
-    assert_eq!(states(&second)[0], ("answer".into(), State::Reused));
-    assert_eq!(phase_names(&second.outcomes[0].record), ["key"]);
+    assert_eq!(states(&second)[0], ("hooked".into(), State::Failed));
+    assert_eq!(states(&second)[1], ("answer".into(), State::Reused));
+    assert_eq!(phase_names(&second.outcomes[1].record), ["key"]);
 
     let lines = shell_env(&NixCli, flake.path(), None, cache.path()).unwrap();
     let root = crate::roots::shell_root(cache.path(), &flake_dir, &format!("devShells.{system}.default"));
@@ -14233,7 +14236,7 @@ fn a_recheck_starts_what_fits_its_time_before_what_does_not() {
     fs::write(src.join("a.txt"), "one").unwrap();
     let quick = acts(store.path(), "quick", &[]);
     let slow = acts(store.path(), "slow", &["sleep 1.5"]);
-    // `a_slow` is declared first, and so reached first.
+    // `a_slow` is declared first, but reached second: the quicker check runs first.
     let nix = FakeNix::new(
         store.path(),
         vec![spec("a_slow", &slow, &src), spec("b_quick", &quick, &src)],
@@ -14264,16 +14267,16 @@ fn a_recheck_starts_what_fits_its_time_before_what_does_not() {
     })
     .unwrap();
     assert_eq!(reports.len(), 2, "{reports:#?}");
-    // In its turn the slow check is passed over, with why, and the quick one is tried.
-    let (name, state_of, why) = &reports[0][0];
+    // The quick one is tried, and in its turn the slow check is passed over, with why.
+    assert_eq!(
+        (reports[0][0].0.as_str(), reports[0][0].1),
+        ("b_quick", State::Succeeded)
+    );
+    let (name, state_of, why) = &reports[0][1];
     assert_eq!((name.as_str(), *state_of), ("a_slow", State::NotStarted));
     assert!(
         why.contains("was not tried again yet: it took 2s when it passed"),
         "{why}"
-    );
-    assert_eq!(
-        (reports[0][1].0.as_str(), reports[0][1].1),
-        ("b_quick", State::Succeeded)
     );
     // Then, with time left, the slow one alone, though it ends after the time.
     assert_eq!(reports[1].len(), 1, "{reports:#?}");
@@ -17539,4 +17542,125 @@ fn a_repository_takes_what_an_inputs_gate_admitted_through_its_own_gate() {
     };
     let refused = take(&nix, &pinned, &mut ends(Ended::Admitted, &[])).unwrap_err();
     assert!(refused.contains("not signed by a key named for it"), "{refused}");
+}
+
+/// Of the checks that may run next, the one that failed in its newest run goes first, so
+/// that whether it still fails is known soonest; then the quickest, by what the runs here
+/// recorded. The first run, with nothing recorded, goes by name; a reused check keeps the
+/// time its last run took.
+#[test]
+fn what_failed_last_runs_first_then_the_quickest() {
+    let store = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let src = store.path().join("src-1");
+    fs::create_dir(&src).unwrap();
+    // A second and more: checks less than a second apart keep their order by name.
+    let slow = acts(store.path(), "slow", &["sleep 1.2", "say slow"]);
+    let fails = acts(store.path(), "fails", &["exit 1"]);
+    let quick = acts(store.path(), "quick", &["say quick"]);
+    let nix = FakeNix::new(
+        store.path(),
+        vec![
+            spec("a_slow", &slow, &src),
+            spec("b_fails", &fails, &src),
+            spec("c_quick", &quick, &src),
+        ],
+    );
+    let options = Options {
+        flake: PathBuf::from("."),
+        state: state.path().into(),
+        only: vec![],
+        cache: no_cache(),
+        interrupted: Default::default(),
+        recheck: false,
+    };
+    let names = |report: &crate::check::Report| -> Vec<String> {
+        report.outcomes.iter().map(|outcome| outcome.name.clone()).collect()
+    };
+
+    let first = check(&nix, &options).unwrap();
+    assert_eq!(names(&first), ["a_slow", "b_fails", "c_quick"]);
+
+    let second = check(&nix, &options).unwrap();
+    assert_eq!(names(&second), ["b_fails", "c_quick", "a_slow"]);
+    assert_eq!(
+        states(&second),
+        [
+            ("b_fails".into(), State::Failed),
+            ("c_quick".into(), State::Reused),
+            ("a_slow".into(), State::Reused),
+        ]
+    );
+    let ranks = crate::check::ranks(state.path(), &["a_slow".into(), "b_fails".into(), "c_quick".into()]);
+    assert!(ranks["b_fails"].failed && !ranks["a_slow"].failed);
+    assert!(ranks["a_slow"].seconds.unwrap() >= 1.2, "{ranks:?}");
+}
+
+/// Whatever the checks need of each other and whatever their runs recorded, every check runs
+/// once and after each check it needs; and a check that failed last and needs nothing runs
+/// before every check that did not fail and needs nothing.
+#[test]
+fn the_order_keeps_what_a_check_needs_whatever_was_recorded() {
+    use crate::check::{Rank, order_by};
+    use proptest::prelude::*;
+    let inputs = prop::collection::vec(
+        (
+            prop::collection::vec(any::<bool>(), 8),
+            any::<bool>(),
+            prop::option::of(0u16..600),
+        ),
+        1..8,
+    );
+    crate::properties::holds(&inputs, |checks| {
+        let src = Path::new("/nix/store/src");
+        let specs: Vec<Spec> = checks
+            .iter()
+            .enumerate()
+            .map(|(index, (needs, _, _))| {
+                let mut made = spec(&format!("c{index}"), "/nix/store/tool", src);
+                // Only checks declared before it, so the declarations can be ordered.
+                made.needs = (0..index).filter(|n| needs[*n]).map(|n| format!("c{n}")).collect();
+                made
+            })
+            .collect();
+        let ranks = checks
+            .iter()
+            .enumerate()
+            .map(|(index, (_, failed, seconds))| {
+                (
+                    format!("c{index}"),
+                    Rank {
+                        failed: *failed,
+                        seconds: seconds.map(|s| f64::from(s) / 10.0),
+                    },
+                )
+            })
+            .collect();
+        let order = order_by(&specs, &ranks).unwrap();
+        let mut sorted = order.clone();
+        sorted.sort();
+        prop_assert_eq!(sorted, (0..specs.len()).collect::<Vec<_>>());
+        let at = |index: usize| order.iter().position(|placed| *placed == index).unwrap();
+        for (index, spec) in specs.iter().enumerate() {
+            for need in &spec.needs {
+                let needed: usize = need[1..].parse().unwrap();
+                prop_assert!(
+                    at(needed) < at(index),
+                    "{:?} before {:?} in {:?}",
+                    need,
+                    spec.name,
+                    order
+                );
+            }
+        }
+        let free: Vec<usize> = (0..specs.len())
+            .filter(|index| specs[*index].needs.is_empty())
+            .collect();
+        for failed in free.iter().filter(|index| checks[**index].1) {
+            for other in free.iter().filter(|index| !checks[**index].1) {
+                prop_assert!(at(*failed) < at(*other), "{:?}", order);
+            }
+        }
+        Ok(())
+    });
 }

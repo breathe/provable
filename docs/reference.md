@@ -15,8 +15,11 @@ lock.
 
 ### `provable check [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--cache-budget SIZE] [--cache-slot-limit SIZE] [--recheck] [--then-recheck] [--observer PROGRAM] [--target TARGET | CHECK ...]`
 
-Runs the flake's checks in name order, each after the checks whose outputs it `consumes` or
-is made from (`each`), one recorded step each, reusing stored passes. A check that declares
+Runs the flake's checks each after the checks whose outputs it `consumes` or is made from
+(`each`), one recorded step each, reusing stored passes. Of the checks that may run next,
+the one that failed in the newest of the last 20 runs in the state folder that ran it runs
+first, then the one whose command took least there, by whole seconds, then by name; a check
+no recorded run ran counts as taking none. A check that declares
 `each` is a family: one step for each item of its producer's outputs, named
 `<check>.<item>`.
 

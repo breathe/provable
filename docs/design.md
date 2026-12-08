@@ -345,8 +345,10 @@ provable.checks.${system}.tests = {
 - The shell's store path is a key field, `shell`, so a toolchain change runs the check
   again and explain names `shell`.
 
-`provable check [--flake DIR] [--state DIR] [CHECK ...]` runs the checks in name order, each after
-the checks whose outputs it consumes, one step each (a family: one for each item):
+`provable check [--flake DIR] [--state DIR] [CHECK ...]` runs the checks each after the checks
+whose outputs it consumes, and of those that may run next, the one that failed in its newest
+run first, then the quickest by the runs recorded here, then by name (see One evidence model);
+one step each (a family: one for each item):
 - The key binds the check's name, the system, every word of the command, the inputs' store
   path, the shell's, the variable naming its outputs, the outputs it consumes, a member's item, whether it declares a network, and the runner contract (see Which
   provable ran a check). A pass under
@@ -1331,7 +1333,8 @@ substituter that can build it"), which is how a hit learns the outputs are gone.
   to the store path of the named check's outputs. They stay in the store, read-only, beside
   the check's own `inputs`; nothing is copied or joined. So the key binds two kinds of
   store path, the inputs and each consumed outputs, where the design above said one.
-- Checks run in name order, each after the checks it consumes from. Naming a check on the
+- Checks run each after the checks it consumes from, and otherwise what failed last first,
+  then the quickest, then by name. Naming a check on the
   command line brings those checks with it. A check that consumes from an undeclared
   check, from one without `outputs`, or from itself through others is refused before
   anything runs.
@@ -2729,9 +2732,10 @@ model slower. Each has a rule.
   owns, with a bound and a row under Resources and cleanup.
 - **A verdict waits only for what its gate needs.**
   - *The fast path* gives the verdict: predicted reuse plus the checks the change
-    affects. Each result is said as it ends (built: events, `sample`). Checks run in name
-    order today. Not built: cheapest and likeliest-to-fail first, by the time each took
-    and how often it failed.
+    affects. Each result is said as it ends (built: events, `sample`). Of the checks that
+    may run next, the one that failed in its newest run goes first, then the quickest by
+    whole seconds, by the runs recorded here (built). Steps still run one at a time: not
+    built, checks that need nothing of each other run at once.
   - *The assurance path* runs behind it and is never waited for: rechecks (built:
     `--then-recheck`), and an observed recheck (not built). The process observer is not
     on it: it watches the step's own command and costs the fast path its share, which is
@@ -2782,7 +2786,7 @@ every step fails in its first run.
 **Order**, each useful alone:
 1. Time to signal, reported from what runs record (built).
 2. Narrower keys where it says the time goes: today one test family member, 60% of it.
-3. Checks ordered by recorded time and past failures.
+3. Checks ordered by recorded time and past failures (built).
 4. Roots for what a check fetches again and again, from `output.store`.
 5. A later contradiction recorded against the commits it reaches.
 6. The shared fields and the rules above, added to each record type as its schema next
