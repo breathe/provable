@@ -514,9 +514,10 @@ still open, and a command that passes only sometimes, which is assumption (A).
   is what says whether reuse can be trusted here: it is evidence, where the table above is
   argument.
 
-Not built. What a machine observed is in its own state folder and is not shared as passes
-are, so a gate elsewhere does not know of it. A target cannot yet refuse a check that
-failed more often than it allows.
+Not built. A gate shares each run of its passes, signed, and `evidence --shared` counts
+every machine's (below), but a gate judging a pass taken from another machine reads its
+signature alone and not those runs. A target cannot yet refuse a check that failed more
+often than it allows.
 
 **Behind a run, not in it.** Trying a pass costs the time of its check, so it is kept off
 what anyone waits for. `check --then-recheck` and `admit --then-recheck` report, and only
@@ -594,7 +595,7 @@ code's, which would turn "agrees as far as tests show" into a comparison on ever
 judgement. A chain says its records are all there and agree, and which were read and which
 taken signed: not that a record is true of the world, and nothing of a build beyond the
 admission's word that the cache held it signed. It is read on the machine that gated; the
-rechecks it counts are that machine's, since observations are not shared between machines.
+rechecks it counts are that machine's, and with `--shared` every machine's that were shared.
 
 ### Stopping a check
 
@@ -2666,84 +2667,123 @@ small), a scratch folder counts toward no size budget, and there is no `provable
 free-space floor. What provable does not own it does not remove: Nix copies a flake's
 source into the store when it changes, and those copies go when Nix collects garbage.
 
-## Direction: one evidence model, for faster feedback (not built, but where said)
+## Direction: one evidence model, for faster feedback (not built except where said)
 
 What the pieces above add up to: provable keeps a theory of a repository and the evidence
 for and against it. The theory says what a change can affect. Observations of what
-actually happened test it. Judgements decide from both. Every record is one of the three
-kinds, and they all serve one end: knowing sooner, and rightly, what a change did.
+actually happened test it. Judgements decide from both, and acts change the world on a
+judgement's word. Every record is one of these four kinds. They all serve one end: knowing
+sooner, and rightly, what a change did.
 
-**The three kinds of evidence.**
+**The four kinds.**
 
-| Kind | What it is | Records today | How deterministic |
+| Kind | What it is | Records today | How repeatable |
 |---|---|---|---|
-| Prediction | What the theory says a change can affect: a function of the change alone | a check's key and its fields; a lock's store paths; what confines a check (`output.confined`, `network`, `reads`) | Fully. The same tree and flake give the same key on any machine. |
-| Observation | What was seen when something ran, by whom, over what span, and what it cannot tell apart | a step record and its phases; a pass (it passed, once, under its key); rechecks; events and samples; `output.observed`, `output.marks`, `output.store`; takes; a shared pass, as another machine's observation | From repeatable (a step whose key covers everything it asked) to the world's (networks, clocks, what else ran on the machine). Each says which it is, or its limits do. |
-| Judgement | A decision over other records, running nothing | admissions; explain; `evidence`; `taken`; what `recheck` concludes of a pass | Fully, over the records it reads. It can be run again from them, and `evidence --lean` states one as a term Lean checks. |
+| Prediction | What the theory says a change can affect, stated before anything runs | a check's key and its fields; what a check declares of its confinement (`network`, `host`); a lock's store paths | A function of the change, the system, and the outputs it consumes. A consumed output was made by running its producer, so a consumer's key repeats only as far as its producer's build does (`outputs_agreed`), and a host check's key stands for tools the machine holds. |
+| Observation | What was seen when something ran: by whom, over what span, and what it cannot tell apart | a step record, its `started`, `ended` and phases; a pass (it passed, once, under its key); rechecks; events and samples; what confined the step (`output.confined`, `output.network`, `output.reads`); `output.observed`, `output.marks`, `output.store`; a pass or recheck another machine shared, as far as a gate reads it | From repeatable (a step whose key covers everything it asked) to the world's (networks, clocks, what else ran on the machine). Each says which, or its limits do. |
+| Judgement | A decision read from other records, running nothing | admissions; explain; `evidence`; `taken`; whether a pass is still taken after its rechecks | Fully, over the records it reads. It can be made again from them, and `evidence --lean` states one as a term Lean checks. |
+| Act | An effect on the world, recorded with the judgement that allowed it | a channel's move; a take (its lock change and push); a deployment; a removal by a budget; `deploy qualify` (the act's confirming observation) | Not repeatable: it happened once. What makes it evidence is the judgement it names and the observation that it took effect. |
 
-Reuse is where the three meet. The key predicts that its fields decide the outcome. A pass
-is one observation of that outcome. Reusing the pass is a judgement that rests on the
-prediction (What reuse assumes). A recheck is a further observation that tests the
-prediction, and the newest run under a key decides. Store gains, the process observer and
-marked data observe the same claim from the side: whether a step reached past what its key
-covers.
+The evidence levels of the task model (Verified, Vouched, Declared, below) are a second
+axis: how far a prediction's inputs are vouched for. `check(sample(step(task)))` under
+observable tasks is the same kinds in motion: a step acts, a sample observes it, a check
+judges.
 
-**What every record should share** (not built; each record now says these in its own way):
-- its schema;
-- what it is about: a key, a commit, a step;
-- which provable made it, on which machine and system;
-- when: an instant for a judgement, a span (start and end) for an observation;
-- what it rests on: the records it read, by path or digest, so a judgement's chain can be
-  walked without knowing each kind;
-- for an observation, its limits: what it cannot tell apart, as `output.store` says it
-  counts all the store gained, the step's and anything else's.
+Reuse is where they meet. The key predicts that its fields decide the outcome. A pass is
+one observation of that outcome. Reusing the pass is a judgement that rests on the
+prediction (What reuse assumes). A recheck observes again and tests the prediction, and
+the newest run under a key decides. The process observer, marked data and store gains
+test the same claim from the side: whether a step reached past what its key covers.
 
-The kinds stay many. What is shared is how a record is written (create-only, by one path),
-found and cited.
+**Rules the kinds impose**, so that the classification constrains and is not a relabelling
+(not built as tests):
+- A judgement reads records only. It runs nothing and asks the world nothing.
+- A key holds no observation but the outputs it consumes, each named, and the system.
+- An observation states its span and its limits.
+- An act names the judgement that allowed it.
+- Each record schema says which kind it is.
+
+**What every record should share** (not built; each record now says these in its own
+way): its schema and kind; what it is about (a key, a commit, a step); which provable made
+it, on which machine and system; when (an instant, or a span for an observation); what it
+rests on, as the records it read by path or digest, so a chain can be walked without
+knowing each kind; and an observation's limits. The kinds stay many. What is shared is
+how a record is written, found and cited. Records are written create-only; the few state
+files replaced in place (Resources and cleanup) are not records.
 
 **Faster feedback is the point, and the model has to keep it.** Evidence is what lets work
 be skipped safely: a pass is reused because its key is trusted. Four places could make the
-model slower. Each has a rule:
+model slower. Each has a rule.
 
 - **The theory's precision is the speed.** A check reruns when anything its key covers
-  changes, so a coarse key reruns more than the change could affect. A finer key (a family
-  of members, outputs consumed by what reads them) reruns less. Observation keeps the finer
-  key honest: a recheck or a store gain contradicting it is recorded, not assumed away.
-- **Determinism comes from content, not from running cold.** A step is repeatable because
-  its inputs are named by content and reused when found. Running from an empty store or a
-  fresh copy proves nothing more and costs everything again. What the world costs instead is
-  recorded, and then avoided: `output.store` shows what a step fetched or copied each time.
-  Not built: the paths a check fetches again after every garbage collection, held by a root
-  the check owns, with a bound (Resources and cleanup).
+  changes, so a key wider than what the check reads reruns more than the change could
+  affect. Narrower inputs, or a family whose members each read less, rerun less. A
+  narrower key is a stronger prediction, and observation holds it to account: a recheck or
+  a store gain that contradicts it is recorded, not assumed away.
+- **Determinism comes from content, not from running cold.** A step repeats because its
+  inputs are named by content and found again. Running from an empty store proves nothing
+  more about a key's inputs. It does test whether a build repeats (assumption (B)), which
+  a recheck of outputs measures more cheaply. What the world costs is recorded instead,
+  then avoided: `output.store` shows what a step fetched or copied each time. Not built:
+  the paths a check fetches again after every garbage collection, held by a root the check
+  owns, with a bound and a row under Resources and cleanup.
 - **A verdict waits only for what its gate needs.**
-  - *The fast path* is the predicted reuse plus the checks the change can affect. It runs
-    cheapest and likeliest-to-fail first, and says each result as it ends (events, `sample`).
-  - *The assurance path* runs behind it: rechecks (built: `--then-recheck`), observers, the
-    other system's part (built: a gate waits only for what its target requires).
-  - Evidence keeps arriving after a verdict. It strengthens a pass or contradicts it, and a
-    contradiction is taken at the next run and the next gate, as a failed recheck is now.
-    Not built: a target that names which observations it requires, so main can take the fast
-    path's evidence where a release waits for more.
-- **Reading stays fast as records accumulate.** Records are small and create-only, so they
-  only grow. Not built: indexes over them for `taken`, `evidence` and a front end. Each would
-  be derived from records alone, deletable and made again, with one owner and a bound.
+  - *The fast path* gives the verdict: predicted reuse plus the checks the change
+    affects. Each result is said as it ends (built: events, `sample`). Checks run in name
+    order today. Not built: cheapest and likeliest-to-fail first, by the time each took
+    and how often it failed.
+  - *The assurance path* runs behind it and is never waited for: rechecks (built:
+    `--then-recheck`), and an observed recheck (not built). The process observer is not
+    on it: it watches the step's own command and costs the fast path its share, which is
+    recorded.
+  - Evidence keeps arriving after a verdict. A contradiction is taken by the next run and
+    the next gate (built, for rechecks). A gate already admits on passes alone, so this
+    weakens nothing that is guaranteed today. What it does not do yet is reach back: a
+    commit already admitted, and possibly taken and deployed, is not marked when a pass it
+    rests on is contradicted later. Not built: the contradiction recorded against each
+    admitted commit whose chain holds that pass, and said by `evidence` and `taken`. A
+    channel never moves back, so this informs and does not roll back. A target that
+    must not be taken on such a pass can require its observations before it admits; until
+    targets can name them, none does.
+- **Reading stays fast as records accumulate.** Records are small and create-only, so
+  they only grow. Not built: indexes over them for `taken`, `evidence` and a front end.
+  Each would be derived from records alone, deletable and made again, with one owner and
+  a bound.
 
-**Time to signal.** Alongside time to explain (Practice), this is the measure of the tool:
-how long from a change to the first result that says something of it. That is the first
-failure, or all of the required passes. It is split into what was waited for (another run,
-a lock, the other system) and what was worked at, and into the checks' own commands and
-provable's part around them (key, realise, copy, record). The parts are recorded already:
-a run's `beginning.json` and `run.json`, each step's `output.phases`, `waited_seconds` and
-`waited_for_run_seconds`. Not built: a report of them over runs, and a budget for
-provable's own part, held as disk use is held, so that a new observation that slows every
-step is seen in its first run.
+**Time to signal.** Beside time to explain (Practice), this measures the tool: how long a
+run takes to say something of a change. It is measured from a run's `beginning.json`
+(`started`) to the `ended` of its first step that failed, or, when none did, of its last
+step. It is split into:
+- evaluation (`output.evaluation_seconds`);
+- waiting: for another run (`output.waited_for_run_seconds`) and for a machine-wide lock
+  (`output.exclusive[].waited_seconds`);
+- the checks' commands (the `command` phase);
+- provable's part: every other phase of `output.phases`.
+
+All of it is recorded today. It is reported apart for runs where every step was reused,
+which would pull a median down, and for runs stopped by the next run, whose unfinished
+steps record nothing and would hide the slowest signals. A gate's own time is not in it.
+Nor is the time from an edit to the run that read it: nothing records an edit.
+
+Measured on this repository over its last 300 runs, on 2026-12-08: commands took 10,349 s.
+One family member took 75% of that (`tests.provable-cli`), and the member split from it
+for the shell hook's tests (`tests.provable-cli.shell_hook`) another 13%.
+provable's own phases took about 1,500 s, most of it adding outputs to the store (827 s).
+No run waited on another. Not built: a report that says this from the records, as `sample
+--report` says how sampling did; and a budget for provable's part, a share of each step's
+time apart from `command`, held by a check so that an observation that slows every step
+fails in its first run.
 
 **Order**, each useful alone:
-1. Time to signal, reported from what runs already record.
-2. Roots for what a check fetches again and again, from `output.store`.
-3. The shared fields, added to each record type as its schema next changes.
-4. Indexes over records, once a reader is slow without one.
-5. Targets that name the observations they require.
+1. Time to signal, reported from what runs record.
+2. Narrower keys where it says the time goes: today the one test binary that is 75% of it.
+3. Checks ordered by recorded time and past failures.
+4. Roots for what a check fetches again and again, from `output.store`.
+5. A later contradiction recorded against the commits it reaches.
+6. The shared fields and the rules above, added to each record type as its schema next
+   changes.
+7. Indexes over records, once a reader is slow without one.
+8. Targets that name the observations they require.
 
 ## Direction: one task model for CI and production (not built yet)
 
