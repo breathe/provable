@@ -337,6 +337,32 @@ when every folder is at the commit, 1 otherwise.
 |---|---|---|
 | `--json` | off | Say it as one JSON document, for a program (`provable.taken.v1`): the `input`, the `newest` commit (or null), and `repositories`, each with its `folder`, where it `stands` (`at`, `held`, `unsettled` for one that tries again, `behind` for one with no take of it) and the `take` record that says so, as the record has it (for `behind`, its newest take of another commit, or null). |
 
+### `provable signal [--flake DIR] [--state DIR] [--runs N] [--json]`
+
+Says how long the newest runs took to say something of a change (time to signal,
+docs/design.md, One evidence model), and where that time went. It reads the runs' records
+(`runs/<run>/beginning.json`, else `run.json`; `stopped.json`; `steps/`) and changes and
+records nothing. A folder under `runs/` with neither beginning record is not counted.
+
+A run's time to signal runs from its beginning to the `ended` of its first step that
+failed, or, when none did, of its last step. Runs are counted by class: `ran` (something
+ran and every step ended), `reused` (every step was reused), `cut_short` (the run was
+stopped, or with no failure a step did not start or end, so what it did not reach recorded
+nothing) and `behind` (a `recheck`). Each class has its count, median and 90th percentile.
+For the runs that ran, the time is split into `evaluation` (`output.evaluation_seconds`),
+`waited` (`output.waited_for_run_seconds` and the `exclusive` phase), `command` (the
+`command` phase), `provable` (every other phase of `output.phases`) and `unaccounted` (the
+rest), counting only steps that ended by the signal; and the five checks whose commands,
+and the five of provable's phases, took most. Exit status: 0, or 2 when the runs folder
+cannot be read.
+
+| Option | Default | Meaning |
+|---|---|---|
+| `--flake DIR` | `.` | The flake whose state folder is read. |
+| `--state DIR` | `<flake>/.provable` | The state folder whose runs are read. |
+| `--runs N` | `100` | How many of the newest runs to read. |
+| `--json` | off | Say it as one JSON document (`provable.signal.v1`): `state`; `classes`, each with `runs`, `median_seconds` and `p90_seconds`; `ran`, with its `split`, `commands` and `phases` (each `name` and `seconds`); and `runs`, newest first, each with `run`, `command`, `started`, `class`, `said` (`failed` with its `step`, or `passed`; null when no step ended), `seconds` and `split`. |
+
 ### `provable evidence [--flake DIR] [--state DIR] [--rev COMMIT] [--shared] [--lean FILE] [--json] TARGET`
 
 Reads together the records behind a commit of a target, as they are now, and says whether

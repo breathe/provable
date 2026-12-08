@@ -1,0 +1,559 @@
+//! Time to signal: how long a run took to say something of a change, and where that time
+//! went, read from the records runs already leave (docs/design.md, One evidence model).
+//! It reads and changes nothing.
+//!
+//! A run's signal is the end of its first step that failed, or, when none did, of its last
+//! step. It is measured from the run's beginning. The time is split into the evaluation of
+//! the flake, waiting (for another run, and the `exclusive` phase, for a machine-wide lock),
+//! the checks' commands (the `command` phase), provable's part (every other phase), and what
+//! no record accounts for. Runs are reported by class, so that one kind does not hide
+//! another: runs that ran something, runs where every step was reused, runs cut short (whose
+//! unfinished steps record nothing), and rechecks, which run behind and are waited for by no
+//! one.
+
+use crate::sample::millis;
+use provable_steps::{State, StepRecord};
+use serde::Serialize;
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::Path;
+
+/// How many of the newest runs are read when no number is given.
+pub const RUNS: usize = 100;
+/// How many checks and phases a summary names, the largest first.
+const NAMED: usize = 5;
+
+/// What a run's time to signal was spent on, in seconds.
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize)]
+pub struct Split {
+    pub evaluation: f64,
+    pub waited: f64,
+    pub command: f64,
+    pub provable: f64,
+    /// The rest of the time to signal: between steps, and around them, where no phase was
+    /// timed.
+    pub unaccounted: f64,
+}
+
+/// Which runs a run is counted with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Class {
+    /// Something ran, and every step ended.
+    Ran,
+    /// Every step was reused.
+    Reused,
+    /// The run was stopped, or a step did not end: what it did not reach records nothing.
+    CutShort,
+    /// A recheck, behind another run.
+    Behind,
+}
+
+/// How a run's signal came.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(tag = "said", rename_all = "snake_case")]
+pub enum Said {
+    /// Its first step that failed ended.
+    Failed { step: String },
+    /// Every step ended, and none failed.
+    Passed,
+}
+
+/// One run's time to signal.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct RunSignal {
+    pub run: String,
+    pub command: String,
+    pub started: String,
+    pub class: Class,
+    /// None when no step ended.
+    pub said: Option<Said>,
+    pub seconds: Option<f64>,
+    pub split: Split,
+    /// Each check's command seconds, and each of provable's phases, up to the signal.
+    #[serde(skip)]
+    pub commands: BTreeMap<String, f64>,
+    #[serde(skip)]
+    pub phases: BTreeMap<String, f64>,
+}
+
+/// The newest `runs` runs in `state`, newest first, each as far as its records say. A run
+/// without a beginning that can be read is left out.
+pub fn runs(state: &Path, runs: usize) -> Result<Vec<RunSignal>, String> {
+    let folder = state.join("runs");
+    let mut names: Vec<String> = fs::read_dir(&folder)
+        .map_err(|e| format!("{}: {e}", folder.display()))?
+        .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+        .collect();
+    names.sort();
+    Ok(names
+        .iter()
+        .rev()
+        .filter_map(|run| run_signal(&folder.join(run), run))
+        .take(runs)
+        .collect())
+}
+
+/// When a run began and which command it was, from `beginning.json`, else `run.json`.
+fn beginning(folder: &Path) -> Option<(String, String)> {
+    ["beginning.json", "run.json"].iter().find_map(|file| {
+        let record: Value = serde_json::from_slice(&fs::read(folder.join(file)).ok()?).ok()?;
+        Some((
+            record["started"].as_str()?.to_owned(),
+            record["command"].as_str().unwrap_or_default().to_owned(),
+        ))
+    })
+}
+
+fn run_signal(folder: &Path, run: &str) -> Option<RunSignal> {
+    let (started, command) = beginning(folder)?;
+    let began = millis(&started)?;
+    let mut steps: Vec<StepRecord> = fs::read_dir(folder.join("steps"))
+        .map(|entries| {
+            entries
+                .filter_map(|entry| serde_json::from_slice(&fs::read(entry.ok()?.path()).ok()?).ok())
+                .collect()
+        })
+        .unwrap_or_default();
+    let ended = |step: &StepRecord| step.ended.as_deref().and_then(millis);
+    steps.sort_by_key(|step| (ended(step).unwrap_or(i64::MAX), step.position));
+    let failed = steps
+        .iter()
+        .find(|step| step.state == State::Failed && ended(step).is_some());
+    let (said, at) = match failed {
+        Some(step) => (
+            Some(Said::Failed {
+                step: step.step.clone(),
+            }),
+            ended(step),
+        ),
+        None => match steps.iter().filter_map(ended).max() {
+            Some(last) => (Some(Said::Passed), Some(last)),
+            None => (None, None),
+        },
+    };
+    let cut_short = folder.join("stopped.json").exists()
+        || steps.is_empty()
+        || (failed.is_none()
+            && steps
+                .iter()
+                .any(|step| matches!(step.state, State::NotStarted | State::Uncertain) || ended(step).is_none()));
+    let class = if command == "recheck" {
+        Class::Behind
+    } else if cut_short {
+        Class::CutShort
+    } else if steps.iter().all(|step| step.state == State::Reused) {
+        Class::Reused
+    } else {
+        Class::Ran
+    };
+    let seconds = at.map(|at| (at - began) as f64 / 1000.0);
+    let mut split = Split::default();
+    let mut commands = BTreeMap::new();
+    let mut phases = BTreeMap::new();
+    for step in steps
+        .iter()
+        .filter(|step| at.is_some_and(|at| ended(step).is_some_and(|e| e <= at)))
+    {
+        let output = |name: &str| step.output.get(name).and_then(Value::as_f64).unwrap_or(0.0);
+        // The run's own, said alike by each of its steps.
+        split.evaluation = split.evaluation.max(output("evaluation_seconds"));
+        split.waited = split.waited.max(output("waited_for_run_seconds"));
+        let timed = step
+            .output
+            .get("phases")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten();
+        for phase in timed {
+            let (Some(name), Some(took)) = (phase["phase"].as_str(), phase["seconds"].as_f64()) else {
+                continue;
+            };
+            match name {
+                "command" => {
+                    split.command += took;
+                    *commands.entry(step.step.clone()).or_insert(0.0) += took;
+                }
+                "exclusive" => split.waited += took,
+                _ => {
+                    split.provable += took;
+                    *phases.entry(name.to_owned()).or_insert(0.0) += took;
+                }
+            }
+        }
+    }
+    if let Some(seconds) = seconds {
+        split.unaccounted = seconds - split.evaluation - split.waited - split.command - split.provable;
+    }
+    Some(RunSignal {
+        run: run.to_owned(),
+        command,
+        started,
+        class,
+        said,
+        seconds,
+        split,
+        commands,
+        phases,
+    })
+}
+
+/// The value at fraction `q` of `sorted`, by nearest rank.
+fn quantile(sorted: &[f64], q: f64) -> Option<f64> {
+    if sorted.is_empty() {
+        return None;
+    }
+    let rank = ((q * sorted.len() as f64).ceil() as usize).clamp(1, sorted.len());
+    Some(sorted[rank - 1])
+}
+
+fn largest(totals: BTreeMap<String, f64>) -> Vec<(String, f64)> {
+    let mut named: Vec<(String, f64)> = totals.into_iter().collect();
+    named.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    named.truncate(NAMED);
+    named
+}
+
+fn rounded(seconds: f64) -> f64 {
+    (seconds * 1000.0).round() / 1000.0
+}
+
+/// The report: each class's count, median and 90th percentile, and for the runs that ran,
+/// where their time went: the split, the checks whose commands took most, and provable's
+/// phases that took most (`provable.signal.v1`).
+pub fn json(state: &Path, signals: &[RunSignal]) -> Value {
+    let mut classes = serde_json::Map::new();
+    for class in [Class::Ran, Class::Reused, Class::CutShort, Class::Behind] {
+        let mut seconds: Vec<f64> = signals
+            .iter()
+            .filter(|signal| signal.class == class)
+            .filter_map(|signal| signal.seconds)
+            .collect();
+        seconds.sort_by(f64::total_cmp);
+        let count = signals.iter().filter(|signal| signal.class == class).count();
+        let name = serde_json::to_value(class)
+            .expect("a class")
+            .as_str()
+            .expect("a name")
+            .to_owned();
+        classes.insert(
+            name,
+            json!({
+                "runs": count,
+                "median_seconds": quantile(&seconds, 0.5).map(rounded),
+                "p90_seconds": quantile(&seconds, 0.9).map(rounded),
+            }),
+        );
+    }
+    let ran: Vec<&RunSignal> = signals.iter().filter(|signal| signal.class == Class::Ran).collect();
+    let mut split = Split::default();
+    let mut commands = BTreeMap::new();
+    let mut phases = BTreeMap::new();
+    for signal in &ran {
+        split.evaluation += signal.split.evaluation;
+        split.waited += signal.split.waited;
+        split.command += signal.split.command;
+        split.provable += signal.split.provable;
+        split.unaccounted += signal.split.unaccounted;
+        for (step, took) in &signal.commands {
+            *commands.entry(step.clone()).or_insert(0.0) += took;
+        }
+        for (phase, took) in &signal.phases {
+            *phases.entry(phase.clone()).or_insert(0.0) += took;
+        }
+    }
+    let named = |totals| {
+        largest(totals)
+            .into_iter()
+            .map(|(name, seconds)| json!({ "name": name, "seconds": rounded(seconds) }))
+            .collect::<Vec<_>>()
+    };
+    json!({
+        "schema": "provable.signal.v1",
+        "state": state.display().to_string(),
+        "classes": classes,
+        "ran": {
+            "split": {
+                "evaluation": rounded(split.evaluation),
+                "waited": rounded(split.waited),
+                "command": rounded(split.command),
+                "provable": rounded(split.provable),
+                "unaccounted": rounded(split.unaccounted),
+            },
+            "commands": named(commands),
+            "phases": named(phases),
+        },
+        "runs": signals,
+    })
+}
+
+/// The report in a few lines, for a person.
+pub fn said(report: &Value) -> String {
+    let classes = &report["classes"];
+    let count = |class: &str| classes[class]["runs"].as_u64().unwrap_or(0);
+    let total = ["ran", "reused", "cut_short", "behind"]
+        .iter()
+        .map(|class| count(class))
+        .sum::<u64>();
+    let mut lines = vec![format!(
+        "time to signal, the newest {total} runs in {}: {} ran, {} reused, {} cut short, {} behind",
+        report["state"].as_str().unwrap_or_default(),
+        count("ran"),
+        count("reused"),
+        count("cut_short"),
+        count("behind"),
+    )];
+    for (class, word) in [("ran", "ran"), ("reused", "reused"), ("cut_short", "cut short")] {
+        if let (Some(median), Some(p90)) = (
+            classes[class]["median_seconds"].as_f64(),
+            classes[class]["p90_seconds"].as_f64(),
+        ) {
+            lines.push(format!("  {word}: median {median:.1}s, 90th percentile {p90:.1}s"));
+        }
+    }
+    let split = &report["ran"]["split"];
+    let part = |name: &str| split[name].as_f64().unwrap_or(0.0);
+    let whole: f64 = ["evaluation", "waited", "command", "provable", "unaccounted"]
+        .iter()
+        .map(|name| part(name))
+        .sum();
+    if whole > 0.0 {
+        let share = |seconds: f64| 100.0 * seconds / whole;
+        let listed = |key: &str| {
+            report["ran"][key]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|named| {
+                    format!(
+                        "{} {:.0}%",
+                        named["name"].as_str().unwrap_or_default(),
+                        share(named["seconds"].as_f64().unwrap_or(0.0))
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        lines.push(format!(
+            "  of the runs that ran ({whole:.0}s): commands {:.0}% ({}); provable {:.0}% ({}); evaluation {:.0}%; waiting {:.0}%; unaccounted {:.0}%",
+            share(part("command")),
+            listed("commands"),
+            share(part("provable")),
+            listed("phases"),
+            share(part("evaluation")),
+            share(part("waited")),
+            share(part("unaccounted")),
+        ));
+    }
+    lines.join("\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use provable_steps::{ActsAs, Kind};
+    use std::path::PathBuf;
+
+    fn write(path: PathBuf, value: &Value) {
+        fs::create_dir_all(path.parent().expect("a folder")).expect("folder");
+        fs::write(path, serde_json::to_vec(value).expect("JSON")).expect("write");
+    }
+
+    fn begin(state: &Path, run: &str, command: &str, started: &str) {
+        write(
+            state.join("runs").join(run).join("beginning.json"),
+            &json!({ "schema": "provable.run_beginning.v1", "run": run, "pid": 1, "started": started, "command": command }),
+        );
+    }
+
+    /// A step record of `run`, ended at `ended`, with its phases.
+    fn step(
+        state: &Path,
+        run: &str,
+        position: u32,
+        name: &str,
+        state_of: State,
+        ended: Option<&str>,
+        phases: &[(&str, f64)],
+    ) {
+        let mut output = BTreeMap::new();
+        output.insert("evaluation_seconds".to_owned(), json!(0.5));
+        output.insert(
+            "phases".to_owned(),
+            Value::Array(
+                phases
+                    .iter()
+                    .map(|(phase, seconds)| json!({ "phase": phase, "seconds": seconds }))
+                    .collect(),
+            ),
+        );
+        let record = StepRecord {
+            run: run.to_owned(),
+            position,
+            step: name.to_owned(),
+            attempt: 1,
+            kind: Kind::Test,
+            acts_as: ActsAs::Nobody,
+            state: state_of,
+            cause: None,
+            key: None,
+            reused_from: None,
+            output,
+            processes: vec![],
+            trust: vec![],
+            started: None,
+            ended: ended.map(str::to_owned),
+        };
+        let mut value = serde_json::to_value(record).expect("a record");
+        value["schema"] = json!("provable.step.v1");
+        write(
+            state
+                .join("runs")
+                .join(run)
+                .join("steps")
+                .join(format!("{position:02}_{name}.json")),
+            &value,
+        );
+    }
+
+    #[test]
+    fn a_run_signals_when_its_first_failure_ends_and_says_where_the_time_went() {
+        let state = tempfile::tempdir().expect("a folder");
+        let s = state.path();
+        begin(s, "r1", "check", "2026-12-08T10:00:00.000Z");
+        step(
+            s,
+            "r1",
+            1,
+            "fmt",
+            State::Succeeded,
+            Some("2026-12-08T10:00:02.000Z"),
+            &[("shell", 0.25), ("command", 1.0)],
+        );
+        step(
+            s,
+            "r1",
+            2,
+            "tests",
+            State::Failed,
+            Some("2026-12-08T10:00:10.000Z"),
+            &[("exclusive", 1.5), ("outputs", 0.75), ("command", 5.0)],
+        );
+        // A later step that ended after the failure is not part of its signal.
+        step(
+            s,
+            "r1",
+            3,
+            "zlint",
+            State::Succeeded,
+            Some("2026-12-08T10:00:30.000Z"),
+            &[("command", 20.0)],
+        );
+
+        let signals = runs(s, RUNS).expect("read");
+        let [signal] = signals.as_slice() else {
+            panic!("one run: {signals:?}")
+        };
+        assert_eq!(signal.class, Class::Ran);
+        assert_eq!(signal.said, Some(Said::Failed { step: "tests".into() }));
+        assert_eq!(signal.seconds, Some(10.0));
+        assert_eq!(
+            signal.split,
+            Split {
+                evaluation: 0.5,
+                waited: 1.5,
+                command: 6.0,
+                provable: 1.0,
+                unaccounted: 1.0
+            }
+        );
+        let report = json(s, &signals);
+        assert_eq!(report["schema"], "provable.signal.v1");
+        assert_eq!(report["ran"]["commands"][0], json!({ "name": "tests", "seconds": 5.0 }));
+        assert_eq!(
+            report["ran"]["phases"][0],
+            json!({ "name": "outputs", "seconds": 0.75 })
+        );
+        assert_eq!(report["classes"]["ran"]["median_seconds"], json!(10.0));
+        assert!(
+            said(&report).contains("commands 60% (tests 50%, fmt 10%)"),
+            "{}",
+            said(&report)
+        );
+    }
+
+    #[test]
+    fn runs_are_counted_by_class_so_reused_and_cut_short_runs_hide_nothing() {
+        let state = tempfile::tempdir().expect("a folder");
+        let s = state.path();
+        begin(s, "r1", "check", "2026-12-08T10:00:00.000Z");
+        step(
+            s,
+            "r1",
+            1,
+            "fmt",
+            State::Succeeded,
+            Some("2026-12-08T10:01:00.000Z"),
+            &[("command", 59.0)],
+        );
+        begin(s, "r2", "check", "2026-12-08T11:00:00.000Z");
+        step(s, "r2", 1, "fmt", State::Reused, Some("2026-12-08T11:00:01.000Z"), &[]);
+        // The next run stopped this one: its second step never started.
+        begin(s, "r3", "check", "2026-12-08T12:00:00.000Z");
+        step(
+            s,
+            "r3",
+            1,
+            "fmt",
+            State::Succeeded,
+            Some("2026-12-08T12:00:04.000Z"),
+            &[("command", 3.0)],
+        );
+        step(s, "r3", 2, "tests", State::NotStarted, None, &[]);
+        begin(s, "r4", "recheck", "2026-12-08T12:00:05.000Z");
+        step(
+            s,
+            "r4",
+            1,
+            "fmt",
+            State::Succeeded,
+            Some("2026-12-08T12:00:06.000Z"),
+            &[("command", 1.0)],
+        );
+        // A run that never began is not a run that can be timed.
+        fs::create_dir_all(s.join("runs/r5/steps")).expect("folder");
+
+        let signals = runs(s, RUNS).expect("read");
+        let classes: Vec<(&str, Class)> = signals
+            .iter()
+            .map(|signal| (signal.run.as_str(), signal.class))
+            .collect();
+        assert_eq!(
+            classes,
+            vec![
+                ("r4", Class::Behind),
+                ("r3", Class::CutShort),
+                ("r2", Class::Reused),
+                ("r1", Class::Ran)
+            ]
+        );
+        let report = json(s, &signals);
+        assert_eq!(report["classes"]["ran"]["median_seconds"], json!(60.0));
+        assert_eq!(report["classes"]["reused"]["median_seconds"], json!(1.0));
+        assert_eq!(report["classes"]["cut_short"]["runs"], json!(1));
+        // Only the runs that ran are split.
+        assert_eq!(report["ran"]["split"]["command"], json!(59.0));
+        // The newest two only.
+        assert_eq!(runs(s, 2).expect("read").len(), 2);
+    }
+
+    #[test]
+    fn quantiles_are_by_nearest_rank() {
+        let sorted = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0];
+        assert_eq!(quantile(&sorted, 0.5), Some(5.0));
+        assert_eq!(quantile(&sorted, 0.9), Some(9.0));
+        assert_eq!(quantile(&[3.0], 0.9), Some(3.0));
+        assert_eq!(quantile(&[], 0.5), None);
+    }
+}

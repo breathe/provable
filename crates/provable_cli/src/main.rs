@@ -12,6 +12,7 @@
 //! provable gate [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--rev COMMIT] [--no-channel] [--taking] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--wait SECONDS] [--hint HOST:PORT ...] TARGET
 //! provable admit [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--cache-budget SIZE] [--cache-slot-limit SIZE] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--wait SECONDS] [--hint HOST:PORT ...] [--then-recheck] TARGET
 //! provable evidence [--flake DIR] [--state DIR] [--rev COMMIT] [--shared] [--lean FILE] [--json] TARGET
+//! provable signal [--flake DIR] [--state DIR] [--runs N] [--json]
 //! provable deploy want NAME [--repository DIR] --target TARGET --commit COMMIT --path PATH --command PROGRAM [--verify PROGRAM] [--qualified-authority NAME] [--routes FILE] [--qualified-remote REMOTE] [--approved-by KEY ...] [--approve-authority NAME] [--service NAME] [--from STORE] [--log FILE] [--timeout SECONDS] [--retry-interval SECONDS]
 //! provable deploy run NAME [--force] [--agent]
 //! provable deploy approve NAME --id ID [--for SECONDS] [--authority NAME] [--routes FILE]
@@ -45,7 +46,8 @@
 //! refused, 2 when it could not be judged. `admit` exits 0 when the commit is admitted, 1 when
 //! a check, a build or the gate did not let it be, 2 when it could not be tried, 130 when it
 //! was interrupted. `evidence` exits 0 when the chain behind the commit is complete, 1 when a
-//! link of it does not hold, 2 when it could not be gathered. `deploy run` exits 0 when the wanted path is
+//! link of it does not hold, 2 when it could not be gathered. `signal` exits 0, or 2 when the
+//! runs could not be read. `deploy run` exits 0 when the wanted path is
 //! deployed (or nothing is wanted), 1 when not yet, held or failed (with `--agent`, always 0);
 //! `deploy approve`, `bless`, `confirm` and `revoke` exit 0 when their record was written;
 //! `deploy qualify` exits 0 when the verify command says the deployed path qualifies, 1 when
@@ -132,6 +134,7 @@ const USAGE: &str = "usage: provable check [--flake DIR] [--state DIR] [--cache 
        provable evidence [--flake DIR] [--state DIR] [--rev COMMIT] [--shared] [--lean FILE] [--json] TARGET
        provable sample [--flake DIR] [--state DIR] [--deployment NAME] [--run RUN] [--kind KIND] [--after N] [--lines N] [--wait SECONDS] CHECK
        provable sample --report [--flake DIR] [--state DIR] [--deployment NAME] [--run RUN] CHECK
+       provable signal [--flake DIR] [--state DIR] [--runs N] [--json]
        provable deploy want NAME [--repository DIR] --target TARGET --commit COMMIT --path PATH --command PROGRAM [--verify PROGRAM] [--qualified-authority NAME] [--routes FILE] [--qualified-remote REMOTE] [--approved-by KEY ...] [--approve-authority NAME] [--service NAME] [--from STORE] [--log FILE] [--timeout SECONDS] [--retry-interval SECONDS]
        provable deploy run NAME [--force] [--agent]
        provable deploy approve NAME --id ID [--for SECONDS] [--authority NAME] [--routes FILE]
@@ -238,6 +241,12 @@ enum Request {
         state: PathBuf,
         check: String,
         run: Option<String>,
+    },
+    /// How long the newest runs took to say something, and where that time went.
+    Signal {
+        state: PathBuf,
+        runs: usize,
+        json: bool,
     },
     /// Where each of some repositories is with the newest commit of an input any took.
     Taken {
@@ -805,6 +814,31 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
                 }
             };
             return Ok(Request::Service(ServiceAsked { request, holding }));
+        }
+        Some(c) if c == "signal" => {
+            let wrong = |what: &str| format!("provable signal: {what}\n{USAGE}");
+            let (mut flake, mut state, mut runs, mut json) =
+                (PathBuf::from("."), None, provable_cli::signal::RUNS, false);
+            while let Some(arg) = args.next() {
+                let mut value = |what: &str| args.next().ok_or_else(|| wrong(&format!("{arg} needs {what}")));
+                match arg.as_str() {
+                    "--flake" => flake = PathBuf::from(value("a directory")?),
+                    "--state" => state = Some(PathBuf::from(value("a directory")?)),
+                    "--runs" => {
+                        let given = value("a number of runs")?;
+                        runs = given
+                            .parse::<usize>()
+                            .ok()
+                            .filter(|runs| *runs > 0)
+                            .ok_or_else(|| wrong(&format!("--runs takes a number above 0, not {given:?}")))?;
+                    }
+                    "--json" => json = true,
+                    "-h" | "--help" => return Err(USAGE.into()),
+                    other => return Err(wrong(&format!("unexpected {other:?}"))),
+                }
+            }
+            let state = state.unwrap_or_else(|| flake.join(".provable"));
+            return Ok(Request::Signal { state, runs, json });
         }
         Some(c) if c == "taken" => {
             let wrong = |what: &str| format!("provable taken: {what}\n{USAGE}");
@@ -1858,6 +1892,20 @@ fn main() -> ExitCode {
     };
     match request {
         Request::Deploy(request) => deploy_main(request),
+        Request::Signal { state, runs, json } => match provable_cli::signal::runs(&state, runs) {
+            Ok(signals) => {
+                let report = provable_cli::signal::json(&state, &signals);
+                match json {
+                    true => println!("{}", serde_json::to_string_pretty(&report).expect("JSON")),
+                    false => println!("{}", provable_cli::signal::said(&report)),
+                }
+                ExitCode::SUCCESS
+            }
+            Err(why) => {
+                eprintln!("provable signal: {why}");
+                ExitCode::from(2)
+            }
+        },
         Request::Taken { input, folders, json } => {
             use provable_cli::take::Stands;
             let (newest, stands) = provable_cli::take::taken(&input, &folders);

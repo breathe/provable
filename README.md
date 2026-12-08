@@ -24,8 +24,9 @@ Built today, on macOS and Linux:
 - **Channels and deployment** (`provable deploy`, `take`, `taken`, `hint`, `service`): an admitted
   commit is published for machines to follow, a deployment is run until it is proven,
   and a repository takes what an input's gate admitted through its own gate.
-- **Looking at a run** (`provable sample`, `mark`): what a step is doing now, and whether
-  marked data or files outside a check's own folders reached it.
+- **Looking at a run** (`provable sample`, `mark`, `signal`): what a step is doing now,
+  whether marked data or files outside a check's own folders reached it, and how long
+  runs take to say something and where that time goes.
 - **Credentials by name** (`provable authority`): keys a machine's hardware holds.
 - **A shell that is the flake's** (`provable shell`, `shell-env`, `shell-hook`).
 
