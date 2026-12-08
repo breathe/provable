@@ -347,7 +347,8 @@ provable.checks.${system}.tests = {
 
 `provable check [--flake DIR] [--state DIR] [CHECK ...]` runs the checks each after the checks
 whose outputs it consumes, and of those that may run next, the one that failed in its newest
-run first, then the quickest by the runs recorded here, then by name (see One evidence model);
+run first, then the one with the most recorded work after it, then the quickest, then by
+name (see One evidence model);
 as many at once as `--jobs` allows, where they need nothing of each other and hold nothing
 alone in common (see Every action a step); one step each (a family: one for each item):
 - The key binds the check's name, the system, every word of the command, the inputs' store
@@ -1335,7 +1336,7 @@ substituter that can build it"), which is how a hit learns the outputs are gone.
   the check's own `inputs`; nothing is copied or joined. So the key binds two kinds of
   store path, the inputs and each consumed outputs, where the design above said one.
 - Checks run each after the checks it consumes from, and otherwise what failed last first,
-  then the quickest, then by name. Naming a check on the
+  then the one with the most work after it, then the quickest, then by name. Naming a check on the
   command line brings those checks with it. A check that consumes from an undeclared
   check, from one without `outputs`, or from itself through others is refused before
   anything runs.
@@ -2734,8 +2735,9 @@ model slower. Each has a rule.
 - **A verdict waits only for what its gate needs.**
   - *The fast path* gives the verdict: predicted reuse plus the checks the change
     affects. Each result is said as it ends (built: events, `sample`). Of the checks that
-    may run next, the one that failed in its newest run goes first, then the quickest by
-    whole seconds, by the runs recorded here (built). Steps that need nothing of each
+    may run next, the one that failed in its newest run goes first, then the one with the
+    longest chain of recorded work after it (what waits on it starts sooner), then the
+    quickest, by whole seconds and the runs recorded here (built). Steps that need nothing of each
     other run at once (built: `--jobs`, Every action a step).
   - *The assurance path* runs behind it and is never waited for: rechecks (built:
     `--then-recheck`), and an observed recheck (not built). The process observer is not

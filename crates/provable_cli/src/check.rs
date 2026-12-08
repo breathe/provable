@@ -3107,8 +3107,10 @@ pub fn order(specs: &[Spec]) -> Result<Vec<usize>, String> {
 
 /// The order `specs` run in, as `order`, but of the checks that may run next, the one
 /// `ranks` says failed in its newest run first, so that what failed is known again soonest;
-/// then the quickest by whole seconds, so that most is known soonest; then by name. A check
-/// no run here ran is taken as quick: nothing says it is not.
+/// then the one with the most work behind it, by the longest chain of checks that follow it
+/// as their runs here took, so that what waits on it starts sooner; then the quickest, so
+/// that most is known soonest; then by name. All by whole seconds. A check no run here ran
+/// is taken as quick: nothing says it is not.
 pub fn order_by(specs: &[Spec], ranks: &BTreeMap<String, Rank>) -> Result<Vec<usize>, String> {
     for spec in specs {
         if spec.each.len() > 1 {
@@ -3153,6 +3155,33 @@ pub fn order_by(specs: &[Spec], ranks: &BTreeMap<String, Rank>) -> Result<Vec<us
         }
     }
     let rank = |index: usize| ranks.get(&specs[index].name).copied().unwrap_or_default();
+    let seconds = |index: usize| rank(index).seconds.unwrap_or(0.0);
+    // By whole seconds: checks a second apart or less keep their order by name, so the order
+    // does not turn on how a machine's timing happened to fall.
+    let whole = |seconds: f64| seconds.floor();
+    // First by name alone, which finds a circle; then, read from the last check back, how
+    // long the longest chain of checks that follow each one took when they last ran.
+    let by_name = place(specs, &|a, b| a.cmp(&b))?;
+    let mut behind = vec![0.0_f64; specs.len()];
+    for index in by_name.iter().rev() {
+        behind[*index] = (0..specs.len())
+            .filter(|follower| before(&specs[*follower]).any(|name| name == &specs[*index].name))
+            .map(|follower| seconds(follower) + behind[follower])
+            .fold(0.0, f64::max);
+    }
+    place(specs, &|a, b| {
+        let (ra, rb) = (rank(a), rank(b));
+        rb.failed
+            .cmp(&ra.failed)
+            .then_with(|| whole(behind[b]).total_cmp(&whole(behind[a])))
+            .then_with(|| whole(seconds(a)).total_cmp(&whole(seconds(b))))
+            .then_with(|| a.cmp(&b))
+    })
+}
+
+/// `specs` in order, each after the checks it follows, taking next of those that may run
+/// the least by `first`.
+fn place(specs: &[Spec], first: &dyn Fn(usize, usize) -> std::cmp::Ordering) -> Result<Vec<usize>, String> {
     let mut placed: Vec<usize> = vec![];
     while placed.len() < specs.len() {
         let ready = (0..specs.len())
@@ -3160,16 +3189,7 @@ pub fn order_by(specs: &[Spec], ranks: &BTreeMap<String, Rank>) -> Result<Vec<us
                 !placed.contains(index)
                     && before(&specs[*index]).all(|producer| placed.iter().any(|p| &specs[*p].name == producer))
             })
-            .min_by(|a, b| {
-                let (ra, rb) = (rank(*a), rank(*b));
-                // By whole seconds: checks a second apart or less keep their order by name, so
-                // the order does not turn on how a machine's timing happened to fall.
-                let whole = |rank: Rank| rank.seconds.unwrap_or(0.0).floor();
-                rb.failed
-                    .cmp(&ra.failed)
-                    .then_with(|| whole(ra).total_cmp(&whole(rb)))
-                    .then_with(|| a.cmp(b))
-            });
+            .min_by(|a, b| first(*a, *b));
         match ready {
             Some(index) => placed.push(index),
             None => {

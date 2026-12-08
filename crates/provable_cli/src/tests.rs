@@ -17843,3 +17843,51 @@ fn steps_that_need_nothing_of_each_other_run_at_once_and_a_shared_slot_one_at_a_
     positions.sort();
     assert_eq!(positions, [1, 2, 3, 4]);
 }
+
+/// A check that others follow goes before a quicker one that nothing follows, when the
+/// checks after it took longer: what waits on it starts sooner, and the run ends sooner.
+#[test]
+fn a_check_with_more_work_behind_it_goes_first() {
+    use crate::check::{Rank, order_by};
+    let src = Path::new("/nix/store/src");
+    let tests = Spec {
+        needs: vec!["compile".into()],
+        ..spec("tests", "/nix/store/tool", src)
+    };
+    let specs = vec![
+        spec("clippy", "/nix/store/tool", src),
+        spec("compile", "/nix/store/tool", src),
+        tests,
+    ];
+    let took = |seconds: f64| Rank {
+        failed: false,
+        seconds: Some(seconds),
+    };
+    let ranks = [("clippy", 2.0), ("compile", 7.0), ("tests", 44.0)]
+        .into_iter()
+        .map(|(name, seconds)| (name.to_string(), took(seconds)))
+        .collect();
+    let names = |order: Vec<usize>| -> Vec<&str> { order.into_iter().map(|i| specs[i].name.as_str()).collect() };
+    assert_eq!(names(order_by(&specs, &ranks).unwrap()), ["compile", "clippy", "tests"]);
+    // With nothing after it, the quicker goes first.
+    let alone: Vec<Spec> = specs[..2].to_vec();
+    let order: Vec<&str> = order_by(&alone, &ranks)
+        .unwrap()
+        .into_iter()
+        .map(|i| alone[i].name.as_str())
+        .collect();
+    assert_eq!(order, ["clippy", "compile"]);
+    // What failed last still goes first.
+    let mut failed = ranks.clone();
+    failed.insert(
+        "clippy".into(),
+        Rank {
+            failed: true,
+            ..took(2.0)
+        },
+    );
+    assert_eq!(
+        names(order_by(&specs, &failed).unwrap()),
+        ["clippy", "compile", "tests"]
+    );
+}
