@@ -268,12 +268,16 @@ could not be judged (not a Git repository, an unknown target, an evaluation erro
 ### `provable admit [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--cache-budget SIZE] [--cache-slot-limit SIZE] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--wait SECONDS] [--jobs N] [--then-recheck] TARGET`
 
 Takes the repository's HEAD to a target in one step: what `check`, `build` and `gate` do,
-in that order, with their options, their records and their output.
+with their options, their records and their output.
 
 1. `provable check` of the checks the target requires on this machine's system (none: no
    check runs);
 2. `provable build` of every declared entry, when the target requires one on this system;
-3. `provable gate TARGET` of HEAD, which also publishes the target's channel.
+3. `provable gate TARGET` of HEAD, which also publishes the target's channel, after both.
+
+The first two need nothing of each other: with `--jobs` above 1 they run at once, and the
+gate after both. A build begun beside checks that fail runs to its end, and what it made
+stays in the binary cache; nothing is judged. With `--jobs 1` they run in the order above.
 
 With `--then-recheck`, a recheck is started behind it once the gate has answered, as for
 `check`.

@@ -83,6 +83,72 @@ pub fn next(
     (start, waits)
 }
 
+/// Run `tasks` as [`next`] decides, at most `capacity` at once, each by `act` on a thread of
+/// its own. `ended` is told of each, with what `act` gave, on the calling thread and in the
+/// order they end; once it answers false no task starts that has not, and those running are
+/// waited for and told of. A task that never started is not told of. A task whose thread
+/// panics makes the run panic.
+pub fn run<T: Send>(
+    tasks: &[Task],
+    capacity: usize,
+    act: &(dyn Fn(usize) -> T + Sync),
+    ended: &mut dyn FnMut(usize, T) -> bool,
+) {
+    let (sender, receiver) = std::sync::mpsc::channel::<(usize, T)>();
+    std::thread::scope(|scope| {
+        let mut done: BTreeSet<String> = BTreeSet::new();
+        let mut running: Vec<usize> = vec![];
+        let mut handles = std::collections::BTreeMap::new();
+        let mut going = true;
+        loop {
+            if going {
+                let (start, _) = next(tasks, &done, &running, capacity);
+                for index in start {
+                    running.push(index);
+                    let sender = sender.clone();
+                    handles.insert(
+                        index,
+                        scope.spawn(move || {
+                            let _ = sender.send((index, act(index)));
+                        }),
+                    );
+                }
+            }
+            if running.is_empty() {
+                break;
+            }
+            let (index, given) = loop {
+                match receiver.recv_timeout(std::time::Duration::from_millis(200)) {
+                    Ok(said) => break said,
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                        // A thread that ended without saying so panicked: join it, and the
+                        // panic is the run's.
+                        let finished: Vec<usize> = handles
+                            .iter()
+                            .filter(|(_, handle): &(&usize, &std::thread::ScopedJoinHandle<'_, ()>)| {
+                                handle.is_finished()
+                            })
+                            .map(|(index, _)| *index)
+                            .collect();
+                        for index in finished {
+                            if let Some(handle) = handles.remove(&index)
+                                && let Err(panic) = handle.join()
+                            {
+                                std::panic::resume_unwind(panic);
+                            }
+                        }
+                    }
+                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => unreachable!("the run holds a sender"),
+                }
+            };
+            handles.remove(&index);
+            running.retain(|running| *running != index);
+            done.insert(tasks[index].name.clone());
+            going &= ended(index, given);
+        }
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -203,6 +269,51 @@ mod tests {
         let ended = BTreeSet::from(["compile".to_string(), "fmt".to_string()]);
         let (start, _) = next(&tasks, &ended, &[], 4);
         assert_eq!(start, [1, 3]);
+    }
+
+    /// Tasks run as the scheduler decides, at once where they may; each is told of as it ends,
+    /// and once told to stop, no task starts that had not.
+    #[test]
+    fn a_run_does_what_the_scheduler_decides_and_stops_starting_when_told() {
+        use std::sync::Mutex;
+        let tasks = [
+            task("checks", &[], &[], false),
+            task("builds", &[], &[], false),
+            task("gate", &["checks", "builds"], &[], false),
+        ];
+        let at_once = Mutex::new((0usize, 0usize));
+        let act = |index: usize| {
+            {
+                let mut now = at_once.lock().unwrap();
+                now.0 += 1;
+                now.1 = now.1.max(now.0);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(if index == 0 { 300 } else { 100 }));
+            at_once.lock().unwrap().0 -= 1;
+            index * 10
+        };
+        let mut told = vec![];
+        run(&tasks, 2, &act, &mut |index, given| {
+            told.push((index, given));
+            true
+        });
+        assert_eq!(told, [(1, 10), (0, 0), (2, 20)]);
+        assert_eq!(at_once.lock().unwrap().1, 2, "checks and builds ran at once");
+        // Told to stop when the checks end: the builds, already running, are still told of;
+        // the gate never starts.
+        let mut told = vec![];
+        run(&tasks, 2, &act, &mut |index, given| {
+            told.push((index, given));
+            index != 0
+        });
+        assert_eq!(told, [(1, 10), (0, 0)]);
+        // One at a time, in order.
+        let mut told = vec![];
+        run(&tasks, 1, &act, &mut |index, _| {
+            told.push(index);
+            true
+        });
+        assert_eq!(told, [0, 1, 2]);
     }
 
     /// A step that must run alone waits for the running ones to end, and nothing starts

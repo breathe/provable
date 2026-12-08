@@ -14,6 +14,7 @@ use crate::cache::CacheConfig;
 use crate::check::{Options, Report, check};
 use crate::gate::{GateOptions, GateReport, gate};
 use crate::nix::{CacheOverride, Nix};
+use crate::schedule::Task;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -94,63 +95,118 @@ pub fn admit(nix: &dyn Nix, options: &AdmitOptions, said: &mut dyn FnMut(Step)) 
     };
     let system = nix.system()?;
 
-    if let Some(checks) = target.checks.get(&system).filter(|checks| !checks.is_empty()) {
-        let report = check(
-            nix,
-            &Options {
-                flake: options.flake.clone(),
-                state: options.state.clone(),
-                only: checks.clone(),
-                cache: options.cache.clone(),
-                interrupted: options.interrupted.clone(),
-                recheck: false,
-                jobs: options.jobs,
-            },
-        )?;
-        said(Step::Checked(&report));
-        if report.interrupted || !report.all_passed() {
-            return Ok(Ended::Checks {
-                interrupted: report.interrupted,
-            });
-        }
-    }
+    // Three steps, as the scheduler runs them: the checks and the builds need nothing of each
+    // other, and the gate follows both. With more than one job they run at once; a build
+    // begun beside checks that fail runs to its end, and what it made stays in the binary
+    // cache, which holds a path by its content and so names nothing it should not.
+    let checks = target.checks.get(&system).filter(|checks| !checks.is_empty()).cloned();
     // Every declared entry, not only the required ones: the lock names them all.
-    if target.builds.get(&system).is_some_and(|builds| !builds.is_empty()) {
-        let built = build(
-            nix,
-            &BuildOptions {
-                flake: options.flake.clone(),
-                state: options.state.clone(),
-                only: vec![],
-                cache: options.binary_cache.clone(),
-                roots: Some(options.cache.root.clone()),
-            },
-        )?;
-        said(Step::Built(&built));
-        if !built.report.all_passed() || matches!(built.lock, LockOutcome::Conflict(_)) {
-            return Ok(Ended::Builds);
-        }
+    let builds = target.builds.get(&system).is_some_and(|builds| !builds.is_empty());
+    let mut tasks: Vec<Task> = vec![];
+    let task = |name: &str, follows: Vec<String>| Task {
+        name: name.into(),
+        follows,
+        holds: vec![],
+        alone: false,
+    };
+    if checks.is_some() {
+        tasks.push(task("checks", vec![]));
     }
-    let report = gate(
-        nix,
-        &GateOptions {
-            flake: options.flake.clone(),
-            state: options.state.clone(),
-            target: options.target.clone(),
-            commit: Some(head),
-            cache: options.binary_cache.clone(),
-            cache_root: options.cache.root.clone(),
-            wait: options.wait,
-            hints: options.hints.clone(),
-            wait_poll: std::time::Duration::from_secs(5),
-            publish: true,
-        },
-    )?;
-    said(Step::Gated(&report));
-    let published = !matches!(report.channel, Some(Err(_))) && !matches!(report.landed, Some(Err(_)));
-    Ok(match (report.admission.admitted, published) {
-        (true, true) => Ended::Admitted,
-        (true, false) => Ended::NotPublished,
-        (false, _) => Ended::Refused,
-    })
+    if builds {
+        tasks.push(task("builds", vec![]));
+    }
+    let before: Vec<String> = tasks.iter().map(|task| task.name.clone()).collect();
+    tasks.push(task("gate", before));
+    let act = |index: usize| -> Done {
+        match tasks[index].name.as_str() {
+            "checks" => Done::Checked(check(
+                nix,
+                &Options {
+                    flake: options.flake.clone(),
+                    state: options.state.clone(),
+                    only: checks.clone().unwrap_or_default(),
+                    cache: options.cache.clone(),
+                    interrupted: options.interrupted.clone(),
+                    recheck: false,
+                    jobs: options.jobs,
+                },
+            )),
+            "builds" => Done::Built(build(
+                nix,
+                &BuildOptions {
+                    flake: options.flake.clone(),
+                    state: options.state.clone(),
+                    only: vec![],
+                    cache: options.binary_cache.clone(),
+                    roots: Some(options.cache.root.clone()),
+                },
+            )),
+            _ => Done::Gated(
+                gate(
+                    nix,
+                    &GateOptions {
+                        flake: options.flake.clone(),
+                        state: options.state.clone(),
+                        target: options.target.clone(),
+                        commit: Some(head.clone()),
+                        cache: options.binary_cache.clone(),
+                        cache_root: options.cache.root.clone(),
+                        wait: options.wait,
+                        hints: options.hints.clone(),
+                        wait_poll: std::time::Duration::from_secs(5),
+                        publish: true,
+                    },
+                )
+                .map(Box::new),
+            ),
+        }
+    };
+    let (mut checked, mut built, mut error): (Option<Ended>, Option<Ended>, Option<String>) = (None, None, None);
+    let mut gated: Option<Ended> = None;
+    crate::schedule::run(&tasks, options.jobs, &act, &mut |_, done| {
+        match done {
+            Done::Checked(Ok(report)) => {
+                said(Step::Checked(&report));
+                if report.interrupted || !report.all_passed() {
+                    checked = Some(Ended::Checks {
+                        interrupted: report.interrupted,
+                    });
+                }
+            }
+            Done::Built(Ok(report)) => {
+                said(Step::Built(&report));
+                if !report.report.all_passed() || matches!(report.lock, LockOutcome::Conflict(_)) {
+                    built = Some(Ended::Builds);
+                }
+            }
+            Done::Gated(Ok(report)) => {
+                said(Step::Gated(&report));
+                let published = !matches!(report.channel, Some(Err(_))) && !matches!(report.landed, Some(Err(_)));
+                gated = Some(match (report.admission.admitted, published) {
+                    (true, true) => Ended::Admitted,
+                    (true, false) => Ended::NotPublished,
+                    (false, _) => Ended::Refused,
+                });
+            }
+            Done::Checked(Err(why)) | Done::Built(Err(why)) | Done::Gated(Err(why)) => {
+                error.get_or_insert(why);
+            }
+        }
+        // The first step that does not succeed ends it: nothing more starts.
+        checked.is_none() && built.is_none() && error.is_none()
+    });
+    if let Some(why) = error {
+        return Err(why);
+    }
+    Ok(checked
+        .or(built)
+        .or(gated)
+        .expect("the gate judged when nothing before it failed"))
+}
+
+/// What one of `admit`'s steps came to.
+enum Done {
+    Checked(Result<Report, String>),
+    Built(Result<BuildReport, String>),
+    Gated(Result<Box<GateReport>, String>),
 }

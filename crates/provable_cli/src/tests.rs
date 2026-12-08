@@ -2880,6 +2880,40 @@ fn admit_checks_builds_and_gates_in_one_step() {
             .unwrap_err()
             .contains("no target named")
     );
+
+    // With more than one job the checks and the builds run at once, the gate after both. A
+    // check that fails still ends it unjudged; the build begun beside it ran to its end.
+    let beside = AdmitOptions {
+        jobs: 2,
+        target: "main".into(),
+        ..unknown
+    };
+    *nix.head.borrow_mut() = Some("beef00".into());
+    *nix.builds.borrow_mut() = Some(builds(Some("beef00"), vec![entry("app", false)]));
+    *nix.specs.borrow_mut() = vec![spec("other", &fail, &src), spec("unit", &fail, &src)];
+    let mut steps = vec![];
+    let ended = admit(&nix, &beside, &mut |step| {
+        steps.push(match step {
+            Step::Checked(_) => "checked",
+            Step::Built(_) => "built",
+            Step::Gated(_) => "gated",
+        })
+    });
+    assert_eq!(ended, Ok(Ended::Checks { interrupted: false }));
+    steps.sort();
+    assert_eq!(steps, ["built", "checked"]);
+    *nix.specs.borrow_mut() = vec![spec("other", &fail, &src), spec("unit", &pass, &src)];
+    let mut steps = vec![];
+    let ended = admit(&nix, &beside, &mut |step| {
+        steps.push(match step {
+            Step::Checked(_) => "checked",
+            Step::Built(_) => "built",
+            Step::Gated(_) => "gated",
+        })
+    });
+    assert_eq!(ended, Ok(Ended::Admitted));
+    assert_eq!(steps.last(), Some(&"gated"));
+    assert_eq!(steps.len(), 3);
 }
 
 /// What an object store says for a path it lacks, as Nix 2.35 reported it against an

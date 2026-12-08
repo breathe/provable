@@ -2847,7 +2847,11 @@ a recheck spending a fixed budget) asks for one at a time, and its records say s
    (`output.scheduled`). What the store gained while a step ran (`output.store`) then
    includes what steps beside it gained, as it already included anything else on the
    machine.
-2. Builds as steps in the same schedule, so that `admit` builds while it checks.
+2. Builds as steps in the same schedule, so that `admit` builds while it checks. Built in
+   part: `admit`'s checks, builds and gate are three tasks of `crate::schedule::run`, the
+   gate following the other two, which run at once with more than one job. A build's own
+   entries are not yet steps of the check run's schedule, and one begun beside checks that
+   fail runs to its end (it cannot be stopped part-way yet).
 3. The gate and the channel's move as steps that follow what the target requires:
    `admit` becomes "run the target's steps".
 4. `take`, `deploy` and qualify as steps of a follower's pipeline, started by a channel's
