@@ -57,6 +57,9 @@
           ./Cargo.toml
           ./nix
           ./templates
+          # The nixpkgs it locks, which a fixture flake names by source and hash so that Nix
+          # finds it in the store and does not hash the whole of it at each evaluation.
+          ./flake.lock
           # The front pages, which a test holds to the commands and record values the code
           # has.
           ./README.md

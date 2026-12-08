@@ -1281,18 +1281,23 @@ fn shell_env_exports_the_shell_and_run_reproduces_a_check() {
 /// `provable shell-env` reads the same shell.
 #[test]
 fn real_nix_runs_a_check_in_its_shell_and_refuses_a_shell_hook() {
-    let nixpkgs = std::env::var("PROVABLE_TEST_NIXPKGS")
-        .expect("PROVABLE_TEST_NIXPKGS names a nixpkgs source; the development shell sets it");
     let flake = tempfile::tempdir().unwrap();
     let state = tempfile::tempdir().unwrap();
     fs::create_dir(flake.path().join("src")).unwrap();
     fs::write(flake.path().join("src/value.txt"), "42\n").unwrap();
     let system = NixCli.system().unwrap();
+    // By its folder, not `nixpkgs_input`: the flake is not locked at first, which is what this
+    // test holds first, and Nix can lock a folder without the network a check does not have.
+    let nixpkgs_input = format!(
+        "path:{}",
+        std::env::var("PROVABLE_TEST_NIXPKGS")
+            .expect("PROVABLE_TEST_NIXPKGS names a nixpkgs source; the development shell sets it")
+    );
     fs::write(
         flake.path().join("flake.nix"),
         format!(
             r#"{{
-  inputs.nixpkgs.url = "path:{nixpkgs}";
+  inputs.nixpkgs.url = "{nixpkgs_input}";
   outputs = {{ self, nixpkgs }}:
     let
       pkgs = nixpkgs.legacyPackages.{system:?};
@@ -2298,6 +2303,76 @@ fn run_in(dir: &Path, program: &str, args: &[&str]) -> String {
         .unwrap();
     assert!(output.status.success(), "{program} {args:?}: {output:?}");
     String::from_utf8(output.stdout).unwrap()
+}
+
+/// The nixpkgs the tests build with (`PROVABLE_TEST_NIXPKGS`), as the fixture flake in
+/// `flake` names it: by its source and content hash, as provable's own `flake.lock` locks
+/// it, with that lock written into the fixture's `flake.lock` for `nix flake lock` to keep.
+/// Nix then finds it in the store by its hash, fetching and reading nothing. A `path:` input
+/// instead names a folder that could change, so every evaluation of a flake with one hashes
+/// all of it again: two to three seconds for nixpkgs, each time a configuration is built.
+/// And an input that is not locked yet is fetched to be locked, which a check's cut network
+/// refuses.
+fn nixpkgs_input(flake: &Path) -> String {
+    let root = Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("Cargo and nextest set it when a test runs"))
+        .join("../..");
+    let lock: serde_json::Value = serde_json::from_str(&fs::read_to_string(root.join("flake.lock")).unwrap()).unwrap();
+    let node = lock["nodes"]["root"]["inputs"]["nixpkgs"]
+        .as_str()
+        .expect("provable's flake has a nixpkgs");
+    let locked = &lock["nodes"][node]["locked"];
+    assert_eq!(locked["type"], "github", "{locked}");
+    let nar_hash = locked["narHash"].as_str().unwrap();
+    // The same content as the tests' nixpkgs, by the store's own record of it, so that a
+    // fixture never fetches another one.
+    let path = std::env::var("PROVABLE_TEST_NIXPKGS")
+        .expect("PROVABLE_TEST_NIXPKGS names a nixpkgs source; the development shell sets it");
+    let info: serde_json::Value = serde_json::from_str(&run_in(
+        Path::new("/"),
+        "nix",
+        &[
+            "--extra-experimental-features",
+            "nix-command",
+            "path-info",
+            "--json",
+            &path,
+        ],
+    ))
+    .unwrap();
+    let recorded = info
+        .as_object()
+        .and_then(|paths| paths.values().next())
+        .or_else(|| info.as_array().and_then(|paths| paths.first()))
+        .and_then(|entry| entry["narHash"].as_str())
+        .unwrap_or_default()
+        .to_owned();
+    assert_eq!(
+        recorded, nar_hash,
+        "{path} is not the nixpkgs provable's flake.lock names"
+    );
+    let original = serde_json::json!({
+        "type": "github",
+        "owner": locked["owner"],
+        "repo": locked["repo"],
+        "rev": locked["rev"],
+        "narHash": nar_hash,
+    });
+    let fixture = serde_json::json!({
+        "nodes": {
+            "nixpkgs": { "locked": locked, "original": original },
+            "root": { "inputs": { "nixpkgs": "nixpkgs" } },
+        },
+        "root": "root",
+        "version": 7,
+    });
+    fs::write(flake.join("flake.lock"), fixture.to_string()).unwrap();
+    format!(
+        "github:{}/{}/{}?narHash={}",
+        locked["owner"].as_str().unwrap(),
+        locked["repo"].as_str().unwrap(),
+        locked["rev"].as_str().unwrap(),
+        nar_hash.replace('+', "%2B").replace('/', "%2F").replace('=', "%3D"),
+    )
 }
 
 /// Real Nix: a fixture flake in a Git repository declares build entries and a local binary
@@ -3511,8 +3586,6 @@ fn a_binary_cache_given_for_a_run_stands_over_the_flakes() {
 /// attribute that provable itself would read past.
 #[test]
 fn real_nix_another_project_declares_its_checks_with_provables_lib() {
-    let nixpkgs = std::env::var("PROVABLE_TEST_NIXPKGS")
-        .expect("PROVABLE_TEST_NIXPKGS names a nixpkgs source; the development shell sets it");
     let helpers = Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("Cargo and nextest set it when a test runs"))
         .join("../../nix")
         .canonicalize()
@@ -3538,11 +3611,12 @@ fn real_nix_another_project_declares_its_checks_with_provables_lib() {
     )
     .unwrap();
     let system = NixCli.system().unwrap();
+    let nixpkgs_input = nixpkgs_input(project.path());
     fs::write(
         project.path().join("flake.nix"),
         format!(
             r#"{{
-  inputs.nixpkgs.url = "path:{nixpkgs}";
+  inputs.nixpkgs.url = "{nixpkgs_input}";
   inputs.provable = {{ url = "path:{helpers}"; flake = false; }};
   outputs = {{ self, nixpkgs, provable }}:
     let
@@ -3642,11 +3716,12 @@ fn real_nix_a_project_from_the_template_is_checked_and_admitted() {
     let stand_in = tempfile::tempdir().unwrap();
     fs::create_dir(stand_in.path().join("nix")).unwrap();
     fs::copy(repository.join("nix/lib.nix"), stand_in.path().join("nix/lib.nix")).unwrap();
+    let nixpkgs_input = nixpkgs_input(stand_in.path());
     fs::write(
         stand_in.path().join("flake.nix"),
         format!(
             r#"{{
-  inputs.nixpkgs.url = "path:{nixpkgs}";
+  inputs.nixpkgs.url = "{nixpkgs_input}";
   outputs = {{ self, nixpkgs }}: {{
     lib = import ./nix/lib.nix {{ lib = nixpkgs.lib; }};
     packages.{system:?}.provable = builtins.derivation {{
@@ -7704,11 +7779,12 @@ fn real_nix_a_follower_requires_the_channels_co_signature() {
     };
     offer(&ids[0], "first", true);
 
+    let nixpkgs_input = nixpkgs_input(&consumer_dir);
     fs::write(
         consumer_dir.join("flake.nix"),
         format!(
             r#"{{
-  inputs.nixpkgs.url = "path:{nixpkgs}";
+  inputs.nixpkgs.url = "{nixpkgs_input}";
   inputs.app.url = "git+file://{publisher}?ref=refs/provable/channel/main";
   outputs = {{ self, nixpkgs, app }}:
     let pkgs = nixpkgs.legacyPackages.{system:?}; in {{
@@ -9163,11 +9239,12 @@ fn real_nix_a_follower_leaves_the_lock_when_a_move_gives_it_nothing_new() {
     };
     offer(&one, "first", "/nix/store/code-1");
 
+    let nixpkgs_input = nixpkgs_input(&consumer_dir);
     fs::write(
         consumer_dir.join("flake.nix"),
         format!(
             r#"{{
-  inputs.nixpkgs.url = "path:{nixpkgs}";
+  inputs.nixpkgs.url = "{nixpkgs_input}";
   inputs.app.url = "git+file://{publisher}?ref=refs/provable/channel/main";
   outputs = {{ self, nixpkgs, app }}:
     let pkgs = nixpkgs.legacyPackages.{system:?}; in {{
@@ -9641,11 +9718,12 @@ fn real_nix_a_follower_moves_a_consumer_to_the_channels_commit() {
 
     // The consumer: a flake whose input is the channel, and whose "home configuration"
     // activates by writing what the offer holds to the home folder.
+    let nixpkgs_input = nixpkgs_input(&consumer_dir);
     fs::write(
         consumer_dir.join("flake.nix"),
         format!(
             r#"{{
-  inputs.nixpkgs.url = "path:{nixpkgs}";
+  inputs.nixpkgs.url = "{nixpkgs_input}";
   inputs.app.url = "git+file://{publisher}?ref=refs/provable/channel/main";
   outputs = {{ self, nixpkgs, app }}:
     let pkgs = nixpkgs.legacyPackages.{system:?}; in {{
@@ -10060,11 +10138,12 @@ fn real_nix_two_machines_follow_into_one_configuration() {
     let remote = root.join("configuration.git");
     let (a, b) = (root.join("a"), root.join("b"));
     fs::create_dir(&a).unwrap();
+    let nixpkgs_input = nixpkgs_input(&a);
     fs::write(
         a.join("flake.nix"),
         format!(
             r#"{{
-  inputs.nixpkgs.url = "path:{nixpkgs}";
+  inputs.nixpkgs.url = "{nixpkgs_input}";
   inputs.app.url = "git+file://{publisher}?ref=refs/provable/channel/main";
   outputs = {{ self, nixpkgs, app }}:
     let pkgs = nixpkgs.legacyPackages.{system:?}; in {{
