@@ -2794,6 +2794,56 @@ every step fails in its first run.
 7. Indexes over records, once a reader is slow without one.
 8. Targets that name the observations they require.
 
+## Direction: every action a step, a pipeline declared, run on change (not built except where said)
+
+What provable does is still several programs with loops of their own: `check` runs checks
+one after another, `build` its entries, `gate` judges, `admit` calls the three in turn, `take`
+calls `admit`, a follower moves a lock and activates, `deploy run` converges, `recheck` spends
+a budget. Each decides on its own what comes next. The direction is one mechanism under all of
+them.
+
+**The step is the smallest unit that is scheduled.** Every action is a step: it has a name,
+the steps it follows, the resources it holds alone, and a key where its result can be
+reused, and it leaves one step record (`provable.step.v1`, already written by `check` and
+`build`). The four kinds of evidence (One evidence model) are the kinds of step: a check or
+a build observes, a gate judges, and a channel's move, a take, a deployment and a removal
+act. A command is then a request for some steps, not a loop of its own.
+
+**The pipeline is declared in Nix, and its edges are inferred where they can be.** The
+flake already says most of it: `provable.checks` and `provable.builds` are steps; a check's
+`consumes`, `each` and `needs` are edges; a target's requirements make its gate follow the
+checks and builds it names, and its channel's move follow the gate; a follower's `take` and
+`deploy` follow an input's channel. What a flake states is checked as a check's attributes
+are; what can be inferred (that a gate follows what it requires) is not written twice.
+
+**A change triggers what it can affect, and nothing else.** A change is a commit, a channel
+that moved, an input that moved, or a time that passed. The keys say which steps it can
+affect: a step whose key is the same is reused, which is the theory of software applied to
+the whole pipeline and not to checks alone. What runs is the steps whose keys moved and the
+steps that follow them. The triggers that exist (`provable hint`, a follower's timer,
+`--then-recheck`) become one: a change arrives, the steps it reaches are scheduled.
+
+**One scheduler decides what starts.** It is a function from the declared steps, what has
+ended and what is running to what may start now, and, for each step that may not, why:
+waiting for a step, for a resource (an `exclusive` name, a borrowed service, a cache slot),
+or for capacity. Executors run what it says; each step's record says what it waited for and
+how long, so time lost to waiting is evidence too (`provable signal`). Steps that need
+nothing of each other run at once. A run that must not overlap (one observed by time,
+a recheck spending a fixed budget) asks for one at a time, and its records say so.
+
+**Order**, each useful alone:
+1. The scheduler, with `check` as its first executor: checks and family members that need
+   nothing of each other run at once (measured here: the two largest test members took
+   71 s one after the other, 46 s at once).
+2. Builds as steps in the same schedule, so that `admit` builds while it checks.
+3. The gate and the channel's move as steps that follow what the target requires:
+   `admit` becomes "run the target's steps".
+4. `take`, `deploy` and qualify as steps of a follower's pipeline, started by a channel's
+   move.
+5. One trigger: a change, the steps it reaches by their keys, and the schedule.
+
+The task model below is where the same steps are bound to production's inputs.
+
 ## Direction: one task model for CI and production (not built yet)
 
 Where the pieces above are meant to lead: CI assembled from Nix-defined tasks with
