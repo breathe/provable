@@ -219,10 +219,34 @@ fn rounded(seconds: f64) -> f64 {
     (seconds * 1000.0).round() / 1000.0
 }
 
-/// The report: each class's count, median and 90th percentile, and for the runs that ran,
-/// where their time went: the split, the checks whose commands took most, and provable's
-/// phases that took most (`provable.signal.v1`).
+/// The report (`provable.signal.v1`), by the provable command that made each run, since a
+/// build's runs and a check's say different things and one would hide the other: for each,
+/// each class's count, median and 90th percentile, and for its runs that ran, where their
+/// time went: the split, the checks whose commands took most, and provable's phases that
+/// took most.
 pub fn json(state: &Path, signals: &[RunSignal]) -> Value {
+    let mut commands: Vec<&str> = signals.iter().map(|signal| signal.command.as_str()).collect();
+    commands.sort();
+    commands.dedup();
+    let by_command: Vec<Value> = commands
+        .into_iter()
+        .map(|command| {
+            let mine: Vec<&RunSignal> = signals.iter().filter(|signal| signal.command == command).collect();
+            let mut group = of(&mine);
+            group["command"] = json!(command);
+            group
+        })
+        .collect();
+    json!({
+        "schema": "provable.signal.v1",
+        "state": state.display().to_string(),
+        "by_command": by_command,
+        "runs": signals,
+    })
+}
+
+/// One command's runs: their classes, and where the time of those that ran went.
+fn of(signals: &[&RunSignal]) -> Value {
     let mut classes = serde_json::Map::new();
     for class in [Class::Ran, Class::Reused, Class::CutShort, Class::Behind] {
         let mut seconds: Vec<f64> = signals
@@ -246,11 +270,10 @@ pub fn json(state: &Path, signals: &[RunSignal]) -> Value {
             }),
         );
     }
-    let ran: Vec<&RunSignal> = signals.iter().filter(|signal| signal.class == Class::Ran).collect();
     let mut split = Split::default();
     let mut commands = BTreeMap::new();
     let mut phases = BTreeMap::new();
-    for signal in &ran {
+    for signal in signals.iter().filter(|signal| signal.class == Class::Ran) {
         split.evaluation += signal.split.evaluation;
         split.waited += signal.split.waited;
         split.command += signal.split.command;
@@ -270,8 +293,6 @@ pub fn json(state: &Path, signals: &[RunSignal]) -> Value {
             .collect::<Vec<_>>()
     };
     json!({
-        "schema": "provable.signal.v1",
-        "state": state.display().to_string(),
         "classes": classes,
         "ran": {
             "split": {
@@ -284,44 +305,53 @@ pub fn json(state: &Path, signals: &[RunSignal]) -> Value {
             "commands": named(commands),
             "phases": named(phases),
         },
-        "runs": signals,
     })
 }
 
-/// The report in a few lines, for a person.
+/// The report in a few lines, for a person: a block for each command.
 pub fn said(report: &Value) -> String {
-    let classes = &report["classes"];
-    let count = |class: &str| classes[class]["runs"].as_u64().unwrap_or(0);
-    let total = ["ran", "reused", "cut_short", "behind"]
-        .iter()
-        .map(|class| count(class))
-        .sum::<u64>();
+    let groups = report["by_command"].as_array().map(Vec::as_slice).unwrap_or_default();
     let mut lines = vec![format!(
-        "time to signal, the newest {total} runs in {}: {} ran, {} reused, {} cut short, {} behind",
+        "time to signal, the newest {} runs in {}",
+        report["runs"].as_array().map_or(0, Vec::len),
         report["state"].as_str().unwrap_or_default(),
-        count("ran"),
-        count("reused"),
-        count("cut_short"),
-        count("behind"),
     )];
-    for (class, word) in [("ran", "ran"), ("reused", "reused"), ("cut_short", "cut short")] {
-        if let (Some(median), Some(p90)) = (
-            classes[class]["median_seconds"].as_f64(),
-            classes[class]["p90_seconds"].as_f64(),
-        ) {
-            lines.push(format!("  {word}: median {median:.1}s, 90th percentile {p90:.1}s"));
+    for group in groups {
+        let classes = &group["classes"];
+        let count = |class: &str| classes[class]["runs"].as_u64().unwrap_or(0);
+        lines.push(format!(
+            "{}: {} ran, {} reused, {} cut short, {} behind",
+            group["command"].as_str().unwrap_or_default(),
+            count("ran"),
+            count("reused"),
+            count("cut_short"),
+            count("behind"),
+        ));
+        for (class, word) in [
+            ("ran", "ran"),
+            ("reused", "reused"),
+            ("cut_short", "cut short"),
+            ("behind", "behind"),
+        ] {
+            if let (Some(median), Some(p90)) = (
+                classes[class]["median_seconds"].as_f64(),
+                classes[class]["p90_seconds"].as_f64(),
+            ) {
+                lines.push(format!("  {word}: median {median:.1}s, 90th percentile {p90:.1}s"));
+            }
         }
-    }
-    let split = &report["ran"]["split"];
-    let part = |name: &str| split[name].as_f64().unwrap_or(0.0);
-    let whole: f64 = ["evaluation", "waited", "command", "provable", "unaccounted"]
-        .iter()
-        .map(|name| part(name))
-        .sum();
-    if whole > 0.0 {
+        let split = &group["ran"]["split"];
+        let part = |name: &str| split[name].as_f64().unwrap_or(0.0);
+        let whole: f64 = ["evaluation", "waited", "command", "provable", "unaccounted"]
+            .iter()
+            .map(|name| part(name))
+            .sum();
+        if whole <= 0.0 {
+            continue;
+        }
         let share = |seconds: f64| 100.0 * seconds / whole;
         let listed = |key: &str| {
-            report["ran"][key]
+            group["ran"][key]
                 .as_array()
                 .into_iter()
                 .flatten()
@@ -470,12 +500,11 @@ mod tests {
         );
         let report = json(s, &signals);
         assert_eq!(report["schema"], "provable.signal.v1");
-        assert_eq!(report["ran"]["commands"][0], json!({ "name": "tests", "seconds": 5.0 }));
-        assert_eq!(
-            report["ran"]["phases"][0],
-            json!({ "name": "outputs", "seconds": 0.75 })
-        );
-        assert_eq!(report["classes"]["ran"]["median_seconds"], json!(10.0));
+        let check = &report["by_command"][0];
+        assert_eq!(check["command"], "check");
+        assert_eq!(check["ran"]["commands"][0], json!({ "name": "tests", "seconds": 5.0 }));
+        assert_eq!(check["ran"]["phases"][0], json!({ "name": "outputs", "seconds": 0.75 }));
+        assert_eq!(check["classes"]["ran"]["median_seconds"], json!(10.0));
         assert!(
             said(&report).contains("commands 60% (tests 50%, fmt 10%)"),
             "{}",
@@ -523,6 +552,17 @@ mod tests {
         );
         // A run that never began is not a run that can be timed.
         fs::create_dir_all(s.join("runs/r5/steps")).expect("folder");
+        // A build's run, whose step times no phases: counted with builds, apart.
+        begin(s, "r6", "build", "2026-12-08T13:00:00.000Z");
+        step(
+            s,
+            "r6",
+            1,
+            "provable",
+            State::Succeeded,
+            Some("2026-12-08T13:00:30.000Z"),
+            &[],
+        );
 
         let signals = runs(s, RUNS).expect("read");
         let classes: Vec<(&str, Class)> = signals
@@ -532,6 +572,7 @@ mod tests {
         assert_eq!(
             classes,
             vec![
+                ("r6", Class::Ran),
                 ("r4", Class::Behind),
                 ("r3", Class::CutShort),
                 ("r2", Class::Reused),
@@ -539,11 +580,22 @@ mod tests {
             ]
         );
         let report = json(s, &signals);
-        assert_eq!(report["classes"]["ran"]["median_seconds"], json!(60.0));
-        assert_eq!(report["classes"]["reused"]["median_seconds"], json!(1.0));
-        assert_eq!(report["classes"]["cut_short"]["runs"], json!(1));
-        // Only the runs that ran are split.
-        assert_eq!(report["ran"]["split"]["command"], json!(59.0));
+        let commands: Vec<&str> = report["by_command"]
+            .as_array()
+            .expect("groups")
+            .iter()
+            .filter_map(|group| group["command"].as_str())
+            .collect();
+        assert_eq!(commands, ["build", "check", "recheck"]);
+        let (build, check) = (&report["by_command"][0], &report["by_command"][1]);
+        assert_eq!(check["classes"]["ran"]["median_seconds"], json!(60.0));
+        assert_eq!(check["classes"]["reused"]["median_seconds"], json!(1.0));
+        assert_eq!(check["classes"]["cut_short"]["runs"], json!(1));
+        // Only the runs that ran are split, and a build's untimed time is the build's.
+        assert_eq!(check["ran"]["split"]["command"], json!(59.0));
+        assert_eq!(check["ran"]["split"]["unaccounted"], json!(0.5));
+        // The fixture's steps each say the run evaluated for half a second.
+        assert_eq!(build["ran"]["split"]["unaccounted"], json!(29.5));
         // The newest two only.
         assert_eq!(runs(s, 2).expect("read").len(), 2);
     }

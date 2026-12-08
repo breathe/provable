@@ -2764,23 +2764,24 @@ when none did, of its last step. It is split into:
 Runs are reported by class: runs that ran something; runs where every step was reused,
 which would pull a median down; runs cut short by the next run, whose unfinished steps
 record nothing and would hide the slowest signals; and rechecks, behind and waited for by
-no one. A gate's own time is not in it. Nor is the time from an edit to the run that read
-it: nothing records an edit.
+no one. And by the provable command that made them: a build's run times no phases, so
+counted with a check's it read as time no one accounted for. A gate's own time is not in
+it. Nor is the time from an edit to the run that read it: nothing records an edit.
 
-Measured on this repository on 2026-12-08, over its newest 288 runs (101 ran, 57 reused,
-130 rechecks): a run that ran said something in 91 s at the median, 134 s at the 90th
-percentile; a reused run in 1 s. Of the time to signal of the runs that ran, commands were
-77%: one family member (`tests.provable-cli`) 55%, and the member split from it for the
-shell hook's tests 15%. provable's own phases were 9%, most of it adding outputs to the
-store (5%). Evaluation was 1%, and no run waited. 13% is unaccounted: time between and
-around steps that no phase times, which is the next thing to time. Not built: a budget
-for provable's part, a share of each step's time apart from `command`, held by a check so
-that an observation that slows every step fails in its first run.
+Measured on this repository on 2026-12-08, over its newest 300 runs. A `check` that ran
+(70) said something in 115 s at the median, 137 s at the 90th percentile; one where every
+step was reused, in 1 s. Of the time to signal of the checks that ran, commands were 85%:
+one family member (`tests.provable-cli`) 60%, and the member split from it for the shell
+hook's tests 16%. provable's own phases were 10%, most of it adding outputs to the store
+(5%). Evaluation was 1%, no run waited, and 5% is between and around steps, where no
+phase times it. A `build` that ran (34) took 18 s at the median, none of it timed by
+phase. Not built: phases for a build's step; and a budget for provable's part, a share of
+each step's time apart from `command`, held by a check so that an observation that slows
+every step fails in its first run.
 
 **Order**, each useful alone:
-1. Time to signal, reported from what runs record (built), and the time it leaves
-   unaccounted.
-2. Narrower keys where it says the time goes: today one test family member, 55% of it.
+1. Time to signal, reported from what runs record (built).
+2. Narrower keys where it says the time goes: today one test family member, 60% of it.
 3. Checks ordered by recorded time and past failures.
 4. Roots for what a check fetches again and again, from `output.store`.
 5. A later contradiction recorded against the commits it reaches.
