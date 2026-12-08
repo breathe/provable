@@ -29,6 +29,8 @@ pub struct AdmitOptions {
     /// The machines the gate tells to look (see `GateOptions::hints`).
     pub hints: Vec<String>,
     pub interrupted: Arc<AtomicBool>,
+    /// How many of the target's checks may run at once (see `check::Options::jobs`).
+    pub jobs: usize,
 }
 
 /// One step, done: said as it ends, so a long run shows where it is.
@@ -102,6 +104,7 @@ pub fn admit(nix: &dyn Nix, options: &AdmitOptions, said: &mut dyn FnMut(Step)) 
                 cache: options.cache.clone(),
                 interrupted: options.interrupted.clone(),
                 recheck: false,
+                jobs: options.jobs,
             },
         )?;
         said(Step::Checked(&report));

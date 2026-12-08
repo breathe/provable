@@ -491,7 +491,8 @@ pub fn at_commit(reference: &str, commit: &str) -> String {
     format!("{reference}{separator}rev={commit}")
 }
 
-pub trait Nix {
+/// What provable asks of Nix. Shared by the steps of a run, which may run at once.
+pub trait Nix: Sync {
     /// The store directory, for example `/nix/store`.
     fn store(&self) -> &str;
     fn system(&self) -> Result<String, String>;

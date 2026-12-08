@@ -1,7 +1,7 @@
 //! `provable`: the command.
 //!
 //! ```text
-//! provable check [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--cache-budget SIZE] [--cache-slot-limit SIZE] [--recheck] [--then-recheck] [--observer PROGRAM] [--target TARGET | CHECK ...]
+//! provable check [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--cache-budget SIZE] [--cache-slot-limit SIZE] [--recheck] [--then-recheck] [--observer PROGRAM] [--jobs N] [--target TARGET | CHECK ...]
 //! provable recheck [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--budget SECONDS]
 //! provable run [--flake DIR] [--state DIR] [--cache DIR] CHECK [-- COMMAND ...]
 //! provable update [--flake DIR] [--state DIR] [--cache DIR] [CHECK ...]
@@ -10,7 +10,7 @@
 //! provable shell [--flake DIR] [--cache DIR] [SHELL] [-- COMMAND ...]
 //! provable build [--flake DIR] [--state DIR] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [ENTRY ...]
 //! provable gate [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--rev COMMIT] [--no-channel] [--taking] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--wait SECONDS] [--hint HOST:PORT ...] TARGET
-//! provable admit [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--cache-budget SIZE] [--cache-slot-limit SIZE] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--wait SECONDS] [--hint HOST:PORT ...] [--then-recheck] TARGET
+//! provable admit [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--cache-budget SIZE] [--cache-slot-limit SIZE] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--wait SECONDS] [--hint HOST:PORT ...] [--jobs N] [--then-recheck] TARGET
 //! provable evidence [--flake DIR] [--state DIR] [--rev COMMIT] [--shared] [--lean FILE] [--json] TARGET
 //! provable signal [--flake DIR] [--state DIR] [--runs N] [--json]
 //! provable deploy want NAME [--repository DIR] --target TARGET --commit COMMIT --path PATH --command PROGRAM [--verify PROGRAM] [--qualified-authority NAME] [--routes FILE] [--qualified-remote REMOTE] [--approved-by KEY ...] [--approve-authority NAME] [--service NAME] [--from STORE] [--log FILE] [--timeout SECONDS] [--retry-interval SECONDS]
@@ -119,7 +119,7 @@ fn brief() -> bool {
     BRIEF.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-const USAGE: &str = "usage: provable check [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--cache-budget SIZE] [--cache-slot-limit SIZE] [--recheck] [--then-recheck] [--observer PROGRAM] [--target TARGET | CHECK ...]
+const USAGE: &str = "usage: provable check [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--cache-budget SIZE] [--cache-slot-limit SIZE] [--recheck] [--then-recheck] [--observer PROGRAM] [--jobs N] [--target TARGET | CHECK ...]
        provable recheck [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--budget SECONDS]
        provable run [--flake DIR] [--state DIR] [--cache DIR] CHECK [-- COMMAND ...]
        provable update [--flake DIR] [--state DIR] [--cache DIR] [CHECK ...]
@@ -128,9 +128,9 @@ const USAGE: &str = "usage: provable check [--flake DIR] [--state DIR] [--cache 
        provable shell [--flake DIR] [--cache DIR] [SHELL] [-- COMMAND ...]
        provable build [--flake DIR] [--state DIR] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [ENTRY ...]
        provable gate [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--rev COMMIT] [--no-channel] [--taking] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--wait SECONDS] [--hint HOST:PORT ...] TARGET
-       provable take [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--branch BRANCH] [--remote REMOTE] [--channel TARGET] [--signed-by KEY ...] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--wait SECONDS] [--hint HOST:PORT ...] INPUT TARGET
+       provable take [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--branch BRANCH] [--remote REMOTE] [--channel TARGET] [--signed-by KEY ...] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--wait SECONDS] [--hint HOST:PORT ...] [--jobs N] INPUT TARGET
        provable taken [--json] INPUT [DIR ...]
-       provable admit [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--cache-budget SIZE] [--cache-slot-limit SIZE] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--wait SECONDS] [--hint HOST:PORT ...] [--then-recheck] TARGET
+       provable admit [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--cache-budget SIZE] [--cache-slot-limit SIZE] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--wait SECONDS] [--hint HOST:PORT ...] [--jobs N] [--then-recheck] TARGET
        provable evidence [--flake DIR] [--state DIR] [--rev COMMIT] [--shared] [--lean FILE] [--json] TARGET
        provable sample [--flake DIR] [--state DIR] [--deployment NAME] [--run RUN] [--kind KIND] [--after N] [--lines N] [--wait SECONDS] CHECK
        provable sample --report [--flake DIR] [--state DIR] [--deployment NAME] [--run RUN] CHECK
@@ -1000,6 +1000,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
     let mut hints: Vec<String> = vec![];
     let (mut format, mut within, mut deferred) = (None, vec![], false);
     let mut recheck = false;
+    let mut jobs = provable_cli::check::default_jobs();
     let mut then_recheck = false;
     let mut observer: Option<PathBuf> = None;
     let mut take_branch = "main".to_owned();
@@ -1095,6 +1096,14 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
                 BRIEF.store(true, std::sync::atomic::Ordering::Relaxed)
             }
             "--recheck" if command == "check" => recheck = true,
+            "--jobs" if matches!(command.as_str(), "check" | "admit" | "take") => {
+                let given = args.next().ok_or("--jobs needs a number of steps")?;
+                jobs = given
+                    .parse::<usize>()
+                    .ok()
+                    .filter(|jobs| *jobs > 0)
+                    .ok_or(format!("--jobs takes a number above 0, not {given:?}"))?;
+            }
             "--then-recheck" if command == "check" || command == "admit" => then_recheck = true,
             "--observer" if command == "check" => {
                 observer = Some(PathBuf::from(args.next().ok_or("--observer needs a program")?))
@@ -1174,6 +1183,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
                     cache,
                     interrupted: Default::default(),
                     recheck,
+                    jobs,
                 },
                 of_target,
                 then_recheck,
@@ -1193,6 +1203,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
                     cache,
                     interrupted: Default::default(),
                     recheck: true,
+                    jobs: 1,
                 },
                 recheck_budget,
             ))
@@ -1264,6 +1275,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
                         wait,
                         hints,
                         interrupted: Default::default(),
+                        jobs,
                     },
                 ))
             }
@@ -1282,6 +1294,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
                     wait,
                     hints,
                     interrupted: Default::default(),
+                    jobs,
                 },
                 then_recheck,
             )),
@@ -2438,6 +2451,7 @@ fn main() -> ExitCode {
                     wait: options.wait,
                     hints: options.hints.clone(),
                     interrupted: options.interrupted.clone(),
+                    jobs: options.jobs,
                 };
                 let mut run = None;
                 let mut failed = vec![];
@@ -2572,6 +2586,7 @@ fn main() -> ExitCode {
                     cache: options.cache.clone(),
                     interrupted: Default::default(),
                     recheck: false,
+                    jobs: 1,
                 };
                 let worked = began
                     .elapsed()

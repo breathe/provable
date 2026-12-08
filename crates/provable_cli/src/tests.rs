@@ -9,76 +9,118 @@ use std::fs::{self, File};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
+/// What a fake keeps and changes as it is asked, readable from the threads a run's steps
+/// run on: `RefCell`'s `borrow` and `borrow_mut`, over a lock.
+#[derive(Default)]
+struct Shared<T>(std::sync::RwLock<T>);
+
+impl<T> Shared<T> {
+    fn new(value: T) -> Shared<T> {
+        Shared(std::sync::RwLock::new(value))
+    }
+    fn borrow(&self) -> std::sync::RwLockReadGuard<'_, T> {
+        self.0.read().unwrap()
+    }
+    fn borrow_mut(&self) -> std::sync::RwLockWriteGuard<'_, T> {
+        self.0.write().unwrap()
+    }
+}
+
+/// `Cell`'s `get`, `set` and `take`, over a lock, for the same.
+#[derive(Default)]
+struct SharedCell<T>(std::sync::Mutex<T>);
+
+impl<T> SharedCell<T> {
+    fn new(value: T) -> SharedCell<T> {
+        SharedCell(std::sync::Mutex::new(value))
+    }
+    fn get(&self) -> T
+    where
+        T: Copy,
+    {
+        *self.0.lock().unwrap()
+    }
+    fn set(&self, value: T) {
+        *self.0.lock().unwrap() = value;
+    }
+    fn take(&self) -> T
+    where
+        T: Default,
+    {
+        std::mem::take(&mut *self.0.lock().unwrap())
+    }
+}
+
 /// A store that is a temporary directory and checks declared by the test. Realising records
 /// what it was asked for and builds nothing. A shell's variables are the JSON the test sets
 /// for its derivation, as `nix print-dev-env --json` would print them. Roots are links, made
 /// as Nix makes them, and [`collect`] plays Nix's garbage collector over them.
 struct FakeNix {
     store: String,
-    specs: RefCell<Vec<Spec>>,
-    realised: RefCell<Vec<String>>,
-    dev_envs: RefCell<std::collections::BTreeMap<String, String>>,
-    shells: RefCell<std::collections::BTreeMap<String, ShellRef>>,
+    specs: Shared<Vec<Spec>>,
+    realised: Shared<Vec<String>>,
+    dev_envs: Shared<std::collections::BTreeMap<String, String>>,
+    shells: Shared<std::collections::BTreeMap<String, ShellRef>>,
     /// What `builds` evaluates to.
-    builds: RefCell<Option<crate::nix::Builds>>,
+    builds: Shared<Option<crate::nix::Builds>>,
     /// The targets, the repository's HEAD, and each reference evaluated, in order.
-    targets: RefCell<std::collections::BTreeMap<String, crate::nix::Target>>,
+    targets: Shared<std::collections::BTreeMap<String, crate::nix::Target>>,
     /// A path that reaches the fake binary cache once it has been asked this many more
     /// times: a build another machine finishes while a gate waits.
-    arrives: std::cell::Cell<Option<(usize, String)>>,
+    arrives: SharedCell<Option<(usize, String)>>,
     /// The system this machine is.
-    system: RefCell<String>,
+    system: Shared<String>,
     /// After that many more evaluations of a commit's checks, what another machine shared
     /// (the first folder) is in this machine's cache (the second).
-    shares: std::cell::Cell<Option<(usize, PathBuf, PathBuf)>>,
+    shares: SharedCell<Option<(usize, PathBuf, PathBuf)>>,
     /// What the flake at a commit gives, for a channel with a source.
-    outputs: RefCell<crate::nix::Outputs>,
-    head: RefCell<Option<String>>,
+    outputs: Shared<crate::nix::Outputs>,
+    head: Shared<Option<String>>,
     /// Whether the working tree differs from HEAD.
-    dirty: std::cell::Cell<bool>,
-    homes: RefCell<Vec<String>>,
+    dirty: SharedCell<bool>,
+    homes: Shared<Vec<String>>,
     /// Whether the flake says its checks run only under provable's own confinement.
-    require_confined: std::cell::Cell<bool>,
-    under_home: RefCell<std::collections::BTreeMap<String, String>>,
-    evaluated_at: RefCell<Vec<String>>,
+    require_confined: SharedCell<bool>,
+    under_home: Shared<std::collections::BTreeMap<String, String>>,
+    evaluated_at: Shared<Vec<String>>,
     /// The fake binary cache: the paths it holds, and whether their signatures verify.
-    cached: RefCell<std::collections::BTreeSet<String>>,
-    signatures_verify: std::cell::Cell<bool>,
+    cached: Shared<std::collections::BTreeSet<String>>,
+    signatures_verify: SharedCell<bool>,
     /// The commit an input's source names when its lock is moved (`update_input`).
-    updates_to: RefCell<Option<String>>,
+    updates_to: Shared<Option<String>>,
     /// What the flake says moves with an input that is taken (`provable.takes`).
-    also: RefCell<Vec<String>>,
+    also: Shared<Vec<String>>,
     /// What was signed where the cache holds it, and whether that makes signatures verify:
     /// it does when they failed for lack of this key's signature, not for another reason.
-    signed: RefCell<Vec<String>>,
-    signing_cures: std::cell::Cell<bool>,
+    signed: Shared<Vec<String>>,
+    signing_cures: SharedCell<bool>,
     /// What was built and pushed, in order.
-    built: RefCell<Vec<String>>,
-    pushed: RefCell<Vec<String>>,
+    built: Shared<Vec<String>>,
+    pushed: Shared<Vec<String>>,
     /// Each time the cache was reached, and as which authority.
-    accessed: RefCell<Vec<(&'static str, Option<String>)>>,
+    accessed: Shared<Vec<(&'static str, Option<String>)>>,
     /// Every link made a root, and each path deleted, in order.
-    links: RefCell<Vec<PathBuf>>,
-    deleted: RefCell<Vec<String>>,
+    links: Shared<Vec<PathBuf>>,
+    deleted: Shared<Vec<String>>,
     /// The store's registrations, and those it makes as it is asked: each time it is read,
     /// the next of `registers` is registered first. None: the store cannot be read.
-    registrations: RefCell<Option<Vec<crate::nix::Registered>>>,
-    registers: RefCell<std::collections::VecDeque<Vec<crate::nix::Registered>>>,
+    registrations: Shared<Option<Vec<crate::nix::Registered>>>,
+    registers: Shared<std::collections::VecDeque<Vec<crate::nix::Registered>>>,
 }
 
 impl FakeNix {
     fn new(store: &Path, specs: Vec<Spec>) -> FakeNix {
         FakeNix {
             store: store.to_str().unwrap().into(),
-            specs: RefCell::new(specs),
-            realised: RefCell::new(vec![]),
+            specs: Shared::new(specs),
+            realised: Shared::new(vec![]),
             dev_envs: Default::default(),
             shells: Default::default(),
             builds: Default::default(),
             targets: Default::default(),
             outputs: Default::default(),
             arrives: Default::default(),
-            system: RefCell::new("test-system".into()),
+            system: Shared::new("test-system".into()),
             shares: Default::default(),
             head: Default::default(),
             dirty: Default::default(),
@@ -87,7 +129,7 @@ impl FakeNix {
             under_home: Default::default(),
             evaluated_at: Default::default(),
             cached: Default::default(),
-            signatures_verify: std::cell::Cell::new(true),
+            signatures_verify: SharedCell::new(true),
             updates_to: Default::default(),
             also: Default::default(),
             signed: Default::default(),
@@ -97,7 +139,7 @@ impl FakeNix {
             accessed: Default::default(),
             links: Default::default(),
             deleted: Default::default(),
-            registrations: RefCell::new(Some(vec![])),
+            registrations: Shared::new(Some(vec![])),
             registers: Default::default(),
         }
     }
@@ -503,6 +545,7 @@ fn a_pass_is_reused_a_failure_runs_again_and_a_changed_input_is_named() {
         cache: no_cache(),
         interrupted: Default::default(),
         recheck: false,
+        jobs: 1,
     };
     // The parent's environment is not passed to a check: the test runner sets this one here,
     // and the passing check requires it to be absent.
@@ -674,6 +717,7 @@ fn a_check_outside_the_store_fails_unkeyed_and_an_unknown_name_is_refused() {
         cache: no_cache(),
         interrupted: Default::default(),
         recheck: false,
+        jobs: 1,
     };
     // A store path is required of the program, and a bare name needs a shell to be found on.
     let report = check(&nix, &options).unwrap();
@@ -749,6 +793,7 @@ fn real_nix_evaluates_runs_and_reuses_a_flake_check() {
         cache: no_cache(),
         interrupted: Default::default(),
         recheck: false,
+        jobs: 1,
     };
 
     let first = check(&NixCli, &options).unwrap();
@@ -857,6 +902,7 @@ fn a_check_gets_absolute_paths_from_a_relative_state_directory() {
         cache: no_cache(),
         interrupted: Default::default(),
         recheck: false,
+        jobs: 1,
     };
     let report = check(&nix, &options).unwrap();
     assert_eq!(states(&report), [("moves".into(), State::Succeeded)], "{report:#?}");
@@ -968,6 +1014,7 @@ fn a_check_runs_in_its_shell_and_a_shell_hook_is_refused() {
         },
         interrupted: Default::default(),
         recheck: false,
+        jobs: 1,
     };
 
     let first = check(&nix, &options).unwrap();
@@ -1332,6 +1379,7 @@ fn real_nix_runs_a_check_in_its_shell_and_refuses_a_shell_hook() {
         },
         interrupted: Default::default(),
         recheck: false,
+        jobs: 1,
     };
 
     // An input the flake does not lock is refused, and provable leaves flake.lock as it was:
@@ -1531,6 +1579,7 @@ fn a_cached_check_keeps_its_tree_and_folder_and_the_budget_evicts_old_slots() {
         },
         interrupted: Default::default(),
         recheck: false,
+        jobs: 1,
     };
 
     let first = check(&nix, &options).unwrap();
@@ -1637,6 +1686,7 @@ fn checks_are_supervised_timeout_interrupt_and_strays() {
         cache: no_cache(),
         interrupted: Default::default(),
         recheck: false,
+        jobs: 1,
     };
     let gone = |report: &crate::check::Report, name: &str| {
         // In a process namespace of its own (Linux), the job's id as the command says it
@@ -1981,6 +2031,7 @@ fn a_pass_holds_no_store_paths_and_unused_roots_expire() {
         },
         interrupted: Default::default(),
         recheck: false,
+        jobs: 1,
     };
     let root = crate::roots::check_root(cache.path(), &PathBuf::from(".").canonicalize().unwrap(), "unit");
     let held = |report: &crate::check::Report| report.outcomes[0].record.output["roots"].clone();
@@ -2656,6 +2707,7 @@ fn the_gate_admits_a_commit_on_evidence_alone() {
             cache: no_cache(),
             interrupted: Default::default(),
             recheck: false,
+            jobs: 1,
         },
     )
     .unwrap();
@@ -2783,6 +2835,7 @@ fn admit_checks_builds_and_gates_in_one_step() {
         wait: Default::default(),
         hints: vec![],
         interrupted: Default::default(),
+        jobs: 1,
     };
     let run = || {
         let mut steps = vec![];
@@ -3195,6 +3248,7 @@ fn real_nix_gate_admits_a_commit_from_work_done_before_it() {
             cache: no_cache(),
             interrupted: Default::default(),
             recheck: false,
+            jobs: 1,
         },
     )
     .unwrap();
@@ -3296,6 +3350,7 @@ fn checks_naming_one_cache_slot_share_its_folders() {
         },
         interrupted: Default::default(),
         recheck: false,
+        jobs: 1,
     };
     let report = check(&nix, &options).unwrap();
     assert_eq!(
@@ -3363,6 +3418,7 @@ fn unused_slots_expire_and_a_slot_over_its_limit_is_emptied() {
         },
         interrupted: Default::default(),
         recheck: false,
+        jobs: 1,
     };
 
     // A slot nobody has used for eight days goes, though the folder is far under budget.
@@ -3651,6 +3707,7 @@ fn real_nix_another_project_declares_its_checks_with_provables_lib() {
         },
         interrupted: Default::default(),
         recheck: false,
+        jobs: 1,
     };
     let report = check(&NixCli, &options).unwrap();
     assert_eq!(
@@ -3781,6 +3838,7 @@ fn real_nix_a_project_from_the_template_is_checked_and_admitted() {
             },
             interrupted: Default::default(),
             recheck: false,
+            jobs: 1,
         },
     )
     .unwrap();
@@ -3987,6 +4045,7 @@ fn a_checks_latest_outputs_are_held_and_the_ones_it_lets_go_are_deleted() {
         },
         interrupted: Default::default(),
         recheck: false,
+        jobs: 1,
     };
     let outputs = |report: &crate::check::Report, index: usize| report.outcomes[index].record.output["outputs"].clone();
     let path = |report: &crate::check::Report, index: usize| {
@@ -4091,6 +4150,7 @@ fn a_checks_latest_outputs_are_held_and_the_ones_it_lets_go_are_deleted() {
         state: options.state.clone(),
         interrupted: Default::default(),
         recheck: false,
+        jobs: 1,
     };
     let remade = check(&nix, &named).unwrap();
     assert_eq!(
@@ -4158,6 +4218,7 @@ fn a_checks_latest_outputs_are_held_and_the_ones_it_lets_go_are_deleted() {
             state: options.state.clone(),
             interrupted: Default::default(),
             recheck: true,
+            jobs: 1,
         },
     )
     .unwrap();
@@ -4250,6 +4311,7 @@ fn outputs_that_cannot_be_stored_and_held_make_no_pass() {
         },
         interrupted: Default::default(),
         recheck: false,
+        jobs: 1,
     };
     let in_store = || {
         let mut names: Vec<_> = fs::read_dir(store.path())
@@ -4383,6 +4445,7 @@ fn real_nix_stores_holds_and_remakes_a_checks_outputs() {
         },
         interrupted: Default::default(),
         recheck: false,
+        jobs: 1,
     };
 
     let first = check(&NixCli, &options).unwrap();
@@ -4437,6 +4500,7 @@ fn real_nix_stores_holds_and_remakes_a_checks_outputs() {
         cache: options.cache.clone(),
         interrupted: Default::default(),
         recheck: false,
+        jobs: 1,
     };
     let fifth = check(&NixCli, &named).unwrap();
     assert_eq!(states(&fifth), [("answer".into(), State::Succeeded)], "{fifth:#?}");
@@ -4500,6 +4564,7 @@ fn a_check_consumes_another_checks_outputs_and_runs_again_only_when_they_differ(
         },
         interrupted: Default::default(),
         recheck: false,
+        jobs: 1,
     };
     let log = |report: &crate::check::Report, name: &str| {
         fs::read_to_string(report.run_dir.join(format!("logs/{name}.log"))).unwrap()
@@ -4773,6 +4838,7 @@ fn real_nix_a_check_consumes_outputs_and_is_reused_when_they_are_the_same() {
         },
         interrupted: Default::default(),
         recheck: false,
+        jobs: 1,
     };
 
     let first = check(&NixCli, &options).unwrap();
@@ -4870,6 +4936,7 @@ fn a_family_is_one_step_for_each_item_and_each_runs_again_only_when_its_item_dif
         },
         interrupted: Default::default(),
         recheck: false,
+        jobs: 1,
     };
     let log = |report: &crate::check::Report, name: &str| {
         fs::read_to_string(report.run_dir.join(format!("logs/{name}.log"))).unwrap()
@@ -5223,6 +5290,7 @@ fn outputs_that_are_gone_are_made_again_only_when_a_check_that_reads_them_runs()
         },
         interrupted: Default::default(),
         recheck: false,
+        jobs: 1,
     };
     let all = |compile: State, link: State, test: State| {
         vec![
@@ -5324,6 +5392,7 @@ fn a_check_keeps_one_scratch_folder_and_a_pass_keeps_none() {
         },
         interrupted: Default::default(),
         recheck: false,
+        jobs: 1,
     };
     let scratch = |report: &crate::check::Report| report.outcomes[0].record.output["scratch"].clone();
     let kept = |report: &crate::check::Report| PathBuf::from(scratch(report)["kept"].as_str().expect("a kept folder"));
@@ -5423,6 +5492,7 @@ fn outputs_count_toward_the_cache_budget_and_the_least_recently_used_go_first() 
         },
         interrupted: Default::default(),
         recheck: false,
+        jobs: 1,
     };
     let report = check(&nix, &options).unwrap();
     assert!(report.all_passed(), "{report:#?}");
@@ -5516,6 +5586,7 @@ fn generated_content_must_be_what_is_committed_and_update_writes_it() {
         },
         interrupted: Default::default(),
         recheck: false,
+        jobs: 1,
     };
     let both = |pin: State, build: State| vec![("z_pin".to_owned(), pin), ("a_build".to_owned(), build)];
 
@@ -5546,6 +5617,7 @@ fn generated_content_must_be_what_is_committed_and_update_writes_it() {
         cache: options.cache.clone(),
         interrupted: Default::default(),
         recheck: false,
+        jobs: 1,
     };
     assert_eq!(
         states(&check(&nix, &alone).unwrap()),
@@ -5680,6 +5752,7 @@ fn a_host_check_runs_a_program_of_the_machine_with_the_callers_home() {
         cache: no_cache(),
         interrupted: Default::default(),
         recheck: false,
+        jobs: 1,
     };
     let report = check(&nix, &options).unwrap();
     assert_eq!(states(&report), [("unit".into(), State::Succeeded)], "{report:#?}");
@@ -5757,6 +5830,7 @@ fn a_consumer_may_take_a_writable_copy_of_what_it_consumes() {
         },
         interrupted: Default::default(),
         recheck: false,
+        jobs: 1,
     };
     let report = check(&nix, &options).unwrap();
     assert!(report.all_passed(), "{report:#?}");
@@ -5844,6 +5918,7 @@ fn a_step_says_what_the_store_gained_while_it_ran() {
         cache: no_cache(),
         interrupted: Default::default(),
         recheck: false,
+        jobs: 1,
     };
     let report = check(&nix, &options).unwrap();
     assert_eq!(states(&report), [("unit".into(), State::Succeeded)], "{report:#?}");
@@ -6010,6 +6085,7 @@ fn a_check_whose_network_is_cut_still_has_the_nix_daemon_substitute() {
         cache: no_cache(),
         interrupted: Default::default(),
         recheck: false,
+        jobs: 1,
     };
     let report = check(&nix, &options).unwrap();
     assert_eq!(states(&report), [("unit".into(), State::Succeeded)], "{report:#?}");
@@ -6078,6 +6154,7 @@ fn a_check_is_confined_to_its_folders_and_a_host_check_is_not() {
         cache: no_cache(),
         interrupted: Default::default(),
         recheck: false,
+        jobs: 1,
     };
     let report = check(&nix, &options).unwrap();
     assert_eq!(states(&report), [("unit".into(), State::Succeeded)], "{report:#?}");
@@ -6241,6 +6318,7 @@ fn a_check_reaches_no_network_unless_it_declares_one() {
         cache: no_cache(),
         interrupted: Default::default(),
         recheck: false,
+        jobs: 1,
     };
     let report = check(&nix, &options).unwrap();
     let record = &report.outcomes[0].record;
@@ -6329,6 +6407,7 @@ fn one_run_at_a_time_makes_or_reads_outputs_in_a_checkout() {
         },
         interrupted: Default::default(),
         recheck: false,
+        jobs: 1,
     };
     let flake = PathBuf::from(".").canonicalize().unwrap();
     let locks = cache.path().join("locks");
@@ -6390,6 +6469,7 @@ fn a_check_holds_the_machine_wide_locks_it_names() {
         },
         interrupted: Default::default(),
         recheck: false,
+        jobs: 1,
     };
 
     // Another check holds one of the locks for longer than this check's timeout.
@@ -6536,6 +6616,7 @@ fn an_admitted_commit_moves_the_targets_channel_forward() {
         },
         interrupted: Default::default(),
         recheck: false,
+        jobs: 1,
     };
     let gated = |commit: &str| {
         gate(
@@ -12651,6 +12732,7 @@ fn a_gate_takes_the_passes_another_machine_shared_signed() {
             },
             interrupted: Default::default(),
             recheck: false,
+            jobs: 1,
         },
     )
     .unwrap();
@@ -13623,6 +13705,7 @@ fn a_recheck_runs_a_pass_again_and_records_whether_it_held() {
                 cache: no_cache(),
                 interrupted: Default::default(),
                 recheck,
+                jobs: 1,
             },
         )
         .unwrap()
@@ -13836,6 +13919,7 @@ fn the_gate_waits_for_another_systems_passes() {
             cache: no_cache(),
             interrupted: Default::default(),
             recheck: false,
+            jobs: 1,
         },
     )
     .unwrap();
@@ -14029,6 +14113,7 @@ fn the_gate_waits_for_another_systems_passes() {
             cache: no_cache(),
             interrupted: Default::default(),
             recheck: false,
+            jobs: 1,
         },
     )
     .unwrap();
@@ -14137,6 +14222,7 @@ fn a_recheck_behind_a_run_tries_passes_in_the_time_it_is_given() {
         },
         interrupted: Default::default(),
         recheck: false,
+        jobs: 1,
     };
     // Only `first` has a pass.
     assert!(check(&nix, &options(&["first"])).unwrap().all_passed());
@@ -14251,6 +14337,7 @@ fn a_recheck_starts_what_fits_its_time_before_what_does_not() {
         },
         interrupted: Default::default(),
         recheck: false,
+        jobs: 1,
     };
     assert!(check(&nix, &options).unwrap().all_passed());
     let mut reports = vec![];
@@ -14787,6 +14874,7 @@ fn a_step_says_which_marked_data_was_in_what_its_command_left() {
             },
             interrupted: Default::default(),
             recheck: false,
+            jobs: 1,
         },
     )
     .unwrap();
@@ -14865,6 +14953,7 @@ fn a_run_says_what_the_machines_observer_saw_of_each_step() {
         cache: no_cache(),
         interrupted: Default::default(),
         recheck: false,
+        jobs: 1,
     };
     // Started as `PROGRAM --root PID --out FILE`: $2 is this process, $4 the file. It says
     // it is ready, waits for the step `unit` to start, and says that this process started
@@ -14973,6 +15062,7 @@ fn a_run_says_what_the_machines_observer_saw_of_each_step() {
     // summed. A record of the version before, which could say nothing of it, still reads.
     let again = Options {
         recheck: true,
+        jobs: 1,
         ..options(state.path())
     };
     let ran = crate::check::check_observed(&nix, &again, Some(Path::new(&observer))).unwrap();
@@ -15212,6 +15302,7 @@ fn a_check_that_reads_the_home_folder_fails_saying_it_is_hidden() {
             cache: no_cache(),
             interrupted: Default::default(),
             recheck: false,
+            jobs: 1,
         },
     )
     .unwrap();
@@ -15325,6 +15416,7 @@ fn a_check_borrows_a_service_and_it_is_given_back_whatever_happens() {
         cache: no_cache(),
         interrupted: Default::default(),
         recheck: true,
+        jobs: 1,
     };
     let ran = |spec: Spec| {
         *nix.specs.borrow_mut() = vec![spec];
@@ -15765,6 +15857,7 @@ fn a_reused_step_says_so_and_where_its_evidence_is() {
         cache: no_cache(),
         interrupted: Default::default(),
         recheck: false,
+        jobs: 1,
     };
     let ran = check(&nix, &options).unwrap();
     assert_eq!(states(&ran), [("unit".into(), State::Succeeded)]);
@@ -15902,6 +15995,7 @@ fn a_command_sends_events_on_its_channel_and_they_are_placed_in_its_output() {
             cache: no_cache(),
             interrupted: Default::default(),
             recheck: false,
+            jobs: 1,
         },
     )
     .unwrap();
@@ -16180,6 +16274,7 @@ fn a_test_that_hangs_is_named_while_it_runs_and_after() {
                 cache: no_cache(),
                 interrupted: stop,
                 recheck: true,
+                jobs: 1,
             };
             let report = check(&nix, &options).unwrap();
             (report.run.clone(), report.outcomes.into_iter().next().unwrap().record)
@@ -16322,6 +16417,7 @@ fn a_wait_ends_when_a_step_is_silent_past_what_its_runs_make_normal() {
                 cache: no_cache(),
                 interrupted: stop,
                 recheck: true,
+                jobs: 1,
             };
             let report = check(&nix, &options).unwrap();
             (report.run.clone(), report.outcomes[0].record.state)
@@ -16940,6 +17036,7 @@ fn the_records_behind_an_admitted_commit_are_read_as_one_chain() {
             cache: no_cache(),
             interrupted: Default::default(),
             recheck: false,
+            jobs: 1,
         },
     )
     .unwrap();
@@ -17573,6 +17670,7 @@ fn what_failed_last_runs_first_then_the_quickest() {
         cache: no_cache(),
         interrupted: Default::default(),
         recheck: false,
+        jobs: 1,
     };
     let names = |report: &crate::check::Report| -> Vec<String> {
         report.outcomes.iter().map(|outcome| outcome.name.clone()).collect()
@@ -17663,4 +17761,85 @@ fn the_order_keeps_what_a_check_needs_whatever_was_recorded() {
         }
         Ok(())
     });
+}
+
+/// Steps that need nothing of each other run at once, as many as the run allows; two that
+/// keep their folders in one cache slot never do, the second waiting for the first. Each
+/// step's record says what ran beside it and what it waited for.
+#[test]
+fn steps_that_need_nothing_of_each_other_run_at_once_and_a_shared_slot_one_at_a_time() {
+    let store = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    let src = store.path().join("src");
+    fs::create_dir(&src).unwrap();
+    fs::write(src.join("a.txt"), "one").unwrap();
+    let sleeps = acts(store.path(), "sleeps", &["sleep 1"]);
+    let slotted = |name: &str| Spec {
+        cache: vec!["BUILD_CACHE".into()],
+        cache_slot: Some("shared".into()),
+        ..spec(name, &sleeps, &src)
+    };
+    let nix = FakeNix::new(
+        store.path(),
+        vec![
+            spec("a_free", &sleeps, &src),
+            spec("b_free", &sleeps, &src),
+            slotted("c_slot"),
+            slotted("d_slot"),
+        ],
+    );
+    let options = Options {
+        flake: PathBuf::from("."),
+        state: state.path().into(),
+        only: vec![],
+        cache: CacheConfig {
+            root: cache.path().into(),
+            ..no_cache()
+        },
+        interrupted: Default::default(),
+        recheck: false,
+        jobs: 4,
+    };
+    let report = check(&nix, &options).unwrap();
+    assert!(report.all_passed(), "{report:#?}");
+    let record = |name: &str| &report.outcomes.iter().find(|o| o.name == name).unwrap().record;
+    let window = |name: &str| {
+        let process = &record(name).processes[0];
+        (
+            crate::sample::millis(&process.started).unwrap(),
+            crate::sample::millis(process.ended.as_deref().unwrap()).unwrap(),
+        )
+    };
+    let overlap = |a: &str, b: &str| {
+        let ((a0, a1), (b0, b1)) = (window(a), window(b));
+        a0 < b1 && b0 < a1
+    };
+    assert!(
+        overlap("a_free", "b_free"),
+        "{:?} {:?}",
+        window("a_free"),
+        window("b_free")
+    );
+    assert!(overlap("a_free", "c_slot"));
+    assert!(
+        !overlap("c_slot", "d_slot"),
+        "{:?} {:?}",
+        window("c_slot"),
+        window("d_slot")
+    );
+    let scheduled = &record("d_slot").output["scheduled"];
+    assert_eq!(
+        scheduled["waited_for"],
+        serde_json::json!([{ "for": "resource", "resource": "slot:shared", "held_by": "c_slot" }]),
+        "{scheduled}"
+    );
+    assert!(scheduled["waited_seconds"].as_f64().unwrap() >= 1.0, "{scheduled}");
+    let beside = record("b_free").output["scheduled"]["beside"].clone();
+    assert!(beside.as_array().unwrap().contains(&"a_free".into()), "{beside}");
+    assert_eq!(record("a_free").output["scheduled"]["capacity"], 4);
+    // Positions are given as steps start, each once.
+    let mut positions: Vec<u32> = report.outcomes.iter().map(|o| o.record.position).collect();
+    positions.sort();
+    assert_eq!(positions, [1, 2, 3, 4]);
 }

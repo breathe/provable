@@ -201,6 +201,8 @@ pub fn run(
                 cache: options.cache.clone(),
                 interrupted: options.interrupted.clone(),
                 recheck: true,
+                // One at a time: a recheck spends a time it is given, check by check.
+                jobs: 1,
             },
             Some(Within { until, overrun }),
         )?;

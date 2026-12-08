@@ -348,7 +348,8 @@ provable.checks.${system}.tests = {
 `provable check [--flake DIR] [--state DIR] [CHECK ...]` runs the checks each after the checks
 whose outputs it consumes, and of those that may run next, the one that failed in its newest
 run first, then the quickest by the runs recorded here, then by name (see One evidence model);
-one step each (a family: one for each item):
+as many at once as `--jobs` allows, where they need nothing of each other and hold nothing
+alone in common (see Every action a step); one step each (a family: one for each item):
 - The key binds the check's name, the system, every word of the command, the inputs' store
   path, the shell's, the variable naming its outputs, the outputs it consumes, a member's item, whether it declares a network, and the runner contract (see Which
   provable ran a check). A pass under
@@ -2734,8 +2735,8 @@ model slower. Each has a rule.
   - *The fast path* gives the verdict: predicted reuse plus the checks the change
     affects. Each result is said as it ends (built: events, `sample`). Of the checks that
     may run next, the one that failed in its newest run goes first, then the quickest by
-    whole seconds, by the runs recorded here (built). Steps still run one at a time: not
-    built, checks that need nothing of each other run at once.
+    whole seconds, by the runs recorded here (built). Steps that need nothing of each
+    other run at once (built: `--jobs`, Every action a step).
   - *The assurance path* runs behind it and is never waited for: rechecks (built:
     `--then-recheck`), and an observed recheck (not built). The process observer is not
     on it: it watches the step's own command and costs the fast path its share, which is
@@ -2834,7 +2835,16 @@ a recheck spending a fixed budget) asks for one at a time, and its records say s
 **Order**, each useful alone:
 1. The scheduler, with `check` as its first executor: checks and family members that need
    nothing of each other run at once (measured here: the two largest test members took
-   71 s one after the other, 46 s at once).
+   71 s one after the other, 46 s at once). Built: `crate::schedule` decides, from the
+   steps known, those ended and those running, what starts and why each other waits; `check`
+   runs each step on a thread of its own and keeps every record, event and pass as before,
+   in the order steps end. A check's steps are known once every check it follows has ended,
+   since a family's members are what its producer made. What a step holds alone is its
+   `exclusive` names, the services it borrows and its cache slot. A run given an observer,
+   and a recheck, run one step at a time. Each step says how it came to start
+   (`output.scheduled`). What the store gained while a step ran (`output.store`) then
+   includes what steps beside it gained, as it already included anything else on the
+   machine.
 2. Builds as steps in the same schedule, so that `admit` builds while it checks.
 3. The gate and the channel's move as steps that follow what the target requires:
    `admit` becomes "run the target's steps".

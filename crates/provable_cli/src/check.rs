@@ -68,6 +68,15 @@ pub struct Options {
     /// Run each check again though a pass is stored under its key, and record whether it
     /// ends as the pass says: see [`Recheck`].
     pub recheck: bool,
+    /// How many steps may run at once (`crate::schedule`); 1 runs them one after another.
+    pub jobs: usize,
+}
+
+/// How many steps run at once when nothing says: the machine's processors, at most four. A
+/// step's own command often uses many processors; more steps at once than that rarely ends
+/// sooner.
+pub fn default_jobs() -> usize {
+    std::thread::available_parallelism().map_or(1, |n| n.get()).min(4)
 }
 
 /// What one check came to.
@@ -719,149 +728,211 @@ fn check_begun(
     let mut now = Tally::default();
     // Whether the flake's checks run only under provable's own confinement: asked once,
     // and only where a check would run under less.
-    let confined_only = std::cell::OnceCell::new();
+    let confined_only = std::sync::OnceLock::new();
     let mut position = 0;
-    for family in &specs {
-        let mut all_passed = true;
-        let not_passed = |producer: &String| {
-            let summary = format!(
-                "{} did not start: {producer}, whose outputs it consumes, did not pass",
-                family.name
-            );
-            let details = json!({ "producer": producer });
-            (
-                State::NotStarted,
-                Refused {
-                    code: "producer_not_passed",
-                    summary,
-                    details,
-                },
-            )
-        };
-        // The outputs this check consumes, or the first producer that has none to give.
-        let consumed: Result<Vec<(String, Made)>, (State, Refused)> = family
-            .consumes
-            .iter()
-            .map(|(variable, producer)| match made.get(producer) {
-                Some(made) => Ok((variable.clone(), made.clone())),
-                None => Err(not_passed(producer)),
-            })
-            .collect();
-        // A check it needs that did not pass in this run: it does not start, pass stored or
-        // not, since what that check stands for does not hold now.
-        let consumed = match family.needs.iter().find(|need| !passed.contains(*need)) {
-            None => consumed,
-            Some(need) => {
-                let summary = format!("{} did not start: {need}, which it needs, did not pass", family.name);
-                Err((
-                    State::NotStarted,
-                    Refused {
-                        code: "needed_not_passed",
-                        summary,
-                        details: json!({ "needs": need }),
-                    },
-                ))
+    // How many steps run at once. A run its observer watches runs one at a time, since the
+    // observer says what a step's processes did by when they did it; so does a recheck,
+    // which spends a time it is given check by check.
+    let alone = observing.is_some() || until.is_some();
+    let capacity = if alone { 1 } else { options.jobs.max(1) };
+    // The steps known so far, in the order they may start: a check's steps are known once
+    // every check it follows has ended, since a family's members are what its producer made.
+    let mut queued: Vec<Queued> = vec![];
+    let mut expanded: BTreeSet<String> = BTreeSet::new();
+    // Each check whose steps have all ended, and of each check how many of its steps have
+    // ended and whether all passed.
+    let mut complete: BTreeSet<String> = BTreeSet::new();
+    let mut counted: BTreeMap<String, (usize, usize, bool)> = BTreeMap::new();
+    let mut ended_steps: BTreeSet<String> = BTreeSet::new();
+    let mut running: Vec<usize> = vec![];
+    let (sender, receiver) = std::sync::mpsc::channel::<Ran>();
+    std::thread::scope(|scope| -> Result<(), String> {
+        let mut handles = BTreeMap::new();
+        loop {
+            // Every check whose steps can be known now: each check it follows has ended.
+            while let Some(family) = specs
+                .iter()
+                .find(|family| !expanded.contains(&family.name) && before(family).all(|p| complete.contains(p)))
+            {
+                expanded.insert(family.name.clone());
+                let steps = steps_of(family, &made, &passed, &store, &declared, &chosen);
+                counted.insert(family.name.clone(), (steps.len(), 0, true));
+                if steps.is_empty() {
+                    complete.insert(family.name.clone());
+                    passed.insert(family.name.clone());
+                }
+                let rank = specs
+                    .iter()
+                    .position(|spec| spec.name == family.name)
+                    .unwrap_or(usize::MAX);
+                for (member, (spec, given)) in steps.into_iter().enumerate() {
+                    queued.push(Queued {
+                        priority: (rank, member),
+                        task: crate::schedule::Task {
+                            name: spec.name.clone(),
+                            follows: vec![],
+                            holds: holds(&spec),
+                            alone: false,
+                        },
+                        family: family.name.clone(),
+                        spec,
+                        given: Some(given),
+                        known: Instant::now(),
+                        waited: vec![],
+                    });
+                }
             }
-        };
-        // The steps the check stands for: itself, or one for each item of the outputs its
-        // family is made from. A family whose items cannot be known is one step, which says why.
-        let alone = |given: Given| vec![(family.clone(), given)];
-        let steps: Vec<(Spec, Given)> = match (family.each.values().next(), consumed) {
-            (None, consumed) => alone(consumed.map(|consumed| (consumed, None))),
-            (Some(_), Err(refused)) => alone(Err(refused)),
-            (Some(producer), Ok(consumed)) => match made.get(producer) {
-                None => alone(Err(not_passed(producer))),
-                Some(produced) => match members(&store, &declared, family, &produced.consumed) {
-                    Err(refused) => alone(Err((State::Failed, refused))),
-                    Ok(mut found) => {
-                        let absent: Vec<&String> = chosen
-                            .get(&family.name)
-                            .into_iter()
-                            .flatten()
-                            .filter(|item| !found.iter().any(|m| &&m.item.name == item))
-                            .collect();
-                        if absent.is_empty() {
-                            if let Some(chosen) = chosen.get(&family.name) {
-                                found.retain(|m| chosen.contains(&m.item.name));
-                            }
-                            found
-                                .into_iter()
-                                .map(|mut member| {
-                                    member.step = Some(produced.step.clone());
-                                    (member_spec(family, &member), Ok((consumed.clone(), Some(member))))
-                                })
-                                .collect()
-                        } else {
-                            let items: Vec<&String> = found.iter().map(|m| &m.item.name).collect();
-                            let summary = format!(
-                                "{} has no item {absent:?}: the outputs of {producer} hold {items:?}",
-                                family.name
-                            );
-                            let details =
-                                json!({ "absent": absent, "items": items, "outputs": produced.consumed.path });
-                            alone(Err((
-                                State::Failed,
-                                Refused {
-                                    code: "no_such_item",
-                                    summary,
-                                    details,
-                                },
-                            )))
-                        }
+            let tasks: Vec<crate::schedule::Task> = queued.iter().map(|queued| queued.task.clone()).collect();
+            // The scheduler takes steps in priority order: the order the checks run in, and a
+            // family's members in theirs, whenever each became known.
+            let mut ranked: Vec<usize> = (0..queued.len()).collect();
+            ranked.sort_by_key(|index| queued[*index].priority);
+            let in_rank: Vec<crate::schedule::Task> = ranked.iter().map(|index| tasks[*index].clone()).collect();
+            let running_ranked: Vec<usize> = running
+                .iter()
+                .filter_map(|index| ranked.iter().position(|ranked| ranked == index))
+                .collect();
+            let (start, waits) = crate::schedule::next(&in_rank, &ended_steps, &running_ranked, capacity);
+            let start: Vec<usize> = start.into_iter().map(|at| ranked[at]).collect();
+            let waits = waits.into_iter().map(|(at, wait)| (ranked[at], wait));
+            for (index, wait) in waits {
+                if !queued[index].waited.contains(&wait) {
+                    queued[index].waited.push(wait);
+                }
+            }
+            for index in start {
+                running.push(index);
+                let queued = &mut queued[index];
+                let spec = queued.spec.clone();
+                let given = queued.given.take().expect("a step starts once");
+                let family_name = queued.family.clone();
+                position += 1;
+                let record_name = Name::new(format!("runs/{run}/steps/{position:02}_{}.json", spec.name))
+                    .map_err(|e| format!("check {:?}: {e}", spec.name))?;
+                // The scratch folder an earlier failure of this check kept is of no use once
+                // the check is looked at again; and one whose check has not run for its time
+                // to live goes too. So a check keeps at most one, its latest failure's.
+                let kept = scratch::kept(&options.cache.root, &flake_dir, &spec.name);
+                let mut scratched = serde_json::Map::new();
+                if !options.interrupted.load(Ordering::SeqCst) {
+                    match scratch::forget(&kept) {
+                        Ok(None) => {}
+                        Ok(Some(removed)) => drop(scratched.insert("removed".into(), removed.into())),
+                        Err(error) => drop(scratched.insert("remove_error".into(), error.to_string().into())),
                     }
-                },
-            },
-        };
-        for (spec, given) in steps {
-            let spec = &spec;
-            let started = Instant::now();
-            position += 1;
-            let record_name = Name::new(format!("runs/{run}/steps/{position:02}_{}.json", spec.name))
-                .map_err(|e| format!("check {:?}: {e}", spec.name))?;
-            let mut phases = Phases::default();
-            // The scratch folder an earlier failure of this check kept is of no use once the
-            // check is looked at again; and one whose check has not run for its time to
-            // live goes too. So a check keeps at most one, its latest failure's.
-            let kept = scratch::kept(&options.cache.root, &flake_dir, &spec.name);
-            let mut scratched = serde_json::Map::new();
-            if !options.interrupted.load(Ordering::SeqCst) {
-                match scratch::forget(&kept) {
-                    Ok(None) => {}
-                    Ok(Some(removed)) => drop(scratched.insert("removed".into(), removed.into())),
-                    Err(error) => drop(scratched.insert("remove_error".into(), error.to_string().into())),
+                    match scratch::expire(&options.cache.root, SystemTime::now()) {
+                        Ok(expired) if expired.is_empty() => {}
+                        Ok(expired) => drop(scratched.insert("expired".into(), json!(expired))),
+                        Err(error) => drop(scratched.insert("expire_error".into(), error.to_string().into())),
+                    }
                 }
-                match scratch::expire(&options.cache.root, SystemTime::now()) {
-                    Ok(expired) if expired.is_empty() => {}
-                    Ok(expired) => drop(scratched.insert("expired".into(), json!(expired))),
-                    Err(error) => drop(scratched.insert("expire_error".into(), error.to_string().into())),
-                }
-            }
-            let mut record = one(
-                nix,
-                &store,
-                &options.cache,
-                &options.interrupted,
+                let scheduled = json!({
+                    "waited_seconds": queued.known.elapsed().as_secs_f64(),
+                    "waited_for": queued.waited,
+                    "beside": running_names(&tasks, &running, index),
+                    "capacity": capacity,
+                });
                 // Asked of the checks named, when any is: one that runs only to give a named
                 // check its outputs is not tried again for that.
-                options.recheck
-                    && (options.only.is_empty() || asked.contains(&family.name) || chosen.contains_key(&family.name)),
-                until,
-                &confined_only,
-                &flake_dir,
-                &check_root(&options.cache.root, &flake_dir, &family.name),
-                &outputs_root(&options.cache.root, &flake_dir, &spec.name),
-                demanded.contains(&spec.name),
-                &run,
-                &run_dir,
-                &system,
-                source.as_ref(),
-                &provable,
-                position,
-                spec,
-                given,
-                &record_name,
-                &mut phases,
-            );
+                let recheck = options.recheck
+                    && (options.only.is_empty() || asked.contains(&family_name) || chosen.contains_key(&family_name));
+                let demanded = demanded.contains(&spec.name);
+                let sender = sender.clone();
+                let (store, confined_only, flake_dir, run, run_dir, system, source, provable) = (
+                    &store,
+                    &confined_only,
+                    &flake_dir,
+                    &run,
+                    &run_dir,
+                    &system,
+                    &source,
+                    &provable,
+                );
+                let handle = scope.spawn(move || {
+                    let started = Instant::now();
+                    let mut phases = Phases::default();
+                    let record = one(
+                        nix,
+                        store,
+                        &options.cache,
+                        &options.interrupted,
+                        recheck,
+                        until,
+                        confined_only,
+                        flake_dir,
+                        &check_root(&options.cache.root, flake_dir, &family_name),
+                        &outputs_root(&options.cache.root, flake_dir, &spec.name),
+                        demanded,
+                        run,
+                        run_dir,
+                        system,
+                        source.as_ref(),
+                        provable,
+                        position,
+                        &spec,
+                        given,
+                        &record_name,
+                        &mut phases,
+                    );
+                    // A step that ended is always said, so the run does not wait for it.
+                    let _ = sender.send(Ran {
+                        index,
+                        record,
+                        record_name,
+                        phases,
+                        scratched,
+                        scheduled,
+                        kept,
+                        started,
+                    });
+                });
+                handles.insert(index, handle);
+            }
+            if running.is_empty() {
+                // Nothing runs and nothing could start: every step has ended.
+                break;
+            }
+            // The next step to end. A step's thread that ended without saying so panicked:
+            // its panic is the run's, rather than a wait that never ends.
+            let ran = loop {
+                match receiver.recv_timeout(Duration::from_millis(200)) {
+                    Ok(ran) => break ran,
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                        let finished: Vec<usize> = handles
+                            .iter()
+                            .filter(|(_, handle)| handle.is_finished())
+                            .map(|(index, _)| *index)
+                            .collect();
+                        // One that ended and said so is joined here and read from the
+                        // channel next.
+                        for index in finished {
+                            if let Some(handle) = handles.remove(&index)
+                                && let Err(panic) = handle.join()
+                            {
+                                std::panic::resume_unwind(panic);
+                            }
+                        }
+                    }
+                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                        return Err("the run's steps stopped saying what became of them".into());
+                    }
+                }
+            };
+            handles.remove(&ran.index);
+            let Ran {
+                index,
+                mut record,
+                record_name,
+                phases,
+                mut scratched,
+                scheduled,
+                kept,
+                started,
+            } = ran;
+            running.retain(|running| *running != index);
+            let spec = queued[index].spec.clone();
+            let family_name = queued[index].family.clone();
+            ended_steps.insert(spec.name.clone());
             // What the machine's observer saw of the step's command, when the run has one:
             // the files its processes opened outside the step's own folders and the store.
             // A step whose command did not run was not there to observe.
@@ -895,7 +966,6 @@ fn check_begun(
                 record.output.insert("recheck_error".into(), error.into());
             }
             returned(&mut record);
-            all_passed &= record.state.is_success();
             if record.state.is_success()
                 && let Some(outputs) = record.output.get("outputs")
                 && let (Some(path), Some(manifest)) = (outputs["path"].as_str(), outputs["manifest"].as_str())
@@ -929,6 +999,8 @@ fn check_begun(
             record
                 .output
                 .insert("phases".into(), serde_json::to_value(&phases).expect("plain data"));
+            // What it waited for before it started, and what ran beside it.
+            record.output.insert("scheduled".into(), scheduled);
             // Once for the run, before any step; each step names it so a record read alone shows it.
             record.output.insert("evaluation_seconds".into(), evaluated.into());
             // How long the run waited for another run in this checkout, when it did.
@@ -957,6 +1029,15 @@ fn check_begun(
             store
                 .create(&record_name, &bytes)
                 .map_err(|e| format!("check {}: {e}", spec.name))?;
+            let (total, ended, all_passed) = counted.get_mut(&family_name).expect("a known check");
+            *ended += 1;
+            *all_passed &= record.state.is_success();
+            if *ended == *total {
+                complete.insert(family_name.clone());
+                if *all_passed {
+                    passed.insert(family_name.clone());
+                }
+            }
             outcomes.push(Outcome {
                 name: spec.name.clone(),
                 record,
@@ -964,10 +1045,8 @@ fn check_begun(
                 seconds: started.elapsed().as_secs_f64(),
             });
         }
-        if all_passed {
-            passed.insert(family.name.clone());
-        }
-    }
+        Ok(())
+    })?;
     // The observer's lease ends with the run: it stops watching and says its last.
     if let Some(Ok(observer)) = observing
         && !observer.end()
@@ -993,7 +1072,7 @@ fn one(
     interrupted: &AtomicBool,
     recheck: bool,
     until: Option<Within>,
-    confined_only: &std::cell::OnceCell<bool>,
+    confined_only: &std::sync::OnceLock<bool>,
     flake: &Path,
     root: &Path,
     outputs_root: &Path,
@@ -2692,6 +2771,152 @@ struct Made {
 /// What a step is given: the outputs it consumes, by variable, and for a member of a family
 /// its item; or why it cannot run, and the state that leaves it in.
 type Given = Result<(Vec<(String, Made)>, Option<Member>), (State, Refused)>;
+
+/// A step known to the run, started or not.
+struct Queued {
+    /// Its place among the steps: its check's in the run's order, then its own in the check.
+    priority: (usize, usize),
+    task: crate::schedule::Task,
+    /// The check it is a step of.
+    family: String,
+    spec: Spec,
+    /// Taken when it starts.
+    given: Option<Given>,
+    /// When it became known, and every reason it was given to wait since.
+    known: Instant,
+    waited: Vec<crate::schedule::Wait>,
+}
+
+/// A step that ended, as its thread hands it back.
+struct Ran {
+    index: usize,
+    record: StepRecord,
+    record_name: Name,
+    phases: Phases,
+    scratched: serde_json::Map<String, serde_json::Value>,
+    scheduled: serde_json::Value,
+    kept: PathBuf,
+    started: Instant,
+}
+
+/// What a step holds alone while it runs: each machine-wide lock it names, each service it
+/// borrows, and its cache slot, which checks that keep folders share by name.
+fn holds(spec: &Spec) -> Vec<String> {
+    let mut held: Vec<String> = spec.exclusive.iter().map(|name| format!("exclusive:{name}")).collect();
+    held.extend(spec.borrows.keys().map(|name| format!("service:{name}")));
+    if !spec.cache.is_empty() {
+        held.push(format!("slot:{}", spec.cache_slot.as_deref().unwrap_or(&spec.name)));
+    }
+    held
+}
+
+/// The names of the steps running beside the one at `index`.
+fn running_names(tasks: &[crate::schedule::Task], running: &[usize], index: usize) -> Vec<String> {
+    running
+        .iter()
+        .filter(|other| **other != index)
+        .map(|other| tasks[*other].name.clone())
+        .collect()
+}
+
+/// The steps `family` stands for, once every check it follows has ended: itself, or one for
+/// each item of the outputs its family is made from. A check that cannot start is one step
+/// that says why; so is a family whose items cannot be known.
+fn steps_of(
+    family: &Spec,
+    made: &BTreeMap<String, Made>,
+    passed: &BTreeSet<String>,
+    store: &dyn Store,
+    declared: &[Spec],
+    chosen: &BTreeMap<String, Vec<String>>,
+) -> Vec<(Spec, Given)> {
+    let not_passed = |producer: &String| {
+        let summary = format!(
+            "{} did not start: {producer}, whose outputs it consumes, did not pass",
+            family.name
+        );
+        let details = json!({ "producer": producer });
+        (
+            State::NotStarted,
+            Refused {
+                code: "producer_not_passed",
+                summary,
+                details,
+            },
+        )
+    };
+    // The outputs this check consumes, or the first producer that has none to give.
+    let consumed: Result<Vec<(String, Made)>, (State, Refused)> = family
+        .consumes
+        .iter()
+        .map(|(variable, producer)| match made.get(producer) {
+            Some(made) => Ok((variable.clone(), made.clone())),
+            None => Err(not_passed(producer)),
+        })
+        .collect();
+    // A check it needs that did not pass in this run: it does not start, pass stored or
+    // not, since what that check stands for does not hold now.
+    let consumed = match family.needs.iter().find(|need| !passed.contains(*need)) {
+        None => consumed,
+        Some(need) => {
+            let summary = format!("{} did not start: {need}, which it needs, did not pass", family.name);
+            Err((
+                State::NotStarted,
+                Refused {
+                    code: "needed_not_passed",
+                    summary,
+                    details: json!({ "needs": need }),
+                },
+            ))
+        }
+    };
+    let alone = |given: Given| vec![(family.clone(), given)];
+    match (family.each.values().next(), consumed) {
+        (None, consumed) => alone(consumed.map(|consumed| (consumed, None))),
+        (Some(_), Err(refused)) => alone(Err(refused)),
+        (Some(producer), Ok(consumed)) => match made.get(producer) {
+            None => alone(Err(not_passed(producer))),
+            Some(produced) => match members(store, declared, family, &produced.consumed) {
+                Err(refused) => alone(Err((State::Failed, refused))),
+                Ok(mut found) => {
+                    let absent: Vec<&String> = chosen
+                        .get(&family.name)
+                        .into_iter()
+                        .flatten()
+                        .filter(|item| !found.iter().any(|m| &&m.item.name == item))
+                        .collect();
+                    if absent.is_empty() {
+                        if let Some(chosen) = chosen.get(&family.name) {
+                            found.retain(|m| chosen.contains(&m.item.name));
+                        }
+                        found
+                            .into_iter()
+                            .map(|mut member| {
+                                member.step = Some(produced.step.clone());
+                                (member_spec(family, &member), Ok((consumed.clone(), Some(member))))
+                            })
+                            .collect()
+                    } else {
+                        let items: Vec<&String> = found.iter().map(|m| &m.item.name).collect();
+                        let summary = format!(
+                            "{} has no item {absent:?}: the outputs of {producer} hold {items:?}",
+                            family.name
+                        );
+                        let details = json!({ "absent": absent, "items": items, "outputs": produced.consumed.path });
+                        alone(Err((
+                            State::Failed,
+                            Refused {
+                                code: "no_such_item",
+                                summary,
+                                details,
+                            },
+                        )))
+                    }
+                }
+            },
+        },
+    }
+}
 
 /// One member of a family: an item of a producer's outputs, and where it is.
 #[derive(Debug, Clone)]
