@@ -277,6 +277,27 @@ channel by hand first.
 A target that says where an admitted commit lands (`land`) has the commit pushed to that
 branch once its channel names it, never forced, and the gate prints a `landed:` line.
 
+An admitted commit whose message claims something (trailers in its last paragraph:
+`Change:` and `Test:`, Take) has each claim judged from records, nothing run, and the
+judgement written beside the admission (`claims/<commit>/<run>.json`, Files); the gate
+prints a `claims:` line for each, `<kind>: <borne out|not borne out|unobserved>: <why>`.
+What is read: the passes the admission stands on, each naming the run that made it, whose
+events say how each test ended; and the same of the parent's newest admission here, when
+the parent was admitted. A named test is a test whose name is it or ends with `::` and
+it.
+- `fix`: its named tests passed (green), and failed on the parent (red). A test new with the
+  fix, or one the fix may have changed, has not run as the commit has it against the
+  parent's code, so its red is unobserved; a named test that did not run is not borne out.
+- `feature`: its named tests passed, and one of them was not seen passing on the parent.
+- `refactor`: every check the parent met was met, and every test the parent's passes saw
+  ended the same.
+- `dependency`: what changed from the parent is lock files (`*.lock`), and lines of other
+  files that differ only in the 40-digit commit they name (a manifest's pinned revision).
+- `performance` and `declaration`: not judged yet.
+
+Tests seen only on another machine (passes it shared) leave what needs them unobserved.
+Nothing is refused for a claim: a verdict is said and recorded.
+
 Exit status: 0 admitted, 1 refused or the channel could not be published or the commit
 not landed, 2 when the commit
 could not be judged (not a Git repository, an unknown target, an evaluation error).
@@ -1109,6 +1130,7 @@ not starting with `.`:
 | `<state>/runs/<run>/events/<check>.jsonl` | `check` | The step's events, one JSON object to a line, added to and never rewritten, written only by provable: `at`, when the event happened; `log_bytes`, how many bytes the step's log held then, which is the event's place in the command's output; `by`, `provable` or `command`; and `event`, an object with a `kind`, or `unreadable`, what a command sent that is no event, with why. A command's event is placed by the sender's own word for when and where, when that can be so (a time not after now, a place not past the log's end), and otherwise where provable found it. `sample` reads it. |
 | `<state>/runs/<run>/steps/NN_<entry>.json` | `build` | One step record per build entry (`provable.step.v1`, kind `build`, keyed by its derivation). When it builds, `output.built` lists each derivation Nix built and the machine that built it (`null`: this one), and `output.substituted` each path fetched instead and from where, read from Nix's machine-readable log; `processes` holds the one `nix build`, and `output.quiet_seconds` the longest it went without adding to the log. A build's run has `run.json` too (its `command` `build`, its `checks` the entries' names), and each entry is read by `provable sample ENTRY` as a check's step is: `logs/<entry>.log` holds what the builders printed and what Nix said of the build, as it was said (none for an entry the cache held), and `events/<entry>.jsonl` the step's `started` and `ended`, `{"kind": "reused", "check", "from"}` for an entry the binary cache held, signed, and `{"kind": "build", "entry", "phase", …}` as each part is done: `cache_asked` (`binary_cache`, and how many outputs are `missing`), `building` (`drv`, `machine`) for each derivation Nix starts, `fetching` (`path`, `from`) for each path it fetches instead, `built` and `pushed` (`ok`, `seconds`). |
 | `<state>/admissions/<target>/<commit>/<run>.json` | `gate` | The gate's answer (`provable.admission.v6`): the commit, the reference evaluated, whether it was admitted, and each requirement (a `check`, a `build`, a `channel` offer, or a `lock` that must contradict none already written) with its evidence or why it is not met. A check met by a pass names it: `pass`, the key the pass is under; `signed_by`, the pinned key that signed it when it was taken from another machine; `host`, when it is a host check. `require_confined` says the target takes only passes made under provable's own confinement, and `channel_keys` lists the keys the target pins for its channel, when it has one; `shared`, for a target that pins keys for shared passes, says where those were looked for (`url`, the binary cache) the keys one had to be signed by (`keys`), and the authority the cache was read as, by name, when it asks for one (`read_authority`). `admitted` is true exactly when every requirement is met. One per judgement, never overwritten. `evidence` reads it. |
+| `<state>/claims/<commit>/<run>.json` | `gate` | What an admitted commit claims and whether its records bear it out (`provable.claims.v1`), when it claims anything: `target`, `commit`, `parent`, `claims` (as read from its trailers), the `admission` and `parent_admission` records read, and `verdicts`, one per kind claimed: `kind`, `bearing` (`borne_out`, `not_borne_out`, `unobserved`), `said`, and `tests`, each named test's `at_commit` and `at_parent` outcome. Create-only, one per admission (`provable gate`). |
 | `provable/machine.json` in the user's configuration folder (`XDG_CONFIG_HOME`, else `~/.config`) | read by `build`, `gate`, `admit`, `deploy` | What a machine knows of itself, for when no variable says (`provable.machine.v1`): `binary_cache`, as `PROVABLE_BINARY_CACHE` holds it; `authorities`, as `PROVABLE_AUTHORITIES` does (the routes, or the file they are in); `hints`, a list of `host:port`. Each is optional. A variable that is set and not empty is taken over the file's word. provable does not write it: a machine's configuration does. |
 | `provable/passes/<key>.json` in the binary cache's folder or object store | `gate` | A pass as it is shared between machines (`provable.shared_pass.v1`), when the target names `passKeys`: the key, the pass record byte for byte as the machine that made it keeps it (`record`), and that machine's signature (`algorithm`: `mldsa65`, `public`, `signature`, in base64), which is the ML-DSA-65 signature of three lines: `provable-pass-v1`, the key, and the SHA-256 of the record. Written once, by a gate with `passAuthority`; one that is there is left as it is. |
 | `provable/rechecks/<key>/<run>.json` in the binary cache's folder or object store | `gate` | One run of a pass again as the machine that ran it saw it end (`provable.shared_recheck.v1`): the pass's `key`, the `run`, the recheck record byte for byte (`record`), and that machine's signature (`algorithm`, `public`, `signature`), the ML-DSA-65 signature of four lines: `provable-recheck-v1`, the key, the run, and the SHA-256 of the record. A gate with `passAuthority` shares each run of its own passes that it has not shared; `provable evidence --shared` lists and reads them. |

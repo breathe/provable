@@ -156,6 +156,10 @@ pub struct GateReport {
     /// What landing the commit did, when the target says where an admitted commit lands and
     /// its channel, if it has one, was published: the ref it was pushed to, or why not.
     pub landed: Option<Result<String, String>>,
+    /// What an admitted commit claims and whether its records bear it out
+    /// (`claims/<commit>/<run>.json`), or why it could not be judged; none when it was not
+    /// admitted or claims nothing.
+    pub claims: Option<Result<crate::claims::Judgement, String>>,
 }
 
 /// A wait for the builds of a system this machine is not.
@@ -1043,6 +1047,20 @@ pub fn gate(nix: &dyn Nix, options: &GateOptions) -> Result<GateReport, String> 
     };
     let record = Name::new(format!("admissions/{}/{commit}/{run}.json", options.target)).map_err(|e| e.to_string())?;
     provable_records::create(&store, &record, &admission).map_err(|e| format!("{record}: {e}"))?;
+    // What an admitted commit claims, judged from the passes it and its parent stand on,
+    // and recorded beside the admission when it claims anything.
+    let claims = admitted
+        .then(|| {
+            crate::claims::judge(&state, &options.flake, &options.target, &commit).and_then(|judgement| {
+                if judgement.verdicts.is_empty() {
+                    return Ok(None);
+                }
+                let name = Name::new(format!("claims/{commit}/{run}.json")).map_err(|e| e.to_string())?;
+                provable_records::create(&store, &name, &judgement).map_err(|e| format!("{name}: {e}"))?;
+                Ok(Some(judgement))
+            })
+        })
+        .and_then(|judged| judged.transpose());
     // An admitted commit moves the target's channel, forward only.
     let channel = (admitted && !target.channel.is_empty() && options.publish).then(|| {
         let message = format!("{} at {commit}\n\nAdmitted by {record}.", options.target);
@@ -1156,6 +1174,7 @@ pub fn gate(nix: &dyn Nix, options: &GateOptions) -> Result<GateReport, String> 
         _ => None,
     };
     Ok(GateReport {
+        claims,
         answered,
         recheck_after: target.recheck_after,
         landed,

@@ -19095,3 +19095,161 @@ fn status_says_a_target_runs_once_its_deployment_has_put_it_in_place() {
         "{target:?}"
     );
 }
+
+/// What a commit claims is judged from the passes its admission and its parent's stand
+/// on: the runs that made them say each test's end. Git is real; the records are as the
+/// gate and a check write them, scripted, since what is judged is only their reading.
+#[test]
+fn an_admitted_commits_claims_are_judged_from_its_and_its_parents_passes() {
+    use crate::claims::{Bearing, judge};
+    let repo = tempfile::tempdir().unwrap();
+    let state = repo.path().join(".provable");
+    let git = |args: &[&str]| {
+        let mut with = vec!["-c", "user.name=test", "-c", "user.email=test@example.invalid"];
+        with.extend(args);
+        run_in(repo.path(), "git", &with).trim().to_owned()
+    };
+    git(&["init", "-q", "-b", "main"]);
+    fs::write(repo.path().join(".gitignore"), ".provable\n").unwrap();
+    let pin = |rev: char| {
+        format!(
+            "[dependencies]\ntool = {{ git = \"x\", rev = \"{}\" }}\n",
+            rev.to_string().repeat(40)
+        )
+    };
+    // A commit with these files and this message, admitted with passes whose runs saw
+    // these tests end so (`None`: not admitted here).
+    let mut n = 0;
+    let mut commit = |files: &[(&str, &str)], message: &str, tests: Option<&[(&str, &str)]>| {
+        for (file, content) in files {
+            fs::write(repo.path().join(file), content).unwrap();
+        }
+        git(&["add", "-A"]);
+        git(&["commit", "-q", "--allow-empty", "-m", message]);
+        let id = git(&["rev-parse", "HEAD"]);
+        if let Some(tests) = tests {
+            n += 1;
+            let (run, key) = (format!("run{n}"), format!("{n:064}"));
+            let events = state.join("runs").join(&run).join("events");
+            fs::create_dir_all(&events).unwrap();
+            let lines: Vec<String> = tests
+                .iter()
+                .map(|(name, outcome)| {
+                    format!(r#"{{"event":{{"kind":"test","name":"app::tests::{name}","outcome":"{outcome}"}}}}"#)
+                })
+                .collect();
+            fs::write(events.join("tests.jsonl"), lines.join("\n")).unwrap();
+            fs::create_dir_all(state.join("verdicts")).unwrap();
+            fs::write(
+                state.join("verdicts").join(format!("{key}.json")),
+                format!(r#"{{"run":"{run}"}}"#),
+            )
+            .unwrap();
+            let admitted = state.join("admissions/main").join(&id);
+            fs::create_dir_all(&admitted).unwrap();
+            fs::write(
+                admitted.join(format!("{run}.json")),
+                format!(
+                    r#"{{"admitted":true,"requirements":[{{"kind":"check","met":true,"system":"s","name":"tests","pass":"{key}"}}]}}"#
+                ),
+            )
+            .unwrap();
+        }
+        id
+    };
+    let said = |commit: &str| -> Vec<(String, Bearing, String)> {
+        judge(&state, repo.path(), "main", commit)
+            .unwrap()
+            .verdicts
+            .into_iter()
+            .map(|v| (v.kind, v.bearing, v.said))
+            .collect()
+    };
+    let old = [("old", "passed")];
+    let both = [("old", "passed"), ("added", "passed")];
+    commit(
+        &[("Cargo.toml", &pin('a')), ("flake.lock", "1"), ("app.rs", "1")],
+        "Start",
+        Some(&old),
+    );
+
+    // A feature whose test is new and passes.
+    let feature = commit(&[("app.rs", "2")], "Add\n\nChange: feature\nTest: added", Some(&both));
+    assert_eq!(
+        said(&feature),
+        [("feature".into(), Bearing::BorneOut, "added new and passing".into())]
+    );
+    // A refactor after which every test of the parent's ended the same.
+    let refactor = commit(&[("app.rs", "3")], "Tidy\n\nChange: refactor", Some(&both));
+    let judged = said(&refactor);
+    assert_eq!(
+        (judged[0].1, judged[0].2.as_str()),
+        (
+            Bearing::BorneOut,
+            "the 1 checks and 2 tests of the parent ended the same here"
+        )
+    );
+    // One that lost a test is not.
+    let lost = commit(&[("app.rs", "4")], "Tidy more\n\nChange: refactor", Some(&old));
+    let judged = said(&lost);
+    assert_eq!(judged[0].1, Bearing::NotBorneOut, "{judged:?}");
+    assert!(judged[0].2.ends_with("the first app::tests::added"), "{judged:?}");
+
+    // A fix whose test is new: green is seen, red is not, since that needs the test run
+    // against the parent's code.
+    let fixed = [("old", "passed"), ("guards", "passed")];
+    let fix = commit(
+        &[("app.rs", "5")],
+        "Guard\n\nChange: fix\nRule: r\nTest: guards",
+        Some(&fixed),
+    );
+    let judged = said(&fix);
+    assert_eq!(judged[0].1, Bearing::Unobserved, "{judged:?}");
+    assert!(
+        judged[0]
+            .2
+            .starts_with("green: guards passed; red: not observed, the test is new"),
+        "{judged:?}"
+    );
+    // A fix whose named test did not run at the commit is not borne out.
+    let unrun = commit(
+        &[("app.rs", "6")],
+        "Guard again\n\nChange: fix\nTest: missing",
+        Some(&fixed),
+    );
+    assert_eq!(said(&unrun)[0].1, Bearing::NotBorneOut);
+    // A fix whose parent the parent's passes saw fail: red, then green.
+    let failing = [("old", "failed")];
+    commit(&[("app.rs", "7")], "Break", Some(&failing));
+    let mended = commit(&[("app.rs", "8")], "Mend\n\nChange: fix\nTest: old", Some(&old));
+    assert_eq!(said(&mended)[0].1, Bearing::BorneOut);
+
+    // A dependency that moves the lock and the commit a manifest pins, and one that also
+    // changes the tree's own code.
+    let take = commit(
+        &[("Cargo.toml", &pin('b')), ("flake.lock", "2")],
+        "Take\n\nChange: dependency",
+        Some(&old),
+    );
+    assert_eq!(
+        said(&take),
+        [(
+            "dependency".into(),
+            Bearing::BorneOut,
+            "only flake.lock changed, and the commits Cargo.toml pins".into()
+        )]
+    );
+    let sneaked = commit(
+        &[("flake.lock", "3"), ("app.rs", "9")],
+        "Take\n\nChange: dependency",
+        Some(&old),
+    );
+    assert_eq!(said(&sneaked)[0].2, "files other than locks changed: app.rs");
+
+    // A parent not admitted here: what needs it is unobserved; a commit not admitted is not judged.
+    commit(&[("app.rs", "10")], "Unadmitted", None);
+    let orphan = commit(&[("app.rs", "11")], "Tidy\n\nChange: refactor", Some(&old));
+    assert_eq!(said(&orphan)[0].1, Bearing::Unobserved);
+    let unadmitted = commit(&[("app.rs", "12")], "Tidy\n\nChange: refactor", None);
+    assert!(judge(&state, repo.path(), "main", &unadmitted).is_err());
+}

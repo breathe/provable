@@ -1947,6 +1947,16 @@ fn say_gated(report: &provable_cli::gate::GateReport, state: &std::path::Path) -
     for next in report.trust.iter().filter(|_| !brief()) {
         println!("trust: {next}");
     }
+    // What the commit claims, and what its records and its parent's say of each claim.
+    match &report.claims {
+        None => {}
+        Some(Ok(judgement)) => {
+            for verdict in &judgement.verdicts {
+                println!("claims: {}", verdict.line());
+            }
+        }
+        Some(Err(why)) => println!("claims: not judged: {why}"),
+    }
     // Where the admitted commit landed, when the target says where one does.
     let landed = match &report.landed {
         None => true,

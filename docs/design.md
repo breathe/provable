@@ -3072,7 +3072,18 @@ first check that ended differently.
 **Order**, each useful alone:
 1. Read the trailers into a claim and record the verdict of `fix` (red, then green) and
    `refactor` (nothing changed) for a commit `check` ran, with the parent's passes. Built:
-   reading them (`crate::claims`). Not built: the verdicts.
+   reading them (`crate::claims`), and the gate's verdict on an admitted commit's `fix`,
+   `feature`, `refactor` and `dependency` claims, from the passes its admission and its
+   parent's stand on (each pass names its run, whose events say each test's end),
+   recorded beside the admission and said. It is made at the gate, not at `check`: a check
+   runs before its commit exists, and only the admission ties passes to a commit. Not
+   built: red. A fix's test is usually new with it, or changed by it, so the parent's
+   passes never ran it; red needs that test run as the commit has it against the
+   parent's code, which nothing does yet, and until then a fix's verdict says green and
+   leaves red unobserved. Measured on this repository's history: of 8 recent commits,
+   features with new tests were borne out, and every fix was green with red unobserved.
+   A take's `dependency` claim had to allow a manifest's pinned commit moving with the
+   lock, which the first rule (locks only) called a change of the tree's own.
 2. Takes as points: a take's record names the span it brings and the claims in it, and a
    consumer's run after a take says them beside any check that ended differently. Built:
    the take's record holds the span (`span`, the newest 100 commits and a count of the

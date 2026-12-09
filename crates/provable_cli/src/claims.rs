@@ -211,6 +211,472 @@ pub fn span(repository: &Path, from: &str, to: &str) -> Result<Span, String> {
     })
 }
 
+/// The schema of a judgement of a commit's claims.
+pub const JUDGEMENT_SCHEMA: &str = "provable.claims.v1";
+
+/// What the records say of each claim of an admitted commit: written beside its admission
+/// (`claims/<commit>/<run>.json`) by the gate that admitted it. Like the gate's, it is a
+/// judgement over records, made again the same from them; nothing is run for it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Judgement {
+    pub target: String,
+    pub commit: String,
+    /// Its first parent, which the claims are judged against; none for a first commit.
+    pub parent: Option<String>,
+    pub claims: Claims,
+    /// The admissions whose passes were read: the commit's, and its parent's when the
+    /// parent was admitted here.
+    pub admission: String,
+    pub parent_admission: Option<String>,
+    pub verdicts: Vec<Verdict>,
+}
+
+impl provable_records::Schema for Judgement {
+    const SCHEMA: &'static str = JUDGEMENT_SCHEMA;
+}
+
+/// Whether what was observed bears a claim out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Bearing {
+    /// Observed, as the claim said.
+    BorneOut,
+    /// Observed, and not as the claim said: recorded and said, failing nothing.
+    NotBorneOut,
+    /// What would test it was not observed: said, with what is missing.
+    Unobserved,
+}
+
+/// The verdict on one kind a commit claims.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Verdict {
+    pub kind: String,
+    pub bearing: Bearing,
+    /// Why, in a line.
+    pub said: String,
+    /// Each test the claim names, as the commit's and its parent's passes saw it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tests: Vec<TestSeen>,
+}
+
+/// A named test's outcome at the commit and at its parent: `passed`, or what it was
+/// instead; none where no pass read saw it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TestSeen {
+    pub test: String,
+    pub at_commit: Option<String>,
+    pub at_parent: Option<String>,
+}
+
+/// The tests an admission's passes saw, from the events of the runs that made the passes.
+#[derive(Debug, Default)]
+struct Seen {
+    /// Each test by its full name, and its outcome (a test seen twice keeps one not passed).
+    tests: std::collections::BTreeMap<String, String>,
+    /// The checks it met, as `<system>/<check>`.
+    checks: std::collections::BTreeSet<String>,
+    /// Whether every pass's events were here to read: a pass shared by another machine
+    /// has its events there.
+    complete: bool,
+}
+
+impl Seen {
+    /// A named test's outcome: the test whose name is it or ends with it (`…::name`).
+    fn outcome(&self, test: &str) -> Option<String> {
+        let found: Vec<&String> = self
+            .tests
+            .iter()
+            .filter(|(name, _)| {
+                *name == test || name.ends_with(&format!("::{test}")) || name.ends_with(&format!("${test}"))
+            })
+            .map(|(_, outcome)| outcome)
+            .collect();
+        match found.iter().find(|outcome| outcome.as_str() != "passed") {
+            Some(outcome) => Some((*outcome).clone()),
+            None => found.first().map(|outcome| (*outcome).clone()),
+        }
+    }
+}
+
+/// The newest admission here that admitted `commit` for `target`: its record name and
+/// content.
+fn admission(state: &Path, target: &str, commit: &str) -> Option<(String, serde_json::Value)> {
+    let folder = state.join("admissions").join(target).join(commit);
+    let mut files: Vec<_> = std::fs::read_dir(&folder).ok()?.flatten().map(|f| f.path()).collect();
+    files.sort();
+    files.iter().rev().find_map(|file| {
+        let record: serde_json::Value = serde_json::from_slice(&std::fs::read(file).ok()?).ok()?;
+        (record["admitted"] == true).then(|| {
+            let name = file.strip_prefix(state).unwrap_or(file).display().to_string();
+            (name, record)
+        })
+    })
+}
+
+/// What the passes an admission stands on saw: for each check it met, the pass's record
+/// (`verdicts/<key>.json`) names the run that made it, whose events say each test's end.
+fn seen(state: &Path, admission: &serde_json::Value) -> Seen {
+    let mut seen = Seen {
+        complete: true,
+        ..Seen::default()
+    };
+    let requirements = admission["requirements"].as_array().cloned().unwrap_or_default();
+    for requirement in requirements.iter().filter(|r| r["kind"] == "check" && r["met"] == true) {
+        let (Some(system), Some(check)) = (requirement["system"].as_str(), requirement["name"].as_str()) else {
+            continue;
+        };
+        seen.checks.insert(format!("{system}/{check}"));
+        let events = requirement["pass"]
+            .as_str()
+            .and_then(|key| std::fs::read(state.join("verdicts").join(format!("{key}.json"))).ok())
+            .and_then(|pass| serde_json::from_slice::<serde_json::Value>(&pass).ok())
+            .and_then(|pass| pass["run"].as_str().map(str::to_owned))
+            .and_then(|run| {
+                std::fs::read_to_string(
+                    state
+                        .join("runs")
+                        .join(run)
+                        .join("events")
+                        .join(format!("{check}.jsonl")),
+                )
+                .ok()
+            });
+        let Some(events) = events else {
+            seen.complete = false;
+            continue;
+        };
+        for line in events.lines() {
+            let Ok(event) = serde_json::from_str::<serde_json::Value>(line) else {
+                continue;
+            };
+            let event = &event["event"];
+            if event["kind"] != "test" {
+                continue;
+            }
+            let (Some(name), Some(outcome)) = (event["name"].as_str(), event["outcome"].as_str()) else {
+                continue;
+            };
+            let kept = seen.tests.entry(name.to_owned()).or_insert_with(|| outcome.to_owned());
+            if outcome != "passed" {
+                *kept = outcome.to_owned();
+            }
+        }
+    }
+    seen
+}
+
+/// Judge what `commit` of the repository at `repository` claims, from the passes its
+/// admission for `target` in `state` stands on and those of its parent's. Nothing is run:
+/// - `fix`: its named tests passed at the commit (green). Red, the test failing against the
+///   parent's code, is observed only where the parent's passes saw the test fail; a test
+///   new with the fix has not been run against the parent's code, so red is unobserved, and
+///   a test that passed on the parent too does not show what was broken.
+/// - `feature`: its named tests passed at the commit and are new since the parent.
+/// - `refactor`: every check the parent met the commit met, and every test the parent's
+///   passes saw ran at the commit and passed: none removed, none that ends differently.
+/// - `dependency`: what changed from the parent is lock files only (`*.lock`).
+/// - `performance`, `declaration`: not judged yet.
+pub fn judge(state: &Path, repository: &Path, target: &str, commit: &str) -> Result<Judgement, String> {
+    let message = git(repository, &["log", "-1", "--format=%B", commit])?;
+    let claims = claims(&message);
+    let parent = git(repository, &["rev-parse", "--verify", "--quiet", &format!("{commit}^")])
+        .ok()
+        .map(|parent| parent.trim().to_owned())
+        .filter(|parent| !parent.is_empty());
+    let (admitted, record) =
+        admission(state, target, commit).ok_or_else(|| format!("{commit} is not admitted for {target} here"))?;
+    let at_commit = seen(state, &record);
+    let parent_admitted = parent.as_deref().and_then(|parent| admission(state, target, parent));
+    let at_parent = parent_admitted.as_ref().map(|(_, record)| seen(state, record));
+    let named = |tests: &[String]| -> Vec<TestSeen> {
+        tests
+            .iter()
+            .map(|test| TestSeen {
+                test: test.clone(),
+                at_commit: at_commit.outcome(test),
+                at_parent: at_parent.as_ref().and_then(|seen| seen.outcome(test)),
+            })
+            .collect()
+    };
+    let verdict = |kind: &str, bearing: Bearing, said: String, tests: Vec<TestSeen>| Verdict {
+        kind: kind.to_owned(),
+        bearing,
+        said,
+        tests,
+    };
+    // The named tests at the commit: all passed, or the verdict that they did not.
+    let green = |kind: &str, tests: &[TestSeen]| -> Option<Verdict> {
+        if tests.is_empty() {
+            return Some(verdict(
+                kind,
+                Bearing::Unobserved,
+                "it names no test (Test:)".into(),
+                vec![],
+            ));
+        }
+        let not: Vec<&TestSeen> = tests
+            .iter()
+            .filter(|t| t.at_commit.as_deref() != Some("passed"))
+            .collect();
+        let first = not.first()?;
+        let unseen = not.iter().all(|t| t.at_commit.is_none());
+        Some(match (unseen, at_commit.complete) {
+            (true, false) => verdict(
+                kind,
+                Bearing::Unobserved,
+                format!(
+                    "{} was not seen here: some passes were made on another machine",
+                    first.test
+                ),
+                tests.to_vec(),
+            ),
+            (true, true) => verdict(
+                kind,
+                Bearing::NotBorneOut,
+                format!("{} did not run at this commit", first.test),
+                tests.to_vec(),
+            ),
+            (false, _) => verdict(
+                kind,
+                Bearing::NotBorneOut,
+                format!("{} did not pass at this commit", first.test),
+                tests.to_vec(),
+            ),
+        })
+    };
+    let mut verdicts = vec![];
+    for kind in &claims.changes {
+        let judged = match kind.as_str() {
+            "fix" => {
+                let tests = named(&claims.tests);
+                green(kind, &tests).unwrap_or_else(|| {
+                    let names = tests.iter().map(|t| t.test.as_str()).collect::<Vec<_>>().join(", ");
+                    if let Some(red) = tests.iter().find(|t| t.at_parent.as_deref().is_some_and(|o| o != "passed")) {
+                        verdict(
+                            kind,
+                            Bearing::BorneOut,
+                            format!("{} did not pass on the parent and passes here (red, then green)", red.test),
+                            tests.clone(),
+                        )
+                    } else if at_parent.is_some() && tests.iter().all(|t| t.at_parent.is_some()) {
+                        // The commit may have changed the test as well as the code, so its
+                        // passing on the parent says nothing of this commit's test there.
+                        verdict(
+                            kind,
+                            Bearing::Unobserved,
+                            format!(
+                                "green: {names} passed; red: not observed, it passed on the parent as the parent had it, and has not run as this commit has it against the parent's code"
+                            ),
+                            tests.clone(),
+                        )
+                    } else if at_parent.is_none() {
+                        verdict(
+                            kind,
+                            Bearing::Unobserved,
+                            format!("green: {names} passed; red: the parent was not admitted here"),
+                            tests.clone(),
+                        )
+                    } else {
+                        verdict(
+                            kind,
+                            Bearing::Unobserved,
+                            format!("green: {names} passed; red: not observed, the test is new and has not run against the parent's code"),
+                            tests.clone(),
+                        )
+                    }
+                })
+            }
+            "feature" => {
+                let tests = named(&claims.tests);
+                green(kind, &tests).unwrap_or_else(|| {
+                    let names = tests.iter().map(|t| t.test.as_str()).collect::<Vec<_>>().join(", ");
+                    let new: Vec<&str> = tests
+                        .iter()
+                        .filter(|t| t.at_parent.as_deref() != Some("passed"))
+                        .map(|t| t.test.as_str())
+                        .collect();
+                    match (&at_parent, new.is_empty()) {
+                        (None, _) => verdict(
+                            kind,
+                            Bearing::Unobserved,
+                            format!("{names} passed; whether new: the parent was not admitted here"),
+                            tests.clone(),
+                        ),
+                        (Some(_), false) => verdict(
+                            kind,
+                            Bearing::BorneOut,
+                            format!("{} new and passing", new.join(", ")),
+                            tests.clone(),
+                        ),
+                        // Each passed on the parent: the commit may have made it say more,
+                        // which the records do not show.
+                        (Some(_), true) => verdict(
+                            kind,
+                            Bearing::Unobserved,
+                            format!(
+                                "{names} passed, and passed on the parent too: whether this commit made it state more is not in the records"
+                            ),
+                            tests.clone(),
+                        ),
+                    }
+                })
+            }
+            "refactor" => match &at_parent {
+                None => verdict(
+                    kind,
+                    Bearing::Unobserved,
+                    "the parent was not admitted here".into(),
+                    vec![],
+                ),
+                Some(before) => {
+                    let dropped: Vec<&String> = before.checks.difference(&at_commit.checks).collect();
+                    let changed: Vec<&String> = before
+                        .tests
+                        .iter()
+                        .filter(|(name, outcome)| at_commit.tests.get(*name) != Some(*outcome))
+                        .map(|(name, _)| name)
+                        .collect();
+                    if let Some(check) = dropped.first() {
+                        verdict(
+                            kind,
+                            Bearing::NotBorneOut,
+                            format!("the parent met {check}, and the commit does not"),
+                            vec![],
+                        )
+                    } else if !(before.complete && at_commit.complete) {
+                        verdict(
+                            kind,
+                            Bearing::Unobserved,
+                            "some passes were made on another machine, whose tests were not seen here".into(),
+                            vec![],
+                        )
+                    } else if let Some(test) = changed.first() {
+                        verdict(
+                            kind,
+                            Bearing::NotBorneOut,
+                            format!(
+                                "{} of the parent's tests did not end the same here, the first {test}",
+                                changed.len()
+                            ),
+                            vec![],
+                        )
+                    } else {
+                        verdict(
+                            kind,
+                            Bearing::BorneOut,
+                            format!(
+                                "the {} checks and {} tests of the parent ended the same here",
+                                before.checks.len(),
+                                before.tests.len()
+                            ),
+                            vec![],
+                        )
+                    }
+                }
+            },
+            "dependency" => match &parent {
+                None => verdict(kind, Bearing::Unobserved, "it has no parent".into(), vec![]),
+                Some(parent) => {
+                    let changed = git(repository, &["diff", "--name-only", parent, commit])?;
+                    let (locks, others): (Vec<&str>, Vec<&str>) = changed
+                        .lines()
+                        .filter(|f| !f.is_empty())
+                        .partition(|f| f.ends_with(".lock"));
+                    // Outside the locks, an input may be pinned by its commit (a manifest's
+                    // `rev = "…"`): a line that changed only in the commit it names moved
+                    // the input, and anything else is a change of the tree's own.
+                    let mut unpinned = vec![];
+                    for file in &others {
+                        let diff = git(repository, &["diff", "-U0", parent, commit, "--", file])?;
+                        if !only_pins_moved(&diff) {
+                            unpinned.push(*file);
+                        }
+                    }
+                    let pinned: Vec<&str> = others.iter().filter(|f| !unpinned.contains(f)).copied().collect();
+                    match (unpinned.is_empty(), locks.is_empty() && pinned.is_empty()) {
+                        (true, false) => verdict(
+                            kind,
+                            Bearing::BorneOut,
+                            match pinned.is_empty() {
+                                true => format!("only {} changed", locks.join(", ")),
+                                false => format!(
+                                    "only {} changed, and the commits {} pins",
+                                    locks.join(", "),
+                                    pinned.join(", ")
+                                ),
+                            },
+                            vec![],
+                        ),
+                        (true, true) => verdict(kind, Bearing::NotBorneOut, "no lock changed".into(), vec![]),
+                        (false, _) => verdict(
+                            kind,
+                            Bearing::NotBorneOut,
+                            format!("files other than locks changed: {}", unpinned.join(", ")),
+                            vec![],
+                        ),
+                    }
+                }
+            },
+            _ => verdict(kind, Bearing::Unobserved, "not judged yet".into(), vec![]),
+        };
+        verdicts.push(judged);
+    }
+    Ok(Judgement {
+        target: target.to_owned(),
+        commit: commit.to_owned(),
+        parent,
+        claims,
+        admission: admitted,
+        parent_admission: parent_admitted.map(|(name, _)| name),
+        verdicts,
+    })
+}
+
+/// Whether a diff (`git diff -U0`) changes nothing but the commits its lines name: its
+/// removed and added lines are the same once each 40-digit hex name is set aside.
+fn only_pins_moved(diff: &str) -> bool {
+    let unnamed = |line: &str| {
+        let mut out = String::new();
+        let mut run = String::new();
+        for c in line.chars().chain(std::iter::once(' ')) {
+            if c.is_ascii_hexdigit() {
+                run.push(c);
+                continue;
+            }
+            out.push_str(if run.len() == 40 { "<commit>" } else { &run });
+            run.clear();
+            out.push(c);
+        }
+        out
+    };
+    let (mut removed, mut added) = (vec![], vec![]);
+    for line in diff.lines() {
+        if line.starts_with("---") || line.starts_with("+++") {
+            continue;
+        }
+        if let Some(line) = line.strip_prefix('-') {
+            removed.push(unnamed(line));
+        } else if let Some(line) = line.strip_prefix('+') {
+            added.push(unnamed(line));
+        }
+    }
+    removed.sort();
+    added.sort();
+    !removed.is_empty() && removed == added
+}
+
+impl Verdict {
+    /// For a person: the kind, how it bore out, and why.
+    pub fn line(&self) -> String {
+        let bearing = match self.bearing {
+            Bearing::BorneOut => "borne out",
+            Bearing::NotBorneOut => "not borne out",
+            Bearing::Unobserved => "unobserved",
+        };
+        format!("{}: {bearing}: {}", self.kind, self.said)
+    }
+}
+
 fn git(dir: &Path, arguments: &[&str]) -> Result<String, String> {
     let output = std::process::Command::new("git")
         .arg("-C")
