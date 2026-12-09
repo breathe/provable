@@ -665,6 +665,13 @@ sets to kept folders, so a miss builds only what changed instead of everything.
   is brought to the current inputs by writing only the files whose bytes or mode differ and
   removing what the inputs no longer hold; unchanged files keep their times. Build tools
   that decide by file times (Cargo among them) then rebuild only what changed.
+- **Vendored crates at a path that stays.** The store's folder of a lock's crates is a new
+  path for any change of the lock, and Cargo, seeing every crate's source somewhere new,
+  builds them all again: a lock changed by one blank line rebuilt 70 crates here, and a
+  take that moved one git dependency rebuilt 316 in another repository, fourteen minutes
+  each. `lib.cargo`'s building checks give Cargo the crates through a folder in the kept
+  target folder instead (`provable-vendor`, a link to each crate in the store), replacing
+  a link only where its crate changed. The same blank line then rebuilt none.
 - **A lock.** A run holds its slot's lock from the sync to the end of the command; a second
   run of the same slot waits.
 - **Four rules, each predictable from the record.** A slot is never one in use when

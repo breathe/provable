@@ -195,13 +195,40 @@ rec {
       # the lock), the script runs again and cannot write over its own file. What build
       # scripts left is made writable first. And any Cargo a tool starts by itself, with
       # none of the flags below, is kept from the network.
+      #
+      # Cargo is also given the vendored crates at a path of the kept folder's own, which no
+      # change of the lock moves: a folder of links, one to each crate in the store. The
+      # store's folder of crates is a new path for any change of the lock, and Cargo, seeing
+      # every crate's source somewhere new, built them all again: a lock that changed by one
+      # blank line rebuilt 70 crates here, and a take that moved one git dependency rebuilt
+      # 316 elsewhere. A link is replaced only where its crate changed.
       kept = pkgs.writeShellScript "provable-cargo-kept" ''
+        set -euo pipefail
+        args=("$@")
         if [ -d "''${CARGO_TARGET_DIR:-}" ]; then
           ${pkgs.findutils}/bin/find "$CARGO_TARGET_DIR" -path '*/build/*/out/*' ! -perm -u+w \
             -exec ${pkgs.coreutils}/bin/chmod u+w {} +
+          stable="$CARGO_TARGET_DIR/provable-vendor"
+          ${pkgs.coreutils}/bin/mkdir -p "$stable"
+          for crate in ${vendor}/*; do
+            name=''${crate##*/}
+            target=$(${pkgs.coreutils}/bin/readlink "$crate" || echo "$crate")
+            if [ "$(${pkgs.coreutils}/bin/readlink "$stable/$name" 2>/dev/null || true)" != "$target" ]; then
+              ${pkgs.coreutils}/bin/ln -sfn "$target" "$stable/$name"
+            fi
+          done
+          for link in "$stable"/*; do
+            [ -e "${vendor}/''${link##*/}" ] || ${pkgs.coreutils}/bin/rm -f "$link"
+          done
+          ${pkgs.gnused}/bin/sed "s|${vendor}|$stable|" ${sources} > "$CARGO_TARGET_DIR/provable-cargo-sources.toml"
+          for i in "''${!args[@]}"; do
+            if [ "''${args[$i]}" = ${sources} ]; then
+              args[$i]="$CARGO_TARGET_DIR/provable-cargo-sources.toml"
+            fi
+          done
         fi
         export CARGO_NET_OFFLINE=true
-        exec "$@"
+        exec "''${args[@]}"
       '';
       # A check that builds: it keeps the target folder, in the slot the others share.
       building =
@@ -227,10 +254,12 @@ rec {
       # Cargo's description of the workspace.
       compile = pkgs.writeShellScript "provable-cargo-compile" ''
         set -euo pipefail
-        cargo nextest run --no-run ${lib.escapeShellArgs vendored}
+        # The sources at the kept folder's stable path, which `kept`, run first, wrote.
+        sources=(--config "$CARGO_TARGET_DIR/provable-cargo-sources.toml" --offline)
+        cargo nextest run --no-run "''${sources[@]}" --workspace
         cargo nextest list --list-type binaries-only --message-format json \
-          ${lib.escapeShellArgs vendored} > "$TMPDIR/binaries.json"
-        cargo metadata --format-version 1 ${lib.escapeShellArgs replaced} > "$TMPDIR/cargo.json"
+          "''${sources[@]}" --workspace > "$TMPDIR/binaries.json"
+        cargo metadata --format-version 1 "''${sources[@]}" > "$TMPDIR/cargo.json"
         target=$(${jq} -r '."rust-build-meta"."target-directory"' "$TMPDIR/binaries.json")
         ${jq} -r '."rust-binaries" | keys[]' "$TMPDIR/binaries.json" | while IFS= read -r id; do
           name=''${id//::/.}
