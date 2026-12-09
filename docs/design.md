@@ -2938,6 +2938,96 @@ of what it did.
 
 The task model below is where the same steps are bound to production's inputs.
 
+## Direction: a change says what it is, and points in history gather it (not built)
+
+A commit says what changed in its tree and, in its message, why, in prose no program can
+hold to account. The step records say what was observed of the commit, but not what the
+change set out to do, so nothing compares the two. The direction is for a change to carry
+a short claim of its own: what kind of change it is, and what should be observed because
+of it. A claim is a prediction (One evidence model), written by whoever made the change and
+tested by the steps that already run. Points in history (a release, a deployment, a
+milestone) then gather claims and their verdicts, so a span of history can be read as what
+it was meant to do and what was seen.
+
+**A claim is a prediction about observations.** Each kind of change predicts something
+provable can check, and a kind that predicts nothing checkable is only a message and is not
+worth a kind:
+
+| Kind | What it predicts | What tests it |
+|---|---|---|
+| `fix` | A named rule was broken and now holds; a named test states it | The test passes on the commit and fails on its parent: run on the parent, under the parent's key, as a recheck is run (red, then green) |
+| `feature` | New behaviour, stated by named tests | The tests exist on the commit and pass; they are new or newly passing since the parent |
+| `refactor` | Nothing observable changes | Every check that ran on both the parent and the commit ended the same, and no test was removed |
+| `performance` | A named measure moves, by about how much | A measuring check (usually `quiet`) on the parent and the commit, its value moved as said, beyond its own spread over earlier runs |
+| `dependency` | An input moved; nothing else in the tree did | The lock changed and no other file did; the checks it reaches are the ones the keys say |
+| `declaration` | What is declared to provable changed (a check, an attribute, a target) | The evaluation's steps differ from the parent's as said |
+
+A change may make several claims; a commit with none is judged as today. The repository's
+own rules become claims too: "a fix says which rule was broken, and the rule decides the
+test" (AGENTS.md) is exactly a `fix` claim that provable can hold.
+
+**Where a claim lives.** In the commit, as trailers (`Change: fix`, `Rule: …`, `Test: …`), so
+it is written with the change, reviewed with it, signed with it, and carried by Git to every
+machine without a store of provable's. The observations stay where they are, as step
+records. The verdict on a claim is a judgement: a record (create-only, keyed by the commit
+and claim) that names the claim, the records that test it, and whether they bore it out.
+That makes it a judgement like the gate's, made again the same from the records, and one a
+gate may require: a target can ask that every `fix` it admits was seen red, then green.
+
+**A point gathers a span.** A point is a record naming a commit and the point before it.
+What lies between them is a set of commits, and so a set of claims and verdicts: what the
+span set out to do and what was seen of it. Read in order, points are a time axis made of
+meaning rather than of commits: "when did this behaviour appear", "which points did this
+measure move between", "what was claimed and never observed" are judgements over records.
+
+**The point that matters most is a take.** A take already is one: a commit of the consumer
+that moves its lock from one admitted commit of an input to a later one (A repository takes
+what an input's gate admitted). The span it brings is the input's commits between the two,
+with their claims and the verdicts the input's own gate recorded. So a take's own claim
+need not be written by anyone: it is `dependency`, and it inherits what the span claimed.
+What the consumer then observes tests those claims where they land:
+- a `feature` of the input that the consumer uses shows in the consumer's checks;
+- a `fix` the consumer was waiting on can be named by the consumer's own test, which then
+  passes after the take and failed before it;
+- a `refactor` of the input predicts that none of the consumer's checks end differently,
+  which the take's run tests directly;
+- a check of the consumer that fails after a take is said with the span's claims beside it
+  ("took 5fcaa33..13f1b7a: notNow (feature), detached host checks (feature)"), which is most
+  of explaining it.
+
+A take that the consumer's gate refuses is then a contradiction of a claim of the input's,
+recorded on the input's side as well: the input learns that a change it admitted broke a
+consumer, which is the faster feedback a channel exists for. A release is the same point
+made by hand, with notes generated from its claims; a deployment's convergence is a point
+of a target's history. Neither needs more than the take does.
+
+**For faster feedback.** A claim tells the scheduler what the author expects to change, so
+the predicted observations run first: the named test of a `fix`, the measure of a
+`performance` change. A claim that misses is said as soon as its test ends, before the rest
+of the run, and it is a sharper signal than a failure ("this was meant to fix R, and R's
+test still fails" against "a test failed"). A `refactor` claim can let a gate stop at the
+first check that ended differently.
+
+**What could make it worse, and the rule for each.**
+- *Ceremony.* Claims are optional, and each kind exists only because provable checks it.
+  A claim provable cannot test is not written as one.
+- *Running the parent costs.* The red half of red-then-green runs only the named tests, and
+  only under the parent's key; most parents have passes already, and a named test's run on
+  the parent is reused like any other.
+- *A claim the author got wrong.* A verdict that does not bear a claim out is recorded and
+  shown, not failed by default; a target that relies on claims says so by requiring them.
+
+**Order**, each useful alone:
+1. Read the trailers into a claim and record the verdict of `fix` (red, then green) and
+   `refactor` (nothing changed) for a commit `check` ran, with the parent's passes.
+2. Takes as points: a take's record names the span it brings and the claims in it, and a
+   consumer's run after a take says them beside any check that ended differently.
+3. A refused take recorded on the input's side, as a contradiction of what it admitted.
+4. A target may require claims' verdicts, as it requires checks.
+5. `performance` claims, read from quiet measuring checks over their spread; releases as
+   points made by hand, with notes generated from claims.
+6. The scheduler runs a claim's predicted observations first.
+
 ## Direction: one task model for CI and production (not built yet)
 
 Where the pieces above are meant to lead: CI assembled from Nix-defined tasks with
