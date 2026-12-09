@@ -2621,6 +2621,13 @@ fn main() -> ExitCode {
                 }
                 Ok(Took::Tried(record)) => {
                     println!("provable take: {}: {}", record.ended.name(), record.said);
+                    // What it brought, one commit that claims something to a line.
+                    for line in record.span.iter().flat_map(|span| span.said()) {
+                        println!("  {line}");
+                    }
+                    if let Some(why) = &record.span_unread {
+                        println!("  what it brings could not be read: {why}");
+                    }
                     match record.ended {
                         provable_cli::take::TakeEnded::Admitted { .. } => ExitCode::SUCCESS,
                         _ => ExitCode::from(1),

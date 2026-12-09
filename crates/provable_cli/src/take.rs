@@ -68,6 +68,13 @@ pub struct TakeRecord {
     pub at: String,
     /// In words, for whoever reads it.
     pub said: String,
+    /// What the take brings: the input's commits from the one the lock named to the one
+    /// taken, each with what it claims (`crate::claims`). None when it could not be read,
+    /// and why in `span_unread`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub span: Option<crate::claims::Span>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub span_unread: Option<String>,
     /// How it ended (`ended`), with what there was by then.
     #[serde(flatten)]
     pub ended: TakeEnded,
@@ -200,8 +207,8 @@ impl TakeEnded {
 }
 
 impl Schema for TakeRecord {
-    const SCHEMA: &'static str = "provable.take.v3";
-    const BEFORE: &'static [&'static str] = &["provable.take.v1", "provable.take.v2"];
+    const SCHEMA: &'static str = "provable.take.v4";
+    const BEFORE: &'static [&'static str] = &["provable.take.v1", "provable.take.v2", "provable.take.v3"];
 }
 
 /// Runs what a repository says moves with an input: in the checkout, the command's words,
@@ -397,6 +404,28 @@ pub fn stands_said(folder: &Path, stands: &Stands) -> String {
 /// something else: see the module. `update` moves the input in the lock file of the
 /// checkout it is given (Nix's part), and `admit` takes that checkout's commit through the
 /// repository's target.
+/// The source commit `commit` stands for: itself, or, for a commit of a channel, the commit
+/// its record says was admitted. Fetched from `url` into `holding` when it is not there.
+fn source_commit(holding: &Path, url: &str, commit: &str) -> Result<String, String> {
+    if git(holding, &["cat-file", "-e", &format!("{commit}^{{commit}}")]).is_err() {
+        git(holding, &["fetch", "--quiet", url, commit])?;
+    }
+    match git(holding, &["show", &format!("{commit}:channel.json")]) {
+        Err(_) => Ok(commit.to_owned()),
+        Ok(record) => serde_json::from_str::<serde_json::Value>(&record)
+            .ok()
+            .and_then(|record| record["commit"].as_str().map(str::to_owned))
+            .ok_or(format!("channel.json of {commit} names no commit")),
+    }
+}
+
+/// What moving the lock from `from` to `to` brings, with what each commit claims.
+fn span_of(holding: &Path, url: &str, from: &str, to: &str) -> Result<crate::claims::Span, String> {
+    let from = source_commit(holding, url, from)?;
+    let to = source_commit(holding, url, to)?;
+    crate::claims::span(holding, &from, &to)
+}
+
 pub fn take(
     nix: &dyn Nix,
     options: &TakeOptions,
@@ -469,6 +498,20 @@ pub fn take(
         return Ok(Took::Held(before));
     }
 
+    // What the take brings, with what each commit of it claims: read before anything is
+    // committed, so the commit that moves the lock can say it.
+    let (span, span_unread) = match span_of(&holding, &url, &from, &commit) {
+        Ok(span) => (Some(span), None),
+        Err(why) => (None, Some(why)),
+    };
+    let brings = span.as_ref().map(|span| {
+        let mut said = format!("\n\nIt brings {}:\n", span.summary());
+        for line in span.said() {
+            said.push_str(&format!("- {line}\n"));
+        }
+        said
+    });
+
     // A checkout of this command's, at the branch as the remote has it.
     let checkout = folder.join(format!("{}.checkout", options.input));
     let remove = || {
@@ -529,10 +572,12 @@ pub fn take(
                 "--quiet",
                 "-m",
                 &format!(
-                    "Take {}'s provable channel to {}\n\nThe commit its gate admitted, which {} of {url} names.",
+                    "Take {}'s provable channel to {}\n\nThe commit its gate admitted, which {} of {url} names.{}\n\n\
+                     Change: dependency",
                     options.input,
                     short(&commit),
-                    reference
+                    reference,
+                    brings.as_deref().unwrap_or_default().trim_end()
                 ),
             ],
         )?;
@@ -628,6 +673,12 @@ pub fn take(
         Ok((ended, said)) => (ended, said),
         Err(why) => (TakeEnded::Error, why),
     };
+    // What it brought is said beside how it ended: a check that no longer passes is most of
+    // the way explained by what the input's commits claim.
+    let said = match (&span, ended.made()) {
+        (Some(span), Some(_)) => format!("{said}; it brings {}", span.summary()),
+        _ => said,
+    };
     let record = TakeRecord {
         input: options.input.clone(),
         commit: commit.clone(),
@@ -637,6 +688,8 @@ pub fn take(
         branch_at,
         at: at.clone(),
         said,
+        span,
+        span_unread,
         ended,
     };
     // An error is tried again, and one that comes back word for word is not written

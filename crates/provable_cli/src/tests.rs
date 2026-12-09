@@ -17452,6 +17452,18 @@ fn a_repository_takes_what_an_inputs_gate_admitted_through_its_own_gate() {
         admitted
     };
     let first = publish("one");
+    // Between the two it admits, a commit that says what it is (`crate::claims`).
+    git(
+        &publisher,
+        &[
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "Hold the lock once\n\nWhy, in prose.\n\nChange: fix\nRule: a lock is held once\nTest: a_lock_is_held_once",
+        ],
+    );
+    let claimed = git(&publisher, &["rev-parse", "HEAD"]);
     let second = publish("two");
 
     // The repository that takes: its remote, and the checkout a person works in, whose
@@ -17577,6 +17589,40 @@ fn a_repository_takes_what_an_inputs_gate_admitted_through_its_own_gate() {
         "{}",
         record.said
     );
+    // What it brings is the publisher's commits after the one the lock named, oldest
+    // first, each with what it claims; said beside the checks that do not pass.
+    let span = record.span.as_ref().expect("the span was read");
+    assert_eq!(record.span_unread, None);
+    assert_eq!(
+        (span.from.as_str(), span.to.as_str(), span.more),
+        (first.as_str(), second.as_str(), 0)
+    );
+    let brought: Vec<(&str, &str)> = span
+        .commits
+        .iter()
+        .map(|change| (change.commit.as_str(), change.subject.as_str()))
+        .collect();
+    assert_eq!(
+        brought,
+        [(claimed.as_str(), "Hold the lock once"), (second.as_str(), "two")]
+    );
+    assert_eq!(span.commits[0].claims.changes, ["fix"]);
+    assert_eq!(span.commits[0].claims.tests, ["a_lock_is_held_once"]);
+    assert!(span.commits[1].claims.is_empty());
+    assert!(
+        record.said.ends_with("; it brings 2 commits, claiming fix"),
+        "{}",
+        record.said
+    );
+    // The commit that moves the lock says it too, and claims what it is itself.
+    let message = git(&work, &["log", "-1", "--format=%B", &commit.made]);
+    assert!(
+        message.contains("It brings 2 commits, claiming fix:")
+            && message.contains("fix (rule a lock is held once; test a_lock_is_held_once): Hold the lock once")
+            && message.contains("- 1 more that claim nothing"),
+        "{message}"
+    );
+    assert_eq!(crate::claims::claims(&message).changes, ["dependency"]);
     assert_eq!(remote_main(), pushed);
     // The person's checkout is as it was, and the take's own is gone.
     assert_eq!(git(&work, &["rev-parse", "HEAD"]), pushed);
@@ -17640,7 +17686,8 @@ fn a_repository_takes_what_an_inputs_gate_admitted_through_its_own_gate() {
         .find(|text| text.contains(r#""ended":"checks_failed""#))
         .unwrap();
     let written: serde_json::Value = serde_json::from_str(&written).unwrap();
-    assert_eq!(written["schema"], "provable.take.v3");
+    assert_eq!(written["schema"], "provable.take.v4");
+    assert_eq!(written["span"]["commits"][0]["claims"]["changes"][0], "fix");
     assert_eq!(
         (&written["failed"][0], &written["run"]),
         (&"unit".into(), &"run-1".into())

@@ -2938,7 +2938,7 @@ of what it did.
 
 The task model below is where the same steps are bound to production's inputs.
 
-## Direction: a change says what it is, and points in history gather it (not built)
+## Direction: a change says what it is, and points in history gather it (not built except where said)
 
 A commit says what changed in its tree and, in its message, why, in prose no program can
 hold to account. The step records say what was observed of the commit, but not what the
@@ -3019,9 +3019,15 @@ first check that ended differently.
 
 **Order**, each useful alone:
 1. Read the trailers into a claim and record the verdict of `fix` (red, then green) and
-   `refactor` (nothing changed) for a commit `check` ran, with the parent's passes.
+   `refactor` (nothing changed) for a commit `check` ran, with the parent's passes. Built:
+   reading them (`crate::claims`). Not built: the verdicts.
 2. Takes as points: a take's record names the span it brings and the claims in it, and a
-   consumer's run after a take says them beside any check that ended differently.
+   consumer's run after a take says them beside any check that ended differently. Built:
+   the take's record holds the span (`span`, the newest 100 commits and a count of the
+   rest), its outcome says the span's kinds beside how it ended, and the commit that moves
+   the lock lists each claiming commit and claims `Change: dependency` itself, so the
+   consumer's own history carries what each take brought. Not built: the consumer's checks
+   that ended differently named beside the claims that might explain them.
 3. A refused take recorded on the input's side, as a contradiction of what it admitted.
 4. A target may require claims' verdicts, as it requires checks.
 5. `performance` claims, read from quiet measuring checks over their spread; releases as
