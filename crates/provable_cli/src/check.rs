@@ -1037,6 +1037,11 @@ fn check_begun(
                 .insert("phases".into(), serde_json::to_value(&phases).expect("plain data"));
             // What it waited for before it started, and what ran beside it.
             record.output.insert("scheduled".into(), scheduled);
+            // A check that runs of itself says how often, so when it is next due can be
+            // judged from its records alone (`provable status`).
+            if let Some(every) = spec.on.every {
+                record.output.insert("on".into(), json!({ "every": every }));
+            }
             // Once for the run, before any step; each step names it so a record read alone shows it.
             record.output.insert("evaluation_seconds".into(), evaluated.into());
             // How long the run waited for another run in this checkout, when it did.

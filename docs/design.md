@@ -1273,6 +1273,30 @@ taking repository's own gate:
   repositories on other machines, which needs their records shared. The NixOS module
   has no such option yet.
 
+### A status for whatever shows it (built)
+
+A person should see where their repositories stand without running anything: what fails,
+what wants a look, what is running, who holds the machine. Something that shows that (a
+menu bar, a dashboard) needs the meaning of provable's records, which only provable should
+decide: what counts as failing, when a scheduled check is overdue, whether a take's failed
+run is the branch's. So provable says it, as a judgement over records with a versioned
+schema (`provable status --json`, `provable.status.v1`), and a program that shows it
+renders that schema and reads none of `.provable/` itself.
+
+- **From records alone.** It runs nothing, asks no remote and evaluates no flake, so it is
+  cheap to ask often (0.4 s for five repositories here) and is the same whenever it is
+  asked of the same records. What it needs to know and a flake alone said, a step now
+  records (`output.on`: how often a scheduled check is due).
+- **Three levels.** `failing` is a check's newest outcome failed. `attention` is a take held,
+  a scheduled check not passed for more than an interval past due, a folder missing.
+  Everything else is `ok`, including "not now": each such run is right, and only a run of
+  them long enough to say nothing was observed wants a look.
+- **A take's runs are the take's.** A run a take made is of a commit not on the branch; what
+  it found shows as the take's (held, with what it brought), not as the branch failing.
+- **The first thing that shows it** is a menu-bar widget of the machine's own monitor, given
+  the repositories the machine follows. Not built: a status that is pushed rather than
+  asked (an event when a level changes), and the same across machines.
+
 ### Explain from records
 
 Explain works from records alone, never from the earlier pass's inputs in the Nix store:

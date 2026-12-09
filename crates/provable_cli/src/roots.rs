@@ -409,6 +409,30 @@ impl Drop for Machine {
     }
 }
 
+/// A note of a holder's, removed when it is dropped.
+struct Note(PathBuf);
+
+impl Drop for Note {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
+/// The notes in `folder`, each as its holder wrote itself, sorted.
+pub fn notes_in(folder: &Path) -> Vec<String> {
+    let mut notes: Vec<String> = fs::read_dir(folder)
+        .map(|entries| {
+            entries
+                .filter_map(|entry| fs::read_to_string(entry.ok()?.path()).ok())
+                .map(|text| text.trim().to_owned())
+                .filter(|text| !text.is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
+    notes.sort();
+    notes
+}
+
 /// Hold the machine (`<cache>/machine/machine`) for a step: shared, or alone when `quiet`.
 ///
 /// A step that holds it shared runs beside any other; a quiet one waits until none holds it,
@@ -441,20 +465,28 @@ pub fn machine(
     let (gate, lock) = (open("gate").map_err(io)?, open("machine").map_err(io)?);
     let started = std::time::Instant::now();
     let mut waited_for: Option<Vec<String>> = None;
+    let waiting = folder.join("waiting");
     let mut wait = |what: &str| -> Result<(), ExclusiveError> {
         if waited_for.is_none() {
-            let mut holders: Vec<String> = fs::read_dir(&notes)
-                .map(|entries| {
-                    entries
-                        .filter_map(|entry| fs::read_to_string(entry.ok()?.path()).ok())
-                        .map(|text| text.trim().to_owned())
-                        .filter(|text| !text.is_empty())
-                        .collect()
-                })
-                .unwrap_or_default();
-            holders.sort();
-            eprintln!("provable: waiting for {what}, held by {}", holders.join("; "));
-            waited_for = Some(holders);
+            let holders = notes_in(&notes);
+            // Held at the gate, a step waits for the quiet check that holds it, which waits
+            // in turn for the steps that hold the machine: both are said, the quiet one first.
+            let quiet = match what {
+                "a quiet check" => notes_in(&waiting),
+                _ => vec![],
+            };
+            match quiet.is_empty() {
+                true => eprintln!("provable: waiting for {what}, held by {}", holders.join("; ")),
+                false => eprintln!(
+                    "provable: waiting for a quiet check ({}), which waits for {}",
+                    quiet.join("; "),
+                    match holders.is_empty() {
+                        true => "nothing now".to_owned(),
+                        false => holders.join("; "),
+                    }
+                ),
+            }
+            waited_for = Some(quiet.into_iter().chain(holders).collect());
         }
         if interrupted.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::SeqCst)) {
             return Err(ExclusiveError::Interrupted("machine".into()));
@@ -470,6 +502,19 @@ pub fn machine(
             Err(fs::TryLockError::WouldBlock) => wait("a quiet check")?,
         }
     }
+    // A quiet step that holds the gate says so while it waits for the machine, so that a
+    // step held at the gate can name it; the note goes when it holds the machine or gives up.
+    let waiting_note = quiet
+        .then(|| {
+            let _ = fs::create_dir_all(&waiting);
+            let note = Note(waiting.join(format!(
+                "{}-{}",
+                std::process::id(),
+                NOTES.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+            )));
+            fs::write(&note.0, format!("{holder}\n")).ok().map(|_| note)
+        })
+        .flatten();
     loop {
         let taken = if quiet { lock.try_lock() } else { lock.try_lock_shared() };
         match taken {
@@ -478,6 +523,7 @@ pub fn machine(
             Err(fs::TryLockError::WouldBlock) => wait(if quiet { "a quiet machine" } else { "a quiet check" })?,
         }
     }
+    drop(waiting_note);
     let gate = if quiet {
         Some(gate)
     } else {

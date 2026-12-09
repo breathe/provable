@@ -18312,8 +18312,27 @@ fn a_quiet_check_runs_alone_on_the_machine_and_says_what_it_waited_for() {
     let machine = &heavy.outcomes[0].record.output["machine"];
     assert_eq!(machine["quiet"], false, "{machine}");
     assert!(machine["waited_seconds"].as_f64().unwrap() > 0.3, "{machine}");
+
+    // A heavy step runs; a quiet one waits for it, holding the gate; a second heavy one,
+    // held at the gate, names the quiet one it waits for first, then what that waits for.
+    let three = tempfile::tempdir().unwrap();
+    let (_, _, later) = std::thread::scope(|scope| {
+        let first = scope.spawn(|| check(&busy, &options(one.path())).unwrap());
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let measured = scope.spawn(|| check(&quiet, &options(two.path())).unwrap());
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let later = scope.spawn(|| check(&busy, &options(three.path())).unwrap());
+        (first.join().unwrap(), measured.join().unwrap(), later.join().unwrap())
+    });
+    let waited_for = &later.outcomes[0].record.output["machine"]["waited_for"];
+    assert!(
+        waited_for[0].as_str().unwrap().contains("check measure"),
+        "{waited_for}"
+    );
+    assert!(waited_for[1].as_str().unwrap().contains("check heavy"), "{waited_for}");
     // And the notes go with their holders.
     assert_eq!(fs::read_dir(cache.path().join("machine/held")).unwrap().count(), 0);
+    assert_eq!(fs::read_dir(cache.path().join("machine/waiting")).unwrap().count(), 0);
 }
 
 /// A detached host check's command is started by the machine's service manager, apart from
@@ -18397,4 +18416,196 @@ fn a_detached_host_check_is_started_by_the_service_manager() {
             "{seen:#?}"
         );
     }
+}
+
+/// `provable status` judges where each repository stands from its records alone: a check
+/// whose newest outcome failed is failing; a take that did not end admitted, a scheduled
+/// check not passed for more than an interval past due, and a folder that is not there
+/// want attention; a "not now" is no failure; what a take's own runs found is the take's,
+/// not the branch's; and the machine's notes say who holds it.
+#[test]
+fn status_says_where_each_repository_stands_from_its_records() {
+    use crate::status::{Level, status};
+    use crate::take::{Made, TakeEnded, TakeRecord};
+    let store = tempfile::tempdir().unwrap();
+    let all = tempfile::tempdir().unwrap();
+    let src = store.path().join("src");
+    fs::create_dir(&src).unwrap();
+    let pass = acts(store.path(), "pass", &[]);
+    let fail = acts(store.path(), "fail", &["fail 1 it broke"]);
+    let asleep = acts(store.path(), "asleep", &["fail 75 the display sleeps"]);
+    // Every check of `specs`, named, so that one that runs of itself runs too (as `due`
+    // runs it).
+    let run = |folder: &Path, specs: Vec<Spec>| {
+        let only = specs.iter().map(|spec| spec.name.clone()).collect();
+        let nix = FakeNix::new(store.path(), specs);
+        check(
+            &nix,
+            &Options {
+                flake: PathBuf::from("."),
+                state: folder.join(".provable"),
+                only,
+                cache: no_cache(),
+                interrupted: Default::default(),
+                recheck: false,
+                jobs: 1,
+            },
+        )
+        .unwrap()
+    };
+    let always = |name: &str, program: &str| Spec {
+        always: true,
+        ..spec(name, program, &src)
+    };
+    let now = || {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as i64
+    };
+
+    // One repository: a check passes, another fails.
+    let broken = all.path().join("broken");
+    fs::create_dir(&broken).unwrap();
+    run(&broken, vec![always("unit", &pass), always("lint", &fail)]);
+    // Another: its check passed, and then failed in a take's run, which is not the branch.
+    let taking = all.path().join("taking");
+    fs::create_dir(&taking).unwrap();
+    run(&taking, vec![always("unit", &pass)]);
+    let took = run(&taking, vec![always("unit", &fail)]);
+    let run_json = took.run_dir.join("run.json");
+    let mut record: serde_json::Value = serde_json::from_slice(&fs::read(&run_json).unwrap()).unwrap();
+    record["command"] = "take".into();
+    fs::write(&run_json, serde_json::to_vec(&record).unwrap()).unwrap();
+    // Its take was refused, and says what it brought.
+    let take = TakeRecord {
+        input: "dep".into(),
+        commit: "c".repeat(40),
+        channel_commit: "d".repeat(40),
+        from: "a".repeat(40),
+        branch: "main".into(),
+        branch_at: "b".repeat(40),
+        at: "2026-12-09T00:00:00.000Z".into(),
+        said: "with dep at cccccccccccc the gate did not admit the commit".into(),
+        span: Some(crate::claims::Span {
+            from: "a".repeat(40),
+            to: "c".repeat(40),
+            commits: vec![crate::claims::Change {
+                commit: "c".repeat(40),
+                subject: "Hold the lock once".into(),
+                claims: crate::claims::claims("S\n\nChange: fix"),
+            }],
+            more: 0,
+        }),
+        span_unread: None,
+        ended: TakeEnded::GateRefused {
+            commit: Made {
+                made: "e".repeat(40),
+                moved: vec!["flake.lock".into()],
+                run: Some(took.run.clone()),
+            },
+        },
+    };
+    let records = provable_records::DirectoryStore::new(taking.join(".provable"));
+    let name = provable_records::Name::new("takes/dep/20261209T000000000Z-cccccccccccc.json").unwrap();
+    provable_records::create(&records, &name, &take).unwrap();
+    // A third: a scheduled check that could not observe now, and has never passed.
+    let measured = all.path().join("measured");
+    fs::create_dir(&measured).unwrap();
+    let hourly = |program: &str| Spec {
+        on: crate::nix::On { every: Some(3600) },
+        not_now: Some(75),
+        ..always("idle", program)
+    };
+    run(&measured, vec![hourly(&asleep)]);
+    // A fourth, where nothing has run; and a fifth that is not there.
+    let fresh = all.path().join("fresh");
+    fs::create_dir(&fresh).unwrap();
+    let missing = all.path().join("missing");
+    // The machine: a step holds it, and a quiet check waits for it.
+    let cache = all.path().join("cache");
+    fs::create_dir_all(cache.join("machine/held")).unwrap();
+    fs::create_dir_all(cache.join("machine/waiting")).unwrap();
+    fs::write(cache.join("machine/held/1-0"), "run r1 check compile in /a\n").unwrap();
+    fs::write(cache.join("machine/waiting/2-0"), "run r2 check idle in /b\n").unwrap();
+
+    let folders = [
+        broken.clone(),
+        taking.clone(),
+        measured.clone(),
+        fresh.clone(),
+        missing.clone(),
+    ];
+    let seen = status(&folders, Some(&cache), now());
+    assert_eq!(seen.schema, "provable.status.v1");
+    assert_eq!(seen.level, Level::Failing);
+    let levels: Vec<Level> = seen.repositories.iter().map(|r| r.level).collect();
+    assert_eq!(
+        levels,
+        [
+            Level::Failing,
+            Level::Attention,
+            Level::Attention,
+            Level::Ok,
+            Level::Attention
+        ]
+    );
+    let checks = |at: usize| -> Vec<(String, Level)> {
+        seen.repositories[at]
+            .checks
+            .iter()
+            .map(|c| (c.check.clone(), c.level))
+            .collect()
+    };
+    assert_eq!(checks(0), [("lint".into(), Level::Failing), ("unit".into(), Level::Ok)]);
+    let lint = &seen.repositories[0].checks[0];
+    assert!(
+        lint.why.as_deref().unwrap().contains("ended with exit code 1"),
+        "{lint:?}"
+    );
+    // The take's failing run is not the branch's: the branch's check passed.
+    assert_eq!(checks(1), [("unit".into(), Level::Ok)]);
+    let take = &seen.repositories[1].takes[0];
+    assert_eq!((take.level, take.ended.as_str()), (Level::Attention, "gate_refused"));
+    assert_eq!(take.brings.as_deref(), Some("1 commit, claiming fix"));
+    // "Not now" is no failure; never having passed is what wants a look.
+    let idle = &seen.repositories[2].checks[0];
+    assert_eq!((idle.state.as_str(), idle.level), ("NotStarted", Level::Attention));
+    assert_eq!(idle.cause.as_ref().unwrap().code, "not_now");
+    assert_eq!(
+        (idle.every, idle.why.as_deref()),
+        (Some(3600), Some("never passed here"))
+    );
+    assert!(seen.repositories[3].checks.is_empty() && seen.repositories[3].unread.is_none());
+    assert!(
+        seen.repositories[4]
+            .unread
+            .as_deref()
+            .unwrap()
+            .contains("is not a folder")
+    );
+    assert_eq!(seen.machine.held, ["run r1 check compile in /a"]);
+    assert_eq!(seen.machine.waiting, ["run r2 check idle in /b"]);
+
+    // It passes: due again in an hour, and nothing wants a look there.
+    run(&measured, vec![hourly(&pass)]);
+    let seen = status(std::slice::from_ref(&measured), None, now());
+    let idle = &seen.repositories[0].checks[0];
+    assert_eq!(
+        (idle.state.as_str(), idle.level, seen.level),
+        ("Succeeded", Level::Ok, Level::Ok)
+    );
+    let due = idle.due_in_seconds.unwrap();
+    assert!((3590..=3600).contains(&due), "{due}");
+    // Then it is not measured for two hours past its due time: it wants a look, though
+    // every run of it said "not now".
+    run(&measured, vec![hourly(&asleep)]);
+    let later = now() + 3 * 3600 * 1000 + 60_000;
+    let idle = &status(std::slice::from_ref(&measured), None, later).repositories[0].checks[0];
+    assert_eq!((idle.state.as_str(), idle.level), ("NotStarted", Level::Attention));
+    assert!(idle.why.as_deref().unwrap().starts_with("not passed since"), "{idle:?}");
+    // The JSON a program reads names the same.
+    let json = serde_json::to_value(status(&folders, Some(&cache), now())).unwrap();
+    assert_eq!(json["repositories"][2]["checks"][0]["cause"]["code"], "not_now");
+    assert_eq!(json["repositories"][1]["takes"][0]["brings"], "1 commit, claiming fix");
 }

@@ -523,7 +523,7 @@ fn plans(record: &RunRecord, check: &str) -> bool {
 }
 
 /// Whether the process `pid` exists (one that may not be signalled still counts).
-fn alive(pid: u32) -> bool {
+pub(crate) fn alive(pid: u32) -> bool {
     // A record may name any number: one no process can have names none.
     let Some(pid) = i32::try_from(pid).ok().and_then(rustix::process::Pid::from_raw) else {
         return false;

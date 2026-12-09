@@ -33,6 +33,7 @@ pub mod service;
 pub mod shared;
 pub mod shell;
 pub mod signal;
+pub mod status;
 pub mod take;
 pub mod tree;
 

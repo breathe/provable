@@ -136,6 +136,7 @@ const USAGE: &str = "usage: provable check [--flake DIR] [--state DIR] [--cache 
        provable gate [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--rev COMMIT] [--no-channel] [--taking] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--wait SECONDS] [--hint HOST:PORT ...] TARGET
        provable take [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--branch BRANCH] [--remote REMOTE] [--channel TARGET] [--signed-by KEY ...] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--wait SECONDS] [--hint HOST:PORT ...] [--jobs N] INPUT TARGET
        provable taken [--json] INPUT [DIR ...]
+       provable status [--json] [--cache DIR] [DIR ...]
        provable admit [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--cache-budget SIZE] [--cache-slot-limit SIZE] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--wait SECONDS] [--hint HOST:PORT ...] [--jobs N] [--then-recheck] TARGET
        provable evidence [--flake DIR] [--state DIR] [--rev COMMIT] [--shared] [--lean FILE] [--json] TARGET
        provable sample [--flake DIR] [--state DIR] [--deployment NAME] [--run RUN] [--kind KIND] [--after N] [--lines N] [--wait SECONDS] CHECK
@@ -261,6 +262,11 @@ enum Request {
         input: String,
         folders: Vec<PathBuf>,
         /// Said as one JSON document, for a program.
+        json: bool,
+    },
+    Status {
+        folders: Vec<PathBuf>,
+        cache: Option<PathBuf>,
         json: bool,
     },
     /// Tell machines to look.
@@ -868,6 +874,28 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
                 folders.push(PathBuf::from("."));
             }
             return Ok(Request::Taken { input, folders, json });
+        }
+        Some(c) if c == "status" => {
+            let wrong = |what: &str| format!("provable status: {what}\n{USAGE}");
+            let (mut folders, mut json, mut cache) = (vec![], false, None);
+            let mut args = args;
+            while let Some(arg) = args.next() {
+                match arg.as_str() {
+                    "--json" => json = true,
+                    "--cache" => {
+                        cache = Some(PathBuf::from(
+                            args.next().ok_or_else(|| wrong("--cache needs a folder"))?,
+                        ))
+                    }
+                    "-h" | "--help" => return Err(USAGE.into()),
+                    other if other.starts_with('-') => return Err(wrong(&format!("unexpected {other:?}"))),
+                    _ => folders.push(PathBuf::from(arg)),
+                }
+            }
+            if folders.is_empty() {
+                folders.push(PathBuf::from("."));
+            }
+            return Ok(Request::Status { folders, cache, json });
         }
         Some(c) if c == "sample" => {
             let wrong = |what: &str| format!("provable sample: {what}\n{USAGE}");
@@ -1962,6 +1990,26 @@ fn main() -> ExitCode {
                 ExitCode::from(2)
             }
         },
+        Request::Status { folders, cache, json } => {
+            use provable_cli::status::Level;
+            let cache = cache.or_else(provable_cli::cache::CacheConfig::default_root);
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|since| since.as_millis() as i64)
+                .unwrap_or(0);
+            let status = provable_cli::status::status(&folders, cache.as_deref(), now);
+            match json {
+                true => println!("{}", serde_json::to_string_pretty(&status).expect("JSON")),
+                false => provable_cli::status::said(&status)
+                    .iter()
+                    .for_each(|line| println!("{line}")),
+            }
+            match status.level {
+                Level::Ok => ExitCode::SUCCESS,
+                Level::Attention => ExitCode::from(NOT_NOW),
+                Level::Failing => ExitCode::from(1),
+            }
+        }
         Request::Taken { input, folders, json } => {
             use provable_cli::take::Stands;
             let (newest, stands) = provable_cli::take::taken(&input, &folders);
