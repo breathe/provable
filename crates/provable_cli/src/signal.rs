@@ -448,11 +448,14 @@ pub fn said(report: &Value) -> String {
             .flatten()
             .map(|test| {
                 let name = test["name"].as_str().unwrap_or_default();
-                format!(
-                    "{} {:.0}s",
-                    name.rsplit("::").next().unwrap_or(name),
-                    test["median_seconds"].as_f64().unwrap_or(0.0)
-                )
+                let seconds = test["median_seconds"].as_f64().unwrap_or(0.0);
+                // Under ten seconds to a tenth, so that quick tests do not all read as none.
+                let took = if seconds < 10.0 {
+                    format!("{seconds:.1}s")
+                } else {
+                    format!("{seconds:.0}s")
+                };
+                format!("{} {took}", name.rsplit("::").next().unwrap_or(name))
             })
             .collect();
         if !tests.is_empty() {
@@ -616,7 +619,7 @@ mod tests {
         let text = said(&report);
         assert!(text.contains("commands 60% (tests 50%, fmt 10%)"), "{text}");
         assert!(
-            text.contains("slowest tests, by median: slow_one 4s, quick_one 0s"),
+            text.contains("slowest tests, by median: slow_one 4.0s, quick_one 0.5s"),
             "{text}"
         );
     }
