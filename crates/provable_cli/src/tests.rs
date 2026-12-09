@@ -18785,3 +18785,113 @@ fn a_check_says_what_it_found_in_a_line() {
     assert_eq!(shown("measured").as_deref(), Some("45.5 M instr/s · 1.02% CPU"));
     assert_eq!(shown("marked"), None);
 }
+
+/// `provable status` says what each target last admitted and which of the machine's
+/// followers run it: a follower's channel commit is read, in the repository here that holds
+/// it, to the commit it says was admitted. One that still runs an earlier admitted commit
+/// wants a look once the newer one is older than a follower takes to move; one whose file
+/// is a day older than the rest no longer looks, and is said and not judged; one whose
+/// channel no repository here holds is listed as it is.
+#[test]
+fn status_says_which_admitted_commit_the_machine_runs() {
+    use crate::status::{BEHIND_SECONDS, Level, status_with};
+    let all = tempfile::tempdir().unwrap();
+    let repository = all.path().join("app");
+    fs::create_dir(&repository).unwrap();
+    let git = |args: &[&str]| {
+        let mut with = vec!["-c", "user.name=test", "-c", "user.email=test@example.invalid"];
+        with.extend(args);
+        run_in(&repository, "git", &with).trim().to_owned()
+    };
+    git(&["init", "-q", "-b", "main"]);
+    let (earlier, newer) = ("1".repeat(40), "2".repeat(40));
+    let channel = |admitted: &str| {
+        fs::write(repository.join("channel.json"), format!(r#"{{"commit":"{admitted}"}}"#)).unwrap();
+        git(&["add", "channel.json"]);
+        git(&["commit", "-q", "-m", "channel"]);
+        git(&["rev-parse", "HEAD"])
+    };
+    let (channel_earlier, channel_newer) = (channel(&earlier), channel(&newer));
+    let now = std::time::SystemTime::now();
+    let millis = |at: std::time::SystemTime| at.duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
+    // The gate admitted both, the newer last.
+    let admit = |commit: &str, at: std::time::SystemTime| {
+        let folder = repository.join(".provable/admissions/main").join(commit);
+        fs::create_dir_all(&folder).unwrap();
+        let when = provable_steps::timestamp(at);
+        fs::write(
+            folder.join(format!("{}.json", when.replace([':', '.'], ""))),
+            format!(r#"{{"admitted":true,"commit":"{commit}","at":"{when}"}}"#),
+        )
+        .unwrap();
+        fs::File::open(&folder).unwrap().set_modified(at).unwrap();
+    };
+    let minute = std::time::Duration::from_secs(60);
+    admit(&earlier, now - 60 * minute);
+    admit(&newer, now - minute);
+    // The machine's followers: one runs the newer, one the earlier, one stopped looking
+    // days ago, and one follows a channel no repository here holds.
+    let follow = all.path().join("provable-follow");
+    fs::create_dir(&follow).unwrap();
+    let follower = |name: &str, commit: &str, at: std::time::SystemTime| {
+        let file = follow.join(name);
+        fs::write(&file, format!("{commit}\n")).unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&file)
+            .unwrap()
+            .set_modified(at)
+            .unwrap();
+    };
+    follower("app", &channel_newer, now);
+    follower("app-phone", &channel_earlier, now);
+    follower("app-old", &channel_earlier, now - 3 * 24 * 60 * minute);
+    follower("elsewhere", &"e".repeat(40), now);
+    // Its own bookkeeping is not a follower.
+    fs::write(follow.join("app.moves"), format!("{channel_newer} 3\n")).unwrap();
+    fs::write(follow.join("lock"), "").unwrap();
+
+    let seen = status_with(std::slice::from_ref(&repository), None, Some(&follow), millis(now));
+    let names: Vec<(&str, bool, Option<&str>)> = seen
+        .machine
+        .following
+        .iter()
+        .map(|f| (f.name.as_str(), f.stale, f.commit.as_deref()))
+        .collect();
+    assert_eq!(
+        names,
+        [
+            ("app", false, Some(newer.as_str())),
+            ("app-old", true, Some(earlier.as_str())),
+            ("app-phone", false, Some(earlier.as_str())),
+            ("elsewhere", false, None),
+        ]
+    );
+    let target = &seen.repositories[0].targets[0];
+    assert_eq!(
+        (target.target.as_str(), target.commit.as_str()),
+        ("main", newer.as_str())
+    );
+    assert_eq!(target.followed_by, ["app"]);
+    assert_eq!(target.behind, ["app-phone"]);
+    // Admitted a minute ago: the phone has time to move.
+    assert_eq!((target.level, seen.level), (Level::Ok, Level::Ok));
+    // Later than a follower takes to move, it wants a look, and says which.
+    let later = millis(now) + BEHIND_SECONDS * 1000;
+    let seen = status_with(std::slice::from_ref(&repository), None, Some(&follow), later);
+    let target = &seen.repositories[0].targets[0];
+    assert_eq!((target.level, seen.level), (Level::Attention, Level::Attention));
+    assert!(
+        target
+            .why
+            .as_deref()
+            .unwrap()
+            .contains("app-phone still runs an earlier commit"),
+        "{target:?}"
+    );
+    assert!(
+        seen.reasons.iter().any(|r| r.starts_with("app: main ")),
+        "{:?}",
+        seen.reasons
+    );
+}

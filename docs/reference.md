@@ -390,7 +390,23 @@ started), `checks` (`check`, `level`, `state`, `cause` with `code` and `summary`
 the oldest of the failures it has had in a row, among the runs read) and `summary` (the
 line it wrote of what it found, `summary` under Flake attributes) where they apply),
 `takes` (`input`, `level`, `commit`, `ended`, `at`, `said`, `brings`), `running` (`run`,
-`command`, `started`, `checks`) and, for a folder that could not be read, `unread`. A check
+`command`, `started`, `checks`), `targets` and, for a folder that could not be read,
+`unread`.
+
+**What the machine runs.** `targets` are each target's newest admitted commit
+(`admissions/<target>/`: `target`, `level`, `commit`, `at`), with the machine's followers
+that run it (`followed_by`) and those that run an earlier commit this repository admitted
+(`behind`). The followers are read from their folder (`$XDG_STATE_HOME/provable-follow`, else
+`~/.local/state/provable-follow`): each file there named without a `.` that holds a
+commit is a follower and the channel commit it last took, and the file's time is when it
+last looked. `machine.following` lists them (`name`, `channel_commit`, `at`, and, once
+resolved, `commit` and `repository`): a channel commit is resolved in the repository here
+that holds it, to the commit its `channel.json` says was admitted, with one
+`git cat-file` in its batch mode for each repository. A follower whose file is more than a day older
+than the newest one's no longer looks (one removed from the configuration leaves its
+file): it is `stale`, and not judged. A target is `attention` when a follower is `behind`
+it and it was admitted more than 10 minutes before (`why` names them). The published
+document reads the followers only for the machine's own cache folder (the default one). A check
 none of the 200 runs ran (one since removed) is not shown. Exit status: 0 `ok`, 75
 `attention`, 1 `failing`.
 

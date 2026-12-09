@@ -1997,7 +1997,8 @@ fn main() -> ExitCode {
                 .duration_since(std::time::UNIX_EPOCH)
                 .map(|since| since.as_millis() as i64)
                 .unwrap_or(0);
-            let status = provable_cli::status::status(&folders, cache.as_deref(), now);
+            let follow = provable_cli::status::follow_folder();
+            let status = provable_cli::status::status_with(&folders, cache.as_deref(), follow.as_deref(), now);
             match json {
                 true => println!("{}", serde_json::to_string_pretty(&status).expect("JSON")),
                 false => provable_cli::status::said(&status)

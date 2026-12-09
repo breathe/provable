@@ -52,7 +52,56 @@ pub struct Machine {
     pub held: Vec<String>,
     /// Quiet checks waiting for the steps that hold it.
     pub waiting: Vec<String>,
+    /// The channels this machine follows, and what each runs.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub following: Vec<Followed>,
 }
+
+/// A channel this machine follows (`provable.follow.<name>`), as its follower last took it.
+#[derive(Debug, Clone, Serialize)]
+pub struct Followed {
+    pub name: String,
+    /// The channel's commit it took, and the commit that names as admitted, when a
+    /// repository here holds the channel's commit.
+    pub channel_commit: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub commit: Option<String>,
+    /// When it took it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub at: Option<String>,
+    /// The repository whose channel it is, when one here holds it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub repository: Option<String>,
+    /// A follower writes its file at every look, so one not written for a day longer than
+    /// the newest is a follower that no longer looks (one removed from the configuration
+    /// leaves its file): said, and not judged.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub stale: bool,
+}
+
+/// How much older than the newest follower's file another may be before it is stale.
+pub const STALE_SECONDS: i64 = 86_400;
+
+/// What a target of a repository last admitted, and which of this machine's followers run it.
+#[derive(Debug, Clone, Serialize)]
+pub struct Target {
+    pub target: String,
+    pub level: Level,
+    pub commit: String,
+    pub at: String,
+    /// The followers here that run it.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub followed_by: Vec<String>,
+    /// The followers here that run an earlier commit it admitted.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub behind: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
+}
+
+/// How long a follower may run an earlier admitted commit before it wants a look: a
+/// follower takes a channel's move in seconds.
+pub const BEHIND_SECONDS: i64 = 600;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Repository {
@@ -64,6 +113,9 @@ pub struct Repository {
     pub checks: Vec<Check>,
     pub takes: Vec<Take>,
     pub running: Vec<Running>,
+    /// Each target's newest admitted commit here, and whether this machine runs it.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub targets: Vec<Target>,
     /// Why the folder could not be read, when it could not.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub unread: Option<String>,
@@ -137,17 +189,41 @@ pub struct Running {
 /// The status of each folder in `folders` and of the machine whose cache is `cache`, at
 /// `now` (milliseconds since 1970).
 pub fn status(folders: &[PathBuf], cache: Option<&Path>, now: i64) -> Status {
-    let machine = match cache {
+    status_with(folders, cache, None, now)
+}
+
+/// The machine's followers' folder: `$XDG_STATE_HOME/provable-follow`, else
+/// `~/.local/state/provable-follow`.
+pub fn follow_folder() -> Option<PathBuf> {
+    let base = match std::env::var_os("XDG_STATE_HOME") {
+        Some(dir) if !dir.is_empty() => PathBuf::from(dir),
+        _ => PathBuf::from(std::env::var_os("HOME")?).join(".local").join("state"),
+    };
+    Some(base.join("provable-follow"))
+}
+
+/// As [`status`], and with what the machine's followers run, read from `follow` (its
+/// followers' folder, [`follow_folder`]).
+pub fn status_with(folders: &[PathBuf], cache: Option<&Path>, follow: Option<&Path>, now: i64) -> Status {
+    let mut machine = match cache {
         Some(cache) => Machine {
             held: crate::roots::notes_in(&cache.join("machine").join("held")),
             waiting: crate::roots::notes_in(&cache.join("machine").join("waiting")),
+            following: vec![],
         },
         None => Machine {
             held: vec![],
             waiting: vec![],
+            following: vec![],
         },
     };
-    let repositories: Vec<Repository> = folders.iter().map(|folder| repository(folder, now)).collect();
+    let mut repositories: Vec<Repository> = folders.iter().map(|folder| repository(folder, now)).collect();
+    if let Some(follow) = follow {
+        machine.following = following(follow, folders);
+        for repository in &mut repositories {
+            judge_targets(repository, &machine.following, now);
+        }
+    }
     let mut reasons = vec![];
     for repository in &repositories {
         let name = Path::new(&repository.folder)
@@ -166,6 +242,13 @@ pub fn status(folders: &[PathBuf], cache: Option<&Path>, now: i64) -> Status {
         }
         for take in repository.takes.iter().filter(|t| t.level != Level::Ok) {
             reasons.push(format!("{name}: take of {} {}", take.input, take.ended));
+        }
+        for target in repository.targets.iter().filter(|t| t.level != Level::Ok) {
+            reasons.push(format!(
+                "{name}: {} {}",
+                target.target,
+                target.why.as_deref().unwrap_or_default()
+            ));
         }
     }
     Status {
@@ -231,7 +314,12 @@ pub fn publish(cache: &Path, state: &Path) -> Result<PathBuf, String> {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|since| since.as_millis() as i64)
         .unwrap_or(0);
-    let document = serde_json::to_vec_pretty(&status(&folders, Some(cache), now)).expect("plain data");
+    // The machine's followers are the machine's: read only into its own cache's status.
+    let follow = (crate::cache::CacheConfig::default_root().as_deref() == Some(cache))
+        .then(follow_folder)
+        .flatten();
+    let document =
+        serde_json::to_vec_pretty(&status_with(&folders, Some(cache), follow.as_deref(), now)).expect("plain data");
     let target = file(cache);
     let beside = cache.join(format!(
         "status.json.{}-{:?}",
@@ -255,6 +343,7 @@ fn repository(folder: &Path, now: i64) -> Repository {
         checks: vec![],
         takes: vec![],
         running: vec![],
+        targets: vec![],
         unread: None,
     };
     // A folder that is not there is a list that is wrong, which wants a look; one where
@@ -338,6 +427,7 @@ fn repository(folder: &Path, now: i64) -> Repository {
     }
     repository.checks = newest.into_values().collect();
     repository.takes = takes(&state);
+    repository.targets = targets(&state);
     repository.level = repository
         .checks
         .iter()
@@ -346,6 +436,195 @@ fn repository(folder: &Path, now: i64) -> Repository {
         .max()
         .unwrap_or(Level::Ok);
     repository
+}
+
+/// Each target's newest admitted commit (`admissions/<target>/<commit>/<at>.json`): the
+/// commit folders newest first by when they last changed, the first that holds an
+/// admission that admitted.
+fn targets(state: &Path) -> Vec<Target> {
+    let Ok(names) = fs::read_dir(state.join("admissions")) else {
+        return vec![];
+    };
+    let mut targets: Vec<Target> = names
+        .flatten()
+        .filter_map(|target| {
+            let name = target.file_name().into_string().ok()?;
+            let mut commits: Vec<(std::time::SystemTime, PathBuf)> = fs::read_dir(target.path())
+                .ok()?
+                .flatten()
+                .filter_map(|commit| Some((commit.metadata().ok()?.modified().ok()?, commit.path())))
+                .collect();
+            commits.sort_by_key(|commit| std::cmp::Reverse(commit.0));
+            commits.iter().take(20).find_map(|(_, folder)| {
+                let mut files: Vec<PathBuf> = fs::read_dir(folder).ok()?.flatten().map(|f| f.path()).collect();
+                files.sort();
+                files.iter().rev().find_map(|file| {
+                    let record: serde_json::Value = serde_json::from_slice(&fs::read(file).ok()?).ok()?;
+                    (record["admitted"] == true).then(|| Target {
+                        target: name.clone(),
+                        level: Level::Ok,
+                        commit: record["commit"].as_str().unwrap_or_default().to_owned(),
+                        at: record["at"].as_str().unwrap_or_default().to_owned(),
+                        followed_by: vec![],
+                        behind: vec![],
+                        why: None,
+                    })
+                })
+            })
+        })
+        .collect();
+    targets.sort_by(|a, b| a.target.cmp(&b.target));
+    targets
+}
+
+/// The channels the machine follows, from its followers' folder: each `<name>` file that
+/// holds a commit. A channel's commit is resolved, in the repository here that holds it,
+/// to the commit its `channel.json` says was admitted.
+fn following(follow: &Path, folders: &[PathBuf]) -> Vec<Followed> {
+    let Ok(entries) = fs::read_dir(follow) else {
+        return vec![];
+    };
+    let mut followed: Vec<Followed> = entries
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name().into_string().ok()?;
+            if name.contains('.') {
+                return None;
+            }
+            let text = fs::read_to_string(entry.path()).ok()?;
+            let commit = text.trim();
+            if commit.len() != 40 || !commit.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return None;
+            }
+            let at = entry.metadata().ok()?.modified().ok().map(provable_steps::timestamp);
+            Some(Followed {
+                name,
+                channel_commit: commit.to_owned(),
+                commit: None,
+                at,
+                repository: None,
+                stale: false,
+            })
+        })
+        .collect();
+    followed.sort_by(|a, b| a.name.cmp(&b.name));
+    let looked = |f: &Followed| f.at.as_deref().and_then(crate::sample::millis);
+    if let Some(newest) = followed.iter().filter_map(looked).max() {
+        for f in &mut followed {
+            f.stale = looked(f).is_some_and(|at| newest - at > STALE_SECONDS * 1000);
+        }
+    }
+    for folder in folders {
+        let open: Vec<String> = followed
+            .iter()
+            .filter(|f| f.repository.is_none())
+            .map(|f| f.channel_commit.clone())
+            .collect();
+        if open.is_empty() {
+            break;
+        }
+        for (channel_commit, admitted) in channel_records(folder, &open) {
+            for f in followed.iter_mut().filter(|f| f.channel_commit == channel_commit) {
+                f.commit = Some(admitted.clone());
+                f.repository = Some(folder.display().to_string());
+            }
+        }
+    }
+    followed
+}
+
+/// Of `channel_commits`, those the repository at `folder` holds, each with the commit its
+/// `channel.json` names: one `git cat-file --batch` for all.
+fn channel_records(folder: &Path, channel_commits: &[String]) -> Vec<(String, String)> {
+    use std::io::Write as _;
+    let Ok(mut child) = std::process::Command::new("git")
+        .arg("-C")
+        .arg(folder)
+        .args(["cat-file", "--batch"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+    else {
+        return vec![];
+    };
+    if let Some(mut stdin) = child.stdin.take() {
+        for commit in channel_commits {
+            let _ = writeln!(stdin, "{commit}:channel.json");
+        }
+    }
+    let Ok(output) = child.wait_with_output() else {
+        return vec![];
+    };
+    // Each answer is `<object> blob <size>`, a newline, the content and a newline; or
+    // `<asked> missing`.
+    let bytes = output.stdout;
+    let mut found = vec![];
+    let mut at = 0;
+    for commit in channel_commits {
+        let Some(end) = bytes[at..].iter().position(|b| *b == b'\n').map(|n| at + n) else {
+            break;
+        };
+        let header = String::from_utf8_lossy(&bytes[at..end]).into_owned();
+        at = end + 1;
+        let size = match header.split(' ').collect::<Vec<_>>()[..] {
+            [_, "blob", size] => size.parse::<usize>().ok(),
+            _ => None,
+        };
+        let Some(size) = size else {
+            continue;
+        };
+        let Some(content) = bytes.get(at..at + size) else {
+            break;
+        };
+        at += size + 1;
+        if let Some(admitted) = serde_json::from_slice::<serde_json::Value>(content)
+            .ok()
+            .and_then(|record| record["commit"].as_str().map(str::to_owned))
+        {
+            found.push((commit.clone(), admitted));
+        }
+    }
+    found
+}
+
+/// Which of the machine's followers run each target's newest admitted commit, and which
+/// run an earlier one this repository admitted (one admitted elsewhere is neither): those
+/// still behind an admission older than [`BEHIND_SECONDS`] want a look.
+fn judge_targets(repository: &mut Repository, following: &[Followed], now: i64) {
+    let state = Path::new(&repository.folder).join(".provable");
+    for target in &mut repository.targets {
+        for followed in following
+            .iter()
+            .filter(|f| !f.stale && f.repository.as_deref() == Some(repository.folder.as_str()))
+        {
+            let Some(commit) = &followed.commit else {
+                continue;
+            };
+            if *commit == target.commit {
+                target.followed_by.push(followed.name.clone());
+            } else if state.join("admissions").join(&target.target).join(commit).is_dir() {
+                target.behind.push(followed.name.clone());
+            }
+        }
+        let admitted = crate::sample::millis(&target.at).unwrap_or(now);
+        if !target.behind.is_empty() && now - admitted > BEHIND_SECONDS * 1000 {
+            target.level = Level::Attention;
+            target.why = Some(format!(
+                "{} admitted at {} and {} still runs an earlier commit",
+                &target.commit[..target.commit.len().min(12)],
+                target.at,
+                target.behind.join(", ")
+            ));
+        }
+    }
+    repository.level = repository
+        .targets
+        .iter()
+        .map(|t| t.level)
+        .chain([repository.level])
+        .max()
+        .unwrap_or(Level::Ok);
 }
 
 fn run_record(runs: &Path, run: &str) -> Option<crate::sample::RunRecord> {

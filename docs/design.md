@@ -1301,9 +1301,15 @@ renders that schema and reads none of `.provable/` itself.
   machine's own: each one a run happens in names itself, and one whose records are gone
   is dropped, so nobody keeps a list.
 - **The first thing that shows it** is a menu-bar widget of the machine's own monitor. Not
-  built: a step's own start and end (a run's are said; a step's phase is not), whether
-  the machine runs a target's newest release, the follower's next look, and the same
-  across machines.
+  built: a step's own start and end (a run's are said; a step's phase is not), the
+  follower's next look, and the same across machines.
+- **Whether the machine runs what was admitted.** A target's newest admission is in the
+  repository's records, and what each follower last took is in its own file. The two meet
+  through the channel's commit, whose record names the admitted commit, so no list of
+  which follower follows which repository is kept: the repository that holds the
+  channel's commit is the one. A follower still on an earlier admitted commit once a
+  follower should have moved wants a look; one that stopped looking (its file left after
+  it was removed) is said and not judged.
 - **What a check found, in its own words.** What a measurement's numbers mean is the
   check's to say, not provable's or the monitor's. A check declares a variable
   (`summary`) naming a file it may write one line to; provable records the line whatever
