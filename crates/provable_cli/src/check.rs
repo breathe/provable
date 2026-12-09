@@ -183,6 +183,10 @@ pub struct Report {
     /// The passes this run ran again and how many it contradicted, then the same of every
     /// run recorded in the state folder; none unless the run was asked to recheck.
     pub rechecked: Option<(Tally, Tally)>,
+    /// The claims of the commit the run was at, judged again, when a claim judged by
+    /// measures was unobserved (`crate::claims::judge_again`): a measurement read now may
+    /// bear it out.
+    pub claims: Option<Result<crate::claims::Judgement, String>>,
 }
 
 impl Report {
@@ -1135,7 +1139,13 @@ fn check_begun(
     {
         eprintln!("provable check: the observer ended without its last line; what it wrote is kept as it is");
     }
+    // A measurement read at a commit may be what its claims waited for.
+    let claims = source
+        .as_ref()
+        .filter(|source| !source.dirty)
+        .and_then(|source| crate::claims::judge_again(&options.state, &options.flake, &source.revision));
     Ok(Report {
+        claims,
         run,
         run_dir,
         system,

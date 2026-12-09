@@ -1507,6 +1507,16 @@ fn print(report: &Report, command: &str, what: &str) {
             ever.rechecked
         );
     }
+    // The commit's claims, judged again from what this run measured.
+    match &report.claims {
+        Some(Ok(judgement)) => {
+            for verdict in &judgement.verdicts {
+                println!("claims: {}", verdict.line());
+            }
+        }
+        Some(Err(why)) => println!("claims: not judged again: {why}"),
+        None => {}
+    }
     println!("records: {}", report.run_dir.display());
 }
 

@@ -41,6 +41,13 @@ recorded run ran counts as taking none. A check that declares
 | `--brief` | off | Say only what needs attention: each check that did not pass, with the end of its log, then how many passed and how many of those were reused. Also for `recheck`, `gate` and `admit`: a gate then lists only the requirements not met, a lock only when it is refused, and no `trust:` line. The exit status says the rest, so no one need filter the output through another program to shorten it. |
 | `CHECK ...` | all | Only these checks, and the checks whose outputs they consume or that they need. A family's name is all its members; `<check>.<item>` is one member. A check named here makes the outputs of its pass again when the store no longer has them. An unknown name is refused; an item the producer's outputs do not hold is a failed step (`no_such_item`). |
 
+When the run was at a commit with nothing changed in its tree, and that commit's newest
+judgement of its claims here left a claim judged by measures unobserved (`Measure:`, under
+`provable gate`), the run judges the commit's claims again, from what every run here has
+read, and prints a `claims:` line for each; a judgement whose verdicts changed is recorded
+(`claims/<commit>/<run>.json`, Files). A check that measures runs of itself after the gate
+(`on.every`), so this is how what it reads reaches the claim.
+
 Exit status: 0 when every check `Succeeded` or was `Reused`, 75 when every one that did not
 said it could not observe now (`notNow`), 1 when any other did not, 2 when the
 checks could not be evaluated, or name outputs to consume that no check makes, or the options are wrong, 130 when interrupted.
@@ -294,7 +301,23 @@ it.
   ended the same.
 - `dependency`: what changed from the parent is lock files (`*.lock`), and lines of other
   files that differ only in the 40-digit commit they name (a manifest's pinned revision).
-- `performance` and `declaration`: not judged yet.
+- `performance`, and a `fix` that names a measure (`Measure:`) and no test: by the readings
+  of each measure named, which checks send as events (`measure`, under The event tools). A
+  check's inputs at a commit are the keys of its steps that ran at that commit with nothing
+  changed in the tree, and every step under one of those keys, at any commit or none, read
+  them; a step reused or not started read nothing. `Measure:` names a measure, the check that
+  sends it (each of its measures), or `<check>.<measure>`, and may end with the way it moves
+  (`down`, `lower`, `less`, `fewer`; `up`, `higher`, `more`); with none, either way is the
+  claim. A measure moved when it has 3 readings at least on each side and every reading on
+  the commit's inputs is below every reading on the parent's (`down`), or above (`up`).
+  Borne out when one named moved the way claimed; not borne out when one moved the other
+  way, or when each was read enough and none moved (the readings overlap, or the check read
+  the same inputs at both, so the commit changed nothing it measures); otherwise
+  unobserved, saying what is missing (too few readings, a check that ran and sent none, no
+  check that read it). The line says each measure's lowest and highest reading and how
+  many, on either side. Readings come after the gate, so `provable check` judges again
+  (above).
+- `declaration`: not judged yet.
 
 Tests seen only on another machine (passes it shared) leave what needs them unobserved.
 Nothing is refused for a claim: a verdict is said and recorded.
@@ -758,7 +781,10 @@ be added to.
 
 A kind whose type it knows is read into that type, and refused when it is no value of it,
 channel or not: today a test's result (`test`, `tests`, as `provable-nextest-events` sends
-them), so `provable-event test name=adds outcome=exploded` ends with 2 and `unknown variant
+them) and a measurement's reading (`measure`: `name`, the measure's name, the same in every
+run; `value`, a number; `unit`, optionally, for a reader: `provable-event measure
+name=wakeups_per_second value=6.4 unit=/s`), which is what a claim that a measure moves is
+judged by (`Measure:`, under `provable gate`), so `provable-event test name=adds outcome=exploded` ends with 2 and `unknown variant
 'exploded', expected one of 'passed', 'failed', 'ignored'`. For such a kind `NAME=3` is the
 number where the type wants a number. Any other kind is sent as the words say. A project
 holds its own kinds to its own type with a sender of its own: a Rust program whose whole
@@ -1152,7 +1178,7 @@ not starting with `.`:
 | `<state>/runs/<run>/events/<check>.jsonl` | `check` | The step's events, one JSON object to a line, added to and never rewritten, written only by provable: `at`, when the event happened; `log_bytes`, how many bytes the step's log held then, which is the event's place in the command's output; `by`, `provable` or `command`; and `event`, an object with a `kind`, or `unreadable`, what a command sent that is no event, with why. A command's event is placed by the sender's own word for when and where, when that can be so (a time not after now, a place not past the log's end), and otherwise where provable found it. `sample` reads it. |
 | `<state>/runs/<run>/steps/NN_<entry>.json` | `build` | One step record per build entry (`provable.step.v1`, kind `build`, keyed by its derivation). When it builds, `output.built` lists each derivation Nix built and the machine that built it (`null`: this one), and `output.substituted` each path fetched instead and from where, read from Nix's machine-readable log; `processes` holds the one `nix build`, and `output.quiet_seconds` the longest it went without adding to the log. A build's run has `run.json` too (its `command` `build`, its `checks` the entries' names), and each entry is read by `provable sample ENTRY` as a check's step is: `logs/<entry>.log` holds what the builders printed and what Nix said of the build, as it was said (none for an entry the cache held), and `events/<entry>.jsonl` the step's `started` and `ended`, `{"kind": "reused", "check", "from"}` for an entry the binary cache held, signed, and `{"kind": "build", "entry", "phase", …}` as each part is done: `cache_asked` (`binary_cache`, and how many outputs are `missing`), `building` (`drv`, `machine`) for each derivation Nix starts, `fetching` (`path`, `from`) for each path it fetches instead, `built` and `pushed` (`ok`, `seconds`). |
 | `<state>/admissions/<target>/<commit>/<run>.json` | `gate` | The gate's answer (`provable.admission.v6`): the commit, the reference evaluated, whether it was admitted, and each requirement (a `check`, a `build`, a `channel` offer, or a `lock` that must contradict none already written) with its evidence or why it is not met. A check met by a pass names it: `pass`, the key the pass is under; `signed_by`, the pinned key that signed it when it was taken from another machine; `host`, when it is a host check. `require_confined` says the target takes only passes made under provable's own confinement, and `channel_keys` lists the keys the target pins for its channel, when it has one; `shared`, for a target that pins keys for shared passes, says where those were looked for (`url`, the binary cache) the keys one had to be signed by (`keys`), and the authority the cache was read as, by name, when it asks for one (`read_authority`). `admitted` is true exactly when every requirement is met. One per judgement, never overwritten. `evidence` reads it. |
-| `<state>/claims/<commit>/<run>.json` | `gate` | What an admitted commit claims and whether its records bear it out (`provable.claims.v1`), when it claims anything: `target`, `commit`, `parent`, `claims` (as read from its trailers), the `admission` and `parent_admission` records read, and `verdicts`, one per kind claimed: `kind`, `bearing` (`borne_out`, `not_borne_out`, `unobserved`), `said`, and `tests`, each named test's `at_commit` and `at_parent` outcome and, after red, `against_parent`. Create-only, one per admission (`provable gate`), and one more after red (`provable admit`). |
+| `<state>/claims/<commit>/<run>.json` | `gate` | What an admitted commit claims and whether its records bear it out (`provable.claims.v2`; `v1`, which has no `measures`, is still read), when it claims anything: `target`, `commit`, `parent`, `claims` (as read from its trailers), the `admission` and `parent_admission` records read, and `verdicts`, one per kind claimed: `kind`, `bearing` (`borne_out`, `not_borne_out`, `unobserved`), `said`, `tests`, each named test's `at_commit` and `at_parent` outcome and, after red, `against_parent`, and `measures`, for a claim judged by them, each measure's `check`, `measure`, `unit`, its readings `at_parent` and `at_commit` (`n`, `low`, `high`), `same_inputs` when the check's key was the same at both, and the way it `moved`. Create-only, one per admission (`provable gate`), one more after red (`provable admit`), and one more each time a `check` at the commit changes a verdict on a claim judged by measures that was unobserved. |
 | `<state>/red/<commit>/<run>.json` | `admit` | What red found for a fix (`provable.red.v1`): `commit`, `parent`, `tree` (the commit of the parent's tree with the commit's test files, held by no ref), `taken` (those files), `run` (in `red/<commit>/state`), `tests` (each named test, the `check` that ran it, and its `outcome` against the parent's code: none when it did not run), and `said`: what was found, or what keeps red from being seen. Create-only. |
 | `<state>/red/<commit>/state/` | `admit` | The state folder of red's runs of the commit: runs, passes and records as any state folder holds (`runs/`, `verdicts/`), kept apart from the branch's. Small records; it grows by one run per red run. |
 | `<state>/red/checkout` | `admit` | The checkout red runs in: a Git worktree of the commit it makes, added for the run and removed after it, at one place so that a check's cache slot, which is named by its checkout, is the same for every red run of the repository. |

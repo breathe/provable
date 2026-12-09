@@ -59,7 +59,7 @@ pub enum Due {
     /// Nothing was due: each check that runs of itself, with the seconds until it is.
     Nothing(Vec<(String, i64)>),
     /// What was due ran.
-    Ran(Report),
+    Ran(Box<Report>),
 }
 
 /// Run the checks of `options.flake` that are due, as `provable check` runs named checks.
@@ -94,5 +94,5 @@ pub fn due(nix: &dyn Nix, options: &Options) -> Result<Due, String> {
         jobs: options.jobs,
         select: Default::default(),
     };
-    check(nix, &named).map(Due::Ran)
+    check(nix, &named).map(|report| Due::Ran(Box::new(report)))
 }

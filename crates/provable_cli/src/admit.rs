@@ -87,14 +87,7 @@ fn red_then_judged(nix: &dyn Nix, options: &AdmitOptions, commit: &str) -> Resul
         commit,
     )?;
     let judgement = crate::claims::judge(&options.state, &options.flake, &options.target, commit)?;
-    let run = crate::check::run_id(std::time::SystemTime::now());
-    let name = provable_records::Name::new(format!("claims/{commit}/{run}.json")).map_err(|e| e.to_string())?;
-    provable_records::create(
-        &provable_records::DirectoryStore::new(&options.state),
-        &name,
-        &judgement,
-    )
-    .map_err(|e| format!("{name}: {e}"))?;
+    crate::claims::record(&options.state, &judgement)?;
     Ok(judgement)
 }
 

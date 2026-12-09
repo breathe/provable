@@ -3113,7 +3113,17 @@ first check that ended differently.
 3. A refused take recorded on the input's side, as a contradiction of what it admitted.
 4. A target may require claims' verdicts, as it requires checks.
 5. `performance` claims, read from quiet measuring checks over their spread; releases as
-   points made by hand, with notes generated from claims.
+   points made by hand, with notes generated from claims. Built: a check sends each number
+   it reads as a `measure` event, and a `performance` claim, or a `fix` proven by a measure
+   rather than a test, is judged by the readings on the parent's inputs against those on
+   the commit's (a step's key says which inputs it read, so a run at any commit with the
+   same key counts): moved when there are three at least on each side and none overlap.
+   The first real case was a fix that named a measure and no test, which the test rules
+   could only call unobserved. A measuring check runs of itself after the gate, so a run
+   of `check` at the commit judges the claim again until it is no longer unobserved. Each
+   such verdict says what it lacks (a check that sends no reading, too few readings), the
+   same gradient as red's. Not built: running the measure on the parent's inputs when the
+   parent has too few readings, as red runs a fix's test there; and "by about how much".
 6. The scheduler runs a claim's predicted observations first.
 
 ## Direction: one task model for CI and production (not built yet)

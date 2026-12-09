@@ -89,6 +89,29 @@ pub mod testing {
     pub const KINDS: [&str; 3] = ["test_started", "test", "tests"];
 }
 
+/// What a measurement says it read: the event a check sends for each number it measures, and
+/// what a claim that a measure moves (`Measure:`) is judged by.
+pub mod measuring {
+    use serde::{Deserialize, Serialize};
+
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+    pub enum MeasureEvent {
+        /// One reading of one measure.
+        Measure {
+            /// The measure, as the check names it: the same name in every run.
+            name: String,
+            value: f64,
+            /// What it is counted in, for whoever reads it (`%`, `/s`).
+            #[serde(default, skip_serializing_if = "Option::is_none")]
+            unit: Option<String>,
+        },
+    }
+
+    /// The kinds of event this type is.
+    pub const KINDS: [&str; 1] = ["measure"];
+}
+
 /// The variable that names the channel: the file an event is added to.
 pub const VARIABLE: &str = "PROVABLE_EVENTS";
 

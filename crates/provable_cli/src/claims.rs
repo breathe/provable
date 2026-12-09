@@ -212,12 +212,13 @@ pub fn span(repository: &Path, from: &str, to: &str) -> Result<Span, String> {
 }
 
 /// The schema of a judgement of a commit's claims.
-pub const JUDGEMENT_SCHEMA: &str = "provable.claims.v1";
+/// `v1` had no `measures`, and is read as this.
+pub const JUDGEMENT_SCHEMA: &str = "provable.claims.v2";
 
 /// What the records say of each claim of an admitted commit: written beside its admission
 /// (`claims/<commit>/<run>.json`) by the gate that admitted it. Like the gate's, it is a
 /// judgement over records, made again the same from them; nothing is run for it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Judgement {
     pub target: String,
     pub commit: String,
@@ -248,7 +249,7 @@ pub enum Bearing {
 }
 
 /// The verdict on one kind a commit claims.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Verdict {
     pub kind: String,
     pub bearing: Bearing,
@@ -257,6 +258,323 @@ pub struct Verdict {
     /// Each test the claim names, as the commit's and its parent's passes saw it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tests: Vec<TestSeen>,
+    /// Each measure the claim names, as the commit's and its parent's runs read it, when it
+    /// is judged by them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub measures: Vec<MeasureSeen>,
+}
+
+/// The fewest readings of a measure, at the parent and at the commit each, that it is
+/// judged to have moved from: with fewer, how far it strays from run to run is not known.
+pub const READINGS: usize = 3;
+
+/// One measure that one check sends, as the runs of the check on the parent's inputs and on
+/// the commit's read it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MeasureSeen {
+    pub check: String,
+    pub measure: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unit: Option<String>,
+    pub at_parent: Readings,
+    pub at_commit: Readings,
+    /// The check read the same inputs at both (a step key they share), so the commit
+    /// changed nothing it measures.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub same_inputs: bool,
+    /// `down` or `up`: every reading at the commit is beyond every reading at the parent,
+    /// with at least [`READINGS`] on each side.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub moved: Option<String>,
+}
+
+/// How many readings, and the lowest and highest.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Readings {
+    pub n: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub low: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub high: Option<f64>,
+}
+
+impl Readings {
+    fn of(values: &[f64]) -> Readings {
+        Readings {
+            n: values.len(),
+            low: values.iter().copied().reduce(f64::min),
+            high: values.iter().copied().reduce(f64::max),
+        }
+    }
+
+    fn said(&self, unit: Option<&str>) -> String {
+        let unit = unit.unwrap_or("");
+        match (self.low, self.high) {
+            (Some(low), Some(high)) if low == high => format!("{low}{unit} ({})", self.n),
+            (Some(low), Some(high)) => format!("{low}–{high}{unit} ({})", self.n),
+            _ => "no reading".into(),
+        }
+    }
+}
+
+/// What the runs here read of each measure, on the parent's inputs and on the commit's.
+struct Found {
+    series: Vec<MeasureSeen>,
+    /// The checks that ran on either, whether or not they sent a reading.
+    checks: std::collections::BTreeSet<String>,
+}
+
+/// The readings of every measure a check sent in a run on `commit`'s inputs or `parent`'s.
+/// A check's inputs at a commit are the keys of its steps whose run was at that commit with
+/// nothing changed in the tree; every step under one of those keys, at whatever commit or
+/// none, read the same inputs, and its readings count. A step reused or not started read
+/// nothing.
+fn found(state: &Path, parent: Option<&str>, commit: &str) -> Found {
+    use std::collections::{BTreeMap, BTreeSet};
+    struct Step {
+        run: String,
+        check: String,
+        key: String,
+        revision: Option<String>,
+        dirty: bool,
+    }
+    let mut steps = vec![];
+    for run in std::fs::read_dir(state.join("runs")).into_iter().flatten().flatten() {
+        for file in std::fs::read_dir(run.path().join("steps"))
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
+            let Ok(bytes) = std::fs::read(file.path()) else {
+                continue;
+            };
+            let Ok(record) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+                continue;
+            };
+            if matches!(record["state"].as_str(), Some("Reused" | "NotStarted") | None) {
+                continue;
+            }
+            let (Some(check), Some(key)) = (record["step"].as_str(), record["key"].as_str()) else {
+                continue;
+            };
+            steps.push(Step {
+                run: run.file_name().to_string_lossy().into_owned(),
+                check: check.to_owned(),
+                key: key.to_owned(),
+                revision: record["output"]["source"]["revision"].as_str().map(str::to_owned),
+                dirty: record["output"]["source"]["dirty"] != false,
+            });
+        }
+    }
+    let keys_at = |at: Option<&str>| -> BTreeSet<(String, String)> {
+        steps
+            .iter()
+            .filter(|step| at.is_some() && step.revision.as_deref() == at && !step.dirty)
+            .map(|step| (step.check.clone(), step.key.clone()))
+            .collect()
+    };
+    let (at_commit, at_parent) = (keys_at(Some(commit)), keys_at(parent));
+    let mut checks = BTreeSet::new();
+    // By check and measure: the readings on the parent's inputs, on the commit's, the unit.
+    type Sides = (Vec<f64>, Vec<f64>, Option<String>);
+    let mut read: BTreeMap<(String, String), Sides> = BTreeMap::new();
+    for step in &steps {
+        let id = (step.check.clone(), step.key.clone());
+        let (on_parent, on_commit) = (at_parent.contains(&id), at_commit.contains(&id));
+        if !on_parent && !on_commit {
+            continue;
+        }
+        checks.insert(step.check.clone());
+        let events = state
+            .join("runs")
+            .join(&step.run)
+            .join("events")
+            .join(format!("{}.jsonl", step.check));
+        for line in std::fs::read_to_string(events).unwrap_or_default().lines() {
+            let Ok(sent) = serde_json::from_str::<serde_json::Value>(line) else {
+                continue;
+            };
+            if sent["by"] != "command" {
+                continue;
+            }
+            let Ok(provable_events::measuring::MeasureEvent::Measure { name, value, unit }) =
+                serde_json::from_value(sent["event"].clone())
+            else {
+                continue;
+            };
+            let entry = read.entry((step.check.clone(), name)).or_default();
+            if on_parent {
+                entry.0.push(value);
+            }
+            if on_commit {
+                entry.1.push(value);
+            }
+            entry.2 = entry.2.take().or(unit);
+        }
+    }
+    let shared: BTreeSet<&String> = at_commit.intersection(&at_parent).map(|(check, _)| check).collect();
+    let series = read
+        .into_iter()
+        .map(|((check, measure), (parent, commit, unit))| {
+            let (at_parent, at_commit) = (Readings::of(&parent), Readings::of(&commit));
+            let same_inputs = shared.contains(&check);
+            let enough = at_parent.n >= READINGS && at_commit.n >= READINGS && !same_inputs;
+            let moved = match (at_parent.low, at_parent.high, at_commit.low, at_commit.high) {
+                (Some(_), Some(high), Some(low), _) if enough && low > high => Some("up".to_owned()),
+                (Some(low), _, _, Some(high)) if enough && high < low => Some("down".to_owned()),
+                _ => None,
+            };
+            MeasureSeen {
+                check,
+                measure,
+                unit,
+                at_parent,
+                at_commit,
+                same_inputs,
+                moved,
+            }
+        })
+        .collect();
+    Found { series, checks }
+}
+
+/// Which way a claimed measure is said to move, from the last word of `Measure:`: `down`
+/// (or `lower`, `less`, `fewer`), `up` (or `higher`, `more`); none, and either way is the
+/// claim. The name is what comes before it: a measure, the check that sends it, or both
+/// as `<check>.<measure>`.
+fn measure_claimed(said: &str) -> (String, Option<&'static str>) {
+    let words: Vec<&str> = said.split_whitespace().collect();
+    let way = match words.last().map(|w| w.to_ascii_lowercase()).as_deref() {
+        Some("down" | "lower" | "less" | "fewer") => Some("down"),
+        Some("up" | "higher" | "more") => Some("up"),
+        _ => None,
+    };
+    let name = match (way, words.split_last()) {
+        (Some(_), Some((_, rest))) if !rest.is_empty() => rest.join(" "),
+        _ => words.join(" "),
+    };
+    (name, way)
+}
+
+/// The verdict on a claim judged by the measures it names (`Measure:`): borne out when one
+/// of them moved beyond the parent's readings (the way the claim says, when it says one),
+/// not borne out when one moved the other way, or when every one was read enough and none
+/// moved; unobserved otherwise, saying what is missing.
+fn by_measures(kind: &str, named: &[String], found: &Found) -> Verdict {
+    let mut seen: Vec<MeasureSeen> = vec![];
+    let mut said: Vec<String> = vec![];
+    let (mut moved, mut against, mut short) = (false, false, false);
+    for claimed in named {
+        let (name, way) = measure_claimed(claimed);
+        let matching: Vec<&MeasureSeen> = found
+            .series
+            .iter()
+            .filter(|s| s.measure == name || s.check == name || format!("{}.{}", s.check, s.measure) == name)
+            .collect();
+        if matching.is_empty() {
+            short = true;
+            said.push(match found.checks.contains(&name) {
+                true => format!(
+                    "{name} sent no reading: a check sends each number it measures as an event (`provable-event measure name=… value=…`)"
+                ),
+                false => format!("no check here read {name} on the parent's or the commit's inputs"),
+            });
+        }
+        for series in matching {
+            let unit = series.unit.as_deref();
+            let both = format!(
+                "{}.{} {} at the parent, {} here",
+                series.check,
+                series.measure,
+                series.at_parent.said(unit),
+                series.at_commit.said(unit)
+            );
+            let outcome = if series.same_inputs {
+                "the check read the same inputs at both, so the commit changed nothing it measures".to_owned()
+            } else if series.at_parent.n < READINGS || series.at_commit.n < READINGS {
+                short = true;
+                format!("too few readings, {READINGS} on each side are compared")
+            } else {
+                match (series.moved.as_deref(), way) {
+                    (Some(went), Some(claimed)) if went != claimed => {
+                        against = true;
+                        format!("{went}, not {claimed}")
+                    }
+                    (Some(went), _) => {
+                        moved = true;
+                        went.to_owned()
+                    }
+                    (None, _) => "within the parent's spread".to_owned(),
+                }
+            };
+            said.push(format!("{both}: {outcome}"));
+            seen.push(series.clone());
+        }
+    }
+    let bearing = if against {
+        Bearing::NotBorneOut
+    } else if moved {
+        Bearing::BorneOut
+    } else if !short && !seen.is_empty() {
+        Bearing::NotBorneOut
+    } else {
+        Bearing::Unobserved
+    };
+    Verdict {
+        kind: kind.to_owned(),
+        bearing,
+        said: said.join("; "),
+        tests: vec![],
+        measures: seen,
+    }
+}
+
+/// The newest judgement recorded here of `commit`'s claims, of any schema version.
+pub fn newest(state: &Path, commit: &str) -> Option<Judgement> {
+    let mut files: Vec<_> = std::fs::read_dir(state.join("claims").join(commit))
+        .ok()?
+        .flatten()
+        .map(|f| f.path())
+        .filter(|path| path.extension().is_some_and(|e| e == "json"))
+        .collect();
+    files.sort();
+    files
+        .iter()
+        .rev()
+        .find_map(|file| serde_json::from_slice(&std::fs::read(file).ok()?).ok())
+}
+
+/// Write `judgement` beside the commit's others (`claims/<commit>/<run>.json`).
+pub fn record(state: &Path, judgement: &Judgement) -> Result<(), String> {
+    let run = crate::check::run_id(std::time::SystemTime::now());
+    let name =
+        provable_records::Name::new(format!("claims/{}/{run}.json", judgement.commit)).map_err(|e| e.to_string())?;
+    provable_records::create(&provable_records::DirectoryStore::new(state), &name, judgement)
+        .map(drop)
+        .map_err(|e| format!("{name}: {e}"))
+}
+
+/// Judge `commit`'s claims again, when its newest judgement here has a claim judged by
+/// measures that was unobserved: a measuring check runs of itself, after the gate, so its
+/// readings come later. The judgement is recorded when a verdict changed. None when there
+/// is nothing to judge again.
+pub fn judge_again(state: &Path, repository: &Path, commit: &str) -> Option<Result<Judgement, String>> {
+    let before = newest(state, commit)?;
+    let claims = &before.claims;
+    let waiting = before.verdicts.iter().any(|verdict| {
+        verdict.bearing == Bearing::Unobserved
+            && !claims.measures.is_empty()
+            && (verdict.kind == "performance" || (verdict.kind == "fix" && claims.tests.is_empty()))
+    });
+    if !waiting {
+        return None;
+    }
+    Some(judge(state, repository, &before.target, commit).and_then(|judged| {
+        if judged.verdicts != before.verdicts {
+            record(state, &judged)?;
+        }
+        Ok(judged)
+    }))
 }
 
 /// A named test's outcome at the commit and at its parent: `passed`, or what it was
@@ -399,7 +717,9 @@ fn seen(state: &Path, admission: &serde_json::Value) -> Seen {
 /// - `refactor`: every check the parent met the commit met, and every test the parent's
 ///   passes saw ran at the commit and passed: none removed, none that ends differently.
 /// - `dependency`: what changed from the parent is lock files only (`*.lock`).
-/// - `performance`, `declaration`: not judged yet.
+/// - `performance`, and a `fix` that names a measure and no test: a measure it names moved
+///   beyond the parent's readings, the way it says (`by_measures`).
+/// - `declaration`: not judged yet.
 pub fn judge(state: &Path, repository: &Path, target: &str, commit: &str) -> Result<Judgement, String> {
     let message = git(repository, &["log", "-1", "--format=%B", commit])?;
     let claims = claims(&message);
@@ -432,7 +752,11 @@ pub fn judge(state: &Path, repository: &Path, target: &str, commit: &str) -> Res
         bearing,
         said,
         tests,
+        measures: vec![],
     };
+    // What the runs read of each measure, only when a measure is claimed: it reads every
+    // step record here.
+    let found = (!claims.measures.is_empty()).then(|| found(state, parent.as_deref(), commit));
     // The named tests at the commit: all passed, or the verdict that they did not.
     let green = |kind: &str, tests: &[TestSeen]| -> Option<Verdict> {
         if tests.is_empty() {
@@ -476,6 +800,21 @@ pub fn judge(state: &Path, repository: &Path, target: &str, commit: &str) -> Res
     let mut verdicts = vec![];
     for kind in &claims.changes {
         let judged = match kind.as_str() {
+            // A fix proven by a measure, not a test: judged as a performance claim is.
+            "fix" if claims.tests.is_empty() && !claims.measures.is_empty() => by_measures(
+                kind,
+                &claims.measures,
+                found.as_ref().expect("read when a measure is claimed"),
+            ),
+            "performance" => match &found {
+                Some(found) => by_measures(kind, &claims.measures, found),
+                None => verdict(
+                    kind,
+                    Bearing::Unobserved,
+                    "it names no measure (Measure:)".into(),
+                    vec![],
+                ),
+            },
             "fix" => {
                 let tests = named(&claims.tests);
                 green(kind, &tests).unwrap_or_else(|| {

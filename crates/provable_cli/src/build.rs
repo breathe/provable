@@ -183,6 +183,7 @@ pub fn build(nix: &dyn Nix, options: &BuildOptions) -> Result<BuildReport, Strin
         interrupted: false,
         evaluated: None,
         rechecked: None,
+        claims: None,
     };
     let revision_for_roots = revision.clone();
     let lock = match revision {

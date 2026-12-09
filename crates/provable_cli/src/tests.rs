@@ -19357,6 +19357,223 @@ fn an_admitted_commits_claims_are_judged_from_its_and_its_parents_passes() {
     assert!(judge(&state, repo.path(), "main", &unadmitted).is_err());
 }
 
+/// A claim that a measure moves is judged by the readings a measuring check sends: its runs
+/// on the parent's inputs against its runs on the commit's, three at least on each side, the
+/// commit's all beyond the parent's. The gate judges before the measuring check has run at
+/// the commit (it runs of itself, later), so each run of the check at the commit judges the
+/// claim again, and records it when the verdict changed, until it is no longer unobserved.
+#[test]
+fn a_measures_claim_is_judged_again_as_its_check_reads_the_commit() {
+    use crate::claims::{Bearing, judge, judge_again, record};
+    let repo = tempfile::tempdir().unwrap();
+    let store = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let git = |args: &[&str]| {
+        let mut with = vec!["-c", "user.name=test", "-c", "user.email=test@example.invalid"];
+        with.extend(args);
+        run_in(repo.path(), "git", &with).trim().to_owned()
+    };
+    git(&["init", "-q", "-b", "main"]);
+    git(&["commit", "-q", "--allow-empty", "-m", "Start"]);
+    let parent = git(&["rev-parse", "HEAD"]);
+    git(&[
+        "commit",
+        "-q",
+        "--allow-empty",
+        "-m",
+        "Wake less\n\nChange: performance\nMeasure: wakeups down",
+    ]);
+    let commit = git(&["rev-parse", "HEAD"]);
+    // Admitted, with nothing measured yet: what the gate records.
+    let admitted = state.path().join("admissions/main").join(&commit);
+    fs::create_dir_all(&admitted).unwrap();
+    fs::write(admitted.join("run0.json"), r#"{"admitted":true,"requirements":[]}"#).unwrap();
+    let gated = judge(state.path(), repo.path(), "main", &commit).unwrap();
+    assert_eq!(gated.verdicts[0].bearing, Bearing::Unobserved);
+    assert_eq!(
+        gated.verdicts[0].said,
+        "no check here read wakeups on the parent's or the commit's inputs"
+    );
+    record(state.path(), &gated).unwrap();
+
+    // The measuring check, as the parent has it and as the commit does.
+    let src = store.path().join("src");
+    fs::create_dir(&src).unwrap();
+    let measuring = |name: &str, wakeups: &str| Spec {
+        always: true,
+        ..spec(
+            "idle",
+            &acts(
+                store.path(),
+                name,
+                &[
+                    &format!("event measure name=wakeups value:={wakeups} unit=/s"),
+                    "event measure name=cpu value:=1.5 unit=%",
+                ],
+            ),
+            &src,
+        )
+    };
+    let nix = FakeNix::new(store.path(), vec![measuring("before", "12")]);
+    let options = Options {
+        flake: repo.path().into(),
+        state: state.path().into(),
+        only: vec!["idle".into()],
+        cache: no_cache(),
+        interrupted: Default::default(),
+        recheck: false,
+        jobs: 1,
+        select: Default::default(),
+    };
+    *nix.head.borrow_mut() = Some(parent.clone());
+    for _ in 0..3 {
+        let ran = check(&nix, &options).unwrap();
+        assert_eq!(states(&ran), [("idle".into(), State::Succeeded)]);
+        assert!(ran.claims.is_none(), "the parent claims nothing");
+    }
+    *nix.specs.borrow_mut() = vec![measuring("after", "6.5")];
+    *nix.head.borrow_mut() = Some(commit.clone());
+    let judged = |ran: crate::check::Report| ran.claims.expect("judged again").unwrap().verdicts[0].clone();
+    let first = judged(check(&nix, &options).unwrap());
+    assert_eq!(first.bearing, Bearing::Unobserved);
+    assert_eq!(
+        first.said,
+        "idle.wakeups 12/s (3) at the parent, 6.5/s (1) here: too few readings, 3 on each side are compared"
+    );
+    judged(check(&nix, &options).unwrap());
+    let third = judged(check(&nix, &options).unwrap());
+    assert_eq!(third.bearing, Bearing::BorneOut);
+    assert_eq!(third.said, "idle.wakeups 12/s (3) at the parent, 6.5/s (3) here: down");
+    assert_eq!(third.measures[0].moved.as_deref(), Some("down"));
+    // Borne out: nothing more is judged, and each change was recorded once.
+    assert!(check(&nix, &options).unwrap().claims.is_none());
+    assert!(judge_again(state.path(), repo.path(), &commit).is_none());
+    assert_eq!(
+        fs::read_dir(state.path().join("claims").join(&commit)).unwrap().count(),
+        4
+    );
+    let newest = crate::claims::newest(state.path(), &commit).unwrap();
+    assert_eq!(newest.verdicts[0].bearing, Bearing::BorneOut);
+}
+
+/// How the readings decide a measure's claim: the way it moved against the way claimed, a
+/// spread they overlap in, inputs the commit did not change, a check that sends no reading,
+/// and a fix proven by a measure rather than a test. A step at no commit, or with changes
+/// not committed, reads a commit's inputs when its key is one a clean step at that commit
+/// had. The records are scripted, as a check writes them.
+#[test]
+fn a_measures_claim_is_judged_by_the_readings_on_either_side() {
+    use crate::claims::{Bearing, judge};
+    let repo = tempfile::tempdir().unwrap();
+    let state = repo.path().join(".provable");
+    let git = |args: &[&str]| {
+        let mut with = vec!["-c", "user.name=test", "-c", "user.email=test@example.invalid"];
+        with.extend(args);
+        run_in(repo.path(), "git", &with).trim().to_owned()
+    };
+    git(&["init", "-q", "-b", "main"]);
+    // A commit with this message, admitted.
+    let commit = |message: &str| {
+        git(&["commit", "-q", "--allow-empty", "-m", message]);
+        let id = git(&["rev-parse", "HEAD"]);
+        let admitted = state.join("admissions/main").join(&id);
+        fs::create_dir_all(&admitted).unwrap();
+        fs::write(admitted.join("run.json"), r#"{"admitted":true,"requirements":[]}"#).unwrap();
+        id
+    };
+    // Steps of `check` under `key`, at `at` (none: no commit) and dirty or not, each reading
+    // these values of `wakeups`.
+    let mut n = 0;
+    let mut steps = |check: &str, key: &str, at: Option<&str>, dirty: bool, values: &[f64]| {
+        for value in values {
+            n += 1;
+            let run = state.join("runs").join(format!("run{n:03}"));
+            fs::create_dir_all(run.join("steps")).unwrap();
+            fs::create_dir_all(run.join("events")).unwrap();
+            let source = match at {
+                Some(at) => format!(r#"{{"revision":"{at}","dirty":{dirty}}}"#),
+                None => "null".into(),
+            };
+            fs::write(
+                run.join("steps").join(format!("01_{check}.json")),
+                format!(r#"{{"step":"{check}","key":"{key}","state":"Failed","output":{{"source":{source}}}}}"#),
+            )
+            .unwrap();
+            let reading = match check {
+                "silent" => String::new(),
+                _ => format!(r#"{{"by":"command","event":{{"kind":"measure","name":"wakeups","value":{value}}}}}"#),
+            };
+            fs::write(run.join("events").join(format!("{check}.jsonl")), reading).unwrap();
+        }
+    };
+    let said = |commit: &str| {
+        let verdict = judge(&state, repo.path(), "main", commit).unwrap().verdicts[0].clone();
+        (verdict.bearing, verdict.said)
+    };
+
+    let start = commit("Start");
+    steps("idle", "k1", Some(&start), false, &[10.0, 11.0]);
+    // A reading at no commit and one with changes, under the parent's key: they count.
+    steps("idle", "k1", None, false, &[12.0]);
+    steps("idle", "k1", Some(&start), true, &[10.5]);
+    // Claimed down, and it went up.
+    let worse = commit("Slower\n\nChange: performance\nMeasure: idle.wakeups down");
+    steps("idle", "k2", Some(&worse), false, &[14.0, 15.0, 16.0]);
+    // A dirty step under a key no clean step at the commit had: not the commit's.
+    steps("idle", "k9", Some(&worse), true, &[1.0]);
+    assert_eq!(
+        said(&worse),
+        (
+            Bearing::NotBorneOut,
+            "idle.wakeups 10–12 (4) at the parent, 14–16 (3) here: up, not down".into()
+        )
+    );
+    // Overlapping the parent's spread.
+    let same = commit("Tune\n\nChange: performance\nMeasure: wakeups lower");
+    steps("idle", "k3", Some(&same), false, &[13.0, 14.5, 15.0]);
+    assert_eq!(said(&same).0, Bearing::NotBorneOut);
+    assert!(
+        said(&same).1.ends_with("within the parent's spread"),
+        "{:?}",
+        said(&same)
+    );
+    // Inputs the commit did not change: the check's key is the parent's.
+    let unchanged = commit("Docs\n\nChange: performance\nMeasure: idle");
+    steps("idle", "k3", Some(&unchanged), false, &[13.0, 14.0, 15.0]);
+    assert_eq!(said(&unchanged).0, Bearing::NotBorneOut);
+    assert!(
+        said(&unchanged)
+            .1
+            .ends_with("so the commit changed nothing it measures")
+    );
+    // A fix proven by a measure, no way claimed: it moved, so it is borne out.
+    let fix = commit("Mend\n\nChange: fix\nMeasure: wakeups");
+    steps("idle", "k4", Some(&fix), false, &[6.0, 6.5, 7.0]);
+    assert_eq!(
+        said(&fix),
+        (
+            Bearing::BorneOut,
+            "idle.wakeups 13–15 (6) at the parent, 6–7 (3) here: down".into()
+        )
+    );
+    // A check that ran and sent no reading: unobserved, saying how it would be read.
+    commit("Quiet");
+    let unread = commit("Quieter\n\nChange: performance\nMeasure: silent");
+    steps("silent", "k5", Some(&unread), false, &[0.0]);
+    let (bearing, why) = said(&unread);
+    assert_eq!(bearing, Bearing::Unobserved);
+    assert!(
+        why.starts_with("silent sent no reading: a check sends each number"),
+        "{why}"
+    );
+    // A performance claim that names no measure.
+    let vague = commit("Faster\n\nChange: performance");
+    assert_eq!(
+        said(&vague),
+        (Bearing::Unobserved, "it names no measure (Measure:)".into())
+    );
+}
+
 /// What a pytest project would hold to have provable see its tests: a `conftest.py` that
 /// sends each test's start and end on provable's event channel, named by pytest's node id,
 /// and runs only the tests named in the file `PYTEST_SELECT` names, when it is set.
