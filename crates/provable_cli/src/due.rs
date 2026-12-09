@@ -92,6 +92,7 @@ pub fn due(nix: &dyn Nix, options: &Options) -> Result<Due, String> {
         interrupted: options.interrupted.clone(),
         recheck: false,
         jobs: options.jobs,
+        select: Default::default(),
     };
     check(nix, &named).map(Due::Ran)
 }

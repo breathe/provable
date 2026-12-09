@@ -67,6 +67,10 @@
           # The model `provable evidence` reads by: its test has Lean judge the chains it
           # writes.
           ./proofs/evidence.lean
+          # The two crates the event tools are built from, which a fixture flake gives
+          # `lib.nix` so that its tests send their results as events.
+          ./crates/provable_events
+          ./crates/provable_event_tools
         ];
       };
     in
@@ -114,6 +118,12 @@
           inherit data;
           shell = self.devShells.${pkgs.stdenv.hostPlatform.system}.default;
           cargoLock = ./Cargo.lock;
+          # The files that hold only tests: a fix's changes to these are run against the
+          # parent's code (red). A test inline in a module's own file is not among them.
+          testFiles = [
+            "crates/*/src/tests.rs"
+            "crates/*/tests/**"
+          ];
         }
         // {
           proofs = {

@@ -266,6 +266,9 @@ pub struct TestSeen {
     pub test: String,
     pub at_commit: Option<String>,
     pub at_parent: Option<String>,
+    /// As the commit has it, run against the parent's code (`crate::red`), when it was.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub against_parent: Option<String>,
 }
 
 /// The tests an admission's passes saw, from the events of the runs that made the passes.
@@ -275,9 +278,31 @@ struct Seen {
     tests: std::collections::BTreeMap<String, String>,
     /// The checks it met, as `<system>/<check>`.
     checks: std::collections::BTreeSet<String>,
+    /// The check (as the admission names it, a family's member by its own name) that ran
+    /// each test.
+    holders: std::collections::BTreeMap<String, String>,
     /// Whether every pass's events were here to read: a pass shared by another machine
     /// has its events there.
     complete: bool,
+}
+
+/// The tests of `commit`'s admission for `target` whose names are or end with one of
+/// `named`, each with the check that ran it: what a red run asks of which check.
+pub fn holders(state: &Path, target: &str, commit: &str, named: &[String]) -> Vec<(String, String)> {
+    let Some((_, record)) = admission(state, target, commit) else {
+        return vec![];
+    };
+    let seen = seen(state, &record);
+    seen.holders
+        .into_iter()
+        .filter(|(name, _)| named.iter().any(|test| matches(name, test)))
+        .collect()
+}
+
+/// Whether the test named `name` (in full, as its check reported it) is the one `test`
+/// names: it, or a name ending with `::` or `$` and it.
+fn matches(name: &str, test: &str) -> bool {
+    name == test || name.ends_with(&format!("::{test}")) || name.ends_with(&format!("${test}"))
 }
 
 impl Seen {
@@ -286,9 +311,7 @@ impl Seen {
         let found: Vec<&String> = self
             .tests
             .iter()
-            .filter(|(name, _)| {
-                *name == test || name.ends_with(&format!("::{test}")) || name.ends_with(&format!("${test}"))
-            })
+            .filter(|(name, _)| matches(name, test))
             .map(|(_, outcome)| outcome)
             .collect();
         match found.iter().find(|outcome| outcome.as_str() != "passed") {
@@ -356,6 +379,7 @@ fn seen(state: &Path, admission: &serde_json::Value) -> Seen {
             let (Some(name), Some(outcome)) = (event["name"].as_str(), event["outcome"].as_str()) else {
                 continue;
             };
+            seen.holders.insert(name.to_owned(), check.to_owned());
             let kept = seen.tests.entry(name.to_owned()).or_insert_with(|| outcome.to_owned());
             if outcome != "passed" {
                 *kept = outcome.to_owned();
@@ -388,6 +412,7 @@ pub fn judge(state: &Path, repository: &Path, target: &str, commit: &str) -> Res
     let at_commit = seen(state, &record);
     let parent_admitted = parent.as_deref().and_then(|parent| admission(state, target, parent));
     let at_parent = parent_admitted.as_ref().map(|(_, record)| seen(state, record));
+    let red = crate::red::newest(state, commit);
     let named = |tests: &[String]| -> Vec<TestSeen> {
         tests
             .iter()
@@ -395,6 +420,10 @@ pub fn judge(state: &Path, repository: &Path, target: &str, commit: &str) -> Res
                 test: test.clone(),
                 at_commit: at_commit.outcome(test),
                 at_parent: at_parent.as_ref().and_then(|seen| seen.outcome(test)),
+                against_parent: red
+                    .as_ref()
+                    .and_then(|red| red.tests.iter().find(|t| &t.test == test))
+                    .and_then(|t| t.outcome.clone()),
             })
             .collect()
     };
@@ -458,6 +487,30 @@ pub fn judge(state: &Path, repository: &Path, target: &str, commit: &str) -> Res
                             format!("{} did not pass on the parent and passes here (red, then green)", red.test),
                             tests.clone(),
                         )
+                    } else if let Some(ran) = &red {
+                        // The commit's tests run against the parent's code (`crate::red`).
+                        let failed: Vec<&str> = tests
+                            .iter()
+                            .filter(|t| t.against_parent.as_deref().is_some_and(|o| o != "passed"))
+                            .map(|t| t.test.as_str())
+                            .collect();
+                        let passed = tests.iter().any(|t| t.against_parent.as_deref() == Some("passed"));
+                        let bearing = match (failed.is_empty(), passed) {
+                            (false, _) => Bearing::BorneOut,
+                            (true, true) => Bearing::NotBorneOut,
+                            (true, false) => Bearing::Unobserved,
+                        };
+                        let said = match bearing {
+                            Bearing::BorneOut => format!(
+                                "{} failed against the parent's code and passes here (red, then green)",
+                                failed.join(", ")
+                            ),
+                            Bearing::NotBorneOut => format!(
+                                "green: {names} passed; red: it passes against the parent's code too, so it does not show what was broken"
+                            ),
+                            Bearing::Unobserved => format!("green: {names} passed; red: not observed: {}", ran.said),
+                        };
+                        verdict(kind, bearing, said, tests.clone())
                     } else if at_parent.is_some() && tests.iter().all(|t| t.at_parent.is_some()) {
                         // The commit may have changed the test as well as the code, so its
                         // passing on the parent says nothing of this commit's test there.

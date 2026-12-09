@@ -32,6 +32,8 @@ let
     "detached"
     "notNow"
     "summary"
+    "testFiles"
+    "selectTests"
   ];
   list = lib.concatStringsSep ", ";
 in
@@ -71,6 +73,11 @@ rec {
     assert lib.assertMsg (
       !(attrs ? notNow) || (builtins.isInt attrs.notNow && attrs.notNow > 0 && attrs.notNow < 256)
     ) "provable.lib.check: `notNow` is an exit code from 1 to 255";
+    # Which of the repository's files are tests: patterns relative to its root, as Git
+    # matches them (`tests/**`, `**/test_*.py`).
+    assert lib.assertMsg (
+      !(attrs ? testFiles) || (builtins.isList attrs.testFiles && builtins.all builtins.isString attrs.testFiles)
+    ) "provable.lib.check: `testFiles` is a list of patterns, such as [ \"tests/**\" ]";
     attrs;
 
   # A check that a Cargo git dependency is at the commit the flake's lock has for the input
@@ -179,6 +186,9 @@ rec {
       # `Cargo.toml`. The less it holds, the fewer changes run every binary again.
       data ? src,
       timeout ? null,
+      # Which of the repository's files hold only tests (`testFiles`), from its root: a
+      # fix's changes to these are what red runs against the parent's code.
+      testFiles ? [ ],
     }:
     let
       vendor = pkgs.rustPlatform.importCargoLock (
@@ -309,10 +319,20 @@ rec {
           "$TEST/cargo.json")
         ${core}/mkdir -p "./$folder"
         ${lib.optionalString relayed "export NEXTEST_EXPERIMENTAL_LIBTEST_JSON=1"}
+        # Only the tests named in the file SELECT_TESTS names, when it is set.
+        selected=()
+        if [ -n "''${SELECT_TESTS:-}" ]; then
+          expression=""
+          while IFS= read -r name; do
+            [ -n "$name" ] || continue
+            expression="''${expression:+$expression | }test(=''${name#*\$})"
+          done < "$SELECT_TESTS"
+          selected=(-E "$expression")
+        fi
         exec ${relay}cargo nextest run --binaries-metadata "$TEST/binaries.json" \
           --cargo-metadata "$TEST/cargo.json" --target-dir-remap "$TEST/target" \
           --workspace-remap "$PWD" --no-fail-fast --no-tests pass \
-          ${lib.optionalString relayed "--message-format libtest-json-plus"}
+          ${lib.optionalString relayed "--message-format libtest-json-plus"} "''${selected[@]}"
       '';
     in
     {
@@ -354,6 +374,11 @@ rec {
           inputs = data;
           each.TEST = "compile";
         }
+        # Told which tests to run by their names as the events give them
+        # (`<binary>$<test>`): the test's part, as a nextest filter. Only where the events
+        # are sent, since the names come from them.
+        // lib.optionalAttrs relayed { selectTests = "SELECT_TESTS"; }
+        // lib.optionalAttrs (testFiles != [ ]) { inherit testFiles; }
         // limited
       );
     };

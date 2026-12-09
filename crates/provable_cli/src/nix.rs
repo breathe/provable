@@ -101,6 +101,20 @@ pub struct Spec {
     /// not what was read.
     #[serde(default)]
     pub summary: Option<String>,
+    /// Which of the repository's files are the check's tests (`testFiles`): Git pathspecs
+    /// from the repository's root. A fix's test is taken from these into the parent's tree,
+    /// to be run against the parent's code. Not part of its key: it runs nothing.
+    #[serde(default)]
+    pub test_files: Vec<String>,
+    /// The variable provable sets, when it runs only some of the check's tests, to a file
+    /// naming them one to a line (`selectTests`); unset, the command runs them all. The
+    /// tests chosen are part of the key, so such a run never stands for the whole check.
+    #[serde(default)]
+    pub select_tests: Option<String>,
+    /// The tests this run was asked to run of it, set by the run and never by the flake
+    /// (`check::Options::select`); empty: all.
+    #[serde(skip)]
+    pub selected: Vec<String>,
 }
 
 /// What starts a check of itself.
@@ -834,6 +848,8 @@ checks: builtins.attrValues (builtins.mapAttrs (name: check:
     detached = check.detached or false;
     not_now = check.notNow or null;
     summary = check.summary or null;
+    test_files = check.testFiles or [ ];
+    select_tests = check.selectTests or null;
   }) checks)
 "#;
 

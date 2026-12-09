@@ -70,6 +70,9 @@ pub struct Options {
     pub recheck: bool,
     /// How many steps may run at once (`crate::schedule`); 1 runs them one after another.
     pub jobs: usize,
+    /// For a check named here that declares `selectTests`, only these of its tests: they
+    /// are written to the file its variable names, and are part of its key.
+    pub select: BTreeMap<String, Vec<String>>,
 }
 
 /// How many steps run at once when nothing says: the machine's processors, at most four. A
@@ -635,6 +638,18 @@ fn check_begun(
     let evaluation = Instant::now();
     let system = nix.system()?;
     let mut specs = nix.checks(&options.flake, &system)?;
+    // Only some of a check's tests, where asked and the check says how it is told which: by
+    // its name or a member's (`tests.<item>`). A check that does not say runs them all.
+    for spec in specs.iter_mut().filter(|spec| spec.select_tests.is_some()) {
+        let member = format!("{}.", spec.name);
+        if let Some((_, tests)) = options
+            .select
+            .iter()
+            .find(|(name, _)| **name == spec.name || name.starts_with(&member))
+        {
+            spec.selected = tests.clone();
+        }
+    }
     // The commit the flake is at, read just after the evaluation: evidence for explain, never
     // part of a key.
     let resolved = nix.resolve(&options.flake)?;
@@ -1244,6 +1259,9 @@ fn one(
             .insert("source".into(), serde_json::to_value(source).expect("plain data"));
     }
     let key_inputs = key_inputs(spec, system, consumed.clone(), member.as_ref().map(|m| m.item.clone()));
+    if !key_inputs.selected.is_empty() {
+        record.output.insert("selected".into(), json!(key_inputs.selected));
+    }
     let looked_up = Instant::now();
     let key = match key_inputs.key(nix.store()) {
         Ok(key) => key,
@@ -2029,6 +2047,8 @@ fn one(
 
 /// The file in a step's scratch folder that its `summary` variable names.
 const SUMMARY_FILE: &str = "summary.txt";
+/// The file of the tests a run asked for, in the step's scratch folder (`selectTests`).
+const SELECTED_FILE: &str = "selected_tests.txt";
 /// The most of a summary that is kept, in bytes.
 pub const SUMMARY_BYTES: usize = 200;
 
@@ -2185,6 +2205,7 @@ pub fn key_inputs(spec: &Spec, system: &str, consumes: BTreeMap<String, Consumed
         generates: spec.generates.clone(),
         host: spec.host,
         network: spec.network,
+        selected: spec.selected.clone(),
         runner: RUNNER,
     }
 }
@@ -2525,6 +2546,24 @@ pub fn prepare(
             json!({ "summary": variable }),
         ));
     }
+    if let Some(variable) = &spec.select_tests
+        && (!settable(variable)
+            || spec.summary.as_ref() == Some(variable)
+            || spec.cache.contains(variable)
+            || spec.outputs.as_ref() == Some(variable)
+            || spec.generates.as_ref() == Some(variable)
+            || consumed.contains_key(variable)
+            || member.is_some_and(|m| &m.item.variable == variable))
+    {
+        return Err(refused(
+            "select_tests_refused",
+            format!(
+                "{name}: {variable:?} cannot name the file of the tests to run; it is an upper-case variable \
+                 that provable does not set and that the check uses for nothing else"
+            ),
+            json!({ "select_tests": variable }),
+        ));
+    }
     if let Some(variable) = &spec.generates
         && (!settable(variable)
             || spec.cache.contains(variable)
@@ -2695,6 +2734,24 @@ pub fn prepare(
     // Where it may say what it found in a line, read after its command whatever the outcome.
     if let Some(variable) = &spec.summary {
         environment.insert(variable.clone(), scratch.join(SUMMARY_FILE).display().to_string());
+    }
+    // Only some tests: named one to a line, in a file beside the inputs' copy. Unset when
+    // all are to run, so a command tells the two apart by the variable alone.
+    if let Some(variable) = spec.select_tests.as_ref().filter(|_| !spec.selected.is_empty()) {
+        let file = scratch.join(SELECTED_FILE);
+        let mut names = spec.selected.join("\n");
+        names.push('\n');
+        fs::write(&file, names).map_err(|error| {
+            refused(
+                "scratch_failed",
+                format!(
+                    "{name}: the file {} of the tests to run could not be written: {error}",
+                    file.display()
+                ),
+                json!({ "scratch": scratch.display().to_string() }),
+            )
+        })?;
+        environment.insert(variable.clone(), file.display().to_string());
     }
     // What it generates goes to an empty folder of its own, at the places the committed
     // files have in the inputs.

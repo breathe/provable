@@ -66,6 +66,12 @@ pub struct KeyInputs {
     /// the key, which says only that it may.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub network: bool,
+    /// The tests the command was told to run, when it was told to run only some
+    /// (`selectTests`): a pass of them is not a pass of the check. Empty, and absent from
+    /// the record, for a run of them all, so a key made before there was a choice is the
+    /// same key.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub selected: Vec<String>,
     /// The runner contract: a number provable raises when something a check can observe
     /// changes (its environment, its working directory, how its program is found), so a
     /// pass made under an older contract is not reused.

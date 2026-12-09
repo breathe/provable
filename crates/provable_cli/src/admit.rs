@@ -71,6 +71,33 @@ pub fn required_checks(nix: &dyn Nix, flake: &std::path::Path, target: &str) -> 
     Ok((system, checks))
 }
 
+/// Run red for `commit` (`crate::red`), then judge its claims again and record that
+/// judgement beside the gate's (`claims/<commit>/<run>.json`).
+fn red_then_judged(nix: &dyn Nix, options: &AdmitOptions, commit: &str) -> Result<crate::claims::Judgement, String> {
+    crate::red::red(
+        nix,
+        &crate::red::RedOptions {
+            flake: options.flake.clone(),
+            state: options.state.clone(),
+            target: options.target.clone(),
+            cache: options.cache.clone(),
+            interrupted: options.interrupted.clone(),
+            jobs: options.jobs,
+        },
+        commit,
+    )?;
+    let judgement = crate::claims::judge(&options.state, &options.flake, &options.target, commit)?;
+    let run = crate::check::run_id(std::time::SystemTime::now());
+    let name = provable_records::Name::new(format!("claims/{commit}/{run}.json")).map_err(|e| e.to_string())?;
+    provable_records::create(
+        &provable_records::DirectoryStore::new(&options.state),
+        &name,
+        &judgement,
+    )
+    .map_err(|e| format!("{name}: {e}"))?;
+    Ok(judgement)
+}
+
 pub fn admit(nix: &dyn Nix, options: &AdmitOptions, said: &mut dyn FnMut(Step)) -> Result<Ended, String> {
     let resolved = nix.resolve(&options.flake)?;
     let Some(head) = resolved.head.clone() else {
@@ -129,6 +156,7 @@ pub fn admit(nix: &dyn Nix, options: &AdmitOptions, said: &mut dyn FnMut(Step)) 
                     interrupted: options.interrupted.clone(),
                     recheck: false,
                     jobs: options.jobs,
+                    select: Default::default(),
                 },
             )),
             "builds" => Done::Built(build(
@@ -179,7 +207,17 @@ pub fn admit(nix: &dyn Nix, options: &AdmitOptions, said: &mut dyn FnMut(Step)) 
                     built = Some(Ended::Builds);
                 }
             }
-            Done::Gated(Ok(report)) => {
+            Done::Gated(Ok(mut report)) => {
+                // A fix the gate could see green and not red: its test, as the commit has it,
+                // is run against the parent's code, and the claim judged again with that.
+                let red_wanted = report.admission.admitted
+                    && matches!(&report.claims, Some(Ok(judgement)) if judgement.verdicts.iter().any(|v| {
+                        v.kind == "fix" && v.bearing == crate::claims::Bearing::Unobserved
+                            && v.tests.iter().all(|t| t.at_commit.as_deref() == Some("passed"))
+                    }));
+                if red_wanted {
+                    report.claims = Some(red_then_judged(nix, options, &head));
+                }
                 said(Step::Gated(&report));
                 let published = !matches!(report.channel, Some(Err(_))) && !matches!(report.landed, Some(Err(_)));
                 gated = Some(match (report.admission.admitted, published) {

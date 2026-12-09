@@ -19,6 +19,7 @@ fn inputs(check: &str, command: &[&str], inputs: &str) -> KeyInputs {
         generates: None,
         host: false,
         network: false,
+        selected: vec![],
         runner: 1,
     }
 }

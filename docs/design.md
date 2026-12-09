@@ -3076,14 +3076,33 @@ first check that ended differently.
    `feature`, `refactor` and `dependency` claims, from the passes its admission and its
    parent's stand on (each pass names its run, whose events say each test's end),
    recorded beside the admission and said. It is made at the gate, not at `check`: a check
-   runs before its commit exists, and only the admission ties passes to a commit. Not
-   built: red. A fix's test is usually new with it, or changed by it, so the parent's
-   passes never ran it; red needs that test run as the commit has it against the
-   parent's code, which nothing does yet, and until then a fix's verdict says green and
-   leaves red unobserved. Measured on this repository's history: of 8 recent commits,
-   features with new tests were borne out, and every fix was green with red unobserved.
-   A take's `dependency` claim had to allow a manifest's pinned commit moving with the
-   lock, which the first rule (locks only) called a change of the tree's own.
+   runs before its commit exists, and only the admission ties passes to a commit. A fix's
+   test is usually new with it, or changed by it, so the parent's passes never ran it:
+   measured on this repository's history, of 8 recent commits, features with new tests
+   were borne out and every fix was green with red unobserved. So red is run (built, for
+   checks that declare their shape): after the gate admits a fix, `admit` makes a commit
+   of the parent's tree with the fix's changes to the check's declared test files
+   (`testFiles`), runs that one check there with only the named tests (`selectTests`), in
+   a state folder of its own, and judges the claim again. A take's `dependency` claim had
+   to allow a manifest's pinned commit moving with the lock, which the first rule (locks
+   only) called a change of the tree's own.
+
+   **The repository's shape is a gradient, not a gate.** Red needs to tell a test from
+   the code it tests, and to run one test alone. provable cannot know either for every
+   runner, so the check declares them, and a repository that does not is not refused:
+   its fixes are judged green with red unobserved, and the record says exactly what about
+   its shape keeps red from being seen (no `testFiles`; the test in a file declared as
+   code; a test that needs what the fix added, which a test stating the rule through the
+   interface the parent had would not; no `selectTests`, so every test ran). Each is a
+   change to the repository that makes the feedback faster and sharper, so whoever
+   searches the codebase for what to change (a person, or an agent reading the records)
+   is pushed, one verdict at a time, toward a test suite whose fixes show red then green.
+   Shapes differ by runner, and red is written against the event channel and two
+   attributes rather than any runner: built and tested with pytest (a `conftest.py` that
+   sends each test's end and keeps only the selected node ids) and with nextest
+   (`provable.lib.cargo`). Not built: the same for a fix whose test is in the same file
+   as its code (Rust's inline `mod tests`), which would need the test's own lines taken
+   rather than its file.
 2. Takes as points: a take's record names the span it brings and the claims in it, and a
    consumer's run after a take says them beside any check that ended differently. Built:
    the take's record holds the span (`span`, the newest 100 commits and a count of the

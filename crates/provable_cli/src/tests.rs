@@ -509,6 +509,9 @@ fn spec(name: &str, program: &str, inputs: &Path) -> Spec {
         detached: false,
         not_now: None,
         summary: None,
+        test_files: vec![],
+        select_tests: None,
+        selected: vec![],
     }
 }
 
@@ -562,6 +565,7 @@ fn a_pass_is_reused_a_failure_runs_again_and_a_changed_input_is_named() {
         interrupted: Default::default(),
         recheck: false,
         jobs: 1,
+        select: Default::default(),
     };
     // The parent's environment is not passed to a check: the test runner sets this one here,
     // and the passing check requires it to be absent.
@@ -707,6 +711,9 @@ fn a_check_outside_the_store_fails_unkeyed_and_an_unknown_name_is_refused() {
                 detached: false,
                 not_now: None,
                 summary: None,
+                test_files: vec![],
+                select_tests: None,
+                selected: vec![],
             },
             Spec {
                 name: "unit".into(),
@@ -733,6 +740,9 @@ fn a_check_outside_the_store_fails_unkeyed_and_an_unknown_name_is_refused() {
                 detached: false,
                 not_now: None,
                 summary: None,
+                test_files: vec![],
+                select_tests: None,
+                selected: vec![],
             },
         ],
     );
@@ -744,6 +754,7 @@ fn a_check_outside_the_store_fails_unkeyed_and_an_unknown_name_is_refused() {
         interrupted: Default::default(),
         recheck: false,
         jobs: 1,
+        select: Default::default(),
     };
     // A store path is required of the program, and a bare name needs a shell to be found on.
     let report = check(&nix, &options).unwrap();
@@ -820,6 +831,7 @@ fn real_nix_evaluates_runs_and_reuses_a_flake_check() {
         interrupted: Default::default(),
         recheck: false,
         jobs: 1,
+        select: Default::default(),
     };
 
     let first = check(&NixCli, &options).unwrap();
@@ -929,6 +941,7 @@ fn a_check_gets_absolute_paths_from_a_relative_state_directory() {
         interrupted: Default::default(),
         recheck: false,
         jobs: 1,
+        select: Default::default(),
     };
     let report = check(&nix, &options).unwrap();
     assert_eq!(states(&report), [("moves".into(), State::Succeeded)], "{report:#?}");
@@ -1024,6 +1037,9 @@ fn a_check_runs_in_its_shell_and_a_shell_hook_is_refused() {
         detached: false,
         not_now: None,
         summary: None,
+        test_files: vec![],
+        select_tests: None,
+        selected: vec![],
     };
     let nix = FakeNix::new(store.path(), vec![checked("greets", "tool", shell("1"))]);
     nix.dev_envs
@@ -1046,6 +1062,7 @@ fn a_check_runs_in_its_shell_and_a_shell_hook_is_refused() {
         interrupted: Default::default(),
         recheck: false,
         jobs: 1,
+        select: Default::default(),
     };
 
     let first = check(&nix, &options).unwrap();
@@ -1172,6 +1189,9 @@ fn shell_env_exports_the_shell_and_run_reproduces_a_check() {
             detached: false,
             not_now: None,
             summary: None,
+            test_files: vec![],
+            select_tests: None,
+            selected: vec![],
         }],
     );
     nix.dev_envs.borrow_mut().insert(
@@ -1416,6 +1436,7 @@ fn real_nix_runs_a_check_in_its_shell_and_refuses_a_shell_hook() {
         interrupted: Default::default(),
         recheck: false,
         jobs: 1,
+        select: Default::default(),
     };
 
     // An input the flake does not lock is refused, and provable leaves flake.lock as it was:
@@ -1616,6 +1637,7 @@ fn a_cached_check_keeps_its_tree_and_folder_and_the_budget_evicts_old_slots() {
         interrupted: Default::default(),
         recheck: false,
         jobs: 1,
+        select: Default::default(),
     };
 
     let first = check(&nix, &options).unwrap();
@@ -1723,6 +1745,7 @@ fn checks_are_supervised_timeout_interrupt_and_strays() {
         interrupted: Default::default(),
         recheck: false,
         jobs: 1,
+        select: Default::default(),
     };
     let gone = |report: &crate::check::Report, name: &str| {
         // In a process namespace of its own (Linux), the job's id as the command says it
@@ -1870,7 +1893,7 @@ fn the_reference_names_every_option_variable_and_attribute() {
     .into_iter()
     .map(|w| w.trim_start_matches("check.").to_owned())
     .collect();
-    assert_eq!(attributes.len(), 22, "{attributes:?}");
+    assert_eq!(attributes.len(), 24, "{attributes:?}");
     // provable.lib.check accepts exactly those.
     let lib = include_str!("../../../nix/lib.nix");
     let known = &lib[lib.find("known = [").unwrap()..];
@@ -2068,6 +2091,7 @@ fn a_pass_holds_no_store_paths_and_unused_roots_expire() {
         interrupted: Default::default(),
         recheck: false,
         jobs: 1,
+        select: Default::default(),
     };
     let root = crate::roots::check_root(cache.path(), &PathBuf::from(".").canonicalize().unwrap(), "unit");
     let held = |report: &crate::check::Report| report.outcomes[0].record.output["roots"].clone();
@@ -2744,6 +2768,7 @@ fn the_gate_admits_a_commit_on_evidence_alone() {
             interrupted: Default::default(),
             recheck: false,
             jobs: 1,
+            select: Default::default(),
         },
     )
     .unwrap();
@@ -3319,6 +3344,7 @@ fn real_nix_gate_admits_a_commit_from_work_done_before_it() {
             interrupted: Default::default(),
             recheck: false,
             jobs: 1,
+            select: Default::default(),
         },
     )
     .unwrap();
@@ -3421,6 +3447,7 @@ fn checks_naming_one_cache_slot_share_its_folders() {
         interrupted: Default::default(),
         recheck: false,
         jobs: 1,
+        select: Default::default(),
     };
     let report = check(&nix, &options).unwrap();
     assert_eq!(
@@ -3489,6 +3516,7 @@ fn unused_slots_expire_and_a_slot_over_its_limit_is_emptied() {
         interrupted: Default::default(),
         recheck: false,
         jobs: 1,
+        select: Default::default(),
     };
 
     // A slot nobody has used for eight days goes, though the folder is far under budget.
@@ -3736,9 +3764,10 @@ fn real_nix_another_project_declares_its_checks_with_provables_lib() {
     .unwrap();
     fs::write(
         krate.join("src/lib.rs"),
-        "pub fn answer() -> u32 {\n    42\n}\n\n#[test]\nfn it_answers() {\n    assert_eq!(answer(), 42);\n}\n",
+        "pub fn answer() -> u32 {\n    42\n}\n\n#[test]\nfn it_answers() {\n    assert_eq!(answer(), 42);\n}\n\n#[test]\nfn it_is_even() {\n    assert_eq!(answer() % 2, 0);\n}\n",
     )
     .unwrap();
+    let crates = helpers.join("../crates").canonicalize().unwrap();
     let system = NixCli.system().unwrap();
     let nixpkgs_input = nixpkgs_input(project.path());
     fs::write(
@@ -3747,10 +3776,11 @@ fn real_nix_another_project_declares_its_checks_with_provables_lib() {
             r#"{{
   inputs.nixpkgs.url = "{nixpkgs_input}";
   inputs.provable = {{ url = "path:{helpers}"; flake = false; }};
-  outputs = {{ self, nixpkgs, provable }}:
+  inputs.crates = {{ url = "path:{crates}"; flake = false; }};
+  outputs = {{ self, nixpkgs, provable, crates }}:
     let
       pkgs = nixpkgs.legacyPackages.{system:?};
-      plib = import "${{provable}}/lib.nix" {{ lib = nixpkgs.lib; }};
+      plib = import "${{provable}}/lib.nix" {{ lib = nixpkgs.lib; crates = "${{crates}}"; }};
       shell = pkgs.mkShell {{
         packages = [ pkgs.cargo pkgs.rustc pkgs.rustfmt pkgs.clippy pkgs.cargo-nextest ];
       }};
@@ -3760,13 +3790,14 @@ fn real_nix_another_project_declares_its_checks_with_provables_lib() {
     }};
 }}
 "#,
-            helpers = helpers.display()
+            helpers = helpers.display(),
+            crates = crates.display()
         ),
     )
     .unwrap();
     run_in(project.path(), "nix", &["flake", "lock"]);
 
-    let options = Options {
+    let mut options = Options {
         flake: project.path().into(),
         state: state.path().into(),
         only: vec![],
@@ -3778,6 +3809,7 @@ fn real_nix_another_project_declares_its_checks_with_provables_lib() {
         interrupted: Default::default(),
         recheck: false,
         jobs: 1,
+        select: Default::default(),
     };
     let report = check(&NixCli, &options).unwrap();
     assert_eq!(
@@ -3799,6 +3831,27 @@ fn real_nix_another_project_declares_its_checks_with_provables_lib() {
     assert_eq!(slots.len(), 1, "{slots:?}");
     let log = fs::read_to_string(report.run_dir.join("logs/tests.sample.log")).unwrap();
     assert!(log.contains("it_answers"), "{log}");
+    // Each test's end is an event, named as nextest names it.
+    let ended = |run: &Path| -> Vec<String> {
+        fs::read_to_string(run.join("events/tests.sample.jsonl"))
+            .unwrap()
+            .lines()
+            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+            .filter(|sent| sent["event"]["kind"] == "test")
+            .map(|sent| sent["event"]["name"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let names = ended(&report.run_dir);
+    assert_eq!(names.len(), 2, "{names:?}");
+    // Told to run one of them (`selectTests`), it runs that one alone, under a key of its own.
+    let one = names.iter().find(|n| n.ends_with("it_answers")).unwrap().clone();
+    options.select = [("tests.sample".to_owned(), vec![one.clone()])].into();
+    options.only = vec!["tests.sample".into()];
+    let selected = check(&NixCli, &options).unwrap();
+    let step = selected.outcomes.iter().find(|o| o.name == "tests.sample").unwrap();
+    assert_eq!(step.record.state, State::Succeeded, "{selected:#?}");
+    assert_eq!(step.record.output["selected"], serde_json::json!([one.clone()]));
+    assert_eq!(ended(&selected.run_dir), [one]);
 
     let misspelt = std::process::Command::new("nix")
         .args([
@@ -3909,6 +3962,7 @@ fn real_nix_a_project_from_the_template_is_checked_and_admitted() {
             interrupted: Default::default(),
             recheck: false,
             jobs: 1,
+            select: Default::default(),
         },
     )
     .unwrap();
@@ -4116,6 +4170,7 @@ fn a_checks_latest_outputs_are_held_and_the_ones_it_lets_go_are_deleted() {
         interrupted: Default::default(),
         recheck: false,
         jobs: 1,
+        select: Default::default(),
     };
     let outputs = |report: &crate::check::Report, index: usize| report.outcomes[index].record.output["outputs"].clone();
     let path = |report: &crate::check::Report, index: usize| {
@@ -4221,6 +4276,7 @@ fn a_checks_latest_outputs_are_held_and_the_ones_it_lets_go_are_deleted() {
         interrupted: Default::default(),
         recheck: false,
         jobs: 1,
+        select: Default::default(),
     };
     let remade = check(&nix, &named).unwrap();
     assert_eq!(
@@ -4289,6 +4345,7 @@ fn a_checks_latest_outputs_are_held_and_the_ones_it_lets_go_are_deleted() {
             interrupted: Default::default(),
             recheck: true,
             jobs: 1,
+            select: Default::default(),
         },
     )
     .unwrap();
@@ -4382,6 +4439,7 @@ fn outputs_that_cannot_be_stored_and_held_make_no_pass() {
         interrupted: Default::default(),
         recheck: false,
         jobs: 1,
+        select: Default::default(),
     };
     let in_store = || {
         let mut names: Vec<_> = fs::read_dir(store.path())
@@ -4516,6 +4574,7 @@ fn real_nix_stores_holds_and_remakes_a_checks_outputs() {
         interrupted: Default::default(),
         recheck: false,
         jobs: 1,
+        select: Default::default(),
     };
 
     let first = check(&NixCli, &options).unwrap();
@@ -4571,6 +4630,7 @@ fn real_nix_stores_holds_and_remakes_a_checks_outputs() {
         interrupted: Default::default(),
         recheck: false,
         jobs: 1,
+        select: Default::default(),
     };
     let fifth = check(&NixCli, &named).unwrap();
     assert_eq!(states(&fifth), [("answer".into(), State::Succeeded)], "{fifth:#?}");
@@ -4635,6 +4695,7 @@ fn a_check_consumes_another_checks_outputs_and_runs_again_only_when_they_differ(
         interrupted: Default::default(),
         recheck: false,
         jobs: 1,
+        select: Default::default(),
     };
     let log = |report: &crate::check::Report, name: &str| {
         fs::read_to_string(report.run_dir.join(format!("logs/{name}.log"))).unwrap()
@@ -4909,6 +4970,7 @@ fn real_nix_a_check_consumes_outputs_and_is_reused_when_they_are_the_same() {
         interrupted: Default::default(),
         recheck: false,
         jobs: 1,
+        select: Default::default(),
     };
 
     let first = check(&NixCli, &options).unwrap();
@@ -5007,6 +5069,7 @@ fn a_family_is_one_step_for_each_item_and_each_runs_again_only_when_its_item_dif
         interrupted: Default::default(),
         recheck: false,
         jobs: 1,
+        select: Default::default(),
     };
     let log = |report: &crate::check::Report, name: &str| {
         fs::read_to_string(report.run_dir.join(format!("logs/{name}.log"))).unwrap()
@@ -5361,6 +5424,7 @@ fn outputs_that_are_gone_are_made_again_only_when_a_check_that_reads_them_runs()
         interrupted: Default::default(),
         recheck: false,
         jobs: 1,
+        select: Default::default(),
     };
     let all = |compile: State, link: State, test: State| {
         vec![
@@ -5463,6 +5527,7 @@ fn a_check_keeps_one_scratch_folder_and_a_pass_keeps_none() {
         interrupted: Default::default(),
         recheck: false,
         jobs: 1,
+        select: Default::default(),
     };
     let scratch = |report: &crate::check::Report| report.outcomes[0].record.output["scratch"].clone();
     let kept = |report: &crate::check::Report| PathBuf::from(scratch(report)["kept"].as_str().expect("a kept folder"));
@@ -5563,6 +5628,7 @@ fn outputs_count_toward_the_cache_budget_and_the_least_recently_used_go_first() 
         interrupted: Default::default(),
         recheck: false,
         jobs: 1,
+        select: Default::default(),
     };
     let report = check(&nix, &options).unwrap();
     assert!(report.all_passed(), "{report:#?}");
@@ -5657,6 +5723,7 @@ fn generated_content_must_be_what_is_committed_and_update_writes_it() {
         interrupted: Default::default(),
         recheck: false,
         jobs: 1,
+        select: Default::default(),
     };
     let both = |pin: State, build: State| vec![("z_pin".to_owned(), pin), ("a_build".to_owned(), build)];
 
@@ -5688,6 +5755,7 @@ fn generated_content_must_be_what_is_committed_and_update_writes_it() {
         interrupted: Default::default(),
         recheck: false,
         jobs: 1,
+        select: Default::default(),
     };
     assert_eq!(
         states(&check(&nix, &alone).unwrap()),
@@ -5823,6 +5891,7 @@ fn a_host_check_runs_a_program_of_the_machine_with_the_callers_home() {
         interrupted: Default::default(),
         recheck: false,
         jobs: 1,
+        select: Default::default(),
     };
     let report = check(&nix, &options).unwrap();
     assert_eq!(states(&report), [("unit".into(), State::Succeeded)], "{report:#?}");
@@ -5901,6 +5970,7 @@ fn a_consumer_may_take_a_writable_copy_of_what_it_consumes() {
         interrupted: Default::default(),
         recheck: false,
         jobs: 1,
+        select: Default::default(),
     };
     let report = check(&nix, &options).unwrap();
     assert!(report.all_passed(), "{report:#?}");
@@ -5989,6 +6059,7 @@ fn a_step_says_what_the_store_gained_while_it_ran() {
         interrupted: Default::default(),
         recheck: false,
         jobs: 1,
+        select: Default::default(),
     };
     let report = check(&nix, &options).unwrap();
     assert_eq!(states(&report), [("unit".into(), State::Succeeded)], "{report:#?}");
@@ -6183,6 +6254,7 @@ fn a_check_whose_network_is_cut_still_has_the_nix_daemon_substitute() {
         interrupted: Default::default(),
         recheck: false,
         jobs: 1,
+        select: Default::default(),
     };
     let report = check(&nix, &options).unwrap();
     assert_eq!(states(&report), [("unit".into(), State::Succeeded)], "{report:#?}");
@@ -6252,6 +6324,7 @@ fn a_check_is_confined_to_its_folders_and_a_host_check_is_not() {
         interrupted: Default::default(),
         recheck: false,
         jobs: 1,
+        select: Default::default(),
     };
     let report = check(&nix, &options).unwrap();
     assert_eq!(states(&report), [("unit".into(), State::Succeeded)], "{report:#?}");
@@ -6416,6 +6489,7 @@ fn a_check_reaches_no_network_unless_it_declares_one() {
         interrupted: Default::default(),
         recheck: false,
         jobs: 1,
+        select: Default::default(),
     };
     let report = check(&nix, &options).unwrap();
     let record = &report.outcomes[0].record;
@@ -6505,6 +6579,7 @@ fn one_run_at_a_time_makes_or_reads_outputs_in_a_checkout() {
         interrupted: Default::default(),
         recheck: false,
         jobs: 1,
+        select: Default::default(),
     };
     let flake = PathBuf::from(".").canonicalize().unwrap();
     let locks = cache.path().join("locks");
@@ -6567,6 +6642,7 @@ fn a_check_holds_the_machine_wide_locks_it_names() {
         interrupted: Default::default(),
         recheck: false,
         jobs: 1,
+        select: Default::default(),
     };
 
     // Another check holds one of the locks for longer than this check's timeout.
@@ -6714,6 +6790,7 @@ fn an_admitted_commit_moves_the_targets_channel_forward() {
         interrupted: Default::default(),
         recheck: false,
         jobs: 1,
+        select: Default::default(),
     };
     let gated = |commit: &str| {
         gate(
@@ -12910,6 +12987,7 @@ fn a_gate_takes_the_passes_another_machine_shared_signed() {
             interrupted: Default::default(),
             recheck: false,
             jobs: 1,
+            select: Default::default(),
         },
     )
     .unwrap();
@@ -13883,6 +13961,7 @@ fn a_recheck_runs_a_pass_again_and_records_whether_it_held() {
                 interrupted: Default::default(),
                 recheck,
                 jobs: 1,
+                select: Default::default(),
             },
         )
         .unwrap()
@@ -14097,6 +14176,7 @@ fn the_gate_waits_for_another_systems_passes() {
             interrupted: Default::default(),
             recheck: false,
             jobs: 1,
+            select: Default::default(),
         },
     )
     .unwrap();
@@ -14291,6 +14371,7 @@ fn the_gate_waits_for_another_systems_passes() {
             interrupted: Default::default(),
             recheck: false,
             jobs: 1,
+            select: Default::default(),
         },
     )
     .unwrap();
@@ -14400,6 +14481,7 @@ fn a_recheck_behind_a_run_tries_passes_in_the_time_it_is_given() {
         interrupted: Default::default(),
         recheck: false,
         jobs: 1,
+        select: Default::default(),
     };
     // Only `first` has a pass.
     assert!(check(&nix, &options(&["first"])).unwrap().all_passed());
@@ -14516,6 +14598,7 @@ fn a_recheck_starts_what_fits_its_time_before_what_does_not() {
         interrupted: Default::default(),
         recheck: false,
         jobs: 1,
+        select: Default::default(),
     };
     assert!(check(&nix, &options).unwrap().all_passed());
     let mut reports = vec![];
@@ -15053,6 +15136,7 @@ fn a_step_says_which_marked_data_was_in_what_its_command_left() {
             interrupted: Default::default(),
             recheck: false,
             jobs: 1,
+            select: Default::default(),
         },
     )
     .unwrap();
@@ -15132,6 +15216,7 @@ fn a_run_says_what_the_machines_observer_saw_of_each_step() {
         interrupted: Default::default(),
         recheck: false,
         jobs: 1,
+        select: Default::default(),
     };
     // Started as `PROGRAM --root PID --out FILE`: $2 is this process, $4 the file. It says
     // it is ready, waits for the step `unit` to start, and says that this process started
@@ -15241,6 +15326,7 @@ fn a_run_says_what_the_machines_observer_saw_of_each_step() {
     let again = Options {
         recheck: true,
         jobs: 1,
+        select: Default::default(),
         ..options(state.path())
     };
     let ran = crate::check::check_observed(&nix, &again, Some(Path::new(&observer))).unwrap();
@@ -15481,6 +15567,7 @@ fn a_check_that_reads_the_home_folder_fails_saying_it_is_hidden() {
             interrupted: Default::default(),
             recheck: false,
             jobs: 1,
+            select: Default::default(),
         },
     )
     .unwrap();
@@ -15595,6 +15682,7 @@ fn a_check_borrows_a_service_and_it_is_given_back_whatever_happens() {
         interrupted: Default::default(),
         recheck: true,
         jobs: 1,
+        select: Default::default(),
     };
     let ran = |spec: Spec| {
         *nix.specs.borrow_mut() = vec![spec];
@@ -16036,6 +16124,7 @@ fn a_reused_step_says_so_and_where_its_evidence_is() {
         interrupted: Default::default(),
         recheck: false,
         jobs: 1,
+        select: Default::default(),
     };
     let ran = check(&nix, &options).unwrap();
     assert_eq!(states(&ran), [("unit".into(), State::Succeeded)]);
@@ -16174,6 +16263,7 @@ fn a_command_sends_events_on_its_channel_and_they_are_placed_in_its_output() {
             interrupted: Default::default(),
             recheck: false,
             jobs: 1,
+            select: Default::default(),
         },
     )
     .unwrap();
@@ -16453,6 +16543,7 @@ fn a_test_that_hangs_is_named_while_it_runs_and_after() {
                 interrupted: stop,
                 recheck: true,
                 jobs: 1,
+                select: Default::default(),
             };
             let report = check(&nix, &options).unwrap();
             (report.run.clone(), report.outcomes.into_iter().next().unwrap().record)
@@ -16596,6 +16687,7 @@ fn a_wait_ends_when_a_step_is_silent_past_what_its_runs_make_normal() {
                 interrupted: stop,
                 recheck: true,
                 jobs: 1,
+                select: Default::default(),
             };
             let report = check(&nix, &options).unwrap();
             (report.run.clone(), report.outcomes[0].record.state)
@@ -17215,6 +17307,7 @@ fn the_records_behind_an_admitted_commit_are_read_as_one_chain() {
             interrupted: Default::default(),
             recheck: false,
             jobs: 1,
+            select: Default::default(),
         },
     )
     .unwrap();
@@ -17897,6 +17990,7 @@ fn what_failed_last_runs_first_then_the_quickest() {
         interrupted: Default::default(),
         recheck: false,
         jobs: 1,
+        select: Default::default(),
     };
     let names = |report: &crate::check::Report| -> Vec<String> {
         report.outcomes.iter().map(|outcome| outcome.name.clone()).collect()
@@ -18026,6 +18120,7 @@ fn steps_that_need_nothing_of_each_other_run_at_once_and_a_shared_slot_one_at_a_
         interrupted: Default::default(),
         recheck: false,
         jobs: 4,
+        select: Default::default(),
     };
     let report = check(&nix, &options).unwrap();
     assert!(report.all_passed(), "{report:#?}");
@@ -18146,6 +18241,7 @@ fn a_check_that_runs_of_itself_runs_when_due_and_not_with_every_check() {
         interrupted: Default::default(),
         recheck: false,
         jobs: 1,
+        select: Default::default(),
     };
     let every = check(&nix, &options).unwrap();
     assert_eq!(states(&every), [("unit".into(), State::Succeeded)]);
@@ -18180,6 +18276,7 @@ fn a_check_that_runs_of_itself_runs_when_due_and_not_with_every_check() {
             state: state.path().into(),
             cache: no_cache(),
             recheck: false,
+            select: Default::default(),
         },
     )
     .unwrap();
@@ -18239,6 +18336,7 @@ fn a_check_that_could_not_observe_now_is_due_again_and_failed_nothing() {
         interrupted: Default::default(),
         recheck: false,
         jobs: 1,
+        select: Default::default(),
     };
     let Ok(Due::Ran(asleep)) = due(&nix, &options) else {
         panic!("idle was due")
@@ -18329,6 +18427,7 @@ fn a_quiet_check_runs_alone_on_the_machine_and_says_what_it_waited_for() {
         interrupted: Default::default(),
         recheck: false,
         jobs: 4,
+        select: Default::default(),
     };
     let window = |report: &crate::check::Report| {
         let process = &report.outcomes[0].record.processes[0];
@@ -18431,6 +18530,7 @@ fn a_detached_host_check_is_started_by_the_service_manager() {
         interrupted: Default::default(),
         recheck: false,
         jobs: 1,
+        select: Default::default(),
     };
     let began = std::time::Instant::now();
     let report = check(&nix, &options).unwrap();
@@ -18506,6 +18606,7 @@ fn status_says_where_each_repository_stands_from_its_records() {
                 interrupted: Default::default(),
                 recheck: false,
                 jobs: 1,
+                select: Default::default(),
             },
         )
         .unwrap()
@@ -18737,6 +18838,7 @@ fn status_says_where_each_repository_stands_from_its_records() {
             interrupted: Default::default(),
             recheck: false,
             jobs: 1,
+            select: Default::default(),
         },
     )
     .unwrap();
@@ -18795,6 +18897,7 @@ fn a_check_says_what_it_found_in_a_line() {
             interrupted: Default::default(),
             recheck: false,
             jobs: 1,
+            select: Default::default(),
         },
     )
     .unwrap();
@@ -19252,4 +19355,200 @@ fn an_admitted_commits_claims_are_judged_from_its_and_its_parents_passes() {
     assert_eq!(said(&orphan)[0].1, Bearing::Unobserved);
     let unadmitted = commit(&[("app.rs", "12")], "Tidy\n\nChange: refactor", None);
     assert!(judge(&state, repo.path(), "main", &unadmitted).is_err());
+}
+
+/// What a pytest project would hold to have provable see its tests: a `conftest.py` that
+/// sends each test's start and end on provable's event channel, named by pytest's node id,
+/// and runs only the tests named in the file `PYTEST_SELECT` names, when it is set.
+const PYTEST_CONFTEST: &str = r#"import json
+import os
+import time
+
+
+def _send(event):
+    channel = os.environ.get("PROVABLE_EVENTS")
+    if channel:
+        with open(channel, "a") as sent:
+            sent.write(json.dumps({"at_ms": int(time.time() * 1000), "event": event}) + "\n")
+
+
+def pytest_collection_modifyitems(config, items):
+    selected = os.environ.get("PYTEST_SELECT")
+    if not selected:
+        return
+    with open(selected) as names:
+        wanted = {name.strip() for name in names if name.strip()}
+    config.hook.pytest_deselected(items=[item for item in items if item.nodeid not in wanted])
+    items[:] = [item for item in items if item.nodeid in wanted]
+
+
+def pytest_runtest_logstart(nodeid, location):
+    _send({"kind": "test_started", "name": nodeid})
+
+
+def pytest_runtest_logreport(report):
+    if report.when == "call" or (report.when == "setup" and report.outcome != "passed"):
+        outcome = {"passed": "passed", "failed": "failed", "skipped": "ignored"}[report.outcome]
+        _send({"kind": "test", "name": report.nodeid, "outcome": outcome, "seconds": report.duration})
+"#;
+
+/// Real Nix and real pytest: a project whose fixes say which test states them is admitted,
+/// and each fix's test, as the fix has it, is run against the parent's code (red). The
+/// project declares which files are tests (`testFiles`) and how its command is told which
+/// to run (`selectTests`), so red runs only the named test. A fix whose test fails on the
+/// parent's code is borne out; one whose test passes there too is not; one whose test needs
+/// what the fix added is unobserved, and says how the test could show red.
+#[test]
+fn real_nix_a_pytest_fixs_test_is_run_against_the_parents_code() {
+    use crate::admit::{AdmitOptions, Step, admit};
+    use crate::claims::{Bearing, Judgement};
+    let nixpkgs = std::env::var("PROVABLE_TEST_NIXPKGS")
+        .expect("PROVABLE_TEST_NIXPKGS names a nixpkgs source; the development shell sets it");
+    let system = NixCli.system().unwrap();
+    let project = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    let nixpkgs_input = nixpkgs_input(project.path());
+    fs::write(
+        project.path().join("flake.nix"),
+        format!(
+            r#"{{
+  inputs.nixpkgs.url = "{nixpkgs_input}";
+  outputs = {{ self, nixpkgs }}:
+    let
+      pkgs = nixpkgs.legacyPackages.{system:?};
+      python = pkgs.python3.withPackages (p: [ p.pytest ]);
+    in {{
+      provable.checks.{system:?}.tests = {{
+        command = [ "${{python}}/bin/python" "-m" "pytest" "-q" "-p" "no:cacheprovider" ];
+        inputs = ./project;
+        testFiles = [ "project/tests/**" ];
+        selectTests = "PYTEST_SELECT";
+      }};
+      provable.targets.main.checks.{system:?} = [ "tests" ];
+    }};
+}}
+"#
+        ),
+    )
+    .unwrap();
+    let code = project.path().join("project");
+    fs::create_dir_all(code.join("tests")).unwrap();
+    fs::write(code.join("conftest.py"), PYTEST_CONFTEST).unwrap();
+    let write = |file: &str, text: &str| fs::write(code.join(file), text).unwrap();
+    // A bug: the absolute value of a negative number is itself.
+    write("calc.py", "def absolute(x):\n    return x\n");
+    write(
+        "tests/test_calc.py",
+        "from calc import absolute\n\n\ndef test_positive():\n    assert absolute(3) == 3\n",
+    );
+    let git = |args: &[&str]| {
+        let mut with = vec!["-c", "user.name=test", "-c", "user.email=test@example.invalid"];
+        with.extend(args);
+        run_in(project.path(), "git", &with).trim().to_owned()
+    };
+    git(&["init", "-q", "-b", "main"]);
+    git(&["add", "-A"]);
+    run_in(
+        project.path(),
+        "nix",
+        &[
+            "flake",
+            "lock",
+            "--override-input",
+            "nixpkgs",
+            &format!("path:{nixpkgs}"),
+        ],
+    );
+    let options = AdmitOptions {
+        flake: project.path().into(),
+        state: state.path().into(),
+        target: "main".into(),
+        cache: CacheConfig {
+            root: cache.path().into(),
+            budget: None,
+            slot_limit: crate::cache::DEFAULT_SLOT_LIMIT,
+        },
+        binary_cache: Default::default(),
+        wait: Default::default(),
+        hints: vec![],
+        interrupted: Default::default(),
+        jobs: 1,
+    };
+    // Commit what is written with `message`, admit it, and return what its claims came to.
+    let admitted = |message: &str| -> Option<Judgement> {
+        git(&["add", "-A"]);
+        git(&["commit", "-q", "-m", message]);
+        let mut judged = None;
+        let ended = admit(&NixCli, &options, &mut |step| {
+            if let Step::Gated(report) = step {
+                judged = report.claims.clone().map(|claims| claims.unwrap());
+            }
+        })
+        .unwrap();
+        assert_eq!(ended, crate::admit::Ended::Admitted, "{message}");
+        judged
+    };
+    let fix = |judged: Option<Judgement>| {
+        let verdict = judged.unwrap().verdicts.into_iter().find(|v| v.kind == "fix").unwrap();
+        (verdict.bearing, verdict.said)
+    };
+    assert!(admitted("Start").is_none());
+
+    // The fix, with a test that fails on the code before it: red, then green, and only the
+    // named test ran against the parent's code.
+    write("calc.py", "def absolute(x):\n    return -x if x < 0 else x\n");
+    write(
+        "tests/test_calc.py",
+        "from calc import absolute\n\n\ndef test_positive():\n    assert absolute(3) == 3\n\n\ndef test_negative():\n    assert absolute(-3) == 3\n",
+    );
+    let (bearing, said) = fix(admitted(
+        "Mend negatives\n\nChange: fix\nRule: an absolute value is never negative\nTest: test_negative",
+    ));
+    assert_eq!(bearing, Bearing::BorneOut, "{said}");
+    assert!(
+        said.contains("test_negative failed against the parent's code"),
+        "{said}"
+    );
+    let head = git(&["rev-parse", "HEAD"]);
+    let red = crate::red::newest(state.path(), &head).unwrap();
+    assert_eq!(red.taken, ["project/tests/test_calc.py"]);
+    let run = state
+        .path()
+        .join("red")
+        .join(&head)
+        .join("state/runs")
+        .join(red.run.unwrap());
+    let step: serde_json::Value = serde_json::from_slice(&fs::read(run.join("steps/01_tests.json")).unwrap()).unwrap();
+    assert_eq!(
+        step["output"]["selected"],
+        serde_json::json!(["tests/test_calc.py::test_negative"])
+    );
+
+    // A fix whose test passes on the code before it too does not show what was broken.
+    write(
+        "calc.py",
+        "def absolute(x):\n    return -x if x < 0 else x\n\n\ndef double(x):\n    return 2 * x\n",
+    );
+    write(
+        "tests/test_calc.py",
+        "from calc import absolute\n\n\ndef test_positive():\n    assert absolute(3) == 3\n\n\ndef test_negative():\n    assert absolute(-3) == 3\n\n\ndef test_zero():\n    assert absolute(0) == 0\n",
+    );
+    let (bearing, said) = fix(admitted("Zero\n\nChange: fix\nTest: test_zero"));
+    assert_eq!(bearing, Bearing::NotBorneOut, "{said}");
+    assert!(said.contains("passes against the parent's code too"), "{said}");
+
+    // A fix whose test calls what the fix adds cannot run against the code before it:
+    // unobserved, saying how a test could show red.
+    write(
+        "calc.py",
+        "def absolute(x):\n    return -x if x < 0 else x\n\n\ndef double(x):\n    return 2 * x\n\n\ndef halve(x):\n    return x / 2\n",
+    );
+    write(
+        "tests/test_halve.py",
+        "from calc import halve\n\n\ndef test_halves():\n    assert halve(4) == 2\n",
+    );
+    let (bearing, said) = fix(admitted("Halve\n\nChange: fix\nTest: test_halves"));
+    assert_eq!(bearing, Bearing::Unobserved, "{said}");
+    assert!(said.contains("needs what the fix added"), "{said}");
 }

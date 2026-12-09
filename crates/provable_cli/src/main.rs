@@ -1227,6 +1227,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
                     interrupted: Default::default(),
                     recheck,
                     jobs,
+                    select: Default::default(),
                 },
                 of_target,
                 then_recheck,
@@ -1247,6 +1248,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
                 interrupted: Default::default(),
                 recheck: false,
                 jobs,
+                select: Default::default(),
             }))
         }
         "recheck" => {
@@ -1263,6 +1265,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
                     interrupted: Default::default(),
                     recheck: true,
                     jobs: 1,
+                    select: Default::default(),
                 },
                 recheck_budget,
             ))
@@ -2749,6 +2752,7 @@ fn main() -> ExitCode {
                     interrupted: Default::default(),
                     recheck: false,
                     jobs: 1,
+                    select: Default::default(),
                 };
                 let worked = began
                     .elapsed()

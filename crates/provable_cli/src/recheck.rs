@@ -203,6 +203,7 @@ pub fn run(
                 recheck: true,
                 // One at a time: a recheck spends a time it is given, check by check.
                 jobs: 1,
+                select: Default::default(),
             },
             Some(Within { until, overrun }),
         )?;
