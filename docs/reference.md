@@ -931,7 +931,7 @@ not starting with `.`:
 | Attribute | Required | Meaning | In the key |
 |---|---|---|---|
 | `command` | yes | The program and its arguments. Each word is interpolated: a path is copied to the store, a derivation becomes its output path and is built first. The program is a store path, or with `shell` a name on the shell's `PATH`, or with `host` an absolute path on the machine. | yes |
-| `inputs` | yes | A store path holding everything the check reads; its copy is the working directory. | yes |
+| `inputs` | yes | A store path holding everything the check reads; its copy is the working directory, so it is a folder. `lib.check` refuses a path given here that is a file. | yes |
 | `shell` | no | A development shell whose variables the command runs with. Refused if it has a `shellHook`. | yes, its store path |
 | `cache` | no | Upper-case variable names provable sets to kept folders; with any, the working directory is a kept copy of the inputs. Not `HOME`, `TMPDIR` or `PATH`. | no |
 | `timeout` | no | Seconds the command may run before its processes are stopped: its process group and, on macOS, every process followed from it. | no |

@@ -47,6 +47,11 @@ rec {
       unknown == [ ]
     ) "provable.lib.check: unknown attribute ${list unknown}; a check has ${list known}";
     assert lib.assertMsg (missing == [ ]) "provable.lib.check: a check needs ${list missing}";
+    # A check runs in a copy of its inputs, so they are a folder: a file given here would fail
+    # only when the check starts. Only a path is looked at; a derivation is not built for it.
+    assert lib.assertMsg (
+      !(builtins.isPath attrs.inputs) || builtins.readFileType attrs.inputs == "directory"
+    ) "provable.lib.check: `inputs` is a folder the check runs in a copy of, not a file";
     assert lib.assertMsg (
       !(attrs ? on)
       || (
