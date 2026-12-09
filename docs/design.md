@@ -1293,9 +1293,17 @@ renders that schema and reads none of `.provable/` itself.
   them long enough to say nothing was observed wants a look.
 - **A take's runs are the take's.** A run a take made is of a commit not on the branch; what
   it found shows as the take's (held, with what it brought), not as the branch failing.
-- **The first thing that shows it** is a menu-bar widget of the machine's own monitor, given
-  the repositories the machine follows. Not built: a status that is pushed rather than
-  asked (an event when a level changes), and the same across machines.
+- **Pushed, not asked.** A program that shows it should not run a command on a timer: it
+  costs the machine whether anything changed or not. So provable writes the same document
+  to one file of the machine's cache (`<cache>/status.json`) whenever something it says
+  may have changed: a run of checks begins or ends, a gate decides, a take ends, the
+  follower looks. A program watches the file. Which repositories it covers is the
+  machine's own: each one a run happens in names itself, and one whose records are gone
+  is dropped, so nobody keeps a list.
+- **The first thing that shows it** is a menu-bar widget of the machine's own monitor. Not
+  built: a step's own start and end (a run's are said; a step's phase is not), whether
+  the machine runs a target's newest release, a line a check publishes of what it
+  measured, the follower's next look, and the same across machines.
 
 ### Explain from records
 
@@ -2704,6 +2712,7 @@ it is itself recorded.
 | Nix store | shells, inputs, runners, locks | provable holds GC roots, with an expiry, only for what it needs (each loaded development shell, each check's shell, current locks), and leaves collection to Nix. |
 | Outputs | what a check's command left in its outputs folder | One set per check: the latest. The ones before are deleted from the store at once, and the latest after 7 days unused. They are the one kind of store path provable deletes, since only provable added them. They count toward the cache budget with the slots, and go before a slot does. |
 | Deployments | `~/.local/state/provable-deploy/<name>/`: state files, `records/`, `qualifications/`, `runs/` and `samples/`, and the agent's log | An attempt's run (its log, events and step record) is kept for the newest 20 attempts of each step that succeeded and the newest 10 that did not, each log cut to its newest half past 1 MiB; an older run is removed, with its samples, when an attempt ends. State files are replaced in place, one each. A record is written only when a deployment's outcome changes (and for `--force`), or when its verify command's answer changes, never per retry or per interval, so they stay small and few; kept. The agent's log is cut to its newest half when it passes 1 MiB. A deployment that fetches its path holds it by one root (`fetched`), which moves to each path it fetches: the one before is the garbage collector's to take. Removing the deployment from the configuration leaves its folder; deleting it loses only history, and lets go what it held. |
+| The machine's status | `<cache>/status.json`, `<cache>/status/repositories/` | One document, replaced whole at each publish; one small file for each repository a run happened in, removed at the next publish once that repository's `.provable` is gone. |
 | Followed channels | `~/.local/state/provable-follow/`: each channel's last followed commit and refusal, and, for one with `signedBy` and no repository here, `<name>.git` | One small file each, replaced in place. `<name>.git` holds only the channel's own commits (two small files each), fetched to check their signature. |
 | Channel offers | the store paths a target's channel names: checks' outputs and build entries' outputs | Two sets per offer: what the channel names now and what it named before its last move. What it lets go is deleted from the store unless another root holds it (a consumer's own generation does, and the newest lock its build entries); a build entry's output stays in the binary cache. All of it goes when no gate has published to the channel for 30 days. |
 

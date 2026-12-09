@@ -40,6 +40,8 @@ pub struct Status {
     pub schema: &'static str,
     pub at: String,
     pub level: Level,
+    /// Why the level is what it is: one line for each thing that is not `ok`.
+    pub reasons: Vec<String>,
     pub machine: Machine,
     pub repositories: Vec<Repository>,
 }
@@ -56,6 +58,9 @@ pub struct Machine {
 pub struct Repository {
     pub folder: String,
     pub level: Level,
+    /// When its newest run started.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub updated_at: Option<String>,
     pub checks: Vec<Check>,
     pub takes: Vec<Take>,
     pub running: Vec<Running>,
@@ -89,6 +94,12 @@ pub struct Check {
     /// Why it wants a person, in words, when it does.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub why: Option<String>,
+    /// The step record this is read from.
+    pub record: String,
+    /// For a failing check, when the newest of the failures it has had without a pass in
+    /// between began: the end of the oldest of them among the runs read.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub failing_since: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -134,13 +145,102 @@ pub fn status(folders: &[PathBuf], cache: Option<&Path>, now: i64) -> Status {
         },
     };
     let repositories: Vec<Repository> = folders.iter().map(|folder| repository(folder, now)).collect();
+    let mut reasons = vec![];
+    for repository in &repositories {
+        let name = Path::new(&repository.folder)
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| repository.folder.clone());
+        if let Some(why) = &repository.unread {
+            reasons.push(format!("{name}: {why}"));
+        }
+        for check in repository.checks.iter().filter(|c| c.level != Level::Ok) {
+            reasons.push(format!(
+                "{name}: {} {}",
+                check.check,
+                check.why.as_deref().unwrap_or_default()
+            ));
+        }
+        for take in repository.takes.iter().filter(|t| t.level != Level::Ok) {
+            reasons.push(format!("{name}: take of {} {}", take.input, take.ended));
+        }
+    }
     Status {
         schema: SCHEMA,
         at: provable_steps::timestamp(std::time::UNIX_EPOCH + std::time::Duration::from_millis(now.max(0) as u64)),
         level: repositories.iter().map(|r| r.level).max().unwrap_or(Level::Ok),
+        reasons,
         machine,
         repositories,
     }
+}
+
+/// Where the machine's status is published (`publish`): one document, replaced whole.
+pub fn file(cache: &Path) -> PathBuf {
+    cache.join("status.json")
+}
+
+/// The repositories that publish to the machine's status, one file each naming its folder.
+fn registry(cache: &Path) -> PathBuf {
+    cache.join("status").join("repositories")
+}
+
+/// Write the machine's status to [`file`], for a program that watches it, after naming the
+/// repository whose state folder is `state` among those it covers. Every repository a run
+/// happens in is named, so the list is the machine's own and nobody keeps it; one whose
+/// state folder is gone is dropped. The document is written beside the file and renamed
+/// over it, so a reader sees the old one or the new one whole. Best effort: a status not
+/// written is said by the caller, and fails nothing.
+pub fn publish(cache: &Path, state: &Path) -> Result<PathBuf, String> {
+    let io = |what: &Path, error: std::io::Error| format!("{}: {error}", what.display());
+    let registry = registry(cache);
+    fs::create_dir_all(&registry).map_err(|e| io(&registry, e))?;
+    // Only a state folder at its usual place names a repository status can read.
+    let state = state.canonicalize().unwrap_or_else(|_| state.to_path_buf());
+    if state.file_name().is_some_and(|name| name == ".provable")
+        && let Some(folder) = state.parent()
+    {
+        let folder = folder.display().to_string();
+        use sha2::Digest as _;
+        let id: String = sha2::Sha256::digest(folder.as_bytes())
+            .iter()
+            .take(8)
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        let entry = registry.join(id);
+        if fs::read_to_string(&entry).ok().as_deref() != Some(folder.as_str()) {
+            fs::write(&entry, &folder).map_err(|e| io(&entry, e))?;
+        }
+    }
+    let mut folders = vec![];
+    for entry in fs::read_dir(&registry).map_err(|e| io(&registry, e))?.flatten() {
+        let Ok(folder) = fs::read_to_string(entry.path()) else {
+            continue;
+        };
+        let folder = PathBuf::from(folder.trim());
+        match folder.join(".provable").is_dir() {
+            true => folders.push(folder),
+            false => drop(fs::remove_file(entry.path())),
+        }
+    }
+    folders.sort();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|since| since.as_millis() as i64)
+        .unwrap_or(0);
+    let document = serde_json::to_vec_pretty(&status(&folders, Some(cache), now)).expect("plain data");
+    let target = file(cache);
+    let beside = cache.join(format!(
+        "status.json.{}-{:?}",
+        std::process::id(),
+        std::thread::current().id()
+    ));
+    fs::write(&beside, document).map_err(|e| io(&beside, e))?;
+    fs::rename(&beside, &target).map_err(|e| {
+        let _ = fs::remove_file(&beside);
+        io(&target, e)
+    })?;
+    Ok(target)
 }
 
 fn repository(folder: &Path, now: i64) -> Repository {
@@ -148,6 +248,7 @@ fn repository(folder: &Path, now: i64) -> Repository {
     let mut repository = Repository {
         folder: folder.display().to_string(),
         level: Level::Ok,
+        updated_at: None,
         checks: vec![],
         takes: vec![],
         running: vec![],
@@ -171,10 +272,15 @@ fn repository(folder: &Path, now: i64) -> Repository {
     names.sort();
     names.reverse();
     let mut newest: BTreeMap<String, Check> = BTreeMap::new();
+    // The failing checks whose run of failures is still being followed back.
+    let mut following: std::collections::BTreeSet<String> = Default::default();
     for (index, run) in names.iter().take(RUNS).enumerate() {
         let Some(record) = run_record(&runs, run) else {
             continue;
         };
+        if repository.updated_at.is_none() {
+            repository.updated_at = Some(record.started.clone());
+        }
         // A run is going on while the command that made it lives (an `admit` is running
         // while it gates, after its checks ended); only the newest are asked.
         if index < 20 && crate::sample::alive(record.pid) {
@@ -199,7 +305,8 @@ fn repository(folder: &Path, now: i64) -> Repository {
             let Some(step) = file.split_once('_').and_then(|(_, rest)| rest.strip_suffix(".json")) else {
                 continue;
             };
-            if newest.contains_key(step) {
+            let seen = newest.contains_key(step);
+            if seen && !following.contains(step) {
                 continue;
             }
             let Some(step_record) = fs::read(entry.path())
@@ -208,10 +315,22 @@ fn repository(folder: &Path, now: i64) -> Repository {
             else {
                 continue;
             };
-            newest.insert(
-                step.to_owned(),
-                check(&state, step, run, &record.command, &step_record, now),
-            );
+            let failed = matches!(step_record["state"].as_str(), Some("Failed" | "Uncertain" | "Blocked"));
+            if seen {
+                // An older failure moves when the failures began back; anything else ends them.
+                match (failed, newest.get_mut(step)) {
+                    (true, Some(check)) => check.failing_since = step_record["ended"].as_str().map(str::to_owned),
+                    _ => drop(following.remove(step)),
+                }
+                continue;
+            }
+            let mut found = check(&state, step, run, &record.command, &step_record, now);
+            found.record = entry.path().display().to_string();
+            if failed {
+                found.failing_since = found.ended.clone();
+                following.insert(step.to_owned());
+            }
+            newest.insert(step.to_owned(), found);
         }
     }
     repository.checks = newest.into_values().collect();
@@ -281,6 +400,8 @@ fn check(state: &Path, step: &str, run: &str, command: &str, record: &serde_json
         last_passed,
         due_in_seconds,
         why,
+        record: String::new(),
+        failing_since: None,
     }
 }
 

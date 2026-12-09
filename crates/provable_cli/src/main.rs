@@ -2448,7 +2448,13 @@ fn main() -> ExitCode {
                     return ExitCode::from(2);
                 }
             };
-            match provable_cli::due::due(&NixCli, &options) {
+            let looked = provable_cli::due::due(&NixCli, &options);
+            // Each look publishes the machine's status, so what depends on the time (a
+            // scheduled check overdue) is said as the time passes, by the machine's own clock.
+            if matches!(looked, Ok(provable_cli::due::Due::Nothing(_))) {
+                provable_cli::check::publish_status(&options.cache.root, &options.state);
+            }
+            match looked {
                 Ok(provable_cli::due::Due::Nothing(scheduled)) => {
                     let said: Vec<String> = scheduled
                         .iter()
@@ -2636,7 +2642,10 @@ fn main() -> ExitCode {
                     }
                 }
             };
-            match provable_cli::take::take(&NixCli, &taking, &mut admit_there, &mut also) {
+            let took = provable_cli::take::take(&NixCli, &taking, &mut admit_there, &mut also);
+            // The machine's status says how the take ended, and what it brought.
+            provable_cli::check::publish_status(&options.cache.root, &taking.state);
+            match took {
                 Ok(Took::NoChannel { url, reference }) => {
                     println!(
                         "provable take: {url} has no {reference} yet; nothing to take for {}",
@@ -2715,6 +2724,9 @@ fn main() -> ExitCode {
                 }
             };
             let ended = admit(&NixCli, &options, &mut said);
+            // The machine's status says what the gate decided, after the checks' run said
+            // what they found.
+            provable_cli::check::publish_status(&options.cache.root, &options.state);
             if !matches!(ended, Ok(Ended::Checks { interrupted: true }) | Err(_))
                 && (asked.get() || flake_rechecks(&options.flake))
             {

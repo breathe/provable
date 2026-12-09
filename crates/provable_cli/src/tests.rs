@@ -18608,4 +18608,87 @@ fn status_says_where_each_repository_stands_from_its_records() {
     let json = serde_json::to_value(status(&folders, Some(&cache), now())).unwrap();
     assert_eq!(json["repositories"][2]["checks"][0]["cause"]["code"], "not_now");
     assert_eq!(json["repositories"][1]["takes"][0]["brings"], "1 commit, claiming fix");
+    // Why, in one line each, for whatever shows the level; each check's record is named.
+    assert!(
+        json["reasons"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|reason| reason.as_str().unwrap().starts_with("broken: lint ")),
+        "{}",
+        json["reasons"]
+    );
+    let lint = &json["repositories"][0]["checks"][0];
+    assert!(Path::new(lint["record"].as_str().unwrap()).is_file(), "{lint}");
+    assert!(json["repositories"][0]["updated_at"].is_string());
+
+    // Failing twice in a row: failing since the first of the two; a pass ends that.
+    let first_failure = lint["failing_since"].as_str().unwrap().to_owned();
+    run(&broken, vec![always("unit", &pass), always("lint", &fail)]);
+    let lint = &status(std::slice::from_ref(&broken), None, now()).repositories[0].checks[0];
+    assert_eq!(lint.failing_since.as_deref(), Some(first_failure.as_str()));
+    assert_ne!(lint.ended.as_deref(), Some(first_failure.as_str()));
+    run(&broken, vec![always("lint", &pass)]);
+    run(&broken, vec![always("lint", &fail)]);
+    let lint = &status(std::slice::from_ref(&broken), None, now()).repositories[0].checks[0];
+    assert_eq!(lint.failing_since, lint.ended);
+
+    // Published: each repository a run happens in is named, and the machine's status is
+    // written whole where a program watches for it.
+    let published = all.path().join("published");
+    fs::create_dir(&published).unwrap();
+    for folder in [&broken, &measured] {
+        crate::status::publish(&published, &folder.join(".provable")).unwrap();
+    }
+    let read = || -> serde_json::Value {
+        serde_json::from_slice(&fs::read(crate::status::file(&published)).unwrap()).unwrap()
+    };
+    let document = read();
+    assert_eq!(document["schema"], "provable.status.v1");
+    let named: Vec<&str> = document["repositories"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["folder"].as_str().unwrap())
+        .collect();
+    let canonical = |folder: &Path| folder.canonicalize().unwrap().display().to_string();
+    let mut expected = vec![canonical(&broken), canonical(&measured)];
+    expected.sort();
+    assert_eq!(named, expected);
+    // Nothing is left beside it.
+    let beside: Vec<String> = fs::read_dir(&published)
+        .unwrap()
+        .filter_map(|e| e.ok()?.file_name().into_string().ok())
+        .collect();
+    assert_eq!(beside.len(), 2, "{beside:?}");
+    // A repository whose state folder is gone is dropped at the next publish.
+    fs::remove_dir_all(measured.join(".provable")).unwrap();
+    crate::status::publish(&published, &broken.join(".provable")).unwrap();
+    assert_eq!(read()["repositories"].as_array().unwrap().len(), 1);
+    // And a run with a cache folder publishes when it ends, of itself.
+    let nix = FakeNix::new(store.path(), vec![always("unit", &pass)]);
+    check(
+        &nix,
+        &Options {
+            flake: PathBuf::from("."),
+            state: fresh.join(".provable"),
+            only: vec![],
+            cache: CacheConfig {
+                root: published.clone(),
+                ..no_cache()
+            },
+            interrupted: Default::default(),
+            recheck: false,
+            jobs: 1,
+        },
+    )
+    .unwrap();
+    let document = read();
+    let fresh_status = document["repositories"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["folder"] == canonical(&fresh))
+        .expect("the run's repository is named");
+    assert_eq!(fresh_status["checks"][0]["state"], "Succeeded");
 }

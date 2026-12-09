@@ -596,11 +596,30 @@ fn check_run(
     observer: Option<&Path>,
 ) -> Result<Report, String> {
     let (state, run) = crate::sample::begin(&options.state)?;
-    let report = check_begun(nix, options, until, &state, &run, observer);
+    let mut publishing = None;
+    let report = check_begun(nix, options, until, &state, &run, observer, &mut publishing);
     if let Err(why) = &report {
         crate::sample::stopped(&state, &run, why);
     }
+    // The machine's status says the run ended, and what it found: after the one that said
+    // it began, so that is never the last word.
+    if let Some(publishing) = publishing {
+        let _ = publishing.join();
+    }
+    publish_status(&options.cache.root, &state);
     report
+}
+
+/// Publish the machine's status (`provable status`, `<cache>/status.json`). It fails
+/// nothing: one not written is said on standard error, unless the cache folder is not
+/// there to write to.
+pub fn publish_status(cache: &Path, state: &Path) {
+    if !cache.exists() {
+        return;
+    }
+    if let Err(why) = crate::status::publish(cache, state) {
+        eprintln!("provable: the machine's status was not published: {why}");
+    }
 }
 
 fn check_begun(
@@ -610,6 +629,7 @@ fn check_begun(
     state: &Path,
     run: &str,
     observer: Option<&Path>,
+    publishing: &mut Option<std::thread::JoinHandle<()>>,
 ) -> Result<Report, String> {
     let (state, run) = (state.to_path_buf(), run.to_owned());
     let evaluation = Instant::now();
@@ -718,6 +738,12 @@ fn check_begun(
     };
     let begun_name = Name::new(format!("runs/{run}/run.json")).map_err(|e| e.to_string())?;
     provable_records::create(&store, &begun_name, &begun).map_err(|e| format!("{begun_name}: {e}"))?;
+    // The machine's status says the run is going on: published beside the run, so that
+    // its first step waits for none of it.
+    {
+        let (cache, state) = (options.cache.root.clone(), state.clone());
+        *publishing = Some(std::thread::spawn(move || publish_status(&cache, &state)));
+    }
 
     // The machine's observer, when the run was given one: started before any step, held
     // to the run's end. One that cannot watch does not stop the run; each step says why
