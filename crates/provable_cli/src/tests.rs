@@ -19700,45 +19700,11 @@ fn a_measures_claim_is_judged_by_the_readings_on_either_side() {
     );
 }
 
-/// What a pytest project would hold to have provable see its tests: a `conftest.py` that
-/// sends each test's start and end on provable's event channel, named by pytest's node id,
-/// and runs only the tests named in the file `PYTEST_SELECT` names, when it is set.
-const PYTEST_CONFTEST: &str = r#"import json
-import os
-import time
-
-
-def _send(event):
-    channel = os.environ.get("PROVABLE_EVENTS")
-    if channel:
-        with open(channel, "a") as sent:
-            sent.write(json.dumps({"at_ms": int(time.time() * 1000), "event": event}) + "\n")
-
-
-def pytest_collection_modifyitems(config, items):
-    selected = os.environ.get("PYTEST_SELECT")
-    if not selected:
-        return
-    with open(selected) as names:
-        wanted = {name.strip() for name in names if name.strip()}
-    config.hook.pytest_deselected(items=[item for item in items if item.nodeid not in wanted])
-    items[:] = [item for item in items if item.nodeid in wanted]
-
-
-def pytest_runtest_logstart(nodeid, location):
-    _send({"kind": "test_started", "name": nodeid})
-
-
-def pytest_runtest_logreport(report):
-    if report.when == "call" or (report.when == "setup" and report.outcome != "passed"):
-        outcome = {"passed": "passed", "failed": "failed", "skipped": "ignored"}[report.outcome]
-        _send({"kind": "test", "name": report.nodeid, "outcome": outcome, "seconds": report.duration})
-"#;
-
 /// Real Nix and real pytest: a project whose fixes say which test states them is admitted,
 /// and each fix's test, as the fix has it, is run against the parent's code (red). The
-/// project declares which files are tests (`testFiles`) and how its command is told which
-/// to run (`selectTests`), so red runs only the named test. A fix whose test fails on the
+/// project declares its suite with `provable.lib.pytest` and which files are tests
+/// (`testFiles`), and writes nothing for provable in it: provable's pytest plugin sends each
+/// test's end and runs only the tests it is told to, so red runs only the named test. A fix whose test fails on the
 /// parent's code is borne out; one whose test passes there too is not; one whose test needs
 /// what the fix added is unobserved, and says how the test could show red.
 #[test]
@@ -19757,27 +19723,33 @@ fn real_nix_a_pytest_fixs_test_is_run_against_the_parents_code() {
         format!(
             r#"{{
   inputs.nixpkgs.url = "{nixpkgs_input}";
-  outputs = {{ self, nixpkgs }}:
+  inputs.provable = {{ url = "path:{helpers}"; flake = false; }};
+  outputs = {{ self, nixpkgs, provable }}:
     let
       pkgs = nixpkgs.legacyPackages.{system:?};
-      python = pkgs.python3.withPackages (p: [ p.pytest ]);
+      plib = import "${{provable}}/lib.nix" {{ lib = nixpkgs.lib; }};
     in {{
-      provable.checks.{system:?}.tests = {{
-        command = [ "${{python}}/bin/python" "-m" "pytest" "-q" "-p" "no:cacheprovider" ];
-        inputs = ./project;
+      provable.checks.{system:?} = plib.pytest {{
+        inherit pkgs;
+        python = pkgs.python3.withPackages (p: [ p.pytest ]);
+        src = ./project;
         testFiles = [ "project/tests/**" ];
-        selectTests = "PYTEST_SELECT";
+        args = [ "-q" ];
       }};
       provable.targets.main.checks.{system:?} = [ "tests" ];
     }};
 }}
-"#
+"#,
+            helpers = Path::new(&std::env::var("CARGO_MANIFEST_DIR").unwrap())
+                .join("../../nix")
+                .canonicalize()
+                .unwrap()
+                .display()
         ),
     )
     .unwrap();
     let code = project.path().join("project");
     fs::create_dir_all(code.join("tests")).unwrap();
-    fs::write(code.join("conftest.py"), PYTEST_CONFTEST).unwrap();
     let write = |file: &str, text: &str| fs::write(code.join(file), text).unwrap();
     // A bug: the absolute value of a negative number is itself.
     write("calc.py", "def absolute(x):\n    return x\n");

@@ -382,4 +382,45 @@ rec {
         // limited
       );
     };
+
+  # A pytest suite's check: `tests`, pytest run in a copy of `src` by `python` (an
+  # interpreter with pytest, `pkgs.python3.withPackages (p: [ p.pytest ])`), with
+  # provable's plugin (./provable_pytest.py): each test's start and end is an event named by
+  # its node id, and the check is told which tests to run (`selectTests`), so red runs a
+  # fix's named test alone against the parent's code. The project writes no `conftest.py`
+  # for it; one of its own still runs.
+  pytest =
+    {
+      pkgs,
+      python,
+      # Everything the tests read, as a store path: their key. pytest runs from its root.
+      src,
+      # Which of the repository's files hold only tests (`testFiles`), from the repository's
+      # root: a fix's changes to these are what red runs against the parent's code.
+      testFiles ? [ ],
+      # More arguments for pytest: `[ "tests" ]`, `[ "-x" ]`.
+      args ? [ ],
+      timeout ? null,
+    }:
+    let
+      plugin = pkgs.runCommand "provable-pytest-plugin" { } ''
+        mkdir $out
+        cp ${./provable_pytest.py} $out/provable_pytest.py
+      '';
+      run = pkgs.writeShellScript "provable-pytest" ''
+        export PYTHONPATH="${plugin}''${PYTHONPATH:+:$PYTHONPATH}"
+        exec ${python}/bin/python -m pytest -p provable_pytest -p no:cacheprovider "$@"
+      '';
+    in
+    {
+      tests = check (
+        {
+          command = [ run ] ++ args;
+          inputs = src;
+          selectTests = "PYTEST_SELECT";
+        }
+        // lib.optionalAttrs (testFiles != [ ]) { inherit testFiles; }
+        // lib.optionalAttrs (timeout != null) { inherit timeout; }
+      );
+    };
 }
