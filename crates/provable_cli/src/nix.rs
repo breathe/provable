@@ -95,6 +95,12 @@ pub struct Spec {
     /// again at the next look. Not part of its key.
     #[serde(default)]
     pub not_now: Option<i32>,
+    /// The variable provable sets to a file the command may write one line to, saying what
+    /// it found in a few words (`summary`): a measurement's numbers, say. Its first line is
+    /// recorded whatever the step's outcome. Not part of its key: it says what was seen,
+    /// not what was read.
+    #[serde(default)]
+    pub summary: Option<String>,
 }
 
 /// What starts a check of itself.
@@ -827,6 +833,7 @@ checks: builtins.attrValues (builtins.mapAttrs (name: check:
     quiet = check.quiet or false;
     detached = check.detached or false;
     not_now = check.notNow or null;
+    summary = check.summary or null;
   }) checks)
 "#;
 

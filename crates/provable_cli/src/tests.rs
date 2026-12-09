@@ -508,6 +508,7 @@ fn spec(name: &str, program: &str, inputs: &Path) -> Spec {
         quiet: false,
         detached: false,
         not_now: None,
+        summary: None,
     }
 }
 
@@ -705,6 +706,7 @@ fn a_check_outside_the_store_fails_unkeyed_and_an_unknown_name_is_refused() {
                 quiet: false,
                 detached: false,
                 not_now: None,
+                summary: None,
             },
             Spec {
                 name: "unit".into(),
@@ -730,6 +732,7 @@ fn a_check_outside_the_store_fails_unkeyed_and_an_unknown_name_is_refused() {
                 quiet: false,
                 detached: false,
                 not_now: None,
+                summary: None,
             },
         ],
     );
@@ -1020,6 +1023,7 @@ fn a_check_runs_in_its_shell_and_a_shell_hook_is_refused() {
         quiet: false,
         detached: false,
         not_now: None,
+        summary: None,
     };
     let nix = FakeNix::new(store.path(), vec![checked("greets", "tool", shell("1"))]);
     nix.dev_envs
@@ -1167,6 +1171,7 @@ fn shell_env_exports_the_shell_and_run_reproduces_a_check() {
             quiet: false,
             detached: false,
             not_now: None,
+            summary: None,
         }],
     );
     nix.dev_envs.borrow_mut().insert(
@@ -1865,7 +1870,7 @@ fn the_reference_names_every_option_variable_and_attribute() {
     .into_iter()
     .map(|w| w.trim_start_matches("check.").to_owned())
     .collect();
-    assert_eq!(attributes.len(), 21, "{attributes:?}");
+    assert_eq!(attributes.len(), 22, "{attributes:?}");
     // provable.lib.check accepts exactly those.
     let lib = include_str!("../../../nix/lib.nix");
     let known = &lib[lib.find("known = [").unwrap()..];
@@ -18691,4 +18696,92 @@ fn status_says_where_each_repository_stands_from_its_records() {
         .find(|r| r["folder"] == canonical(&fresh))
         .expect("the run's repository is named");
     assert_eq!(fresh_status["checks"][0]["state"], "Succeeded");
+}
+
+/// A check that declares `summary` may say what it found in a line: its first line is
+/// recorded whatever the step's outcome, cut short and without control characters, never
+/// when it holds marked data, and `provable status` shows it. The variable is one the check
+/// uses for nothing else.
+#[test]
+fn a_check_says_what_it_found_in_a_line() {
+    let store = tempfile::tempdir().unwrap();
+    let repository = tempfile::tempdir().unwrap();
+    let src = store.path().join("src");
+    fs::create_dir(&src).unwrap();
+    let long = format!("{}\u{1b}{}", "a".repeat(150), "b".repeat(150));
+    let marker = crate::marks::new().unwrap();
+    let said = |name: &str, steps: &[&str]| Spec {
+        always: true,
+        summary: Some("SUMMARY".into()),
+        not_now: Some(75),
+        ..spec(name, &acts(store.path(), name, steps), &src)
+    };
+    let nix = FakeNix::new(
+        store.path(),
+        vec![
+            said("measured", &["write $SUMMARY 45.5 M instr/s · 1.02% CPU"]),
+            said(
+                "asleep",
+                &["write $SUMMARY input 51 s ago", "fail 75 someone is using it"],
+            ),
+            said("long", &[&format!("write $SUMMARY {long}")]),
+            said("marked", &[&format!("write $SUMMARY found {marker}")]),
+            said("silent", &[]),
+            Spec {
+                generates: Some("SUMMARY".into()),
+                ..said("clash", &[])
+            },
+        ],
+    );
+    let report = check(
+        &nix,
+        &Options {
+            flake: PathBuf::from("."),
+            state: repository.path().join(".provable"),
+            only: vec![],
+            cache: no_cache(),
+            interrupted: Default::default(),
+            recheck: false,
+            jobs: 1,
+        },
+    )
+    .unwrap();
+    let record = |name: &str| &report.outcomes.iter().find(|o| o.name == name).unwrap().record;
+    assert_eq!(record("measured").output["summary"], "45.5 M instr/s · 1.02% CPU");
+    // Said too when it could not observe now.
+    let asleep = record("asleep");
+    assert_eq!(
+        (asleep.state, &asleep.output["summary"]),
+        (State::NotStarted, &serde_json::json!("input 51 s ago"))
+    );
+    let long_said = record("long").output["summary"].as_str().unwrap().to_owned();
+    assert!(long_said.len() <= crate::check::SUMMARY_BYTES, "{long_said}");
+    assert!(
+        long_said.starts_with(&"a".repeat(150)) && !long_said.contains('\u{1b}'),
+        "{long_said}"
+    );
+    let marked = record("marked");
+    assert!(!marked.output.contains_key("summary"), "{:?}", marked.output);
+    assert_eq!(marked.output["summary_withheld"], "it holds marked data");
+    assert!(!record("silent").output.contains_key("summary"));
+    let clash = record("clash");
+    assert_eq!(clash.state, State::Failed);
+    assert_eq!(clash.cause.as_ref().unwrap().code, "summary_refused");
+
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64;
+    let seen = crate::status::status(&[repository.path().to_path_buf()], None, now);
+    let shown = |name: &str| {
+        seen.repositories[0]
+            .checks
+            .iter()
+            .find(|c| c.check == name)
+            .unwrap()
+            .summary
+            .clone()
+    };
+    assert_eq!(shown("measured").as_deref(), Some("45.5 M instr/s · 1.02% CPU"));
+    assert_eq!(shown("marked"), None);
 }

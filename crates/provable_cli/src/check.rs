@@ -1785,6 +1785,15 @@ fn one(
         "supervision".into(),
         serde_json::to_value(&supervision).expect("plain data"),
     );
+    // What it said it found, whatever comes of the step: a measurement that failed or
+    // could not observe now says why in its numbers as much as one that passed.
+    if spec.summary.is_some() {
+        match summary_of(&scratch.join(SUMMARY_FILE)) {
+            Some(Ok(line)) => drop(record.output.insert("summary".into(), line.into())),
+            Some(Err(withheld)) => drop(record.output.insert("summary_withheld".into(), withheld.into())),
+            None => {}
+        }
+    }
     // What the command said of its tests before it ended or was stopped: which failed, and
     // which had started and never finished.
     let tests = tests_said(run_dir, &spec.name);
@@ -2016,6 +2025,31 @@ fn one(
         State::Failed,
         cause("check_failed", summary, details, vec![log_relative]),
     )
+}
+
+/// The file in a step's scratch folder that its `summary` variable names.
+const SUMMARY_FILE: &str = "summary.txt";
+/// The most of a summary that is kept, in bytes.
+pub const SUMMARY_BYTES: usize = 200;
+
+/// The first line of the summary file at `file`, without control characters and cut to
+/// [`SUMMARY_BYTES`] at a character's end; or, when it holds marked data, why it is not
+/// kept. None when there is no file or no line.
+fn summary_of(file: &Path) -> Option<Result<String, String>> {
+    use std::io::Read as _;
+    let mut bytes = vec![];
+    fs::File::open(file).ok()?.take(4096).read_to_end(&mut bytes).ok()?;
+    if !crate::marks::find(&bytes).is_empty() {
+        return Some(Err("it holds marked data".into()));
+    }
+    let text = String::from_utf8_lossy(&bytes);
+    let line: String = text.lines().next()?.chars().filter(|c| !c.is_control()).collect();
+    let line = line.trim();
+    let mut end = line.len().min(SUMMARY_BYTES);
+    while !line.is_char_boundary(end) {
+        end -= 1;
+    }
+    (!line.is_empty()).then(|| Ok(line[..end].to_owned()))
 }
 
 /// The most a generated or committed file may hold for its differing lines to be shown.
@@ -2474,6 +2508,23 @@ pub fn prepare(
             json!({ "copies": spec.copies, "consumes": spec.consumes }),
         ));
     }
+    if let Some(variable) = &spec.summary
+        && (!settable(variable)
+            || spec.cache.contains(variable)
+            || spec.outputs.as_ref() == Some(variable)
+            || spec.generates.as_ref() == Some(variable)
+            || consumed.contains_key(variable)
+            || member.is_some_and(|m| &m.item.variable == variable))
+    {
+        return Err(refused(
+            "summary_refused",
+            format!(
+                "{name}: {variable:?} cannot name the file of its summary; it is an upper-case variable that \
+                 provable does not set and that the check uses for nothing else"
+            ),
+            json!({ "summary": variable }),
+        ));
+    }
     if let Some(variable) = &spec.generates
         && (!settable(variable)
             || spec.cache.contains(variable)
@@ -2641,6 +2692,10 @@ pub fn prepare(
             Some(folder)
         }
     };
+    // Where it may say what it found in a line, read after its command whatever the outcome.
+    if let Some(variable) = &spec.summary {
+        environment.insert(variable.clone(), scratch.join(SUMMARY_FILE).display().to_string());
+    }
     // What it generates goes to an empty folder of its own, at the places the committed
     // files have in the inputs.
     let generated = match &spec.generates {

@@ -100,6 +100,9 @@ pub struct Check {
     /// between began: the end of the oldest of them among the runs read.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub failing_since: Option<String>,
+    /// What the check said it found, in a line of its own (`summary`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -402,6 +405,7 @@ fn check(state: &Path, step: &str, run: &str, command: &str, record: &serde_json
         why,
         record: String::new(),
         failing_since: None,
+        summary: text(&record["output"]["summary"]),
     }
 }
 

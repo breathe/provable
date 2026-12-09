@@ -31,6 +31,7 @@ let
     "quiet"
     "detached"
     "notNow"
+    "summary"
   ];
   list = lib.concatStringsSep ", ";
 in

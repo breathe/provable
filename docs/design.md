@@ -1302,8 +1302,14 @@ renders that schema and reads none of `.provable/` itself.
   is dropped, so nobody keeps a list.
 - **The first thing that shows it** is a menu-bar widget of the machine's own monitor. Not
   built: a step's own start and end (a run's are said; a step's phase is not), whether
-  the machine runs a target's newest release, a line a check publishes of what it
-  measured, the follower's next look, and the same across machines.
+  the machine runs a target's newest release, the follower's next look, and the same
+  across machines.
+- **What a check found, in its own words.** What a measurement's numbers mean is the
+  check's to say, not provable's or the monitor's. A check declares a variable
+  (`summary`) naming a file it may write one line to; provable records the line whatever
+  the outcome (a failure or "not now" says why in its numbers as much as a pass), cut
+  short, without control characters, and never when it holds marked data, and status
+  passes it on. It is not part of the check's key: it says what was seen.
 
 ### Explain from records
 
