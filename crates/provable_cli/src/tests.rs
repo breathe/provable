@@ -14389,7 +14389,8 @@ fn a_recheck_starts_what_fits_its_time_before_what_does_not() {
     fs::write(src.join("a.txt"), "one").unwrap();
     let quick = acts(store.path(), "quick", &[]);
     let slow = acts(store.path(), "slow", &["sleep 1.5"]);
-    // `a_slow` is declared first, but reached second: the quicker check runs first.
+    // `a_slow` is declared first, and so reached first: both are quick, in the order checks
+    // run in.
     let nix = FakeNix::new(
         store.path(),
         vec![spec("a_slow", &slow, &src), spec("b_quick", &quick, &src)],
@@ -14421,16 +14422,16 @@ fn a_recheck_starts_what_fits_its_time_before_what_does_not() {
     })
     .unwrap();
     assert_eq!(reports.len(), 2, "{reports:#?}");
-    // The quick one is tried, and in its turn the slow check is passed over, with why.
-    assert_eq!(
-        (reports[0][0].0.as_str(), reports[0][0].1),
-        ("b_quick", State::Succeeded)
-    );
-    let (name, state_of, why) = &reports[0][1];
+    // In its turn the slow check is passed over, with why, and the quick one is tried.
+    let (name, state_of, why) = &reports[0][0];
     assert_eq!((name.as_str(), *state_of), ("a_slow", State::NotStarted));
     assert!(
         why.contains("was not tried again yet: it took 2s when it passed"),
         "{why}"
+    );
+    assert_eq!(
+        (reports[0][1].0.as_str(), reports[0][1].1),
+        ("b_quick", State::Succeeded)
     );
     // Then, with time left, the slow one alone, though it ends after the time.
     assert_eq!(reports[1].len(), 1, "{reports:#?}");
@@ -17709,16 +17710,17 @@ fn a_repository_takes_what_an_inputs_gate_admitted_through_its_own_gate() {
 }
 
 /// Of the checks that may run next, the one that failed in its newest run goes first, so
-/// that whether it still fails is known soonest; then the quickest, by what the runs here
-/// recorded. The first run, with nothing recorded, goes by name; a reused check keeps the
-/// time its last run took.
+/// that whether it still fails is known soonest; checks quicker than `QUICK` keep their order
+/// by name, whatever their timing happened to be. The first run, with nothing recorded, goes
+/// by name; a reused check keeps the time its last run took. (Which of two slower checks goes
+/// first is held where the times are given: `a_check_with_more_work_behind_it_goes_first`.)
 #[test]
 fn what_failed_last_runs_first_then_the_quickest() {
     let store = tempfile::tempdir().unwrap();
     let state = tempfile::tempdir().unwrap();
     let src = store.path().join("src-1");
     fs::create_dir(&src).unwrap();
-    // A second and more: checks less than a second apart keep their order by name.
+    // Slower than the others, and still quick: it keeps its place by name.
     let slow = acts(store.path(), "slow", &["sleep 1.2", "say slow"]);
     let fails = acts(store.path(), "fails", &["exit 1"]);
     let quick = acts(store.path(), "quick", &["say quick"]);
@@ -17747,13 +17749,13 @@ fn what_failed_last_runs_first_then_the_quickest() {
     assert_eq!(names(&first), ["a_slow", "b_fails", "c_quick"]);
 
     let second = check(&nix, &options).unwrap();
-    assert_eq!(names(&second), ["b_fails", "c_quick", "a_slow"]);
+    assert_eq!(names(&second), ["b_fails", "a_slow", "c_quick"]);
     assert_eq!(
         states(&second),
         [
             ("b_fails".into(), State::Failed),
-            ("c_quick".into(), State::Reused),
             ("a_slow".into(), State::Reused),
+            ("c_quick".into(), State::Reused),
         ]
     );
     let ranks = crate::check::ranks(state.path(), &["a_slow".into(), "b_fails".into(), "c_quick".into()]);
@@ -17930,7 +17932,7 @@ fn a_check_with_more_work_behind_it_goes_first() {
         failed: false,
         seconds: Some(seconds),
     };
-    let ranks = [("clippy", 2.0), ("compile", 7.0), ("tests", 44.0)]
+    let ranks = [("clippy", 20.0), ("compile", 70.0), ("tests", 440.0)]
         .into_iter()
         .map(|(name, seconds)| (name.to_string(), took(seconds)))
         .collect();
@@ -17950,7 +17952,7 @@ fn a_check_with_more_work_behind_it_goes_first() {
         "clippy".into(),
         Rank {
             failed: true,
-            ..took(2.0)
+            ..took(20.0)
         },
     );
     assert_eq!(
@@ -18015,9 +18017,40 @@ fn a_check_that_runs_of_itself_runs_when_due_and_not_with_every_check() {
         &nix,
         &Options {
             only: vec!["collect".into()],
-            ..options
+            jobs: 1,
+            interrupted: Default::default(),
+            flake: PathBuf::from("."),
+            state: state.path().into(),
+            cache: no_cache(),
+            recheck: false,
         },
     )
     .unwrap();
     assert_eq!(states(&named), [("collect".into(), State::Succeeded)]);
+    let passed = last_ran(state.path(), "collect").unwrap();
+
+    // A run that fails does not hold the schedule: what it was to do is not done, so it is
+    // due again at the next look, and the run before it that passed still says when it last
+    // did.
+    let broken = acts(store.path(), "broken", &["exit 1"]);
+    *nix.specs.borrow_mut() = vec![
+        Spec {
+            on: crate::nix::On {
+                every: Some(7 * 86_400),
+            },
+            always: true,
+            ..spec("collect", &broken, &src)
+        },
+        spec("unit", &pass, &src),
+    ];
+    let failed = check(
+        &nix,
+        &Options {
+            only: vec!["collect".into()],
+            ..options
+        },
+    )
+    .unwrap();
+    assert_eq!(states(&failed), [("collect".into(), State::Failed)]);
+    assert_eq!(last_ran(state.path(), "collect"), Some(passed));
 }

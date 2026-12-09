@@ -3055,6 +3055,10 @@ pub struct Rank {
 /// How many of the newest runs `ranks` reads.
 pub const RANK_RUNS: usize = 20;
 
+/// Seconds under which a check, or the work after it, counts as quick when checks are
+/// ordered: none of them goes before another for it.
+pub const QUICK: f64 = 10.0;
+
 /// The rank of each check named in `names` (a family by its own name), from the newest
 /// `RANK_RUNS` runs in `state` that ran it. A run that reused it says nothing of it.
 pub fn ranks(state: &Path, names: &[String]) -> BTreeMap<String, Rank> {
@@ -3174,9 +3178,10 @@ pub fn order_by(specs: &[Spec], ranks: &BTreeMap<String, Rank>) -> Result<Vec<us
     }
     let rank = |index: usize| ranks.get(&specs[index].name).copied().unwrap_or_default();
     let seconds = |index: usize| rank(index).seconds.unwrap_or(0.0);
-    // By whole seconds: checks a second apart or less keep their order by name, so the order
-    // does not turn on how a machine's timing happened to fall.
-    let whole = |seconds: f64| seconds.floor();
+    // By whole seconds, and under `QUICK` as none: checks that quick keep their order by
+    // name, so the order does not turn on how a machine's timing happened to fall, and the
+    // order of checks that long makes little difference to when anything is known.
+    let whole = |seconds: f64| if seconds < QUICK { 0.0 } else { seconds.floor() };
     // First by name alone, which finds a circle; then, read from the last check back, how
     // long the longest chain of checks that follow each one took when they last ran.
     let by_name = place(specs, &|a, b| a.cmp(&b))?;

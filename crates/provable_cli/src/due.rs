@@ -9,9 +9,10 @@ use crate::nix::{Nix, Spec};
 use std::fs;
 use std::path::Path;
 
-/// When a step of `check` (the check, or a member of it when it is a family) last ended in
-/// a run recorded in `state`, in milliseconds since 1970: the newest run that reached it,
-/// whatever came of it. A step that never started does not count.
+/// When a step of `check` (the check, or a member of it when it is a family) last passed
+/// in a run recorded in `state`, in milliseconds since 1970: the newest run in which it
+/// succeeded or was reused. A run in which it failed, or did not start, does not hold the
+/// schedule: what it was to do is not done, so it is due again at the next look.
 pub fn last_ran(state: &Path, check: &str) -> Option<i64> {
     let runs = state.join("runs");
     let mut names: Vec<String> = fs::read_dir(&runs)
@@ -31,7 +32,7 @@ pub fn last_ran(state: &Path, check: &str) -> Option<i64> {
                     return None;
                 }
                 let record: serde_json::Value = serde_json::from_slice(&fs::read(entry.path()).ok()?).ok()?;
-                if record["state"] == "NotStarted" {
+                if record["state"] != "Succeeded" && record["state"] != "Reused" {
                     return None;
                 }
                 crate::sample::millis(record["ended"].as_str()?)

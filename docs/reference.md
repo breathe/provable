@@ -20,8 +20,9 @@ Runs the flake's checks each after the checks whose outputs it `consumes` or is 
 the one that failed in the newest of the last 20 runs in the state folder that ran it runs
 first, then the one with the longest chain of checks after it (those that consume from it,
 are made from it or need it), by how long their commands took there, then the one whose
-command took least there, all by whole seconds, then by name; a check no recorded run ran
-counts as taking none. A check that declares
+command took least there, all by whole seconds and under 10 seconds as none (so that checks
+that quick keep their order by name whatever their timing), then by name; a check no
+recorded run ran counts as taking none. A check that declares
 `each` is a family: one step for each item of its producer's outputs, named
 `<check>.<item>`.
 
@@ -46,9 +47,11 @@ checks could not be evaluated, or name outputs to consume that no check makes, o
 ### `provable due [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--jobs N]`
 
 Runs the flake's checks that run of themselves (`on.every`, Flake attributes) and are due: a
-check is due when no step of it has run in a run recorded in the state folder, or when the
-newest one that did ended longer ago than its `every`. That is read from the step records
-(`runs/<run>/steps/`), whatever the step came to; a step that never started does not count.
+check is due when no step of it has passed (succeeded or been reused) in a run recorded in
+the state folder, or when the newest one that did ended longer ago than its `every`. That is
+read from the step records (`runs/<run>/steps/`). A run in which it failed or did not start
+does not hold the schedule: what it was to do is not done, so it is due again at the next
+look.
 What is due runs as `provable check CHECK ...` runs it, with its records. When nothing is
 due, it says when each such check next is. A machine runs it at an interval of its own
 (`provable.due`, the home-manager module). Exit status: as `check`, and 0 when nothing was
