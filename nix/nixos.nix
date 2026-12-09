@@ -47,6 +47,15 @@ let
       "${follow.repository}/.git/refs/provable/channel"
     else
       "${follow.repository}/.git/refs/provable/qualified/${follow.target}";
+  # Each repository whose checks that run of themselves this machine runs when due (`due.nix`).
+  dueProgram =
+    name: due:
+    import ./due.nix { inherit pkgs lib; } {
+      inherit name;
+      inherit (due) flake;
+      inherit (cfg) routes;
+      provable = cfg.package;
+    };
   # Each repository this machine builds for when asked (`builder.nix`).
   buildProgram =
     name: build:
@@ -65,6 +74,7 @@ let
   all = import ./follow_all.nix { inherit pkgs lib; } {
     hinted = if cfg.hint.listen != null then cfg.package else null;
     builders = lib.mapAttrsToList (name: _: "${current}/provable-build-${name}") cfg.build;
+    dues = lib.mapAttrsToList (name: _: "${current}/provable-due-${name}") cfg.due;
     programs = lib.mapAttrsToList (name: _: {
       inherit name;
       program = "${current}/provable-follow-${name}";
@@ -215,9 +225,10 @@ in
       description = "Where this machine listens to be told to look (`HOST:PORT`, an address of its own that only machines it trusts to make it look can reach, such as a private network's): a gate elsewhere that asks for a build or moves a channel says so (`provable gate --hint`), and the machine's one follower runs at once and not at its next interval. A hint carries nothing and decides nothing. `null`: the interval alone.";
     };
     build = import ./build_options.nix { inherit lib; };
+    due = import ./due_options.nix { inherit lib; };
   };
 
-  config = lib.mkIf (cfg.follow != { } || cfg.build != { } || cfg.deployments != { }) {
+  config = lib.mkIf (cfg.follow != { } || cfg.build != { } || cfg.due != { } || cfg.deployments != { }) {
     assertions = [
       (own.clash cfg.follow cfg.deployments)
     ]
@@ -233,6 +244,7 @@ in
     ]
     ++ lib.mapAttrsToList program cfg.follow
     ++ lib.mapAttrsToList buildProgram cfg.build
+    ++ lib.mapAttrsToList dueProgram cfg.due
     ++ lib.mapAttrsToList deployProgram deployments;
 
     # The whole of what the user may do as root for this: switch to a built system.
@@ -344,6 +356,7 @@ in
           OnUnitActiveSec = lib.foldl' lib.min 86400 (
             lib.mapAttrsToList (_: follow: follow.interval) cfg.follow
             ++ lib.mapAttrsToList (_: build: build.interval) cfg.build
+            ++ lib.mapAttrsToList (_: due: due.interval) cfg.due
           );
         };
       };

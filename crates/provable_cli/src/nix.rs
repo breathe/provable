@@ -75,6 +75,19 @@ pub struct Spec {
     /// and not to be swapped under it).
     #[serde(default)]
     pub borrows: BTreeMap<String, String>,
+    /// When the check runs of itself (`on`): none for a check that runs whenever checks
+    /// run. Not part of its key: it says when the check runs, not what it reads.
+    #[serde(default)]
+    pub on: On,
+}
+
+/// What starts a check of itself.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct On {
+    /// Seconds after its newest run that it is due again (`provable due`). A check that
+    /// has it runs when it is due or when it is named, and not in a run of every check.
+    #[serde(default)]
+    pub every: Option<u64>,
 }
 
 /// A development shell: its output path, which keys it, and its derivation, which
@@ -768,6 +781,7 @@ checks: builtins.attrValues (builtins.mapAttrs (name: check:
     network = check.network or false;
     exclusive = check.exclusive or [ ];
     borrows = check.borrows or { };
+    on = check.on or { };
   }) checks)
 "#;
 

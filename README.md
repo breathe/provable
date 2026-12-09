@@ -14,9 +14,10 @@ else's judges a commit, and what was judged can be read afterwards from records.
 
 Built today, on macOS and Linux:
 
-- **Checks with evidence** (`provable check`, `run`, `update`, `recheck`): each check runs
-  confined, its pass is reused until something it read changes, and passes are tried
-  again to see that they still hold.
+- **Checks with evidence** (`provable check`, `run`, `update`, `recheck`, `due`): each
+  check runs confined, its pass is reused until something it read changes, passes are
+  tried again to see that they still hold, steps that need nothing of each other run at
+  once, and a check can say how often it runs of itself.
 - **A gate** (`provable gate`, `admit`, `evidence`): a commit is admitted from passes and
   what a binary cache holds, running nothing; passes are shared between machines, signed;
   `evidence` reads the chain behind an admitted commit.

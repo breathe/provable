@@ -127,6 +127,15 @@ let
       inherit (cfg) routes;
       provable = cfg.package;
     };
+  # Each repository whose checks that run of themselves this machine runs when due (`due.nix`).
+  dueProgram =
+    name: due:
+    import ./due.nix { inherit pkgs lib; } {
+      inherit name;
+      inherit (due) flake;
+      inherit (cfg) routes;
+      provable = cfg.package;
+    };
   # Where the repositories this machine keeps at an input are with it: `provable taken`
   # over the checkouts `take` names, so the list is declared once. With one input among
   # them it needs no argument.
@@ -170,6 +179,7 @@ let
       name: _: "${home}/.nix-profile/bin/provable-build-${name}"
     ) cfg.build;
     takers = lib.mapAttrsToList (name: _: "${home}/.nix-profile/bin/provable-take-${name}") cfg.take;
+    dues = lib.mapAttrsToList (name: _: "${home}/.nix-profile/bin/provable-due-${name}") cfg.due;
     programs = lib.mapAttrsToList (name: _: {
       inherit name;
       program = "${home}/.nix-profile/bin/provable-follow-${name}";
@@ -248,259 +258,273 @@ in
     };
     build = import ./build_options.nix { inherit lib; };
     take = import ./take_options.nix { inherit lib; };
+    due = import ./due_options.nix { inherit lib; };
   };
 
-  config = lib.mkIf (cfg.follow != { } || cfg.build != { } || cfg.take != { } || cfg.deployments != { }) {
-    assertions = [ (own.clash cfg.follow cfg.deployments) ];
-    home.packages = [
-      all
-    ]
-    ++ lib.mapAttrsToList program cfg.follow
-    ++ lib.mapAttrsToList buildProgram cfg.build
-    ++ lib.mapAttrsToList takeProgram cfg.take
-    ++ lib.optional (cfg.take != { }) takenProgram
-    ++ lib.mapAttrsToList deployProgram deployments;
-
-    # The agents run the programs through the profile, so their property lists do not change
-    # when the program does: a switch the agent itself runs then does not reload, and so
-    # stop, the agent running it.
-    #
-    # macOS names a background item by the file its agent starts. home-manager starts an
-    # agent through `/bin/sh` by default, waiting for the Nix store, and every such agent
-    # is then shown as "sh". Where home-manager can, the agent starts through its launcher,
-    # a store file named after the agent, and is shown as `provable-follow-<name>`. Started
-    # at login before the store is there, the agent then fails once; nothing is lost, since
-    # it runs again when the channel next moves. The launcher's path changes only with what
-    # builds it (a newer nixpkgs). A switch the agent runs may still change its own property
-    # list (a channel added or removed changes what it watches), and what loads agents then
-    # stops this one: the follower runs its switch in a process group of its own, which
-    # that does not reach, so the switch is finished and the agent started again
-    # (`follower.nix`).
-    provable.agents = {
-      # One follower for the machine: started when any followed repository's ref folder
-      # changes, at login, and every `interval` seconds (the smallest any channel names).
-      provable-follow = {
-        enable = true;
-        ${if named then "waitForNixStore" else null} = false;
-        config = {
-          ProgramArguments = [ "${home}/.nix-profile/bin/provable-follow" ];
-          WatchPaths = lib.unique (
-            map watched (lib.filter (follow: follow.repository != null) (lib.attrValues cfg.follow))
-          );
-          StartInterval = lib.foldl' lib.min 86400 (
-            lib.mapAttrsToList (_: follow: follow.interval) cfg.follow
-            ++ lib.mapAttrsToList (_: build: build.interval) cfg.build
-            ++ lib.mapAttrsToList (_: take: take.interval) cfg.take
-          );
-          RunAtLoad = true;
-          ProcessType = "Background";
-          StandardOutPath = "${home}/Library/Logs/provable-follow.log";
-          StandardErrorPath = "${home}/Library/Logs/provable-follow.log";
-        }
-        # Told to look, the same agent runs now: launchd owns the socket, listens while
-        # nothing of provable's runs, and starts the agent on a connection, handing it the
-        # listening socket as its standard input (its output still goes to the log). So
-        # there is one background item, and no process that only waits. A connection that
-        # comes while the agent runs starts it once more when it ends. An address this
-        # machine does not have when the agent is loaded (a private network still coming
-        # up at login) leaves the agent loaded and its interval running: give it one that
-        # is always there.
-        // lib.optionalAttrs (cfg.hint.listen != null) {
-          Sockets.hint = {
-            SockNodeName = hintAt.host;
-            SockServiceName = hintAt.port;
-            SockType = "stream";
-          };
-          inetdCompatibility.Wait = true;
-        };
-      };
-    }
-    # Each deployment's agent runs its program at login and whenever the pending mark exists.
-    # The program itself waits `retryInterval` seconds between attempts at the same path and
-    # command, and not at all for a new one: launchd's `ThrottleInterval` would hold back
-    # every start, the first attempt after a switch and each verify included. With a `verify`
-    # command the agent also runs every `verifyInterval`
-    # seconds, when a run finds the path deployed and only verifies it.
-    // lib.mapAttrs' (
-      name: follow:
-      lib.nameValuePair "provable-deploy-${name}" {
-        enable = true;
-        ${if named then "waitForNixStore" else null} = false;
-        config = {
-          ProgramArguments = [
-            "${home}/.nix-profile/bin/provable-deploy-${name}"
-            "run"
-            "--agent"
-          ];
-          RunAtLoad = true;
-          KeepAlive.PathState."${deployState name}/pending" = true;
-          ${if follow.deploy.verify != null then "StartInterval" else null} = follow.deploy.verifyInterval;
-          ProcessType = "Background";
-          StandardOutPath = deployLog name;
-          StandardErrorPath = deployLog name;
-        };
-      }
-    ) deployments;
-
-    # Where home-manager would start them through `/bin/sh` and the configuration asks for
-    # their own names (`provable.namedAgents`), provable installs them itself.
-    launchd.agents = lib.mkIf (!ownAgents) cfg.agents;
-    home.activation.provableAgents = lib.mkIf ownAgents (
-      lib.hm.dag.entryAfter [ "setupLaunchAgents" ] namedAgents.activation
-    );
-
-    # A deployment that replaces a service declares the service to the machine: how it is
-    # stopped, started and asked its health, by its name, for the deployment's own
-    # transition and for a check that borrows it (`<state>/provable-service/<name>.json`).
-    # The agent is provable's to load: the deployment's start installs its property list and
-    # loads it. A property list that changed with no new path to deploy is loaded again
-    # here, once the service has been deployed at all.
-    home.activation.provableServices = lib.hm.dag.entryBetween [ "provableDeploy" ] [ "writeBoundary" ] (
-      lib.concatStrings (
-        lib.mapAttrsToList (
-          name: follow:
-          let
-            service = follow.deploy.service;
-            provable = "${cfg.package}/bin/provable";
-            plist = pkgs.writeText "${service.label}.plist" (
-              lib.generators.toPlist { escape = true; } (service.agent // { Label = service.label; })
-            );
-            place = lib.optionals (service.program != null) [
-              "--program"
-              service.program
-            ];
-            declared = pkgs.writeText "provable-service-${name}.json" (
-              builtins.toJSON {
-                schema = "provable.service.v1";
-                inherit name;
-                inherit (service) label health;
-                stop = [
-                  provable
-                  "service"
-                  "stop"
-                  "launchd"
-                  service.label
-                  "--holding"
-                ]
-                ++ place;
-                start = [
-                  provable
-                  "service"
-                  "restart"
-                  "launchd"
-                  service.label
-                  "--plist"
-                  "${plist}"
-                  "--holding"
-                ]
-                ++ lib.optionals service.running [
-                  "--running"
-                  "--settle"
-                  (toString service.settle)
-                ]
-                ++ place;
-                health_delay = service.healthDelay;
-                health_within = service.healthWithin;
-                may_stop = service.mayStop;
-              }
-            );
-          in
-          ''
-            services="''${XDG_STATE_HOME:-$HOME/.local/state}/provable-service"
-            run mkdir -p "$services"
-            run install -m 444 ${declared} "$services/${name}.json"
-            installed="$HOME/Library/LaunchAgents/${service.label}.plist"
-            if [ -e "$installed" ] && ! cmp -s ${plist} "$installed"; then
-              run ${provable} service restart launchd ${lib.escapeShellArg service.label} --plist ${plist} \
-                ${lib.optionalString service.running "--running --settle ${toString service.settle}"} \
-                ${lib.escapeShellArgs place} >&2 \
-                || echo "provable: the service ${name} is not as declared; see the line above" >&2
-            fi
-          ''
-        ) (lib.filterAttrs (_: follow: follow.deploy.service != null) deployments)
+  config =
+    lib.mkIf
+      (
+        cfg.follow != { } || cfg.build != { } || cfg.take != { } || cfg.due != { } || cfg.deployments != { }
       )
-    );
+      {
+        assertions = [ (own.clash cfg.follow cfg.deployments) ];
+        home.packages = [
+          all
+        ]
+        ++ lib.mapAttrsToList program cfg.follow
+        ++ lib.mapAttrsToList buildProgram cfg.build
+        ++ lib.mapAttrsToList takeProgram cfg.take
+        ++ lib.optional (cfg.take != { }) takenProgram
+        ++ lib.mapAttrsToList dueProgram cfg.due
+        ++ lib.mapAttrsToList deployProgram deployments;
 
-    # Each switch records what each deployment wants; `provable deploy want` marks it pending
-    # when the path or the command changed, and records a newer commit offering the same path
-    # without deploying anything.
-    home.activation.provableDeploy =
-      lib.hm.dag.entryBetween [ "setupLaunchAgents" ] [ "writeBoundary" ]
-        (
-          lib.concatStrings (
-            lib.mapAttrsToList (name: follow: ''
-              run ${
-                lib.escapeShellArgs (
-                  [
-                    "${cfg.package}/bin/provable"
-                    "deploy"
-                    "want"
-                    name
-                    "--target"
-                    follow.target
-                    "--commit"
-                    follow.deploy.channel.commit
-                    "--path"
-                    (offered follow.deploy).path
-                    "--command"
-                    follow.deploy.command
-                    "--log"
-                    (deployLog name)
-                    "--timeout"
-                    (toString follow.deploy.timeout)
-                    "--retry-interval"
-                    (toString follow.deploy.retryInterval)
-                  ]
-                  ++ (offered follow.deploy).from
-                  ++ lib.optionals (follow.repository != null) [
-                    "--repository"
-                    follow.repository
-                  ]
+        # The agents run the programs through the profile, so their property lists do not change
+        # when the program does: a switch the agent itself runs then does not reload, and so
+        # stop, the agent running it.
+        #
+        # macOS names a background item by the file its agent starts. home-manager starts an
+        # agent through `/bin/sh` by default, waiting for the Nix store, and every such agent
+        # is then shown as "sh". Where home-manager can, the agent starts through its launcher,
+        # a store file named after the agent, and is shown as `provable-follow-<name>`. Started
+        # at login before the store is there, the agent then fails once; nothing is lost, since
+        # it runs again when the channel next moves. The launcher's path changes only with what
+        # builds it (a newer nixpkgs). A switch the agent runs may still change its own property
+        # list (a channel added or removed changes what it watches), and what loads agents then
+        # stops this one: the follower runs its switch in a process group of its own, which
+        # that does not reach, so the switch is finished and the agent started again
+        # (`follower.nix`).
+        provable.agents = {
+          # One follower for the machine: started when any followed repository's ref folder
+          # changes, at login, and every `interval` seconds (the smallest any channel names).
+          provable-follow = {
+            enable = true;
+            ${if named then "waitForNixStore" else null} = false;
+            config = {
+              ProgramArguments = [ "${home}/.nix-profile/bin/provable-follow" ];
+              WatchPaths = lib.unique (
+                map watched (lib.filter (follow: follow.repository != null) (lib.attrValues cfg.follow))
+              );
+              StartInterval = lib.foldl' lib.min 86400 (
+                lib.mapAttrsToList (_: follow: follow.interval) cfg.follow
+                ++ lib.mapAttrsToList (_: build: build.interval) cfg.build
+                ++ lib.mapAttrsToList (_: take: take.interval) cfg.take
+                ++ lib.mapAttrsToList (_: due: due.interval) cfg.due
+              );
+              RunAtLoad = true;
+              ProcessType = "Background";
+              StandardOutPath = "${home}/Library/Logs/provable-follow.log";
+              StandardErrorPath = "${home}/Library/Logs/provable-follow.log";
+            }
+            # Told to look, the same agent runs now: launchd owns the socket, listens while
+            # nothing of provable's runs, and starts the agent on a connection, handing it the
+            # listening socket as its standard input (its output still goes to the log). So
+            # there is one background item, and no process that only waits. A connection that
+            # comes while the agent runs starts it once more when it ends. An address this
+            # machine does not have when the agent is loaded (a private network still coming
+            # up at login) leaves the agent loaded and its interval running: give it one that
+            # is always there.
+            // lib.optionalAttrs (cfg.hint.listen != null) {
+              Sockets.hint = {
+                SockNodeName = hintAt.host;
+                SockServiceName = hintAt.port;
+                SockType = "stream";
+              };
+              inetdCompatibility.Wait = true;
+            };
+          };
+        }
+        # Each deployment's agent runs its program at login and whenever the pending mark exists.
+        # The program itself waits `retryInterval` seconds between attempts at the same path and
+        # command, and not at all for a new one: launchd's `ThrottleInterval` would hold back
+        # every start, the first attempt after a switch and each verify included. With a `verify`
+        # command the agent also runs every `verifyInterval`
+        # seconds, when a run finds the path deployed and only verifies it.
+        // lib.mapAttrs' (
+          name: follow:
+          lib.nameValuePair "provable-deploy-${name}" {
+            enable = true;
+            ${if named then "waitForNixStore" else null} = false;
+            config = {
+              ProgramArguments = [
+                "${home}/.nix-profile/bin/provable-deploy-${name}"
+                "run"
+                "--agent"
+              ];
+              RunAtLoad = true;
+              KeepAlive.PathState."${deployState name}/pending" = true;
+              ${if follow.deploy.verify != null then "StartInterval" else null} = follow.deploy.verifyInterval;
+              ProcessType = "Background";
+              StandardOutPath = deployLog name;
+              StandardErrorPath = deployLog name;
+            };
+          }
+        ) deployments;
 
-                  ++ lib.optionals (follow.deploy.verify != null) [
-                    "--verify"
-                    follow.deploy.verify
-                  ]
-                  ++ lib.optionals (follow.deploy.qualifiedAuthority != null) [
-                    "--qualified-authority"
-                    follow.deploy.qualifiedAuthority
-                  ]
-                  ++ lib.optionals (
-  (follow.deploy.qualifiedAuthority != null || follow.deploy.approveAuthority != null) && cfg.routes != null
-) [
-                    "--routes"
-                    cfg.routes
-                  ]
-                  ++ lib.optionals (follow.deploy.qualifiedRemote != null) [
-                    "--qualified-remote"
-                    follow.deploy.qualifiedRemote
-                  ]
-                  ++ lib.concatMap (key: [
-                    "--approved-by"
-                    key
-                  ]) follow.deploy.approvedBy
-                  ++ lib.optionals (follow.deploy.approveAuthority != null) [
-                    "--approve-authority"
-                    follow.deploy.approveAuthority
-                  ]
-                  # The service it replaces is declared to the machine under its name.
-                  ++ lib.optionals (follow.deploy.service != null) [
-                    "--service"
-                    name
-                  ]
-                )
-              }
-            '') deployments
-          )
+        # Where home-manager would start them through `/bin/sh` and the configuration asks for
+        # their own names (`provable.namedAgents`), provable installs them itself.
+        launchd.agents = lib.mkIf (!ownAgents) cfg.agents;
+        home.activation.provableAgents = lib.mkIf ownAgents (
+          lib.hm.dag.entryAfter [ "setupLaunchAgents" ] namedAgents.activation
         );
 
-    # The watched folder exists before the first publish, so launchd has something to watch.
-    home.activation.provableFollowWatchPaths = lib.hm.dag.entryBefore [ "setupLaunchAgents" ] (
-      lib.concatStrings (
-        lib.mapAttrsToList (_: follow: ''
-          run mkdir -p ${lib.escapeShellArg (watched follow)}
-        '') (lib.filterAttrs (_: follow: follow.repository != null) cfg.follow)
-      )
-    );
-  };
+        # A deployment that replaces a service declares the service to the machine: how it is
+        # stopped, started and asked its health, by its name, for the deployment's own
+        # transition and for a check that borrows it (`<state>/provable-service/<name>.json`).
+        # The agent is provable's to load: the deployment's start installs its property list and
+        # loads it. A property list that changed with no new path to deploy is loaded again
+        # here, once the service has been deployed at all.
+        home.activation.provableServices =
+          lib.hm.dag.entryBetween [ "provableDeploy" ] [ "writeBoundary" ]
+            (
+              lib.concatStrings (
+                lib.mapAttrsToList (
+                  name: follow:
+                  let
+                    service = follow.deploy.service;
+                    provable = "${cfg.package}/bin/provable";
+                    plist = pkgs.writeText "${service.label}.plist" (
+                      lib.generators.toPlist { escape = true; } (service.agent // { Label = service.label; })
+                    );
+                    place = lib.optionals (service.program != null) [
+                      "--program"
+                      service.program
+                    ];
+                    declared = pkgs.writeText "provable-service-${name}.json" (
+                      builtins.toJSON {
+                        schema = "provable.service.v1";
+                        inherit name;
+                        inherit (service) label health;
+                        stop = [
+                          provable
+                          "service"
+                          "stop"
+                          "launchd"
+                          service.label
+                          "--holding"
+                        ]
+                        ++ place;
+                        start = [
+                          provable
+                          "service"
+                          "restart"
+                          "launchd"
+                          service.label
+                          "--plist"
+                          "${plist}"
+                          "--holding"
+                        ]
+                        ++ lib.optionals service.running [
+                          "--running"
+                          "--settle"
+                          (toString service.settle)
+                        ]
+                        ++ place;
+                        health_delay = service.healthDelay;
+                        health_within = service.healthWithin;
+                        may_stop = service.mayStop;
+                      }
+                    );
+                  in
+                  ''
+                    services="''${XDG_STATE_HOME:-$HOME/.local/state}/provable-service"
+                    run mkdir -p "$services"
+                    run install -m 444 ${declared} "$services/${name}.json"
+                    installed="$HOME/Library/LaunchAgents/${service.label}.plist"
+                    if [ -e "$installed" ] && ! cmp -s ${plist} "$installed"; then
+                      run ${provable} service restart launchd ${lib.escapeShellArg service.label} --plist ${plist} \
+                        ${lib.optionalString service.running "--running --settle ${toString service.settle}"} \
+                        ${lib.escapeShellArgs place} >&2 \
+                        || echo "provable: the service ${name} is not as declared; see the line above" >&2
+                    fi
+                  ''
+                ) (lib.filterAttrs (_: follow: follow.deploy.service != null) deployments)
+              )
+            );
+
+        # Each switch records what each deployment wants; `provable deploy want` marks it pending
+        # when the path or the command changed, and records a newer commit offering the same path
+        # without deploying anything.
+        home.activation.provableDeploy =
+          lib.hm.dag.entryBetween [ "setupLaunchAgents" ] [ "writeBoundary" ]
+            (
+              lib.concatStrings (
+                lib.mapAttrsToList (name: follow: ''
+                  run ${
+                    lib.escapeShellArgs (
+                      [
+                        "${cfg.package}/bin/provable"
+                        "deploy"
+                        "want"
+                        name
+                        "--target"
+                        follow.target
+                        "--commit"
+                        follow.deploy.channel.commit
+                        "--path"
+                        (offered follow.deploy).path
+                        "--command"
+                        follow.deploy.command
+                        "--log"
+                        (deployLog name)
+                        "--timeout"
+                        (toString follow.deploy.timeout)
+                        "--retry-interval"
+                        (toString follow.deploy.retryInterval)
+                      ]
+                      ++ (offered follow.deploy).from
+                      ++ lib.optionals (follow.repository != null) [
+                        "--repository"
+                        follow.repository
+                      ]
+
+                      ++ lib.optionals (follow.deploy.verify != null) [
+                        "--verify"
+                        follow.deploy.verify
+                      ]
+                      ++ lib.optionals (follow.deploy.qualifiedAuthority != null) [
+                        "--qualified-authority"
+                        follow.deploy.qualifiedAuthority
+                      ]
+                      ++
+                        lib.optionals
+                          (
+                            (follow.deploy.qualifiedAuthority != null || follow.deploy.approveAuthority != null)
+                            && cfg.routes != null
+                          )
+                          [
+                            "--routes"
+                            cfg.routes
+                          ]
+                      ++ lib.optionals (follow.deploy.qualifiedRemote != null) [
+                        "--qualified-remote"
+                        follow.deploy.qualifiedRemote
+                      ]
+                      ++ lib.concatMap (key: [
+                        "--approved-by"
+                        key
+                      ]) follow.deploy.approvedBy
+                      ++ lib.optionals (follow.deploy.approveAuthority != null) [
+                        "--approve-authority"
+                        follow.deploy.approveAuthority
+                      ]
+                      # The service it replaces is declared to the machine under its name.
+                      ++ lib.optionals (follow.deploy.service != null) [
+                        "--service"
+                        name
+                      ]
+                    )
+                  }
+                '') deployments
+              )
+            );
+
+        # The watched folder exists before the first publish, so launchd has something to watch.
+        home.activation.provableFollowWatchPaths = lib.hm.dag.entryBefore [ "setupLaunchAgents" ] (
+          lib.concatStrings (
+            lib.mapAttrsToList (_: follow: ''
+              run mkdir -p ${lib.escapeShellArg (watched follow)}
+            '') (lib.filterAttrs (_: follow: follow.repository != null) cfg.follow)
+          )
+        );
+      };
 }

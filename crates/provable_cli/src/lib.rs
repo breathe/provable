@@ -9,6 +9,7 @@ pub mod channel;
 pub mod check;
 pub mod confine;
 pub mod deploy;
+pub mod due;
 pub mod events;
 pub mod evidence;
 pub mod gate;

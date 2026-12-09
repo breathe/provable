@@ -2856,7 +2856,23 @@ a recheck spending a fixed budget) asks for one at a time, and its records say s
    `admit` becomes "run the target's steps".
 4. `take`, `deploy` and qualify as steps of a follower's pipeline, started by a channel's
    move.
-5. One trigger: a change, the steps it reaches by their keys, and the schedule.
+5. One trigger: a change, the steps it reaches by their keys, and the schedule. Built, for
+   time: a check declares when it runs of itself (`on.every`, seconds), and `provable due`
+   runs the checks whose newest recorded run is older than that. Whether one is due is a
+   judgement over the step records, made again the same from them; what runs leaves the
+   records any check does, so a periodic job whose effect is worth knowing (a garbage
+   collection, with what `output.store` saw it do) is evidence like any other. The machine
+   says only where the checkout is and how often to look (`provable.due`); its timer, a
+   systemd timer or a launchd interval, stays the clock. Not built: `on` for a commit, a
+   channel's move or an input's, which the trigger above would take.
+
+**What is declared and what is observed.** Work whose result should be evidence is declared
+in the flake, as a check or a step with its trigger, and so is scheduled, keyed and recorded.
+What a machine does that provable does not own (a timer configured elsewhere, the system
+updating itself, another program filling the store) is not declared to provable and cannot
+be: it is observed, as it shows in a step's span (`output.store`, the observer), and said
+as the world's. Moving a job from the second to the first is a choice that buys evidence
+of what it did.
 
 The task model below is where the same steps are bound to production's inputs.
 

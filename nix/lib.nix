@@ -27,6 +27,7 @@ let
     "exclusive"
     "borrows"
     "timeout"
+    "on"
   ];
   list = lib.concatStringsSep ", ";
 in
@@ -46,6 +47,12 @@ rec {
       unknown == [ ]
     ) "provable.lib.check: unknown attribute ${list unknown}; a check has ${list known}";
     assert lib.assertMsg (missing == [ ]) "provable.lib.check: a check needs ${list missing}";
+    assert lib.assertMsg (
+      !(attrs ? on)
+      || (
+        builtins.attrNames attrs.on == [ "every" ] && builtins.isInt attrs.on.every && attrs.on.every > 0
+      )
+    ) "provable.lib.check: `on` is { every = SECONDS; }, a whole number above 0";
     attrs;
 
   # A check that a Cargo git dependency is at the commit the flake's lock has for the input

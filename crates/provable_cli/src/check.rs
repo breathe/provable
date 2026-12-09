@@ -652,6 +652,24 @@ fn check_begun(
             next += 1;
         }
         specs.retain(|s| wanted.contains(&s.name));
+    } else {
+        // A check that runs of itself (`on`) runs when it is due or named, not in a run of
+        // every check, unless a check that does run follows it.
+        let mut wanted: Vec<String> = specs
+            .iter()
+            .filter(|s| s.on.every.is_none())
+            .map(|s| s.name.clone())
+            .collect();
+        let mut next = 0;
+        while let Some(name) = wanted.get(next).cloned() {
+            for producer in specs.iter().filter(|s| s.name == name).flat_map(before) {
+                if !wanted.contains(producer) {
+                    wanted.push(producer.clone());
+                }
+            }
+            next += 1;
+        }
+        specs.retain(|s| wanted.contains(&s.name));
     }
     // Every check after the checks whose outputs it consumes; of the rest, what failed last
     // first, then the quickest, by what earlier runs here recorded.

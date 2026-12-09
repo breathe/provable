@@ -16,6 +16,8 @@
   # Each program that keeps a repository at the newest admitted commit of an input
   # (`taker.nix`).
   takers ? [ ],
+  # Each program that runs a repository's checks that are due (`due.nix`).
+  dues ? [ ],
   # The provable command, when this follower may be started by a hint: by a connection to
   # a socket the service manager owns and hands it (`provable.hint.listen`).
   hinted ? null,
@@ -74,4 +76,9 @@ pkgs.writeShellScriptBin "provable-follow" ''
   ${lib.concatMapStrings (taker: ''
     ${lib.escapeShellArg taker} || true
   '') takers}
+  # Then each repository's checks that run of themselves and are due (`provable due`):
+  # whether one is due is read from its records, so a run with nothing due runs nothing.
+  ${lib.concatMapStrings (due: ''
+    ${lib.escapeShellArg due} || true
+  '') dues}
 ''

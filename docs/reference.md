@@ -43,6 +43,17 @@ counts as taking none. A check that declares
 Exit status: 0 when every check `Succeeded` or was `Reused`, 1 when any did not, 2 when the
 checks could not be evaluated, or name outputs to consume that no check makes, or the options are wrong, 130 when interrupted.
 
+### `provable due [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--jobs N]`
+
+Runs the flake's checks that run of themselves (`on.every`, Flake attributes) and are due: a
+check is due when no step of it has run in a run recorded in the state folder, or when the
+newest one that did ended longer ago than its `every`. That is read from the step records
+(`runs/<run>/steps/`), whatever the step came to; a step that never started does not count.
+What is due runs as `provable check CHECK ...` runs it, with its records. When nothing is
+due, it says when each such check next is. A machine runs it at an interval of its own
+(`provable.due`, the home-manager module). Exit status: as `check`, and 0 when nothing was
+due.
+
 ### `provable recheck [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--budget SECONDS]`
 
 Tries passes again where nothing waits on them: what `check --then-recheck` and `admit
@@ -919,6 +930,7 @@ not starting with `.`:
 | `shell` | no | A development shell whose variables the command runs with. Refused if it has a `shellHook`. | yes, its store path |
 | `cache` | no | Upper-case variable names provable sets to kept folders; with any, the working directory is a kept copy of the inputs. Not `HOME`, `TMPDIR` or `PATH`. | no |
 | `timeout` | no | Seconds the command may run before its processes are stopped: its process group and, on macOS, every process followed from it. | no |
+| `on` | no | When the check runs of itself: `on = { every = SECONDS; }`, due that long after its newest run here (`provable due`). Such a check is left out of a run of every check, unless a check that runs follows it, and runs when it is due or named. `lib.check` refuses any other shape. | no |
 | `exclusive` | no | Names of machine-wide locks the check holds while its command runs, for what only one check on the machine may use at a time (the screen, an installed application, a port, a quiet machine for a measurement): `exclusive = [ "idle-measure" ]`. A name is ASCII letters, digits, `.`, `_` and `-` (`exclusive_refused`). The locks are taken in sorted order just before the command starts and held to the end of the step; a check that finds one held waits, says who holds it, and records the wait (`output.exclusive`). Waiting is no part of `timeout`, and an interrupt ends it. The locks are files under `--cache`, so they are machine-wide for the runs that share a cache folder. `provable run` takes them too. | no |
 | `borrows` | no | Services of the machine the check holds while its command runs, by name, each `"stopped"` or `"running"`: `borrows = { app = "running"; }`. A service is what the machine declares under that name (`<state>/provable-service/<name>.json`, below). Just before the command, provable takes the service's turn (the lock its restarts and deployments take), asks its health, and with `stopped` stops it; one that is not healthy, or will not stop, means the check does not start (`service_not_ready`), which is the machine's fault and not the commit's. Whatever becomes of the command, the service is then given back: started again when it was stopped, and asked its health. One that is not as it was fails the step (`service_not_returned`) though the command passed. With `running` nothing stops or starts it: it is held, so that nothing swaps it under the check, and its health is asked before and after. A machine that declares no such service runs the check as it is, and the step says so. Any other word is `borrows_refused`. The step records it (`output.borrows`). | no |
 | `cacheSlot` | no | The slot whose kept tree and folders the check uses, the check's name by default. Checks of one checkout naming the same slot share it, so one can build what the next uses (checks run in name order, a consumer after its producers). Needs `cache`; a name as for a check. | no |
@@ -1357,6 +1369,20 @@ the follower's log; what became of each take is in the repository's records.
 With any take it also adds `provable-taken [INPUT]`: `provable taken INPUT` over the
 checkouts (`flake`) of the takes of that input. `INPUT` may be left out when every take
 here is of one input.
+
+`provable.due.<name>` (the home-manager and the NixOS module) runs a repository's checks
+that run of themselves (`on.every`) when they are due. How often each is due, the
+repository's flake says; whether it is due now, its records say; the machine names only the
+checkout and how often to look.
+
+| Option | Default | Meaning |
+|---|---|---|
+| `provable.due.<name>.flake` | | A checkout of the repository on this machine. Its state folder holds the records that say when each check last ran. |
+| `provable.due.<name>.interval` | `3600` | Seconds between looks; the machine's one follower runs at the smallest interval any channel, build, take or due names. A check runs no sooner than its `every`, and up to this much later. |
+
+It adds the program `provable-due-<name>` (`nix/due.nix`), which the machine's one follower
+runs last, without its lock: `provable.package` as `provable due --brief --flake <checkout>`,
+with `provable.routes` as `PROVABLE_AUTHORITIES`.
 
 ### `nixosModules.follow`
 

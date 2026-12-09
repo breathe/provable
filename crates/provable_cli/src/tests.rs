@@ -493,6 +493,7 @@ fn spec(name: &str, program: &str, inputs: &Path) -> Spec {
         network: false,
         exclusive: vec![],
         borrows: Default::default(),
+        on: Default::default(),
     }
 }
 
@@ -686,6 +687,7 @@ fn a_check_outside_the_store_fails_unkeyed_and_an_unknown_name_is_refused() {
                 network: false,
                 exclusive: vec![],
                 borrows: Default::default(),
+                on: Default::default(),
             },
             Spec {
                 name: "unit".into(),
@@ -707,6 +709,7 @@ fn a_check_outside_the_store_fails_unkeyed_and_an_unknown_name_is_refused() {
                 network: false,
                 exclusive: vec![],
                 borrows: Default::default(),
+                on: Default::default(),
             },
         ],
     );
@@ -993,6 +996,7 @@ fn a_check_runs_in_its_shell_and_a_shell_hook_is_refused() {
         network: false,
         exclusive: vec![],
         borrows: Default::default(),
+        on: Default::default(),
     };
     let nix = FakeNix::new(store.path(), vec![checked("greets", "tool", shell("1"))]);
     nix.dev_envs
@@ -1136,6 +1140,7 @@ fn shell_env_exports_the_shell_and_run_reproduces_a_check() {
             network: false,
             exclusive: vec![],
             borrows: Default::default(),
+            on: Default::default(),
         }],
     );
     nix.dev_envs.borrow_mut().insert(
@@ -1834,7 +1839,7 @@ fn the_reference_names_every_option_variable_and_attribute() {
     .into_iter()
     .map(|w| w.trim_start_matches("check.").to_owned())
     .collect();
-    assert_eq!(attributes.len(), 17, "{attributes:?}");
+    assert_eq!(attributes.len(), 18, "{attributes:?}");
     // provable.lib.check accepts exactly those.
     let lib = include_str!("../../../nix/lib.nix");
     let known = &lib[lib.find("known = [").unwrap()..];
@@ -10877,6 +10882,7 @@ fn real_nix_the_nixos_module_follows_as_one_user_with_one_root_command() {
           }};
         }};
         provable.follow.far = {{ interval = 600; }};
+        provable.due.store = {{ flake = "/home/me/store"; }};
         provable.hint.listen = "100.64.0.7:7411";
       }})
     ];
@@ -10969,8 +10975,19 @@ in {{
             "provable-follow",
             "provable-follow-app",
             "provable-follow-far",
+            "provable-due-store",
             "provable-deploy-app"
         ])
+    );
+    // The checks that run of themselves are run by the one follower, last.
+    assert!(
+        declared["all"]
+            .as_str()
+            .unwrap()
+            .trim_end()
+            .ends_with(&format!("{bin}/provable-due-store || true")),
+        "{}",
+        declared["all"]
     );
 
     // Each unit is the one user's, and starts its program through the current system.
@@ -11402,6 +11419,8 @@ fn real_nix_the_follow_module_evaluates_in_home_manager() {
       provable.take.one = {{ flake = "/Users/me/one"; input = "dep"; }};
       provable.take.two = {{ flake = "/Users/me/two"; input = "dep"; }};
       provable.take.three = {{ flake = "/Users/me/three"; input = "other"; }};
+      # And runs a repository's checks that run of themselves, when they are due.
+      provable.due.store = {{ flake = "/Users/me/store"; interval = 20; }};
       # And is told to look, on an address of its own.
       provable.hint.listen = "127.0.0.1:7411";
     }} ];
@@ -11422,6 +11441,9 @@ in {{
     home.config.home.packages}}/bin/provable-follow";
   taken = builtins.readFile "${{pkgs.lib.findFirst (package: package.name == "provable-taken") null
     home.config.home.packages}}/bin/provable-taken";
+  due = builtins.readFile "${{pkgs.lib.findFirst (package: package.name == "provable-due-store") null
+    home.config.home.packages}}/bin/provable-due-store";
+  interval = agent.config.StartInterval;
   deployWait = deployAgent.waitForNixStore;
   deployArguments = deployAgent.config.ProgramArguments;
   stackArguments = home.config.launchd.agents.provable-deploy-stack.config.ProgramArguments;
@@ -11464,10 +11486,21 @@ in {{
             "provable-take-three",
             "provable-take-two",
             "provable-taken",
+            "provable-due-store",
             "provable-deploy-app",
             "provable-deploy-stack"
         ])
     );
+    // The checks that run of themselves are run in their checkout by `provable due`, by the
+    // one follower, last, which looks at the smallest interval any of them names.
+    let due = home["due"].as_str().unwrap();
+    assert!(due.contains("due --brief --flake /Users/me/store"), "{due}");
+    let follower = home["follower"].as_str().unwrap();
+    assert!(
+        follower.trim_end().ends_with("provable-due-store || true"),
+        "{follower}"
+    );
+    assert_eq!(home["interval"], 20);
     // Where the repositories it keeps at an input are with it is asked of the checkouts
     // `take` names, by input; with two inputs taken, one has to be named.
     let taken = home["taken"].as_str().unwrap();
@@ -17924,4 +17957,67 @@ fn a_check_with_more_work_behind_it_goes_first() {
         names(order_by(&specs, &failed).unwrap()),
         ["clippy", "compile", "tests"]
     );
+}
+
+/// A check that runs of itself (`on.every`) is left out of a run of every check; it runs
+/// when it is due, which is when it has never run here or its newest run here ended longer
+/// ago than its `every`, read from the step records; and it runs when named.
+#[test]
+fn a_check_that_runs_of_itself_runs_when_due_and_not_with_every_check() {
+    use crate::due::{Due, due, last_ran};
+    let store = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let src = store.path().join("src");
+    fs::create_dir(&src).unwrap();
+    let pass = acts(store.path(), "pass", &[]);
+    let collect = acts(store.path(), "collect", &["say collected"]);
+    let weekly = Spec {
+        on: crate::nix::On {
+            every: Some(7 * 86_400),
+        },
+        always: true,
+        ..spec("collect", &collect, &src)
+    };
+    let nix = FakeNix::new(store.path(), vec![weekly, spec("unit", &pass, &src)]);
+    let options = Options {
+        flake: PathBuf::from("."),
+        state: state.path().into(),
+        only: vec![],
+        cache: no_cache(),
+        interrupted: Default::default(),
+        recheck: false,
+        jobs: 1,
+    };
+    let every = check(&nix, &options).unwrap();
+    assert_eq!(states(&every), [("unit".into(), State::Succeeded)]);
+    assert_eq!(last_ran(state.path(), "collect"), None);
+
+    // Never run here: due now.
+    let Ok(Due::Ran(ran)) = due(&nix, &options) else {
+        panic!("collect was due")
+    };
+    assert_eq!(states(&ran), [("collect".into(), State::Succeeded)]);
+    let ended = last_ran(state.path(), "collect").expect("it ran");
+    // Run a moment ago: not due for a week, and nothing runs.
+    let Ok(Due::Nothing(next)) = due(&nix, &options) else {
+        panic!("nothing was due")
+    };
+    assert_eq!(next.len(), 1);
+    assert!(next[0].1 > 7 * 86_400 - 60 && next[0].1 <= 7 * 86_400, "{next:?}");
+    // The records say when it ran: a week and a day later it is due again.
+    let later = ended + 8 * 86_400 * 1000;
+    let specs = nix.checks(Path::new("."), "test-system").unwrap();
+    let scheduled = crate::due::schedule(state.path(), &specs, later);
+    assert_eq!(scheduled.len(), 1);
+    assert!(scheduled[0].2.unwrap() < 0, "{scheduled:?}");
+    // Named, it runs whenever asked.
+    let named = check(
+        &nix,
+        &Options {
+            only: vec!["collect".into()],
+            ..options
+        },
+    )
+    .unwrap();
+    assert_eq!(states(&named), [("collect".into(), State::Succeeded)]);
 }

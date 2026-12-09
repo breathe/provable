@@ -2,6 +2,7 @@
 //!
 //! ```text
 //! provable check [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--cache-budget SIZE] [--cache-slot-limit SIZE] [--recheck] [--then-recheck] [--observer PROGRAM] [--jobs N] [--target TARGET | CHECK ...]
+//! provable due [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--jobs N]
 //! provable recheck [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--budget SECONDS]
 //! provable run [--flake DIR] [--state DIR] [--cache DIR] CHECK [-- COMMAND ...]
 //! provable update [--flake DIR] [--state DIR] [--cache DIR] [CHECK ...]
@@ -38,7 +39,8 @@
 //! ```
 //!
 //! `check` exits 0 when every check Succeeded or was Reused, 1 when any did not, 2 when the
-//! checks could not be run at all, 130 when it was interrupted. `run` exits with the command's status, or 2 when it could
+//! checks could not be run at all, 130 when it was interrupted. `due` exits as `check`, and
+//! 0 when nothing was due. `run` exits with the command's status, or 2 when it could
 //! not start. `shell-env` exits 0, or 2 when the shell cannot be used (with `--within`, always 0);
 //! `shell-hook` exits 0, or 2 when it cannot write its lines; `shell` exits with its
 //! command's status, or 2 when the shell cannot be used. `build` exits as
@@ -120,6 +122,7 @@ fn brief() -> bool {
 }
 
 const USAGE: &str = "usage: provable check [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--cache-budget SIZE] [--cache-slot-limit SIZE] [--recheck] [--then-recheck] [--observer PROGRAM] [--jobs N] [--target TARGET | CHECK ...]
+       provable due [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--jobs N]
        provable recheck [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--budget SECONDS]
        provable run [--flake DIR] [--state DIR] [--cache DIR] CHECK [-- COMMAND ...]
        provable update [--flake DIR] [--state DIR] [--cache DIR] [CHECK ...]
@@ -194,6 +197,8 @@ enum Request {
     /// And whether a recheck is started behind it once it has reported.
     /// And the machine's observer, started beside the run, when one was named.
     Check(Options, Option<String>, bool, Option<PathBuf>),
+    /// Run the checks that run of themselves and are due.
+    Due(Options),
     /// The recheck a run starts behind itself: passes tried again, for so long at most.
     Recheck(Options, std::time::Duration),
     Build(BuildOptions),
@@ -716,6 +721,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
             if matches!(
                 c.as_str(),
                 "check"
+                    | "due"
                     | "recheck"
                     | "build"
                     | "gate"
@@ -1022,7 +1028,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
             "--state"
                 if matches!(
                     command.as_str(),
-                    "check" | "recheck" | "build" | "gate" | "admit" | "take" | "evidence" | "run" | "update"
+                    "check" | "due" | "recheck" | "build" | "gate" | "admit" | "take" | "evidence" | "run" | "update"
                 ) =>
             {
                 state = Some(PathBuf::from(args.next().ok_or("--state needs a directory")?))
@@ -1059,6 +1065,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
                 if matches!(
                     command.as_str(),
                     "check"
+                        | "due"
                         | "recheck"
                         | "gate"
                         | "admit"
@@ -1092,11 +1099,16 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
             "--signed-by" if command == "take" => {
                 take_signed_by.push(args.next().ok_or("--signed-by needs an SSH public key")?)
             }
-            "--brief" if matches!(command.as_str(), "check" | "recheck" | "gate" | "admit" | "take") => {
+            "--brief"
+                if matches!(
+                    command.as_str(),
+                    "check" | "due" | "recheck" | "gate" | "admit" | "take"
+                ) =>
+            {
                 BRIEF.store(true, std::sync::atomic::Ordering::Relaxed)
             }
             "--recheck" if command == "check" => recheck = true,
-            "--jobs" if matches!(command.as_str(), "check" | "admit" | "take") => {
+            "--jobs" if matches!(command.as_str(), "check" | "due" | "admit" | "take") => {
                 let given = args.next().ok_or("--jobs needs a number of steps")?;
                 jobs = given
                     .parse::<usize>()
@@ -1189,6 +1201,22 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
                 then_recheck,
                 observer,
             ))
+        }
+        "due" => {
+            if !words.is_empty() {
+                return Err(format!(
+                    "provable due takes no check: the flake says when each is due\n{USAGE}"
+                ));
+            }
+            Ok(Request::Due(Options {
+                state: state.unwrap_or_else(|| flake.join(".provable")),
+                flake,
+                only: vec![],
+                cache,
+                interrupted: Default::default(),
+                recheck: false,
+                jobs,
+            }))
         }
         "recheck" => {
             if !words.is_empty() {
@@ -1371,6 +1399,18 @@ fn size(text: &str) -> Result<u64, String> {
         .ok_or(format!(
             "{text:?} is not a size; give bytes, or a number with K, M, G or T"
         ))
+}
+
+/// Seconds as a person reads them: `3d 4h`, `5h 12m`, `40m`, `20s`.
+fn short_duration(seconds: i64) -> String {
+    let seconds = seconds.max(0);
+    let (days, hours, minutes) = (seconds / 86_400, seconds % 86_400 / 3600, seconds % 3600 / 60);
+    match (days, hours, minutes) {
+        (0, 0, 0) => format!("{seconds}s"),
+        (0, 0, minutes) => format!("{minutes}m"),
+        (0, hours, minutes) => format!("{hours}h {minutes}m"),
+        (days, hours, _) => format!("{days}d {hours}h"),
+    }
 }
 
 fn print(report: &Report, command: &str, what: &str) {
@@ -2342,6 +2382,42 @@ fn main() -> ExitCode {
                 }
                 Err(message) => {
                     eprintln!("provable check: {message}");
+                    ExitCode::from(2)
+                }
+            }
+        }
+        Request::Due(mut options) => {
+            options.interrupted = match provable_supervise::interrupt_flag() {
+                Ok(flag) => flag,
+                Err(error) => {
+                    eprintln!("provable due: interrupts cannot be caught: {error}");
+                    return ExitCode::from(2);
+                }
+            };
+            match provable_cli::due::due(&NixCli, &options) {
+                Ok(provable_cli::due::Due::Nothing(scheduled)) => {
+                    let said: Vec<String> = scheduled
+                        .iter()
+                        .map(|(name, until)| format!("{name} in {}", short_duration(*until)))
+                        .collect();
+                    match said.is_empty() {
+                        true => println!("provable due: no check runs of itself (`on.every`)"),
+                        false => println!("provable due: nothing is due; next: {}", said.join(", ")),
+                    }
+                    ExitCode::SUCCESS
+                }
+                Ok(provable_cli::due::Due::Ran(report)) => {
+                    print(&report, "due", "checks");
+                    if report.interrupted {
+                        ExitCode::from(130)
+                    } else if report.all_passed() {
+                        ExitCode::SUCCESS
+                    } else {
+                        ExitCode::from(1)
+                    }
+                }
+                Err(message) => {
+                    eprintln!("provable due: {message}");
                     ExitCode::from(2)
                 }
             }
