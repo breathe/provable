@@ -18542,7 +18542,7 @@ fn status_says_where_each_repository_stands_from_its_records() {
         missing.clone(),
     ];
     let seen = status(&folders, Some(&cache), now());
-    assert_eq!(seen.schema, "provable.status.v1");
+    assert_eq!(seen.schema, "provable.status.v2");
     assert_eq!(seen.level, Level::Failing);
     let levels: Vec<Level> = seen.repositories.iter().map(|r| r.level).collect();
     assert_eq!(
@@ -18649,7 +18649,7 @@ fn status_says_where_each_repository_stands_from_its_records() {
         serde_json::from_slice(&fs::read(crate::status::file(&published)).unwrap()).unwrap()
     };
     let document = read();
-    assert_eq!(document["schema"], "provable.status.v1");
+    assert_eq!(document["schema"], "provable.status.v2");
     let named: Vec<&str> = document["repositories"]
         .as_array()
         .unwrap()
@@ -18893,5 +18893,153 @@ fn status_says_which_admitted_commit_the_machine_runs() {
         seen.reasons.iter().any(|r| r.starts_with("app: main ")),
         "{:?}",
         seen.reasons
+    );
+}
+
+#[test]
+fn status_says_a_target_runs_once_its_deployment_has_put_it_in_place() {
+    use crate::deploy::{Deployment, RunOptions, run, want};
+    use crate::status::{BEHIND_SECONDS, Level, status_with};
+    let all = tempfile::tempdir().unwrap();
+    let repository = all.path().join("app");
+    fs::create_dir(&repository).unwrap();
+    let git = |args: &[&str]| {
+        let mut with = vec!["-c", "user.name=test", "-c", "user.email=test@example.invalid"];
+        with.extend(args);
+        run_in(&repository, "git", &with).trim().to_owned()
+    };
+    git(&["init", "-q", "-b", "main"]);
+    let (earlier, newer) = ("1".repeat(40), "2".repeat(40));
+    fs::write(repository.join("channel.json"), format!(r#"{{"commit":"{newer}"}}"#)).unwrap();
+    git(&["add", "channel.json"]);
+    git(&["commit", "-q", "-m", "channel"]);
+    let channel = git(&["rev-parse", "HEAD"]);
+    let now = std::time::SystemTime::now();
+    let millis = |at: std::time::SystemTime| at.duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
+    let minute = std::time::Duration::from_secs(60);
+    for (commit, at) in [(&earlier, now - 60 * minute), (&newer, now - minute)] {
+        let folder = repository.join(".provable/admissions/main").join(commit);
+        fs::create_dir_all(&folder).unwrap();
+        let when = provable_steps::timestamp(at);
+        fs::write(
+            folder.join(format!("{}.json", when.replace([':', '.'], ""))),
+            format!(r#"{{"admitted":true,"commit":"{commit}","at":"{when}"}}"#),
+        )
+        .unwrap();
+        fs::File::open(&folder).unwrap().set_modified(at).unwrap();
+    }
+    // The follower took the channel's commit that names the newer: taking is not running.
+    let follow = all.path().join("provable-follow");
+    fs::create_dir(&follow).unwrap();
+    fs::write(follow.join("app"), format!("{channel}\n")).unwrap();
+    // The deployments beside it, each with its own install command.
+    let root = all.path().join("provable-deploy");
+    let bin = all.path().join("bin");
+    fs::create_dir(&bin).unwrap();
+    let deployment = |name: &str, commit: &str, script: &str| {
+        let command = bin.join(name);
+        fs::write(&command, format!("#!/bin/sh\n{script}\n")).unwrap();
+        fs::set_permissions(&command, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        want(
+            &root,
+            &Deployment {
+                name: name.into(),
+                repository: Some(repository.display().to_string()),
+                target: "main".into(),
+                commit: commit.into(),
+                path: format!("/nix/store/{name}-{commit}"),
+                command: command.display().to_string(),
+                log: None,
+                timeout: None,
+                verify: None,
+                retry_interval: None,
+                qualified_authority: None,
+                routes: None,
+                qualified_remote: None,
+                approved_by: vec![],
+                approve_authority: None,
+                service: None,
+                from: None,
+                state: crate::deploy::STATE,
+            },
+        )
+        .unwrap();
+        run(
+            &root,
+            name,
+            &RunOptions {
+                agent: true,
+                force: false,
+            },
+        )
+        .unwrap();
+    };
+    let look = |at: i64| {
+        let seen = status_with(std::slice::from_ref(&repository), None, Some(&follow), at);
+        let target = seen.repositories[0].targets[0].clone();
+        (seen, target)
+    };
+
+    // The app's command says not now: wanted and waiting, which is as it should be.
+    deployment("app", &newer, "echo installing\necho 'app is busy' >&2\nexit 75");
+    let (seen, target) = look(millis(now));
+    assert_eq!(target.followed_by, ["app"]);
+    assert!(target.deployed_by.is_empty(), "{target:?}");
+    let waiting: Vec<_> = target
+        .waiting
+        .iter()
+        .map(|w| {
+            (
+                w.deployment.as_str(),
+                w.outcome.as_deref(),
+                w.attempts,
+                w.why.as_deref(),
+            )
+        })
+        .collect();
+    assert_eq!(waiting, [("app", Some("not_yet"), 1, Some("app is busy"))]);
+    assert_eq!((target.level, seen.level), (Level::Ok, Level::Ok));
+    assert!(
+        crate::status::said(&seen)
+            .iter()
+            .any(|line| line.contains("app waits (not_yet, 1 attempts") && line.ends_with(": app is busy")),
+        "{:?}",
+        crate::status::said(&seen)
+    );
+    // Its command succeeds: in place.
+    deployment("app", &newer, "exit 0");
+    let (_, target) = look(millis(now));
+    assert_eq!(target.deployed_by, ["app"]);
+    assert!(target.waiting.is_empty(), "{target:?}");
+
+    // A phone's deployment still wants the earlier commit, a tablet's failed to put the newer
+    // in place, and one the configuration no longer declares was last wanted days ago.
+    deployment("app-phone", &earlier, "exit 0");
+    deployment("app-tablet", &newer, "echo 'no space left' >&2\nexit 1");
+    deployment("app-old", &earlier, "exit 0");
+    fs::File::options()
+        .write(true)
+        .open(root.join("app-old/deployment.json"))
+        .unwrap()
+        .set_modified(now - 3 * 24 * 60 * minute)
+        .unwrap();
+    let (seen, target) = look(millis(now));
+    assert_eq!(target.deployed_by, ["app"]);
+    assert_eq!(target.behind, ["app-phone"]);
+    // A failure wants a look at once.
+    assert_eq!((target.level, seen.level), (Level::Attention, Level::Attention));
+    let why = target.why.clone().unwrap();
+    assert!(why.contains("app-tablet failed to put"), "{why}");
+    assert!(why.ends_with(": no space left"), "{why}");
+    assert!(!why.contains("app-phone"), "{why}");
+    // Later than a deployment takes to be wanted, the one behind wants a look too.
+    let (_, target) = look(millis(now) + BEHIND_SECONDS * 1000);
+    assert!(
+        target
+            .why
+            .as_deref()
+            .unwrap()
+            .contains("app-phone still runs an earlier commit"),
+        "{target:?}"
     );
 }

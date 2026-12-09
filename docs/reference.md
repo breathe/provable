@@ -380,7 +380,7 @@ it is due; each input's newest take, how it ended and what it brought (`brings`,
 
 The status's own level is the highest of its repositories'. Said for a person: that level,
 then each repository's and what in it is not `ok`, the runs going on, and the machine's
-holders. With `--json`, one document a program can rely on (`provable.status.v1`): `at`,
+holders. With `--json`, one document a program can rely on (`provable.status.v2`): `at`,
 `level`, `reasons` (one line for each thing not `ok`, naming its repository by its folder's
 name), `machine` (`held` and `waiting`, each holder as it wrote itself), and
 `repositories`, each with its `folder`, `level`, `updated_at` (when its newest run
@@ -395,8 +395,20 @@ line it wrote of what it found, `summary` under Flake attributes) where they app
 
 **What the machine runs.** `targets` are each target's newest admitted commit
 (`admissions/<target>/`: `target`, `level`, `commit`, `at`), with the machine's followers
-that run it (`followed_by`) and those that run an earlier commit this repository admitted
-(`behind`). The followers are read from their folder (`$XDG_STATE_HOME/provable-follow`, else
+that took it (`followed_by`: switched to the channel commit that names it), the
+deployments that have put it in place (`deployed_by`), those that want it and have not
+(`waiting`: `deployment`, `outcome` of its latest attempts, `attempts`, `since` the first,
+and `why`, the summary of what its command holds for or the last line it wrote), and
+those that have an earlier commit this repository admitted (`behind`). Taking is not
+running: when a deployment here wants a target from this repository, the deployments say
+whether the machine runs it, and a follower is not `behind`; when none does, the followers
+say, since a follower's switch is the install. The deployments are read from
+`provable-deploy` beside the followers' folder (`provable deploy status`'s files: a
+deployment's `deployment.json` names the repository, target and commit it wants; it is in
+place when its wanted path is `deployed.json`'s, nothing is `pending` and nothing is
+`held.json`). A deployment wanted more than a day before the newest one was (`want`
+writes every declared one at each switch) is no longer declared, and is left out. The
+followers are read from their folder (`$XDG_STATE_HOME/provable-follow`, else
 `~/.local/state/provable-follow`): each file there named without a `.` that holds a
 commit is a follower and the channel commit it last took, and the file's time is when it
 last looked. `machine.following` lists them (`name`, `channel_commit`, `at`, and, once
@@ -404,8 +416,11 @@ resolved, `commit` and `repository`): a channel commit is resolved in the reposi
 that holds it, to the commit its `channel.json` says was admitted, with one
 `git cat-file` in its batch mode for each repository. A follower whose file is more than a day older
 than the newest one's no longer looks (one removed from the configuration leaves its
-file): it is `stale`, and not judged. A target is `attention` when a follower is `behind`
-it and it was admitted more than 10 minutes before (`why` names them). The published
+file): it is `stale`, and not judged. A target is `attention` when something is `behind`
+it and it was admitted more than 10 minutes before, when a deployment waiting for it is
+held or failed, or has not tried it 10 minutes after it was admitted (`why` names them). A
+deployment whose command said not now (`not_yet`) is waiting as it should: said, and not
+judged. The published
 document reads the followers only for the machine's own cache folder (the default one). A check
 none of the 200 runs ran (one since removed) is not shown. Exit status: 0 `ok`, 75
 `attention`, 1 `failing`.
@@ -1121,7 +1136,7 @@ not starting with `.`:
 | `<state>/recheck.log` | `check --then-recheck`, `admit --then-recheck` | What the recheck started behind the last such run said; written anew each time. |
 | `<cache>/locks/exclusive-<name>` | `check`, `run` | The machine-wide lock a check names in `exclusive`, held while its command runs. It names who held it last (the run, the check and the checkout). |
 | `<cache>/machine/` | `check` | The machine's lock (`quiet`): `machine`, held shared by every step whose command runs and alone by a quiet check; `gate`, passed through by every step and held by a quiet check while it waits and runs, so that a quiet check is not kept waiting by steps that keep starting; and `held/`, one small note per holder (its run, check and checkout), removed when it lets go, which a quiet check reads to say what it waited for; and `waiting/`, a note of the same kind from a quiet check while it holds the gate and waits for the machine, removed when it holds the machine or gives up, so that a step held at the gate names the quiet check first and then what that waits for. `provable status` reads both. |
-| `<cache>/status.json` | `check`, `admit`, `take`, `due`, `recheck` | The machine's status (`provable.status.v1`, as `provable status --json` says it) of every repository named under `status/repositories/`, replaced whole whenever it is published (`provable status`, Published). One file, of a size that grows with the repositories named and their checks. |
+| `<cache>/status.json` | `check`, `admit`, `take`, `due`, `recheck` | The machine's status (`provable.status.v2`, as `provable status --json` says it) of every repository named under `status/repositories/`, replaced whole whenever it is published (`provable status`, Published). One file, of a size that grows with the repositories named and their checks. |
 | `<cache>/status/repositories/<id>` | the same | One file for each repository a run of checks has happened in, holding its folder (the one whose `.provable` is the run's state folder; a run given another `--state` names none), named by the first 8 bytes of the folder's SHA-256 in hex. Removed when the folder's `.provable` is gone, at the next publish. |
 | `<cache>/scratch/<check>-<flake hash>` | `check`, `run` | Names the scratch folder a failed step of that check kept (`<check>+run-<flake hash>`: the one `provable run` kept). The check's next step, or `run`'s next run of it, removes the folder and the file; any check's step removes both once the file is 7 days old. The step says so in `output.scratch` (`removed`, `kept`, `expired`). |
 | `<cache>/roots/*/used` | `check`, `shell-env`, `run` | The root's last use. `check` removes a root folder whose `used` is older than its time to live, 7 days for a check's outputs and 30 days for the rest, naming it in that step's `output.roots.expired` (`root`, `last_used`, `unused_days`, and for outputs `released`: their `path` and whether they were `deleted`). Outputs are deleted from the store; Nix may collect the rest of what was held. |

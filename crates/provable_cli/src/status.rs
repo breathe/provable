@@ -5,7 +5,7 @@
 //! nothing, asks no remote and evaluates no flake, so it is cheap to ask often and is the
 //! same whenever it is asked of the same records. It reads each repository's state folder
 //! (`<dir>/.provable`) and the machine's lock notes (`<cache>/machine/`), and says, as a
-//! versioned schema (`provable.status.v1`) a program can rely on:
+//! versioned schema (`provable.status.v2`) a program can rely on:
 //! - each check's newest outcome outside a take's runs, and for a check that runs of itself,
 //!   when it last passed and when it is next due;
 //! - each input's newest take, and what it brought;
@@ -18,7 +18,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-pub const SCHEMA: &str = "provable.status.v1";
+pub const SCHEMA: &str = "provable.status.v2";
 /// The newest runs of a repository that are read for its checks' outcomes. A check that
 /// none of them ran (one since removed, say) is not shown.
 pub const RUNS: usize = 200;
@@ -82,21 +82,64 @@ pub struct Followed {
 /// How much older than the newest follower's file another may be before it is stale.
 pub const STALE_SECONDS: i64 = 86_400;
 
-/// What a target of a repository last admitted, and which of this machine's followers run it.
+/// What a target of a repository last admitted, and whether this machine runs it.
+///
+/// A follower taking a channel's commit is not the machine running what it admitted when a
+/// deployment puts it in place: the deployment may wait (its command said not now) or be
+/// held. So when a deployment here wants this target, the deployments say what runs; when
+/// none does, the followers do, since a follower's switch is the install.
 #[derive(Debug, Clone, Serialize)]
 pub struct Target {
     pub target: String,
     pub level: Level,
     pub commit: String,
     pub at: String,
-    /// The followers here that run it.
+    /// The followers here that took it (switched to the channel's commit that names it).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub followed_by: Vec<String>,
-    /// The followers here that run an earlier commit it admitted.
+    /// The deployments here that have put it in place.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub deployed_by: Vec<String>,
+    /// The deployments here that want it and have not put it in place, and why.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub waiting: Vec<Waiting>,
+    /// The followers, and the deployments, here that still have an earlier commit it admitted.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub behind: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub why: Option<String>,
+}
+
+/// A deployment that wants a target's newest admitted commit and has not put it in place,
+/// as its folder says (`provable deploy status`).
+#[derive(Debug, Clone, Serialize)]
+pub struct Waiting {
+    pub deployment: String,
+    /// Its latest attempt's outcome for the wanted path: `not_yet` (its command said not
+    /// now, and it tries again), `held` (until what the command named is approved) or
+    /// `failed`; none before the first.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub outcome: Option<String>,
+    /// Attempts with that outcome, and when the first began.
+    pub attempts: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub since: Option<String>,
+    /// What the command said: the summary of what it holds for, or its output's last line.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
+}
+
+/// A deployment on this machine, as its folder says.
+struct Deploying {
+    name: String,
+    repository: Option<PathBuf>,
+    target: String,
+    commit: String,
+    /// The wanted path is deployed, nothing is pending and nothing is held.
+    in_place: bool,
+    /// When it was last wanted (`deployment.json` written), in milliseconds since 1970.
+    wanted_at: Option<i64>,
+    waiting: Waiting,
 }
 
 /// How long a follower may run an earlier admitted commit before it wants a look: a
@@ -202,8 +245,8 @@ pub fn follow_folder() -> Option<PathBuf> {
     Some(base.join("provable-follow"))
 }
 
-/// As [`status`], and with what the machine's followers run, read from `follow` (its
-/// followers' folder, [`follow_folder`]).
+/// As [`status`], and with what the machine runs, read from `follow` (its followers'
+/// folder, [`follow_folder`]) and the deployments' folder beside it (`provable-deploy`).
 pub fn status_with(folders: &[PathBuf], cache: Option<&Path>, follow: Option<&Path>, now: i64) -> Status {
     let mut machine = match cache {
         Some(cache) => Machine {
@@ -220,8 +263,9 @@ pub fn status_with(folders: &[PathBuf], cache: Option<&Path>, follow: Option<&Pa
     let mut repositories: Vec<Repository> = folders.iter().map(|folder| repository(folder, now)).collect();
     if let Some(follow) = follow {
         machine.following = following(follow, folders);
+        let deploying = deployments(&follow.with_file_name("provable-deploy"));
         for repository in &mut repositories {
-            judge_targets(repository, &machine.following, now);
+            judge_targets(repository, &machine.following, &deploying, now);
         }
     }
     let mut reasons = vec![];
@@ -466,6 +510,8 @@ fn targets(state: &Path) -> Vec<Target> {
                         commit: record["commit"].as_str().unwrap_or_default().to_owned(),
                         at: record["at"].as_str().unwrap_or_default().to_owned(),
                         followed_by: vec![],
+                        deployed_by: vec![],
+                        waiting: vec![],
                         behind: vec![],
                         why: None,
                     })
@@ -588,12 +634,103 @@ fn channel_records(folder: &Path, channel_commits: &[String]) -> Vec<(String, St
     found
 }
 
-/// Which of the machine's followers run each target's newest admitted commit, and which
-/// run an earlier one this repository admitted (one admitted elsewhere is neither): those
-/// still behind an admission older than [`BEHIND_SECONDS`] want a look.
-fn judge_targets(repository: &mut Repository, following: &[Followed], now: i64) {
+/// The deployments in `root` (`provable deploy`'s folder), each as `provable deploy status`
+/// reads it: one a newer provable wrote, or that wants nothing, is left out.
+fn deployments(root: &Path) -> Vec<Deploying> {
+    use crate::deploy::{Attempts, Deployed, Deployment, read_json};
+    let Ok(entries) = fs::read_dir(root) else {
+        return vec![];
+    };
+    let mut found: Vec<Deploying> = entries
+        .flatten()
+        .filter_map(|entry| {
+            let dir = entry.path();
+            let wanted: Deployment = read_json(&dir.join("deployment.json")).ok()??;
+            if wanted.state > crate::deploy::STATE {
+                return None;
+            }
+            let deployed: Option<Deployed> = read_json(&dir.join("deployed.json")).ok()?;
+            let pending = dir.join("pending").exists();
+            let held = crate::hold::current(&dir, &wanted).ok()?;
+            let attempts: Option<Attempts> = read_json::<Attempts>(&dir.join("attempts.json"))
+                .ok()?
+                .filter(|a| a.path == wanted.path);
+            let why = match (&held, &attempts) {
+                (Some(held), _) => Some(held.hold.summary.clone()),
+                (None, Some(attempts)) => last_line(&dir.join("records").join(&attempts.record)),
+                (None, None) => None,
+            };
+            let in_place = !pending && held.is_none() && deployed.is_some_and(|d| d.path == wanted.path);
+            let wanted_at = fs::metadata(dir.join("deployment.json"))
+                .ok()
+                .and_then(|m| m.modified().ok())
+                .and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|at| at.as_millis() as i64);
+            Some(Deploying {
+                wanted_at,
+                repository: wanted
+                    .repository
+                    .as_deref()
+                    .map(|r| fs::canonicalize(r).unwrap_or_else(|_| PathBuf::from(r))),
+                target: wanted.target,
+                commit: wanted.commit,
+                in_place,
+                waiting: Waiting {
+                    deployment: wanted.name.clone(),
+                    outcome: attempts.as_ref().and_then(|a| {
+                        serde_json::to_value(a.outcome)
+                            .ok()
+                            .and_then(|o| o.as_str().map(str::to_owned))
+                    }),
+                    attempts: attempts.as_ref().map_or(0, |a| a.attempts),
+                    since: attempts.map(|a| a.first_attempt),
+                    why,
+                },
+                name: wanted.name,
+            })
+        })
+        .collect();
+    // Every deployment the configuration declares is wanted again at each switch, so one
+    // wanted a day before the newest is one it no longer declares (its folder stays).
+    if let Some(newest) = found.iter().filter_map(|d| d.wanted_at).max() {
+        found.retain(|d| d.wanted_at.is_some_and(|at| newest - at <= STALE_SECONDS * 1000));
+    }
+    found.sort_by(|a, b| a.name.cmp(&b.name));
+    found
+}
+
+/// The last line of a deploy record's output that says anything.
+fn last_line(record: &Path) -> Option<String> {
+    let record: serde_json::Value = serde_json::from_slice(&fs::read(record).ok()?).ok()?;
+    record["output_tail"]
+        .as_array()?
+        .iter()
+        .rev()
+        .filter_map(|line| line.as_str())
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .map(str::to_owned)
+}
+
+/// Whether the machine runs each target's newest admitted commit.
+///
+/// The deployments here that want a target from this repository say so when there are any:
+/// each has put the newest in place (`deployed_by`), wants it and waits (`waiting`), or
+/// still wants an earlier commit this repository admitted (`behind`). Otherwise its
+/// followers do: each took the newest (`followed_by`) or an earlier admitted one (`behind`);
+/// one admitted elsewhere is neither. Still behind an admission older than
+/// [`BEHIND_SECONDS`], or waiting on a hold, a failure, or for a first attempt that long,
+/// wants a look. A deployment whose command said not now is waiting as it should: said, and
+/// not judged.
+fn judge_targets(repository: &mut Repository, following: &[Followed], deploying: &[Deploying], now: i64) {
     let state = Path::new(&repository.folder).join(".provable");
+    let here = fs::canonicalize(&repository.folder).unwrap_or_else(|_| PathBuf::from(&repository.folder));
     for target in &mut repository.targets {
+        let admitted_here = |commit: &str| state.join("admissions").join(&target.target).join(commit).is_dir();
+        let wanting: Vec<&Deploying> = deploying
+            .iter()
+            .filter(|d| d.repository.as_deref() == Some(here.as_path()) && d.target == target.target)
+            .collect();
         for followed in following
             .iter()
             .filter(|f| !f.stale && f.repository.as_deref() == Some(repository.folder.as_str()))
@@ -603,19 +740,44 @@ fn judge_targets(repository: &mut Repository, following: &[Followed], now: i64) 
             };
             if *commit == target.commit {
                 target.followed_by.push(followed.name.clone());
-            } else if state.join("admissions").join(&target.target).join(commit).is_dir() {
+            } else if wanting.is_empty() && admitted_here(commit) {
                 target.behind.push(followed.name.clone());
             }
         }
+        for deployment in &wanting {
+            if deployment.commit == target.commit {
+                if deployment.in_place {
+                    target.deployed_by.push(deployment.name.clone());
+                } else {
+                    target.waiting.push(deployment.waiting.clone());
+                }
+            } else if admitted_here(&deployment.commit) {
+                target.behind.push(deployment.name.clone());
+            }
+        }
         let admitted = crate::sample::millis(&target.at).unwrap_or(now);
-        if !target.behind.is_empty() && now - admitted > BEHIND_SECONDS * 1000 {
-            target.level = Level::Attention;
-            target.why = Some(format!(
-                "{} admitted at {} and {} still runs an earlier commit",
-                &target.commit[..target.commit.len().min(12)],
+        let long = now - admitted > BEHIND_SECONDS * 1000;
+        let short = &target.commit[..target.commit.len().min(12)];
+        let mut why = vec![];
+        if !target.behind.is_empty() && long {
+            why.push(format!(
+                "{short} admitted at {} and {} still runs an earlier commit",
                 target.at,
                 target.behind.join(", ")
             ));
+        }
+        for waiting in &target.waiting {
+            let said = waiting.why.as_deref().unwrap_or("it said nothing");
+            match waiting.outcome.as_deref() {
+                Some("held") => why.push(format!("{} holds {short} for approval: {said}", waiting.deployment)),
+                Some("failed") => why.push(format!("{} failed to put {short} in place: {said}", waiting.deployment)),
+                None if long => why.push(format!("{} wants {short} and has not tried it", waiting.deployment)),
+                _ => {}
+            }
+        }
+        if !why.is_empty() {
+            target.level = Level::Attention;
+            target.why = Some(why.join("; "));
         }
     }
     repository.level = repository
@@ -741,6 +903,32 @@ pub fn said(status: &Status) -> Vec<String> {
         }
         for take in repository.takes.iter().filter(|t| t.level != Level::Ok) {
             lines.push(format!("  take of {} {}: {}", take.input, take.ended, take.said));
+        }
+        for target in &repository.targets {
+            if target.level != Level::Ok {
+                lines.push(format!(
+                    "  {} {}: {}",
+                    word(target.level),
+                    target.target,
+                    target.why.as_deref().unwrap_or_default()
+                ));
+            }
+            for waiting in &target.waiting {
+                lines.push(format!(
+                    "  {} {}: {} waits ({}, {} attempts{}){}",
+                    target.target,
+                    &target.commit[..target.commit.len().min(12)],
+                    waiting.deployment,
+                    waiting.outcome.as_deref().unwrap_or("not tried"),
+                    waiting.attempts,
+                    waiting
+                        .since
+                        .as_deref()
+                        .map(|s| format!(" since {s}"))
+                        .unwrap_or_default(),
+                    waiting.why.as_deref().map(|w| format!(": {w}")).unwrap_or_default()
+                ));
+            }
         }
         for running in &repository.running {
             lines.push(format!(
