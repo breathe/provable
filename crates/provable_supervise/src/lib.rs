@@ -64,6 +64,9 @@ pub enum Containment {
     /// The group, and every process seen descending from the command, in it or not. A
     /// process that forks and exits before it is seen can leave a child unseen.
     Followed,
+    /// The machine's service manager, which started the command as a job of its own and
+    /// stops the job's processes when the job is removed.
+    ServiceManager,
 }
 
 /// A process that had left the group and was still running when the run was stopped.

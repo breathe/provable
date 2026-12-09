@@ -506,6 +506,7 @@ fn spec(name: &str, program: &str, inputs: &Path) -> Spec {
         borrows: Default::default(),
         on: Default::default(),
         quiet: false,
+        detached: false,
     }
 }
 
@@ -701,6 +702,7 @@ fn a_check_outside_the_store_fails_unkeyed_and_an_unknown_name_is_refused() {
                 borrows: Default::default(),
                 on: Default::default(),
                 quiet: false,
+                detached: false,
             },
             Spec {
                 name: "unit".into(),
@@ -724,6 +726,7 @@ fn a_check_outside_the_store_fails_unkeyed_and_an_unknown_name_is_refused() {
                 borrows: Default::default(),
                 on: Default::default(),
                 quiet: false,
+                detached: false,
             },
         ],
     );
@@ -1012,6 +1015,7 @@ fn a_check_runs_in_its_shell_and_a_shell_hook_is_refused() {
         borrows: Default::default(),
         on: Default::default(),
         quiet: false,
+        detached: false,
     };
     let nix = FakeNix::new(store.path(), vec![checked("greets", "tool", shell("1"))]);
     nix.dev_envs
@@ -1157,6 +1161,7 @@ fn shell_env_exports_the_shell_and_run_reproduces_a_check() {
             borrows: Default::default(),
             on: Default::default(),
             quiet: false,
+            detached: false,
         }],
     );
     nix.dev_envs.borrow_mut().insert(
@@ -1855,7 +1860,7 @@ fn the_reference_names_every_option_variable_and_attribute() {
     .into_iter()
     .map(|w| w.trim_start_matches("check.").to_owned())
     .collect();
-    assert_eq!(attributes.len(), 19, "{attributes:?}");
+    assert_eq!(attributes.len(), 20, "{attributes:?}");
     // provable.lib.check accepts exactly those.
     let lib = include_str!("../../../nix/lib.nix");
     let known = &lib[lib.find("known = [").unwrap()..];
@@ -18177,4 +18182,87 @@ fn a_quiet_check_runs_alone_on_the_machine_and_says_what_it_waited_for() {
     assert!(machine["waited_seconds"].as_f64().unwrap() > 0.3, "{machine}");
     // And the notes go with their holders.
     assert_eq!(fs::read_dir(cache.path().join("machine/held")).unwrap().count(), 0);
+}
+
+/// A detached host check's command is started by the machine's service manager, apart from
+/// provable's processes: on macOS a job of launchd's, run by the system's shell, whose exit
+/// status and output are the step's, and which is removed when its time is up. On another
+/// system it cannot be, and the step says why.
+#[test]
+fn a_detached_host_check_is_started_by_the_service_manager() {
+    let store = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let src = store.path().join("src");
+    fs::create_dir(&src).unwrap();
+    fs::write(src.join("a.txt"), "one").unwrap();
+    let detached = |name: &str, script: &str, timeout: Option<u64>| Spec {
+        host: true,
+        detached: true,
+        always: true,
+        timeout,
+        command: vec!["/bin/sh".into(), "-c".into(), script.into()],
+        realise: vec![],
+        ..spec(name, "/bin/sh", &src)
+    };
+    let nix = FakeNix::new(
+        store.path(),
+        vec![
+            detached(
+                "seen",
+                "cat a.txt; echo; echo parent=$(ps -o ppid= -p $PPID | tr -d ' '); exit 3",
+                None,
+            ),
+            detached("slow", "sleep 30", Some(1)),
+        ],
+    );
+    let options = Options {
+        flake: PathBuf::from("."),
+        state: state.path().into(),
+        only: vec![],
+        cache: no_cache(),
+        interrupted: Default::default(),
+        recheck: false,
+        jobs: 1,
+    };
+    let began = std::time::Instant::now();
+    let report = check(&nix, &options).unwrap();
+    let record = |name: &str| &report.outcomes.iter().find(|o| o.name == name).unwrap().record;
+    // Run as a check of provable's own (given an event channel, `PROVABLE_EVENTS`), these
+    // tests are confined, and launchd takes no job from a confined process: the step fails,
+    // saying so. That is the confinement holding, and what is held here then; run
+    // unconfined, the job runs.
+    let confined = std::env::var(provable_events::VARIABLE).is_ok();
+    if cfg!(target_os = "macos") && confined {
+        let seen = record("seen");
+        assert_eq!(seen.state, State::Failed, "{seen:#?}");
+        let said = serde_json::to_string(&seen.cause).unwrap();
+        assert!(said.contains("launchd would not take the job"), "{said}");
+    } else if cfg!(target_os = "macos") {
+        let seen = record("seen");
+        assert_eq!(seen.state, State::Failed, "{seen:#?}");
+        assert_eq!(seen.processes[0].exit_code, Some(3), "{:#?}", seen.cause);
+        let log = fs::read_to_string(report.run_dir.join("logs/seen.log")).unwrap();
+        // Its folder is the check's, and the shell that ran it was launchd's, not provable's.
+        assert!(log.contains("one") && log.contains("parent=1"), "{log}");
+        assert!(log.starts_with("# provable check seen"), "{log}");
+        assert_eq!(seen.output["supervision"]["containment"], "service_manager");
+        // Its time up, the job is removed, and with it what it ran.
+        let slow = record("slow");
+        assert_eq!(slow.state, State::Failed, "{slow:#?}");
+        assert_eq!(slow.output["supervision"]["reason"], "timed_out");
+        assert!(began.elapsed() < std::time::Duration::from_secs(20));
+        let jobs = std::process::Command::new("/bin/launchctl")
+            .arg("list")
+            .output()
+            .unwrap();
+        let listed = String::from_utf8_lossy(&jobs.stdout);
+        assert!(!listed.contains(&format!("provable.check.{}", report.run)), "{listed}");
+    } else {
+        let seen = record("seen");
+        assert_eq!(seen.state, State::Failed);
+        assert!(
+            serde_json::to_string(seen).unwrap().contains("only macOS has"),
+            "{seen:#?}"
+        );
+    }
 }

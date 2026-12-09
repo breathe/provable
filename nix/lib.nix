@@ -29,6 +29,7 @@ let
     "timeout"
     "on"
     "quiet"
+    "detached"
   ];
   list = lib.concatStringsSep ", ";
 in
@@ -53,6 +54,10 @@ rec {
     assert lib.assertMsg (
       !(builtins.isPath attrs.inputs) || builtins.readFileType attrs.inputs == "directory"
     ) "provable.lib.check: `inputs` is a folder the check runs in a copy of, not a file";
+    # A detached check runs on the machine as launchd starts it, so it is a host check.
+    assert lib.assertMsg (
+      !(attrs.detached or false) || (attrs.host or false)
+    ) "provable.lib.check: a `detached` check is a host check: give it `host = true`";
     assert lib.assertMsg (
       !(attrs ? on)
       || (

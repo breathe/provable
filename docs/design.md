@@ -761,6 +761,27 @@ so every heavy check in every repository would have to name it too. A check decl
   where a measurement needs to know of it, the process observer or the measurement itself
   is the evidence. Not built: a quiet check saying the machine's load before and after.
 
+### A check started by the machine, not by provable (built, on macOS)
+
+A host check that observes the machine (which ports listen, what runs) must be shown what
+the machine shows a program it starts. On macOS it is not, below provable: a process with a
+live ancestor that is not the system's own (provable, or any program from the Nix store) is
+shown less. `netstat` under a host check listed none of the 32 listening sockets it listed
+from a person's shell; a binary of one's own that started `/bin/sh` saw none, one that
+replaced itself with it saw all, and a job launchd started saw all. So the cause is the
+ancestry, not the environment or the process group, which were each tried alone.
+
+- **Started as launchd starts a job.** A check declared `detached` (a host check) has its
+  command started as a job of the user's launchd, through the system's `/bin/sh`, in the
+  check's folder and environment, writing to the step's log, with its exit status left
+  for provable. provable waits for it, and removes the job when its time is up or the run
+  is interrupted, which ends what it runs.
+- **Said as what it is.** Its record says the service manager held it
+  (`output.supervision.containment`). Its processes are not provable's descendants, so the
+  run's observer does not see them, and the step is not observed.
+- **Not built:** the same through `systemd-run` on Linux, where nothing has been seen to
+  need it.
+
 ### Host checks and committed generated content
 
 Some builds cannot take their tools from Nix: an app built with a vendor's toolchain, signed

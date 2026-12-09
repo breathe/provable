@@ -84,6 +84,11 @@ pub struct Spec {
     /// part of its key: it says what runs beside it, not what it reads.
     #[serde(default)]
     pub quiet: bool,
+    /// Whether a host check's command is started by the machine's service manager, apart
+    /// from provable's processes (`detached`, launchd on macOS): what a process below
+    /// provable is not shown of the machine, it is shown. Not part of its key.
+    #[serde(default)]
+    pub detached: bool,
 }
 
 /// What starts a check of itself.
@@ -814,6 +819,7 @@ checks: builtins.attrValues (builtins.mapAttrs (name: check:
     borrows = check.borrows or { };
     on = check.on or { };
     quiet = check.quiet or false;
+    detached = check.detached or false;
   }) checks)
 "#;
 

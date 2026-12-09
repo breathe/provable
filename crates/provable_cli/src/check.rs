@@ -2776,7 +2776,30 @@ fn launch(
         // What the command sends on its channel is recorded among the step's events as it
         // arrives, and all of it before the step says its end.
         let following = crate::events::Follow::start(&crate::events::channel(&prepared.scratch), run_dir, &spec.name)?;
-        let supervised = provable_supervise::run(command, limits, interrupted);
+        let supervised = if spec.detached {
+            // Started by the machine's service manager, apart from provable's processes;
+            // only a host check may be.
+            if !spec.host {
+                Err(std::io::Error::other(
+                    "a detached check is started by the machine's service manager and so is a host check: give it host = true",
+                ))
+            } else {
+                drop(command);
+                let run = run_dir.file_name().and_then(|run| run.to_str()).unwrap_or_default();
+                let job = crate::detached::Job {
+                    label: format!("provable.check.{run}.{}", spec.name),
+                    program: &prepared.program,
+                    arguments: &prepared.arguments,
+                    directory: &prepared.directory,
+                    environment: &prepared.environment,
+                    log: log_path,
+                    scratch: &prepared.scratch.join(".provable").join("detached"),
+                };
+                crate::detached::run(&job, limits, interrupted)
+            }
+        } else {
+            provable_supervise::run(command, limits, interrupted)
+        };
         following.finish();
         quiet = Some(watching.longest());
         supervised
