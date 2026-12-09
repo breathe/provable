@@ -2731,6 +2731,7 @@ it is itself recorded.
 | Nix store | shells, inputs, runners, locks | provable holds GC roots, with an expiry, only for what it needs (each loaded development shell, each check's shell, current locks), and leaves collection to Nix. |
 | Outputs | what a check's command left in its outputs folder | One set per check: the latest. The ones before are deleted from the store at once, and the latest after 7 days unused. They are the one kind of store path provable deletes, since only provable added them. They count toward the cache budget with the slots, and go before a slot does. |
 | Deployments | `~/.local/state/provable-deploy/<name>/`: state files, `records/`, `qualifications/`, `runs/` and `samples/`, and the agent's log | An attempt's run (its log, events and step record) is kept for the newest 20 attempts of each step that succeeded and the newest 10 that did not, each log cut to its newest half past 1 MiB; an older run is removed, with its samples, when an attempt ends. State files are replaced in place, one each. A record is written only when a deployment's outcome changes (and for `--force`), or when its verify command's answer changes, never per retry or per interval, so they stay small and few; kept. The agent's log is cut to its newest half when it passes 1 MiB. A deployment that fetches its path holds it by one root (`fetched`), which moves to each path it fetches: the one before is the garbage collector's to take. Removing the deployment from the configuration leaves its folder; deleting it loses only history, and lets go what it held. |
+| What roots let go | `<cache>/roots/released.jsonl` | One line for each store path a root of provable's released, added under the file's lock; its older half is cut when it passes 1 MiB. |
 | The machine's status | `<cache>/status.json`, `<cache>/status/repositories/` | One document, replaced whole at each publish; one small file for each repository a run happened in, removed at the next publish once that repository's `.provable` is gone. |
 | Followed channels | `~/.local/state/provable-follow/`: each channel's last followed commit and refusal, and, for one with `signedBy` and no repository here, `<name>.git` | One small file each, replaced in place. `<name>.git` holds only the channel's own commits (two small files each), fetched to check their signature. |
 | Channel offers | the store paths a target's channel names: checks' outputs and build entries' outputs | Two sets per offer: what the channel names now and what it named before its last move. What it lets go is deleted from the store unless another root holds it (a consumer's own generation does, and the newest lock its build entries); a build entry's output stays in the binary cache. All of it goes when no gate has published to the channel for 30 days. |
@@ -2767,7 +2768,10 @@ Nix store roots are folders under `<cache>/roots/`, each with a `used` time:
 - A check that declares outputs holds the latest ones in a root folder of its own, named
   by the check and the flake. Outputs that root lets go, for newer ones or unused, are
   deleted from the store by provable: they are the one kind of store path only provable
-  added, and a build can leave a large set with every edit.
+  added, and a build can leave a large set with every edit. Each release is recorded
+  (`<cache>/roots/released.jsonl`: when, which process, why, whether the store deleted
+  it), so outputs a step finds gone are said to have been released by provable, and by
+  which process, or by nothing of provable's on the machine.
 - Each check removes root folders unused for their time to live, 7 days for a check's
   outputs and 30 days for the rest, and names them in its step record
   (`output.roots.expired`, each with the days it outlasted). Outputs get the shorter time

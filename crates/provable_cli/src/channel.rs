@@ -1296,7 +1296,7 @@ fn hold(
     }
     Ok(held
         .difference(&kept)
-        .map(|path| crate::roots::release(nix, path))
+        .map(|path| crate::roots::release(nix, folder.parent().unwrap_or(folder), path, "channel"))
         .collect())
 }
 

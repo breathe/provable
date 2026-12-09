@@ -2439,6 +2439,36 @@ pub struct Refused {
     pub details: serde_json::Value,
 }
 
+/// When `error`, reading `from` (in a store path), was that the store path is gone: what
+/// let it go, as a clause for the step's summary and as `details.gone` (the `path`, and each
+/// release of it the roots folder under `cache` recorded, `released`). A path gone that no
+/// root of provable's on this machine released was deleted by something else.
+fn vanished(store: &str, cache: &Path, from: &str, error: &std::io::Error) -> Option<(String, serde_json::Value)> {
+    if error.kind() != std::io::ErrorKind::NotFound {
+        return None;
+    }
+    let name = Path::new(from).strip_prefix(store).ok()?.components().next()?;
+    let path = Path::new(store).join(name);
+    if path.exists() {
+        return None;
+    }
+    let path = path.display().to_string();
+    let releases = roots::releases_of(cache, &path);
+    let said = match releases.last() {
+        Some(release) => format!(
+            "; the store no longer has {path}, which process {} ({}) released at {} ({})",
+            release["pid"],
+            release["command"].as_str().unwrap_or("?"),
+            release["at"].as_str().unwrap_or("?"),
+            release["why"].as_str().unwrap_or("?"),
+        ),
+        None => format!(
+            "; the store no longer has {path}, and no root of provable's on this machine released it, so something else deleted it"
+        ),
+    };
+    Some((said, json!({ "path": path, "released": releases })))
+}
+
 /// Build or substitute what `spec` names: its inputs and the programs of its command.
 pub fn realise(nix: &dyn Nix, spec: &Spec, phases: &mut Phases) -> Result<(), Refused> {
     phases
@@ -2798,15 +2828,17 @@ pub fn prepare(
                 copy_writable(Path::new(&consumed.path), &copy)
             })
             .map_err(|error| {
-                refused(
-                    "scratch_failed",
-                    format!(
-                        "{name}: {variable}, the outputs of {}, could not be copied to {}: {error}",
-                        consumed.check,
-                        copy.display()
-                    ),
-                    json!({ "from": consumed.path, "scratch": scratch.display().to_string() }),
-                )
+                let mut details = json!({ "from": consumed.path, "scratch": scratch.display().to_string() });
+                let mut summary = format!(
+                    "{name}: {variable}, the outputs of {}, could not be copied to {}: {error}",
+                    consumed.check,
+                    copy.display()
+                );
+                if let Some((said, gone)) = vanished(nix.store(), &cache.root, &consumed.path, &error) {
+                    summary.push_str(&said);
+                    details["gone"] = gone;
+                }
+                refused("scratch_failed", summary, details)
             })?;
         environment.insert(variable.clone(), copy.display().to_string());
     }
@@ -2821,11 +2853,13 @@ pub fn prepare(
                 copy_writable(Path::new(&member.from), &item)
             })
             .map_err(|error| {
-                refused(
-                    "item_unreadable",
-                    format!("{name}: its item could not be copied from {}: {error}", member.from),
-                    json!({ "from": member.from, "scratch": scratch.display().to_string() }),
-                )
+                let mut details = json!({ "from": member.from, "scratch": scratch.display().to_string() });
+                let mut summary = format!("{name}: its item could not be copied from {}: {error}", member.from);
+                if let Some((said, gone)) = vanished(nix.store(), &cache.root, &member.from, &error) {
+                    summary.push_str(&said);
+                    details["gone"] = gone;
+                }
+                refused("item_unreadable", summary, details)
             })?;
         environment.insert(member.item.variable.clone(), item.display().to_string());
     }

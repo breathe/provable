@@ -109,6 +109,8 @@ struct FakeNix {
     /// The paths a collection takes from the store, each time it is read, after what it
     /// registers.
     collects: Shared<std::collections::VecDeque<Vec<String>>>,
+    /// A store path deleted when the first is realised, by something other than provable.
+    vanishes: Shared<Option<(String, PathBuf)>>,
 }
 
 impl FakeNix {
@@ -145,6 +147,7 @@ impl FakeNix {
             registrations: Shared::new(Some(vec![])),
             registers: Default::default(),
             collects: Default::default(),
+            vanishes: Default::default(),
         }
     }
 }
@@ -197,6 +200,13 @@ impl Nix for FakeNix {
     }
     fn realise(&self, installables: &[String]) -> Result<(), String> {
         self.realised.borrow_mut().extend(installables.iter().cloned());
+        // Something of the machine's, not provable, deletes a path from the store as this is
+        // realised: the moment a step that reads the path starts.
+        if let Some((on, path)) = self.vanishes.borrow().as_ref()
+            && installables.contains(on)
+        {
+            let _ = fs::remove_dir_all(path);
+        }
         Ok(())
     }
     fn shell(&self, _: &Path, attribute: &str) -> Result<ShellRef, String> {
@@ -5007,6 +5017,108 @@ fn real_nix_a_check_consumes_outputs_and_is_reused_when_they_are_the_same() {
     );
     // Let go of what this test made.
     fs::remove_dir_all(first.outcomes[0].record.output["outputs"]["root"].as_str().unwrap()).unwrap();
+}
+
+/// Outputs a step reads that vanish from the store before it reads them: the step says the
+/// store no longer has them, and whether a root of provable's let them go (which process,
+/// when and why) or nothing of provable's did, so something else deleted them. Every
+/// release a root makes is recorded in the roots folder for this.
+#[test]
+fn a_step_whose_input_vanished_says_whether_provable_released_it() {
+    let store = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    let src = store.path().join("src");
+    fs::create_dir(&src).unwrap();
+    fs::write(src.join("a.txt"), "one\n").unwrap();
+    let data = store.path().join("data");
+    fs::create_dir(&data).unwrap();
+    let compile = acts(
+        store.path(),
+        "compile",
+        &["each *.txt take line $it && write $OUT/$stem $line"],
+    );
+    let test = acts(store.path(), "test", &["take line $BINARY", "say tested $line"]);
+    let nix = FakeNix::new(
+        store.path(),
+        vec![
+            Spec {
+                each: [("BINARY".to_owned(), "z_compile".to_owned())].into(),
+                ..spec("a_tests", &test, &data)
+            },
+            Spec {
+                outputs: Some("OUT".into()),
+                ..spec("z_compile", &compile, &src)
+            },
+        ],
+    );
+    let options = Options {
+        flake: PathBuf::from("."),
+        state: state.path().into(),
+        only: vec![],
+        cache: CacheConfig {
+            root: cache.path().into(),
+            budget: Some(1 << 30),
+            slot_limit: crate::cache::DEFAULT_SLOT_LIMIT,
+        },
+        interrupted: Default::default(),
+        recheck: false,
+        jobs: 1,
+        select: Default::default(),
+    };
+    let first = check(&nix, &options).unwrap();
+    assert_eq!(
+        states(&first),
+        [
+            ("z_compile".to_owned(), State::Succeeded),
+            ("a_tests.a".to_owned(), State::Succeeded)
+        ]
+    );
+    let outputs = PathBuf::from(first.outcomes[0].record.output["outputs"]["path"].as_str().unwrap());
+    let member = |report: &crate::check::Report| {
+        let outcome = report.outcomes.iter().find(|o| o.name == "a_tests.a").unwrap();
+        assert_eq!(outcome.record.state, State::Failed);
+        outcome.record.cause.clone().unwrap()
+    };
+
+    // The member runs again (its command changed), and as it starts something other than
+    // provable deletes the outputs it reads.
+    let test = acts(store.path(), "test2", &["take line $BINARY", "say tested again $line"]);
+    nix.specs.borrow_mut()[0] = Spec {
+        each: [("BINARY".to_owned(), "z_compile".to_owned())].into(),
+        ..spec("a_tests", &test, &data)
+    };
+    *nix.vanishes.borrow_mut() = Some((format!("{test}.drv^out"), outputs.clone()));
+    let second = check(&nix, &options).unwrap();
+    let cause = member(&second);
+    assert_eq!(cause.code, "item_unreadable");
+    assert!(
+        cause.summary.ends_with(&format!(
+            "the store no longer has {}, and no root of provable's on this machine released it, so something else deleted it",
+            outputs.display()
+        )),
+        "{}",
+        cause.summary
+    );
+    assert_eq!(cause.details["gone"]["released"], serde_json::json!([]));
+
+    // A root of provable's let them go: the step names the process, when and why.
+    crate::roots::release(&nix, &cache.path().join("roots"), &outputs, "evicted");
+    let third = check(&nix, &options).unwrap();
+    let cause = member(&third);
+    let released = &cause.details["gone"]["released"];
+    assert_eq!(released.as_array().unwrap().len(), 1, "{cause:?}");
+    assert_eq!(released[0]["pid"], std::process::id());
+    assert_eq!(released[0]["why"], "evicted");
+    assert!(
+        cause.summary.contains(&format!(
+            "the store no longer has {}, which process {} (",
+            outputs.display(),
+            std::process::id()
+        )) && cause.summary.ends_with("(evicted)"),
+        "{}",
+        cause.summary
+    );
 }
 
 /// A family: a check with `each` is one step for each item at the top of its producer's

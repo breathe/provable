@@ -159,14 +159,64 @@ pub struct Released {
     pub error: Option<String>,
 }
 
-/// Delete `path`, outputs no root of provable's holds any longer, from the store.
-pub(crate) fn release(nix: &dyn Nix, path: &Path) -> Released {
+/// The file, in the roots folder, of every release: what a store path that vanished was
+/// let go by, and when.
+const RELEASED: &str = "released.jsonl";
+/// The most [`RELEASED`] holds: past it, its older half is cut.
+const RELEASED_LIMIT: u64 = 1 << 20;
+
+/// Delete `path`, outputs no root of provable's holds any longer, from the store, and say
+/// so in `roots` (the roots folder): when, by which process, why, and whether the store
+/// deleted it.
+pub(crate) fn release(nix: &dyn Nix, roots: &Path, path: &Path, why: &str) -> Released {
     let path = path.display().to_string();
     let (deleted, error) = match nix.delete(&path) {
         Ok(deleted) => (deleted, None),
         Err(error) => (false, Some(error)),
     };
+    let line = serde_json::json!({
+        "at": provable_steps::timestamp(SystemTime::now()),
+        "pid": std::process::id(),
+        "command": std::env::args().collect::<Vec<_>>().join(" "),
+        "path": path,
+        "why": why,
+        "deleted": deleted,
+        "error": error,
+    });
+    // What is said of a release is evidence, never a reason the release fails.
+    let _ = note(&roots.join(RELEASED), &line.to_string());
     Released { path, deleted, error }
+}
+
+/// Add `line` to `file` under its lock, first cutting its older half when it is over
+/// [`RELEASED_LIMIT`].
+fn note(file: &Path, line: &str) -> io::Result<()> {
+    use std::io::{Seek, Write};
+    if let Some(folder) = file.parent() {
+        fs::create_dir_all(folder)?;
+    }
+    let mut notes = fs::File::options().create(true).append(true).read(true).open(file)?;
+    notes.lock()?;
+    if notes.metadata()?.len() > RELEASED_LIMIT {
+        let text = fs::read_to_string(file)?;
+        let half = text.len() / 2;
+        let kept = text[half..].split_once('\n').map_or("", |(_, rest)| rest).to_owned();
+        notes.set_len(0)?;
+        notes.rewind()?;
+        notes.write_all(kept.as_bytes())?;
+    }
+    writeln!(notes, "{line}")
+}
+
+/// What the roots folder under `cache` says let go of `path`: each release of it, oldest
+/// first, as it was written.
+pub fn releases_of(cache: &Path, path: &str) -> Vec<serde_json::Value> {
+    fs::read_to_string(cache.join(ROOTS).join(RELEASED))
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .filter(|release| release["path"] == path)
+        .collect()
 }
 
 /// Remove root folders under `cache` unused at `now` for their time to live: [`OUTPUTS_TTL`]
@@ -212,8 +262,8 @@ pub fn expire(nix: &dyn Nix, cache: &Path, now: SystemTime) -> io::Result<Vec<Ex
                 root: root.display().to_string(),
                 last_used,
                 unused_days: ttl.as_secs() / (24 * 60 * 60),
-                released: held.map(|path| release(nix, &path)),
-                offers: offered.iter().map(|path| release(nix, path)).collect(),
+                released: held.map(|path| release(nix, &dir, &path, "expired")),
+                offers: offered.iter().map(|path| release(nix, &dir, path, "expired")).collect(),
             });
         }
     }
@@ -288,7 +338,7 @@ pub fn hold_outputs(nix: &dyn Nix, dir: &Path, path: &str) -> Result<Option<Rele
         .map_err(|error| OutputsError::Unrooted(format!("{}: {error}", dir.display())))?;
     Ok(earlier
         .filter(|earlier| earlier != Path::new(path))
-        .map(|earlier| release(nix, &earlier)))
+        .map(|earlier| release(nix, dir.parent().unwrap_or(dir), &earlier, "replaced")))
 }
 
 /// The root folders under `cache` that hold a check's outputs, least recently used first:
@@ -348,7 +398,7 @@ pub fn evict_outputs(nix: &dyn Nix, cache: &Path, keep: &Path, over: u64) -> io:
             root: root.display().to_string(),
             last_used,
             bytes,
-            released: release(nix, &path),
+            released: release(nix, &cache.join(ROOTS), &path, "evicted"),
         });
     }
     Ok(evicted)
