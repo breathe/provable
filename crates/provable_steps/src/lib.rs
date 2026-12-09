@@ -24,7 +24,8 @@ pub enum State {
     Reused,
     /// An earlier step did not succeed; the cause names that step.
     Blocked,
-    /// The run was stopped first, or the step was told to do nothing.
+    /// What the step was to do was not begun: the run was stopped first, the step was told to
+    /// do nothing, or its command said it could not observe now (cause `not_now`).
     NotStarted,
     /// A change that is not confirmed, or one the run stopped part-way.
     Uncertain,

@@ -77,6 +77,9 @@ const AUTHORITIES_VARIABLE: &str = "PROVABLE_AUTHORITIES";
 /// The variable naming the machines this one tells to look when its gate asks for a build
 /// or moves a channel: `host:port`, comma-separated.
 const HINTS_VARIABLE: &str = "PROVABLE_HINTS";
+/// The exit status of `provable check` when nothing failed but a check said it could not
+/// observe now (`notNow`): sysexits' "try again later".
+const NOT_NOW: u8 = 75;
 use std::process::ExitCode;
 
 /// `provable service …`.
@@ -2376,6 +2379,9 @@ fn main() -> ExitCode {
                         ExitCode::from(130)
                     } else if report.all_passed() {
                         ExitCode::SUCCESS
+                    } else if report.only_not_now() {
+                        // Nothing failed, and not everything was observed.
+                        ExitCode::from(NOT_NOW)
                     } else {
                         ExitCode::from(1)
                     }
@@ -2410,7 +2416,9 @@ fn main() -> ExitCode {
                     print(&report, "due", "checks");
                     if report.interrupted {
                         ExitCode::from(130)
-                    } else if report.all_passed() {
+                    } else if report.all_passed() || report.only_not_now() {
+                        // What could not observe now is due again at the next look, which
+                        // is what `due` is for: no failure.
                         ExitCode::SUCCESS
                     } else {
                         ExitCode::from(1)

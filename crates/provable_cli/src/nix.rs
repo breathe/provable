@@ -89,6 +89,12 @@ pub struct Spec {
     /// provable is not shown of the machine, it is shown. Not part of its key.
     #[serde(default)]
     pub detached: bool,
+    /// The exit code by which the command says it could not observe now (`notNow`): what
+    /// it needs of the machine is not so at the moment, such as a display that sleeps. The
+    /// step then ends not started, which is no failure and holds no schedule, and it is due
+    /// again at the next look. Not part of its key.
+    #[serde(default)]
+    pub not_now: Option<i32>,
 }
 
 /// What starts a check of itself.
@@ -820,6 +826,7 @@ checks: builtins.attrValues (builtins.mapAttrs (name: check:
     on = check.on or { };
     quiet = check.quiet or false;
     detached = check.detached or false;
+    not_now = check.notNow or null;
   }) checks)
 "#;
 

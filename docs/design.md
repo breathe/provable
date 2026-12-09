@@ -760,6 +760,14 @@ so every heavy check in every repository would have to name it too. A check decl
   system's own work, a build someone starts by hand still run. That is the world's, and
   where a measurement needs to know of it, the process observer or the measurement itself
   is the evidence. Not built: a quiet check saying the machine's load before and after.
+- **Could not observe now.** A measurement may find the machine not as it needs it (a
+  display asleep, a machine on battery) when no commit is at fault. Reporting that as a
+  failure would be a false observation, and reporting it as a pass a false one the other
+  way. A check declares the exit code that means "not now" (`notNow`); exiting with it, its
+  step is `NotStarted` with the cause `not_now`: nothing observed, nothing failed, no pass
+  stored, and no hold on its schedule, so `provable due` runs it again at the next look.
+  The commit stays unproven by it, which is what is true. The code is declared rather than
+  fixed, so a check that never meant it is not read as saying it.
 
 ### A check started by the machine, not by provable (built, on macOS)
 

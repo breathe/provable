@@ -30,6 +30,7 @@ let
     "on"
     "quiet"
     "detached"
+    "notNow"
   ];
   list = lib.concatStringsSep ", ";
 in
@@ -64,6 +65,11 @@ rec {
         builtins.attrNames attrs.on == [ "every" ] && builtins.isInt attrs.on.every && attrs.on.every > 0
       )
     ) "provable.lib.check: `on` is { every = SECONDS; }, a whole number above 0";
+    # The exit code by which the command says it could not observe now: not 0, which is a
+    # pass, and one a process can exit with.
+    assert lib.assertMsg (
+      !(attrs ? notNow) || (builtins.isInt attrs.notNow && attrs.notNow > 0 && attrs.notNow < 256)
+    ) "provable.lib.check: `notNow` is an exit code from 1 to 255";
     attrs;
 
   # A check that a Cargo git dependency is at the commit the flake's lock has for the input

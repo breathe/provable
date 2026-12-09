@@ -507,6 +507,7 @@ fn spec(name: &str, program: &str, inputs: &Path) -> Spec {
         on: Default::default(),
         quiet: false,
         detached: false,
+        not_now: None,
     }
 }
 
@@ -703,6 +704,7 @@ fn a_check_outside_the_store_fails_unkeyed_and_an_unknown_name_is_refused() {
                 on: Default::default(),
                 quiet: false,
                 detached: false,
+                not_now: None,
             },
             Spec {
                 name: "unit".into(),
@@ -727,6 +729,7 @@ fn a_check_outside_the_store_fails_unkeyed_and_an_unknown_name_is_refused() {
                 on: Default::default(),
                 quiet: false,
                 detached: false,
+                not_now: None,
             },
         ],
     );
@@ -1016,6 +1019,7 @@ fn a_check_runs_in_its_shell_and_a_shell_hook_is_refused() {
         on: Default::default(),
         quiet: false,
         detached: false,
+        not_now: None,
     };
     let nix = FakeNix::new(store.path(), vec![checked("greets", "tool", shell("1"))]);
     nix.dev_envs
@@ -1162,6 +1166,7 @@ fn shell_env_exports_the_shell_and_run_reproduces_a_check() {
             on: Default::default(),
             quiet: false,
             detached: false,
+            not_now: None,
         }],
     );
     nix.dev_envs.borrow_mut().insert(
@@ -1860,7 +1865,7 @@ fn the_reference_names_every_option_variable_and_attribute() {
     .into_iter()
     .map(|w| w.trim_start_matches("check.").to_owned())
     .collect();
-    assert_eq!(attributes.len(), 20, "{attributes:?}");
+    assert_eq!(attributes.len(), 21, "{attributes:?}");
     // provable.lib.check accepts exactly those.
     let lib = include_str!("../../../nix/lib.nix");
     let known = &lib[lib.find("known = [").unwrap()..];
@@ -18101,6 +18106,86 @@ fn a_check_that_runs_of_itself_runs_when_due_and_not_with_every_check() {
     .unwrap();
     assert_eq!(states(&failed), [("collect".into(), State::Failed)]);
     assert_eq!(last_ran(state.path(), "collect"), Some(passed));
+}
+
+/// A check that declares the exit code by which it says it could not observe now (`notNow`)
+/// and exits with it is not started: no failure, no pass, and no hold on its schedule, so it
+/// is due again at the next look. Any other code of it fails, and the same code from a check
+/// that declares none is a failure as any other.
+#[test]
+fn a_check_that_could_not_observe_now_is_due_again_and_failed_nothing() {
+    use crate::due::{Due, due, last_ran};
+    let store = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let src = store.path().join("src");
+    fs::create_dir(&src).unwrap();
+    let measure = acts(store.path(), "measure", &["fail 75 the display sleeps"]);
+    let hourly = |name: &str, program: &str, not_now: Option<i32>| Spec {
+        on: crate::nix::On { every: Some(3600) },
+        always: true,
+        not_now,
+        ..spec(name, program, &src)
+    };
+    let nix = FakeNix::new(store.path(), vec![hourly("idle", &measure, Some(75))]);
+    let options = Options {
+        flake: PathBuf::from("."),
+        state: state.path().into(),
+        only: vec![],
+        cache: no_cache(),
+        interrupted: Default::default(),
+        recheck: false,
+        jobs: 1,
+    };
+    let Ok(Due::Ran(asleep)) = due(&nix, &options) else {
+        panic!("idle was due")
+    };
+    assert_eq!(states(&asleep), [("idle".into(), State::NotStarted)]);
+    let cause = asleep.outcomes[0].record.cause.clone().unwrap();
+    assert_eq!(cause.code, "not_now", "{cause:?}");
+    assert!(cause.summary.contains("could not observe now"), "{cause:?}");
+    assert!(
+        cause.details["log_tail"].to_string().contains("the display sleeps"),
+        "{cause:?}"
+    );
+    assert!(!asleep.all_passed() && asleep.only_not_now());
+    // It holds no schedule: due again at once, and run again.
+    assert_eq!(last_ran(state.path(), "idle"), None);
+    let Ok(Due::Ran(again)) = due(&nix, &options) else {
+        panic!("idle was due again")
+    };
+    assert_eq!(states(&again), [("idle".into(), State::NotStarted)]);
+    // Awake, it observes, and that holds the schedule.
+    fs::write(format!("{measure}.steps"), "say measured").unwrap();
+    let Ok(Due::Ran(awake)) = due(&nix, &options) else {
+        panic!("idle was due until it observed")
+    };
+    assert_eq!(states(&awake), [("idle".into(), State::Succeeded)]);
+    assert!(last_ran(state.path(), "idle").is_some());
+    let Ok(Due::Nothing(_)) = due(&nix, &options) else {
+        panic!("nothing was due")
+    };
+
+    // Another code of a check that declares one, or its code from a check that declares
+    // none, is a failure.
+    let broken = acts(store.path(), "broken", &["fail 3 no such display"]);
+    let undeclared = acts(store.path(), "undeclared", &["fail 75 the display sleeps"]);
+    let nix = FakeNix::new(
+        store.path(),
+        vec![
+            hourly("broken", &broken, Some(75)),
+            hourly("undeclared", &undeclared, None),
+        ],
+    );
+    let Ok(Due::Ran(failed)) = due(&nix, &options) else {
+        panic!("both were due")
+    };
+    let mut ended = states(&failed);
+    ended.sort_by(|a, b| a.0.cmp(&b.0));
+    assert_eq!(
+        ended,
+        [("broken".into(), State::Failed), ("undeclared".into(), State::Failed)]
+    );
+    assert!(!failed.only_not_now());
 }
 
 /// A quiet check runs while no other step of provable's runs its command on the machine, of

@@ -186,6 +186,13 @@ impl Report {
     pub fn all_passed(&self) -> bool {
         self.outcomes.iter().all(|o| o.record.state.is_success())
     }
+
+    /// Whether every check that did not pass said it could not observe now (`notNow`), and
+    /// one at least did: nothing failed, and something is left for the next look.
+    pub fn only_not_now(&self) -> bool {
+        let not_now = |o: &Outcome| o.record.cause.as_ref().is_some_and(|c| c.code == "not_now");
+        !self.all_passed() && self.outcomes.iter().all(|o| o.record.state.is_success() || not_now(o))
+    }
 }
 
 /// How many passes were run again, and how many of those runs failed under the pass's key.
@@ -1781,6 +1788,24 @@ fn one(
         Reason::Interrupted => {
             return finish(record, State::Failed, stopped("interrupted", "was interrupted".into()));
         }
+    }
+    // The command said it could not observe now, by the exit code it declared for that: what
+    // it was to observe is not observed, which is neither a pass nor a failure.
+    if let Some(code) = spec.not_now.filter(|code| exit_code == Some(*code)) {
+        let summary = format!(
+            "{} could not observe now (exit code {code}, its `notNow`); it is due again at the next look; see {log_relative}",
+            spec.name
+        );
+        let details = json!({
+            "exit_code": code,
+            "log_tail": tail(&log_path, 20),
+        });
+        let _ = fs::remove_dir_all(&scratch);
+        return finish(
+            record,
+            State::NotStarted,
+            cause("not_now", summary, details, vec![log_relative]),
+        );
     }
     if exit_code == Some(0) {
         // What it generated must be what is committed: the files at the same places in its
