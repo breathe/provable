@@ -1366,7 +1366,9 @@ Each switch runs `provable deploy want <name>` for each deployment (activation e
 `provableDeploy`, before `setupLaunchAgents`), with the path, the channel's commit, the
 repository, the target, the command and the log. For each deployment the module adds
 the program `provable-deploy-<name>` to the profile, which runs `provable.package` as
-`provable deploy <run|qualify|status|wait|approve|bless|confirm|revoke> <name> …` (`run` when no word is given; `provable-deploy-<name> back` is `provable deploy back` with this configuration's flake, input and channel repository, followed by the follower), and a
+`provable deploy <run|qualify|status|wait|approve|bless|confirm|revoke> <name> …` (`run` when no word is given; `provable-deploy-<name> back` is `provable deploy back` with this configuration's flake, input and channel repository, followed by the follower), with
+`/nix/var/nix/profiles/default/bin` after the `PATH` it is given (launchd's has no Nix,
+which a deployment that fetches its path calls), and a
 launchd agent of the same name, named as above, which runs `provable-deploy-<name> run
 --agent` at login and, while the deployment is pending (`pending` exists), again every
 `retryInterval` seconds. launchd starts the agent whenever `pending` exists

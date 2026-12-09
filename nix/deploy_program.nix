@@ -18,6 +18,8 @@
   follower,
 }:
 pkgs.writeShellScriptBin "provable-deploy-${name}" ''
+  # launchd starts it with a bare PATH: a deployment that fetches its path calls Nix.
+  export PATH="$PATH:/nix/var/nix/profiles/default/bin"
   case "''${1:-}" in
     run | qualify | status | wait | approve | bless | confirm | revoke) sub=$1; shift ;;
     back)

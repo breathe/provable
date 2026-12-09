@@ -11416,6 +11416,58 @@ in {{
     );
 }
 
+/// A deployment's program is started by launchd with its bare `PATH` (`/usr/bin:/bin:…`),
+/// where Nix is not: a deployment that fetches its path calls `nix-store`, so the program
+/// finds Nix where the installer puts it, as the follower, builder, taker and due programs
+/// do. Real Nix builds the real program, with a provable that says what it was given.
+#[test]
+fn real_nix_a_deployments_program_finds_nix_under_launchds_path() {
+    let nixpkgs = std::env::var("PROVABLE_TEST_NIXPKGS")
+        .expect("PROVABLE_TEST_NIXPKGS names a nixpkgs source; the development shell sets it");
+    let helpers = Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("Cargo and nextest set it when a test runs"))
+        .join("../../nix")
+        .canonicalize()
+        .unwrap();
+    let system = NixCli.system().unwrap();
+    let expression = format!(
+        r#"let
+  pkgs = import {nixpkgs} {{ system = {system:?}; }};
+  provable = pkgs.writeShellScriptBin "provable" ''echo "$PATH"'';
+in import {helpers}/deploy_program.nix {{ inherit pkgs; inherit (pkgs) lib; }} {{
+  name = "app"; package = provable; follow = {{ own = true; }}; flake = {{ }}; follower = "";
+}}"#,
+        helpers = helpers.display()
+    );
+    let built = run_in(
+        &helpers,
+        "nix",
+        &[
+            "--extra-experimental-features",
+            "nix-command flakes",
+            "build",
+            "--impure",
+            "--no-link",
+            "--print-out-paths",
+            "--expr",
+            &expression,
+        ],
+    );
+    let output = std::process::Command::new(Path::new(built.trim()).join("bin/provable-deploy-app"))
+        .arg("status")
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let path = String::from_utf8(output.stdout).unwrap();
+    assert!(
+        path.trim()
+            .split(':')
+            .any(|dir| dir == "/nix/var/nix/profiles/default/bin"),
+        "{path}"
+    );
+}
+
 /// Real Nix and real home-manager, the one provable's flake locks: a home configuration that imports
 /// the module evaluates whole, down to its activation package, with the follower in its
 /// packages and an agent that macOS shows under its own name, not as "sh".
