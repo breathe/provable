@@ -1313,7 +1313,9 @@ renders that schema and reads none of `.provable/` itself.
   deployment puts what was admitted in place, the follower's switch only wants it, and
   the deployment may wait (its command said not now) or be held. So a deployment here
   that wants a target says whether the machine runs it, from its own folder: in place,
-  waiting and why in its command's words, or still on an earlier commit. Waiting because
+  waiting and why in its command's words, or still on an earlier commit. The reason alone
+  is said apart from the output when the command reports one as such (`reason`), so a
+  reader shows it without picking it out of what the command printed. Waiting because
   the command said not now is as it should be, and is said; held or failed wants a look.
   A deployment the configuration no longer declares stops being wanted at each switch,
   and is left out as a stopped follower is.

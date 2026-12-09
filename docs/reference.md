@@ -462,7 +462,9 @@ line it wrote of what it found, `summary` under Flake attributes) where they app
 that took it (`followed_by`: switched to the channel commit that names it), the
 deployments that have put it in place (`deployed_by`), those that want it and have not
 (`waiting`: `deployment`, `outcome` of its latest attempts, `attempts`, `since` the first,
-and `why`, the summary of what its command holds for or the last line it wrote), and
+`why`, the summary of what its command holds for or the last line the first of those
+attempts wrote, and `reason`, the reason alone in words for a person when one was said as
+such: what it holds for, else its latest attempt's `reason` (`attempts.json`)), and
 those that have an earlier commit this repository admitted (`behind`). Taking is not
 running: when a deployment here wants a target from this repository, the deployments say
 whether the machine runs it, and a follower is not `behind`; when none does, the followers
@@ -822,7 +824,9 @@ The deploy command (`--command`) is called with the wanted store path as its one
 Its exit status is its answer: 0 deployed everywhere it runs (its places), 75 not yet (a place
 out of reach, an application that must not be interrupted now), anything else failed. It may
 write a JSON value describing each place to the file `PROVABLE_DEPLOY_REPORT` names; the record
-keeps it. It must be safe to run again.
+keeps it. An object there with a `reason` string says, in words for a person, why it did
+what it did (why not yet, say): `provable status` shows it for a deployment that waits. It
+must be safe to run again.
 
 A deployment may also have a verify command (`--verify`), the first slice of the design's
 Qualify: it proves a deployed path by looking at each place. It is called as the deploy
@@ -1483,7 +1487,7 @@ provable's toolchain on first use and on each update of its provable input.
 | `approvals/<run id>.json` | `approve`, `bless` | One `provable.deploy_approval.v1` record: `kind` (`approval` or `blessing`), `deployment`, `target`, `path` (an approval's wanted store path; none for a blessing), `covers` (the held id, or the scope), `issued` and `expires` (seconds since 1970), `algorithm` (`mldsa65`), `public`, and `signature`: the ML-DSA-65 signature over the line `provable-deploy-approval-v1` and then the kind, deployment, target, path (`-` for none), what it covers, and the two times, each on a line. Create-only. |
 | `confirmations/<run id>.json` | `confirm` | One `provable.deploy_confirmation.v1` record: `deployment`, `id`, `by`, `at`. Create-only. |
 | `revocations/<run id>.json` | `revoke` | One `provable.deploy_revocation.v1` record: `deployment`, `at` (seconds since 1970: every approval and blessing issued up to then is void), `by`. Create-only. |
-| `attempts.json` | `run` | The current run of identical outcomes for the wanted path (as in `status`). Replaced on each attempt. |
+| `attempts.json` | `run` | The current run of identical outcomes for the wanted path (as in `status`). Replaced on each attempt. `reason`, when the latest attempt said one as such: the string its command reported under `reason` in `PROVABLE_DEPLOY_REPORT`, else the last line provable itself said in the output (`provable: …`); its first line, at most 200 bytes. What the command printed otherwise is its own, and no reason. |
 | `deployed.json` | `run` | The path and commit the command last succeeded with, and the record that says so. |
 | `records/<run id>.json` | `run` | One `provable.deploy.v2` record each time the outcome for the wanted path changes, a hold names another id (and for each `--force`): `deployment`, `commit`, `path`, `command`, `outcome` (`deployed`, `not_yet`, `held`, `failed`), `held` (what the command said it holds: `id`, `summary`, `scope`, `within_scope`), `authorized` (what authorized the id the command was given to act on, as `by` in `status`; none when it was given none), `exit` (none for a signal or a command that could not start), `stopped` (`timed_out` when its processes were stopped), `attempts` for this path so far and `first_attempt`, `started`, `finished`, `by` (`agent` or `hand`), `forced`, `places` (what the command reported, up to 16 KiB of JSON) and `places_cut` (a report over that, or not JSON, left out), `output_tail` (its last 40 lines, split at newlines and carriage returns, each cut to 400 bytes and all to 8 KiB) and `output_cut` (something was left out). Create-only. |
 | `qualification.json` | `qualify` | What the verify command last said (as in `status`). Replaced each time it runs. |

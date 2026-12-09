@@ -230,6 +230,39 @@ pub struct Attempts {
     pub last_attempt: String,
     /// The record that began this run of outcomes, under `records/`.
     pub record: String,
+    /// The latest attempt's reason, in words for a person, when one was said as such
+    /// ([`reason`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+/// The most an attempt's `reason` holds.
+pub const REASON_BYTES: usize = 200;
+
+/// An attempt's reason, as such: the `reason` its command reported (a string member of what
+/// it wrote to `PROVABLE_DEPLOY_REPORT`), else the last line provable itself said in its
+/// output (`provable: …`); its first line, cut to [`REASON_BYTES`]. What the command
+/// printed is its own, and no reason.
+pub fn reason(places: Option<&serde_json::Value>, output_tail: &[String]) -> Option<String> {
+    let reported = places.and_then(|places| places["reason"].as_str()).map(str::to_owned);
+    let said = || {
+        output_tail
+            .iter()
+            .rev()
+            .filter_map(|line| line.trim().strip_prefix("provable: "))
+            .find(|line| !line.is_empty())
+            .map(str::to_owned)
+    };
+    let reason = reported.or_else(said)?;
+    let mut line = reason.lines().next().unwrap_or_default().trim().to_owned();
+    if line.len() > REASON_BYTES {
+        let mut end = REASON_BYTES;
+        while !line.is_char_boundary(end) {
+            end -= 1;
+        }
+        line.truncate(end);
+    }
+    (!line.is_empty()).then_some(line)
 }
 
 /// The path the command last succeeded with.
@@ -603,6 +636,7 @@ pub fn run_fetching(root: &Path, name: &str, options: &RunOptions, fetch: Fetch)
     let held_id = held.as_ref().map(|hold| hold.id.clone());
     let repeat =
         same_path.is_some_and(|p| p.outcome == outcome && p.exit == exit && p.held == held_id) && !options.force;
+    let said_reason = reason(places.as_ref(), &output_tail);
     let record = if repeat {
         None
     } else {
@@ -651,6 +685,7 @@ pub fn run_fetching(root: &Path, name: &str, options: &RunOptions, fetch: Fetch)
             first_attempt,
             last_attempt: timestamp(started),
             record: began.clone(),
+            reason: said_reason,
         },
     )?;
     match &held {

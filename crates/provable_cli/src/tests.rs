@@ -19273,6 +19273,20 @@ fn status_says_a_target_runs_once_its_deployment_has_put_it_in_place() {
         "{:?}",
         crate::status::said(&seen)
     );
+    // What a command prints is its own, and no reason; one it reports as its reason is, its
+    // first line, from the latest attempt (`why` stays the first attempt's last line).
+    assert_eq!(target.waiting[0].reason, None);
+    deployment(
+        "app",
+        &newer,
+        "echo 'checking 3 windows'\nprintf '{\"reason\": \"the app is keeping the machine awake\\\\nuntil 23:00\"}' > \"$PROVABLE_DEPLOY_REPORT\"\nexit 75",
+    );
+    let (_, target) = look(millis(now));
+    assert_eq!(
+        (target.waiting[0].why.as_deref(), target.waiting[0].reason.as_deref()),
+        (Some("app is busy"), Some("the app is keeping the machine awake"))
+    );
+    assert_eq!(target.waiting[0].attempts, 2);
     // Its command succeeds: in place.
     deployment("app", &newer, "exit 0");
     let (_, target) = look(millis(now));

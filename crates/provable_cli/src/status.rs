@@ -127,6 +127,10 @@ pub struct Waiting {
     /// What the command said: the summary of what it holds for, or its output's last line.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub why: Option<String>,
+    /// The reason alone, in words for a person, when one was said as such: what it holds
+    /// for, the `reason` its command reported, or what provable itself said.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
 }
 
 /// A deployment on this machine, as its folder says.
@@ -655,10 +659,13 @@ fn deployments(root: &Path) -> Vec<Deploying> {
             let attempts: Option<Attempts> = read_json::<Attempts>(&dir.join("attempts.json"))
                 .ok()?
                 .filter(|a| a.path == wanted.path);
-            let why = match (&held, &attempts) {
-                (Some(held), _) => Some(held.hold.summary.clone()),
-                (None, Some(attempts)) => last_line(&dir.join("records").join(&attempts.record)),
-                (None, None) => None,
+            let (why, reason) = match (&held, &attempts) {
+                (Some(held), _) => (Some(held.hold.summary.clone()), Some(held.hold.summary.clone())),
+                (None, Some(attempts)) => (
+                    last_line(&dir.join("records").join(&attempts.record)),
+                    attempts.reason.clone(),
+                ),
+                (None, None) => (None, None),
             };
             let in_place = !pending && held.is_none() && deployed.is_some_and(|d| d.path == wanted.path);
             let wanted_at = fs::metadata(dir.join("deployment.json"))
@@ -685,6 +692,7 @@ fn deployments(root: &Path) -> Vec<Deploying> {
                     attempts: attempts.as_ref().map_or(0, |a| a.attempts),
                     since: attempts.map(|a| a.first_attempt),
                     why,
+                    reason,
                 },
                 name: wanted.name,
             })
