@@ -28,6 +28,7 @@ let
     "borrows"
     "timeout"
     "on"
+    "quiet"
   ];
   list = lib.concatStringsSep ", ";
 in

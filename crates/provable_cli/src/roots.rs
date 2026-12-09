@@ -388,6 +388,118 @@ pub fn run_lock(cache: &Path, flake: &Path, run: &str) -> io::Result<(fs::File, 
     Ok((lock, waited))
 }
 
+/// The machine held while a step's command runs: shared by every step, so that a quiet one
+/// can hold it alone (`quiet`). Held until dropped; its note goes with it.
+#[derive(Debug)]
+pub struct Machine {
+    pub quiet: bool,
+    /// How long the step waited for it, when it did.
+    pub waited: Option<f64>,
+    /// The steps it waited for, as each wrote itself: its run, check and checkout.
+    pub waited_for: Vec<String>,
+    _lock: fs::File,
+    /// A quiet step holds the gate too, so that no step starts while it waits or runs.
+    _gate: Option<fs::File>,
+    note: PathBuf,
+}
+
+impl Drop for Machine {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.note);
+    }
+}
+
+/// Hold the machine (`<cache>/machine/machine`) for a step: shared, or alone when `quiet`.
+///
+/// A step that holds it shared runs beside any other; a quiet one waits until none holds it,
+/// and then none starts until it ends. The gate (`<cache>/machine/gate`) comes first: a
+/// shared step passes through it, and a quiet one holds it while it waits, so that steps
+/// starting one after another cannot keep a quiet one waiting for ever. Each holder writes a
+/// note of itself (`<cache>/machine/held/`), removed when it lets go, so that a quiet step
+/// can say what it waited for. Only provable's steps take it: what else runs on the machine, it does not
+/// hold back.
+pub fn machine(
+    cache: &Path,
+    quiet: bool,
+    holder: &str,
+    interrupted: Option<&std::sync::atomic::AtomicBool>,
+) -> Result<Machine, ExclusiveError> {
+    static NOTES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let io = |error| ExclusiveError::Io("machine".into(), error);
+    let folder = cache.join("machine");
+    let notes = folder.join("held");
+    fs::create_dir_all(&notes).map_err(io)?;
+    let open = |name: &str| {
+        fs::File::options()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(folder.join(name))
+    };
+    // Not `lock`: a folder of the cache with a file of that name is a slot (`cache::held`).
+    let (gate, lock) = (open("gate").map_err(io)?, open("machine").map_err(io)?);
+    let started = std::time::Instant::now();
+    let mut waited_for: Option<Vec<String>> = None;
+    let mut wait = |what: &str| -> Result<(), ExclusiveError> {
+        if waited_for.is_none() {
+            let mut holders: Vec<String> = fs::read_dir(&notes)
+                .map(|entries| {
+                    entries
+                        .filter_map(|entry| fs::read_to_string(entry.ok()?.path()).ok())
+                        .map(|text| text.trim().to_owned())
+                        .filter(|text| !text.is_empty())
+                        .collect()
+                })
+                .unwrap_or_default();
+            holders.sort();
+            eprintln!("provable: waiting for {what}, held by {}", holders.join("; "));
+            waited_for = Some(holders);
+        }
+        if interrupted.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::SeqCst)) {
+            return Err(ExclusiveError::Interrupted("machine".into()));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        Ok(())
+    };
+    // Through the gate: held, by a quiet step, for as long as it waits and runs.
+    loop {
+        match gate.try_lock() {
+            Ok(()) => break,
+            Err(fs::TryLockError::Error(error)) => return Err(io(error)),
+            Err(fs::TryLockError::WouldBlock) => wait("a quiet check")?,
+        }
+    }
+    loop {
+        let taken = if quiet { lock.try_lock() } else { lock.try_lock_shared() };
+        match taken {
+            Ok(()) => break,
+            Err(fs::TryLockError::Error(error)) => return Err(io(error)),
+            Err(fs::TryLockError::WouldBlock) => wait(if quiet { "a quiet machine" } else { "a quiet check" })?,
+        }
+    }
+    let gate = if quiet {
+        Some(gate)
+    } else {
+        let _ = gate.unlock();
+        None
+    };
+    let note = notes.join(format!(
+        "{}-{}",
+        std::process::id(),
+        NOTES.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+    ));
+    fs::write(&note, format!("{holder}\n")).map_err(io)?;
+    Ok(Machine {
+        quiet,
+        waited: waited_for.is_some().then(|| started.elapsed().as_secs_f64()),
+        waited_for: waited_for.unwrap_or_default(),
+        _lock: lock,
+        _gate: gate,
+        note,
+    })
+}
+
 /// A machine-wide lock a check holds while its command runs.
 #[derive(Debug)]
 pub struct Exclusive {

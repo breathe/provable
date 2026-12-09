@@ -79,6 +79,11 @@ pub struct Spec {
     /// run. Not part of its key: it says when the check runs, not what it reads.
     #[serde(default)]
     pub on: On,
+    /// Whether the check runs on a quiet machine: no other step of provable's, of any run or
+    /// repository on this machine, runs its command while this one's does (`quiet`). Not
+    /// part of its key: it says what runs beside it, not what it reads.
+    #[serde(default)]
+    pub quiet: bool,
 }
 
 /// What starts a check of itself.
@@ -808,6 +813,7 @@ checks: builtins.attrValues (builtins.mapAttrs (name: check:
     exclusive = check.exclusive or [ ];
     borrows = check.borrows or { };
     on = check.on or { };
+    quiet = check.quiet or false;
   }) checks)
 "#;
 

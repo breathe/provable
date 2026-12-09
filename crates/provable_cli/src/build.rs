@@ -153,7 +153,7 @@ pub fn build(nix: &dyn Nix, options: &BuildOptions) -> Result<BuildReport, Strin
             let _ = crate::events::say(&run_dir, &entry.name, event);
         };
         said(json!({ "kind": "step", "check": entry.name, "phase": "started" }));
-        let record = one(nix, &cache, &links, &run_dir, position, entry);
+        let record = one(nix, &cache, &links, &run_dir, position, entry, options.roots.as_deref());
         // The step's end, among its events before its record, as a check's.
         said(json!({
             "kind": "step",
@@ -241,7 +241,18 @@ pub fn write_lock(
     }
 }
 
-fn one(nix: &dyn Nix, cache: &BinaryCache, links: &Path, run_dir: &Path, position: u32, entry: &Entry) -> StepRecord {
+/// `machine` is the cache folder whose machine lock a build holds shared while Nix builds,
+/// so that a quiet check elsewhere does not run beside it; none where no cache folder is
+/// given.
+fn one(
+    nix: &dyn Nix,
+    cache: &BinaryCache,
+    links: &Path,
+    run_dir: &Path,
+    position: u32,
+    entry: &Entry,
+    machine: Option<&Path>,
+) -> StepRecord {
     let run = run_dir.file_name().and_then(|run| run.to_str()).unwrap_or_default();
     // What became of each part, among the step's events as it happens.
     let part = |phase: &str, more: serde_json::Value| {
@@ -392,9 +403,30 @@ fn one(nix: &dyn Nix, cache: &BinaryCache, links: &Path, run_dir: &Path, positio
         signal: None,
         logs: vec![log_path.display().to_string()],
     };
+    // The machine, held shared while Nix builds: a quiet check waits for the build, and a
+    // build waits for a quiet check.
+    let held = machine.map(|root| {
+        let holder = format!("run {run}, build {name}");
+        crate::roots::machine(root, false, &holder, None)
+    });
+    match &held {
+        Some(Ok(machine)) if machine.waited.is_some() => {
+            record.output.insert(
+                "machine".into(),
+                json!({ "quiet": false, "waited_seconds": machine.waited, "waited_for": machine.waited_for }),
+            );
+        }
+        Some(Err(crate::roots::ExclusiveError::Io(_, error))) => {
+            record
+                .output
+                .insert("machine".into(), json!({ "unheld": error.to_string() }));
+        }
+        _ => {}
+    }
     let watching = crate::check::Quiet::watch(&log_path);
     let began = Instant::now();
     let built = nix.build(&installables, &links.join(name), &mut building);
+    drop(held);
     // The longest Nix went without adding to the log: what a later build's silence is
     // compared with by a sample that waits.
     record.output.insert("quiet_seconds".into(), watching.longest().into());

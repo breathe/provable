@@ -505,6 +505,7 @@ fn spec(name: &str, program: &str, inputs: &Path) -> Spec {
         exclusive: vec![],
         borrows: Default::default(),
         on: Default::default(),
+        quiet: false,
     }
 }
 
@@ -699,6 +700,7 @@ fn a_check_outside_the_store_fails_unkeyed_and_an_unknown_name_is_refused() {
                 exclusive: vec![],
                 borrows: Default::default(),
                 on: Default::default(),
+                quiet: false,
             },
             Spec {
                 name: "unit".into(),
@@ -721,6 +723,7 @@ fn a_check_outside_the_store_fails_unkeyed_and_an_unknown_name_is_refused() {
                 exclusive: vec![],
                 borrows: Default::default(),
                 on: Default::default(),
+                quiet: false,
             },
         ],
     );
@@ -1008,6 +1011,7 @@ fn a_check_runs_in_its_shell_and_a_shell_hook_is_refused() {
         exclusive: vec![],
         borrows: Default::default(),
         on: Default::default(),
+        quiet: false,
     };
     let nix = FakeNix::new(store.path(), vec![checked("greets", "tool", shell("1"))]);
     nix.dev_envs
@@ -1152,6 +1156,7 @@ fn shell_env_exports_the_shell_and_run_reproduces_a_check() {
             exclusive: vec![],
             borrows: Default::default(),
             on: Default::default(),
+            quiet: false,
         }],
     );
     nix.dev_envs.borrow_mut().insert(
@@ -1850,7 +1855,7 @@ fn the_reference_names_every_option_variable_and_attribute() {
     .into_iter()
     .map(|w| w.trim_start_matches("check.").to_owned())
     .collect();
-    assert_eq!(attributes.len(), 18, "{attributes:?}");
+    assert_eq!(attributes.len(), 19, "{attributes:?}");
     // provable.lib.check accepts exactly those.
     let lib = include_str!("../../../nix/lib.nix");
     let known = &lib[lib.find("known = [").unwrap()..];
@@ -18091,4 +18096,85 @@ fn a_check_that_runs_of_itself_runs_when_due_and_not_with_every_check() {
     .unwrap();
     assert_eq!(states(&failed), [("collect".into(), State::Failed)]);
     assert_eq!(last_ran(state.path(), "collect"), Some(passed));
+}
+
+/// A quiet check runs while no other step of provable's runs its command on the machine, of
+/// any run that shares the cache folder: it waits for the steps running and says which, and
+/// a step that starts while it runs waits for it. Nothing of the two overlaps.
+#[test]
+fn a_quiet_check_runs_alone_on_the_machine_and_says_what_it_waited_for() {
+    let store = tempfile::tempdir().unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    let src = store.path().join("src");
+    fs::create_dir(&src).unwrap();
+    fs::write(src.join("a.txt"), "one").unwrap();
+    let sleeps = acts(store.path(), "sleeps", &["sleep 1"]);
+    let quiet = FakeNix::new(
+        store.path(),
+        vec![Spec {
+            quiet: true,
+            always: true,
+            ..spec("measure", &sleeps, &src)
+        }],
+    );
+    let busy = FakeNix::new(
+        store.path(),
+        vec![Spec {
+            always: true,
+            ..spec("heavy", &sleeps, &src)
+        }],
+    );
+    let options = |state: &Path| Options {
+        flake: PathBuf::from("."),
+        state: state.into(),
+        only: vec![],
+        cache: CacheConfig {
+            root: cache.path().into(),
+            ..no_cache()
+        },
+        interrupted: Default::default(),
+        recheck: false,
+        jobs: 4,
+    };
+    let window = |report: &crate::check::Report| {
+        let process = &report.outcomes[0].record.processes[0];
+        (
+            crate::sample::millis(&process.started).unwrap(),
+            crate::sample::millis(process.ended.as_deref().unwrap()).unwrap(),
+        )
+    };
+    let (one, two) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+
+    // The heavy step runs first; the quiet one, started while it runs, waits for it.
+    let (heavy, measured) = std::thread::scope(|scope| {
+        let heavy = scope.spawn(|| check(&busy, &options(one.path())).unwrap());
+        std::thread::sleep(std::time::Duration::from_millis(400));
+        let measured = scope.spawn(|| check(&quiet, &options(two.path())).unwrap());
+        (heavy.join().unwrap(), measured.join().unwrap())
+    });
+    let ((h0, h1), (m0, m1)) = (window(&heavy), window(&measured));
+    assert!(h1 <= m0 || m1 <= h0, "heavy {h0}..{h1}, measure {m0}..{m1}");
+    let machine = &measured.outcomes[0].record.output["machine"];
+    assert_eq!(machine["quiet"], true, "{machine}");
+    assert!(machine["waited_seconds"].as_f64().unwrap() > 0.3, "{machine}");
+    assert!(
+        machine["waited_for"][0].as_str().unwrap().contains("check heavy"),
+        "{machine}"
+    );
+    assert!(!heavy.outcomes[0].record.output.contains_key("machine"));
+
+    // The quiet one runs first; the heavy one, started while it runs, waits for it.
+    let (measured, heavy) = std::thread::scope(|scope| {
+        let measured = scope.spawn(|| check(&quiet, &options(two.path())).unwrap());
+        std::thread::sleep(std::time::Duration::from_millis(400));
+        let heavy = scope.spawn(|| check(&busy, &options(one.path())).unwrap());
+        (measured.join().unwrap(), heavy.join().unwrap())
+    });
+    let ((h0, h1), (m0, m1)) = (window(&heavy), window(&measured));
+    assert!(h1 <= m0 || m1 <= h0, "heavy {h0}..{h1}, measure {m0}..{m1}");
+    let machine = &heavy.outcomes[0].record.output["machine"];
+    assert_eq!(machine["quiet"], false, "{machine}");
+    assert!(machine["waited_seconds"].as_f64().unwrap() > 0.3, "{machine}");
+    // And the notes go with their holders.
+    assert_eq!(fs::read_dir(cache.path().join("machine/held")).unwrap().count(), 0);
 }

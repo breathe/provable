@@ -739,6 +739,28 @@ Exit status of `provable check`: 0 when every check `Succeeded` or was `Reused`,
 otherwise, 2 when the checks could not be evaluated. `provable run` exits with the
 command's status.
 
+### A quiet machine (built)
+
+A measurement is spoilt by work beside it: a check that measures what a program costs at
+rest cannot run beside a build. An `exclusive` name keeps out only the checks that name it,
+so every heavy check in every repository would have to name it too. A check declared
+`quiet` instead runs while no other step of provable's runs its command on the machine:
+
+- **A shared lock and a quiet one.** Every step whose command runs holds the machine's lock
+  shared, and so does a build step while Nix builds; a quiet check waits until none does
+  and holds it alone. A gate in front of it,
+  which a waiting quiet check holds, keeps steps that keep starting from holding it off for
+  ever. In its own run a quiet check runs with no other step beside it (the scheduler's
+  `alone`).
+- **Observed as held.** A quiet check records that it held the machine alone, how long it
+  waited and for which steps (`output.machine`), from a note each holder leaves while it
+  holds the lock, so whether a measurement ran beside anything of provable's is evidence
+  and not assumed.
+- **What it does not hold back.** Only provable's steps take the lock: another program, the
+  system's own work, a build someone starts by hand still run. That is the world's, and
+  where a measurement needs to know of it, the process observer or the measurement itself
+  is the evidence. Not built: a quiet check saying the machine's load before and after.
+
 ### Host checks and committed generated content
 
 Some builds cannot take their tools from Nix: an app built with a vendor's toolchain, signed
