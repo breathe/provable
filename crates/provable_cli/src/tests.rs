@@ -106,6 +106,9 @@ struct FakeNix {
     /// the next of `registers` is registered first. None: the store cannot be read.
     registrations: Shared<Option<Vec<crate::nix::Registered>>>,
     registers: Shared<std::collections::VecDeque<Vec<crate::nix::Registered>>>,
+    /// The paths a collection takes from the store, each time it is read, after what it
+    /// registers.
+    collects: Shared<std::collections::VecDeque<Vec<String>>>,
 }
 
 impl FakeNix {
@@ -141,6 +144,7 @@ impl FakeNix {
             deleted: Default::default(),
             registrations: Shared::new(Some(vec![])),
             registers: Default::default(),
+            collects: Default::default(),
         }
     }
 }
@@ -154,11 +158,18 @@ impl Nix for FakeNix {
         if let Some(next) = self.registers.borrow_mut().pop_front() {
             registrations.extend(next);
         }
+        if let Some(gone) = self.collects.borrow_mut().pop_front() {
+            registrations.retain(|path| !gone.contains(&path.path));
+        }
         Ok(crate::nix::Registrations {
-            newest: registrations.last().map_or(0, |path| path.id),
+            newest: registrations.iter().map(|path| path.id).max().unwrap_or(0),
             after: match after {
                 Some(after) => registrations.iter().filter(|path| path.id > after).cloned().collect(),
                 None => vec![],
+            },
+            held: crate::nix::Held {
+                paths: registrations.len() as u64,
+                bytes: registrations.iter().map(|path| path.nar_size).sum(),
             },
         })
     }
@@ -5965,7 +5976,8 @@ fn a_step_says_what_the_store_gained_while_it_ran() {
     assert_eq!(
         said["realise"],
         serde_json::json!({"paths": 1, "bytes": 100, "from": {"built_here": {"paths": 1, "bytes": 100}},
-            "largest": [{"path": registered(2, 0, true, &[]).path, "bytes": 100, "from": "built_here"}]})
+            "largest": [{"path": registered(2, 0, true, &[]).path, "bytes": 100, "from": "built_here"}],
+            "removed": {"paths": 0, "bytes": 0}, "held": {"paths": 2, "bytes": 109}})
     );
     // A path is said to come from the first key that signed it.
     assert_eq!(
@@ -6002,6 +6014,32 @@ fn a_step_says_what_the_store_gained_while_it_ran() {
         unread.outcomes[0].record.output["store"],
         serde_json::json!({"unread": "the store's database could not be read"})
     );
+
+    // A collection: the command took two paths from the store, which the phase says as
+    // removed, by how many and their bytes, beside what the store holds after.
+    let (kept, gone_a, gone_b) = (
+        registered(10, 1000, true, &[]),
+        registered(11, 1000, true, &[]),
+        registered(12, 500, true, &[]),
+    );
+    *nix.registrations.borrow_mut() = Some(vec![kept, gone_a.clone(), gone_b.clone()]);
+    nix.collects
+        .borrow_mut()
+        .extend([vec![], vec![], vec![], vec![gone_a.path, gone_b.path]]);
+    let collector = acts(store.path(), "collector", &["say collected"]);
+    *nix.specs.borrow_mut() = vec![Spec {
+        realise: vec![],
+        ..spec("unit", &collector, &src)
+    }];
+    let collected = check(&nix, &options).unwrap();
+    let said = &collected.outcomes[0].record.output["store"];
+    assert_eq!(
+        said["command"]["removed"],
+        serde_json::json!({"paths": 2, "bytes": 1500}),
+        "{said}"
+    );
+    assert_eq!(said["command"]["held"], serde_json::json!({"paths": 1, "bytes": 1000}));
+    assert_eq!(said["prepare"]["removed"], serde_json::json!({"paths": 0, "bytes": 0}));
 }
 
 /// The store's database is read as Nix lays it out: rows numbered in the order they are

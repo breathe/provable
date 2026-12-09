@@ -32,8 +32,11 @@ pub struct Split {
     pub command: f64,
     pub provable: f64,
     /// The rest of the time to signal: between steps, and around them, where no phase was
-    /// timed.
+    /// timed. Never below zero.
     pub unaccounted: f64,
+    /// How much more the parts add up to than the time to signal: what steps did beside each
+    /// other, which a run of one step at a time would have waited for.
+    pub overlapped: f64,
 }
 
 /// Which runs a run is counted with.
@@ -194,7 +197,11 @@ fn run_signal(folder: &Path, run: &str) -> Option<RunSignal> {
         }
     }
     if let Some(seconds) = seconds {
-        split.unaccounted = seconds - split.evaluation - split.waited - split.command - split.provable;
+        let rest = seconds - split.evaluation - split.waited - split.command - split.provable;
+        // Steps that ran at once each count their own time, so the parts can add up to more
+        // than the run took: that is the time saved, not time unaccounted for.
+        split.unaccounted = rest.max(0.0);
+        split.overlapped = (-rest).max(0.0);
     }
     Some(RunSignal {
         run: run.to_owned(),
@@ -328,6 +335,7 @@ fn of(signals: &[&RunSignal]) -> Value {
         split.command += signal.split.command;
         split.provable += signal.split.provable;
         split.unaccounted += signal.split.unaccounted;
+        split.overlapped += signal.split.overlapped;
         for (step, took) in &signal.commands {
             *commands.entry(step.clone()).or_insert(0.0) += took;
         }
@@ -350,6 +358,7 @@ fn of(signals: &[&RunSignal]) -> Value {
                 "command": rounded(split.command),
                 "provable": rounded(split.provable),
                 "unaccounted": rounded(split.unaccounted),
+                "overlapped": rounded(split.overlapped),
             },
             "commands": named(commands),
             "phases": named(phases),
@@ -415,8 +424,16 @@ pub fn said(report: &Value) -> String {
                 .collect::<Vec<_>>()
                 .join(", ")
         };
+        // The parts are work: with steps at once they add up to more than the runs took, by
+        // what was done side by side.
+        let overlapped = part("overlapped");
+        let beside = if overlapped > 0.0 {
+            format!("; {overlapped:.0}s of it ran beside other steps")
+        } else {
+            String::new()
+        };
         lines.push(format!(
-            "  of the runs that ran ({whole:.0}s): commands {:.0}% ({}); provable {:.0}% ({}); evaluation {:.0}%; waiting {:.0}%; unaccounted {:.0}%",
+            "  of the work in the runs that ran ({whole:.0}s): commands {:.0}% ({}); provable {:.0}% ({}); evaluation {:.0}%; waiting {:.0}%; unaccounted {:.0}%{beside}",
             share(part("command")),
             listed("commands"),
             share(part("provable")),
@@ -578,7 +595,8 @@ mod tests {
                 waited: 1.5,
                 command: 6.0,
                 provable: 1.0,
-                unaccounted: 1.0
+                unaccounted: 1.0,
+                overlapped: 0.0,
             }
         );
         let report = json(s, &signals);
@@ -689,6 +707,45 @@ mod tests {
         assert_eq!(build["ran"]["split"]["unaccounted"], json!(29.5));
         // The newest two only.
         assert_eq!(runs(s, 2).expect("read").len(), 2);
+    }
+
+    /// Steps that ran at once each count their own time, so their parts add up to more than
+    /// the run took: the difference is what ran side by side, and nothing is unaccounted.
+    #[test]
+    fn steps_at_once_are_said_as_overlapped_and_never_as_negative_time() {
+        let state = tempfile::tempdir().expect("a folder");
+        let s = state.path();
+        begin(s, "r1", "check", "2026-12-08T10:00:00.000Z");
+        step(
+            s,
+            "r1",
+            1,
+            "tests",
+            State::Succeeded,
+            Some("2026-12-08T10:00:10.000Z"),
+            &[("command", 8.0)],
+        );
+        step(
+            s,
+            "r1",
+            2,
+            "hook",
+            State::Succeeded,
+            Some("2026-12-08T10:00:10.000Z"),
+            &[("command", 8.5)],
+        );
+        let signals = runs(s, RUNS).expect("read");
+        let [signal] = signals.as_slice() else {
+            panic!("one run: {signals:?}")
+        };
+        assert_eq!(signal.split.unaccounted, 0.0);
+        assert_eq!(signal.split.overlapped, 7.0);
+        let report = json(s, &signals);
+        assert!(
+            said(&report).contains("7s of it ran beside other steps"),
+            "{}",
+            said(&report)
+        );
     }
 
     #[test]

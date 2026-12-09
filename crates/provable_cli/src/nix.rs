@@ -600,6 +600,16 @@ pub struct Registered {
 pub struct Registrations {
     pub newest: u64,
     pub after: Vec<Registered>,
+    /// How many paths the store holds, and their bytes, as of the same read: what a phase
+    /// removed is what the store held before, and gained, and does not hold after.
+    pub held: Held,
+}
+
+/// How many paths a store holds and their bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct Held {
+    pub paths: u64,
+    pub bytes: u64,
 }
 
 /// The version of Nix's store database whose layout [`registered_in`] reads: the number
@@ -634,6 +644,18 @@ pub fn registered_in(state: &Path, after: Option<u64>) -> Result<Registrations, 
         .query_row("SELECT max(id) FROM ValidPaths", [], |row| row.get(0))
         .map_err(failed)?;
     let newest = newest.unwrap_or(0) as u64;
+    let held = read
+        .query_row(
+            "SELECT count(*), coalesce(sum(narSize), 0) FROM ValidPaths",
+            [],
+            |row| {
+                Ok(Held {
+                    paths: row.get::<_, i64>(0)? as u64,
+                    bytes: row.get::<_, i64>(1)? as u64,
+                })
+            },
+        )
+        .map_err(failed)?;
     let mut found = vec![];
     if let Some(after) = after {
         let mut rows = read
@@ -659,7 +681,11 @@ pub fn registered_in(state: &Path, after: Option<u64>) -> Result<Registrations, 
             found.push(registered.map_err(failed)?);
         }
     }
-    Ok(Registrations { newest, after: found })
+    Ok(Registrations {
+        newest,
+        after: found,
+        held,
+    })
 }
 
 /// What a phase added to the store, as a step record says it (`output.store`).

@@ -922,6 +922,10 @@ observed, and recorded beside the prediction, as evidence of what the world did:
   asking Nix for the whole store took over eight.
 - **Where it came from is checkable.** A fetched path carries the signature of the cache
   that served it, and that key's name is what the record says; one built here says so.
+- **What it lost, too.** The same read counts what the store holds, so a phase says what
+  it removed: what was held before, and gained, and is not held after, by count and bytes.
+  Which paths, the database no longer says. A garbage collection run as a check (`on.every`)
+  is then evidence of what it took.
 - **What it does not say.** Who asked. Anything else on the machine that added to the
   store during the phase is counted too, so it is an upper bound on what the step cost,
   and exact when nothing else ran. It is read without writing, from a layout Nix does not

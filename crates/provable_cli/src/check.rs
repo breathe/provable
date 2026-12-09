@@ -106,29 +106,38 @@ pub struct Phase {
 /// store had kept is not among them, so after a garbage collection the same step shows
 /// what that cost it.
 pub struct StoreWatch {
-    /// The newest registration read, or why the store could not be read.
-    last: Result<u64, String>,
+    /// The newest registration read and what the store held then, or why the store could
+    /// not be read.
+    last: Result<(u64, crate::nix::Held), String>,
     said: serde_json::Map<String, serde_json::Value>,
 }
 
 impl StoreWatch {
     pub fn start(nix: &dyn Nix) -> StoreWatch {
         StoreWatch {
-            last: nix.registered(None).map(|read| read.newest),
+            last: nix.registered(None).map(|read| (read.newest, read.held)),
             said: Default::default(),
         }
     }
 
-    /// What the store gained since the last mark, as `phase`, written to `record` at once,
-    /// so that a step that ends early says what it got to.
+    /// What the store gained and lost since the last mark, as `phase`, written to `record`
+    /// at once, so that a step that ends early says what it got to.
     pub fn mark(&mut self, nix: &dyn Nix, phase: &str, record: &mut StepRecord) {
-        if let Ok(after) = self.last {
+        if let Ok((after, before)) = self.last {
             match nix.registered(Some(after)) {
                 Ok(read) => {
                     let added = crate::nix::Added::of(&read.after);
-                    self.said
-                        .insert(phase.into(), serde_json::to_value(added).expect("JSON"));
-                    self.last = Ok(read.newest);
+                    // What it held, and gained, and holds no more: removed. Which paths
+                    // they were is not read, only how many and their bytes.
+                    let removed = crate::nix::Held {
+                        paths: (before.paths + added.paths as u64).saturating_sub(read.held.paths),
+                        bytes: (before.bytes + added.bytes).saturating_sub(read.held.bytes),
+                    };
+                    let mut said = serde_json::to_value(added).expect("JSON");
+                    said["removed"] = serde_json::to_value(removed).expect("JSON");
+                    said["held"] = serde_json::to_value(read.held).expect("JSON");
+                    self.said.insert(phase.into(), said);
+                    self.last = Ok((read.newest, read.held));
                 }
                 Err(why) => self.last = Err(why),
             }
