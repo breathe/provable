@@ -49,8 +49,63 @@
           ./nix/event_tools/Cargo.toml
         ];
       };
-      # Every Nix file of the repository, for the check that holds them to the formatter.
-      nixFiles = lib.fileset.fileFilter (file: file.hasExt "nix") ./.;
+      # The files of the repository that have a formatter other than rustfmt, for the check
+      # that holds them to it, and the shell files among them, for the one that lints them.
+      formatted = lib.fileset.fileFilter (
+        file: file.hasExt "nix" || file.hasExt "toml" || file.hasExt "sh"
+      ) ./.;
+      shellFiles = lib.fileset.fileFilter (file: file.hasExt "sh") ./.;
+      # The flake's formatter: nixfmt for Nix, taplo for TOML, shfmt for shell, each as its
+      # own program would be run. `nix fmt` writes the files it is given, or every such file
+      # Git tracks; with `--check` first it changes nothing and fails on a file that is not
+      # as it would write it, which is the check `formats`.
+      format =
+        pkgs:
+        pkgs.writeShellApplication {
+          name = "provable-format";
+          runtimeInputs = [
+            pkgs.nixfmt
+            pkgs.taplo
+            pkgs.shfmt
+            pkgs.gitMinimal
+          ];
+          text = ''
+            check=
+            if [ "''${1:-}" = --check ]; then
+              check=1
+              shift
+            fi
+            if [ $# -eq 0 ]; then
+              mapfile -t files < <(git ls-files -- '*.nix' '*.toml' '*.sh')
+            else
+              files=("$@")
+            fi
+            nix=()
+            toml=()
+            shell=()
+            for file in "''${files[@]}"; do
+              case $file in
+                *.nix) nix+=("$file") ;;
+                *.toml) toml+=("$file") ;;
+                *.sh) shell+=("$file") ;;
+              esac
+            done
+            status=0
+            # Two spaces, a `case`'s patterns indented, a space after a redirection, and a
+            # line that continues beginning with its operator.
+            shfmt=(shfmt -i 2 -ci -sr -bn)
+            if [ -n "$check" ]; then
+              [ ''${#nix[@]} -eq 0 ] || nixfmt --check "''${nix[@]}" || status=1
+              [ ''${#toml[@]} -eq 0 ] || taplo fmt --check "''${toml[@]}" || status=1
+              [ ''${#shell[@]} -eq 0 ] || "''${shfmt[@]}" -d "''${shell[@]}" || status=1
+            else
+              [ ''${#nix[@]} -eq 0 ] || nixfmt "''${nix[@]}" || status=1
+              [ ''${#toml[@]} -eq 0 ] || taplo fmt "''${toml[@]}" || status=1
+              [ ''${#shell[@]} -eq 0 ] || "''${shfmt[@]}" -w "''${shell[@]}" || status=1
+            fi
+            exit "$status"
+          '';
+        };
       # What the tests read when they run: the Nix helpers and the templates. A change here
       # runs every test binary again; a change to a crate runs the binaries built from it.
       data = lib.fileset.toSource {
@@ -149,18 +204,31 @@
               "prove.sh"
             ];
           };
-          # Every Nix file is as the flake's formatter (`nix fmt`) writes it: with `fmt`,
-          # which holds the Rust to rustfmt, nothing committed is formatted another way.
-          nix-fmt = {
+          # Every Nix, TOML and shell file is as the flake's formatter (`nix fmt`) writes it:
+          # with `fmt`, which holds the Rust to rustfmt, nothing committed that has a
+          # formatter is formatted another way.
+          formats = {
             inputs = lib.fileset.toSource {
               root = ./.;
-              fileset = nixFiles;
+              fileset = formatted;
             };
             command = [
-              "${pkgs.nixfmt}/bin/nixfmt"
+              "${format pkgs}/bin/provable-format"
               "--check"
             ]
-            ++ map (file: lib.path.removePrefix ./. file) (lib.fileset.toList nixFiles);
+            ++ map (file: lib.path.removePrefix ./. file) (lib.fileset.toList formatted);
+          };
+          # And every shell file passes ShellCheck. A script written inside a Nix file is
+          # checked when it is built, where it is made with `writeShellApplication`.
+          shell-lint = {
+            inputs = lib.fileset.toSource {
+              root = ./.;
+              fileset = shellFiles;
+            };
+            command = [
+              "${pkgs.shellcheck}/bin/shellcheck"
+            ]
+            ++ map (file: lib.path.removePrefix ./. file) (lib.fileset.toList shellFiles);
           };
         }
       );
@@ -225,7 +293,8 @@
           "tests"
           "tests-real-nix"
           "proofs"
-          "nix-fmt"
+          "formats"
+          "shell-lint"
         ];
         # And on Linux, where a machine of that system runs them when the gate asks and
         # shares its passes: a change is run on each kind of machine before any follows it.
@@ -236,7 +305,8 @@
           "tests"
           "tests-real-nix"
           "proofs"
-          "nix-fmt"
+          "formats"
+          "shell-lint"
         ];
         builds.aarch64-darwin = [
           "provable"
@@ -433,6 +503,6 @@
         );
       });
 
-      formatter = forSystems (pkgs: pkgs.nixfmt);
+      formatter = forSystems format;
     };
 }

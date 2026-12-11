@@ -8,7 +8,10 @@ for file in *; do
   while IFS= read -r line; do
     number=$((number + 1))
     case $line in
-      *' ') echo "${file##*/}:$number ends with a space"; status=1 ;;
+      *' ')
+        echo "${file##*/}:$number ends with a space"
+        status=1
+        ;;
     esac
   done < "$file"
 done

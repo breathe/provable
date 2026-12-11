@@ -4,10 +4,7 @@
 # says; a test holds the two to each other. Cargo.lock beside it is this workspace's own.
 [workspace]
 resolver = "3"
-members = [
-    "crates/provable_events",
-    "crates/provable_event_tools",
-]
+members = ["crates/provable_events", "crates/provable_event_tools"]
 
 [workspace.package]
 version = "0.0.0"

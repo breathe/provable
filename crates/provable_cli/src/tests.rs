@@ -17763,21 +17763,24 @@ fn the_event_tools_workspace_says_what_the_repositorys_does() {
             .filter(|line| !line.is_empty() && !line.starts_with('#'))
             .collect()
     };
+    // Its members are on one line, as the formatter writes a list that short; the
+    // repository's, a longer list, are one to a line.
     let whole = lines(whole);
-    for line in lines(tools) {
+    let (members, rest): (Vec<&str>, Vec<&str>) =
+        lines(tools).into_iter().partition(|line| line.starts_with("members"));
+    for line in rest {
         assert!(
             whole.contains(&line),
             "nix/event_tools/Cargo.toml says {line:?}, which Cargo.toml does not"
         );
     }
-    let members: Vec<&str> = lines(tools)
-        .into_iter()
-        .filter(|line| line.starts_with("\"crates/"))
-        .collect();
     assert_eq!(
         members,
-        ["\"crates/provable_events\",", "\"crates/provable_event_tools\","]
+        [r#"members = ["crates/provable_events", "crates/provable_event_tools"]"#]
     );
+    for member in ["\"crates/provable_events\",", "\"crates/provable_event_tools\","] {
+        assert!(whole.contains(&member), "Cargo.toml has no member {member}");
+    }
 }
 
 /// When a step's silence is worth a look comes from what its recorded runs make normal: it

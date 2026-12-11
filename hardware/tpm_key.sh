@@ -1,3 +1,6 @@
+# shellcheck shell=bash
+# (It has no first line naming its shell: the flake builds it into a program that does.)
+#
 # The hardware key program for a machine with a TPM 2.0: keys the TPM holds, and secrets
 # sealed to it. The same words as the Mac's (enclave_key.swift); a machine's routes file
 # names it as its `helper`.
@@ -80,7 +83,11 @@ public_line() {
   type=$(printf 'ecdsa-sha2-nistp256' | hex)
   curve=$(printf 'nistp256' | hex)
   printf 'ecdsa-sha2-nistp256 %s\n' \
-    "$({ ssh_string "$type"; ssh_string "$curve"; ssh_string "$point"; } | tr 'a-f' 'A-F' | unhex | base64 -w0)"
+    "$({
+      ssh_string "$type"
+      ssh_string "$curve"
+      ssh_string "$point"
+    } | tr 'a-f' 'A-F' | unhex | base64 -w0)"
 }
 
 # One of the two numbers of a signature as X.690 wrote it, as 32 bytes in hex.
@@ -103,7 +110,10 @@ seal_secret() {
   mac=$(printf 'mac' | openssl dgst -sha256 -mac HMAC -macopt "hexkey:$(hex < "$work/key")" -binary | hex)
   iv=$(openssl rand 16 | hex)
   openssl enc -aes-256-ctr -K "$enc" -iv "$iv" -in "$work/secret" -out "$work/data"
-  tag=$({ printf '%s' "$iv" | tr 'a-f' 'A-F' | unhex; cat "$work/data"; } | openssl dgst -sha256 -mac HMAC -macopt "hexkey:$mac" -binary | hex)
+  tag=$({
+    printf '%s' "$iv" | tr 'a-f' 'A-F' | unhex
+    cat "$work/data"
+  } | openssl dgst -sha256 -mac HMAC -macopt "hexkey:$mac" -binary | hex)
   jq -cn --arg box TPSB1 --argjson key "$(pack "$work/seal")" --arg iv "$iv" --arg tag "$tag" \
     --arg data "$(base64 -w0 "$work/data")" '{box: $box, key: $key, iv: $iv, tag: $tag, data: $data}'
 }
@@ -124,7 +134,10 @@ open_box() {
     || fail "$1: this TPM cannot open it: $(tr '\n' ' ' < "$work/error")"
   enc=$(printf 'enc' | openssl dgst -sha256 -mac HMAC -macopt "hexkey:$(hex < "$work/key")" -binary | hex)
   mac=$(printf 'mac' | openssl dgst -sha256 -mac HMAC -macopt "hexkey:$(hex < "$work/key")" -binary | hex)
-  found=$({ printf '%s' "$iv" | tr 'a-f' 'A-F' | unhex; cat "$work/data"; } | openssl dgst -sha256 -mac HMAC -macopt "hexkey:$mac" -binary | hex)
+  found=$({
+    printf '%s' "$iv" | tr 'a-f' 'A-F' | unhex
+    cat "$work/data"
+  } | openssl dgst -sha256 -mac HMAC -macopt "hexkey:$mac" -binary | hex)
   [[ "$found" == "$tag" ]] || fail "$1: the sealed box was changed"
   openssl enc -d -aes-256-ctr -K "$enc" -iv "$iv" -in "$work/data"
 }
@@ -191,7 +204,10 @@ case "${1:-}" in
     # As X.690 writes two numbers; given back as r then s, 32 bytes each.
     mapfile -t numbers < <(openssl asn1parse -inform DER -in "$work/signature" | sed -n 's/.*INTEGER *:\([0-9A-Fa-f]*\)$/\1/p')
     [[ ${#numbers[@]} -eq 2 ]] || fail "the TPM's signature is not two numbers"
-    { number "${numbers[0]}"; number "${numbers[1]}"; } | tr 'a-f' 'A-F' | unhex
+    {
+      number "${numbers[0]}"
+      number "${numbers[1]}"
+    } | tr 'a-f' 'A-F' | unhex
     ;;
   seal)
     [[ $# -eq 1 ]] || fail "usage: tpm-key seal"
