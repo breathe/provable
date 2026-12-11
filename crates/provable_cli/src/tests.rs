@@ -731,7 +731,9 @@ fn a_pass_is_reused_a_failure_runs_again_and_a_changed_input_is_named() {
     );
     assert_eq!(
         phase_names(&third.outcomes[0].record),
-        ["key", "realise", "manifest", "explain", "copy", "command", "marks"]
+        [
+            "key", "realise", "manifest", "explain", "copy", "watch", "command", "marks"
+        ]
     );
 }
 
@@ -1533,7 +1535,7 @@ fn real_nix_runs_a_check_in_its_shell_and_refuses_a_shell_hook() {
     assert_eq!(
         phase_names(answer),
         [
-            "key", "realise", "manifest", "explain", "shell", "copy", "command", "marks"
+            "key", "realise", "manifest", "explain", "shell", "copy", "watch", "command", "marks"
         ]
     );
     // A refused step is timed as far as it got.
@@ -1718,7 +1720,7 @@ fn a_cached_check_keeps_its_tree_and_folder_and_the_budget_evicts_old_slots() {
     assert_eq!(
         phase_names(record),
         [
-            "key", "realise", "manifest", "explain", "slot", "sync", "command", "marks", "evict"
+            "key", "realise", "manifest", "explain", "slot", "sync", "watch", "command", "marks", "evict"
         ]
     );
     assert!(record.output["evaluation_seconds"].as_f64().unwrap() >= 0.0);
@@ -20230,6 +20232,171 @@ fn a_detached_host_check_is_started_by_the_service_manager() {
             "{seen:#?}"
         );
     }
+}
+
+/// A check whose key moved only by files the run of its last pass never read is predicted,
+/// before it runs, to end as that pass did, and how it ends is counted: that is how far
+/// its key is from the narrowest that would do. A file the pass read, a file added, or
+/// reads kept of another pass predict nothing; a predicted step that fails is counted as
+/// ending otherwise. Where the file system keeps no access times, the step says its reads
+/// were not observed and nothing is predicted.
+#[test]
+fn a_key_moved_by_files_the_last_pass_never_read_predicts_the_same_end() {
+    use crate::reads::{Predicted, Seen, keep, kept, of_step, predicted, tally};
+    use provable_verdict::{FileChanges, Reuse};
+    let store = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+
+    // The prediction, from what is kept and why the key moved.
+    let moved = |compared_with: &str, changed: &[&str], added: &[&str]| Reuse::Miss {
+        compared_with: compared_with.into(),
+        changed: vec!["inputs"],
+        files: Some(FileChanges {
+            added: added.iter().map(|f| (*f).to_owned()).collect(),
+            removed: vec![],
+            changed: changed.iter().map(|f| (*f).to_owned()).collect(),
+            omitted: 0,
+        }),
+        consumed: vec![],
+        item: None,
+        earlier_source: None,
+    };
+    let only = tempfile::tempdir().unwrap();
+    assert_eq!(
+        predicted(only.path(), "unit", &moved("verdicts/p.json", &["b.txt"], &[])),
+        None
+    );
+    let seen = Seen {
+        files: 3,
+        read: vec!["a.txt".into()],
+    };
+    keep(only.path(), "unit", "verdicts/p.json", "r1", &seen).unwrap();
+    assert_eq!(
+        predicted(
+            only.path(),
+            "unit",
+            &moved("verdicts/p.json", &["b.txt", "sub/c.txt"], &[])
+        ),
+        Some(Predicted {
+            ends: "same".into(),
+            basis: "access_times".into(),
+            pass: "verdicts/p.json".into(),
+            run: "r1".into(),
+            unread: vec!["b.txt".into(), "sub/c.txt".into()],
+        })
+    );
+    // One of them was read; a file was added; the reads are of another pass; another check.
+    assert_eq!(
+        predicted(only.path(), "unit", &moved("verdicts/p.json", &["a.txt", "b.txt"], &[])),
+        None
+    );
+    assert_eq!(
+        predicted(only.path(), "unit", &moved("verdicts/p.json", &["b.txt"], &["d.txt"])),
+        None
+    );
+    assert_eq!(
+        predicted(only.path(), "unit", &moved("verdicts/q.json", &["b.txt"], &[])),
+        None
+    );
+    assert_eq!(
+        predicted(only.path(), "lint", &moved("verdicts/p.json", &["b.txt"], &[])),
+        None
+    );
+    assert_eq!(predicted(only.path(), "unit", &Reuse::FirstRun), None);
+
+    // A real run: the command reads `a.txt`, asks only whether `sub/c.txt` exists, and
+    // never touches `b.txt`.
+    let tree = |name: &str, a: &str, b: &str, more: Option<&str>| {
+        let src = store.path().join(name);
+        fs::create_dir_all(src.join("sub")).unwrap();
+        fs::write(src.join("a.txt"), a).unwrap();
+        // As a file of the Nix store is: last changed one second after 1970. A file system
+        // moves an access time only when it is older than that, so a mark must be.
+        fs::File::options()
+            .write(true)
+            .open(src.join("a.txt"))
+            .unwrap()
+            .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1))
+            .unwrap();
+        fs::write(src.join("b.txt"), b).unwrap();
+        fs::write(src.join("sub/c.txt"), "c").unwrap();
+        if let Some(more) = more {
+            fs::write(src.join(more), "more").unwrap();
+        }
+        src
+    };
+    let reader = acts(store.path(), "reader", &["take A a.txt", "file sub/c.txt exists"]);
+    let nix = FakeNix::new(store.path(), vec![]);
+    let options = Options {
+        flake: PathBuf::from("."),
+        state: state.path().into(),
+        only: vec![],
+        cache: no_cache(),
+        interrupted: Default::default(),
+        recheck: false,
+        jobs: 1,
+        select: Default::default(),
+    };
+    let run = |src: &Path| {
+        *nix.specs.borrow_mut() = vec![spec("unit", &reader, src)];
+        let report = check(&nix, &options).unwrap();
+        serde_json::to_value(&report.outcomes[0].record).unwrap()
+    };
+    let first = run(&tree("one", "a", "b", None));
+    assert_eq!(first["state"], "Succeeded");
+    // What this machine's file system does, asked as the run asks it.
+    let keeps_access_times = {
+        let probe = state.path().join("probe");
+        fs::write(&probe, "x").unwrap();
+        let past = std::time::UNIX_EPOCH;
+        fs::File::open(&probe)
+            .unwrap()
+            .set_times(fs::FileTimes::new().set_accessed(past))
+            .unwrap();
+        fs::read(&probe).unwrap();
+        fs::metadata(&probe).unwrap().accessed().unwrap() != past
+    };
+    if !keeps_access_times {
+        let why = first["output"]["inputs_read"]["unobserved"].as_str().unwrap();
+        assert!(why.contains("does not move a file's access time"), "{why}");
+        assert_eq!(kept(state.path(), "unit"), None);
+        let second = run(&tree("two", "a", "B", None));
+        assert_eq!(second["state"], "Succeeded");
+        assert!(second["output"]["predicted"].is_null(), "{second}");
+        return;
+    }
+    assert_eq!(
+        first["output"]["inputs_read"],
+        serde_json::json!({ "files": 3, "read": 1 })
+    );
+    let reads = kept(state.path(), "unit").unwrap();
+    assert_eq!(reads.read, ["a.txt"]);
+    assert!(first["output"]["predicted"].is_null());
+
+    // A file it never read changes: the key moves, the step says what is predicted, runs,
+    // and ends as predicted.
+    let second = run(&tree("two", "a", "B", None));
+    assert_eq!(second["state"], "Succeeded");
+    assert_eq!(second["output"]["predicted"]["ends"], "same");
+    assert_eq!(second["output"]["predicted"]["unread"], serde_json::json!(["b.txt"]));
+    assert_eq!(second["output"]["predicted"]["pass"], reads.pass);
+    let counted = of_step(&second).unwrap();
+    assert_eq!((counted.predicted, counted.ended_otherwise), (1, 0));
+
+    // The file it read changes, and then a file is added: nothing is predicted.
+    let third = run(&tree("three", "A", "B", None));
+    assert!(third["output"]["predicted"].is_null(), "{third}");
+    let fourth = run(&tree("four", "A", "B", Some("d.txt")));
+    assert!(fourth["output"]["predicted"].is_null(), "{fourth}");
+
+    // The unread file changes again and the command fails, for something reading does not
+    // show: predicted the same, and counted as ending otherwise.
+    fs::write(format!("{reader}.steps"), "take A a.txt\nfail 1 it depends on more").unwrap();
+    let fifth = run(&tree("five", "A", "b again", Some("d.txt")));
+    assert_eq!(fifth["state"], "Failed");
+    assert_eq!(fifth["output"]["predicted"]["ends"], "same");
+    let all = tally(state.path());
+    assert_eq!((all.predicted, all.ended_otherwise), (2, 1));
 }
 
 /// A step predicted to write nothing to its standard error, a check that declares `silent`

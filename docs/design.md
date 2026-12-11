@@ -486,6 +486,47 @@ enforces it.
 What the proof is not. It is of this statement, not of the Rust that computes a key: the
 two agree only as far as the table's middle column is true of the code.
 
+### How far a key is from the narrowest that would do (the first measure built)
+
+The proof and the rechecks are about a reused pass being right. The other question is
+whether a check that ran had to: its key holds every file of its inputs, so it runs again
+when any of them changes, whether or not its command ever opens that file. A run that
+could only have ended as the last one did is time spent for no answer, and nothing
+counted them.
+
+- **What a run read, without a privilege.** A file's time of last access is kept by the
+  file system. Before a check's command starts, each file of its inputs in the folder it
+  works in is given an access time long past; when the command has ended, a file whose
+  time moved was read. The step says how many of its inputs' files there are and how many
+  were read (`output.inputs_read`), and the list is kept for the check's next run, one
+  file for each check.
+- **Proven before it is believed**, as an observer is. A file system may be mounted not
+  to keep access times. So each step first reads a file of provable's own beside the
+  folder and looks for the move; where there is none, the step says its reads were not
+  observed and why, and nothing is predicted from it.
+- **A prediction, then an observation.** Reading a file's contents moves its time; asking
+  whether it exists, or how large it is, does not. So "not read" proves nothing by
+  itself. When a check's key moves by its inputs alone, by files that were there before
+  and are there now, none of which the run of the pass it is compared with read, the
+  step says before it runs that it is predicted to end as that pass did
+  (`output.predicted`). It runs as it would have. How it ends is the observation: the
+  same, and the run is one a narrower key would have saved; otherwise, and the command
+  depends on that file in a way reading does not show, which is as much worth knowing.
+  A file added or removed predicts nothing, since a command that lists a folder is
+  changed by it and reads no file to be so.
+- **The count.** A run that had such a step says how many, the seconds they took and how
+  many ended otherwise, for itself and for the state folder's newest runs. That is the
+  measure: seconds spent on runs predicted to say nothing new, and how often the
+  prediction was wrong.
+- **Nothing is skipped for it.** A prediction is not a pass. Acting on it, reusing the
+  earlier pass when only unread files moved, is the step after: it wants the count to
+  show the prediction holds, check by check, and a rule for what a contradiction undoes.
+- **Not built.** The same for what a check consumes and for a family's item, which are
+  copies outside the folder watched; folders listed; the count asked for on its own, by
+  a command; a machine whose scratch is mounted without access times given one that
+  keeps them; and whether a test that ran could have failed at all (a test that has
+  never failed, or never alone), which is the same question asked of the suite.
+
 ### Trying the claim
 
 The proof says when a reused pass is right; nothing in it says a given check is such a
@@ -2833,6 +2874,7 @@ it is itself recorded.
 | Outputs | what a check's command left in its outputs folder | One set per check: the latest. The ones before are deleted from the store at once, and the latest after 7 days unused. They are the one kind of store path provable deletes, since only provable added them. They count toward the cache budget with the slots, and go before a slot does; but never those of another checkout while a run is going on in it, which holds them to read them (time_to_explain.md, case 39). |
 | Deployments | `~/.local/state/provable-deploy/<name>/`: state files, `records/`, `qualifications/`, `runs/` and `samples/`, and the agent's log | An attempt's run (its log, events and step record) is kept for the newest 20 attempts of each step that succeeded and the newest 10 that did not, each log cut to its newest half past 1 MiB; an older run is removed, with its samples, when an attempt ends. State files are replaced in place, one each. A record is written only when a deployment's outcome changes (and for `--force`), or when its verify command's answer changes, never per retry or per interval, so they stay small and few; kept. The agent's log is cut to its newest half when it passes 1 MiB. A deployment that fetches its path holds it by one root (`fetched`), which moves to each path it fetches: the one before is the garbage collector's to take. Removing the deployment from the configuration leaves its folder; deleting it loses only history, and lets go what it held. |
 | What roots let go | `<cache>/roots/released.jsonl` | One line for each store path a root of provable's released, added under the file's lock; its older half is cut when it passes 1 MiB. |
+| What a check read | `<state>/reads/<check>.json` | One file for each check: the paths of its inputs its newest observed run read, replaced by the next. Bounded by the check's inputs. |
 | The machine's status | `<cache>/status.json`, `<cache>/status/repositories/` | One document, replaced whole at each publish; one small file for each repository a run happened in, removed at the next publish once that repository's `.provable` is gone. |
 | Followed channels | `~/.local/state/provable-follow/`: each channel's last followed commit and refusal, and, for one with `signedBy` and no repository here, `<name>.git` | One small file each, replaced in place. `<name>.git` holds only the channel's own commits (two small files each), fetched to check their signature. |
 | Channel offers | the store paths a target's channel names: checks' outputs and build entries' outputs | Two sets per offer: what the channel names now and what it named before its last move. What it lets go is deleted from the store unless another root holds it (a consumer's own generation does, and the newest lock its build entries); a build entry's output stays in the binary cache. All of it goes when no gate has published to the channel for 30 days. |

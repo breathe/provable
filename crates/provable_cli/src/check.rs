@@ -1518,6 +1518,13 @@ fn one(
         },
     };
     said(&mut record, &reuse);
+    // A key moved only by files the pass it is compared with never read: the step is
+    // predicted to end as that pass did, said before it runs (`reads`).
+    if let Some(predicted) = crate::reads::predicted(store.root(), &spec.name, &reuse) {
+        record
+            .output
+            .insert("predicted".into(), serde_json::to_value(predicted).expect("plain data"));
+    }
 
     // What it reads must be there: a producer whose pass stood without its outputs was not
     // expected to be needed.
@@ -1780,8 +1787,28 @@ fn one(
     }
     // Its shell and copies are made by now: what that fetched or built.
     gained.mark(nix, "prepare", &mut record);
+    // Which of its inputs the command reads is watched from here, and asked the moment it
+    // has ended, before anything of provable's reads the folder (`reads`).
+    let watching = phases.time("watch", || crate::reads::Watch::begin(&prepared.directory, &manifest));
     let (process, supervised, quiet, wrote) =
         phases.time("command", || launch(spec, &prepared, &log_path, limits, interrupted));
+    match watching.map(crate::reads::Watch::end) {
+        Ok(seen) => {
+            record.output.insert(
+                "inputs_read".into(),
+                json!({ "files": seen.files, "read": seen.read.len() }),
+            );
+            // Kept for the next run of the check to predict from, when the command ended
+            // well: only a pass is compared with.
+            if process.exit_code == Some(0) {
+                let pass = pass_name(&key).to_string();
+                if let Err(error) = crate::reads::keep(store.root(), &spec.name, &pass, run, &seen) {
+                    record.output.insert("inputs_read_error".into(), error.into());
+                }
+            }
+        }
+        Err(why) => drop(record.output.insert("inputs_read".into(), json!({ "unobserved": why }))),
+    }
     gained.mark(nix, "command", &mut record);
     // What a check predicted to write nothing to its standard error wrote there.
     if let Some(wrote) = wrote {
