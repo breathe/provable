@@ -65,9 +65,8 @@ rec {
     ) "provable.lib.check: a `detached` check is a host check: give it `host = true`";
     # A detached check's output is written by the service manager, so provable cannot tell
     # its standard error from its standard output.
-    assert lib.assertMsg (
-      !(attrs.silent or false) || !(attrs.detached or false)
-    ) "provable.lib.check: a `detached` check cannot be `silent`: its output is written by the machine's service manager";
+    assert lib.assertMsg (!(attrs.silent or false) || !(attrs.detached or false))
+      "provable.lib.check: a `detached` check cannot be `silent`: its output is written by the machine's service manager";
     assert lib.assertMsg (
       !(attrs ? on)
       || (
@@ -83,7 +82,8 @@ rec {
     # Which of the repository's files are tests: patterns relative to its root, as Git
     # matches them (`tests/**`, `**/test_*.py`).
     assert lib.assertMsg (
-      !(attrs ? testFiles) || (builtins.isList attrs.testFiles && builtins.all builtins.isString attrs.testFiles)
+      !(attrs ? testFiles)
+      || (builtins.isList attrs.testFiles && builtins.all builtins.isString attrs.testFiles)
     ) "provable.lib.check: `testFiles` is a list of patterns, such as [ \"tests/**\" ]";
     attrs;
 
@@ -326,32 +326,34 @@ rec {
       relayed = crates != null;
       relay = lib.optionalString relayed "${eventTools pkgs}/bin/provable-nextest-events -- ";
       # `only`: a nextest filter the check's tests are held to (`apart`), or none.
-      runOnly = only: pkgs.writeShellScript "provable-cargo-test" ''
-        set -euo pipefail
-        only=${lib.escapeShellArg only}
-        package=$(${jq} -r '."rust-binaries"[]."package-id"' "$TEST/binaries.json")
-        folder=$(${jq} -r --arg p "$package" '.workspace_root as $root | .packages[]
-          | select(.id == $p) | .manifest_path | ltrimstr($root + "/") | rtrimstr("Cargo.toml")' \
-          "$TEST/cargo.json")
-        ${core}/mkdir -p "./$folder"
-        ${lib.optionalString relayed "export NEXTEST_EXPERIMENTAL_LIBTEST_JSON=1"}
-        # Only the tests named in the file SELECT_TESTS names, when it is set.
-        selected=()
-        if [ -n "''${SELECT_TESTS:-}" ]; then
-          expression=""
-          while IFS= read -r name; do
-            [ -n "$name" ] || continue
-            expression="''${expression:+$expression | }test(=''${name#*\$})"
-          done < "$SELECT_TESTS"
-          selected=(-E "''${only:+($only) & }($expression)")
-        elif [ -n "$only" ]; then
-          selected=(-E "$only")
-        fi
-        exec ${relay}cargo nextest run --binaries-metadata "$TEST/binaries.json" \
-          --cargo-metadata "$TEST/cargo.json" --target-dir-remap "$TEST/target" \
-          --workspace-remap "$PWD" --no-fail-fast --no-tests pass \
-          ${lib.optionalString relayed "--message-format libtest-json-plus"} "''${selected[@]}"
-      '';
+      runOnly =
+        only:
+        pkgs.writeShellScript "provable-cargo-test" ''
+          set -euo pipefail
+          only=${lib.escapeShellArg only}
+          package=$(${jq} -r '."rust-binaries"[]."package-id"' "$TEST/binaries.json")
+          folder=$(${jq} -r --arg p "$package" '.workspace_root as $root | .packages[]
+            | select(.id == $p) | .manifest_path | ltrimstr($root + "/") | rtrimstr("Cargo.toml")' \
+            "$TEST/cargo.json")
+          ${core}/mkdir -p "./$folder"
+          ${lib.optionalString relayed "export NEXTEST_EXPERIMENTAL_LIBTEST_JSON=1"}
+          # Only the tests named in the file SELECT_TESTS names, when it is set.
+          selected=()
+          if [ -n "''${SELECT_TESTS:-}" ]; then
+            expression=""
+            while IFS= read -r name; do
+              [ -n "$name" ] || continue
+              expression="''${expression:+$expression | }test(=''${name#*\$})"
+            done < "$SELECT_TESTS"
+            selected=(-E "''${only:+($only) & }($expression)")
+          elif [ -n "$only" ]; then
+            selected=(-E "$only")
+          fi
+          exec ${relay}cargo nextest run --binaries-metadata "$TEST/binaries.json" \
+            --cargo-metadata "$TEST/cargo.json" --target-dir-remap "$TEST/target" \
+            --workspace-remap "$PWD" --no-fail-fast --no-tests pass \
+            ${lib.optionalString relayed "--message-format libtest-json-plus"} "''${selected[@]}"
+        '';
       testsOnly =
         only:
         check (

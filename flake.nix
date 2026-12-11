@@ -49,6 +49,8 @@
           ./nix/event_tools/Cargo.toml
         ];
       };
+      # Every Nix file of the repository, for the check that holds them to the formatter.
+      nixFiles = lib.fileset.fileFilter (file: file.hasExt "nix") ./.;
       # What the tests read when they run: the Nix helpers and the templates. A change here
       # runs every test binary again; a change to a crate runs the binaries built from it.
       data = lib.fileset.toSource {
@@ -147,6 +149,19 @@
               "prove.sh"
             ];
           };
+          # Every Nix file is as the flake's formatter (`nix fmt`) writes it: with `fmt`,
+          # which holds the Rust to rustfmt, nothing committed is formatted another way.
+          nix-fmt = {
+            inputs = lib.fileset.toSource {
+              root = ./.;
+              fileset = nixFiles;
+            };
+            command = [
+              "${pkgs.nixfmt}/bin/nixfmt"
+              "--check"
+            ]
+            ++ map (file: lib.path.removePrefix ./. file) (lib.fileset.toList nixFiles);
+          };
         }
       );
 
@@ -210,6 +225,7 @@
           "tests"
           "tests-real-nix"
           "proofs"
+          "nix-fmt"
         ];
         # And on Linux, where a machine of that system runs them when the gate asks and
         # shares its passes: a change is run on each kind of machine before any follows it.
@@ -220,6 +236,7 @@
           "tests"
           "tests-real-nix"
           "proofs"
+          "nix-fmt"
         ];
         builds.aarch64-darwin = [
           "provable"
@@ -313,20 +330,20 @@
             }).buildRustPackage
               (
                 {
-                pname = "provable";
-                version = "0.0.0";
-                src = source;
-                cargoLock.lockFile = ./Cargo.lock;
-                cargoBuildFlags = [
-                  "--bin"
-                  "provable"
-                ];
-                # The tests run as the check `tests`, which needs the Nix daemon a build has not.
-                doCheck = false;
-                # The Nix store's database is read with SQLite, linked as the shell links it.
-                nativeBuildInputs = [ pkgs.pkg-config ];
-                buildInputs = [ pkgs.sqlite ];
-                meta.mainProgram = "provable";
+                  pname = "provable";
+                  version = "0.0.0";
+                  src = source;
+                  cargoLock.lockFile = ./Cargo.lock;
+                  cargoBuildFlags = [
+                    "--bin"
+                    "provable"
+                  ];
+                  # The tests run as the check `tests`, which needs the Nix daemon a build has not.
+                  doCheck = false;
+                  # The Nix store's database is read with SQLite, linked as the shell links it.
+                  nativeBuildInputs = [ pkgs.pkg-config ];
+                  buildInputs = [ pkgs.sqlite ];
+                  meta.mainProgram = "provable";
                 }
                 # On Linux a check is confined in namespaces made by bubblewrap, whose place
                 # provable is told when it is compiled.
@@ -378,44 +395,44 @@
       devShells = forSystems (pkgs: {
         default = pkgs.mkShell (
           {
-          # The Nix store's database is read with SQLite, linked as the package links it.
-          buildInputs = [ pkgs.sqlite ];
-          packages = [
-            (rust pkgs)
-            pkgs.cargo-nextest
-            pkgs.pkg-config
-            # provable runs `nix`; its tests run it against real flakes.
-            pkgs.nix
-            # On macOS the shell points DEVELOPER_DIR at Nix's SDK, where the system's
-            # /usr/bin/git shim finds no git.
-            pkgs.gitMinimal
-            # Git signs and checks a channel's commit with ssh-keygen.
-            pkgs.openssh
-            # The shells `provable shell-hook` writes for; its test runs each (bash is the
-            # shell's own).
-            pkgs.fish
-            pkgs.zsh
-            # A post-quantum signature is checked with it (ML-DSA, from OpenSSL 3.5), as a
-            # follower checks one; the tests' stand-in for a hardware key signs with it.
-            pkgs.openssl
-            # What a vault keeps is asked for over HTTP with it; the test's server answers.
-            pkgs.curl
-            # Checks the proofs of what provable's rules rest on (proofs/).
-            pkgs.lean4
-          ];
-          # provable's tests build a fixture flake's shell from the same nixpkgs.
-          PROVABLE_TEST_NIXPKGS = "${nixpkgs}";
-          # And evaluate the follow module in this home-manager.
-          PROVABLE_TEST_HOME_MANAGER = "${home-manager}";
-        }
-        # On Linux a check is confined in namespaces made by bubblewrap, whose place provable
-        # is told when it is compiled: the tests' provable here, as the packaged one.
-        // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
-          PROVABLE_BWRAP = "${pkgs.bubblewrap}/bin/bwrap";
+            # The Nix store's database is read with SQLite, linked as the package links it.
+            buildInputs = [ pkgs.sqlite ];
+            packages = [
+              (rust pkgs)
+              pkgs.cargo-nextest
+              pkgs.pkg-config
+              # provable runs `nix`; its tests run it against real flakes.
+              pkgs.nix
+              # On macOS the shell points DEVELOPER_DIR at Nix's SDK, where the system's
+              # /usr/bin/git shim finds no git.
+              pkgs.gitMinimal
+              # Git signs and checks a channel's commit with ssh-keygen.
+              pkgs.openssh
+              # The shells `provable shell-hook` writes for; its test runs each (bash is the
+              # shell's own).
+              pkgs.fish
+              pkgs.zsh
+              # A post-quantum signature is checked with it (ML-DSA, from OpenSSL 3.5), as a
+              # follower checks one; the tests' stand-in for a hardware key signs with it.
+              pkgs.openssl
+              # What a vault keeps is asked for over HTTP with it; the test's server answers.
+              pkgs.curl
+              # Checks the proofs of what provable's rules rest on (proofs/).
+              pkgs.lean4
+            ];
+            # provable's tests build a fixture flake's shell from the same nixpkgs.
+            PROVABLE_TEST_NIXPKGS = "${nixpkgs}";
+            # And evaluate the follow module in this home-manager.
+            PROVABLE_TEST_HOME_MANAGER = "${home-manager}";
+          }
+          # On Linux a check is confined in namespaces made by bubblewrap, whose place provable
+          # is told when it is compiled: the tests' provable here, as the packaged one.
+          // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
+            PROVABLE_BWRAP = "${pkgs.bubblewrap}/bin/bwrap";
           }
         );
       });
 
-      formatter = forSystems (pkgs: pkgs.nixfmt-rfc-style);
+      formatter = forSystems (pkgs: pkgs.nixfmt);
     };
 }

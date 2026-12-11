@@ -39,9 +39,7 @@ pkgs.writeShellScriptBin "provable-deploy-${name}" ''
               --channel-repository ${
                 if follow.repository == null then ''"$state/${name}.git"'' else lib.escapeShellArg follow.repository
               } \
-              ${
-                lib.optionalString (flake.remote != null) "--remote ${lib.escapeShellArg flake.remote}"
-              } "$@"
+              ${lib.optionalString (flake.remote != null) "--remote ${lib.escapeShellArg flake.remote}"} "$@"
             # The follower looks again, though the channel has not moved.
             rm -f "$state/${name}"
             exec ${lib.escapeShellArg follower}

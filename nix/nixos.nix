@@ -148,12 +148,16 @@ let
             "--qualified-authority"
             follow.deploy.qualifiedAuthority
           ]
-          ++ lib.optionals (
-  (follow.deploy.qualifiedAuthority != null || follow.deploy.approveAuthority != null) && cfg.routes != null
-) [
-            "--routes"
-            cfg.routes
-          ]
+          ++
+            lib.optionals
+              (
+                (follow.deploy.qualifiedAuthority != null || follow.deploy.approveAuthority != null)
+                && cfg.routes != null
+              )
+              [
+                "--routes"
+                cfg.routes
+              ]
           ++ lib.optionals (follow.deploy.qualifiedRemote != null) [
             "--qualified-remote"
             follow.deploy.qualifiedRemote
@@ -228,156 +232,158 @@ in
     due = import ./due_options.nix { inherit lib; };
   };
 
-  config = lib.mkIf (cfg.follow != { } || cfg.build != { } || cfg.due != { } || cfg.deployments != { }) {
-    assertions = [
-      (own.clash cfg.follow cfg.deployments)
-    ]
-    # A declared service is a launch agent: not built for systemd units.
-    ++ lib.mapAttrsToList (name: follow: {
-      assertion = follow.deploy.service == null;
-      message = "provable: the deployment ${name} declares a service, which is a launch agent; a deployment's service is for the home-manager module on macOS";
-    }) deployments;
-    environment.systemPackages = [
-      switch
-      want
-      all
-    ]
-    ++ lib.mapAttrsToList program cfg.follow
-    ++ lib.mapAttrsToList buildProgram cfg.build
-    ++ lib.mapAttrsToList dueProgram cfg.due
-    ++ lib.mapAttrsToList deployProgram deployments;
-
-    # The whole of what the user may do as root for this: switch to a built system.
-    security.sudo.extraRules = [
+  config =
+    lib.mkIf (cfg.follow != { } || cfg.build != { } || cfg.due != { } || cfg.deployments != { })
       {
-        users = [ cfg.user ];
-        commands = [
+        assertions = [
+          (own.clash cfg.follow cfg.deployments)
+        ]
+        # A declared service is a launch agent: not built for systemd units.
+        ++ lib.mapAttrsToList (name: follow: {
+          assertion = follow.deploy.service == null;
+          message = "provable: the deployment ${name} declares a service, which is a launch agent; a deployment's service is for the home-manager module on macOS";
+        }) deployments;
+        environment.systemPackages = [
+          switch
+          want
+          all
+        ]
+        ++ lib.mapAttrsToList program cfg.follow
+        ++ lib.mapAttrsToList buildProgram cfg.build
+        ++ lib.mapAttrsToList dueProgram cfg.due
+        ++ lib.mapAttrsToList deployProgram deployments;
+
+        # The whole of what the user may do as root for this: switch to a built system.
+        security.sudo.extraRules = [
           {
-            command = "${current}/provable-switch";
-            options = [ "NOPASSWD" ];
+            users = [ cfg.user ];
+            commands = [
+              {
+                command = "${current}/provable-switch";
+                options = [ "NOPASSWD" ];
+              }
+            ];
           }
         ];
-      }
-    ];
 
-    # The units start the programs through the current system, so a switch the follower
-    # itself runs does not change the unit it is running under. The follower and the
-    # deployments are started by their timers and path units only, never as part of the
-    # user's `default.target`: a switch waits for that target to be reached again, and a
-    # follower that the target waited for would wait for its own switch.
-    systemd.user.services = {
-      provable-follow = unit // {
-        description = "Follow the provable channels of this configuration";
-        # The socket that starts this unit cannot itself be started while the unit runs
-        # (systemd refuses it: "already active"), and a switch this unit makes is where a
-        # new or changed socket would be started. So each run ends by starting it, when
-        # the unit is no longer active: a socket that is listening is left as it is.
-        unitConfig =
-          unit.unitConfig
-          // lib.optionalAttrs (cfg.hint.listen != null) {
-            OnSuccess = [ "provable-follow.socket" ];
-            OnFailure = [ "provable-follow.socket" ];
-          };
-        serviceConfig = {
-          Type = "oneshot";
-          ExecStart = "${current}/provable-follow";
-        };
-      };
-    }
-    // lib.mapAttrs' (
-      name: _:
-      lib.nameValuePair "provable-deploy-${name}" (
-        unit
-        // {
-          description = "Deploy what the provable channel ${name} offers";
-          # It starts again for as long as the deployment is pending, and paces itself.
-          unitConfig = unit.unitConfig // {
-            StartLimitIntervalSec = 0;
-          };
-          serviceConfig = {
-            Type = "oneshot";
-            ExecStart = "${current}/provable-deploy-${name} run --agent";
+        # The units start the programs through the current system, so a switch the follower
+        # itself runs does not change the unit it is running under. The follower and the
+        # deployments are started by their timers and path units only, never as part of the
+        # user's `default.target`: a switch waits for that target to be reached again, and a
+        # follower that the target waited for would wait for its own switch.
+        systemd.user.services = {
+          provable-follow = unit // {
+            description = "Follow the provable channels of this configuration";
+            # The socket that starts this unit cannot itself be started while the unit runs
+            # (systemd refuses it: "already active"), and a switch this unit makes is where a
+            # new or changed socket would be started. So each run ends by starting it, when
+            # the unit is no longer active: a socket that is listening is left as it is.
+            unitConfig =
+              unit.unitConfig
+              // lib.optionalAttrs (cfg.hint.listen != null) {
+                OnSuccess = [ "provable-follow.socket" ];
+                OnFailure = [ "provable-follow.socket" ];
+              };
+            serviceConfig = {
+              Type = "oneshot";
+              ExecStart = "${current}/provable-follow";
+            };
           };
         }
-      )
-    ) deployments
+        // lib.mapAttrs' (
+          name: _:
+          lib.nameValuePair "provable-deploy-${name}" (
+            unit
+            // {
+              description = "Deploy what the provable channel ${name} offers";
+              # It starts again for as long as the deployment is pending, and paces itself.
+              unitConfig = unit.unitConfig // {
+                StartLimitIntervalSec = 0;
+              };
+              serviceConfig = {
+                Type = "oneshot";
+                ExecStart = "${current}/provable-deploy-${name} run --agent";
+              };
+            }
+          )
+        ) deployments
 
-    // lib.optionalAttrs (deployments != { }) {
-      provable-deploy-want = unit // {
-        description = "Record what this configuration's provable deployments want";
-        wantedBy = [ "default.target" ];
-        serviceConfig = {
-          Type = "oneshot";
-          ExecStart = "${current}/provable-deploy-want";
+        // lib.optionalAttrs (deployments != { }) {
+          provable-deploy-want = unit // {
+            description = "Record what this configuration's provable deployments want";
+            wantedBy = [ "default.target" ];
+            serviceConfig = {
+              Type = "oneshot";
+              ExecStart = "${current}/provable-deploy-want";
+            };
+          };
         };
-      };
-    };
 
-    systemd.user.paths =
-      lib.optionalAttrs (lib.any (follow: follow.repository != null) (lib.attrValues cfg.follow)) {
-        provable-follow = {
-          unitConfig.ConditionUser = cfg.user;
-          wantedBy = [ "default.target" ];
-          pathConfig.PathChanged = lib.unique (
-            map watched (lib.filter (follow: follow.repository != null) (lib.attrValues cfg.follow))
-          );
+        systemd.user.paths =
+          lib.optionalAttrs (lib.any (follow: follow.repository != null) (lib.attrValues cfg.follow)) {
+            provable-follow = {
+              unitConfig.ConditionUser = cfg.user;
+              wantedBy = [ "default.target" ];
+              pathConfig.PathChanged = lib.unique (
+                map watched (lib.filter (follow: follow.repository != null) (lib.attrValues cfg.follow))
+              );
+            };
+          }
+          // lib.mapAttrs' (
+            name: _:
+            lib.nameValuePair "provable-deploy-${name}" {
+              unitConfig.ConditionUser = cfg.user;
+              wantedBy = [ "default.target" ];
+              pathConfig.PathExists = "%h/.local/state/provable-deploy/${name}/pending";
+            }
+          ) deployments;
+
+        # Told to look, the follower's own unit runs now: the user's service manager owns the
+        # socket, listens while nothing of provable's runs, and starts the unit of the socket's
+        # name on a connection, handing it the listening socket. A connection that comes while
+        # the unit runs starts it once more when it ends. The address may be one that is not
+        # there yet (a private network still coming up): the socket is bound all the same.
+        systemd.user.sockets = lib.optionalAttrs (cfg.hint.listen != null) {
+          provable-follow = {
+            description = "Start the provable follower when another machine says to look";
+            unitConfig.ConditionUser = cfg.user;
+            wantedBy = [ "default.target" ];
+            listenStreams = [ cfg.hint.listen ];
+            socketConfig.FreeBind = true;
+          };
         };
-      }
-      // lib.mapAttrs' (
-        name: _:
-        lib.nameValuePair "provable-deploy-${name}" {
-          unitConfig.ConditionUser = cfg.user;
-          wantedBy = [ "default.target" ];
-          pathConfig.PathExists = "%h/.local/state/provable-deploy/${name}/pending";
+
+        systemd.user.timers = {
+          provable-follow = {
+            unitConfig.ConditionUser = cfg.user;
+            wantedBy = [ "default.target" ];
+            timerConfig = {
+              OnStartupSec = 5;
+              OnUnitActiveSec = lib.foldl' lib.min 86400 (
+                lib.mapAttrsToList (_: follow: follow.interval) cfg.follow
+                ++ lib.mapAttrsToList (_: build: build.interval) cfg.build
+                ++ lib.mapAttrsToList (_: due: due.interval) cfg.due
+              );
+            };
+          };
         }
-      ) deployments;
+        // lib.mapAttrs' (
+          name: follow:
+          lib.nameValuePair "provable-deploy-${name}" {
+            unitConfig.ConditionUser = cfg.user;
+            wantedBy = [ "default.target" ];
+            timerConfig = {
+              OnStartupSec = 5;
+            }
+            // lib.optionalAttrs (follow.deploy.verify != null) {
+              OnUnitActiveSec = follow.deploy.verifyInterval;
+            };
+          }
+        ) deployments;
 
-    # Told to look, the follower's own unit runs now: the user's service manager owns the
-    # socket, listens while nothing of provable's runs, and starts the unit of the socket's
-    # name on a connection, handing it the listening socket. A connection that comes while
-    # the unit runs starts it once more when it ends. The address may be one that is not
-    # there yet (a private network still coming up): the socket is bound all the same.
-    systemd.user.sockets = lib.optionalAttrs (cfg.hint.listen != null) {
-      provable-follow = {
-        description = "Start the provable follower when another machine says to look";
-        unitConfig.ConditionUser = cfg.user;
-        wantedBy = [ "default.target" ];
-        listenStreams = [ cfg.hint.listen ];
-        socketConfig.FreeBind = true;
+        # The watched folder exists before the first publish, so there is something to watch.
+        systemd.user.tmpfiles.users.${cfg.user}.rules = lib.mapAttrsToList (
+          _: follow: "d ${watched follow} - - - -"
+        ) (lib.filterAttrs (_: follow: follow.repository != null) cfg.follow);
       };
-    };
-
-    systemd.user.timers = {
-      provable-follow = {
-        unitConfig.ConditionUser = cfg.user;
-        wantedBy = [ "default.target" ];
-        timerConfig = {
-          OnStartupSec = 5;
-          OnUnitActiveSec = lib.foldl' lib.min 86400 (
-            lib.mapAttrsToList (_: follow: follow.interval) cfg.follow
-            ++ lib.mapAttrsToList (_: build: build.interval) cfg.build
-            ++ lib.mapAttrsToList (_: due: due.interval) cfg.due
-          );
-        };
-      };
-    }
-    // lib.mapAttrs' (
-      name: follow:
-      lib.nameValuePair "provable-deploy-${name}" {
-        unitConfig.ConditionUser = cfg.user;
-        wantedBy = [ "default.target" ];
-        timerConfig = {
-          OnStartupSec = 5;
-        }
-        // lib.optionalAttrs (follow.deploy.verify != null) {
-          OnUnitActiveSec = follow.deploy.verifyInterval;
-        };
-      }
-    ) deployments;
-
-    # The watched folder exists before the first publish, so there is something to watch.
-    systemd.user.tmpfiles.users.${cfg.user}.rules = lib.mapAttrsToList (
-      _: follow: "d ${watched follow} - - - -"
-    ) (lib.filterAttrs (_: follow: follow.repository != null) cfg.follow);
-  };
 }

@@ -70,7 +70,10 @@ in
       description = "provable's root service: runs what its owner approved";
       wantedBy = [ "multi-user.target" ];
       # A command's own programs, as root finds them.
-      path = [ "/run/wrappers" "/run/current-system/sw" ];
+      path = [
+        "/run/wrappers"
+        "/run/current-system/sw"
+      ];
       serviceConfig = {
         ExecStart = "${cfg.package}/bin/provable root serve --config /etc/provable/root.json --state /var/lib/provable-root --socket /run/provable/root.sock";
         StateDirectory = "provable-root";
