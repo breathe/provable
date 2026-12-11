@@ -567,10 +567,16 @@ still open, and a command that passes only sometimes, which is assumption (A).
   is what says whether reuse can be trusted here: it is evidence, where the table above is
   argument.
 
-Not built. A gate shares each run of its passes, signed, and `evidence --shared` counts
-every machine's (below), but a gate judging a pass taken from another machine reads its
-signature alone and not those runs. A target cannot yet refuse a check that failed more
-often than it allows.
+**A pass made elsewhere is tried elsewhere.** A gate shares each run of its passes again,
+signed, and a gate that takes a pass from another machine reads the runs shared beside
+it, each signed by a pinned key, with its own: the newest of them all decides. So a pass
+whose newest run failed on the machine that made it is not taken by a machine that never
+ran the check, which is the only machine its failure could otherwise not reach. A shared
+run that is there and cannot be read (not signed by a pinned key, or of another pass) is
+not passed over, since what it says may be that the pass failed: the requirement is
+unmet, saying which object and why.
+
+Not built. A target cannot yet refuse a check that failed more often than it allows.
 
 **Behind a run, not in it.** Trying a pass costs the time of its check, so it is kept off
 what anyone waits for. `check --then-recheck` and `admit --then-recheck` report, and only
@@ -634,8 +640,8 @@ its signature itself, after which the pass is judged as one of this machine's ow
 key, how its run was confined). What a machine sees of its passes when it runs them again
 is shared the same way, each run signed, by its next gate; and `evidence --shared` counts
 every machine's runs of a pass, so that a pass which last failed anywhere does not hold
-on a machine that never ran it. (The gate itself still judges a pass taken from another
-machine by its signature alone, and does not read what was seen of it since.)
+on a machine that never ran it. The gate reads the same of a pass it takes from another
+machine, before it admits (Trying the claim).
 
 What these are not. Each is a model: the proofs are of the Lean functions, and the code
 agrees with them as far as its tests show and its reviewers read. They assume what they

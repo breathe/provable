@@ -463,21 +463,56 @@ pub fn gate(nix: &dyn Nix, options: &GateOptions) -> Result<GateReport, String> 
                             continue;
                         }
                     };
-                    // What this machine saw of the key since its pass: its own state only.
-                    let seen = crate::check::observed(&store, &key.to_string());
-                    match find_pass(&records, &key) {
+                    let found = find_pass(&records, &key);
+                    // What was seen of the key since its pass: this machine's runs of it
+                    // again, and, for a pass taken from another machine, the runs shared
+                    // beside it, each signed by a pinned key. A pass made elsewhere is run
+                    // again elsewhere, so this machine's own state says nothing of it. Each
+                    // run once, in the order they began (a run's id begins with its time).
+                    let mut runs: BTreeMap<String, crate::check::Recheck> =
+                        crate::check::observations(&store, &key.to_string())
+                            .into_iter()
+                            .map(|(_, recheck)| (recheck.run.clone(), recheck))
+                            .collect();
+                    let here: std::collections::BTreeSet<String> = runs.keys().cloned().collect();
+                    let mut unseen = None;
+                    if let (Some(_), Some(place)) = (records.taken(&pass_name(&key)), place) {
+                        match place.observed(&key.to_string()) {
+                            Ok(shared) => {
+                                for recheck in shared {
+                                    runs.entry(recheck.run.clone()).or_insert(recheck);
+                                }
+                            }
+                            Err(why) => unseen = Some(why),
+                        }
+                    }
+                    let elsewhere = runs.len() - here.len();
+                    let seen = crate::check::summed(runs.into_values());
+                    match found {
+                        // What another machine saw of a pass taken from it is there and
+                        // cannot be read: not passed over, since it may say the pass failed.
+                        Ok(Some(_)) if unseen.is_some() => {
+                            requirement.why = Some(format!(
+                                "its pass was made on another machine, and what was seen of it since cannot be read: {}",
+                                unseen.unwrap_or_default()
+                            ));
+                        }
                         // The newest run under the key decides. A pass whose latest run
                         // failed is no evidence that the check passes: a fresh run would
                         // say the same, so refusing costs one run of that check and no more.
                         Ok(Some(pass)) if seen.newest_failed.is_some() => {
+                            let failed = seen.newest_failed.clone().unwrap_or_default();
+                            let whose = match here.contains(&failed) {
+                                true => String::new(),
+                                false => format!(
+                                    ", on another machine, which shared it in {}",
+                                    place.map(|place| place.url.as_str()).unwrap_or_default()
+                                ),
+                            };
                             requirement.why = Some(format!(
-                                "its newest run under this key failed (run {}), after it passed in run {}: {} of {} \
+                                "its newest run under this key failed (run {failed}{whose}), after it passed in run {}: {} of {} \
                                  runs since its pass failed; run provable check {} again, and fix what makes it differ",
-                                seen.newest_failed.clone().unwrap_or_default(),
-                                pass.run,
-                                seen.failed,
-                                seen.runs,
-                                spec.name
+                                pass.run, seen.failed, seen.runs, spec.name
                             ));
                         }
                         // A target may take only passes made under provable's own
@@ -527,8 +562,13 @@ pub fn gate(nix: &dyn Nix, options: &GateOptions) -> Result<GateReport, String> 
                                 && let Some(evidence) = &mut requirement.evidence
                             {
                                 evidence.push_str(&format!(
-                                    "; of {} runs under this key since, {} failed and the newest passed",
-                                    seen.runs, seen.failed
+                                    "; of {} runs under this key since{}, {} failed and the newest passed",
+                                    seen.runs,
+                                    match elsewhere {
+                                        0 => String::new(),
+                                        elsewhere => format!(" ({elsewhere} seen on another machine)"),
+                                    },
+                                    seen.failed
                                 ));
                             }
                         }

@@ -14014,6 +14014,15 @@ fn a_gate_takes_the_passes_another_machine_shared_signed() {
     assert_eq!((pass.runs, pass.failed, pass.elsewhere), (2, 1, 2), "{pass:#?}");
     assert!(pass.newest_failed && !crate::evidence::complete(&seen), "{seen:#?}");
     assert!(crate::evidence::complete(&evidence(false)));
+    // The second machine's gate reads the same: the pass it takes from the first last
+    // failed there, so it is not taken, though this machine never ran the check.
+    let refused = gated(second.path(), &second_routes, target(&both, Some("passes")));
+    assert!(!refused.admission.admitted, "{:#?}", refused.admission.requirements);
+    let why = refused.admission.requirements[0].why.clone().unwrap();
+    assert!(
+        why.contains("its newest run under this key failed (run 20300101T000001000Z-1, on another machine"),
+        "{why}"
+    );
     // A shared run that a pinned key did not sign is said, not passed over or counted.
     let shared_run = shared
         .path()
@@ -14030,9 +14039,20 @@ fn a_gate_takes_the_passes_another_machine_shared_signed() {
             .is_some_and(|why| why.contains("does not verify")),
         "{pass:#?}"
     );
-    // The failure is taken back out, so that what follows is as it was.
+    // Nor does the gate pass it over: it may say the pass failed.
+    let unread = gated(second.path(), &second_routes, target(&both, Some("passes")));
+    assert!(!unread.admission.admitted);
+    let why = unread.admission.requirements[0].why.clone().unwrap();
+    assert!(
+        why.contains("what was seen of it since cannot be read") && why.contains("does not verify"),
+        "{why}"
+    );
+    // The failure is taken back out, so that what follows is as it was: the one run of it
+    // again that passed is counted, and the gate admits.
     fs::remove_file(&shared_run).unwrap();
     fs::remove_file(first.path().join(failed.as_str())).unwrap();
+    let held = gated(second.path(), &second_routes, target(&both, Some("passes")));
+    assert!(held.admission.admitted, "{:#?}", held.admission.requirements);
 
     // A target that pins only another key takes none of them, and says which key signed.
     let unpinned = gated(second.path(), &second_routes, target(&[&second_key], Some("passes")));
