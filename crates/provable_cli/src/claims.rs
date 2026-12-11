@@ -332,14 +332,20 @@ struct Found {
 fn found(state: &Path, parent: Option<&str>, commit: &str) -> Found {
     use std::collections::{BTreeMap, BTreeSet};
     struct Step {
-        run: String,
+        run: std::path::PathBuf,
         check: String,
         key: String,
         revision: Option<String>,
         dirty: bool,
     }
     let mut steps = vec![];
-    for run in std::fs::read_dir(state.join("runs")).into_iter().flatten().flatten() {
+    // The branch's runs, and those `provable due` made on a parent's code for its readings
+    // (`crate::due::parent_readings`).
+    let roots = [state.join("runs"), crate::due::parent_state(state).join("runs")];
+    for run in roots
+        .iter()
+        .flat_map(|root| std::fs::read_dir(root).into_iter().flatten().flatten())
+    {
         for file in std::fs::read_dir(run.path().join("steps"))
             .into_iter()
             .flatten()
@@ -358,7 +364,7 @@ fn found(state: &Path, parent: Option<&str>, commit: &str) -> Found {
                 continue;
             };
             steps.push(Step {
-                run: run.file_name().to_string_lossy().into_owned(),
+                run: run.path(),
                 check: check.to_owned(),
                 key: key.to_owned(),
                 revision: record["output"]["source"]["revision"].as_str().map(str::to_owned),
@@ -385,11 +391,7 @@ fn found(state: &Path, parent: Option<&str>, commit: &str) -> Found {
             continue;
         }
         checks.insert(step.check.clone());
-        let events = state
-            .join("runs")
-            .join(&step.run)
-            .join("events")
-            .join(format!("{}.jsonl", step.check));
+        let events = step.run.join("events").join(format!("{}.jsonl", step.check));
         for line in std::fs::read_to_string(events).unwrap_or_default().lines() {
             let Ok(sent) = serde_json::from_str::<serde_json::Value>(line) else {
                 continue;

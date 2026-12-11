@@ -431,7 +431,7 @@ fn observe(
     Ok(record(Some(tree), taken, Some(report.run.clone()), results, said))
 }
 
-fn git(dir: &Path, environment: &[(&str, &std::ffi::OsStr)], arguments: &[&str]) -> Result<String, String> {
+pub(crate) fn git(dir: &Path, environment: &[(&str, &std::ffi::OsStr)], arguments: &[&str]) -> Result<String, String> {
     let output = std::process::Command::new("git")
         .arg("-C")
         .arg(dir)

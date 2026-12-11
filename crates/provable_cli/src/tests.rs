@@ -117,6 +117,10 @@ struct FakeNix {
     /// what it came to.
     collects_while_realising: Shared<Option<PathBuf>>,
     looked: Shared<Vec<Result<crate::collect::Looked, String>>>,
+    /// The checks each commit declares: when set, a flake's HEAD is its folder's real Git
+    /// HEAD, and its checks are those of that commit, so a checkout of another commit has
+    /// that commit's checks.
+    by_commit: Shared<Option<std::collections::BTreeMap<String, Vec<Spec>>>>,
 }
 
 impl FakeNix {
@@ -157,6 +161,7 @@ impl FakeNix {
             collected_under: Default::default(),
             collects_while_realising: Default::default(),
             looked: Default::default(),
+            by_commit: Default::default(),
         }
     }
 }
@@ -204,7 +209,11 @@ impl Nix for FakeNix {
     fn system(&self) -> Result<String, String> {
         Ok(self.system.borrow().clone())
     }
-    fn checks(&self, _: &Path, _: &str) -> Result<Vec<Spec>, String> {
+    fn checks(&self, flake: &Path, _: &str) -> Result<Vec<Spec>, String> {
+        if let Some(by_commit) = self.by_commit.borrow().as_ref() {
+            let head = run_in(flake, "git", &["rev-parse", "HEAD"]).trim().to_owned();
+            return by_commit.get(&head).cloned().ok_or(format!("no checks at {head}"));
+        }
         Ok(self.specs.borrow().clone())
     }
     fn realise(&self, installables: &[String]) -> Result<(), String> {
@@ -278,10 +287,14 @@ impl Nix for FakeNix {
             recheck_after: false,
         })
     }
-    fn resolve(&self, _: &Path) -> Result<crate::nix::Resolved, String> {
+    fn resolve(&self, flake: &Path) -> Result<crate::nix::Resolved, String> {
+        let head = match self.by_commit.borrow().is_some() {
+            true => Some(run_in(flake, "git", &["rev-parse", "HEAD"]).trim().to_owned()),
+            false => self.head.borrow().clone(),
+        };
         Ok(crate::nix::Resolved {
             reference: "git+file:///flake".into(),
-            head: self.head.borrow().clone(),
+            head,
             dirty: self.dirty.get(),
         })
     }
@@ -19928,6 +19941,144 @@ fn a_measures_claim_is_judged_again_as_its_check_reads_the_commit() {
     );
     let newest = crate::claims::newest(state.path(), &commit).unwrap();
     assert_eq!(newest.verdicts[0].bearing, Bearing::BorneOut);
+}
+
+/// A measure's claim short of readings on the parent's side, where no run reads the
+/// parent's code of itself any more: each `provable due` look runs the measuring check once
+/// on the parent's code, checked out apart and recorded apart from the branch's runs, and
+/// judges the claim again, until it has its readings. A check that cannot read there is
+/// run no more than `PARENT_RUNS` times on one parent.
+#[test]
+fn a_measures_claim_short_of_readings_on_the_parent_is_given_them_by_due() {
+    use crate::claims::{Bearing, judge, record};
+    use crate::due::{PARENT_RUNS, parent_readings, parent_state};
+    let repo = tempfile::tempdir().unwrap();
+    let store = tempfile::tempdir().unwrap();
+    let state = repo.path().join(".provable");
+    let git = |args: &[&str]| {
+        let mut with = vec!["-c", "user.name=test", "-c", "user.email=test@example.invalid"];
+        with.extend(args);
+        run_in(repo.path(), "git", &with).trim().to_owned()
+    };
+    git(&["init", "-q", "-b", "main"]);
+    fs::write(repo.path().join(".gitignore"), ".provable\n").unwrap();
+    git(&["add", "-A"]);
+    git(&["commit", "-q", "-m", "Start"]);
+    let parent = git(&["rev-parse", "HEAD"]);
+    git(&[
+        "commit",
+        "-q",
+        "--allow-empty",
+        "-m",
+        "Wake less\n\nChange: performance\nMeasure: wakeups down",
+    ]);
+    let commit = git(&["rev-parse", "HEAD"]);
+    let src = store.path().join("src");
+    fs::create_dir(&src).unwrap();
+    let measuring = |name: &str, steps: &[&str]| Spec {
+        always: true,
+        ..spec("idle", &acts(store.path(), name, steps), &src)
+    };
+    let reads = |wakeups: &str| format!("event measure name=wakeups value:={wakeups} unit=/s");
+    let nix = FakeNix::new(store.path(), vec![]);
+    *nix.by_commit.borrow_mut() = Some(
+        [
+            (parent.clone(), vec![measuring("before", &[&reads("12")])]),
+            (commit.clone(), vec![measuring("after", &[&reads("6.5")])]),
+        ]
+        .into(),
+    );
+    let options_for = |only: &[&str]| Options {
+        flake: repo.path().into(),
+        state: state.clone(),
+        only: only.iter().map(|name| name.to_string()).collect(),
+        cache: no_cache(),
+        interrupted: Default::default(),
+        recheck: false,
+        jobs: 1,
+        select: Default::default(),
+    };
+    let options = options_for(&[]);
+    // The check run at HEAD, as its own schedule runs it.
+    let at_head = || {
+        for _ in 0..3 {
+            check(&nix, &options_for(&["idle"])).unwrap();
+        }
+    };
+    let admitted = |commit: &str| {
+        let folder = state.join("admissions/main").join(commit);
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("run0.json"), r#"{"admitted":true,"requirements":[]}"#).unwrap();
+        record(&state, &judge(&state, repo.path(), "main", commit).unwrap()).unwrap();
+    };
+    admitted(&commit);
+    // The commit's side reads, as its check runs at the commit; the parent's side, never.
+    at_head();
+    let newest = || crate::claims::newest(&state, &commit).unwrap().verdicts[0].clone();
+    assert_eq!(newest().bearing, Bearing::Unobserved);
+    assert_eq!(newest().measures[0].at_parent.n, 0, "{:?}", newest());
+
+    // Each look runs the check once on the parent's code, until the parent has three.
+    for n in 1..=3 {
+        let ran = parent_readings(&nix, &options);
+        assert_eq!(ran.len(), 1);
+        assert_eq!(
+            (ran[0].check.as_str(), ran[0].parent.as_str()),
+            ("idle", parent.as_str())
+        );
+        let report = ran[0].ran.as_ref().unwrap();
+        assert_eq!(states(report), [("idle".into(), State::Succeeded)]);
+        assert_eq!(newest().measures[0].at_parent.n, n);
+    }
+    assert_eq!(newest().bearing, Bearing::BorneOut);
+    assert_eq!(
+        newest().said,
+        "idle.wakeups 12/s (3) at the parent, 6.5/s (3) here: down"
+    );
+    assert!(parent_readings(&nix, &options).is_empty(), "nothing is short");
+    // Kept apart from the branch's runs, whose steps were all at the commit; the checkout
+    // made for them is gone.
+    let revisions = |runs: &Path| -> Vec<String> {
+        fs::read_dir(runs)
+            .unwrap()
+            .flatten()
+            .flat_map(|run| fs::read_dir(run.path().join("steps")).unwrap().flatten())
+            .map(|file| {
+                let record: serde_json::Value = serde_json::from_slice(&fs::read(file.path()).unwrap()).unwrap();
+                record["output"]["source"]["revision"].as_str().unwrap().to_owned()
+            })
+            .collect()
+    };
+    assert!(revisions(&state.join("runs")).iter().all(|at| *at == commit));
+    assert_eq!(revisions(&parent_state(&state).join("runs")), [parent.as_str(); 3]);
+    assert!(!state.join("parent/checkout").exists());
+
+    // A check that cannot read on the parent's code (here one never measured) is run there
+    // no more than its bound.
+    git(&["commit", "-q", "--allow-empty", "-m", "Unmeasured"]);
+    let unmeasured = git(&["rev-parse", "HEAD"]);
+    git(&[
+        "commit",
+        "-q",
+        "--allow-empty",
+        "-m",
+        "Wake more\n\nChange: performance\nMeasure: wakeups up",
+    ]);
+    let next = git(&["rev-parse", "HEAD"]);
+    nix.by_commit.borrow_mut().as_mut().unwrap().extend([
+        (unmeasured.clone(), vec![measuring("broken", &["exit 1"])]),
+        (next.clone(), vec![measuring("more", &[&reads("20")])]),
+    ]);
+    admitted(&next);
+    at_head();
+    let mut runs = 0;
+    while !parent_readings(&nix, &options).is_empty() {
+        runs += 1;
+        assert!(runs <= PARENT_RUNS, "ran past its bound");
+    }
+    assert_eq!(runs, PARENT_RUNS);
+    let verdict = crate::claims::newest(&state, &next).unwrap().verdicts[0].clone();
+    assert_eq!(verdict.bearing, Bearing::Unobserved, "{verdict:?}");
 }
 
 /// How the readings decide a measure's claim: the way it moved against the way claimed, a

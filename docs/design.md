@@ -3168,8 +3168,11 @@ first check that ended differently.
    could only call unobserved. A measuring check runs of itself after the gate, so a run
    of `check` at the commit judges the claim again until it is no longer unobserved. Each
    such verdict says what it lacks (a check that sends no reading, too few readings), the
-   same gradient as red's. Not built: running the measure on the parent's inputs when the
-   parent has too few readings, as red runs a fix's test there; and "by about how much".
+   same gradient as red's. Built too: when the parent has too few readings, each
+   `provable due` look runs the measuring check once on the parent's code, checked out
+   apart and recorded apart from the branch's runs, as red runs a fix's test there, and
+   judges the claim again; bounded, so a check that cannot read on the parent's code is
+   not run there for ever. Not built: "by about how much".
 6. The scheduler runs a claim's predicted observations first.
 
 ## Direction: one task model for CI and production (not built yet)

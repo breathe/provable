@@ -2553,6 +2553,30 @@ fn main() -> ExitCode {
                 }
             };
             let looked = provable_cli::due::due(&NixCli, &options);
+            // Then a reading on a parent's code for a claim short of them there.
+            if !options.interrupted.load(std::sync::atomic::Ordering::SeqCst) {
+                for run in provable_cli::due::parent_readings(&NixCli, &options) {
+                    let parent = &run.parent[..run.parent.len().min(12)];
+                    match &run.ran {
+                        Ok(report) => println!(
+                            "provable due: {} on the parent's code ({parent}) for a claim's readings: {}",
+                            run.check,
+                            report
+                                .outcomes
+                                .iter()
+                                .map(|o| format!("{} {:?}", o.name, o.record.state))
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        ),
+                        Err(error) => {
+                            eprintln!(
+                                "provable due: {} could not run on the parent's code ({parent}): {error}",
+                                run.check
+                            )
+                        }
+                    }
+                }
+            }
             // Then the store, once the checks have let go of it: collected if roots were let
             // go since the last collection. What it came to fails nothing of the checks'.
             if !options.interrupted.load(std::sync::atomic::Ordering::SeqCst) {

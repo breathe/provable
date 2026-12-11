@@ -54,6 +54,128 @@ pub fn schedule(state: &Path, specs: &[Spec], now: i64) -> Vec<(String, u64, Opt
         .collect()
 }
 
+/// The state folder of the runs `provable due` makes on a parent's code for a claim's
+/// readings ([`parent_readings`]): apart from the branch's, so none is read as how the
+/// branch's checks ended, and read by the claims for their readings.
+pub fn parent_state(state: &Path) -> std::path::PathBuf {
+    state.join("parent").join("state")
+}
+
+/// The most runs made on one parent's code for one check's readings, counting every one
+/// that started: past it, a check that fails or reads nothing there is not run again.
+pub const PARENT_RUNS: usize = 2 * crate::claims::READINGS;
+
+/// One run on a parent's code for a claim's readings, and what it came to.
+pub struct ParentRun {
+    pub check: String,
+    pub parent: String,
+    pub ran: Result<Report, String>,
+}
+
+/// For HEAD's newest judgement of its claims, when a claim judged by measures is
+/// unobserved because its parent has fewer than [`crate::claims::READINGS`] readings of a
+/// measure (and the commit changed what that check measures): run that check once on the
+/// parent's code, checked out apart, in [`parent_state`], so the parent's side gains a
+/// reading; then judge the claims again. One run per check per look, as the commit's own
+/// side gains one per run of the check, and at most [`PARENT_RUNS`] on one parent. Nothing
+/// when the checkout has changes, or nothing is short.
+pub fn parent_readings(nix: &dyn Nix, options: &Options) -> Vec<ParentRun> {
+    let Ok(resolved) = nix.resolve(&options.flake) else {
+        return vec![];
+    };
+    let (Some(head), false) = (resolved.head, resolved.dirty) else {
+        return vec![];
+    };
+    let Some(judged) = crate::claims::newest(&options.state, &head) else {
+        return vec![];
+    };
+    let Some(parent) = judged.parent.clone() else {
+        return vec![];
+    };
+    let mut short: Vec<String> = judged
+        .verdicts
+        .iter()
+        .filter(|verdict| verdict.bearing == crate::claims::Bearing::Unobserved)
+        .flat_map(|verdict| &verdict.measures)
+        .filter(|seen| seen.at_parent.n < crate::claims::READINGS && !seen.same_inputs)
+        .map(|seen| seen.check.clone())
+        .collect();
+    short.sort();
+    short.dedup();
+    short.retain(|check| started_on(&parent_state(&options.state), check, &parent) < PARENT_RUNS);
+    let mut runs = vec![];
+    for check_name in short {
+        let ran = on_parent(nix, options, &parent, &check_name);
+        runs.push(ParentRun {
+            check: check_name,
+            parent: parent.clone(),
+            ran,
+        });
+    }
+    if !runs.is_empty()
+        && let Some(Err(error)) = crate::claims::judge_again(&options.state, &options.flake, &head)
+    {
+        eprintln!("provable due: the claims of {head} were not judged again: {error}");
+    }
+    runs
+}
+
+/// How many steps of `check` in the runs under `state` started on `parent`'s code.
+fn started_on(state: &Path, check: &str, parent: &str) -> usize {
+    let runs = state.join("runs");
+    fs::read_dir(&runs)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .flat_map(|run| fs::read_dir(run.path().join("steps")).into_iter().flatten().flatten())
+        .filter_map(|file| serde_json::from_slice::<serde_json::Value>(&fs::read(file.path()).ok()?).ok())
+        .filter(|record| {
+            record["step"] == check
+                && record["output"]["source"]["revision"] == parent
+                && !matches!(record["state"].as_str(), Some("NotStarted" | "Reused"))
+        })
+        .count()
+}
+
+/// Run `check` once on `parent`'s code: a checkout of it apart (`<state>/parent/checkout`,
+/// removed after), its pass there run again if it has one, so that it reads.
+fn on_parent(nix: &dyn Nix, options: &Options, parent: &str, check_name: &str) -> Result<Report, String> {
+    use crate::red::git;
+    let repository = &options.flake;
+    let checkout = options.state.join("parent").join("checkout");
+    let _ = fs::remove_dir_all(&checkout);
+    let _ = git(repository, &[], &["worktree", "prune"]);
+    git(
+        repository,
+        &[],
+        &[
+            "worktree",
+            "add",
+            "--quiet",
+            "--detach",
+            "--force",
+            &checkout.display().to_string(),
+            parent,
+        ],
+    )?;
+    let ran = check(
+        nix,
+        &Options {
+            flake: checkout.clone(),
+            state: parent_state(&options.state),
+            only: vec![check_name.to_owned()],
+            cache: options.cache.clone(),
+            interrupted: options.interrupted.clone(),
+            recheck: true,
+            jobs: options.jobs,
+            select: Default::default(),
+        },
+    );
+    let _ = fs::remove_dir_all(&checkout);
+    let _ = git(repository, &[], &["worktree", "prune"]);
+    ran
+}
+
 /// What `provable due` came to.
 pub enum Due {
     /// Nothing was due: each check that runs of itself, with the seconds until it is.
