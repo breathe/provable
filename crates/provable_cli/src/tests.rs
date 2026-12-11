@@ -18066,6 +18066,82 @@ fn the_records_behind_an_admitted_commit_are_read_as_one_chain() {
     assert!(!refused.status.success());
 }
 
+/// After a take, the repository's checks that ended otherwise than at the commit the branch
+/// was at are named beside the claims of what it brings that might explain them: a
+/// `refactor` claims that nothing ends otherwise, so it is contradicted; the other kinds
+/// might explain it. A check with no run at that commit, or one that ended the same, is not
+/// named. The step records are scripted, as a check writes them.
+#[test]
+fn a_take_names_the_checks_that_ended_otherwise_beside_the_claims() {
+    use crate::take::{differed, differed_said};
+    let state = tempfile::tempdir().unwrap();
+    let (before, after) = ("b".repeat(40), "t".repeat(40));
+    let step = |run: &str, n: usize, check: &str, at: &str, dirty: bool, ended: &str| {
+        let steps = state.path().join("runs").join(run).join("steps");
+        fs::create_dir_all(&steps).unwrap();
+        fs::write(
+            steps.join(format!("{n:02}_{check}.json")),
+            format!(
+                r#"{{"step":"{check}","state":"{ended}","output":{{"source":{{"revision":"{at}","dirty":{dirty}}}}}}}"#
+            ),
+        )
+        .unwrap();
+    };
+    // At the branch's commit: an older run, and a newer one that counts.
+    step("20261201T000000000Z-1", 1, "unit", &before, false, "Failed");
+    step("20261202T000000000Z-1", 1, "unit", &before, false, "Succeeded");
+    step("20261202T000000000Z-1", 2, "lint", &before, false, "Reused");
+    step("20261202T000000000Z-1", 3, "e2e", &before, false, "Failed");
+    // With changes in the tree: not the branch's commit.
+    step("20261203T000000000Z-1", 1, "docs", &before, true, "Succeeded");
+    // The take's run.
+    let take = "20261204T000000000Z-1";
+    step(take, 1, "unit", &after, false, "Failed");
+    step(take, 2, "lint", &after, false, "Succeeded");
+    step(take, 3, "e2e", &after, false, "Succeeded");
+    step(take, 4, "docs", &after, false, "Failed");
+    step(take, 5, "new", &after, false, "Failed");
+    let found = differed(state.path(), take, &before);
+    let named: Vec<(&str, &str, &str)> = found
+        .iter()
+        .map(|d| (d.check.as_str(), d.before.as_str(), d.after.as_str()))
+        .collect();
+    assert_eq!(named, [("e2e", "Failed", "Succeeded"), ("unit", "Succeeded", "Failed")]);
+    assert_eq!(found[1].run_before, "20261202T000000000Z-1");
+
+    let change = |commit: char, subject: &str, kind: &str| crate::claims::Change {
+        commit: commit.to_string().repeat(40),
+        subject: subject.into(),
+        claims: crate::claims::claims(&format!("S\n\nChange: {kind}")),
+    };
+    let span = crate::claims::Span {
+        from: "a".repeat(40),
+        to: "c".repeat(40),
+        commits: vec![
+            change('1', "Hold the lock once", "fix"),
+            change('2', "Tidy the reader", "refactor"),
+            crate::claims::Change {
+                commit: "3".repeat(40),
+                subject: "Wording".into(),
+                claims: Default::default(),
+            },
+        ],
+        more: 0,
+    };
+    assert_eq!(
+        differed_said(&found, Some(&span)).unwrap(),
+        "ended otherwise than before the take: e2e (Failed then, Succeeded now), unit (Succeeded then, Failed now); \
+         what might explain it: 111111111111 fix (Hold the lock once); \
+         it contradicts what these claim, that nothing ends otherwise: 222222222222 refactor (Tidy the reader)"
+    );
+    assert_eq!(differed_said(&[], Some(&span)), None);
+    assert_eq!(
+        differed_said(&found[..1], None).unwrap(),
+        "ended otherwise than before the take: e2e (Failed then, Succeeded now); \
+         no commit it brings claims a change that might explain that"
+    );
+}
+
 /// `provable take`: a repository takes the commit of an input that the input's gate
 /// admitted, on a commit of its own that goes through its own gate. Refused, nothing is
 /// pushed, the record says which commit of the input it does not pass with and at what, and
@@ -18388,7 +18464,7 @@ fn a_repository_takes_what_an_inputs_gate_admitted_through_its_own_gate() {
         .find(|text| text.contains(r#""ended":"checks_failed""#))
         .unwrap();
     let written: serde_json::Value = serde_json::from_str(&written).unwrap();
-    assert_eq!(written["schema"], "provable.take.v4");
+    assert_eq!(written["schema"], "provable.take.v5");
     assert_eq!(written["span"]["commits"][0]["claims"]["changes"][0], "fix");
     assert_eq!(
         (&written["failed"][0], &written["run"]),
@@ -19282,6 +19358,7 @@ fn status_says_where_each_repository_stands_from_its_records() {
             more: 0,
         }),
         span_unread: None,
+        differed: vec![],
         ended: TakeEnded::GateRefused {
             commit: Made {
                 made: "e".repeat(40),

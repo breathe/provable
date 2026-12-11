@@ -3154,8 +3154,9 @@ first check that ended differently.
    the take's record holds the span (`span`, the newest 100 commits and a count of the
    rest), its outcome says the span's kinds beside how it ended, and the commit that moves
    the lock lists each claiming commit and claims `Change: dependency` itself, so the
-   consumer's own history carries what each take brought. Not built: the consumer's checks
-   that ended differently named beside the claims that might explain them.
+   consumer's own history carries what each take brought. Built too: the consumer's checks
+   that ended otherwise than at the commit the branch was at are recorded (`differed`)
+   and named beside the claims that might explain them, a `refactor`'s as contradicted.
 3. A refused take recorded on the input's side, as a contradiction of what it admitted.
    Built, where the input's repository is on the consumer's machine: a take that says
    something of the commit (admitted, or refused by the consumer's checks, builds or

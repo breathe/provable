@@ -75,9 +75,121 @@ pub struct TakeRecord {
     pub span: Option<crate::claims::Span>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub span_unread: Option<String>,
+    /// The repository's checks that ended otherwise with the take than at the commit the
+    /// branch was at (passed then and not now, or the other way), as its runs here say.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub differed: Vec<Differed>,
     /// How it ended (`ended`), with what there was by then.
     #[serde(flatten)]
     pub ended: TakeEnded,
+}
+
+/// A check of the repository's that ended otherwise with a take: its state before, at the
+/// commit the branch was at, and after, in the take's run.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Differed {
+    pub check: String,
+    pub before: String,
+    pub after: String,
+    /// The run before that it is compared with.
+    pub run_before: String,
+}
+
+/// Of the steps of `run` in `state`, those that ended otherwise than the newest step of the
+/// same name in another run here at `at` (with nothing changed in the tree): passed (or
+/// reused) there and not in `run`, or the other way. A step with none there is not said.
+pub fn differed(state: &Path, run: &str, at: &str) -> Vec<Differed> {
+    let steps = |run: &Path| -> Vec<(String, serde_json::Value)> {
+        fs::read_dir(run.join("steps"))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|file| serde_json::from_slice::<serde_json::Value>(&fs::read(file.path()).ok()?).ok())
+            .filter_map(|record| Some((record["step"].as_str()?.to_owned(), record)))
+            .collect()
+    };
+    let passed = |record: &serde_json::Value| matches!(record["state"].as_str(), Some("Succeeded" | "Reused"));
+    let runs = state.join("runs");
+    let mut others: Vec<String> = fs::read_dir(&runs)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| entry.file_name().into_string().ok())
+        .filter(|name| name != run)
+        .collect();
+    others.sort();
+    let mut differed = vec![];
+    for (check, after) in steps(&runs.join(run)) {
+        if after["state"] == "NotStarted" {
+            continue;
+        }
+        let before = others.iter().rev().find_map(|other| {
+            steps(&runs.join(other)).into_iter().find_map(|(name, record)| {
+                (name == check
+                    && record["output"]["source"]["revision"] == at
+                    && record["output"]["source"]["dirty"] == false
+                    && record["state"] != "NotStarted")
+                    .then(|| (other.clone(), record))
+            })
+        });
+        if let Some((run_before, before)) = before
+            && passed(&before) != passed(&after)
+        {
+            differed.push(Differed {
+                check,
+                before: before["state"].as_str().unwrap_or_default().to_owned(),
+                after: after["state"].as_str().unwrap_or_default().to_owned(),
+                run_before,
+            });
+        }
+    }
+    differed.sort_by(|a, b| a.check.cmp(&b.check));
+    differed
+}
+
+/// The checks that ended otherwise, said beside what the span claims: a `refactor` claims
+/// that nothing ends otherwise, which they contradict; the other kinds might explain them.
+pub fn differed_said(differed: &[Differed], span: Option<&crate::claims::Span>) -> Option<String> {
+    if differed.is_empty() {
+        return None;
+    }
+    let checks: Vec<String> = differed
+        .iter()
+        .map(|d| format!("{} ({} then, {} now)", d.check, d.before, d.after))
+        .collect();
+    let mut said = format!("ended otherwise than before the take: {}", checks.join(", "));
+    let claiming: Vec<&crate::claims::Change> = span
+        .map(|span| span.commits.iter().filter(|c| !c.claims.changes.is_empty()).collect())
+        .unwrap_or_default();
+    let line = |change: &&crate::claims::Change| {
+        format!(
+            "{} {} ({})",
+            &change.commit[..change.commit.len().min(12)],
+            change.claims.changes.join(", "),
+            change.subject
+        )
+    };
+    let contradicted: Vec<String> = claiming
+        .iter()
+        .filter(|c| c.claims.changes.iter().any(|kind| kind == "refactor"))
+        .map(line)
+        .collect();
+    let explaining: Vec<String> = claiming
+        .iter()
+        .filter(|c| c.claims.changes.iter().any(|kind| kind != "refactor"))
+        .map(line)
+        .collect();
+    match explaining.is_empty() {
+        true => said.push_str("; no commit it brings claims a change that might explain that"),
+        false => said.push_str(&format!("; what might explain it: {}", explaining.join("; "))),
+    }
+    if !contradicted.is_empty() {
+        said.push_str(&format!(
+            "; it contradicts what these claim, that nothing ends otherwise: {}",
+            contradicted.join("; ")
+        ));
+    }
+    Some(said)
 }
 
 /// The commit a take made, and what it changes: the lock file, and whatever the
@@ -207,8 +319,14 @@ impl TakeEnded {
 }
 
 impl Schema for TakeRecord {
-    const SCHEMA: &'static str = "provable.take.v4";
-    const BEFORE: &'static [&'static str] = &["provable.take.v1", "provable.take.v2", "provable.take.v3"];
+    const SCHEMA: &'static str = "provable.take.v5";
+    /// `v4` had no `differed`.
+    const BEFORE: &'static [&'static str] = &[
+        "provable.take.v1",
+        "provable.take.v2",
+        "provable.take.v3",
+        "provable.take.v4",
+    ];
 }
 
 /// A take of an admitted commit, as the repository whose gate admitted it is told of it
@@ -790,7 +908,18 @@ pub fn take(
         (Some(span), Some(_)) => format!("{said}; it brings {}", span.summary()),
         _ => said,
     };
+    // And the repository's checks that ended otherwise than at the commit the branch was
+    // at, beside the claims that might explain them.
+    let differed = match ended.made().and_then(|made| made.run.as_deref()) {
+        Some(run) => differed(&options.state, run, &branch_at),
+        None => vec![],
+    };
+    let said = match differed_said(&differed, span.as_ref()) {
+        Some(more) => format!("{said}; {more}"),
+        None => said,
+    };
     let record = TakeRecord {
+        differed,
         input: options.input.clone(),
         commit: commit.clone(),
         channel_commit,
