@@ -200,6 +200,75 @@ pub fn look(nix: &dyn Nix, cache: &Path, asked: bool) -> Result<Looked, String> 
     Ok(Looked::Collected(Box::new(collection)))
 }
 
+/// [`look`], as a step of a run in `state` (the repository whose `provable due` look made
+/// it): when it collected, failed, or could not run now, a run of one step, `gc`
+/// (`provable.step.v1`), whose output holds the collection (`collection`), or the runs that
+/// held the store (`held_by`), and what the store registered and removed while it ran
+/// (`store`), as a check's step says it. A look that found nothing due leaves no run.
+pub fn step(nix: &dyn Nix, cache: &Path, state: &Path, asked: bool) -> Result<Looked, String> {
+    use provable_steps::{ActsAs, Cause, Kind, State, StepRecord};
+    let mut record = StepRecord {
+        run: String::new(),
+        position: 1,
+        step: "gc".into(),
+        attempt: 1,
+        kind: Kind::Change,
+        acts_as: ActsAs::Nobody,
+        state: State::Succeeded,
+        cause: None,
+        key: None,
+        reused_from: None,
+        output: Default::default(),
+        processes: vec![],
+        trust: vec![],
+        started: Some(provable_steps::timestamp(SystemTime::now())),
+        ended: None,
+    };
+    let mut watch = crate::check::StoreWatch::start(nix);
+    let looked = look(nix, cache, asked)?;
+    let cause = |code: &str, summary: String| Cause {
+        code: code.into(),
+        summary,
+        details: serde_json::Value::Null,
+        see: vec![],
+    };
+    match &looked {
+        Looked::NotDue { .. } => return Ok(looked),
+        Looked::NotNow { held_by, .. } => {
+            record.state = State::NotStarted;
+            record.cause = Some(cause(
+                "store_held",
+                format!(
+                    "the store's collection did not start: runs held it ({})",
+                    held_by.join("; ")
+                ),
+            ));
+            record.output.insert("held_by".into(), serde_json::json!(held_by));
+        }
+        Looked::Collected(collection) => {
+            if let Some(error) = &collection.error {
+                record.state = State::Failed;
+                record.cause = Some(cause(
+                    "collection_failed",
+                    format!("the store was not collected: {error}"),
+                ));
+            }
+            record.output.insert(
+                "collection".into(),
+                serde_json::to_value(collection).expect("plain data"),
+            );
+        }
+    }
+    watch.mark(nix, "collect", &mut record);
+    record.ended = Some(provable_steps::timestamp(SystemTime::now()));
+    let (state, run) = crate::sample::begin(state)?;
+    record.run = run.clone();
+    let name = provable_records::Name::new(format!("runs/{run}/steps/01_gc.json")).map_err(|e| e.to_string())?;
+    provable_records::create(&provable_records::DirectoryStore::new(&state), &name, &record)
+        .map_err(|e| format!("{name}: {e}"))?;
+    Ok(looked)
+}
+
 /// Each collection under `cache` that deleted `path`, oldest first: when it began and
 /// which process ran it.
 pub fn collections_of(cache: &Path, path: &str) -> Vec<serde_json::Value> {

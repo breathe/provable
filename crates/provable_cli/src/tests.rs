@@ -5389,6 +5389,100 @@ fn a_collection_is_due_once_roots_are_let_go_and_never_runs_while_a_run_holds_th
     assert_eq!(records, 23);
 }
 
+/// A `provable due` look is three steps of the scheduler: the checks that are due, the
+/// readings a claim lacks on a parent's code, then the store's collection, which follows
+/// them. A collection that does something is a step of a run in the repository's state
+/// folder, `gc`, whose record says what it did and what the store registered and removed
+/// while it ran; one held off by another run is `NotStarted`, saying which; a look that
+/// found nothing to collect leaves no run.
+#[test]
+fn a_due_look_collects_the_store_as_a_step_after_its_checks() {
+    use crate::collect::Looked as Collection;
+    use crate::due::{Due, look};
+    let store = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    let src = store.path().join("src");
+    fs::create_dir(&src).unwrap();
+    let pass = acts(store.path(), "pass", &[]);
+    let nix = FakeNix::new(
+        store.path(),
+        vec![Spec {
+            on: crate::nix::On {
+                every: Some(3600),
+                ..Default::default()
+            },
+            ..spec("hourly", &pass, &src)
+        }],
+    );
+    *nix.collected_under.borrow_mut() = Some(cache.path().into());
+    let options = Options {
+        flake: PathBuf::from("."),
+        state: state.path().into(),
+        only: vec![],
+        cache: CacheConfig {
+            root: cache.path().into(),
+            budget: None,
+            slot_limit: crate::cache::DEFAULT_SLOT_LIMIT,
+        },
+        interrupted: Default::default(),
+        recheck: false,
+        jobs: 1,
+        select: Default::default(),
+    };
+    // Each gc step recorded in the state folder, oldest first.
+    let gc_steps = || -> Vec<serde_json::Value> {
+        let mut runs: Vec<PathBuf> = fs::read_dir(state.path().join("runs"))
+            .unwrap()
+            .flatten()
+            .map(|run| run.path())
+            .collect();
+        runs.sort();
+        runs.iter()
+            .filter_map(|run| fs::read(run.join("steps/01_gc.json")).ok())
+            .map(|bytes| serde_json::from_slice(&bytes).unwrap())
+            .collect()
+    };
+
+    // The check is due, and no collection has run here: both, the collection after.
+    let first = look(&nix, &options);
+    assert!(matches!(first.checks, Ok(Due::Ran(_))));
+    assert!(first.readings.is_empty());
+    assert!(matches!(first.collection, Some(Ok(Collection::Collected(_)))));
+    let steps = gc_steps();
+    assert_eq!(steps.len(), 1);
+    assert_eq!(
+        (steps[0]["state"].as_str(), steps[0]["kind"].as_str()),
+        (Some("Succeeded"), Some("change"))
+    );
+    assert_eq!(steps[0]["output"]["collection"]["why"], "first");
+    assert!(steps[0]["output"]["store"]["collect"].is_object(), "{}", steps[0]);
+
+    // Nothing due, nothing let go: no run for it.
+    let second = look(&nix, &options);
+    assert!(matches!(second.checks, Ok(Due::Nothing(_))));
+    assert!(matches!(second.collection, Some(Ok(Collection::NotDue { .. }))));
+    assert_eq!(gc_steps().len(), 1);
+
+    // A root let go while another run holds the store: the step did not start, and says
+    // which run held it.
+    let gone = store.path().join("gone");
+    fs::write(&gone, "x").unwrap();
+    crate::roots::release(&nix, &cache.path().join("roots"), &gone, "replaced");
+    let held = crate::roots::store(cache.path(), "run r9 in /elsewhere").unwrap();
+    let third = look(&nix, &options);
+    assert!(matches!(third.collection, Some(Ok(Collection::NotNow { .. }))));
+    drop(held);
+    let steps = gc_steps();
+    assert_eq!(steps.len(), 2);
+    assert_eq!(steps[1]["state"], "NotStarted");
+    assert_eq!(steps[1]["cause"]["code"], "store_held");
+    assert_eq!(
+        steps[1]["output"]["held_by"],
+        serde_json::json!(["run r9 in /elsewhere"])
+    );
+}
+
 /// The race of a collection against a run: what a run has made and not yet rooted is held
 /// by the store's lock, which the run takes before it evaluates. A collection begun while
 /// the run realises what it needs does not run, and names the run.

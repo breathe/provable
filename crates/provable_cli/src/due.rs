@@ -176,6 +176,58 @@ fn on_parent(nix: &dyn Nix, options: &Options, parent: &str, check_name: &str) -
     ran
 }
 
+/// What one `provable due` look came to: its checks, the runs on a parent's code for a
+/// claim's readings, and the store's collection, when each got to run.
+pub struct Looked {
+    pub checks: Result<Due, String>,
+    pub readings: Vec<ParentRun>,
+    pub collection: Option<Result<crate::collect::Looked, String>>,
+}
+
+/// One look, as three steps of the scheduler (`crate::schedule`): the checks that are due,
+/// then the readings a claim lacks on a parent's code, then the store's collection, which
+/// holds the store alone and follows both, since what they make is rooted when they end.
+/// The collection is a step of a run in the state folder when it does something
+/// (`crate::collect::step`). Nothing more starts once the look is interrupted.
+pub fn look(nix: &dyn Nix, options: &Options) -> Looked {
+    use crate::schedule::Task;
+    let task = |name: &str, follows: &[&str], holds: &[&str]| Task {
+        name: name.into(),
+        follows: follows.iter().map(|name| name.to_string()).collect(),
+        holds: holds.iter().map(|name| name.to_string()).collect(),
+        alone: false,
+    };
+    let tasks = [
+        task("checks", &[], &[]),
+        task("readings", &["checks"], &[]),
+        task("collection", &["checks", "readings"], &["store"]),
+    ];
+    enum Done {
+        Checks(Result<Due, String>),
+        Readings(Vec<ParentRun>),
+        Collection(Result<crate::collect::Looked, String>),
+    }
+    let act = |index: usize| match tasks[index].name.as_str() {
+        "checks" => Done::Checks(due(nix, options)),
+        "readings" => Done::Readings(parent_readings(nix, options)),
+        _ => Done::Collection(crate::collect::step(nix, &options.cache.root, &options.state, false)),
+    };
+    let mut looked = Looked {
+        checks: Err("the look was interrupted before its checks".into()),
+        readings: vec![],
+        collection: None,
+    };
+    crate::schedule::run(&tasks, 1, &act, &mut |_, done| {
+        match done {
+            Done::Checks(checks) => looked.checks = checks,
+            Done::Readings(readings) => looked.readings = readings,
+            Done::Collection(collection) => looked.collection = Some(collection),
+        }
+        !options.interrupted.load(std::sync::atomic::Ordering::SeqCst)
+    });
+    looked
+}
+
 /// What `provable due` came to.
 pub enum Due {
     /// Nothing was due: each check that runs of itself, with the seconds until it is.

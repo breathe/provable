@@ -3018,8 +3018,11 @@ a recheck spending a fixed budget) asks for one at a time, and its records say s
    any check is when named again. Built, for a release: the store's
    garbage collection is a step of provable's own that each look takes after the checks,
    due when a root was let go since the last one (Resources and cleanup), and recorded as
-   any step's result is. It is not yet a step record of a run's, or a step of the one
-   scheduler. Not built: `on` for a commit, a channel's move or an input's, which the
+   any step's result is: a look's checks, the readings a claim lacks on a parent's code
+   and the collection are three tasks of `crate::schedule`, the collection last and
+   holding the store, and a collection that does something is a step record (`gc`) of a
+   run in the state folder, with what the store registered and removed while it ran.
+   Not built: `on` for a commit, a channel's move or an input's, which the
    trigger above would take.
 
 **What is declared and what is observed.** Work whose result should be evidence is declared
