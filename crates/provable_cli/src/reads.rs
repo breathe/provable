@@ -144,11 +144,20 @@ pub struct Reads {
     pub run: String,
     pub files: usize,
     pub read: Vec<String>,
+    /// How they were seen: [`BASIS`], by access times, or [`OBSERVED`], by the machine's
+    /// observer.
+    pub basis: String,
 }
 
-pub const SCHEMA: &str = "provable.reads.v1";
-/// What a prediction made from kept reads rests on: the reads of a run that kept no cache.
+pub const SCHEMA: &str = "provable.reads.v2";
+/// What a prediction made from kept reads rests on: the reads of a run that kept no cache,
+/// seen by access times.
 pub const BASIS: &str = "reads_without_a_cache";
+/// Or what the machine's observer saw the run's processes open or ask about in the folder
+/// its command worked in: an open that read nothing (a copy by cloning) is among them, and
+/// where the observer covers `look`, so is a file asked about and not opened, which is all
+/// a build that is up to date does with its sources.
+pub const OBSERVED: &str = "observed";
 /// Why the reads of a check that keeps a cache are not observed.
 pub const KEEPS_A_CACHE: &str = "the check keeps a cache between runs (`cache`): a command that finds its work done there reads less than it depends on, so what it read says nothing of what it needs";
 
@@ -158,7 +167,7 @@ fn file(state: &Path, check: &str) -> PathBuf {
 
 /// Keep what the run `run` of `check` read, under the pass named `pass`, in place of what
 /// was kept of it before.
-pub fn keep(state: &Path, check: &str, pass: &str, run: &str, seen: &Seen) -> Result<(), String> {
+pub fn keep(state: &Path, check: &str, pass: &str, run: &str, seen: &Seen, basis: &str) -> Result<(), String> {
     let path = file(state, check);
     let reads = Reads {
         schema: SCHEMA.into(),
@@ -167,6 +176,7 @@ pub fn keep(state: &Path, check: &str, pass: &str, run: &str, seen: &Seen) -> Re
         run: run.into(),
         files: seen.files,
         read: seen.read.clone(),
+        basis: basis.into(),
     };
     let said = |error: std::io::Error| format!("{}: {error}", path.display());
     fs::create_dir_all(path.parent().expect("reads/<check>.json")).map_err(said)?;
@@ -190,8 +200,8 @@ pub fn kept(state: &Path, check: &str) -> Option<Reads> {
 pub struct Predicted {
     /// `same`: as that pass, which passed.
     pub ends: String,
-    /// What the prediction rests on ([`BASIS`]): the reads kept of that run, which kept no
-    /// cache.
+    /// What the prediction rests on: how the reads kept of that run were seen ([`BASIS`]
+    /// or [`OBSERVED`]).
     pub basis: String,
     /// The pass, and the run of it whose reads say so.
     pub pass: String,
@@ -232,7 +242,7 @@ pub fn predicted(state: &Path, check: &str, reuse: &Reuse) -> Option<Predicted> 
         .all(|file| !read.contains(file))
         .then(|| Predicted {
             ends: "same".into(),
-            basis: BASIS.into(),
+            basis: reads.basis.clone(),
             pass: reads.pass.clone(),
             run: reads.run.clone(),
             unread: files.changed.clone(),
@@ -256,7 +266,8 @@ pub const TALLY_RUNS: usize = 500;
 /// The tally of one step's record, when it holds a prediction.
 pub fn of_step(record: &serde_json::Value) -> Option<Tally> {
     // Only a prediction that says what it rests on, and rests on this, is counted.
-    if record["output"]["predicted"]["basis"] != BASIS {
+    let basis = record["output"]["predicted"]["basis"].as_str()?;
+    if basis != BASIS && basis != OBSERVED {
         return None;
     }
     let seconds = record["output"]["phases"]

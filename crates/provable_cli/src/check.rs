@@ -293,6 +293,59 @@ pub fn summed(rechecks: impl Iterator<Item = Recheck>) -> Observed {
     seen
 }
 
+/// Say in a step's record which of its inputs the machine's observer saw its command open
+/// or ask about (`output.inputs_read`, `by` the observer), and keep them for the check's
+/// next run to predict from when the command ended well.
+///
+/// `within` is every path the step's processes opened or asked about in the folder the
+/// command worked in; those that are files of the check's inputs are what it read of them.
+/// A check that keeps a cache is kept only from an observer that covers `look`: a build
+/// that finds its work done opens none of its sources, and asks about each.
+fn observed_reads(
+    store: &DirectoryStore,
+    run: &str,
+    spec: &Spec,
+    record: &mut StepRecord,
+    within: BTreeSet<String>,
+    covers: &[String],
+    passed: bool,
+) {
+    let Some(key) = record.key.clone() else { return };
+    let pass = format!("verdicts/{key}.json");
+    // The inputs' files, from the manifest the pass names: only a pass is compared with.
+    let files: Option<BTreeSet<String>> = fs::read(store.root().join(&pass))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+        .and_then(|pass| pass["inputs_manifest"].as_str().map(str::to_owned))
+        .and_then(|manifest| read_manifest(store, &manifest).ok())
+        .map(|manifest| {
+            manifest
+                .entries
+                .into_iter()
+                .filter(|(_, entry)| matches!(entry, provable_verdict::Entry::File { .. }))
+                .map(|(path, _)| path)
+                .collect()
+        });
+    let Some(files) = files else { return };
+    let looks = covers.iter().any(|kind| kind == "look");
+    if !spec.cache.is_empty() && !looks {
+        return;
+    }
+    let seen = crate::reads::Seen {
+        files: files.len(),
+        read: within.into_iter().filter(|path| files.contains(path)).collect(),
+    };
+    record.output.insert(
+        "inputs_read".into(),
+        json!({ "files": seen.files, "read": seen.read.len(), "by": "observer", "looks": looks }),
+    );
+    if passed
+        && let Err(error) = crate::reads::keep(store.root(), &spec.name, &pass, run, &seen, crate::reads::OBSERVED)
+    {
+        record.output.insert("inputs_read_error".into(), error.into());
+    }
+}
+
 /// Record what a step that ran a pass again observed, and when its command failed, say so
 /// in its cause. A step that reused or had no pass is left.
 fn rechecked(store: &DirectoryStore, run: &str, record: &mut StepRecord, now: &mut Tally) -> Result<(), String> {
@@ -1066,6 +1119,7 @@ fn check_begun(
             // What the machine's observer saw of the step's command, when the run has one:
             // the files its processes opened outside the step's own folders and the store.
             // A step whose command did not run was not there to observe.
+            let mut read_by_observer = None;
             if let (Some(observing), Some(process)) = (&observing, record.processes.first()) {
                 let said = match (observing, crate::sample::millis(&process.started)) {
                     (Ok(observer), Some(started)) => {
@@ -1080,8 +1134,20 @@ fn check_begun(
                             PathBuf::from(nix.store()),
                         ]
                         .map(|folder| folder.canonicalize().unwrap_or(folder));
-                        match observer.step(started, ended, &own) {
-                            Ok(observed) => serde_json::to_value(observed).unwrap_or_default(),
+                        // The folder the command worked in, as the system names it.
+                        let worked = PathBuf::from(&process.directory);
+                        let worked = worked.canonicalize().unwrap_or(worked);
+                        match observer.step(started, ended, &own, Some(&worked)) {
+                            Ok((observed, within)) => {
+                                // What the step read of its inputs, as the observer saw
+                                // it, in place of what access times showed: kept for the
+                                // check's next run to predict from (`reads`).
+                                if let Some(within) = within {
+                                    let passed = process.exit_code == Some(0);
+                                    read_by_observer = Some((within, observed.covers.clone(), passed));
+                                }
+                                serde_json::to_value(observed).unwrap_or_default()
+                            }
                             Err(why) => json!({ "not_observed": why }),
                         }
                     }
@@ -1089,6 +1155,9 @@ fn check_begun(
                     (Err(why), _) => json!({ "not_observed": why }),
                 };
                 record.output.insert("observed".into(), said);
+            }
+            if let Some((within, covers, passed)) = read_by_observer {
+                observed_reads(&store, &run, &spec, &mut record, within, &covers, passed);
             }
             // A pass run again: whether it ended as the pass says is recorded, and a failure
             // under the same key is said as what it is.
@@ -1808,7 +1877,8 @@ fn one(
             // well: only a pass is compared with.
             if process.exit_code == Some(0) {
                 let pass = pass_name(&key).to_string();
-                if let Err(error) = crate::reads::keep(store.root(), &spec.name, &pass, run, &seen) {
+                let basis = crate::reads::BASIS;
+                if let Err(error) = crate::reads::keep(store.root(), &spec.name, &pass, run, &seen, basis) {
                     record.output.insert("inputs_read_error".into(), error.into());
                 }
             }

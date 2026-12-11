@@ -411,7 +411,17 @@ impl Observer {
     ///
     /// An observer that said its last while the run still held its lease stopped watching
     /// of its own accord: the step is then not observed, and the error says why it stopped.
-    pub fn step(&self, started_ms: i64, ended_ms: i64, own: &[PathBuf]) -> Result<Observed, String> {
+    ///
+    /// With `inputs`, the folder the step's command worked in: also every path there its
+    /// processes opened or asked about, relative to it, when that is known to be all of
+    /// them (nothing lost, late, unread or unplaced there); none when it is not.
+    pub fn step(
+        &self,
+        started_ms: i64,
+        ended_ms: i64,
+        own: &[PathBuf],
+        inputs: Option<&Path>,
+    ) -> Result<(Observed, Option<BTreeSet<String>>), String> {
         // The observer writes as things happen, a little behind: the step is read once it
         // has written something later than the step's end, or has had long enough to.
         // Only what it wrote since the step before is read: a step's events come after
@@ -454,13 +464,14 @@ impl Observer {
             system: SYSTEM,
             not_system: NOT_SYSTEM,
         };
-        let mut observed = attribute(
+        let (mut observed, within) = attributed(
             &lines,
             i64::from(std::process::id()),
             started_ms,
             ended_ms,
             &places,
             self.proven_path_bytes,
+            inputs,
         );
         // Provable started the step's command, so at least one process descends from this
         // one in the step's time. With none, the observer did not write the command's
@@ -484,7 +495,11 @@ impl Observer {
         observed.covers = self.covers.clone();
         observed.follows = self.follows.clone();
         observed.behind = behind;
-        Ok(observed)
+        // What it opened or asked about in the folder its command works in is all of it
+        // only when nothing of the step's was lost, late or unplaced there.
+        let within = (inputs.is_some() && within.whole && !observed.lost && !behind && observed.unread == 0)
+            .then_some(within.paths);
+        Ok((observed, within))
     }
 
     /// Close the lease and wait for the observer to write its last line and exit; whether
@@ -650,9 +665,20 @@ pub(crate) struct Places<'a> {
     pub not_system: &'a [&'a str],
 }
 
+/// What a step's processes opened or asked about inside one folder, the one its command
+/// works in: each path once, relative to the folder. And whether that is all of it: not
+/// when one of the step's opens or looks could not be placed and may have been there (a
+/// path the observer could not make whole, unless it is an absolute path elsewhere).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Within {
+    pub paths: BTreeSet<String>,
+    pub whole: bool,
+}
+
 /// A step's part of `lines`: the processes descended from one `root` started from
 /// `started_ms` to `ended_ms`, their opens, and of those the ones under none of the
 /// step's own folders and not a device; those in the system's folders counted apart.
+#[cfg(test)]
 pub(crate) fn attribute(
     lines: &[Result<Line, ()>],
     root: i64,
@@ -661,6 +687,43 @@ pub(crate) fn attribute(
     places: &Places,
     proven: usize,
 ) -> Observed {
+    attributed(lines, root, started_ms, ended_ms, places, proven, None).0
+}
+
+/// [`attribute`], and what the step's processes opened or asked about inside `inputs`, the
+/// folder its command works in, when one is given.
+pub(crate) fn attributed(
+    lines: &[Result<Line, ()>],
+    root: i64,
+    started_ms: i64,
+    ended_ms: i64,
+    places: &Places,
+    proven: usize,
+    inputs: Option<&Path>,
+) -> (Observed, Within) {
+    let mut within = Within {
+        paths: BTreeSet::new(),
+        whole: true,
+    };
+    // An open or a look of the step's, placed inside the folder its command works in, or
+    // said to be one that may have been and cannot be told.
+    let mut placed = |path: &str, resolved: bool| {
+        let Some(inputs) = inputs else { return };
+        match (resolved, Path::new(path).strip_prefix(inputs)) {
+            (true, Ok(inside)) => {
+                if let Some(inside) = inside.to_str().filter(|inside| !inside.is_empty()) {
+                    within.paths.insert(inside.to_owned());
+                }
+            }
+            (true, Err(_)) => {}
+            // Not whole: an absolute path that is elsewhere is not here; anything else may be.
+            (false, _) => {
+                if !path.starts_with('/') || Path::new(path).starts_with(inputs) {
+                    within.whole = false;
+                }
+            }
+        }
+    };
     let own = places.own;
     let of_system = |path: &str| {
         let under = |folders: &[&str]| folders.iter().any(|folder| Path::new(path).starts_with(folder));
@@ -711,6 +774,7 @@ pub(crate) fn attribute(
                 as_asked,
                 ..
             } if processes.contains(pid) => {
+                placed(path, *resolved);
                 observed.opens += 1;
                 if path.len() > proven {
                     observed.longer += 1;
@@ -763,6 +827,7 @@ pub(crate) fn attribute(
                 as_asked,
                 ..
             } if processes.contains(pid) => {
+                placed(path, *resolved);
                 observed.looks += 1;
                 if !resolved {
                     observed.unresolved += 1;
@@ -811,7 +876,7 @@ pub(crate) fn attribute(
         .take(PATH_LIMIT)
         .map(|(path, modes)| (path, modes.into_iter().collect()))
         .collect();
-    observed
+    (observed, within)
 }
 
 #[cfg(test)]
@@ -956,6 +1021,61 @@ not a line
                 failed: 1
             }]
         );
+    }
+
+    /// What a step's processes opened or asked about in the folder its command worked in
+    /// is each path there once, relative to it: read or only opened, there or looked for
+    /// and not, and a folder as much as a file. A path that could not be made whole and
+    /// may have been there makes it not all of it; one that is whole and elsewhere, or
+    /// not whole and plainly elsewhere, does not.
+    #[test]
+    fn what_a_step_opened_or_asked_about_in_its_working_folder_is_its_read_set() {
+        let places = Places {
+            own: &[],
+            system: &[],
+            not_system: &[],
+        };
+        let work = Path::new("/scratch/unit/inputs");
+        let within = |more: &str| {
+            let said = lines(&format!(
+                r#"{{"kind":"fork","at_ms":100,"pid":10,"ppid":1}}
+{{"kind":"open","at_ms":101,"pid":10,"path":"/scratch/unit/inputs/src/main.rs","mode":"r"}}
+{{"kind":"look","at_ms":102,"pid":10,"path":"/scratch/unit/inputs/src/lib.rs"}}
+{{"kind":"look","at_ms":103,"pid":10,"path":"/scratch/unit/inputs/src/lib.rs"}}
+{{"kind":"open","at_ms":104,"pid":10,"path":"/scratch/unit/inputs/src","mode":"r"}}
+{{"kind":"look","at_ms":105,"pid":10,"path":"/scratch/unit/inputs/absent.toml","ok":false,"as_asked":true}}
+{{"kind":"open","at_ms":106,"pid":10,"path":"/scratch/unit/inputs","mode":"r"}}
+{{"kind":"open","at_ms":107,"pid":10,"path":"/scratch/unit/inputs-other/x","mode":"r"}}
+{{"kind":"open","at_ms":108,"pid":10,"path":"/etc/hosts","mode":"r"}}
+{{"kind":"open","at_ms":109,"pid":99,"path":"/scratch/unit/inputs/not_the_steps","mode":"r"}}
+{more}
+"#
+            ));
+            attributed(&said, 1, 100, 200, &places, 400, Some(work)).1
+        };
+        let all = within("");
+        assert!(all.whole);
+        assert_eq!(
+            all.paths.iter().map(String::as_str).collect::<Vec<_>>(),
+            ["absent.toml", "src", "src/lib.rs", "src/main.rs"]
+        );
+        // Not whole, and plainly elsewhere: still all of it.
+        let elsewhere =
+            within(r#"{"kind":"open","at_ms":110,"pid":10,"path":"/proc/7/uid_map","mode":"r","resolved":false}"#);
+        assert!(elsewhere.whole && elsewhere.paths == all.paths);
+        // A name relative to a folder that could not be told, or a path cut short inside
+        // the folder: it may have been there.
+        for unplaced in [
+            r#"{"kind":"look","at_ms":110,"pid":10,"path":"src/other.rs","resolved":false}"#,
+            r#"{"kind":"open","at_ms":110,"pid":10,"path":"/scratch/unit/inputs/sr","mode":"r","resolved":false}"#,
+        ] {
+            let cut = within(unplaced);
+            assert!(!cut.whole, "{unplaced}");
+            assert_eq!(cut.paths, all.paths);
+        }
+        // Asked for no folder, nothing is gathered.
+        let none = attributed(&lines(""), 1, 100, 200, &places, 400, None).1;
+        assert!(none.whole && none.paths.is_empty());
     }
 
     /// Where a system keeps what it shipped apart, a step's opens there are counted by

@@ -1194,9 +1194,19 @@ None of that is provable's. So provable asks, and something else answers.
   And a program there commonly asks about a file without opening it: a build that finds
   its work done compares times and opens no source, so its opens say nothing of what it
   depends on. Asking is a kind of its own (`look`), counted apart from the opens and
-  listed with them. Not built: a step's looks and opens inside its own folder, kept as
-  what it read of its inputs, which would give a check that keeps a cache the prediction
-  it cannot have from access times (How far a key is from the narrowest that would do).
+  listed with them.
+- **What a step read of its inputs, from the observer.** The opens and looks of a step's
+  processes inside the folder its command worked in are what it read of its inputs, and
+  where a run had an observer that is what is kept for the check's next run to predict
+  from, in place of what access times showed (How far a key is from the narrowest that
+  would do). It sees what those cannot: an open that read no byte, which is all a copy
+  by cloning makes, and, from an observer that covers `look`, a source asked about and
+  never opened. So a check that keeps a cache, which access times say nothing true of,
+  has its reads kept from such an observer and from no other. Kept only when the
+  observer saw all of the step: nothing lost, late or unread, and no open or look that
+  could not be placed and may have been in that folder. Built against a scripted
+  observer; no real one writes `look` yet, so no real cached build has been read this
+  way.
 - **Not built.** On Linux nothing is installed yet: a second program to the same lines. On
   provable's side: the store narrowed to the closure a check's key names, a
   target that asks for what was observed (nothing is refused for it), a recheck that asks

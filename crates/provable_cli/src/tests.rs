@@ -16684,7 +16684,7 @@ fn a_run_says_what_the_machines_observer_saw_of_each_step() {
         store.path(),
         "observer",
         &[
-            r#"append $4 {"kind":"observer","name":"scripted","version":"3","ready":true,"covers":["fork","open"]}"#,
+            r#"append $4 {"kind":"observer","name":"scripted","version":"3","ready":true,"covers":["fork","open","look"]}"#,
             "parent logs $4",
             &proves,
             "await $logs/logs/unit.log",
@@ -16698,6 +16698,9 @@ fn a_run_says_what_the_machines_observer_saw_of_each_step() {
             r#"append $4 {"kind":"open","at_ms":$NOW_MS,"pid":777,"path":"/etc/services","mode":"r"}"#,
             // A file asked about and not opened.
             r#"append $4 {"kind":"look","at_ms":$NOW_MS,"pid":4242,"path":"/etc/resolv.conf"}"#,
+            // And one of the step's own inputs asked about, in the folder its command works
+            // in ($6 is the run's scratch folder): what it read of its inputs.
+            r#"append $4 {"kind":"look","at_ms":$NOW_MS,"pid":4242,"path":"$6/unit/inputs/a.txt"}"#,
             "sleep 1.6",
             // Nothing more happens in the tree it follows: it says how far it has written.
             r#"append $4 {"kind":"mark","at_ms":$NOW_MS}"#,
@@ -16730,10 +16733,26 @@ fn a_run_says_what_the_machines_observer_saw_of_each_step() {
     // followed for where its program is: both are the step's.
     assert_eq!(
         (seen.processes, seen.opens, seen.looks, seen.adopted),
-        (2, 4, 1, 1),
+        (2, 4, 2, 1),
         "{seen:?}"
     );
-    assert_eq!(seen.covers, ["fork", "open"]);
+    assert_eq!(seen.covers, ["fork", "open", "look"]);
+    // What the step read of its inputs is what the observer saw it open or ask about in
+    // the folder its command worked in, in place of what access times showed (nothing: the
+    // command reads no file), and is kept for the check's next run to predict from.
+    let unit = ran.outcomes.iter().find(|outcome| outcome.name == "unit").unwrap();
+    assert_eq!(
+        unit.record.output["inputs_read"],
+        serde_json::json!({ "files": 1, "read": 1, "by": "observer", "looks": true })
+    );
+    let kept = crate::reads::kept(state.path(), "unit").unwrap();
+    assert_eq!(
+        (kept.basis.as_str(), kept.read.as_slice()),
+        ("observed", &["a.txt".to_owned()][..])
+    );
+    // The step that was not observed keeps what access times showed.
+    let later = crate::reads::kept(state.path(), "later");
+    assert!(later.is_none_or(|reads| reads.basis == "reads_without_a_cache"));
     // The path it was proven to report whole is longer than any the step opened.
     assert!(seen.proven_path_bytes > 240 && seen.longer == 0, "{seen:?}");
     assert!(!ran.run_dir.join(&probe).exists());
@@ -20459,7 +20478,15 @@ fn a_key_moved_by_files_the_last_pass_never_read_predicts_the_same_end() {
         files: 3,
         read: vec!["a.txt".into()],
     };
-    keep(only.path(), "unit", "verdicts/p.json", "r1", &seen).unwrap();
+    keep(
+        only.path(),
+        "unit",
+        "verdicts/p.json",
+        "r1",
+        &seen,
+        "reads_without_a_cache",
+    )
+    .unwrap();
     assert_eq!(
         predicted(
             only.path(),
