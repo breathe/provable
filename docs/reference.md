@@ -497,7 +497,8 @@ subject and what its trailers claim. A commit's trailers are its message's last 
 when every line of it is `Key: value`. A claim is `Change:` (`fix`, `feature`, `refactor`,
 `performance`, `dependency`, `declaration`; several separated by commas, and a word that is
 none of them is kept apart as `unknown`), with `Rule:`, `Test:` and `Measure:` naming what it
-claims of; keys are read whatever their case. A lock or channel commit the take's repository
+claims of; keys are read whatever their case. A `Test:` names one test or several separated
+by commas, a comma inside brackets being part of a name (`test_sum[1, 2]`). A lock or channel commit the take's repository
 does not hold is fetched from the input's source by its hash. The commit that moves the
 lock says what it brings (each commit that claims something, and how many claim nothing),
 and claims `Change: dependency` itself. What it brings is said after how the take ended,

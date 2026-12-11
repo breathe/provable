@@ -90,7 +90,32 @@ pub fn trailers(message: &str) -> Vec<(String, String)> {
     }
 }
 
-/// What `message` claims, from its trailers. Keys are read whatever their case.
+/// The names a `Test:` trailer lists: one, or several separated by commas. A comma inside
+/// brackets is part of a name, as in a test's parameters (`test_sum[1, 2]`).
+fn listed(value: &str) -> Vec<String> {
+    let (mut names, mut name, mut depth) = (vec![], String::new(), 0usize);
+    for c in value.chars() {
+        match c {
+            '[' | '(' => depth += 1,
+            ']' | ')' => depth = depth.saturating_sub(1),
+            ',' if depth == 0 => {
+                names.push(std::mem::take(&mut name));
+                continue;
+            }
+            _ => {}
+        }
+        name.push(c);
+    }
+    names.push(name);
+    names
+        .into_iter()
+        .map(|name| name.trim().to_owned())
+        .filter(|name| !name.is_empty())
+        .collect()
+}
+
+/// What `message` claims, from its trailers. Keys are read whatever their case. A `Test:`
+/// names one test or several, separated by commas.
 pub fn claims(message: &str) -> Claims {
     let mut claims = Claims::default();
     for (key, value) in trailers(message) {
@@ -104,7 +129,7 @@ pub fn claims(message: &str) -> Claims {
                 }
             }
             "rule" => claims.rules.push(value),
-            "test" => claims.tests.push(value),
+            "test" => claims.tests.extend(listed(&value)),
             "measure" => claims.measures.push(value),
             _ => {}
         }
@@ -1215,6 +1240,12 @@ mod tests {
         assert_eq!(
             read.said(),
             "fix, feature, refactr (not a kind) (rule a lock is held once; test a_lock_is_held_once)"
+        );
+        // One `Test:` may name several tests, and a comma inside brackets is part of a name.
+        let several = claims("Fix\n\nChange: fix\nTest: one_holds, two_holds ,test_sum[1, 2]\nTest: three_holds\n");
+        assert_eq!(
+            several.tests,
+            ["one_holds", "two_holds", "test_sum[1, 2]", "three_holds"]
         );
         // A last paragraph that is prose is no trailers, nor is a subject alone.
         assert!(claims("Subject\n\nChange: fix\nand then prose").is_empty());
