@@ -562,6 +562,7 @@ fn spec(name: &str, program: &str, inputs: &Path) -> Spec {
         on: Default::default(),
         quiet: false,
         detached: false,
+        silent: false,
         not_now: None,
         summary: None,
         test_files: vec![],
@@ -764,6 +765,7 @@ fn a_check_outside_the_store_fails_unkeyed_and_an_unknown_name_is_refused() {
                 on: Default::default(),
                 quiet: false,
                 detached: false,
+                silent: false,
                 not_now: None,
                 summary: None,
                 test_files: vec![],
@@ -793,6 +795,7 @@ fn a_check_outside_the_store_fails_unkeyed_and_an_unknown_name_is_refused() {
                 on: Default::default(),
                 quiet: false,
                 detached: false,
+                silent: false,
                 not_now: None,
                 summary: None,
                 test_files: vec![],
@@ -1090,6 +1093,7 @@ fn a_check_runs_in_its_shell_and_a_shell_hook_is_refused() {
         on: Default::default(),
         quiet: false,
         detached: false,
+        silent: false,
         not_now: None,
         summary: None,
         test_files: vec![],
@@ -1242,6 +1246,7 @@ fn shell_env_exports_the_shell_and_run_reproduces_a_check() {
             on: Default::default(),
             quiet: false,
             detached: false,
+            silent: false,
             not_now: None,
             summary: None,
             test_files: vec![],
@@ -1948,7 +1953,7 @@ fn the_reference_names_every_option_variable_and_attribute() {
     .into_iter()
     .map(|w| w.trim_start_matches("check.").to_owned())
     .collect();
-    assert_eq!(attributes.len(), 24, "{attributes:?}");
+    assert_eq!(attributes.len(), 25, "{attributes:?}");
     // provable.lib.check accepts exactly those.
     let lib = include_str!("../../../nix/lib.nix");
     let known = &lib[lib.find("known = [").unwrap()..];
@@ -20225,6 +20230,236 @@ fn a_detached_host_check_is_started_by_the_service_manager() {
             "{seen:#?}"
         );
     }
+}
+
+/// A step predicted to write nothing to its standard error, a check that declares `silent`
+/// or a deployment's verify command, that passes and writes there is said by `provable
+/// status` as a notice, which is never part of the level. The same words from run after run
+/// are one notice with a count; other words begin it again; a run that writes none ends it;
+/// a reuse, which ran nothing, neither counts nor ends it. A check that does not declare it
+/// is not watched, and a step that failed has its standard error as what it has to say.
+#[test]
+fn a_pass_that_wrote_to_standard_error_is_a_notice_until_a_run_writes_none() {
+    use crate::deploy::{Deployment, Proof, Qualified, RunOptions, STATE, qualify, want};
+    use crate::status::{Level, status, status_with};
+    let store = tempfile::tempdir().unwrap();
+    let all = tempfile::tempdir().unwrap();
+    let src = store.path().join("src");
+    fs::create_dir(&src).unwrap();
+    let repository = all.path().join("app");
+    fs::create_dir(&repository).unwrap();
+    let run = |specs: Vec<Spec>| {
+        let only = specs.iter().map(|spec| spec.name.clone()).collect();
+        let nix = FakeNix::new(store.path(), specs);
+        check(
+            &nix,
+            &Options {
+                flake: PathBuf::from("."),
+                state: repository.join(".provable"),
+                only,
+                cache: no_cache(),
+                interrupted: Default::default(),
+                recheck: false,
+                jobs: 1,
+                select: Default::default(),
+            },
+        )
+        .unwrap()
+    };
+    let now = || {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as i64
+    };
+    let loop_a = "warn Directory loop detected: a";
+    let loud = acts(
+        store.path(),
+        "loud",
+        &["say compared", loop_a, "warn Directory loop detected: b"],
+    );
+    let plain = acts(store.path(), "plain", &["warn building"]);
+    let kept = acts(store.path(), "kept", &["warn deprecated flag"]);
+    let specs = || {
+        vec![
+            Spec {
+                silent: true,
+                always: true,
+                ..spec("loud", &loud, &src)
+            },
+            Spec {
+                always: true,
+                ..spec("plain", &plain, &src)
+            },
+            Spec {
+                silent: true,
+                ..spec("kept", &kept, &src)
+            },
+        ]
+    };
+    let seen = || status(std::slice::from_ref(&repository), None, now());
+    let noise = |seen: &crate::status::Status, name: &str| {
+        seen.repositories[0]
+            .checks
+            .iter()
+            .find(|c| c.check == name)
+            .unwrap_or_else(|| panic!("{name} ran"))
+            .noise
+            .clone()
+    };
+
+    // Each passes and writes to its standard error: the two that declared they would not
+    // are noticed, nothing wants anybody, and the log holds what was written with the rest.
+    let first = run(specs());
+    assert!(first.all_passed());
+    let stood = seen();
+    assert_eq!(stood.level, Level::Ok);
+    assert!(stood.reasons.is_empty(), "{:?}", stood.reasons);
+    assert_eq!(stood.notices.len(), 2, "{:?}", stood.notices);
+    let heard = noise(&stood, "loud").expect("loud wrote to its standard error");
+    assert_eq!((heard.lines, heard.runs), (2, 1));
+    assert_eq!(
+        heard.first,
+        ["Directory loop detected: a", "Directory loop detected: b"]
+    );
+    let log = fs::read_to_string(&heard.log).unwrap();
+    assert!(
+        log.contains("compared") && log.contains("Directory loop detected: b"),
+        "{log}"
+    );
+    assert!(noise(&stood, "plain").is_none());
+    let notice = stood.notices.iter().find(|n| n.starts_with("app: loud ")).unwrap();
+    assert!(
+        notice.contains("passed and wrote 2 lines to standard error") && notice.contains("Directory loop detected: a"),
+        "{notice}"
+    );
+    assert!(
+        crate::status::said(&stood)
+            .iter()
+            .any(|line| line.starts_with("notice: app: loud ")),
+        "{:?}",
+        crate::status::said(&stood)
+    );
+
+    // Again, the same words: one notice still, now of two runs. The pass that is reused ran
+    // nothing: what its run wrote is still said, once.
+    let second = run(specs());
+    assert_eq!(
+        second
+            .outcomes
+            .iter()
+            .find(|o| o.record.step == "kept")
+            .unwrap()
+            .record
+            .state,
+        State::Reused
+    );
+    let stood = seen();
+    assert_eq!(stood.notices.len(), 2, "{:?}", stood.notices);
+    let heard = noise(&stood, "loud").unwrap();
+    assert_eq!(heard.runs, 2);
+    assert!(stood.notices.iter().any(|n| n.contains("the same in its last 2 runs")));
+    let reused = noise(&stood, "kept").expect("the pass reused wrote to its standard error");
+    assert_eq!((reused.lines, reused.runs), (1, 1));
+
+    // Other words: the notice begins again.
+    fs::write(format!("{loud}.steps"), "warn Directory loop detected: c").unwrap();
+    run(specs());
+    let heard = noise(&seen(), "loud").unwrap();
+    assert_eq!((heard.lines, heard.runs), (1, 1));
+    assert_eq!(heard.first, ["Directory loop detected: c"]);
+
+    // It fails: what it wrote there is why, and no notice.
+    fs::write(format!("{loud}.steps"), "fail 1 it broke").unwrap();
+    run(specs());
+    let stood = seen();
+    assert_eq!(stood.level, Level::Failing);
+    assert!(noise(&stood, "loud").is_none());
+
+    // It passes and writes nothing there: the notice is gone, and the other's stays.
+    fs::write(format!("{loud}.steps"), "say compared").unwrap();
+    run(specs());
+    let stood = seen();
+    assert_eq!(stood.level, Level::Ok);
+    assert!(noise(&stood, "loud").is_none());
+    assert_eq!(stood.notices.len(), 1, "{:?}", stood.notices);
+    assert!(stood.notices[0].starts_with("app: kept "), "{:?}", stood.notices);
+
+    // A deployment's verify command is watched without declaring anything.
+    let root = all.path().join("state/provable-deploy");
+    let follow = all.path().join("state/provable-follow");
+    let install = acts(store.path(), "install", &["warn installing"]);
+    let verify = acts(store.path(), "verify", &["say looking", loop_a]);
+    want(
+        &root,
+        &Deployment {
+            name: "phone".into(),
+            repository: None,
+            target: "main".into(),
+            commit: "c0ffee".into(),
+            path: "/nix/store/one".into(),
+            command: install,
+            log: None,
+            timeout: None,
+            verify: Some(verify.clone()),
+            retry_interval: None,
+            qualified_authority: None,
+            routes: None,
+            qualified_remote: None,
+            approved_by: vec![],
+            approve_authority: None,
+            service: None,
+            from: None,
+            state: STATE,
+        },
+    )
+    .unwrap();
+    crate::deploy::run(
+        &root,
+        "phone",
+        &RunOptions {
+            agent: false,
+            force: false,
+        },
+    )
+    .unwrap();
+    let qualified = || {
+        let Qualified::Attempted { outcome, .. } = qualify(&root, "phone", true).unwrap() else {
+            panic!("the verify command ran")
+        };
+        outcome
+    };
+    let machine = || status_with(&[], None, Some(&follow), now());
+    assert_eq!(qualified(), Proof::Qualified);
+    assert_eq!(qualified(), Proof::Qualified);
+    let stood = machine();
+    assert_eq!(stood.level, Level::Ok);
+    let [heard] = &stood.machine.noise[..] else {
+        panic!("one deployment's verify wrote: {:?}", stood.machine.noise)
+    };
+    assert_eq!(
+        (heard.deployment.as_deref(), heard.lines, heard.runs),
+        (Some("phone"), 1, 2)
+    );
+    assert!(
+        stood.notices[0].starts_with("phone: verify passed and wrote 1 line to standard error"),
+        "{:?}",
+        stood.notices
+    );
+    // The deploy command's standard error is its output, and is not watched.
+    assert_eq!(stood.notices.len(), 1);
+    // It cannot tell now, saying why there: that is its answer, and no notice.
+    fs::write(format!("{verify}.steps"), "fail 75 the phone is out of reach").unwrap();
+    assert_eq!(qualified(), Proof::NotYet);
+    assert!(machine().notices.is_empty());
+    // It qualifies and writes nothing there: nothing to notice.
+    fs::write(format!("{verify}.steps"), loop_a).unwrap();
+    assert_eq!(qualified(), Proof::Qualified);
+    assert_eq!(machine().machine.noise.len(), 1);
+    fs::write(format!("{verify}.steps"), "say looking").unwrap();
+    assert_eq!(qualified(), Proof::Qualified);
+    let stood = machine();
+    assert!(stood.machine.noise.is_empty() && stood.notices.is_empty());
 }
 
 /// `provable status` judges where each repository stands from its records alone: a check

@@ -1325,6 +1325,21 @@ renders that schema and reads none of `.provable/` itself.
   the outcome (a failure or "not now" says why in its numbers as much as a pass), cut
   short, without control characters, and never when it holds marked data, and status
   passes it on. It is not part of the check's key: it says what was seen.
+- **What a pass wrote that nobody read.** The log of a step that passed is not opened, so
+  what it writes to its standard error on a pass lasts: a comparison that printed fifty
+  warnings at every run passed hourly, unseen. The cost is paid later, when the step does
+  fail and its reason is among lines that were always there. Standard error alone is no
+  signal, since a build tool writes its progress there, so it is a prediction a step
+  makes: a check declares that it writes nothing there (`silent`), and a deployment's
+  verify command, short and of the deployment's own, is held to it without declaring.
+  provable gives such a command a pipe, copies what comes through to the log and records
+  how much there was, how it began and a digest of the whole. A pass that wrote any is a
+  **notice**: said by status, in no level, so a noisy step does not make a machine look
+  unwell. The same words from run after run are one notice with a count, by the digest;
+  a run that writes none ends it. There is nothing to acknowledge: the command is made to
+  say nothing there, or the check stops declaring it. A step that fails is not noticed
+  for it, since there its standard error is what it has to say. Not built: the same for a
+  service's health command, whose output is kept only when it fails.
 
 ### Explain from records
 

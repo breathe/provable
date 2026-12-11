@@ -42,8 +42,70 @@ pub struct Status {
     pub level: Level,
     /// Why the level is what it is: one line for each thing that is not `ok`.
     pub reasons: Vec<String>,
+    /// What is worth knowing and wants nobody now, one line each: a step that passed and
+    /// wrote to its standard error where it was predicted to write nothing. Never part of
+    /// the level.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub notices: Vec<String>,
     pub machine: Machine,
     pub repositories: Vec<Repository>,
+}
+
+/// What a step that passed wrote to its standard error, where it was predicted to write
+/// nothing (a check's `silent`; a deployment's verify command): a notice, said once for the
+/// same words however many runs wrote them, and gone at the first run that writes none.
+#[derive(Debug, Clone, Serialize)]
+pub struct Noise {
+    /// The deployment whose verify command it is; none for a check.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub deployment: Option<String>,
+    pub lines: u64,
+    /// Its first lines.
+    pub first: Vec<String>,
+    /// The SHA-256 of all of it.
+    pub digest: String,
+    /// The runs in a row, the newest included, that wrote the same, among the runs read;
+    /// and when the oldest of them ended.
+    pub runs: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub since: Option<String>,
+    /// The log that holds it all.
+    pub log: String,
+}
+
+impl Noise {
+    fn of(wrote: crate::stderr::Wrote, since: Option<String>, log: String) -> Noise {
+        Noise {
+            deployment: None,
+            lines: wrote.lines,
+            first: wrote.first,
+            digest: wrote.digest,
+            runs: 1,
+            since,
+            log,
+        }
+    }
+
+    /// In a line, after the name of what wrote it.
+    fn said(&self) -> String {
+        let lines = match self.lines {
+            1 => "1 line".to_owned(),
+            lines => format!("{lines} lines"),
+        };
+        let runs = match self.runs {
+            1 => String::new(),
+            runs => format!(", the same in its last {runs} runs"),
+        };
+        let first = self
+            .first
+            .first()
+            .map(|first| format!(", beginning {first:?}"))
+            .unwrap_or_default();
+        format!(
+            "passed and wrote {lines} to standard error{runs}{first} (see {})",
+            self.log
+        )
+    }
 }
 
 /// Who holds the machine: each as it wrote itself (its run, check and checkout).
@@ -55,6 +117,9 @@ pub struct Machine {
     /// The channels this machine follows, and what each runs.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub following: Vec<Followed>,
+    /// The deployments here whose verify command passed and wrote to its standard error.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub noise: Vec<Noise>,
     /// The store's garbage collection: provable's newest, and whether one is due.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub collection: Option<Collection>,
@@ -266,6 +331,9 @@ pub struct Check {
     /// What the check said it found, in a line of its own (`summary`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub summary: Option<String>,
+    /// What it wrote to its standard error when it passed, declared `silent`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub noise: Option<Noise>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -352,6 +420,7 @@ pub fn status_of(
             held: crate::roots::notes_in(&cache.join("machine").join("held")),
             waiting: crate::roots::notes_in(&cache.join("machine").join("waiting")),
             following: vec![],
+            noise: vec![],
             collection: Some(Collection::of(cache)),
             outside_collectors: vec![],
             authority_drift: vec![],
@@ -373,6 +442,7 @@ pub fn status_of(
             held: vec![],
             waiting: vec![],
             following: vec![],
+            noise: vec![],
             collection: None,
             outside_collectors: vec![],
             authority_drift: vec![],
@@ -390,7 +460,9 @@ pub fn status_of(
     let mut repositories: Vec<Repository> = folders.iter().map(|folder| repository(folder, now)).collect();
     if let Some(follow) = follow {
         machine.following = following(follow, folders);
-        let deploying = deployments(&follow.with_file_name("provable-deploy"));
+        let root = follow.with_file_name("provable-deploy");
+        let deploying = deployments(&root);
+        machine.noise = verify_noise(&root, &deploying);
         for repository in &mut repositories {
             judge_targets(repository, &machine.following, &deploying, now);
         }
@@ -414,11 +486,28 @@ pub fn status_of(
         true => Level::Ok,
         false => Level::Attention,
     };
+    // What passed and wrote to its standard error: said, and never judged.
+    let mut notices: Vec<String> = machine
+        .noise
+        .iter()
+        .map(|noise| {
+            format!(
+                "{}: verify {}",
+                noise.deployment.as_deref().unwrap_or_default(),
+                noise.said()
+            )
+        })
+        .collect();
     for repository in &repositories {
         let name = Path::new(&repository.folder)
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_else(|| repository.folder.clone());
+        for check in &repository.checks {
+            if let Some(noise) = &check.noise {
+                notices.push(format!("{name}: {} {}", check.check, noise.said()));
+            }
+        }
         if let Some(why) = &repository.unread {
             reasons.push(format!("{name}: {why}"));
         }
@@ -450,6 +539,7 @@ pub fn status_of(
             .unwrap_or(Level::Ok)
             .max(machine_level),
         reasons,
+        notices,
         machine,
         repositories,
     }
@@ -575,6 +665,8 @@ fn repository(folder: &Path, now: i64) -> Repository {
     let mut newest: BTreeMap<String, Check> = BTreeMap::new();
     // The failing checks whose run of failures is still being followed back.
     let mut following: std::collections::BTreeSet<String> = Default::default();
+    // The checks whose standard error is still being followed back ([`trail`]).
+    let mut noisy: std::collections::BTreeSet<String> = Default::default();
     for (index, run) in names.iter().take(RUNS).enumerate() {
         let Some(record) = run_record(&runs, run) else {
             continue;
@@ -607,7 +699,7 @@ fn repository(folder: &Path, now: i64) -> Repository {
                 continue;
             };
             let seen = newest.contains_key(step);
-            if seen && !following.contains(step) {
+            if seen && !following.contains(step) && !noisy.contains(step) {
                 continue;
             }
             let Some(step_record) = fs::read(entry.path())
@@ -617,16 +709,31 @@ fn repository(folder: &Path, now: i64) -> Repository {
                 continue;
             };
             let failed = matches!(step_record["state"].as_str(), Some("Failed" | "Uncertain" | "Blocked"));
+            let log = || crate::events::log(&runs.join(run), step).display().to_string();
             if seen {
                 // An older failure moves when the failures began back; anything else ends them.
-                match (failed, newest.get_mut(step)) {
-                    (true, Some(check)) => check.failing_since = step_record["ended"].as_str().map(str::to_owned),
-                    _ => drop(following.remove(step)),
+                if following.contains(step) {
+                    match (failed, newest.get_mut(step)) {
+                        (true, Some(check)) => check.failing_since = step_record["ended"].as_str().map(str::to_owned),
+                        _ => drop(following.remove(step)),
+                    }
+                }
+                // An older pass that wrote the same is one more run of it; anything else
+                // but a reuse, which ran nothing, ends the count.
+                if noisy.contains(step)
+                    && !newest
+                        .get_mut(step)
+                        .is_some_and(|c| trail(&mut c.noise, &step_record, log))
+                {
+                    noisy.remove(step);
                 }
                 continue;
             }
             let mut found = check(&state, step, run, &record.command, &step_record, now);
             found.record = entry.path().display().to_string();
+            if trail(&mut found.noise, &step_record, log) {
+                noisy.insert(step.to_owned());
+            }
             if failed {
                 found.failing_since = found.ended.clone();
                 following.insert(step.to_owned());
@@ -645,6 +752,70 @@ fn repository(folder: &Path, now: i64) -> Repository {
         .max()
         .unwrap_or(Level::Ok);
     repository
+}
+
+/// Follow a step's standard error back one record, newest first: `noise` is what is known of
+/// it so far, `record` the next older record of the step, `log` that record's log. Whether an
+/// older record could still say more.
+///
+/// - A reuse ran nothing: it says nothing either way, and the run that made the pass is
+///   looked for behind it.
+/// - A pass that wrote to its standard error begins the notice, or is one more run of it
+///   when it wrote the same words.
+/// - Anything else ends it: a pass that wrote nothing or other words, or a step that did
+///   not pass, whose standard error is what it has to say.
+fn trail(noise: &mut Option<Noise>, record: &serde_json::Value, log: impl Fn() -> String) -> bool {
+    let ended = || record["ended"].as_str().map(str::to_owned);
+    match (record["state"].as_str(), crate::stderr::Wrote::of(record)) {
+        (Some("Reused"), _) => true,
+        (Some("Succeeded"), Some(wrote)) => match noise {
+            None => {
+                *noise = Some(Noise::of(wrote, ended(), log()));
+                true
+            }
+            Some(known) if known.digest == wrote.digest => {
+                known.runs += 1;
+                known.since = ended();
+                true
+            }
+            Some(_) => false,
+        },
+        _ => false,
+    }
+}
+
+/// The deployments in `root` whose verify command, at its newest run, passed and wrote to
+/// its standard error: each with the runs in a row that wrote the same.
+fn verify_noise(root: &Path, deploying: &[Deploying]) -> Vec<Noise> {
+    deploying
+        .iter()
+        .filter_map(|deployment| {
+            let runs = root.join(&deployment.name).join("runs");
+            let mut names: Vec<String> = fs::read_dir(&runs)
+                .ok()?
+                .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+                .collect();
+            names.sort();
+            let mut noise = None;
+            for run in names.iter().rev() {
+                // A run of the deploy step has no verify record.
+                let Some(record) = fs::read(runs.join(run).join("steps").join("01_verify.json"))
+                    .ok()
+                    .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+                else {
+                    continue;
+                };
+                let log = || crate::events::log(&runs.join(run), "verify").display().to_string();
+                if !trail(&mut noise, &record, log) {
+                    break;
+                }
+            }
+            noise.map(|noise| Noise {
+                deployment: Some(deployment.name.clone()),
+                ..noise
+            })
+        })
+        .collect()
 }
 
 /// Each target's newest admitted commit (`admissions/<target>/<commit>/<at>.json`): the
@@ -1044,6 +1215,7 @@ fn check(state: &Path, step: &str, run: &str, command: &str, record: &serde_json
         record: String::new(),
         failing_since: None,
         summary: text(&record["output"]["summary"]),
+        noise: None,
     }
 }
 
@@ -1166,6 +1338,9 @@ pub fn said(status: &Status) -> Vec<String> {
         .chain(&status.machine.authority_drift)
     {
         lines.push(format!("attention: {outside}"));
+    }
+    for notice in &status.notices {
+        lines.push(format!("notice: {notice}"));
     }
     lines
 }

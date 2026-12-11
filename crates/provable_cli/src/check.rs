@@ -1780,9 +1780,15 @@ fn one(
     }
     // Its shell and copies are made by now: what that fetched or built.
     gained.mark(nix, "prepare", &mut record);
-    let (process, supervised, quiet) =
+    let (process, supervised, quiet, wrote) =
         phases.time("command", || launch(spec, &prepared, &log_path, limits, interrupted));
     gained.mark(nix, "command", &mut record);
+    // What a check predicted to write nothing to its standard error wrote there.
+    if let Some(wrote) = wrote {
+        record
+            .output
+            .insert("stderr".into(), serde_json::to_value(wrote).expect("plain data"));
+    }
     // The longest the command went without adding to its log: what a later run's silence
     // is compared with (docs/design.md, Sampling a run, the wake policy).
     if let Some(quiet) = quiet {
@@ -3014,7 +3020,12 @@ fn launch(
     log_path: &Path,
     limits: Limits,
     interrupted: &AtomicBool,
-) -> (Process, Result<Supervision, String>, Option<f64>) {
+) -> (
+    Process,
+    Result<Supervision, String>,
+    Option<f64>,
+    Option<crate::stderr::Wrote>,
+) {
     let mut process = Process {
         program: prepared.program.clone(),
         arguments: prepared.arguments.clone(),
@@ -3026,8 +3037,14 @@ fn launch(
         logs: vec![log_path.display().to_string()],
     };
     let mut quiet = None;
+    let mut wrote = None;
     let result = (|| -> std::io::Result<Supervision> {
         let log = log_begun(log_path, spec)?;
+        if spec.silent && spec.detached {
+            return Err(std::io::Error::other(
+                "a detached check's output is written by the machine's service manager, so it cannot be silent",
+            ));
+        }
         // The step's own events (docs/design.md, Sampling a run): its start here, its end
         // when its record is written. An event says when, so a reader knows how long the
         // command has run.
@@ -3046,8 +3063,20 @@ fn launch(
             .env_clear()
             .envs(&prepared.environment)
             .stdin(Stdio::null())
-            .stdout(log.try_clone()?)
-            .stderr(log);
+            .stdout(log.try_clone()?);
+        // A check predicted to write nothing to its standard error is given a pipe for it:
+        // what comes through is copied to the log and counted (`stderr`).
+        let copying = match spec.silent {
+            true => {
+                let (pipe, copying) = crate::stderr::copy(log)?;
+                command.stderr(pipe);
+                Some(copying)
+            }
+            false => {
+                command.stderr(log);
+                None
+            }
+        };
         let watching = Quiet::watch(log_path);
         // What the command sends on its channel is recorded among the step's events as it
         // arrives, and all of it before the step says its end.
@@ -3078,6 +3107,7 @@ fn launch(
         };
         following.finish();
         quiet = Some(watching.longest());
+        wrote = copying.and_then(crate::stderr::Copy::finish);
         supervised
     })();
     process.ended = Some(timestamp(SystemTime::now()));
@@ -3085,9 +3115,9 @@ fn launch(
         Ok(supervision) => {
             process.exit_code = supervision.status.and_then(|s| s.code());
             process.signal = supervision.status.and_then(|s| s.signal());
-            (process, Ok(supervision), quiet)
+            (process, Ok(supervision), quiet, wrote)
         }
-        Err(error) => (process, Err(error.to_string()), quiet),
+        Err(error) => (process, Err(error.to_string()), quiet, wrote),
     }
 }
 

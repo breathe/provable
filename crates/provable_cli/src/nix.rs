@@ -89,6 +89,12 @@ pub struct Spec {
     /// provable is not shown of the machine, it is shown. Not part of its key.
     #[serde(default)]
     pub detached: bool,
+    /// Whether the command is predicted to write nothing to its standard error (`silent`):
+    /// what it writes there is then counted and recorded, and a pass that wrote any is said
+    /// by `provable status` as a notice. Not part of its key: it says what is watched of the
+    /// command, not what it reads.
+    #[serde(default)]
+    pub silent: bool,
     /// The exit code by which the command says it could not observe now (`notNow`): what
     /// it needs of the machine is not so at the moment, such as a display that sleeps. The
     /// step then ends not started, which is no failure and holds no schedule, and it is due
@@ -918,6 +924,7 @@ checks: builtins.attrValues (builtins.mapAttrs (name: check:
     on = check.on or { };
     quiet = check.quiet or false;
     detached = check.detached or false;
+    silent = check.silent or false;
     not_now = check.notNow or null;
     summary = check.summary or null;
     test_files = check.testFiles or [ ];

@@ -791,7 +791,8 @@ pub struct AttemptStep {
     /// Each call of a command, in order: the first is the wanted path's.
     pub processes: Vec<AttemptProcess>,
     /// `quiet_seconds`: the longest the first command went without adding to the log;
-    /// `log_cut`: the log was over its limit and keeps only its end.
+    /// `log_cut`: the log was over its limit and keeps only its end; `stderr`: what a
+    /// verify command wrote to its standard error, when it wrote any.
     pub output: serde_json::Map<String, serde_json::Value>,
 }
 
@@ -813,6 +814,8 @@ struct Attempt {
     began: Instant,
     processes: std::cell::RefCell<Vec<AttemptProcess>>,
     quiet: std::cell::Cell<Option<f64>>,
+    /// What the first command wrote to its standard error, for a verify step.
+    wrote: std::cell::RefCell<Option<crate::stderr::Wrote>>,
 }
 
 impl Attempt {
@@ -840,6 +843,7 @@ impl Attempt {
             began: Instant::now(),
             processes: Default::default(),
             quiet: Default::default(),
+            wrote: Default::default(),
         }
     }
 
@@ -875,6 +879,9 @@ impl Attempt {
         let mut output = serde_json::Map::new();
         if let Some(quiet) = self.quiet.get() {
             output.insert("quiet_seconds".into(), quiet.into());
+        }
+        if let Some(wrote) = self.wrote.take() {
+            output.insert("stderr".into(), serde_json::to_value(wrote).expect("plain data"));
         }
         let log = self.log();
         if fs::metadata(&log).is_ok_and(|meta| meta.len() > LOG_LIMIT) && bound_log(&log, LOG_LIMIT).is_ok() {
@@ -970,8 +977,21 @@ fn call(
                 .env_remove(crate::hold::APPROVED_VARIABLE)
                 .env_remove(provable_events::VARIABLE)
                 .stdin(std::process::Stdio::null())
-                .stdout(out.try_clone()?)
-                .stderr(out);
+                .stdout(out.try_clone()?);
+            // A verify command is predicted to write nothing to its standard error: it is
+            // given a pipe for it, and what comes through is copied to the log and counted
+            // (`stderr`). A deploy command's goes to the log as its output does.
+            let copying = match attempt.step == "verify" {
+                true => {
+                    let (pipe, copying) = crate::stderr::copy(out)?;
+                    program.stderr(pipe);
+                    Some(copying)
+                }
+                false => {
+                    program.stderr(out);
+                    None
+                }
+            };
             if let Some(id) = approved {
                 program.env(crate::hold::APPROVED_VARIABLE, id);
             }
@@ -992,8 +1012,10 @@ fn call(
                 following.finish();
             }
             let quiet = watching.longest();
+            let wrote = copying.and_then(crate::stderr::Copy::finish);
             if first {
                 attempt.quiet.set(Some(quiet));
+                *attempt.wrote.borrow_mut() = wrote;
             }
             supervised
         });

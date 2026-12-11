@@ -30,6 +30,7 @@ let
     "on"
     "quiet"
     "detached"
+    "silent"
     "notNow"
     "summary"
     "testFiles"
@@ -62,6 +63,11 @@ rec {
     assert lib.assertMsg (
       !(attrs.detached or false) || (attrs.host or false)
     ) "provable.lib.check: a `detached` check is a host check: give it `host = true`";
+    # A detached check's output is written by the service manager, so provable cannot tell
+    # its standard error from its standard output.
+    assert lib.assertMsg (
+      !(attrs.silent or false) || !(attrs.detached or false)
+    ) "provable.lib.check: a `detached` check cannot be `silent`: its output is written by the machine's service manager";
     assert lib.assertMsg (
       !(attrs ? on)
       || (
