@@ -39,6 +39,10 @@ pub struct RedRecord {
     /// The test files taken from the commit.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub taken: Vec<String>,
+    /// The Rust files whose test modules were taken from the commit into the parent's
+    /// version of them (`crate::inline_tests`): tests written beside their code.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub spliced: Vec<String>,
     /// The run, in `red/<commit>/state`, when one was made.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run: Option<String>,
@@ -50,7 +54,9 @@ pub struct RedRecord {
 }
 
 impl Schema for RedRecord {
-    const SCHEMA: &'static str = "provable.red.v1";
+    const SCHEMA: &'static str = "provable.red.v2";
+    /// `v1` took whole test files only, and had no `spliced`.
+    const BEFORE: &'static [&'static str] = &["provable.red.v1"];
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -113,6 +119,7 @@ pub fn red(nix: &dyn Nix, options: &RedOptions, commit: &str) -> Result<Option<R
         parent: parent.clone(),
         tree,
         taken,
+        spliced: vec![],
         run,
         tests,
         said,
@@ -214,46 +221,81 @@ fn observe(
             format!("the commit declares no check {check_name}"),
         ));
     };
-    if spec.test_files.is_empty() {
-        return Ok(record(
-            None,
-            vec![],
-            None,
-            unrun(tests, Some(check_name)),
-            format!(
-                "check {} declares no testFiles, so its tests cannot be told from its code: declare them to have red observed",
+    let changed = |patterns: &[String]| -> Result<Vec<String>, String> {
+        let mut pathspecs = vec!["diff", "--name-only", parent, commit, "--"];
+        let globbed: Vec<String> = patterns.iter().map(|p| format!(":(glob){p}")).collect();
+        pathspecs.extend(globbed.iter().map(String::as_str));
+        Ok(git(repository, &[], &pathspecs)?
+            .lines()
+            .filter(|f| !f.is_empty())
+            .map(str::to_owned)
+            .collect())
+    };
+    // The commit's changes to its test files, onto the parent's tree.
+    let taken: Vec<String> = match spec.test_files.is_empty() {
+        true => vec![],
+        false => changed(&spec.test_files)?,
+    };
+    // And the commit's test modules of each Rust file it changed that is not a test file,
+    // into the parent's version of the file: tests written beside their code. A file the
+    // parent did not have is all new code, and is not taken.
+    let folder = options.state.join("red").join(commit);
+    fs::create_dir_all(&folder).map_err(|e| format!("{}: {e}", folder.display()))?;
+    let mut spliced: Vec<(String, String)> = vec![];
+    for file in changed(&["**/*.rs".to_owned()])?
+        .into_iter()
+        .filter(|file| !taken.contains(file))
+    {
+        let (Ok(before), Ok(after)) = (
+            git(repository, &[], &["show", &format!("{parent}:{file}")]),
+            git(repository, &[], &["show", &format!("{commit}:{file}")]),
+        ) else {
+            continue;
+        };
+        if let Some(text) = crate::inline_tests::splice(&before, &after) {
+            let written = folder.join(format!("{run}.spliced"));
+            fs::write(&written, text).map_err(|e| format!("{}: {e}", written.display()))?;
+            let blob = git(
+                repository,
+                &[],
+                &["hash-object", "-w", "--", &written.display().to_string()],
+            );
+            let _ = fs::remove_file(&written);
+            spliced.push((file, blob?.trim().to_owned()));
+        }
+    }
+    let spliced_files: Vec<String> = spliced.iter().map(|(file, _)| file.clone()).collect();
+    let record = |tree, taken, run, tests, said| RedRecord {
+        spliced: spliced_files.clone(),
+        ..record(tree, taken, run, tests, said)
+    };
+    if taken.is_empty() && spliced.is_empty() {
+        let said = match spec.test_files.is_empty() {
+            true => format!(
+                "check {} declares no testFiles, and the fix changed no test module of a Rust file, so its tests cannot be told from its code: declare them to have red observed",
                 spec.name
             ),
-        ));
-    }
-    // The commit's changes to its test files, onto the parent's tree.
-    let mut pathspecs = vec!["diff", "--name-only", parent, commit, "--"];
-    let globbed: Vec<String> = spec.test_files.iter().map(|p| format!(":(glob){p}")).collect();
-    pathspecs.extend(globbed.iter().map(String::as_str));
-    let taken: Vec<String> = git(repository, &[], &pathspecs)?
-        .lines()
-        .filter(|f| !f.is_empty())
-        .map(str::to_owned)
-        .collect();
-    if taken.is_empty() {
-        return Ok(record(
-            None,
-            vec![],
-            None,
-            unrun(tests, Some(check_name)),
-            format!(
-                "the fix changed none of {}'s test files ({}): its test is the parent's own, as the parent's passes ran it, or lives in a file declared as code",
+            false => format!(
+                "the fix changed none of {}'s test files ({}) and no test module of a Rust file: its test is the parent's own, as the parent's passes ran it, or lives in a file declared as code",
                 spec.name,
                 spec.test_files.join(", ")
             ),
-        ));
+        };
+        return Ok(record(None, vec![], None, unrun(tests, Some(check_name)), said));
     }
-    let folder = options.state.join("red").join(commit);
-    fs::create_dir_all(&folder).map_err(|e| format!("{}: {e}", folder.display()))?;
     let index = folder.join(format!("{run}.index"));
     let with_index = [("GIT_INDEX_FILE", index.as_os_str())];
     let made = (|| -> Result<String, String> {
         git(repository, &with_index, &["read-tree", parent])?;
+        for (file, blob) in &spliced {
+            let listed = git(repository, &[], &["ls-tree", parent, "--", file])?;
+            let mode = listed.split_whitespace().next().unwrap_or("100644").to_owned();
+            git(
+                repository,
+                &with_index,
+                &["update-index", "--add", "--cacheinfo", &format!("{mode},{blob},{file}")],
+            )?;
+        }
         for file in &taken {
             let listed = git(repository, &[], &["ls-tree", commit, "--", file])?;
             match listed.split_whitespace().collect::<Vec<_>>()[..] {

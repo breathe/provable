@@ -3143,9 +3143,12 @@ first check that ended differently.
    (`provable.lib.pytest`, whose plugin sends each test's end and keeps only the selected
    node ids, so a project writes nothing for provable in its suite) and with nextest
    (`provable.lib.cargo`). The helpers are the easy end of the gradient: a project that
-   declares its suite with one has the shape red needs but for `testFiles`. Not built: the same for a fix whose test is in the same file
-   as its code (Rust's inline `mod tests`), which would need the test's own lines taken
-   rather than its file.
+   declares its suite with one has the shape red needs but for `testFiles`. Built too, for
+   a fix whose test is in the same file as its code (Rust's inline `#[cfg(test)] mod
+   tests`): the test's own lines are taken rather than its file, the parent's version of
+   the file with the commit's test modules in it (`crate::inline_tests`), so a Rust project
+   needs no `testFiles` for these. Not built: a test module inside another module, and the
+   same for other languages' inline tests.
 2. Takes as points: a take's record names the span it brings and the claims in it, and a
    consumer's run after a take says them beside any check that ended differently. Built:
    the take's record holds the span (`span`, the newest 100 commits and a count of the

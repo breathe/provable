@@ -19,6 +19,7 @@ pub mod gate;
 pub mod hint;
 pub mod hold;
 pub mod hook;
+pub mod inline_tests;
 pub mod machine;
 pub mod marks;
 pub mod nix;

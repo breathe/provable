@@ -20215,3 +20215,230 @@ fn real_nix_a_pytest_fixs_test_is_run_against_the_parents_code() {
     assert_eq!(bearing, Bearing::Unobserved, "{said}");
     assert!(said.contains("needs what the fix added"), "{said}");
 }
+
+/// A Rust file's test modules are told from its code, whatever the code holds that looks
+/// like a brace or an attribute: in a comment, a string (raw or not), a character, a byte,
+/// a lifetime, a nested module, a module that is `pub` or not under test.
+#[test]
+fn a_rust_files_test_modules_are_told_from_its_code() {
+    use crate::inline_tests::{splice, test_modules};
+    let code = r##"//! A crate. #[cfg(test)] mod no { }
+use std::fmt;
+
+/* a } brace /* nested { */ in a comment */
+pub fn brace() -> &'static str {
+    let _ = '{';
+    let _ = b'}';
+    let _ = b'\'';
+    let _ = '\'';
+    let _ = '\u{7D}';
+    let _: &[u8] = b"}";
+    let _ = r#"} "and" a quote"#;
+    "{"
+}
+
+pub(crate) mod inner {
+    #[cfg(test)]
+    mod nested_tests {
+        #[test]
+        fn not_top_level() {}
+    }
+    pub fn f<'a>(x: &'a str) -> &'a str { x }
+}
+
+#[cfg(not(test))]
+mod production {}
+
+mod plain { fn g() {} }
+"##;
+    let tests = "#[cfg(test)]\n#[allow(unused)]\nmod tests {\n    use super::*;\n    #[test]\n    fn brace_is_open() {\n        assert_eq!(brace(), \"{\");\n        let _ = '}';\n    }\n}\n";
+    let more = "#[allow(dead_code)]\n#[cfg(test)]\npub(crate) mod more_tests {\n    #[test]\n    fn one() { let _ = r\"}\"; }\n}";
+    let file = format!("{code}\n{tests}\n{more}\n");
+    let found = test_modules(&file);
+    assert_eq!(
+        found.iter().map(|m| m.name.as_str()).collect::<Vec<_>>(),
+        ["tests", "more_tests"],
+        "{found:?}"
+    );
+    assert_eq!(&file[found[0].span.clone()], tests.trim_end());
+    assert_eq!(&file[found[1].span.clone()], more);
+
+    // The parent's code with the commit's tests: the code the fix changed is the parent's,
+    // a test module it changed is its own, one it added is put at the end, one it removed
+    // goes.
+    let fixed = code.replace("\"{\"\n}", "\"{\" // mended\n}");
+    let changed_tests = tests.replace("brace_is_open", "brace_still_open");
+    let added = "#[cfg(test)]\nmod added {\n    #[test]\n    fn new() {}\n}";
+    let parent = format!("{code}\n{tests}\n{more}\n");
+    let commit = format!("{fixed}\n{changed_tests}\n{added}\n");
+    let spliced = splice(&parent, &commit).unwrap();
+    assert_eq!(spliced, format!("{code}\n{changed_tests}\n\n\n{added}\n"));
+    assert!(!spliced.contains("mended") && !spliced.contains("more_tests"));
+    // Tests unchanged, or none on either side: nothing to take.
+    assert_eq!(splice(&parent, &format!("{fixed}\n{tests}\n{more}\n")), None);
+    assert_eq!(splice(code, &fixed), None);
+}
+
+/// Whatever the code and the tests, the parent's file with the commit's test modules is the
+/// parent's code and the commit's tests.
+#[test]
+fn a_splice_is_the_parents_code_and_the_commits_tests() {
+    use proptest::prelude::*;
+    let pieces = [
+        "fn a() {}",
+        "pub fn b<'a>(x: &'a str) -> &'a str { x }",
+        "const C: char = '}';",
+        "const D: &str = \"{ #[cfg(test)] mod e {\";",
+        "const R: &str = r#\"}\"#;",
+        "// } a comment {",
+        "/* #[cfg(test)] mod f { */",
+        "mod g { #[cfg(test)] mod h { fn i() {} } }",
+        "#[cfg(not(test))]\nmod j {}",
+        "impl std::fmt::Debug for K { fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { write!(f, \"{{}}\") } }",
+    ];
+    let module = |name: &str, body: &str| format!("#[cfg(test)]\nmod {name} {{\n    {body}\n}}");
+    let bodies = [
+        "#[test] fn t() {}",
+        "fn u() { let _ = '{'; }",
+        "use super::*; #[test] fn v() { assert!(true) }",
+    ];
+    let code = prop::collection::vec(0..pieces.len(), 0..6)
+        .prop_map(move |chosen| chosen.iter().map(|i| pieces[*i]).collect::<Vec<_>>().join("\n"));
+    let tests = (0..bodies.len()).prop_map(move |i| module("tests", bodies[i]));
+    let inputs = (code.clone(), code, tests.clone(), tests);
+    crate::properties::holds(&inputs, |(parent_code, commit_code, parent_tests, commit_tests)| {
+        let parent = format!("{parent_code}\n{parent_tests}\n");
+        let commit = format!("{commit_code}\n{commit_tests}\n");
+        let expected = (parent_tests != commit_tests).then(|| format!("{parent_code}\n{commit_tests}\n"));
+        prop_assert_eq!(crate::inline_tests::splice(&parent, &commit), expected);
+        Ok(())
+    });
+}
+
+/// Real Nix: a Rust crate declared with `lib.cargo` whose tests are written beside their
+/// code (`#[cfg(test)] mod tests` in `src/lib.rs`), and which declares no `testFiles`. A
+/// fix's test is run against the parent's code all the same: the parent's file with the
+/// commit's test module in it. Red, then green.
+#[test]
+fn real_nix_a_fixs_test_written_beside_its_code_is_run_against_the_parents_code() {
+    use crate::admit::{AdmitOptions, Step, admit};
+    use crate::claims::{Bearing, Judgement};
+    let helpers = Path::new(&std::env::var("CARGO_MANIFEST_DIR").unwrap())
+        .join("../../nix")
+        .canonicalize()
+        .unwrap();
+    let crates = helpers.join("../crates").canonicalize().unwrap();
+    let system = NixCli.system().unwrap();
+    let project = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    let krate = project.path().join("crate");
+    fs::create_dir_all(krate.join("src")).unwrap();
+    fs::write(
+        krate.join("Cargo.toml"),
+        "[package]\nname = \"sample\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    )
+    .unwrap();
+    fs::write(
+        krate.join("Cargo.lock"),
+        "version = 4\n\n[[package]]\nname = \"sample\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    let nixpkgs_input = nixpkgs_input(project.path());
+    fs::write(
+        project.path().join("flake.nix"),
+        format!(
+            r#"{{
+  inputs.nixpkgs.url = "{nixpkgs_input}";
+  inputs.provable = {{ url = "path:{helpers}"; flake = false; }};
+  inputs.crates = {{ url = "path:{crates}"; flake = false; }};
+  outputs = {{ self, nixpkgs, provable, crates }}:
+    let
+      pkgs = nixpkgs.legacyPackages.{system:?};
+      plib = import "${{provable}}/lib.nix" {{ lib = nixpkgs.lib; crates = "${{crates}}"; }};
+      shell = pkgs.mkShell {{
+        packages = [ pkgs.cargo pkgs.rustc pkgs.rustfmt pkgs.clippy pkgs.cargo-nextest ];
+      }};
+    in {{
+      provable.checks.{system:?} = plib.cargo {{ inherit pkgs shell; src = ./crate; }};
+      provable.targets.main.checks.{system:?} = [ "tests" ];
+    }};
+}}
+"#,
+            helpers = helpers.display(),
+            crates = crates.display()
+        ),
+    )
+    .unwrap();
+    // A bug: half of a number is a third of it. Its test module beside it.
+    let lib = |code: &str, tests: &str| {
+        fs::write(
+            krate.join("src/lib.rs"),
+            format!(
+                "pub fn halve(x: u32) -> u32 {{\n    {code}\n}}\n\n#[cfg(test)]\nmod tests {{\n    use super::*;\n{tests}}}\n"
+            ),
+        )
+        .unwrap()
+    };
+    let zero = "\n    #[test]\n    fn zero() {\n        assert_eq!(halve(0), 0);\n    }\n";
+    let four = "\n    #[test]\n    fn four() {\n        assert_eq!(halve(4), 2);\n    }\n";
+    lib("x / 3", zero);
+    let git = |args: &[&str]| {
+        let mut with = vec!["-c", "user.name=test", "-c", "user.email=test@example.invalid"];
+        with.extend(args);
+        run_in(project.path(), "git", &with).trim().to_owned()
+    };
+    git(&["init", "-q", "-b", "main"]);
+    git(&["add", "-A"]);
+    run_in(project.path(), "nix", &["flake", "lock"]);
+    let options = AdmitOptions {
+        flake: project.path().into(),
+        state: state.path().into(),
+        target: "main".into(),
+        cache: CacheConfig {
+            root: cache.path().into(),
+            budget: None,
+            slot_limit: crate::cache::DEFAULT_SLOT_LIMIT,
+        },
+        binary_cache: Default::default(),
+        wait: Default::default(),
+        hints: vec![],
+        interrupted: Default::default(),
+        jobs: 1,
+    };
+    let admitted = |message: &str| -> Option<Judgement> {
+        git(&["add", "-A"]);
+        git(&["commit", "-q", "-m", message]);
+        let mut judged = None;
+        let ended = admit(&NixCli, &options, &mut |step| {
+            if let Step::Gated(report) = step {
+                judged = report.claims.clone().map(|claims| claims.unwrap());
+            }
+        })
+        .unwrap();
+        assert_eq!(ended, crate::admit::Ended::Admitted, "{message}");
+        judged
+    };
+    assert!(admitted("Start").is_none());
+
+    // The fix changes the code and adds a test in the same file: only the test is taken
+    // into the parent's file, and it fails there.
+    lib("x / 2", &format!("{zero}{four}"));
+    let judged = admitted("Halve\n\nChange: fix\nRule: half of a number is half of it\nTest: four").unwrap();
+    let verdict = judged.verdicts.into_iter().find(|v| v.kind == "fix").unwrap();
+    assert_eq!(verdict.bearing, Bearing::BorneOut, "{}", verdict.said);
+    assert!(
+        verdict.said.contains("four failed against the parent's code"),
+        "{}",
+        verdict.said
+    );
+    let head = git(&["rev-parse", "HEAD"]);
+    let red = crate::red::newest(state.path(), &head).unwrap();
+    assert_eq!(
+        (red.taken.clone(), red.spliced.clone()),
+        (vec![], vec!["crate/src/lib.rs".to_owned()])
+    );
+    // What ran is the parent's code with the commit's tests.
+    let ran = git(&["show", &format!("{}:crate/src/lib.rs", red.tree.unwrap())]);
+    assert!(ran.contains("x / 3") && ran.contains("fn four()"), "{ran}");
+}

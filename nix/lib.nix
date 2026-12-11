@@ -188,7 +188,9 @@ rec {
       data ? src,
       timeout ? null,
       # Which of the repository's files hold only tests (`testFiles`), from its root: a
-      # fix's changes to these are what red runs against the parent's code.
+      # fix's changes to these are what red runs against the parent's code. Tests written
+      # beside their code (`#[cfg(test)] mod tests`) need none: red takes a fix's test
+      # modules into the parent's version of the file.
       testFiles ? [ ],
     }:
     let
