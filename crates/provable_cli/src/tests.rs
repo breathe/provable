@@ -11900,6 +11900,90 @@ fn real_nix_the_switch_command_takes_only_a_built_system() {
     assert!(!fake.join("switch-to-configuration.ran").exists());
 }
 
+/// Real Nix: a machine's routes are generated from the flake's declared authorities
+/// (`lib.routes`): a hardware route for each key the machine holds, where `sync` makes it,
+/// and none for another machine's; the machine's other routes beside them. provable reads
+/// what it gives as a routes file. And `lib.pin` reads a pin from the lock, refusing a name
+/// the lock does not have.
+#[test]
+fn real_nix_routes_and_pins_are_read_from_the_declared_authorities() {
+    let nixpkgs = std::env::var("PROVABLE_TEST_NIXPKGS")
+        .expect("PROVABLE_TEST_NIXPKGS names a nixpkgs source; the development shell sets it");
+    let helpers = Path::new(&std::env::var("CARGO_MANIFEST_DIR").unwrap())
+        .join("../../nix")
+        .canonicalize()
+        .unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let lock = work.path().join("authorities.lock");
+    fs::write(
+        &lock,
+        r#"{"version":1,"authorities":{"root":{"holder":"mac","algorithm":"mldsa65","presence":true,"public":"mldsa65 QUJD"}}}"#,
+    )
+    .unwrap();
+    let eval = |expression: &str| {
+        let whole = format!(
+            "let plib = import {}/lib.nix {{ lib = import {nixpkgs}/lib; }}; in {expression}",
+            helpers.display()
+        );
+        let output = std::process::Command::new("nix")
+            .args([
+                "--extra-experimental-features",
+                "nix-command flakes",
+                "eval",
+                "--impure",
+                "--json",
+                "--expr",
+                &whole,
+            ])
+            .output()
+            .unwrap();
+        match output.status.success() {
+            true => Ok(String::from_utf8(output.stdout).unwrap()),
+            false => Err(String::from_utf8_lossy(&output.stderr).into_owned()),
+        }
+    };
+    let routes = eval(
+        r#"plib.routes {
+          authorities = {
+            root = { holder = "mac"; algorithm = "mldsa65"; presence = true; };
+            channel = { holder = "mac"; };
+            theirs = { holder = "box"; algorithm = "mldsa65"; };
+          };
+          machine = "mac"; helper = "/bin/provable-key"; keys = "/home/me/keys";
+          extra.cache-read = { form = "sealed"; source = "/home/me/keys/cache.sealed"; };
+        }"#,
+    )
+    .unwrap();
+    let file = work.path().join("routes.json");
+    fs::write(&file, &routes).unwrap();
+    let read = provable_trust::Routes::read(&file).unwrap();
+    assert_eq!(read.helper.as_deref(), Some(Path::new("/bin/provable-key")));
+    let route = |name: &str| read.route(name).map(|route| (route.form, route.source.clone()));
+    assert_eq!(
+        route("root"),
+        Some((
+            provable_trust::Form::Hardware,
+            PathBuf::from("/home/me/keys/root.handle")
+        ))
+    );
+    assert_eq!(
+        route("channel"),
+        Some((
+            provable_trust::Form::Hardware,
+            PathBuf::from("/home/me/keys/channel.handle")
+        ))
+    );
+    assert_eq!(
+        route("cache-read").map(|(form, _)| form),
+        Some(provable_trust::Form::Sealed)
+    );
+    assert_eq!(route("theirs"), None);
+
+    let pin = |name: &str| eval(&format!("plib.pin {} {name:?}", lock.display()));
+    assert_eq!(pin("root").unwrap().trim(), "\"mldsa65 QUJD\"");
+    assert!(pin("absent").unwrap_err().contains("has no authority absent"));
+}
+
 /// Real Nix: the NixOS module for root declares what the root service reads
 /// (`/etc/provable/root.json`: the machine, its pinned keys, its scopes and its grants'
 /// limit), the service that serves it as root on a socket only the group of those who may
@@ -14237,6 +14321,18 @@ fn declared_authorities_are_made_locked_and_endorsed_by_a_key_already_trusted() 
         synced.into_iter().map(|s| (s.authority, s.what)).collect()
     };
 
+    // Keys only, as an activation runs it: the keys are made, and the lock is not written;
+    // again, they are here and not in the lock.
+    let made = whats(crate::authorities::make_keys(flake.path(), &declared, "mac", &routes).unwrap());
+    assert_eq!(
+        made,
+        [("approver".into(), "made".into()), ("owner".into(), "made".into())]
+    );
+    assert!(keys.path().join("owner.handle").exists() && !flake.path().join("authorities.lock").exists());
+    let again = whats(crate::authorities::make_keys(flake.path(), &declared, "mac", &routes).unwrap());
+    assert_eq!(again[0].1, "unlocked");
+    fs::remove_file(keys.path().join("owner.handle")).unwrap();
+    fs::remove_file(keys.path().join("approver.handle")).unwrap();
     // Made here, where the routes say, and locked; another machine's is not this one's.
     let synced = whats(sync(flake.path(), &declared, "mac", &routes).unwrap());
     assert_eq!(

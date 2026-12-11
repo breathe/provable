@@ -143,6 +143,29 @@ pub fn sync(
     machine: &str,
     routes: &provable_trust::Routes,
 ) -> Result<Vec<Synced>, String> {
+    sync_with(flake, declared, machine, routes, true)
+}
+
+/// As [`sync`], and the lock is left as it is: the keys held here are made where they are
+/// missing, and each is said (`made`, `unchanged`, `differs`, or `unlocked`: here, and not
+/// in the lock). What an activation runs unattended: making a key is this machine's;
+/// putting it in the lock is a commit someone endorses.
+pub fn make_keys(
+    flake: &Path,
+    declared: &BTreeMap<String, Declared>,
+    machine: &str,
+    routes: &provable_trust::Routes,
+) -> Result<Vec<Synced>, String> {
+    sync_with(flake, declared, machine, routes, false)
+}
+
+fn sync_with(
+    flake: &Path,
+    declared: &BTreeMap<String, Declared>,
+    machine: &str,
+    routes: &provable_trust::Routes,
+    write: bool,
+) -> Result<Vec<Synced>, String> {
     let mut lock = Lock::read(flake)?;
     let helper = routes
         .helper
@@ -197,6 +220,10 @@ pub fn sync(
         let what = match lock.authorities.get(name) {
             Some(locked) if locked.same(&here) => "unchanged",
             Some(_) => "differs",
+            None if !write => match made {
+                true => "made",
+                false => "unlocked",
+            },
             None => {
                 lock.authorities.insert(name.clone(), here);
                 if made { "made" } else { "adopted" }
@@ -208,7 +235,7 @@ pub fn sync(
             public,
         });
     }
-    if synced.iter().any(|s| s.what == "made" || s.what == "adopted") {
+    if write && synced.iter().any(|s| s.what == "made" || s.what == "adopted") {
         lock.write(flake)?;
     }
     Ok(synced)

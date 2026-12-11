@@ -998,7 +998,7 @@ option, an unreadable state file, a state folder a newer provable wrote).
 
 `-h` and `--help` print the usage of every command.
 
-### `provable authority seal|make-key [--helper PROGRAM] [--algorithm NAME [--presence]] --out FILE`, `provable authority with NAME [--routes FILE] -- COMMAND ...`, `provable authority audit [--routes FILE] [--flake DIR] [--state DIR] [--check]`, `provable authority jwk NAME [--routes FILE]`, `provable authority sync --machine NAME [--flake DIR] [--routes FILE]`, `provable authority endorse NAME --by AUTHORITY [--flake DIR] [--routes FILE]`
+### `provable authority seal|make-key [--helper PROGRAM] [--algorithm NAME [--presence]] --out FILE`, `provable authority with NAME [--routes FILE] -- COMMAND ...`, `provable authority audit [--routes FILE] [--flake DIR] [--state DIR] [--check]`, `provable authority jwk NAME [--routes FILE]`, `provable authority sync --machine NAME [--keys-only] [--flake DIR] [--routes FILE]`, `provable authority endorse NAME --by AUTHORITY [--flake DIR] [--routes FILE]`
 
 Makes what a route keeps on this machine (see The routes file), with the machine's helper
 program: `--helper`, or the `helper` of the routes file `PROVABLE_AUTHORITIES` names.
@@ -1074,7 +1074,10 @@ not be (the routes or the flake could not be read). With `--check`: 1 when a rep
   already there is adopted; one whose key differs from the lock's, or which asks for its
   holder otherwise than declared, is said and the lock left as it is. Prints, for each,
   `made`, `adopted`, `unchanged` or `differs`, and its public key line. Commit the lock as
-  any file; a new key in it is not trusted until it is endorsed. Exit status: 0; 1 when one
+  any file; a new key in it is not trusted until it is endorsed. With `--keys-only` the lock
+  is left as it is: missing keys are made, and one here that the lock does not have is said
+  as `unlocked`. That is what a machine's activation may run unattended: making a key is the
+  machine's, and putting it in the lock is a commit someone endorses. Exit status: 0; 1 when one
   differs; 2 when it could not be done (an authority held here that the routes do not name,
   no helper).
 - `endorse NAME --by AUTHORITY`: signs that NAME's entry in the lock is trusted, with the
@@ -1457,6 +1460,7 @@ A project takes provable as a flake input and uses `provable.lib`.
 | `lib.pytest { pkgs; python; src; testFiles ? [ ]; args ? [ ]; timeout ? null; }` | A pytest suite's check, `tests`: `python` (an interpreter with pytest, `pkgs.python3.withPackages (p: [ p.pytest ])`) runs `python -m pytest` with `args` in a copy of `src`, the check's `inputs`, with provable's plugin (`nix/provable_pytest.py`, on `PYTHONPATH`) and pytest's cache off. The plugin sends each test's start and end as an event (`test_started`, `test`), named by pytest's node id (`tests/test_calc.py::test_negative`), and runs only the node ids listed in the file `PYTEST_SELECT` names when it is set (`selectTests`), so a fix's red runs its named test alone; `testFiles` is passed on as the check's. The project writes nothing for provable in its suite, and a `conftest.py` of its own still runs. |
 | `lib.eventTools pkgs` | The event tools as a package: `bin/provable-event` and `bin/provable-nextest-events` (above). Built from provable's two event crates alone, in a workspace of their own with its own lock file (`nix/event_tools`), so it is built again only when they change. `lib.cargo` uses it for its tests: each test binary runs under `provable-nextest-events`, with cargo-nextest told to report as libtest does (`NEXTEST_EXPERIMENTAL_LIBTEST_JSON=1`, `--message-format libtest-json-plus`, a format nextest calls experimental), so every test's result is an event. A flake whose scripts send events puts the package in the shell its checks use. `lib` taken from provable's flake has it; `nix/lib.nix` imported alone, without provable's crates, has none, and its `cargo` runs tests without sending their results. |
 | `lib.pin LOCK NAME` | The public key line (`mldsa65 <base64>`) of the authority `NAME` in the lock file `LOCK` (`./authorities.lock`), for a pin (`signedBy`, `approvedBy`, `provable.root.approvedBy`): no key copied by hand. A name the lock does not have is an evaluation error. The flake declares its authorities as `provable.authorities.<name> = { holder = "<machine>"; algorithm = "mldsa65"; presence = true; }` (`holder`, the machine that holds the key, as `provable authority sync --machine` names it; `algorithm`, none for the hardware's first kind; `presence`, a key that asks for its holder at each signature), which `provable authority sync` reads. |
+| `lib.routes { authorities; machine; helper; keys; extra ? { }; }` | A machine's routes file, as an attribute set to write with `builtins.toJSON` (`provable.routes.v1`): a `hardware` route for each of the flake's declared `authorities` that `machine` holds, its handle at `<keys>/<name>.handle`, where `provable authority sync` makes it; none for a key another machine holds. `helper` is the machine's hardware key program, and `extra` its other routes (a sealed secret, one a vault keeps), which replace a generated one of the same name. |
 | `lib.cargoPin { pkgs; src; input; }` | A check that every crate `Cargo.lock` takes from the repository of the flake input `input` is at the commit `flake.lock` has for that input: a source taken both as a flake input and as a Cargo git dependency has two pins, and this fails, naming both commits, when they differ or when no such crate is locked. `src` holds both lock files. |
 
 ### `homeManagerModules.follow`

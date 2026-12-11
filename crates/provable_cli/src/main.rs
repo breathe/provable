@@ -161,7 +161,7 @@ const USAGE: &str = "usage: provable check [--flake DIR] [--state DIR] [--cache 
        provable authority with NAME [--routes FILE] -- COMMAND ...
        provable authority audit [--routes FILE] [--flake DIR] [--state DIR] [--check]
        provable authority jwk NAME [--routes FILE]
-       provable authority sync --machine NAME [--flake DIR] [--routes FILE]
+       provable authority sync --machine NAME [--keys-only] [--flake DIR] [--routes FILE]
        provable authority endorse NAME --by AUTHORITY [--flake DIR] [--routes FILE]
        provable hint listen HOST:PORT -- COMMAND ...
        provable hint send HOST:PORT ...
@@ -192,6 +192,8 @@ enum Request {
         flake: PathBuf,
         routes: Option<String>,
         machine: String,
+        /// Make the keys and leave the lock as it is.
+        keys_only: bool,
     },
     /// Endorse a key in the lock with one it trusts.
     AuthorityEndorse {
@@ -370,12 +372,14 @@ fn parse_authority(mut args: impl Iterator<Item = String>) -> Result<Request, St
         Some(word @ ("sync" | "endorse")) => {
             let word = word.to_owned();
             let (mut flake, mut routes, mut machine, mut by, mut name) = (PathBuf::from("."), None, None, None, None);
+            let mut keys_only = false;
             while let Some(arg) = args.next() {
                 let mut value = |what: &str| args.next().ok_or(format!("{arg} needs {what}"));
                 match arg.as_str() {
                     "--flake" => flake = PathBuf::from(value("a folder")?),
                     "--routes" => routes = Some(value("a file")?),
                     "--machine" if word == "sync" => machine = Some(value("a name")?),
+                    "--keys-only" if word == "sync" => keys_only = true,
                     "--by" if word == "endorse" => by = Some(value("an authority")?),
                     "-h" | "--help" => return Err(USAGE.into()),
                     other if !other.starts_with('-') && word == "endorse" && name.is_none() => name = Some(arg),
@@ -386,6 +390,7 @@ fn parse_authority(mut args: impl Iterator<Item = String>) -> Result<Request, St
                 "sync" => Request::AuthoritySync {
                     flake,
                     routes,
+                    keys_only,
                     machine: machine.ok_or(format!("provable authority sync needs --machine NAME\n{USAGE}"))?,
                 },
                 _ => Request::AuthorityEndorse {
@@ -2855,12 +2860,20 @@ fn main() -> ExitCode {
                 ExitCode::from(2)
             }
         },
-        Request::AuthoritySync { flake, routes, machine } => {
+        Request::AuthoritySync {
+            flake,
+            routes,
+            machine,
+            keys_only,
+        } => {
             let synced = (|| {
                 let reference = NixCli.resolve(&flake)?.reference;
                 let declared = provable_cli::authorities::declared(&NixCli, &reference)?;
                 let routes = provable_cli::deploy::machine_routes_of(routes.as_deref())?;
-                provable_cli::authorities::sync(&flake, &declared, &machine, &routes)
+                match keys_only {
+                    true => provable_cli::authorities::make_keys(&flake, &declared, &machine, &routes),
+                    false => provable_cli::authorities::sync(&flake, &declared, &machine, &routes),
+                }
             })();
             match synced {
                 Ok(synced) => {

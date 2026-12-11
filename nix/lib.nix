@@ -398,6 +398,30 @@ rec {
       "provable.lib.pin: ${toString lock} has no authority ${name}; provable authority sync makes and locks it";
     read.authorities.${name}.public;
 
+  # A machine's routes, from the flake's declared authorities (`provable.authorities`): a
+  # hardware route for each authority `machine` holds, its handle at `<keys>/<name>.handle`,
+  # where `provable authority sync` makes it. `extra` is the machine's other routes (a
+  # sealed secret, one a vault keeps), which win over a generated one of the same name.
+  # The attribute set of a routes file: write it with `builtins.toJSON`.
+  routes =
+    {
+      authorities,
+      machine,
+      helper,
+      keys,
+      extra ? { },
+    }:
+    {
+      schema = "provable.routes.v1";
+      inherit helper;
+      authorities =
+        lib.mapAttrs (name: _: {
+          form = "hardware";
+          source = "${keys}/${name}.handle";
+        }) (lib.filterAttrs (_: declared: declared.holder == machine) authorities)
+        // extra;
+    };
+
   # A pytest suite's check: `tests`, pytest run in a copy of `src` by `python` (an
   # interpreter with pytest, `pkgs.python3.withPackages (p: [ p.pytest ])`), with
   # provable's plugin (./provable_pytest.py): each test's start and end is an event named by

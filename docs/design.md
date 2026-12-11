@@ -2174,9 +2174,13 @@ into every pin, which is where a pin goes stale or a key is trusted that nobody 
   is refused. The first lock stands as committed: the one step a person takes by hand.
   Removing a key needs nothing; it only takes trust away.
 
-Not built: routes generated from the declarations (each machine's routes still name where
-its keys are kept, as the configuration writes them), and `sync` run at activation, its
-lock change committed by the follower.
+A machine's routes are generated from the declarations (`lib.routes`): a hardware route
+for each key it holds, where `sync` makes it. An activation may make the machine's missing
+keys unattended (`sync --keys-only`), and no more: a machine that committed its own new key
+would be deciding its own trust, so putting a key in the lock stays a commit that someone
+endorses. Not built: carrying a key made on one machine to where its endorser is (today the
+lock is written in a checkout on the holder, committed and pushed, and endorsed from the
+endorser's checkout).
 
 ### Root on a machine, approved by its owner's presence (built in part)
 
