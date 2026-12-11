@@ -3940,9 +3940,15 @@ fn real_nix_another_project_declares_its_checks_with_provables_lib() {
     .unwrap();
     fs::write(
         krate.join("src/lib.rs"),
-        "pub fn answer() -> u32 {\n    42\n}\n\n#[test]\nfn it_answers() {\n    assert_eq!(answer(), 42);\n}\n\n#[test]\nfn it_is_even() {\n    assert_eq!(answer() % 2, 0);\n}\n\n#[test]\nfn slow_it_is_positive() {\n    assert!(answer() > 0);\n}\n",
+        "pub fn answer() -> u32 {\n    42\n}\n\n#[test]\nfn it_answers() {\n    assert_eq!(answer(), 42);\n}\n\n#[test]\nfn it_is_even() {\n    assert_eq!(answer() % 2, 0);\n}\n\n#[test]\nfn slow_it_is_positive() {\n    assert!(answer() > 0);\n}\n\n#[test]\nfn noted_it_reads_its_note() {\n    let folder = std::env::var(\"CARGO_MANIFEST_DIR\").unwrap();\n    let note = std::fs::read_to_string(format!(\"{folder}/note.txt\")).unwrap();\n    assert_eq!(note, \"kept apart\\n\");\n}\n",
     )
     .unwrap();
+    // What one family of tests reads when it runs, and the others do not: a folder laid
+    // out as the workspace is, with the note its test reads, which the crate does not hold.
+    let noted = project.path().join("noted");
+    fs::create_dir(&noted).unwrap();
+    fs::copy(krate.join("Cargo.toml"), noted.join("Cargo.toml")).unwrap();
+    fs::write(noted.join("note.txt"), "kept apart\n").unwrap();
     let crates = helpers.join("../crates").canonicalize().unwrap();
     let system = NixCli.system().unwrap();
     let nixpkgs_input = nixpkgs_input(project.path());
@@ -3965,6 +3971,7 @@ fn real_nix_another_project_declares_its_checks_with_provables_lib() {
         inherit pkgs shell;
         src = ./crate;
         apart.slow = "test(/slow_/)";
+        apart.noted = {{ filter = "test(/noted_/)"; data = ./noted; }};
       }};
       misspelt = plib.check {{ command = [ "true" ]; inputs = ./crate; timout = 5; }};
     }};
@@ -3992,29 +3999,60 @@ fn real_nix_another_project_declares_its_checks_with_provables_lib() {
         select: Default::default(),
     };
     let report = check(&NixCli, &options).unwrap();
+    let mut ended = states(&report);
+    ended.sort_by(|a, b| a.0.cmp(&b.0));
     assert_eq!(
-        states(&report),
+        ended,
         [
             ("clippy".into(), State::Succeeded),
             ("compile".into(), State::Succeeded),
             ("fmt".into(), State::Succeeded),
-            ("tests.sample".into(), State::Succeeded),
-            ("tests-slow.sample".into(), State::Succeeded)
+            ("tests-noted.sample".into(), State::Succeeded),
+            ("tests-slow.sample".into(), State::Succeeded),
+            ("tests.sample".into(), State::Succeeded)
         ],
         "{report:#?}"
     );
     // The tests set apart (`apart`) ran in a check of their own, and nowhere else.
-    let apart: Vec<String> = fs::read_to_string(report.run_dir.join("events/tests-slow.sample.jsonl"))
-        .unwrap()
-        .lines()
-        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
-        .filter(|sent| sent["event"]["kind"] == "test")
-        .map(|sent| sent["event"]["name"].as_str().unwrap().to_owned())
-        .collect();
+    let apart = |family: &str| -> Vec<String> {
+        fs::read_to_string(report.run_dir.join(format!("events/{family}.sample.jsonl")))
+            .unwrap()
+            .lines()
+            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+            .filter(|sent| sent["event"]["kind"] == "test")
+            .map(|sent| {
+                format!(
+                    "{} {}",
+                    sent["event"]["name"].as_str().unwrap(),
+                    sent["event"]["outcome"]
+                )
+            })
+            .collect()
+    };
+    let slow = apart("tests-slow");
     assert!(
-        apart.len() == 1 && apart[0].ends_with("slow_it_is_positive"),
-        "{apart:?}"
+        slow.len() == 1 && slow[0].ends_with("slow_it_is_positive \"passed\""),
+        "{slow:?}"
     );
+    // A family given its own `data` ran in a copy of that and not of the workspace's: its
+    // test read the note only that folder holds, and the step's inputs are that folder.
+    let noted_family = apart("tests-noted");
+    assert!(
+        noted_family.len() == 1 && noted_family[0].ends_with("noted_it_reads_its_note \"passed\""),
+        "{noted_family:?}"
+    );
+    let spec_inputs = |name: &str| -> String {
+        NixCli
+            .checks(project.path(), &system)
+            .unwrap()
+            .into_iter()
+            .find(|spec| spec.name == name)
+            .unwrap()
+            .inputs
+    };
+    assert!(Path::new(&spec_inputs("tests-noted")).join("note.txt").is_file());
+    assert!(!Path::new(&spec_inputs("tests")).join("note.txt").exists());
+    assert_ne!(spec_inputs("tests-noted"), spec_inputs("tests-slow"));
     // One slot, shared by clippy and compile; the tests ran the binary compile made.
     let slots: Vec<_> = fs::read_dir(cache.path())
         .unwrap()
