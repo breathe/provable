@@ -20279,7 +20279,7 @@ fn a_key_moved_by_files_the_last_pass_never_read_predicts_the_same_end() {
         ),
         Some(Predicted {
             ends: "same".into(),
-            basis: "access_times".into(),
+            basis: "reads_without_a_cache".into(),
             pass: "verdicts/p.json".into(),
             run: "r1".into(),
             unread: vec!["b.txt".into(), "sub/c.txt".into()],
@@ -20342,6 +20342,34 @@ fn a_key_moved_by_files_the_last_pass_never_read_predicts_the_same_end() {
         let report = check(&nix, &options).unwrap();
         serde_json::to_value(&report.outcomes[0].record).unwrap()
     };
+    // A check that keeps a cache between runs is not watched, whatever the file system: a
+    // command that finds its work done there reads less than it depends on (a build that
+    // is up to date opens none of its sources), so its reads would predict what is false.
+    let kept_cache = tempfile::tempdir().unwrap();
+    let caching = Options {
+        cache: CacheConfig {
+            root: kept_cache.path().into(),
+            budget: Some(1 << 30),
+            slot_limit: crate::cache::DEFAULT_SLOT_LIMIT,
+        },
+        flake: PathBuf::from("."),
+        state: state.path().into(),
+        only: vec![],
+        interrupted: Default::default(),
+        recheck: false,
+        jobs: 1,
+        select: Default::default(),
+    };
+    *nix.specs.borrow_mut() = vec![Spec {
+        cache: vec!["BUILD_CACHE".into()],
+        ..spec("built", &reader, &tree("zero", "a", "b", None))
+    }];
+    let built = serde_json::to_value(&check(&nix, &caching).unwrap().outcomes[0].record).unwrap();
+    assert_eq!(built["state"], "Succeeded", "{built}");
+    let why = built["output"]["inputs_read"]["unobserved"].as_str().unwrap();
+    assert!(why.contains("keeps a cache between runs"), "{why}");
+    assert_eq!(kept(state.path(), "built"), None);
+
     let first = run(&tree("one", "a", "b", None));
     assert_eq!(first["state"], "Succeeded");
     // What this machine's file system does, asked as the run asks it.
@@ -22220,5 +22248,69 @@ fn real_nix_a_fixs_test_written_beside_its_code_is_run_against_the_parents_code(
         claims.why.as_deref().unwrap_or_default()
             == "fix: green: six passed; red: it passes against the parent's code too, so it does not show what was broken",
         "{claims:?}"
+    );
+
+    // The target now requires the check on another system too, whose part no machine has
+    // made: the gate that looks before red does not wait for it, so it does not admit.
+    // Red runs all the same, from this system's part, which is met: the commit's test ran
+    // here, and against the parent's code.
+    let other = match system.as_str() {
+        "x86_64-linux" => "aarch64-darwin",
+        _ => "x86_64-linux",
+    };
+    let flake_file = project.path().join("flake.nix");
+    let declared = fs::read_to_string(&flake_file).unwrap();
+    let both = declared
+        .replace(
+            "      provable.targets.main = {",
+            &format!(
+                "      provable.checks.{other:?} = plib.cargo {{\n        pkgs = nixpkgs.legacyPackages.{other:?};\n        shell = nixpkgs.legacyPackages.{other:?}.mkShell {{ }};\n        src = ./crate;\n      }};\n      provable.targets.main = {{"
+            ),
+        )
+        .replace(
+            "        claims = \"uncontradicted\";",
+            &format!("        checks.{other:?} = [ \"tests\" ];\n        claims = \"uncontradicted\";"),
+        );
+    assert_ne!(both, declared);
+    fs::write(&flake_file, both).unwrap();
+    let eight = "\n    #[test]\n    fn eight() {\n        assert_eq!(halve(8), 4);\n    }\n";
+    lib("x / 2", &format!("{zero}{four}{six}{eight}"));
+    git(&["add", "-A"]);
+    git(&[
+        "commit",
+        "-q",
+        "-m",
+        "Divide\n\nChange: fix\nRule: halving is a division\nTest: eight",
+    ]);
+    let mut unmet = vec![];
+    let ended = admit(&NixCli, &options, &mut |step| {
+        if let Step::Gated(report) = step {
+            unmet = report
+                .admission
+                .requirements
+                .iter()
+                .filter(|r| !r.met)
+                .map(|r| (r.kind, r.system.clone()))
+                .collect();
+        }
+    })
+    .unwrap();
+    // Refused for the other system's part alone.
+    assert_eq!(ended, crate::admit::Ended::Refused);
+    assert!(
+        !unmet.is_empty() && unmet.iter().all(|(kind, on)| *kind == "check" && on == other),
+        "{unmet:?}"
+    );
+    let head = git(&["rev-parse", "HEAD"]);
+    let red = crate::red::newest(state.path(), &head).expect("red ran though the first gate did not admit");
+    assert_eq!(red.spliced, ["crate/src/lib.rs"]);
+    let [ran] = &red.tests[..] else {
+        panic!("{:?}", red.tests)
+    };
+    assert_eq!(
+        (ran.test.as_str(), ran.outcome.as_deref()),
+        ("eight", Some("passed")),
+        "{}",
+        red.said
     );
 }

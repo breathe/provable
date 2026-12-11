@@ -1789,7 +1789,13 @@ fn one(
     gained.mark(nix, "prepare", &mut record);
     // Which of its inputs the command reads is watched from here, and asked the moment it
     // has ended, before anything of provable's reads the folder (`reads`).
-    let watching = phases.time("watch", || crate::reads::Watch::begin(&prepared.directory, &manifest));
+    // Not of a check that keeps a cache between runs: a command that finds its work done
+    // there (a build that is up to date) reads less than it depends on, so what it read
+    // says nothing of what it needs.
+    let watching = phases.time("watch", || match spec.cache.is_empty() {
+        true => crate::reads::Watch::begin(&prepared.directory, &manifest),
+        false => Err(crate::reads::KEEPS_A_CACHE.to_owned()),
+    });
     let (process, supervised, quiet, wrote) =
         phases.time("command", || launch(spec, &prepared, &log_path, limits, interrupted));
     match watching.map(crate::reads::Watch::end) {

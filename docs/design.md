@@ -518,6 +518,14 @@ counted them.
   many ended otherwise, for itself and for the state folder's newest runs. That is the
   measure: seconds spent on runs predicted to say nothing new, and how often the
   prediction was wrong.
+- **Not of a check that keeps a cache.** A build that finds its work done in the folder
+  it keeps opens none of its sources: it compares times and stops. What such a run read
+  is what was stale, not what it depends on, and the first real count here showed it,
+  predicting that a compile "never read" three files it plainly compiles. So a check
+  that declares a cache says its reads were not observed, and why, and nothing is
+  predicted for it. Those are the long checks, so this measure covers the cheap ones;
+  for the others what a command depends on has to come from the tool that knows (a
+  compiler's own list of what each unit read), which is not built.
 - **Nothing is skipped for it.** A prediction is not a pass. Acting on it, reusing the
   earlier pass when only unread files moved, is the step after: it wants the count to
   show the prediction holds, check by check, and a rule for what a contradiction undoes.
@@ -3312,7 +3320,9 @@ first check that ended differently.
    The gate that publishes judges the claims before it decides, from the admission as it
    would be written, and they are one of its requirements; red, when a fix names its
    test, runs before that gate, which `admit` gates for twice (once without publishing,
-   which red reads, then with red's finding). A target chooses how much of the gradient
+   which red reads, then with red's finding). The first of the two does not wait for
+   another system's part, so it often does not admit; red needs only this system's part,
+   which says which check ran the test here, and runs when that is met. A target chooses how much of the gradient
    it holds a commit to: `uncontradicted` refuses only what an observation contradicts,
    so an unobserved claim (a test seen on another machine, a measure not yet read) does
    not hold a commit back.

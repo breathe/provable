@@ -685,8 +685,21 @@ struct Seen {
 
 /// The tests of `commit`'s admission for `target` whose names are or end with one of
 /// `named`, each with the check that ran it: what a red run asks of which check.
+///
+/// The newest answer of a gate for the commit is read, whether or not it admitted: which
+/// check ran a test here is said by this system's part, which may be met while another
+/// system's is still awaited.
 pub fn holders(state: &Path, target: &str, commit: &str, named: &[String]) -> Vec<(String, String)> {
-    let Some((_, record)) = admission(state, target, commit) else {
+    let folder = state.join("admissions").join(target).join(commit);
+    let mut files: Vec<_> = std::fs::read_dir(&folder)
+        .map(|files| files.flatten().map(|f| f.path()).collect())
+        .unwrap_or_default();
+    files.sort();
+    let Some(record) = files
+        .iter()
+        .rev()
+        .find_map(|file| serde_json::from_slice::<serde_json::Value>(&std::fs::read(file).ok()?).ok())
+    else {
         return vec![];
     };
     let seen = seen(state, &record);

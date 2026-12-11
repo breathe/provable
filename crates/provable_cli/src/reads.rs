@@ -147,8 +147,10 @@ pub struct Reads {
 }
 
 pub const SCHEMA: &str = "provable.reads.v1";
-/// What a prediction made from kept reads rests on.
-pub const BASIS: &str = "access_times";
+/// What a prediction made from kept reads rests on: the reads of a run that kept no cache.
+pub const BASIS: &str = "reads_without_a_cache";
+/// Why the reads of a check that keeps a cache are not observed.
+pub const KEEPS_A_CACHE: &str = "the check keeps a cache between runs (`cache`): a command that finds its work done there reads less than it depends on, so what it read says nothing of what it needs";
 
 fn file(state: &Path, check: &str) -> PathBuf {
     state.join("reads").join(format!("{check}.json"))
@@ -188,7 +190,8 @@ pub fn kept(state: &Path, check: &str) -> Option<Reads> {
 pub struct Predicted {
     /// `same`: as that pass, which passed.
     pub ends: String,
-    /// What the prediction rests on: `access_times`, the reads kept of that run.
+    /// What the prediction rests on ([`BASIS`]): the reads kept of that run, which kept no
+    /// cache.
     pub basis: String,
     /// The pass, and the run of it whose reads say so.
     pub pass: String,

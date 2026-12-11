@@ -236,7 +236,19 @@ pub fn admit(nix: &dyn Nix, options: &AdmitOptions, said: &mut dyn FnMut(Step)) 
                 match (red_wanted, red_first) {
                     (true, false) => report.claims = Some(red_then_judged(nix, options, &head)),
                     (wanted, true) => {
-                        if wanted {
+                        // The gate that only looked may not have admitted: it does not
+                        // wait, and another system's part is often not there until a
+                        // machine of that system has been asked. Its claims are then not
+                        // judged, and red would never run. What red needs is this system's
+                        // part: the checks here passed, so the commit's tests ran here.
+                        let here: Vec<_> = report
+                            .admission
+                            .requirements
+                            .iter()
+                            .filter(|r| r.kind == "check" && r.system == system)
+                            .collect();
+                        let passed_here = !report.admission.admitted && !here.is_empty() && here.iter().all(|r| r.met);
+                        if wanted || passed_here {
                             red_first_run(nix, options, &head);
                         }
                         // The gate that decides on the claims, red's among them, and publishes.
