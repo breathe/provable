@@ -18283,6 +18283,44 @@ fn a_repository_takes_what_an_inputs_gate_admitted_through_its_own_gate() {
     );
     assert_eq!(crate::claims::claims(&message).changes, ["dependency"]);
     assert_eq!(remote_main(), pushed);
+    // The publisher's repository, here, whose gate admitted the commit, is told: a
+    // contradiction of its admission, which its status says until it no longer holds.
+    let cache = tempfile::tempdir().unwrap();
+    let admitted = publisher.join(".provable/admissions/main").join(&second);
+    fs::create_dir_all(&admitted).unwrap();
+    fs::write(
+        admitted.join("run1.json"),
+        format!(r#"{{"admitted":true,"commit":"{second}","at":"2026-12-10T00:00:00.000Z"}}"#),
+    )
+    .unwrap();
+    crate::status::publish(cache.path(), &publisher.join(".provable")).unwrap();
+    let follow = tempfile::tempdir().unwrap();
+    let publisher_status = || {
+        let status = crate::status::status_with(
+            std::slice::from_ref(&publisher),
+            Some(cache.path()),
+            Some(follow.path()),
+            1_765_324_800_000,
+        );
+        status.repositories[0].targets[0].clone()
+    };
+    assert_eq!(publisher_status().level, crate::status::Level::Ok);
+    let told = crate::take::tell_input(cache.path(), &work, "main", &record);
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(told[0].starts_with(publisher.join(".provable/taken_by/main").join(&second)));
+    let target = publisher_status();
+    assert_eq!(target.level, crate::status::Level::Attention);
+    assert_eq!(target.refused_by, [work.display().to_string()]);
+    assert_eq!(
+        target.why.as_deref(),
+        Some(format!("work took {} and its checks unit did not pass", &second[..12]).as_str())
+    );
+    // Told nothing of an ending that says nothing of the commit.
+    let stopped = crate::take::TakeRecord {
+        ended: TakeEnded::Error,
+        ..record.clone()
+    };
+    assert!(crate::take::tell_input(cache.path(), &work, "main", &stopped).is_empty());
     // The person's checkout is as it was, and the take's own is gone.
     assert_eq!(git(&work, &["rev-parse", "HEAD"]), pushed);
     assert_eq!(git(&work, &["status", "--porcelain"]), "?? notes.txt");
@@ -18325,6 +18363,11 @@ fn a_repository_takes_what_an_inputs_gate_admitted_through_its_own_gate() {
     );
     assert_eq!(git(&origin, &["show", &format!("{made}:other.lock")]), second);
     assert_eq!(git(&work, &["status", "--porcelain"]), "?? notes.txt");
+    // Told that the consumer's newer take of it was admitted, the publisher's target no
+    // longer wants attention for it.
+    assert_eq!(crate::take::tell_input(cache.path(), &work, "main", &record).len(), 1);
+    let target = publisher_status();
+    assert_eq!((target.level, target.refused_by.len()), (crate::status::Level::Ok, 0));
 
     // And then the lock names what the channel admitted.
     assert_eq!(

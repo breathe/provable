@@ -211,6 +211,117 @@ impl Schema for TakeRecord {
     const BEFORE: &'static [&'static str] = &["provable.take.v1", "provable.take.v2", "provable.take.v3"];
 }
 
+/// A take of an admitted commit, as the repository whose gate admitted it is told of it
+/// (`<state>/taken_by/<target>/<commit>/<at>-<consumer>.json`): that a consumer took it and
+/// was refused for it, a contradiction of what the input's gate admitted, or took it and
+/// admitted it. The input learns a change it admitted broke a consumer without asking it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TakenBy {
+    /// The consumer's checkout, the input's name there, and its take's record.
+    pub consumer: String,
+    pub input: String,
+    pub take: String,
+    pub target: String,
+    pub commit: String,
+    pub at: String,
+    /// How the take ended (`TakeEnded::name`), and whether that contradicts the admission.
+    pub ended: String,
+    pub contradicts: bool,
+    /// The consumer's checks that did not pass, when that is why.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub failed: Vec<String>,
+    pub said: String,
+}
+
+impl Schema for TakenBy {
+    const SCHEMA: &'static str = "provable.taken_by.v1";
+}
+
+/// Tell each repository here whose gate admitted the commit `record` took for `target` (a
+/// repository a run has happened in, `status::registered`) how the take ended, when it
+/// says something of the commit: admitted, or refused for what the commit did with the
+/// consumer's (its checks, its builds, its gate). An ending that says nothing of it (the
+/// lock could not move, the consumer's own command failed, publishing, an interruption)
+/// is not told. Returns the records written.
+pub fn tell_input(cache: &Path, consumer: &Path, target: &str, record: &TakeRecord) -> Vec<PathBuf> {
+    let contradicts = matches!(
+        record.ended,
+        TakeEnded::ChecksFailed { .. } | TakeEnded::BuildsFailed { .. } | TakeEnded::GateRefused { .. }
+    );
+    let admitted = matches!(
+        record.ended,
+        TakeEnded::Admitted { .. } | TakeEnded::AdmittedNotPushed { .. }
+    );
+    if !contradicts && !admitted {
+        return vec![];
+    }
+    let consumer = consumer.canonicalize().unwrap_or_else(|_| consumer.to_path_buf());
+    let told = TakenBy {
+        consumer: consumer.display().to_string(),
+        input: record.input.clone(),
+        take: format!(
+            "takes/{}/{}-{}.json",
+            record.input,
+            record.at.replace([':', '.'], ""),
+            short(&record.commit)
+        ),
+        target: target.to_owned(),
+        commit: record.commit.clone(),
+        at: record.at.clone(),
+        ended: record.ended.name().to_owned(),
+        contradicts,
+        failed: match &record.ended {
+            TakeEnded::ChecksFailed { failed, .. } => failed.clone(),
+            _ => vec![],
+        },
+        said: record.said.clone(),
+    };
+    let from = crate::roots::digest(&told.consumer);
+    let mut written = vec![];
+    for folder in crate::status::registered(cache) {
+        let state = folder.join(".provable");
+        if folder == consumer || !state.join("admissions").join(target).join(&record.commit).is_dir() {
+            continue;
+        }
+        let Ok(name) = Name::new(format!(
+            "taken_by/{target}/{}/{}-{from}.json",
+            record.commit,
+            record.at.replace([':', '.'], "")
+        )) else {
+            continue;
+        };
+        // What the input is told is evidence of the consumer's; not told, the take stands.
+        match provable_records::create(&DirectoryStore::new(&state), &name, &told) {
+            Ok(_) => written.push(state.join(name.as_str())),
+            Err(error) => eprintln!("provable take: {} was not told: {error}", folder.display()),
+        }
+    }
+    written
+}
+
+/// The newest of each consumer's takes of `commit` for `target`, as the repository whose
+/// state folder is `state` was told of them.
+pub fn taken_by(state: &Path, target: &str, commit: &str) -> Vec<TakenBy> {
+    let folder = state.join("taken_by").join(target).join(commit);
+    let mut files: Vec<PathBuf> = fs::read_dir(&folder)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.path())
+        .collect();
+    files.sort();
+    let mut newest: std::collections::BTreeMap<String, TakenBy> = Default::default();
+    for file in files {
+        if let Some(told) = fs::read(&file)
+            .ok()
+            .and_then(|bytes| provable_records::decode::<TakenBy>(&bytes).ok())
+        {
+            newest.insert(told.consumer.clone(), told);
+        }
+    }
+    newest.into_values().collect()
+}
+
 /// Runs what a repository says moves with an input: in the checkout, the command's words,
 /// and the commit taken.
 pub type Also<'a> = dyn FnMut(&Path, &[String], &str) -> Result<(), String> + 'a;

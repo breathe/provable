@@ -144,6 +144,10 @@ pub struct Target {
     /// The followers, and the deployments, here that still have an earlier commit it admitted.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub behind: Vec<String>,
+    /// The consumers here whose newest take of it was refused for it (`taken_by`): a
+    /// contradiction of the admission, each as its checkout's folder.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub refused_by: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub why: Option<String>,
 }
@@ -398,6 +402,21 @@ fn registry(cache: &Path) -> PathBuf {
     cache.join("status").join("repositories")
 }
 
+/// The repositories a run has happened in on this machine, as the registry under `cache`
+/// names them, whose state folders are still there.
+pub fn registered(cache: &Path) -> Vec<PathBuf> {
+    let mut folders: Vec<PathBuf> = fs::read_dir(registry(cache))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| fs::read_to_string(entry.path()).ok())
+        .map(|folder| PathBuf::from(folder.trim()))
+        .filter(|folder| folder.join(".provable").is_dir())
+        .collect();
+    folders.sort();
+    folders
+}
+
 /// Write the machine's status to [`file`], for a program that watches it, after naming the
 /// repository whose state folder is `state` among those it covers. Every repository a run
 /// happens in is named, so the list is the machine's own and nobody keeps it; one whose
@@ -596,6 +615,7 @@ fn targets(state: &Path) -> Vec<Target> {
                         deployed_by: vec![],
                         waiting: vec![],
                         behind: vec![],
+                        refused_by: vec![],
                         why: None,
                     })
                 })
@@ -852,6 +872,25 @@ fn judge_targets(repository: &mut Repository, following: &[Followed], deploying:
                 target.at,
                 target.behind.join(", ")
             ));
+        }
+        // A consumer that took it and was refused for it: what the input's gate admitted is
+        // contradicted where it landed, until that consumer's newer take of it is admitted.
+        for told in crate::take::taken_by(&state, &target.target, &target.commit)
+            .into_iter()
+            .filter(|told| told.contradicts)
+        {
+            let name = Path::new(&told.consumer)
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_else(|| told.consumer.clone());
+            why.push(match told.failed.is_empty() {
+                true => format!("{name} took {short} and was refused ({}): {}", told.ended, told.said),
+                false => format!(
+                    "{name} took {short} and its checks {} did not pass",
+                    told.failed.join(", ")
+                ),
+            });
+            target.refused_by.push(told.consumer);
         }
         for waiting in &target.waiting {
             let said = waiting.why.as_deref().unwrap_or("it said nothing");

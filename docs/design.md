@@ -3157,6 +3157,12 @@ first check that ended differently.
    consumer's own history carries what each take brought. Not built: the consumer's checks
    that ended differently named beside the claims that might explain them.
 3. A refused take recorded on the input's side, as a contradiction of what it admitted.
+   Built, where the input's repository is on the consumer's machine: a take that says
+   something of the commit (admitted, or refused by the consumer's checks, builds or
+   gate) is told to each repository here whose gate admitted it (`taken_by/`), and the
+   input's status says a refusal until the consumer's newer take of the commit is
+   admitted. Not built: telling an input on another machine, which would go through its
+   channel's remote.
 4. A target may require claims' verdicts, as it requires checks. Built: `claims =
    "uncontradicted"` (no claim's verdict is `not_borne_out`) or `"borne_out"` (each is).
    The gate that publishes judges the claims before it decides, from the admission as it

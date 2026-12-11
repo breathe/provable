@@ -2821,6 +2821,12 @@ fn main() -> ExitCode {
                     if let Some(why) = &record.span_unread {
                         println!("  what it brings could not be read: {why}");
                     }
+                    // The input's repository, where one here admitted the commit, is told.
+                    for told in
+                        provable_cli::take::tell_input(&options.cache.root, &taking.flake, &taking.channel, &record)
+                    {
+                        println!("  told: {}", told.display());
+                    }
                     match record.ended {
                         provable_cli::take::TakeEnded::Admitted { .. } => ExitCode::SUCCESS,
                         _ => ExitCode::from(1),
