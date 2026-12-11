@@ -93,7 +93,8 @@ func postQuantumKey(_ path: String, reason: String? = nil) throws -> SecureEncla
             throw Failure(description: "\(path): not a handle")
         }
         let context = LAContext()
-        context.localizedReason = reason ?? "provable: sign with this machine's key"
+        // The system says "<this program> is trying to <reason>".
+        context.localizedReason = reason ?? "sign with this machine's key"
         return try SecureEnclave.MLDSA65.PrivateKey(dataRepresentation: handle, authenticationContext: context)
     }
     return nil

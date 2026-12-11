@@ -491,14 +491,15 @@ fn sign(wanted: &Deployment, signing: &Signing, mut token: Token) -> Result<Toke
     }
     token.algorithm = COSIGN.into();
     token.public = public.to_owned();
-    // A key that asks for its holder's presence says to them what they approve.
+    // A key that asks for its holder's presence says to them what they approve: the system
+    // writes it as "<program> is trying to <this>", so it is said as what is done.
     let reason = match token.kind {
         Kind::Approval => format!(
-            "provable: approve {} for deployment {} ({})",
+            "approve {} for deployment {} ({})",
             token.covers, token.deployment, token.target
         ),
         Kind::Blessing => format!(
-            "provable: bless {} for deployment {} ({}), for {} hours",
+            "bless {} for deployment {} ({}), for {} hours",
             token.covers,
             token.deployment,
             token.target,

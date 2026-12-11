@@ -328,9 +328,12 @@
             # The interface of the Secure Enclave's ML-DSA keys, which macOS has from 26; on an
             # earlier system the program still runs, and says so when asked for one.
             buildInputs = [ pkgs.apple-sdk_26 ];
-            buildPhase = "swiftc -O $src -o enclave-key";
-            installPhase = "mkdir -p $out/bin && cp enclave-key $out/bin/";
-            meta.mainProgram = "enclave-key";
+            # Named `provable-key`, since the system names the program in each prompt a key
+            # that asks for its holder shows ("provable-key is trying to approve …");
+            # `enclave-key`, its name before, is the same program.
+            buildPhase = "swiftc -O $src -o provable-key";
+            installPhase = "mkdir -p $out/bin && cp provable-key $out/bin/ && ln -s provable-key $out/bin/enclave-key";
+            meta.mainProgram = "provable-key";
           };
         }
         // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {

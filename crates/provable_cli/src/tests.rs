@@ -14269,7 +14269,7 @@ fn a_held_deployment_waits_for_an_approval_a_pinned_key_signed() {
     let said = fs::read_to_string(keys.path().join("said")).unwrap();
     assert!(
         said.lines()
-            .any(|line| line.starts_with("provable: approve plan-1 for deployment stack (")),
+            .any(|line| line.starts_with("approve plan-1 for deployment stack (")),
         "{said}"
     );
     // The same approval with a later end, which nobody signed, and one read after it ended.
