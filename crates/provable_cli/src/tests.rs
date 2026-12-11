@@ -5251,11 +5251,16 @@ fn a_collection_is_due_once_roots_are_let_go_and_never_runs_while_a_run_holds_th
         panic!("asked, it collects")
     };
     assert_eq!((asked.why.as_str(), asked.deleted), ("asked", 0));
+    // One after another in one process, some in one millisecond: each has a record of its
+    // own, written create-only.
+    for _ in 0..20 {
+        assert!(matches!(look(&nix, cache.path(), true).unwrap(), Looked::Collected(_)));
+    }
     let records = fs::read_dir(cache.path().join("collections"))
         .unwrap()
         .filter(|entry| entry.as_ref().unwrap().file_name().to_str().unwrap().ends_with(".json"))
         .count();
-    assert_eq!(records, 3);
+    assert_eq!(records, 23);
 }
 
 /// The race of a collection against a run: what a run has made and not yet rooted is held

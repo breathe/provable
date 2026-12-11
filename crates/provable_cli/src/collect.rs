@@ -25,7 +25,7 @@ const FOLDER: &str = "collections";
 /// The log, in that folder, of every path a collection deleted.
 const COLLECTED: &str = "collected.jsonl";
 
-/// One collection, as it ended: `<cache>/collections/<started>-<pid>.json`.
+/// One collection, as it ended: `<cache>/collections/<started>-<pid>-<number>.json`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Collection {
     pub schema: String,
@@ -188,7 +188,11 @@ pub fn look(nix: &dyn Nix, cache: &Path, asked: bool) -> Result<Looked, String> 
         let line = serde_json::json!({ "at": started, "pid": collection.pid, "path": path });
         crate::roots::note(&folder(cache).join(COLLECTED), &line.to_string()).map_err(io)?;
     }
-    let file = folder(cache).join(format!("{started}-{}.json", collection.pid));
+    // Numbered within the process: two of one process can begin in one millisecond, and a
+    // record is written create-only.
+    static RECORDS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let number = RECORDS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let file = folder(cache).join(format!("{started}-{}-{number:06}.json", collection.pid));
     let json = serde_json::to_vec_pretty(&collection).expect("plain data");
     fs::File::create_new(&file)
         .and_then(|mut written| std::io::Write::write_all(&mut written, &json))
