@@ -3140,12 +3140,16 @@ fn main() -> ExitCode {
         }
         Request::Costs { state, runs, json } => {
             let costs = provable_cli::costs::costs(&state, runs);
-            match json {
-                true => println!("{}", serde_json::to_string_pretty(&costs).expect("plain data")),
-                false => {
-                    for line in provable_cli::costs::said(&costs, &state) {
-                        println!("{line}");
-                    }
+            let lines = match json {
+                true => vec![serde_json::to_string_pretty(&costs).expect("plain data")],
+                false => provable_cli::costs::said(&costs, &state),
+            };
+            // A reader that has read enough (`| head`) closes the pipe: that ends the
+            // saying, and is no failure.
+            let mut out = std::io::stdout().lock();
+            for line in lines {
+                if std::io::Write::write_all(&mut out, format!("{line}\n").as_bytes()).is_err() {
+                    break;
                 }
             }
             ExitCode::SUCCESS

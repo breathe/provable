@@ -133,6 +133,10 @@
             "crates/*/src/tests.rs"
             "crates/*/tests/**"
           ];
+          # The tests that call Nix itself take most of the suite's time (`provable costs`),
+          # so they are a check of their own: the rest answer in a third of the time, and
+          # the target requires both.
+          apart.real-nix = "test(/real_nix_/) | test(/real_shells_/)";
         }
         // {
           proofs = {
@@ -204,6 +208,7 @@
           "clippy"
           "compile"
           "tests"
+          "tests-real-nix"
           "proofs"
         ];
         # And on Linux, where a machine of that system runs them when the gate asks and
@@ -213,6 +218,7 @@
           "clippy"
           "compile"
           "tests"
+          "tests-real-nix"
           "proofs"
         ];
         builds.aarch64-darwin = [
@@ -406,7 +412,8 @@
         # is told when it is compiled: the tests' provable here, as the packaged one.
         // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
           PROVABLE_BWRAP = "${pkgs.bubblewrap}/bin/bwrap";
-        });
+          }
+        );
       });
 
       formatter = forSystems (pkgs: pkgs.nixfmt-rfc-style);

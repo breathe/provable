@@ -3940,7 +3940,7 @@ fn real_nix_another_project_declares_its_checks_with_provables_lib() {
     .unwrap();
     fs::write(
         krate.join("src/lib.rs"),
-        "pub fn answer() -> u32 {\n    42\n}\n\n#[test]\nfn it_answers() {\n    assert_eq!(answer(), 42);\n}\n\n#[test]\nfn it_is_even() {\n    assert_eq!(answer() % 2, 0);\n}\n",
+        "pub fn answer() -> u32 {\n    42\n}\n\n#[test]\nfn it_answers() {\n    assert_eq!(answer(), 42);\n}\n\n#[test]\nfn it_is_even() {\n    assert_eq!(answer() % 2, 0);\n}\n\n#[test]\nfn slow_it_is_positive() {\n    assert!(answer() > 0);\n}\n",
     )
     .unwrap();
     let crates = helpers.join("../crates").canonicalize().unwrap();
@@ -3961,7 +3961,11 @@ fn real_nix_another_project_declares_its_checks_with_provables_lib() {
         packages = [ pkgs.cargo pkgs.rustc pkgs.rustfmt pkgs.clippy pkgs.cargo-nextest ];
       }};
     in {{
-      provable.checks.{system:?} = plib.cargo {{ inherit pkgs shell; src = ./crate; }};
+      provable.checks.{system:?} = plib.cargo {{
+        inherit pkgs shell;
+        src = ./crate;
+        apart.slow = "test(/slow_/)";
+      }};
       misspelt = plib.check {{ command = [ "true" ]; inputs = ./crate; timout = 5; }};
     }};
 }}
@@ -3994,9 +3998,22 @@ fn real_nix_another_project_declares_its_checks_with_provables_lib() {
             ("clippy".into(), State::Succeeded),
             ("compile".into(), State::Succeeded),
             ("fmt".into(), State::Succeeded),
-            ("tests.sample".into(), State::Succeeded)
+            ("tests.sample".into(), State::Succeeded),
+            ("tests-slow.sample".into(), State::Succeeded)
         ],
         "{report:#?}"
+    );
+    // The tests set apart (`apart`) ran in a check of their own, and nowhere else.
+    let apart: Vec<String> = fs::read_to_string(report.run_dir.join("events/tests-slow.sample.jsonl"))
+        .unwrap()
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .filter(|sent| sent["event"]["kind"] == "test")
+        .map(|sent| sent["event"]["name"].as_str().unwrap().to_owned())
+        .collect();
+    assert!(
+        apart.len() == 1 && apart[0].ends_with("slow_it_is_positive"),
+        "{apart:?}"
     );
     // One slot, shared by clippy and compile; the tests ran the binary compile made.
     let slots: Vec<_> = fs::read_dir(cache.path())

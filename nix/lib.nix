@@ -198,6 +198,11 @@ rec {
       # beside their code (`#[cfg(test)] mod tests`) need none: red takes a fix's test
       # modules into the parent's version of the file.
       testFiles ? [ ],
+      # Tests run apart from the rest, by name: each value is a nextest filter
+      # (`test(/slow_/)`), and its tests are a check of their own, `tests-<name>`, a family
+      # as `tests` is, which then runs every test but those. For tests much slower than
+      # the rest: the others' answer no longer waits for them, and a target requires both.
+      apart ? { },
     }:
     let
       vendor = pkgs.rustPlatform.importCargoLock (
@@ -320,8 +325,10 @@ rec {
       # error as ever.
       relayed = crates != null;
       relay = lib.optionalString relayed "${eventTools pkgs}/bin/provable-nextest-events -- ";
-      run = pkgs.writeShellScript "provable-cargo-test" ''
+      # `only`: a nextest filter the check's tests are held to (`apart`), or none.
+      runOnly = only: pkgs.writeShellScript "provable-cargo-test" ''
         set -euo pipefail
+        only=${lib.escapeShellArg only}
         package=$(${jq} -r '."rust-binaries"[]."package-id"' "$TEST/binaries.json")
         folder=$(${jq} -r --arg p "$package" '.workspace_root as $root | .packages[]
           | select(.id == $p) | .manifest_path | ltrimstr($root + "/") | rtrimstr("Cargo.toml")' \
@@ -336,13 +343,31 @@ rec {
             [ -n "$name" ] || continue
             expression="''${expression:+$expression | }test(=''${name#*\$})"
           done < "$SELECT_TESTS"
-          selected=(-E "$expression")
+          selected=(-E "''${only:+($only) & }($expression)")
+        elif [ -n "$only" ]; then
+          selected=(-E "$only")
         fi
         exec ${relay}cargo nextest run --binaries-metadata "$TEST/binaries.json" \
           --cargo-metadata "$TEST/cargo.json" --target-dir-remap "$TEST/target" \
           --workspace-remap "$PWD" --no-fail-fast --no-tests pass \
           ${lib.optionalString relayed "--message-format libtest-json-plus"} "''${selected[@]}"
       '';
+      testsOnly =
+        only:
+        check (
+          {
+            inherit shell;
+            command = [ (runOnly only) ];
+            inputs = data;
+            each.TEST = "compile";
+          }
+          # Told which tests to run by their names as the events give them
+          # (`<binary>$<test>`): the test's part, as a nextest filter. Only where the events
+          # are sent, since the names come from them.
+          // lib.optionalAttrs relayed { selectTests = "SELECT_TESTS"; }
+          // lib.optionalAttrs (testFiles != [ ]) { inherit testFiles; }
+          // limited
+        );
     in
     {
       # Read-only and builds nothing, so it keeps nothing. Without `--all`, which would
@@ -376,21 +401,14 @@ rec {
         command = [ compile ];
         outputs = "OUT";
       };
-      tests = check (
-        {
-          inherit shell;
-          command = [ run ];
-          inputs = data;
-          each.TEST = "compile";
-        }
-        # Told which tests to run by their names as the events give them
-        # (`<binary>$<test>`): the test's part, as a nextest filter. Only where the events
-        # are sent, since the names come from them.
-        // lib.optionalAttrs relayed { selectTests = "SELECT_TESTS"; }
-        // lib.optionalAttrs (testFiles != [ ]) { inherit testFiles; }
-        // limited
+      # Every test but those set apart.
+      tests = testsOnly (
+        lib.optionalString (apart != { })
+          "not (${lib.concatMapStringsSep " | " (filter: "(${filter})") (lib.attrValues apart)})"
       );
-    };
+    }
+    # And each set apart, a family of its own: `tests-<name>.<binary>`.
+    // lib.mapAttrs' (name: filter: lib.nameValuePair "tests-${name}" (testsOnly filter)) apart;
 
   # A declared authority's public key line (`mldsa65 <base64>`), from the lock beside the
   # flake (`authorities.lock`, written by `provable authority sync`): what a pin names, so
