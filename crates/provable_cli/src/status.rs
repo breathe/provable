@@ -899,6 +899,14 @@ fn check(state: &Path, step: &str, run: &str, command: &str, record: &serde_json
             .unwrap_or_else(|| state_word.clone())
     });
     let (mut last_passed, mut due_in_seconds) = (None, None);
+    // One that runs only when named is never due: when it last passed is said, and judged
+    // by nothing but its newest outcome.
+    if record["output"]["on"]["named"] == true {
+        let name = step.split('.').next().unwrap_or(step);
+        last_passed = crate::due::last_ran(state, name).map(|at| {
+            provable_steps::timestamp(std::time::UNIX_EPOCH + std::time::Duration::from_millis(at.max(0) as u64))
+        });
+    }
     if let Some(every) = every {
         // A check of a family is scheduled by its family's name.
         let name = step.split('.').next().unwrap_or(step);

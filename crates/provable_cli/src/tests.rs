@@ -18611,6 +18611,7 @@ fn a_check_that_runs_of_itself_runs_when_due_and_not_with_every_check() {
     let weekly = Spec {
         on: crate::nix::On {
             every: Some(7 * 86_400),
+            ..Default::default()
         },
         always: true,
         ..spec("collect", &collect, &src)
@@ -18674,6 +18675,7 @@ fn a_check_that_runs_of_itself_runs_when_due_and_not_with_every_check() {
         Spec {
             on: crate::nix::On {
                 every: Some(7 * 86_400),
+                ..Default::default()
             },
             always: true,
             ..spec("collect", &broken, &src)
@@ -18692,6 +18694,75 @@ fn a_check_that_runs_of_itself_runs_when_due_and_not_with_every_check() {
     assert_eq!(last_ran(state.path(), "collect"), Some(passed));
 }
 
+/// A check that runs only when named (`on.named`): left out of a run of every check, never
+/// due, run when named and reused when named again with nothing it reads changed. Its
+/// status says when it last passed, and it is never overdue.
+#[test]
+fn a_check_that_runs_only_when_named_is_never_due_and_runs_when_asked() {
+    use crate::due::{Due, due, last_ran};
+    let store = tempfile::tempdir().unwrap();
+    let repository = tempfile::tempdir().unwrap();
+    let state = repository.path().join(".provable");
+    let src = store.path().join("src");
+    fs::create_dir(&src).unwrap();
+    let pass = acts(store.path(), "pass", &[]);
+    let measure = acts(store.path(), "measure", &["say measured"]);
+    let on_demand = Spec {
+        on: crate::nix::On {
+            named: true,
+            ..Default::default()
+        },
+        ..spec("view_cost", &measure, &src)
+    };
+    let nix = FakeNix::new(store.path(), vec![on_demand, spec("unit", &pass, &src)]);
+    let options = Options {
+        flake: PathBuf::from("."),
+        state: state.clone(),
+        only: vec![],
+        cache: no_cache(),
+        interrupted: Default::default(),
+        recheck: false,
+        jobs: 1,
+        select: Default::default(),
+    };
+    // A run of every check leaves it out, and nothing makes it due.
+    let every = check(&nix, &options).unwrap();
+    assert_eq!(states(&every), [("unit".into(), State::Succeeded)]);
+    let Ok(Due::Nothing(scheduled)) = due(&nix, &options) else {
+        panic!("a check that runs only when named is never due")
+    };
+    assert!(scheduled.is_empty(), "{scheduled:?}");
+    assert_eq!(last_ran(&state, "view_cost"), None);
+
+    // Named, it runs; named again with nothing changed, its pass is reused.
+    let named = Options {
+        only: vec!["view_cost".into()],
+        ..options
+    };
+    let ran = check(&nix, &named).unwrap();
+    assert_eq!(states(&ran), [("view_cost".into(), State::Succeeded)]);
+    assert_eq!(
+        ran.outcomes[0].record.output["on"],
+        serde_json::json!({ "named": true })
+    );
+    let again = check(&nix, &named).unwrap();
+    assert_eq!(states(&again), [("view_cost".into(), State::Reused)]);
+    let Ok(Due::Nothing(_)) = due(&nix, &named) else {
+        panic!("still never due")
+    };
+
+    // Its status says when it last passed, and it is never overdue, however long ago.
+    let years_later = last_ran(&state, "view_cost").unwrap() + 3 * 365 * 86_400 * 1000;
+    let status = crate::status::status(&[repository.path().to_path_buf()], None, years_later);
+    let seen = status.repositories[0]
+        .checks
+        .iter()
+        .find(|c| c.check == "view_cost")
+        .expect("its newest outcome is shown");
+    assert_eq!(seen.level, crate::status::Level::Ok);
+    assert!(seen.last_passed.is_some() && seen.due_in_seconds.is_none(), "{seen:?}");
+}
+
 /// A check that declares the exit code by which it says it could not observe now (`notNow`)
 /// and exits with it is not started: no failure, no pass, and no hold on its schedule, so it
 /// is due again at the next look. Any other code of it fails, and the same code from a check
@@ -18705,7 +18776,10 @@ fn a_check_that_could_not_observe_now_is_due_again_and_failed_nothing() {
     fs::create_dir(&src).unwrap();
     let measure = acts(store.path(), "measure", &["fail 75 the display sleeps"]);
     let hourly = |name: &str, program: &str, not_now: Option<i32>| Spec {
-        on: crate::nix::On { every: Some(3600) },
+        on: crate::nix::On {
+            every: Some(3600),
+            ..Default::default()
+        },
         always: true,
         not_now,
         ..spec(name, program, &src)
@@ -19054,7 +19128,10 @@ fn status_says_where_each_repository_stands_from_its_records() {
     let measured = all.path().join("measured");
     fs::create_dir(&measured).unwrap();
     let hourly = |program: &str| Spec {
-        on: crate::nix::On { every: Some(3600) },
+        on: crate::nix::On {
+            every: Some(3600),
+            ..Default::default()
+        },
         not_now: Some(75),
         ..always("idle", program)
     };

@@ -3011,7 +3011,10 @@ a recheck spending a fixed budget) asks for one at a time, and its records say s
    records any check does, so a periodic job whose effect is worth knowing (a garbage
    collection, with what `output.store` saw it do) is evidence like any other. The machine
    says only where the checkout is and how often to look (`provable.due`); its timer, a
-   systemd timer or a launchd interval, stays the clock. Built, for a release: the store's
+   systemd timer or a launchd interval, stays the clock. A check may also say it runs
+   only when named (`on.named`): a measurement that costs too much to run but when someone
+   asks for its answer is left out of a run of every check, is never due, and is reused as
+   any check is when named again. Built, for a release: the store's
    garbage collection is a step of provable's own that each look takes after the checks,
    due when a root was let go since the last one (Resources and cleanup), and recorded as
    any step's result is. It is not yet a step record of a run's, or a step of the one

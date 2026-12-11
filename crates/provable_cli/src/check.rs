@@ -729,13 +729,10 @@ fn check_begun(
         }
         specs.retain(|s| wanted.contains(&s.name));
     } else {
-        // A check that runs of itself (`on`) runs when it is due or named, not in a run of
-        // every check, unless a check that does run follows it.
-        let mut wanted: Vec<String> = specs
-            .iter()
-            .filter(|s| s.on.every.is_none())
-            .map(|s| s.name.clone())
-            .collect();
+        // A check that runs of itself (`on.every`) runs when it is due or named, and one
+        // that runs only when named (`on.named`) when named: neither in a run of every
+        // check, unless a check that does run follows it.
+        let mut wanted: Vec<String> = specs.iter().filter(|s| !s.on.apart()).map(|s| s.name.clone()).collect();
         let mut next = 0;
         while let Some(name) = wanted.get(next).cloned() {
             for producer in specs.iter().filter(|s| s.name == name).flat_map(before) {
@@ -1107,6 +1104,8 @@ fn check_begun(
             // judged from its records alone (`provable status`).
             if let Some(every) = spec.on.every {
                 record.output.insert("on".into(), json!({ "every": every }));
+            } else if spec.on.named {
+                record.output.insert("on".into(), json!({ "named": true }));
             }
             // Once for the run, before any step; each step names it so a record read alone shows it.
             record.output.insert("evaluation_seconds".into(), evaluated.into());

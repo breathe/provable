@@ -124,6 +124,18 @@ pub struct On {
     /// has it runs when it is due or when it is named, and not in a run of every check.
     #[serde(default)]
     pub every: Option<u64>,
+    /// It runs only when named: never in a run of every check, and never due. For a check
+    /// that costs too much to run but when someone asks for its answer.
+    #[serde(default)]
+    pub named: bool,
+}
+
+impl On {
+    /// Whether the check is left out of a run of every check: it runs of itself, or only
+    /// when named.
+    pub fn apart(&self) -> bool {
+        self.every.is_some() || self.named
+    }
 }
 
 /// A development shell: its output path, which keys it, and its derivation, which

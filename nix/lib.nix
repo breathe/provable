@@ -67,7 +67,8 @@ rec {
       || (
         builtins.attrNames attrs.on == [ "every" ] && builtins.isInt attrs.on.every && attrs.on.every > 0
       )
-    ) "provable.lib.check: `on` is { every = SECONDS; }, a whole number above 0";
+      || attrs.on == { named = true; }
+    ) "provable.lib.check: `on` is { every = SECONDS; }, a whole number above 0, or { named = true; }";
     # The exit code by which the command says it could not observe now: not 0, which is a
     # pass, and one a process can exit with.
     assert lib.assertMsg (
