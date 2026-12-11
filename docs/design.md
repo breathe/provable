@@ -529,6 +529,15 @@ counted them.
 - **Nothing is skipped for it.** A prediction is not a pass. Acting on it, reusing the
   earlier pass when only unread files moved, is the step after: it wants the count to
   show the prediction holds, check by check, and a rule for what a contradiction undoes.
+- **Where the time is, before whose key is too wide.** A narrower key saves a run of a
+  check; which check is worth it is a sum over records that are already kept. `provable
+  costs` reads the newest runs and says each check by what its command took in all and
+  how often a pass stood in for it, and each test by its mean, from the ends a check's
+  command sends. A check's tests run beside one another, so two numbers are said of
+  them: what they take in all, and the longest, which no run of the check is shorter
+  than. Here that showed at once what no reading of keys would: a suite of two hundred
+  tests whose command takes little longer than its one longest test, so that only that
+  test, and then the next longest, makes feedback faster.
 - **Not built.** The same for what a check consumes and for a family's item, which are
   copies outside the folder watched; folders listed; the count asked for on its own, by
   a command; a machine whose scratch is mounted without access times given one that

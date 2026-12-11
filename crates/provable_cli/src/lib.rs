@@ -11,6 +11,7 @@ pub mod check;
 pub mod claims;
 pub mod collect;
 pub mod confine;
+pub mod costs;
 pub mod deploy;
 pub mod detached;
 pub mod due;

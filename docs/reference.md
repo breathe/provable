@@ -534,6 +534,27 @@ tried and did not end admitted and pushed, now or before (held); 2 when it could
 started (the branch, the lock or the channel could not be read, or the channel's commit is
 not signed by a named key).
 
+### `provable costs [--state DIR] [--runs N] [--json]`
+
+Says where the time of a repository's checks goes, from its records: it runs nothing and
+measures nothing anew. It reads the newest runs of the state folder and says each check
+whose command ran in them, the one that took most in all first: how many runs it ran in
+and how many a pass stood in for it, and its command's seconds in all, on the mean and at
+most. For a check whose command says how each of its tests ended (a `test` event with
+`seconds`, as `lib.cargo` and `lib.pytest` send), it says how many tests a run of it runs,
+what they take in all, and the longest of them: tests run beside one another, so the sum
+is the work and the longest is what no run of the check is shorter than. Then the slowest
+tests, by their mean over the runs that ran them, with their most and how many runs that
+was: the slowest 20 for a person, all of them with `--json`.
+
+| Option | Default | Meaning |
+|---|---|---|
+| `--state DIR` | `.provable` | The state folder whose runs are read. |
+| `--runs N` | 50 | How many of the newest runs are read. |
+| `--json` | off | One document (`provable.costs.v1`): `runs`, how many were read; `checks`, each with `check`, `ran`, `reused`, `seconds`, `mean_seconds`, `max_seconds` and, when its command said its tests, `tests` (`count`, `seconds`, `longest`, `longest_seconds`, each the mean of a run's); and `tests`, each with `test`, `check`, `ran`, `mean_seconds`, `max_seconds`. |
+
+Exit status: 0; 2 when the options are wrong.
+
 ### `provable status [--json] [--cache DIR] [DIR ...]`
 
 Says where each repository in `DIR ...` (the current folder, with none) stands, and who

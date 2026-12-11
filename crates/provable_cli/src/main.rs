@@ -137,6 +137,7 @@ const USAGE: &str = "usage: provable check [--flake DIR] [--state DIR] [--cache 
        provable take [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--branch BRANCH] [--remote REMOTE] [--channel TARGET] [--signed-by KEY ...] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--wait SECONDS] [--hint HOST:PORT ...] [--jobs N] INPUT TARGET
        provable taken [--json] INPUT [DIR ...]
        provable status [--json] [--cache DIR] [DIR ...]
+       provable costs [--state DIR] [--runs N] [--json]
        provable gc [--cache DIR]
        provable root serve --config FILE --state DIR [--socket PATH]
        provable root ask [--socket PATH] [--as WHO] -- COMMAND ...
@@ -232,6 +233,12 @@ enum Request {
     /// Collect the store now, unless a run of provable's holds it.
     Gc {
         cache: PathBuf,
+    },
+    /// Where the time of the checks recorded in a state folder goes.
+    Costs {
+        state: PathBuf,
+        runs: usize,
+        json: bool,
     },
     /// The recheck a run starts behind itself: passes tried again, for so long at most.
     Recheck(Options, std::time::Duration),
@@ -967,6 +974,28 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
                 .or_else(provable_cli::cache::CacheConfig::default_root)
                 .ok_or_else(|| wrong("no cache folder: neither XDG_CACHE_HOME nor HOME is set; give --cache"))?;
             return Ok(Request::Gc { cache });
+        }
+        Some(c) if c == "costs" => {
+            let wrong = |what: &str| format!("provable costs: {what}\n{USAGE}");
+            let (mut state, mut runs, mut json) = (PathBuf::from(".provable"), provable_cli::costs::RUNS, false);
+            let mut args = args;
+            while let Some(arg) = args.next() {
+                match arg.as_str() {
+                    "--json" => json = true,
+                    "--state" => state = PathBuf::from(args.next().ok_or_else(|| wrong("--state needs a folder"))?),
+                    "--runs" => {
+                        let given = args.next().ok_or_else(|| wrong("--runs needs a number"))?;
+                        runs = given
+                            .parse::<usize>()
+                            .ok()
+                            .filter(|runs| *runs > 0)
+                            .ok_or_else(|| wrong(&format!("--runs takes a number above 0, not {given:?}")))?;
+                    }
+                    "-h" | "--help" => return Err(USAGE.into()),
+                    other => return Err(wrong(&format!("unexpected {other:?}"))),
+                }
+            }
+            return Ok(Request::Costs { state, runs, json });
         }
         Some(c) if c == "status" => {
             let wrong = |what: &str| format!("provable status: {what}\n{USAGE}");
@@ -3108,6 +3137,18 @@ fn main() -> ExitCode {
         Request::Root(asked) => run_root(asked),
         Request::Gc { cache } => {
             ExitCode::from(say_collection(provable_cli::collect::look(&NixCli, &cache, true), "gc"))
+        }
+        Request::Costs { state, runs, json } => {
+            let costs = provable_cli::costs::costs(&state, runs);
+            match json {
+                true => println!("{}", serde_json::to_string_pretty(&costs).expect("plain data")),
+                false => {
+                    for line in provable_cli::costs::said(&costs, &state) {
+                        println!("{line}");
+                    }
+                }
+            }
+            ExitCode::SUCCESS
         }
         Request::Build(options) => match build(&NixCli, &options) {
             Ok(built) => say_built(&built, &options.state),

@@ -29,6 +29,8 @@ Built today, on macOS and Linux:
   doing now, whether marked data or files outside a check's own folders reached it, how
   long runs take to say something and where that time goes, and where each repository
   stands, as a document a program that shows it can rely on.
+- **Where the time goes** (`provable costs`): which checks and which of their tests a
+  repository's runs spend their time in, from records alone.
 - **Credentials by name** (`provable authority`): keys a machine's hardware holds.
 - **A shell that is the flake's** (`provable shell`, `shell-env`, `shell-hook`).
 - **Root on a machine, approved in person** (`provable root`): a command runs as root

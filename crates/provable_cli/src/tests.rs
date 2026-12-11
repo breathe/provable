@@ -20254,6 +20254,109 @@ fn a_detached_host_check_is_started_by_the_service_manager() {
     }
 }
 
+/// `provable costs` says where the time of a repository's checks goes, from its records
+/// alone: each check by what its command took in all, with how often a pass stood in for
+/// it, and each test a command said the end of, the slowest first. A check's tests are
+/// summed apart from its longest test, which no run of the check is shorter than.
+#[test]
+fn costs_say_which_checks_and_tests_the_time_is_in() {
+    use crate::costs::{costs, said};
+    let store = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let tree = |name: &str| {
+        let src = store.path().join(name);
+        fs::create_dir(&src).unwrap();
+        fs::write(src.join("a.txt"), name).unwrap();
+        src
+    };
+    // A suite that says how each of its tests ended and how long it took, and a check that
+    // says nothing of tests.
+    let suite = acts(
+        store.path(),
+        "suite",
+        &[
+            "event test name=quick outcome=passed seconds:=0.5",
+            "event test name=slow outcome=passed seconds:=4",
+            "event test name=middling outcome=passed seconds:=1.5",
+        ],
+    );
+    let lint = acts(store.path(), "lint", &[]);
+    let nix = FakeNix::new(store.path(), vec![]);
+    let options = Options {
+        flake: PathBuf::from("."),
+        state: state.path().into(),
+        only: vec![],
+        cache: no_cache(),
+        interrupted: Default::default(),
+        recheck: false,
+        jobs: 1,
+        select: Default::default(),
+    };
+    let run = |src: &Path| {
+        *nix.specs.borrow_mut() = vec![spec("unit", &suite, src), spec("lint", &lint, src)];
+        assert!(check(&nix, &options).unwrap().all_passed());
+    };
+    // Two runs of each, then a run in which passes stand in for both; `slow` takes longer
+    // the second time.
+    let (one, two) = (tree("one"), tree("two"));
+    run(&one);
+    fs::write(
+        format!("{suite}.steps"),
+        "event test name=quick outcome=passed seconds:=0.5\nevent test name=slow outcome=passed seconds:=6\n\
+         event test name=middling outcome=passed seconds:=1.5",
+    )
+    .unwrap();
+    run(&two);
+    run(&two);
+
+    let found = costs(state.path(), 50);
+    assert_eq!(found.runs, 3);
+    let unit = found.checks.iter().find(|c| c.check == "unit").unwrap();
+    assert_eq!((unit.ran, unit.reused), (2, 1));
+    let tests = unit.tests.as_ref().unwrap();
+    // Six seconds of tests one run and eight the other; `slow` is five on the mean.
+    assert_eq!(
+        (
+            tests.count,
+            tests.seconds,
+            tests.longest.as_str(),
+            tests.longest_seconds
+        ),
+        (3.0, 7.0, "slow", 5.0)
+    );
+    let lint = found.checks.iter().find(|c| c.check == "lint").unwrap();
+    assert_eq!((lint.ran, lint.reused), (2, 1));
+    assert!(lint.tests.is_none());
+    // The slowest first, each with the runs that ran it, its mean and its most.
+    let listed: Vec<(&str, usize, f64, f64)> = found
+        .tests
+        .iter()
+        .map(|t| (t.test.as_str(), t.ran, t.mean_seconds, t.max_seconds))
+        .collect();
+    assert_eq!(
+        listed,
+        [("slow", 2, 5.0, 6.0), ("middling", 2, 1.5, 1.5), ("quick", 2, 0.5, 0.5)]
+    );
+    assert!(found.tests.iter().all(|t| t.check == "unit"));
+    // Only the newest runs asked for are read: the last ran nothing.
+    let newest = costs(state.path(), 1);
+    assert!(newest.runs == 1 && newest.checks.is_empty() && newest.tests.is_empty());
+    let lines = said(&found, state.path());
+    assert!(
+        lines.iter().any(|l| l.contains("slow") && l.contains("ran 2")),
+        "{lines:#?}"
+    );
+    assert!(
+        said(&newest, state.path())
+            .iter()
+            .any(|l| l.contains("no check ran its command")),
+    );
+    // The document a program reads names the same.
+    let json = serde_json::to_value(&found).unwrap();
+    assert_eq!(json["schema"], "provable.costs.v1");
+    assert_eq!(json["tests"][0]["test"], "slow");
+}
+
 /// A check whose key moved only by files the run of its last pass never read is predicted,
 /// before it runs, to end as that pass did, and how it ends is counted: that is how far
 /// its key is from the narrowest that would do. A file the pass read, a file added, or
