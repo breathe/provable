@@ -2423,6 +2423,14 @@ around the command is now in it or declared:
 - **What the machine knows of itself is in one file** (`provable/machine.json`), for every
   shell, service and agent on it, where it was three variables each had to set.
 - **`--brief`** says only what needs attention, so nothing is piped.
+- **A commit's checks are evaluated once.** The checks, each gate and red all ask what
+  the commit's flake declares, and an evaluation costs seconds: `provable costs` showed a
+  test that admits four commits spending 37 of its 46 seconds in fifteen of them. A tree
+  with nothing changed is evaluated as its commit, and what a commit's flake declares for
+  a system is kept for the life of the process, so one `admit` evaluates a commit once
+  (twice with red, which runs another tree). Not kept longer: an evaluation also puts
+  the flake's sources and derivations in the store, which a later process cannot assume
+  are still there.
 
 So landing a commit is `provable admit TARGET`, and its exit status is the whole answer.
 Not built: chains a project declares for itself beyond check, build, gate and land.

@@ -1092,15 +1092,30 @@ impl Nix for NixCli {
     }
 
     fn system(&self) -> Result<String, String> {
-        Ok(
-            run(nix().args(["eval", "--raw", "--impure", "--expr", "builtins.currentSystem"]))?
-                .trim()
-                .to_owned(),
-        )
+        // A process runs on one system: asked of Nix once.
+        static SYSTEM: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+        if let Some(system) = SYSTEM.get() {
+            return Ok(system.clone());
+        }
+        let system = run(nix().args(["eval", "--raw", "--impure", "--expr", "builtins.currentSystem"]))?
+            .trim()
+            .to_owned();
+        Ok(SYSTEM.get_or_init(|| system).clone())
     }
 
     fn checks(&self, flake: &Path, system: &str) -> Result<Vec<Spec>, String> {
         let flake = flake.canonicalize().map_err(|e| format!("{}: {e}", flake.display()))?;
+        // A tree with nothing changed is its commit: evaluated as that, which is the
+        // evaluation a gate of the commit makes, so one process makes it once
+        // ([`Nix::checks_at`]).
+        if let Ok(Resolved {
+            reference,
+            head: Some(head),
+            dirty: false,
+        }) = self.resolve(&flake)
+        {
+            return self.checks_at(&at_commit(&reference, &head), system);
+        }
         let attribute = format!("{}#provable.checks.{system}", flake.display());
         let json = run_locked(
             nix().args(["eval", "--json", &attribute, "--apply", APPLY]),
@@ -1225,6 +1240,24 @@ impl Nix for NixCli {
     }
 
     fn checks_at(&self, reference: &str, system: &str) -> Result<Vec<Spec>, String> {
+        // A reference pinned to a commit names one tree, and its checks are a function of
+        // that tree and the system: within one process they are evaluated once. An `admit`
+        // asks for them for its checks, for each gate and for red, and each evaluation of a
+        // flake costs seconds. Not kept beyond the process: an evaluation also copies the
+        // flake's sources into the store and writes its derivations, which a later process
+        // cannot assume are still there. An error is not kept.
+        static EVALUATED: std::sync::Mutex<BTreeMap<(String, String), Vec<Spec>>> =
+            std::sync::Mutex::new(BTreeMap::new());
+        let pinned = reference.contains("?rev=") || reference.contains("&rev=");
+        let key = (reference.to_owned(), system.to_owned());
+        if pinned
+            && let Some(specs) = EVALUATED
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .get(&key)
+        {
+            return Ok(specs.clone());
+        }
         let attribute = format!("{reference}#provable.checks.{system}");
         let json = run_locked(
             nix()
@@ -1235,6 +1268,12 @@ impl Nix for NixCli {
         let mut specs: Vec<Spec> =
             serde_json::from_str(&json).map_err(|e| format!("the checks {attribute} evaluated to: {e}"))?;
         specs.sort_by(|a, b| a.name.cmp(&b.name));
+        if pinned {
+            EVALUATED
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .insert(key, specs.clone());
+        }
         Ok(specs)
     }
 
