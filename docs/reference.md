@@ -565,8 +565,8 @@ document a program can rely on (`provable.status.v2`): `at`, `level`, `reasons` 
 for each thing not `ok`, naming its repository by its folder's name, or `machine`),
 `notices` (one line for each step that passed and wrote to its standard error where it was
 predicted to write nothing, a check that declares `silent` or a deployment's verify
-command, naming its repository or deployment; never part of any level, and left out when
-there are none),
+command, naming its repository or deployment and quoting the first 100 characters of its
+first line; never part of any level, and left out when there are none),
 `machine` (`held` and `waiting`, each holder as it wrote itself; `noise`, each deployment
 here whose verify command, at its newest run, qualified and wrote to its standard error:
 `deployment`, how many `lines`, its `first` five, the `digest` of all of it, the `runs` in a

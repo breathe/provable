@@ -20362,12 +20362,20 @@ fn a_pass_that_wrote_to_standard_error_is_a_notice_until_a_run_writes_none() {
     let reused = noise(&stood, "kept").expect("the pass reused wrote to its standard error");
     assert_eq!((reused.lines, reused.runs), (1, 1));
 
-    // Other words: the notice begins again.
-    fs::write(format!("{loud}.steps"), "warn Directory loop detected: c").unwrap();
+    // Other words: the notice begins again. A long line is whole in the record and cut in
+    // the one line said of it.
+    let long = format!("Directory loop detected: {}", "c".repeat(150));
+    fs::write(format!("{loud}.steps"), format!("warn {long}")).unwrap();
     run(specs());
-    let heard = noise(&seen(), "loud").unwrap();
+    let stood = seen();
+    let heard = noise(&stood, "loud").unwrap();
     assert_eq!((heard.lines, heard.runs), (1, 1));
-    assert_eq!(heard.first, ["Directory loop detected: c"]);
+    assert_eq!(heard.first, std::slice::from_ref(&long));
+    let notice = stood.notices.iter().find(|n| n.starts_with("app: loud ")).unwrap();
+    assert!(
+        notice.contains(&format!("{}…", &long[..100])) && !notice.contains(&long),
+        "{notice}"
+    );
 
     // It fails: what it wrote there is why, and no notice.
     fs::write(format!("{loud}.steps"), "fail 1 it broke").unwrap();

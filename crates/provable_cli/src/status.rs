@@ -73,6 +73,9 @@ pub struct Noise {
     pub log: String,
 }
 
+/// The characters of a notice's first line its one-line saying quotes.
+const SAID_CHARS: usize = 100;
+
 impl Noise {
     fn of(wrote: crate::stderr::Wrote, since: Option<String>, log: String) -> Noise {
         Noise {
@@ -99,7 +102,14 @@ impl Noise {
         let first = self
             .first
             .first()
-            .map(|first| format!(", beginning {first:?}"))
+            .map(|first| {
+                // A line of the notice is read at a glance: the record and the log have the rest.
+                let cut = first.char_indices().nth(SAID_CHARS).map(|(at, _)| at);
+                match cut {
+                    Some(at) => format!(", beginning {:?}", format!("{}…", &first[..at])),
+                    None => format!(", beginning {first:?}"),
+                }
+            })
             .unwrap_or_default();
         format!(
             "passed and wrote {lines} to standard error{runs}{first} (see {})",
