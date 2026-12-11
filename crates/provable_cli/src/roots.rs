@@ -189,8 +189,8 @@ pub(crate) fn release(nix: &dyn Nix, roots: &Path, path: &Path, why: &str) -> Re
 }
 
 /// Add `line` to `file` under its lock, first cutting its older half when it is over
-/// [`RELEASED_LIMIT`].
-fn note(file: &Path, line: &str) -> io::Result<()> {
+/// [`RELEASED_LIMIT`]: the release log, and the collections' log.
+pub(crate) fn note(file: &Path, line: &str) -> io::Result<()> {
     use std::io::{Seek, Write};
     if let Some(folder) = file.parent() {
         fs::create_dir_all(folder)?;
@@ -208,13 +208,21 @@ fn note(file: &Path, line: &str) -> io::Result<()> {
     writeln!(notes, "{line}")
 }
 
-/// What the roots folder under `cache` says let go of `path`: each release of it, oldest
-/// first, as it was written.
-pub fn releases_of(cache: &Path, path: &str) -> Vec<serde_json::Value> {
+/// Every release the roots folder under `cache` recorded, oldest first, as it was written:
+/// a store path's (`path`), or a root folder's (`root`).
+pub fn releases(cache: &Path) -> Vec<serde_json::Value> {
     fs::read_to_string(cache.join(ROOTS).join(RELEASED))
         .unwrap_or_default()
         .lines()
         .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .collect()
+}
+
+/// What the roots folder under `cache` says let go of `path`: each release of it, oldest
+/// first, as it was written.
+pub fn releases_of(cache: &Path, path: &str) -> Vec<serde_json::Value> {
+    releases(cache)
+        .into_iter()
         .filter(|release| release["path"] == path)
         .collect()
 }
@@ -258,6 +266,16 @@ pub fn expire(nix: &dyn Nix, cache: &Path, now: SystemTime) -> io::Result<Vec<Ex
                 offered.dedup();
             }
             fs::remove_dir_all(&root)?;
+            // The folder's release, said as a path's is: what it held is the store's to
+            // collect now, so a collection is due.
+            let line = serde_json::json!({
+                "at": provable_steps::timestamp(SystemTime::now()),
+                "pid": std::process::id(),
+                "command": std::env::args().collect::<Vec<_>>().join(" "),
+                "root": root.display().to_string(),
+                "why": "expired",
+            });
+            let _ = note(&dir.join(RELEASED), &line.to_string());
             expired.push(Expired {
                 root: root.display().to_string(),
                 last_used,
@@ -594,6 +612,91 @@ pub fn machine(
         _gate: gate,
         note,
     })
+}
+
+/// The store held by a run of provable's (shared), or by a collection (alone): between a
+/// path Nix makes and the root provable gives it, only this keeps a collection from
+/// deleting it. Held until dropped; its note goes with it.
+#[derive(Debug)]
+pub struct Store {
+    _lock: fs::File,
+    note: PathBuf,
+}
+
+impl Drop for Store {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.note);
+    }
+}
+
+/// The folder of the store's lock (`<cache>/machine/store`) and its holders' notes.
+fn store_folder(cache: &Path) -> PathBuf {
+    cache.join("machine").join("store")
+}
+
+/// Open the store's lock under `cache`, ready to take.
+fn store_lock(cache: &Path) -> io::Result<fs::File> {
+    let folder = store_folder(cache);
+    fs::create_dir_all(folder.join("held"))?;
+    fs::File::options()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(folder.join("lock"))
+}
+
+/// Write `holder`'s note beside the store's lock, for whoever waits to say.
+fn store_note(cache: &Path, holder: &str) -> io::Result<PathBuf> {
+    static NOTES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let note = store_folder(cache).join("held").join(format!(
+        "{}-{}",
+        std::process::id(),
+        NOTES.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+    ));
+    fs::write(&note, format!("{holder}\n"))?;
+    Ok(note)
+}
+
+/// Who holds the store under `cache` now, each as it wrote itself.
+pub fn store_held(cache: &Path) -> Vec<String> {
+    notes_in(&store_folder(cache).join("held"))
+}
+
+/// Hold the store under `cache` for a run of provable's, shared with every other run. Only
+/// a collection holds it alone; while one runs, this waits for it, and says so.
+pub fn store(cache: &Path, holder: &str) -> io::Result<Store> {
+    let lock = store_lock(cache)?;
+    match lock.try_lock_shared() {
+        Ok(()) => {}
+        Err(fs::TryLockError::Error(error)) => return Err(error),
+        Err(fs::TryLockError::WouldBlock) => {
+            eprintln!(
+                "provable: waiting for the store's garbage collection to end ({})",
+                store_held(cache).join("; ")
+            );
+            lock.lock_shared()?;
+        }
+    }
+    Ok(Store {
+        note: store_note(cache, holder)?,
+        _lock: lock,
+    })
+}
+
+/// Hold the store under `cache` alone, for a collection, when no run of provable's holds
+/// it; when one does, it is not waited for, and those that hold it are given instead. A
+/// collection waits for nobody, so nobody waits behind one that waits.
+pub fn collecting(cache: &Path, holder: &str) -> io::Result<Result<Store, Vec<String>>> {
+    let lock = store_lock(cache)?;
+    match lock.try_lock() {
+        Ok(()) => Ok(Ok(Store {
+            note: store_note(cache, holder)?,
+            _lock: lock,
+        })),
+        Err(fs::TryLockError::Error(error)) => Err(error),
+        Err(fs::TryLockError::WouldBlock) => Ok(Err(store_held(cache))),
+    }
 }
 
 /// A machine-wide lock a check holds while its command runs.

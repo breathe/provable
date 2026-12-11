@@ -137,6 +137,7 @@ const USAGE: &str = "usage: provable check [--flake DIR] [--state DIR] [--cache 
        provable take [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--branch BRANCH] [--remote REMOTE] [--channel TARGET] [--signed-by KEY ...] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--wait SECONDS] [--hint HOST:PORT ...] [--jobs N] INPUT TARGET
        provable taken [--json] INPUT [DIR ...]
        provable status [--json] [--cache DIR] [DIR ...]
+       provable gc [--cache DIR]
        provable admit [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--cache-budget SIZE] [--cache-slot-limit SIZE] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--wait SECONDS] [--hint HOST:PORT ...] [--jobs N] [--then-recheck] TARGET
        provable evidence [--flake DIR] [--state DIR] [--rev COMMIT] [--shared] [--lean FILE] [--json] TARGET
        provable sample [--flake DIR] [--state DIR] [--deployment NAME] [--run RUN] [--kind KIND] [--after N] [--lines N] [--wait SECONDS] CHECK
@@ -201,8 +202,12 @@ enum Request {
     /// And whether a recheck is started behind it once it has reported.
     /// And the machine's observer, started beside the run, when one was named.
     Check(Options, Option<String>, bool, Option<PathBuf>),
-    /// Run the checks that run of themselves and are due.
+    /// Run the checks that run of themselves and are due, then collect the store if due.
     Due(Options),
+    /// Collect the store now, unless a run of provable's holds it.
+    Gc {
+        cache: PathBuf,
+    },
     /// The recheck a run starts behind itself: passes tried again, for so long at most.
     Recheck(Options, std::time::Duration),
     Build(BuildOptions),
@@ -875,6 +880,26 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
             }
             return Ok(Request::Taken { input, folders, json });
         }
+        Some(c) if c == "gc" => {
+            let wrong = |what: &str| format!("provable gc: {what}\n{USAGE}");
+            let mut cache = None;
+            let mut args = args;
+            while let Some(arg) = args.next() {
+                match arg.as_str() {
+                    "--cache" => {
+                        cache = Some(PathBuf::from(
+                            args.next().ok_or_else(|| wrong("--cache needs a folder"))?,
+                        ))
+                    }
+                    "-h" | "--help" => return Err(USAGE.into()),
+                    other => return Err(wrong(&format!("unexpected {other:?}"))),
+                }
+            }
+            let cache = cache
+                .or_else(provable_cli::cache::CacheConfig::default_root)
+                .ok_or_else(|| wrong("no cache folder: neither XDG_CACHE_HOME nor HOME is set; give --cache"))?;
+            return Ok(Request::Gc { cache });
+        }
         Some(c) if c == "status" => {
             let wrong = |what: &str| format!("provable status: {what}\n{USAGE}");
             let (mut folders, mut json, mut cache) = (vec![], false, None);
@@ -1529,6 +1554,59 @@ fn warn_if_stale(nix: &dyn Nix) {
 }
 
 /// What a build did, said; its exit status.
+/// Say what a look at the store came to (`provable gc`, and `provable due` after its
+/// checks), as `command`; and its exit code: 0 when it collected or nothing was due,
+/// [`NOT_NOW`] when runs held the store, 1 when it failed.
+fn say_collection(looked: Result<provable_cli::collect::Looked, String>, command: &str) -> u8 {
+    use provable_cli::collect::{Due, Looked};
+    let gib = |bytes: Option<u64>| {
+        bytes
+            .map(|bytes| format!("{:.1} GiB", bytes as f64 / f64::from(1u32 << 30)))
+            .unwrap_or_else(|| "?".into())
+    };
+    match looked {
+        Ok(Looked::NotDue { last }) => {
+            println!(
+                "provable {command}: no garbage collection due: nothing let go since the last, which ended {last}"
+            );
+            0
+        }
+        Ok(Looked::NotNow { due, held_by }) => {
+            let why = match due {
+                Due::First => "none has run here".to_owned(),
+                Due::Released { releases, since } => format!("{releases} releases since {since}"),
+                Due::Not { .. } => "asked".to_owned(),
+            };
+            println!(
+                "provable {command}: garbage collection due ({why}), not now: runs hold the store ({})",
+                held_by.join("; ")
+            );
+            NOT_NOW
+        }
+        Ok(Looked::Collected(collection)) => match &collection.error {
+            None => {
+                println!(
+                    "provable {command}: collected the store ({}) in {:.1}s: {}; free {} -> {}",
+                    collection.why,
+                    collection.seconds,
+                    collection.said,
+                    gib(collection.free_before),
+                    gib(collection.free_after),
+                );
+                0
+            }
+            Some(error) => {
+                eprintln!("provable {command}: garbage collection failed: {error}");
+                1
+            }
+        },
+        Err(error) => {
+            eprintln!("provable {command}: the store was not looked at: {error}");
+            1
+        }
+    }
+}
+
 fn say_built(built: &provable_cli::build::BuildReport, state: &std::path::Path) -> ExitCode {
     print(&built.report, "build", "entries");
     match &built.lock {
@@ -1990,6 +2068,8 @@ fn say_gated(report: &provable_cli::gate::GateReport, state: &std::path::Path) -
 }
 
 fn main() -> ExitCode {
+    // What else collects this machine's store is said by its own files, read from here.
+    let _ = provable_cli::status::SYSTEM_ROOT.set(PathBuf::from("/"));
     let request = match parse(std::env::args().skip(1)) {
         Ok(request) => request,
         Err(message) => {
@@ -2473,6 +2553,11 @@ fn main() -> ExitCode {
                 }
             };
             let looked = provable_cli::due::due(&NixCli, &options);
+            // Then the store, once the checks have let go of it: collected if roots were let
+            // go since the last collection. What it came to fails nothing of the checks'.
+            if !options.interrupted.load(std::sync::atomic::Ordering::SeqCst) {
+                let _ = say_collection(provable_cli::collect::look(&NixCli, &options.cache.root, false), "due");
+            }
             // Each look publishes the machine's status, so what depends on the time (a
             // scheduled check overdue) is said as the time passes, by the machine's own clock.
             if matches!(looked, Ok(provable_cli::due::Due::Nothing(_))) {
@@ -2507,6 +2592,9 @@ fn main() -> ExitCode {
                     ExitCode::from(2)
                 }
             }
+        }
+        Request::Gc { cache } => {
+            ExitCode::from(say_collection(provable_cli::collect::look(&NixCli, &cache, true), "gc"))
         }
         Request::Build(options) => match build(&NixCli, &options) {
             Ok(built) => say_built(&built, &options.state),

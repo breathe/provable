@@ -461,6 +461,10 @@ fn store_path(path: &str) -> Option<String> {
 /// fetches against the keys the machine trusts.
 pub(crate) fn held_here(from: &str, path: &str, folder: &Path) -> Result<(), String> {
     let whole = store_path(path).ok_or_else(|| format!("{path} is not a path in the Nix store"))?;
+    // The store, held shared from the copy, which leaves the path unrooted, until it is
+    // held: no collection runs between.
+    let _store = crate::cache::CacheConfig::default_root()
+        .and_then(|cache| crate::check::held_store(&cache, &format!("deployment fetching {whole}")));
     let nix = |program: &str, arguments: &[&str]| -> Result<(), String> {
         let output = std::process::Command::new(program)
             .args(arguments)

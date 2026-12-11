@@ -111,6 +111,12 @@ struct FakeNix {
     collects: Shared<std::collections::VecDeque<Vec<String>>>,
     /// A store path deleted when the first is realised, by something other than provable.
     vanishes: Shared<Option<(String, PathBuf)>>,
+    /// The cache folder whose roots a garbage collection keeps ([`collect`]).
+    collected_under: Shared<Option<PathBuf>>,
+    /// A collection asked for of this cache folder as a run realises what it needs, and
+    /// what it came to.
+    collects_while_realising: Shared<Option<PathBuf>>,
+    looked: Shared<Vec<Result<crate::collect::Looked, String>>>,
 }
 
 impl FakeNix {
@@ -148,6 +154,9 @@ impl FakeNix {
             registers: Default::default(),
             collects: Default::default(),
             vanishes: Default::default(),
+            collected_under: Default::default(),
+            collects_while_realising: Default::default(),
+            looked: Default::default(),
         }
     }
 }
@@ -207,7 +216,29 @@ impl Nix for FakeNix {
         {
             let _ = fs::remove_dir_all(path);
         }
+        // A garbage collection begins while the run has made what it needs and not yet
+        // rooted it.
+        let collecting = self.collects_while_realising.borrow().clone();
+        if let Some(cache) = collecting {
+            let looked = crate::collect::look(self, &cache, true);
+            self.looked.borrow_mut().push(looked);
+        }
         Ok(())
+    }
+    fn collect_garbage(&self) -> Result<crate::nix::Garbage, String> {
+        let cache = self
+            .collected_under
+            .borrow()
+            .clone()
+            .ok_or("no cache folder's roots to keep")?;
+        let deleted: Vec<String> = collect(Path::new(&self.store), &cache)
+            .iter()
+            .map(|name| format!("{}/{name}", self.store))
+            .collect();
+        Ok(crate::nix::Garbage {
+            said: format!("{} store paths deleted, 0.0 KiB freed", deleted.len()),
+            deleted,
+        })
     }
     fn shell(&self, _: &Path, attribute: &str) -> Result<ShellRef, String> {
         self.shells
@@ -435,7 +466,8 @@ impl Nix for FakeNix {
 fn collect(store: &Path, cache: &Path) -> Vec<String> {
     let mut held = std::collections::BTreeSet::new();
     if let Ok(roots) = fs::read_dir(cache.join("roots")) {
-        for root in roots.flatten() {
+        // Each root folder's links; the release log beside them is no root.
+        for root in roots.flatten().filter(|root| root.path().is_dir()) {
             for link in fs::read_dir(root.path()).unwrap().flatten() {
                 if let Ok(target) = fs::canonicalize(link.path()) {
                     held.insert(target);
@@ -5119,6 +5151,240 @@ fn a_step_whose_input_vanished_says_whether_provable_released_it() {
         "{}",
         cause.summary
     );
+}
+
+/// A garbage collection is due when none has run here, or when a root was let go since the
+/// newest: a judgement over the records alone. It never runs while a run of provable's
+/// holds the store, and waits for none: it says which runs held it, and the next look
+/// collects. Each collection leaves a record, and the paths it deleted a line each.
+#[test]
+fn a_collection_is_due_once_roots_are_let_go_and_never_runs_while_a_run_holds_the_store() {
+    use crate::collect::{Due, Looked, due, look};
+    let store = tempfile::tempdir().unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    let nix = FakeNix::new(store.path(), vec![]);
+    *nix.collected_under.borrow_mut() = Some(cache.path().into());
+    let roots = cache.path().join("roots");
+    let made = |name: &str| {
+        let path = store.path().join(name);
+        fs::write(&path, name).unwrap();
+        path
+    };
+    let kept = made("kept");
+    crate::roots::hold(&nix, &roots.join("held"), "link", "link", &[kept.display().to_string()]).unwrap();
+    let junk = made("junk");
+
+    // None has run here: one is due, and collects what no root holds.
+    assert_eq!(due(cache.path()), Due::First);
+    let Looked::Collected(first) = look(&nix, cache.path(), false).unwrap() else {
+        panic!("the first look collects")
+    };
+    assert_eq!(
+        (first.why.as_str(), first.deleted, first.error.clone()),
+        ("first", 1, None)
+    );
+    assert!(!junk.exists() && kept.exists());
+    assert_eq!(crate::collect::last(cache.path()).as_ref(), Some(&*first));
+    assert_eq!(
+        crate::collect::collections_of(cache.path(), &junk.display().to_string()).len(),
+        1
+    );
+
+    // Nothing let go since: not due, and nothing is deleted.
+    let stray = made("stray");
+    assert!(matches!(
+        look(&nix, cache.path(), false).unwrap(),
+        Looked::NotDue { .. }
+    ));
+    assert!(stray.exists());
+
+    // A root let go: due.
+    let replaced = made("replaced");
+    crate::roots::release(&nix, &roots, &replaced, "replaced");
+    assert!(matches!(due(cache.path()), Due::Released { releases: 1, .. }));
+
+    // A run holds the store: not now, saying which, and nothing is deleted.
+    let run = crate::roots::store(cache.path(), "run r1 in /repo").unwrap();
+    match look(&nix, cache.path(), false).unwrap() {
+        Looked::NotNow { due, held_by } => {
+            assert!(matches!(due, Due::Released { releases: 1, .. }));
+            assert_eq!(held_by, ["run r1 in /repo"]);
+        }
+        other => panic!("a held store is not collected: {other:?}"),
+    }
+    assert!(stray.exists());
+
+    // While a collection holds it, a run waits for it to end before it begins.
+    drop(run);
+    let collecting = crate::roots::collecting(cache.path(), "a collection").unwrap().unwrap();
+    let began = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let waiting = {
+        let (cache, began) = (cache.path().to_path_buf(), began.clone());
+        std::thread::spawn(move || {
+            let held = crate::roots::store(&cache, "run r2 in /repo").unwrap();
+            began.store(true, std::sync::atomic::Ordering::SeqCst);
+            drop(held);
+        })
+    };
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    assert!(
+        !began.load(std::sync::atomic::Ordering::SeqCst),
+        "a run began during a collection"
+    );
+    drop(collecting);
+    waiting.join().unwrap();
+    assert!(began.load(std::sync::atomic::Ordering::SeqCst));
+
+    // The next look collects, for the release, and the release is then covered.
+    let Looked::Collected(second) = look(&nix, cache.path(), false).unwrap() else {
+        panic!("a released root makes the next look collect")
+    };
+    assert_eq!(
+        (second.why.as_str(), second.released, second.deleted),
+        ("released", 1, 1)
+    );
+    assert!(!stray.exists() && kept.exists());
+    assert!(matches!(due(cache.path()), Due::Not { .. }));
+
+    // Asked for (`provable gc`), it collects though nothing is due.
+    let Looked::Collected(asked) = look(&nix, cache.path(), true).unwrap() else {
+        panic!("asked, it collects")
+    };
+    assert_eq!((asked.why.as_str(), asked.deleted), ("asked", 0));
+    let records = fs::read_dir(cache.path().join("collections"))
+        .unwrap()
+        .filter(|entry| entry.as_ref().unwrap().file_name().to_str().unwrap().ends_with(".json"))
+        .count();
+    assert_eq!(records, 3);
+}
+
+/// The race of a collection against a run: what a run has made and not yet rooted is held
+/// by the store's lock, which the run takes before it evaluates. A collection begun while
+/// the run realises what it needs does not run, and names the run.
+#[test]
+fn a_collection_begun_during_a_run_waits_for_the_next_look() {
+    let store = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    let src = store.path().join("src");
+    fs::create_dir(&src).unwrap();
+    fs::write(src.join("a.txt"), "one\n").unwrap();
+    let compile = acts(
+        store.path(),
+        "compile",
+        &["each *.txt take line $it && write $OUT/$stem $line"],
+    );
+    let nix = FakeNix::new(
+        store.path(),
+        vec![Spec {
+            outputs: Some("OUT".into()),
+            ..spec("compile", &compile, &src)
+        }],
+    );
+    *nix.collected_under.borrow_mut() = Some(cache.path().into());
+    *nix.collects_while_realising.borrow_mut() = Some(cache.path().into());
+    let options = Options {
+        flake: PathBuf::from("."),
+        state: state.path().into(),
+        only: vec![],
+        cache: CacheConfig {
+            root: cache.path().into(),
+            budget: Some(1 << 30),
+            slot_limit: crate::cache::DEFAULT_SLOT_LIMIT,
+        },
+        interrupted: Default::default(),
+        recheck: false,
+        jobs: 1,
+        select: Default::default(),
+    };
+    let report = check(&nix, &options).unwrap();
+    assert_eq!(states(&report), [("compile".to_owned(), State::Succeeded)]);
+    let looked = nix.looked.borrow();
+    match looked.as_slice() {
+        [Ok(crate::collect::Looked::NotNow { held_by, .. })] => {
+            assert_eq!(held_by.len(), 1, "{held_by:?}");
+            assert!(
+                held_by[0].starts_with("run ") && held_by[0].ends_with(" in ."),
+                "{held_by:?}"
+            );
+        }
+        other => panic!("a collection during a run does not run: {other:?}"),
+    }
+    assert!(crate::collect::last(cache.path()).is_none());
+    // Once the run has ended, its outputs are rooted and the store is free.
+    assert!(crate::roots::store_held(cache.path()).is_empty());
+    fs::remove_dir_all(report.outcomes[0].record.output["outputs"]["root"].as_str().unwrap()).unwrap();
+}
+
+/// What else collects the store is read from the machine's own files: Determinate's daemon
+/// unless its configuration disables its collector, NixOS's timer, and Nix's `min-free`.
+/// Each wants a person, and the status says so; a status made with no root reads none.
+#[test]
+fn status_names_what_else_collects_the_store() {
+    use crate::collect::outside_collectors;
+    let root = tempfile::tempdir().unwrap();
+    let put = |file: &str, text: &str| {
+        let path = root.path().join(file);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    };
+    assert_eq!(outside_collectors(root.path()), Vec::<String>::new());
+
+    put("Library/LaunchDaemons/systems.determinate.nix-daemon.plist", "");
+    let found = outside_collectors(root.path());
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(
+        found[0].starts_with("Determinate's daemon collects the store of itself"),
+        "{found:?}"
+    );
+    put(
+        "etc/determinate/config.json",
+        r#"{"garbageCollector":{"strategy":"automatic"}}"#,
+    );
+    assert!(outside_collectors(root.path())[0].contains("says \"automatic\""));
+    put(
+        "etc/determinate/config.json",
+        r#"{"garbageCollector":{"strategy":"disabled"}}"#,
+    );
+    assert_eq!(outside_collectors(root.path()), Vec::<String>::new());
+
+    put("etc/nix/nix.conf", "min-free = 0\nmax-jobs = 4\n");
+    assert_eq!(outside_collectors(root.path()), Vec::<String>::new());
+    put("etc/nix/nix.custom.conf", "min-free = 1G\n");
+    put("etc/systemd/system/nix-gc.timer", "");
+    let found = outside_collectors(root.path());
+    assert_eq!(found.len(), 2, "{found:?}");
+    assert!(found[0].starts_with("a timer collects the store"), "{found:?}");
+    assert!(found[1].contains("min-free = 1G"), "{found:?}");
+
+    let cache = tempfile::tempdir().unwrap();
+    let now = 1_700_000_000_000;
+    let status = crate::status::status_of(&[], Some(cache.path()), None, Some(root.path()), now);
+    assert_eq!(status.level, crate::status::Level::Attention);
+    assert_eq!(status.machine.outside_collectors, found);
+    assert_eq!(status.reasons.len(), 2, "{:?}", status.reasons);
+    let collection = status.machine.collection.as_ref().unwrap();
+    assert_eq!(collection.due.as_deref(), Some("none has run here"));
+    let said = crate::status::said(&status);
+    assert!(
+        said.contains(&"garbage collection: none yet; due: none has run here".to_owned()),
+        "{said:?}"
+    );
+    let unread = crate::status::status_of(&[], Some(cache.path()), None, None, now);
+    assert_eq!(unread.level, crate::status::Level::Ok);
+}
+
+/// What `nix store gc` says is read for the paths it deleted and its total; the links
+/// folder's entries, and anything not a store path, are not paths.
+#[test]
+fn what_nix_says_of_a_collection_is_read_for_the_paths_it_deleted() {
+    let said = "finding garbage collector roots...\ndeleting garbage...\n\
+        deleting '/nix/store/aaa-one'\ndeleting '/nix/store/bbb-two.drv'\n\
+        deleting '/nix/store/.links/xyz'\ndeleting '/nix/store/trash/ccc'\ndeleting unused links...\n\
+        note: hard linking is currently saving 0.0 KiB\n2 store paths deleted, 1.5 MiB freed\n";
+    let garbage = crate::nix::garbage("/nix/store", said);
+    assert_eq!(garbage.deleted, ["/nix/store/aaa-one", "/nix/store/bbb-two.drv"]);
+    assert_eq!(garbage.said, "2 store paths deleted, 1.5 MiB freed");
 }
 
 /// A family: a check with `each` is one step for each item at the top of its producer's

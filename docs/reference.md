@@ -66,6 +66,28 @@ due, it says when each such check next is. A machine runs it at an interval of i
 that did not pass said it could not observe now (`notNow`), since it is due again at the
 next look, and 0 when nothing was due.
 
+After its checks, unless it was interrupted, each look looks at the store as `provable gc`
+does, but collects only when a collection is due: when none has run with this cache folder,
+or when the release log has a release newer than the newest collection covered. What that
+came to is one line; it does not change the exit status.
+
+### `provable gc [--cache DIR]`
+
+Collects the Nix store (`nix store gc`): deletes every path no root holds. First, roots
+unused for their time to live are let go (as a check's step does). It runs only while no
+run of provable's holds the store: `check`, `due`, `recheck`, `admit` and `take` hold it
+shared from before they evaluate the flake until their run ends, `build` from its
+evaluation until the lock's outputs are held, a shell from its evaluation until its
+environment is held, and a deployment from fetching its wanted path until it is held
+(`<cache>/machine/store/`, Files). When one does, it waits for none: it says which hold it
+and exits 75, and the next look collects. A run that begins while a collection runs waits
+for it to end, saying so. `--cache` is the cache folder whose roots, records and lock are
+used (the default cache folder otherwise). Each collection writes a record and the paths
+it deleted (`<cache>/collections/`, Files). Says why it ran, how long it took, what Nix said
+it deleted and freed, and the free space where the store is before and after. Exit status:
+0 when it collected, 75 when runs held the store, 1 when Nix failed or the cache folder
+could not be used.
+
 ### `provable recheck [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--budget SECONDS]`
 
 Tries passes again where nothing waits on them: what `check --then-recheck` and `admit
@@ -442,11 +464,23 @@ it is due; each input's newest take, how it ended and what it brought (`brings`,
 - `ok`: otherwise, including a check that said it could not observe now and is not
   overdue, and a folder where nothing has run.
 
-The status's own level is the highest of its repositories'. Said for a person: that level,
-then each repository's and what in it is not `ok`, the runs going on, and the machine's
-holders. With `--json`, one document a program can rely on (`provable.status.v2`): `at`,
-`level`, `reasons` (one line for each thing not `ok`, naming its repository by its folder's
-name), `machine` (`held` and `waiting`, each holder as it wrote itself), and
+For the machine: provable's garbage collection of the store (`provable gc`), from its
+records, and what else on the machine collects the store, from the machine's own files:
+Determinate's daemon (its launch daemon, program or `/etc/determinate` is there) unless
+`/etc/determinate/config.json` sets `garbageCollector.strategy` to `"disabled"`; a systemd
+timer `nix-gc.timer` under `/etc/systemd/system` (NixOS's `nix.gc.automatic`); and a
+`min-free` other than 0 in `/etc/nix/nix.conf` or `/etc/nix/nix.custom.conf`, by which Nix
+collects as it builds. Each of those, and a newest collection that failed, makes the
+machine `attention`: a collection not provable's deletes what no record says was let go.
+
+The status's own level is the highest of its repositories' and the machine's. Said for a
+person: that level, then each repository's and what in it is not `ok`, the runs going on,
+the machine's holders, its garbage collection and what else collects. With `--json`, one
+document a program can rely on (`provable.status.v2`): `at`, `level`, `reasons` (one line
+for each thing not `ok`, naming its repository by its folder's name, or `machine`),
+`machine` (`held` and `waiting`, each holder as it wrote itself; `collection`: the newest
+collection's end, `last`, how many paths it `deleted` and its `error`, and why one is
+`due`; and `outside_collectors`, each a line naming the file to change), and
 `repositories`, each with its `folder`, `level`, `updated_at` (when its newest run
 started), `checks` (`check`, `level`, `state`, `cause` with `code` and `summary`, `run`, the
 `command` that made it, `ended`, the step `record` it is read from, and `every`,
@@ -1201,7 +1235,10 @@ not starting with `.`:
 | `<cache>/roots/outputs-<check>-<flake hash>/` | `check` | Holds the latest outputs of one check of one flake, or of one member of a family (`outputs`, a link Nix registers as a root). A pass or a hit points it at that pass's outputs; the outputs it held before are deleted from the store (`nix store delete`), unless another root holds them. When the store no longer has a pass's outputs, the pass still stands; the check runs to make them (`output.reuse.outcome` is `outputs_gone`) only when a check that consumes them may run or the check is named on the command line. |
 | `<cache>/roots/lock-<system>-<hash>/` | `build` | Holds the newest lock's outputs (`lock-<commit>`, `lock-<commit>-1`, …); a later commit's lock replaces them. `<hash>` names the flake's absolute path. |
 | `<cache>/roots/outputs-*/bytes` | `check` | The size of the outputs that root holds, counted toward `--cache-budget`. |
-| `<cache>/roots/released.jsonl` | `check`, `gate` | Every store path a root of provable's let go, one JSON object to a line, added under the file's lock: `at`, the `pid` and `command` of the process, the `path`, `why` (`replaced`: a check's newer outputs took its root; `evicted`: for the cache budget; `expired`: its root went unused past its time to live; `channel`: a channel no longer offers it), whether the store `deleted` it (not when another root still held it), and an `error` when Nix could not be asked. Its older half is cut when it passes 1 MiB. A step that finds outputs it consumes gone from the store (a consumed copy, `scratch_failed`, or a family member's item, `item_unreadable`) says in its summary which process released them, when and why, from the newest line for that path, or that no root of provable's on this machine did, so something else deleted them, and lists the lines under `details.gone` (`path`, `released`). |
+| `<cache>/roots/released.jsonl` | `check`, `gate`, `gc`, `due` | Every store path a root of provable's let go, one JSON object to a line, added under the file's lock: `at`, the `pid` and `command` of the process, the `path`, `why` (`replaced`: a check's newer outputs took its root; `evicted`: for the cache budget; `expired`: its root went unused past its time to live; `channel`: a channel no longer offers it), whether the store `deleted` it (not when another root still held it), and an `error` when Nix could not be asked; and every root folder let go for its time to live (`root`, with `at`, `pid`, `command` and `why`, `expired`), since what it held is then the store's to collect. Its older half is cut when it passes 1 MiB. A release newer than the newest collection covered makes a collection due (`provable gc`). A step that finds outputs it consumes gone from the store (a consumed copy, `scratch_failed`, or a family member's item, `item_unreadable`) says in its summary which process released them, when and why, from the newest line for that path, or that no root of provable's on this machine did, so something else deleted them, and which collection of provable's deleted them, when one did; and lists the lines under `details.gone` (`path`, `released`, `collected`). |
+| `<cache>/collections/<started>-<pid>.json` | `gc`, `due` | One garbage collection of the store (`provable.collection.v1`), written create-only when it ends: `started`, `ended`, `seconds`, the `pid` and `command`, `why` (`first`: none had run here; `released`: roots were let go since the newest; `asked`: `provable gc`), how many releases it covered (`released`) and the newest one's time (`released_through`), the root folders it let go first (`expired`), how many paths it `deleted` and what Nix `said`, an `error` when Nix failed, and the bytes free where the store is before and after (`free_before`, `free_after`). Small, one for each collection. |
+| `<cache>/collections/collected.jsonl` | `gc`, `due` | Every store path a collection deleted, one JSON object to a line (`at`, when the collection began; `pid`; `path`), written before its record, under the file's lock. Its older half is cut when it passes 1 MiB. |
+| `<cache>/machine/store/` | `check`, `due`, `recheck`, `admit`, `take`, `build`, `shell-env`, `shell`, `run`, `deploy`, `gc` | The store's lock: `lock`, held shared by every run of provable's between what Nix makes for it and the root provable gives that, and alone by a collection, which takes it only when no run holds it; and `held/`, one small note per holder, removed when it lets go, which a collection that cannot run names. |
 | `refs/provable/channel/<target>` in the flake's repository | `gate` | The target's channel: one commit for each move, holding `channel.json` (`provable.channel.v2`, or with `channelSource` `provable.channel.v3`, which has `source` too: `url`, `ref`, `nar_hash`, `code`, `outputs` and `packages`, each system's packages by name with their derivations; a channel last published as `provable.channel.v1`, where every offer was a check's outputs, is still read and moved on from), the generated `flake.nix`, and with `channelCosigner` `channel.sig` (`provable.cosignature.v1`: `algorithm`, `public`, `moves` and `signature`). Written with Git's own commands; the working tree and the branches are not touched. |
 | `refs/provable/wanted/<target>` in the flake's repository | `gate --wait` | The commit whose builds a gate is waiting on: a signed commit holding `wanted.json`, after the commit to build. The newest request replaces the one before (the ref is pushed forced, and is no history). |
 | `refs/provable/source/<target>` in the flake's repository | `gate` | With `channelSource`: the admitted commit the channel names, which the channel's flake fetches the source by. It moves with the channel, and is pushed to the channel's remote before the channel is. No branch. |

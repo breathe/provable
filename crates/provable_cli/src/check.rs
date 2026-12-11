@@ -603,6 +603,12 @@ fn check_run(
     observer: Option<&Path>,
 ) -> Result<Report, String> {
     let (state, run) = crate::sample::begin(&options.state)?;
+    // The store, held shared from before the flake is evaluated (which writes derivations
+    // nothing roots) until every output is held: no collection runs meanwhile.
+    let store = held_store(
+        &options.cache.root,
+        &format!("run {run} in {}", options.flake.display()),
+    );
     let mut publishing = None;
     let report = check_begun(nix, options, until, &state, &run, observer, &mut publishing);
     if let Err(why) = &report {
@@ -613,8 +619,23 @@ fn check_run(
     if let Some(publishing) = publishing {
         let _ = publishing.join();
     }
+    drop(store);
     publish_status(&options.cache.root, &state);
     report
+}
+
+/// The store under `cache` held shared for a run (`roots::store`), or none when the cache
+/// folder cannot hold its lock (one that cannot be made, say): the run goes on, said on
+/// standard error, as it would with no lock to keep.
+pub(crate) fn held_store(cache: &Path, holder: &str) -> Option<roots::Store> {
+    roots::store(cache, holder)
+        .inspect_err(|error| {
+            eprintln!(
+                "provable: the store's lock under {} was not taken: {error}",
+                cache.display()
+            )
+        })
+        .ok()
 }
 
 /// Publish the machine's status (`provable status`, `<cache>/status.json`). It fails
@@ -2454,7 +2475,8 @@ fn vanished(store: &str, cache: &Path, from: &str, error: &std::io::Error) -> Op
     }
     let path = path.display().to_string();
     let releases = roots::releases_of(cache, &path);
-    let said = match releases.last() {
+    let collections = crate::collect::collections_of(cache, &path);
+    let mut said = match releases.last() {
         Some(release) => format!(
             "; the store no longer has {path}, which process {} ({}) released at {} ({})",
             release["pid"],
@@ -2462,11 +2484,23 @@ fn vanished(store: &str, cache: &Path, from: &str, error: &std::io::Error) -> Op
             release["at"].as_str().unwrap_or("?"),
             release["why"].as_str().unwrap_or("?"),
         ),
-        None => format!(
+        None if collections.is_empty() => format!(
             "; the store no longer has {path}, and no root of provable's on this machine released it, so something else deleted it"
         ),
+        None => format!("; the store no longer has {path}"),
     };
-    Some((said, json!({ "path": path, "released": releases })))
+    // A collection deletes what nothing roots: what provable never rooted, or let go.
+    if let Some(collected) = collections.last() {
+        said.push_str(&format!(
+            ", and provable's garbage collection at {} (process {}) deleted it",
+            collected["at"].as_str().unwrap_or("?"),
+            collected["pid"],
+        ));
+    }
+    Some((
+        said,
+        json!({ "path": path, "released": releases, "collected": collections }),
+    ))
 }
 
 /// Build or substitute what `spec` names: its inputs and the programs of its command.

@@ -317,6 +317,9 @@ pub(crate) fn session_keyed(
     if let Some(session) = key.as_deref().and_then(|key| remembered(&root, key)) {
         return Ok(session);
     }
+    // The store, held shared from the evaluation, which writes the shell's derivation
+    // unrooted, until its environment is held: no collection runs between.
+    let _store = crate::check::held_store(cache, &format!("shell of {}", flake.display()));
     let shell = nix.shell(flake, &attribute)?;
     let json = crate::roots::rooted_dev_env(nix, &shell, &root).map_err(|error| match error {
         crate::roots::DevEnvError::Unrooted(error) => format!(

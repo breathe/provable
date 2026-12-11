@@ -615,6 +615,44 @@ pub trait Nix: Sync {
     fn registered(&self, _after: Option<u64>) -> Result<Registrations, String> {
         Err("this Nix does not say what its store registered".into())
     }
+    /// Delete every path of the store that no root holds (`nix store gc`).
+    fn collect_garbage(&self) -> Result<Garbage, String> {
+        Err("this Nix does not collect garbage".into())
+    }
+}
+
+/// What a garbage collection of the store did, as Nix said it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Garbage {
+    /// The store paths it deleted, in the order it named them.
+    pub deleted: Vec<String>,
+    /// Its last line: how many paths it deleted and what that freed (`3 store paths
+    /// deleted, 1.2 MiB freed`).
+    pub said: String,
+}
+
+/// What `nix store gc` said, read: each `deleting '<path>'` line names a path it deleted
+/// (not one under `<store>/trash`, nor the links folder's entries), and its last line says
+/// the total.
+pub fn garbage(store: &str, said: &str) -> Garbage {
+    let prefix = format!("{store}/");
+    let deleted = said
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("deleting '")?.strip_suffix('\''))
+        .filter(|path| {
+            path.strip_prefix(&prefix)
+                .is_some_and(|name| !name.is_empty() && !name.contains('/') && !name.starts_with('.'))
+        })
+        .map(str::to_owned)
+        .collect();
+    let said = said
+        .lines()
+        .rev()
+        .find(|line| line.contains("store paths deleted"))
+        .unwrap_or_default()
+        .trim()
+        .to_owned();
+    Garbage { deleted, said }
 }
 
 /// A path Nix's store registered, as the store's database has it.
@@ -1078,6 +1116,23 @@ impl Nix for NixCli {
 
     fn nar_hash(&self, path: &str) -> Result<String, String> {
         Ok(run(nix().args(["hash", "path", "--sri", path]))?.trim().to_owned())
+    }
+
+    fn collect_garbage(&self) -> Result<Garbage, String> {
+        let mut command = nix();
+        command.args(["store", "gc"]).stdin(std::process::Stdio::null());
+        let shown = format!("{command:?}");
+        let output = command.output().map_err(|e| format!("{shown}: {e}"))?;
+        // What it deleted is said on standard error, line by line, and the total last.
+        let said = format!(
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stderr),
+            String::from_utf8_lossy(&output.stdout)
+        );
+        match output.status.success() {
+            true => Ok(garbage(self.store(), &said)),
+            false => Err(format!("{shown} exited with {}: {}", output.status, said.trim())),
+        }
     }
 
     fn homes(&self, flake: &Path) -> Result<Sessions, String> {

@@ -8,6 +8,7 @@ pub mod cache;
 pub mod channel;
 pub mod check;
 pub mod claims;
+pub mod collect;
 pub mod confine;
 pub mod deploy;
 pub mod detached;

@@ -51,8 +51,8 @@ Later, designed for now so they need no record changes:
 - `provable-graph`: steps as a dependency graph with a parallelism bound. Until it has a
   user of its own, a sequence is the graph.
 - `provable-custody`: holders, leases and settlement; removing a worktree settles what it
-  held. Also the resource classes, budgets and `provable gc` of Resources and cleanup.
-  Not built.
+  held. Also the resource classes and budgets of Resources and cleanup. Not built
+  (`provable gc`, the store's collection, is: Resources and cleanup).
 - `provable-control`: the control plane. A durable store of requests, runs, claims and
   leases with admission, follow-ons and settlement, and a controller that runs admitted
   work as supervised steps. The store mirrors the file records; commands still run with no
@@ -2730,7 +2730,8 @@ it is itself recorded.
 | A builder's checkout | `~/.local/state/provable-build/<name>.checkout` | One for each repository a machine builds for, made for a build and removed when it ends; the build's records beside it are evidence, and what it built is the binary cache's and Nix's to keep. |
 | Scratch | a check's scratch folder | Removed on a pass, with its run's folder. On a failure, kept until that check's next step, or 7 days when it never runs again: one per check. `provable run` keeps one per check the same way. |
 | Caches | a check's kept target folder and source tree (see Kept trees and caches), a Cargo registry | An explicit cache: slots unused for 7 days removed, a slot over its limit emptied, and the whole held to a budget relative to free space. Never part of a key, so it cannot change a result. |
-| Nix store | shells, inputs, runners, locks | provable holds GC roots, with an expiry, only for what it needs (each loaded development shell, each check's shell, current locks), and leaves collection to Nix. |
+| Nix store | shells, inputs, runners, locks | provable holds GC roots, with an expiry, only for what it needs (each loaded development shell, each check's shell, current locks), and collects the store itself: a collection is a step of provable's, due once a root was let go since the last one, and run when no run of provable's holds the store (`provable gc`, below). |
+| Collections | `<cache>/collections/`: one record per collection, and `collected.jsonl` | One small record for each collection; the log of the paths they deleted has its older half cut past 1 MiB. |
 | Outputs | what a check's command left in its outputs folder | One set per check: the latest. The ones before are deleted from the store at once, and the latest after 7 days unused. They are the one kind of store path provable deletes, since only provable added them. They count toward the cache budget with the slots, and go before a slot does. |
 | Deployments | `~/.local/state/provable-deploy/<name>/`: state files, `records/`, `qualifications/`, `runs/` and `samples/`, and the agent's log | An attempt's run (its log, events and step record) is kept for the newest 20 attempts of each step that succeeded and the newest 10 that did not, each log cut to its newest half past 1 MiB; an older run is removed, with its samples, when an attempt ends. State files are replaced in place, one each. A record is written only when a deployment's outcome changes (and for `--force`), or when its verify command's answer changes, never per retry or per interval, so they stay small and few; kept. The agent's log is cut to its newest half when it passes 1 MiB. A deployment that fetches its path holds it by one root (`fetched`), which moves to each path it fetches: the one before is the garbage collector's to take. Removing the deployment from the configuration leaves its folder; deleting it loses only history, and lets go what it held. |
 | What roots let go | `<cache>/roots/released.jsonl` | One line for each store path a root of provable's released, added under the file's lock; its older half is cut when it passes 1 MiB. |
@@ -2738,7 +2739,7 @@ it is itself recorded.
 | Followed channels | `~/.local/state/provable-follow/`: each channel's last followed commit and refusal, and, for one with `signedBy` and no repository here, `<name>.git` | One small file each, replaced in place. `<name>.git` holds only the channel's own commits (two small files each), fetched to check their signature. |
 | Channel offers | the store paths a target's channel names: checks' outputs and build entries' outputs | Two sets per offer: what the channel names now and what it named before its last move. What it lets go is deleted from the store unless another root holds it (a consumer's own generation does, and the newest lock its build entries); a build entry's output stays in the binary cache. All of it goes when no gate has published to the channel for 30 days. |
 
-- **Budgets.** Enforced at the end of every run and by `provable gc`. Each removal is a step
+- **Budgets.** Enforced at the end of every run. Each removal is a step
   record naming what was removed and which rule removed it, so a missing directory can be
   explained.
 - **Free-space floor.** Below it a check does not start: it is `Blocked` with cause
@@ -2787,10 +2788,37 @@ Nix store roots are folders under `<cache>/roots/`, each with a `used` time:
 - `provable build` holds the newest lock's outputs, one root folder per flake and system;
   a later commit's lock replaces the earlier one's links.
 
+**Collection is provable's, and part of its pipeline.** What a collection deletes is
+what no root holds, and provable lets go of its roots by the rules above, each recorded
+in the release log (a root folder that expires included). So whether a collection is due
+is a judgement over records: due when none has run with this cache folder, or when the
+log has a release newer than the newest collection covered. Not a timer of its own: each
+`provable due` look (the machine's one clock, `provable.due`) collects after its checks
+when one is due, and `provable gc` collects when asked. Not a free-space trigger either: a
+collection at a moment nobody chose is one nobody can explain, and a store that fills
+between collections wants a tighter rule for what is kept, in the flake.
+
+A collection never runs during a run of provable's. Between a path Nix makes (the
+derivations an evaluation writes, the outputs a check's realise builds, a path a deployment
+fetches) and the root provable gives it, nothing holds it but the store's lock
+(`<cache>/machine/store/`), which every run holds shared from before it evaluates until
+its run ends, and a collection holds alone. A collection waits for no run: one going on
+makes it not now, naming the runs, and the next look collects; so no run waits behind a
+collection that waits. A run that begins during a collection waits for it to end. Each
+collection is recorded (`<cache>/collections/`: why, what it covered, how many paths it
+deleted, the free space before and after) and the paths it deleted are logged, so a step
+that finds its outputs gone says whether a collection of provable's deleted them.
+
+Something else that collects the store deletes what no record of provable's says was let
+go, which is how outputs vanished with nothing to say why (time_to_explain.md, case 38).
+Such collectors are configured outside provable (Determinate's daemon collects of itself;
+NixOS's `nix.gc.automatic`; Nix's `min-free`), so they are observed: `provable status`
+reads the machine's files that say so and makes the machine `attention` until each is off.
+
 The rest is not built: `.provable/` grows without bound (records and logs, which are
-small), a scratch folder counts toward no size budget, and there is no `provable gc` or
-free-space floor. What provable does not own it does not remove: Nix copies a flake's
-source into the store when it changes, and those copies go when Nix collects garbage.
+small), a scratch folder counts toward no size budget, and there is no free-space floor
+(the space free is recorded at each collection). What provable does not own it does not
+remove; what nothing roots, a collection of provable's deletes with the rest.
 
 ## Direction: one evidence model, for faster feedback (not built except where said)
 
@@ -2983,8 +3011,12 @@ a recheck spending a fixed budget) asks for one at a time, and its records say s
    records any check does, so a periodic job whose effect is worth knowing (a garbage
    collection, with what `output.store` saw it do) is evidence like any other. The machine
    says only where the checkout is and how often to look (`provable.due`); its timer, a
-   systemd timer or a launchd interval, stays the clock. Not built: `on` for a commit, a
-   channel's move or an input's, which the trigger above would take.
+   systemd timer or a launchd interval, stays the clock. Built, for a release: the store's
+   garbage collection is a step of provable's own that each look takes after the checks,
+   due when a root was let go since the last one (Resources and cleanup), and recorded as
+   any step's result is. It is not yet a step record of a run's, or a step of the one
+   scheduler. Not built: `on` for a commit, a channel's move or an input's, which the
+   trigger above would take.
 
 **What is declared and what is observed.** Work whose result should be evidence is declared
 in the flake, as a check or a step with its trigger, and so is scheduled, keyed and recorded.

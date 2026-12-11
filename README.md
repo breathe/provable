@@ -31,6 +31,9 @@ Built today, on macOS and Linux:
   stands, as a document a program that shows it can rely on.
 - **Credentials by name** (`provable authority`): keys a machine's hardware holds.
 - **A shell that is the flake's** (`provable shell`, `shell-env`, `shell-hook`).
+- **The store's garbage collection** (`provable gc`): a step of provable's, due once a
+  root it held was let go and never run during a run, each collection recorded, and any
+  other collector on the machine named by `status`.
 
 Designed and not built: short-lived credentials from a broker with an audit, checks keyed
 per crate, and one task model for integration and production. [docs/design.md](docs/design.md)

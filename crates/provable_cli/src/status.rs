@@ -55,6 +55,44 @@ pub struct Machine {
     /// The channels this machine follows, and what each runs.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub following: Vec<Followed>,
+    /// The store's garbage collection: provable's newest, and whether one is due.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub collection: Option<Collection>,
+    /// What else on this machine collects the store, each a line naming the file to change:
+    /// a collection not provable's deletes what no record says was let go.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub outside_collectors: Vec<String>,
+}
+
+/// provable's garbage collection of the store, as its records say (`provable gc`).
+#[derive(Debug, Clone, Serialize)]
+pub struct Collection {
+    /// When the newest ended, how many paths it deleted, and whether it failed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub deleted: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    /// Why one is due (`first`, or roots let go since the newest), none when it is not.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub due: Option<String>,
+}
+
+impl Collection {
+    fn of(cache: &Path) -> Collection {
+        let last = crate::collect::last(cache);
+        Collection {
+            last: last.as_ref().map(|last| last.ended.clone()),
+            deleted: last.as_ref().map(|last| last.deleted),
+            error: last.and_then(|last| last.error),
+            due: match crate::collect::due(cache) {
+                crate::collect::Due::First => Some("none has run here".into()),
+                crate::collect::Due::Released { releases, since } => Some(format!("{releases} releases since {since}")),
+                crate::collect::Due::Not { .. } => None,
+            },
+        }
+    }
 }
 
 /// A channel this machine follows (`provable.follow.<name>`), as its follower last took it.
@@ -252,18 +290,42 @@ pub fn follow_folder() -> Option<PathBuf> {
 /// As [`status`], and with what the machine runs, read from `follow` (its followers'
 /// folder, [`follow_folder`]) and the deployments' folder beside it (`provable-deploy`).
 pub fn status_with(folders: &[PathBuf], cache: Option<&Path>, follow: Option<&Path>, now: i64) -> Status {
+    status_of(folders, cache, follow, SYSTEM_ROOT.get().map(PathBuf::as_path), now)
+}
+
+/// The machine's root folder, whose files say what else collects the store: set once by
+/// the `provable` command (`/`), and by nothing else, so a status made elsewhere (a test's)
+/// reads none of the machine it runs on.
+pub static SYSTEM_ROOT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+/// As [`status_with`], and with what else collects the store, read from the files under
+/// `root` (the machine's `/`) that say so ([`crate::collect::outside_collectors`]).
+pub fn status_of(
+    folders: &[PathBuf],
+    cache: Option<&Path>,
+    follow: Option<&Path>,
+    root: Option<&Path>,
+    now: i64,
+) -> Status {
     let mut machine = match cache {
         Some(cache) => Machine {
             held: crate::roots::notes_in(&cache.join("machine").join("held")),
             waiting: crate::roots::notes_in(&cache.join("machine").join("waiting")),
             following: vec![],
+            collection: Some(Collection::of(cache)),
+            outside_collectors: vec![],
         },
         None => Machine {
             held: vec![],
             waiting: vec![],
             following: vec![],
+            collection: None,
+            outside_collectors: vec![],
         },
     };
+    if let Some(root) = root {
+        machine.outside_collectors = crate::collect::outside_collectors(root);
+    }
     let mut repositories: Vec<Repository> = folders.iter().map(|folder| repository(folder, now)).collect();
     if let Some(follow) = follow {
         machine.following = following(follow, folders);
@@ -273,6 +335,18 @@ pub fn status_with(folders: &[PathBuf], cache: Option<&Path>, follow: Option<&Pa
         }
     }
     let mut reasons = vec![];
+    for outside in &machine.outside_collectors {
+        reasons.push(format!("machine: {outside}"));
+    }
+    if let Some(error) = machine.collection.as_ref().and_then(|c| c.error.as_ref()) {
+        reasons.push(format!("machine: the newest garbage collection failed: {error}"));
+    }
+    // Something else collecting, or provable's collection failing, wants a person; neither
+    // is a check's failure.
+    let machine_level = match reasons.is_empty() {
+        true => Level::Ok,
+        false => Level::Attention,
+    };
     for repository in &repositories {
         let name = Path::new(&repository.folder)
             .file_name()
@@ -302,7 +376,12 @@ pub fn status_with(folders: &[PathBuf], cache: Option<&Path>, follow: Option<&Pa
     Status {
         schema: SCHEMA,
         at: provable_steps::timestamp(std::time::UNIX_EPOCH + std::time::Duration::from_millis(now.max(0) as u64)),
-        level: repositories.iter().map(|r| r.level).max().unwrap_or(Level::Ok),
+        level: repositories
+            .iter()
+            .map(|r| r.level)
+            .max()
+            .unwrap_or(Level::Ok)
+            .max(machine_level),
         reasons,
         machine,
         repositories,
@@ -950,6 +1029,22 @@ pub fn said(status: &Status) -> Vec<String> {
     }
     for waiting in &status.machine.waiting {
         lines.push(format!("machine waited for by a quiet check: {waiting}"));
+    }
+    if let Some(collection) = &status.machine.collection {
+        let last = match (&collection.last, collection.deleted, &collection.error) {
+            (None, _, _) => "none yet".to_owned(),
+            (Some(at), _, Some(error)) => format!("{at}, failed: {error}"),
+            (Some(at), deleted, None) => format!("{at}, {} paths deleted", deleted.unwrap_or(0)),
+        };
+        let due = collection
+            .due
+            .as_deref()
+            .map(|why| format!("; due: {why}"))
+            .unwrap_or_default();
+        lines.push(format!("garbage collection: {last}{due}"));
+    }
+    for outside in &status.machine.outside_collectors {
+        lines.push(format!("attention: {outside}"));
     }
     lines
 }

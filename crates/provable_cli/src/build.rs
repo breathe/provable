@@ -76,6 +76,12 @@ pub struct BuildReport {
 }
 
 pub fn build(nix: &dyn Nix, options: &BuildOptions) -> Result<BuildReport, String> {
+    // The store, held shared from the evaluation until the lock's outputs are held, where
+    // they are: no collection runs meanwhile.
+    let _store = options
+        .roots
+        .as_deref()
+        .and_then(|cache| crate::check::held_store(cache, &format!("build in {}", options.flake.display())));
     let system = nix.system()?;
     let Builds {
         source,
