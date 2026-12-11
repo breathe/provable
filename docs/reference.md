@@ -113,6 +113,47 @@ it deleted and freed, and the free space where the store is before and after. Ex
 0 when it collected, 75 when runs held the store, 1 when Nix failed or the cache folder
 could not be used.
 
+### `provable root serve --config FILE --state DIR [--socket PATH]`, `provable root ask [--socket PATH] [--as WHO] -- COMMAND ...`, `provable root pending|declared|show ID|status ID|submit [--socket PATH]`, `provable root approve HOST ID|grant HOST SCOPE [--for SECONDS] [--holder WHO]|revoke HOST|pending HOST [--authority NAME] [--routes FILE]`
+
+Root on a machine, approved by its owner's presence (design: Root on a machine). On the
+machine, a service of the system's holds root (`nixosModules.root`, Nix helpers); on the
+owner's machine, a key its hardware holds that asks for them at each signature
+(`provable authority make-key --algorithm mldsa65 --presence`), whose public key the machine
+pins.
+
+- `serve`: the root service. Reads what the machine declares (`--config`, JSON:
+  `machine`, `approvedBy`, the `mldsa65 <base64>` keys whose signatures authorize root
+  there, `scopes`, each a name and its command patterns, and `grantLimit`, the longest a
+  grant lasts in seconds), keeps its records in `--state` (Files, `provable-root`), and
+  listens on `--socket` (`/run/provable/root.sock` by default): one JSON message to a line
+  from each connection, one answer back. A request runs, once, without a shell and with
+  nothing on its standard input, its output to its log, when a pinned key signed for it
+  after the newest revocation: an approval of that request, or a live grant that covers it
+  (its scope is declared, one of its patterns matches the command, word by word, `*` any
+  one word and a last `**` any number, and it names the asker or no one), lasting no more
+  than `grantLimit`. A request for another machine, one past its end or lasting more than
+  ten minutes, or one that already ran is refused; any other waits.
+- `ask`: asks the service here to run `COMMAND` as root, as `--as` (else `USER`): a request
+  with a new nonce, ending in ten minutes. It waits, saying how the owner approves it,
+  until it ran, was refused or ended; then prints the end of its output and where its log
+  is. Exit status: the command's, 1 when refused or it could not start, 2 when the service
+  could not be asked.
+- `pending`, `declared`, `show ID`, `status ID`: ask the service here for the requests that
+  wait, what the machine declares, one request, or what became of one (deciding it again,
+  and running it when it is authorized now). `submit`: one message on standard input,
+  passed to the service here, its answer printed as JSON: how the owner's machine reaches
+  it, over `ssh`.
+- From the owner's machine, each over `ssh HOST provable root submit`: `approve HOST ID`
+  reads the request and signs its approval, the prompt saying `run `COMMAND` as root on
+  MACHINE (asked by WHO)`, and the service runs it then; `grant HOST SCOPE` signs a grant of
+  that declared scope for `--for` seconds (a day by default, at most the machine's
+  `grantLimit`) to `--holder` (any asker without it), the prompt naming the scope's
+  patterns; `revoke HOST` signs a revocation, which voids every approval and grant signed
+  for that machine before it; `pending HOST` lists what waits there. The key is the
+  authority `--authority` (`root` by default) as the machine's routes have it (`--routes`,
+  else `PROVABLE_AUTHORITIES`): a hardware key of `mldsa65` made with `--presence`; any
+  other is refused before anything is signed.
+
 ### `provable recheck [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--budget SECONDS]`
 
 Tries passes again where nothing waits on them: what `check --then-recheck` and `admit
@@ -1282,6 +1323,8 @@ not starting with `.`:
 | `<cache>/collections/<started>-<pid>-<number>.json` | `gc`, `due` | One garbage collection of the store (`provable.collection.v1`), written create-only when it ends, numbered within its process (six digits) since two of one process may begin in one millisecond: `started`, `ended`, `seconds`, the `pid` and `command`, `why` (`first`: none had run here; `released`: roots were let go since the newest; `asked`: `provable gc`), how many releases it covered (`released`) and the newest one's time (`released_through`), the root folders it let go first (`expired`), how many paths it `deleted` and what Nix `said`, an `error` when Nix failed, and the bytes free where the store is before and after (`free_before`, `free_after`). Small, one for each collection. |
 | `<cache>/collections/collected.jsonl` | `gc`, `due` | Every store path a collection deleted, one JSON object to a line (`at`, when the collection began; `pid`; `path`), written before its record, under the file's lock. Its older half is cut when it passes 1 MiB. |
 | `<cache>/machine/store/` | `check`, `due`, `recheck`, `admit`, `take`, `build`, `shell-env`, `shell`, `run`, `deploy`, `gc` | The store's lock: `lock`, held shared by every run of provable's between what Nix makes for it and the root provable gives that, and alone by a collection, which takes it only when no run holds it; and `held/`, one small note per holder, removed when it lets go, which a collection that cannot run names. |
+| `/etc/provable/root.json` | `nixosModules.root` | What the machine declares of root (`provable root serve --config`): `machine`, `approvedBy`, `scopes`, `grantLimit`. |
+| `/var/lib/provable-root/` (`provable root serve --state`) | `root serve` | The root service's records, create-only, readable by root alone: `requests/<id>.json` (`provable.root_request.v1`: `id`, the nonce; `machine`; `command`, its words; `asked_by`; `issued` and `expires`, seconds since 1970), `approvals/<id>.json` (`provable.root_approval.v1`: the `request`, `issued`, and the key's `algorithm`, `public` and `signature` over the request's fields and `issued`), `grants/<issued>-<digest>.json` (`provable.root_grant.v1`: `machine`, `scope`, `holder`, `issued`, `expires`, and the key's), `revocations/<issued>.json` (`provable.root_revocation.v1`), `runs/<id>.json` (`provable.root_run.v1`: the `request`, what `authorized_by` it, `approval` or `grant <record>`, `started`, `ended`, `exit_code` or `error`, its `log` and the end of it, `tail`), and `logs/<id>.log`, the command's output. One request runs once: its run record is what says it ran. Small records, one set for each request; nothing removes them. |
 | `refs/provable/channel/<target>` in the flake's repository | `gate` | The target's channel: one commit for each move, holding `channel.json` (`provable.channel.v2`, or with `channelSource` `provable.channel.v3`, which has `source` too: `url`, `ref`, `nar_hash`, `code`, `outputs` and `packages`, each system's packages by name with their derivations; a channel last published as `provable.channel.v1`, where every offer was a check's outputs, is still read and moved on from), the generated `flake.nix`, and with `channelCosigner` `channel.sig` (`provable.cosignature.v1`: `algorithm`, `public`, `moves` and `signature`). Written with Git's own commands; the working tree and the branches are not touched. |
 | `refs/provable/wanted/<target>` in the flake's repository | `gate --wait` | The commit whose builds a gate is waiting on: a signed commit holding `wanted.json`, after the commit to build. The newest request replaces the one before (the ref is pushed forced, and is no history). |
 | `refs/provable/source/<target>` in the flake's repository | `gate` | With `channelSource`: the admitted commit the channel names, which the channel's flake fetches the source by. It moves with the channel, and is pushed to the channel's remote before the channel is. No branch. |
@@ -1649,6 +1692,24 @@ checkout and how often to look.
 It adds the program `provable-due-<name>` (`nix/due.nix`), which the machine's one follower
 runs last, without its lock: `provable.package` as `provable due --brief --flake <checkout>`,
 with `provable.routes` as `PROVABLE_AUTHORITIES`.
+
+### `nixosModules.root`
+
+A NixOS module (`nix/root.nix`): root on the machine through provable's root service
+(`provable root`, above), approved by its owner's presence. It writes what is declared to
+`/etc/provable/root.json`, runs the service as root (`provable-root`, a systemd service, its
+records in `/var/lib/provable-root`, mode 0700), and gives its socket,
+`/run/provable/root.sock`, to the group `provable-root`, of which `users` are members.
+
+| Option | Default | Meaning |
+|---|---|---|
+| `provable.root.enable` | `false` | Serve root here. |
+| `provable.root.package` | the flake's `provable` | The provable that serves. |
+| `provable.root.machine` | `networking.hostName` | This machine's name, as a request for it names it. |
+| `provable.root.approvedBy` | | The public keys (`mldsa65 <base64>`, from `provable authority make-key --algorithm mldsa65 --presence`) whose signatures authorize root here; any other kind is refused. |
+| `provable.root.scopes` | `{ }` | What a grant may cover, by name: command patterns, word by word (`*` any one word, a last `**` any number). Name no shell and no tool that runs what it is given. |
+| `provable.root.grantLimit` | `86400` | The longest a grant lasts here, in seconds: 1 to a day. |
+| `provable.root.users` | `[ ]` | Who may ask: members of the group that may reach the socket. Asking authorizes nothing. |
 
 ### `nixosModules.follow`
 

@@ -138,6 +138,10 @@ const USAGE: &str = "usage: provable check [--flake DIR] [--state DIR] [--cache 
        provable taken [--json] INPUT [DIR ...]
        provable status [--json] [--cache DIR] [DIR ...]
        provable gc [--cache DIR]
+       provable root serve --config FILE --state DIR [--socket PATH]
+       provable root ask [--socket PATH] [--as WHO] -- COMMAND ...
+       provable root pending|declared|show ID|status ID|submit [--socket PATH]
+       provable root approve HOST ID|grant HOST SCOPE [--for SECONDS] [--holder WHO]|revoke HOST|pending HOST [--authority NAME] [--routes FILE]
        provable admit [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--cache-budget SIZE] [--cache-slot-limit SIZE] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--wait SECONDS] [--hint HOST:PORT ...] [--jobs N] [--then-recheck] TARGET
        provable evidence [--flake DIR] [--state DIR] [--rev COMMIT] [--shared] [--lean FILE] [--json] TARGET
        provable sample [--flake DIR] [--state DIR] [--deployment NAME] [--run RUN] [--kind KIND] [--after N] [--lines N] [--wait SECONDS] CHECK
@@ -206,6 +210,8 @@ enum Request {
     Check(Options, Option<String>, bool, Option<PathBuf>),
     /// Run the checks that run of themselves and are due, then collect the store if due.
     Due(Options),
+    /// Root on a machine, approved by its owner's presence.
+    Root(RootAsked),
     /// Collect the store now, unless a run of provable's holds it.
     Gc {
         cache: PathBuf,
@@ -892,6 +898,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
             }
             return Ok(Request::Taken { input, folders, json });
         }
+        Some(c) if c == "root" => return parse_root(args.collect()).map(Request::Root),
         Some(c) if c == "gc" => {
             let wrong = |what: &str| format!("provable gc: {what}\n{USAGE}");
             let mut cache = None;
@@ -1566,6 +1573,319 @@ fn warn_if_stale(nix: &dyn Nix) {
 }
 
 /// What a build did, said; its exit status.
+/// Where the root service listens when nothing says.
+const ROOT_SOCKET: &str = "/run/provable/root.sock";
+
+/// `provable root …`.
+enum RootAsked {
+    /// The root service.
+    Serve {
+        config: PathBuf,
+        state: PathBuf,
+        socket: PathBuf,
+    },
+    /// Ask to run a command as root here, and wait for what it comes to.
+    Ask {
+        socket: PathBuf,
+        by: Option<String>,
+        command: Vec<String>,
+    },
+    /// Ask the service here one thing, and print its answer.
+    Here {
+        socket: PathBuf,
+        asked: provable_cli::root::Asked,
+    },
+    /// Pass one message on standard input to the service here (for `ssh HOST`).
+    Submit { socket: PathBuf },
+    /// From the owner's machine, to the service on `host`, over `ssh`.
+    Remote {
+        host: String,
+        what: RootRemote,
+        authority: String,
+        routes: Option<String>,
+    },
+}
+
+enum RootRemote {
+    Approve(String),
+    Grant {
+        scope: String,
+        holder: Option<String>,
+        seconds: u64,
+    },
+    Revoke,
+    Pending,
+}
+
+fn parse_root(args: Vec<String>) -> Result<RootAsked, String> {
+    use provable_cli::root::Asked;
+    let wrong = |what: &str| format!("provable root: {what}\n{USAGE}");
+    let mut words = vec![];
+    let (mut socket, mut config, mut state, mut by, mut holder, mut seconds) = (None, None, None, None, None, None);
+    let (mut authority, mut routes) = ("root".to_owned(), None);
+    let mut command = vec![];
+    let mut args = args.into_iter();
+    while let Some(arg) = args.next() {
+        let mut value = |what: &str| args.next().ok_or_else(|| wrong(&format!("{arg} needs {what}")));
+        match arg.as_str() {
+            "--" => {
+                command = args.by_ref().collect();
+                break;
+            }
+            "--socket" => socket = Some(PathBuf::from(value("a path")?)),
+            "--config" => config = Some(PathBuf::from(value("a file")?)),
+            "--state" => state = Some(PathBuf::from(value("a folder")?)),
+            "--as" => by = Some(value("a name")?),
+            "--holder" => holder = Some(value("a name")?),
+            "--for" => {
+                seconds = Some(
+                    value("seconds")?
+                        .parse::<u64>()
+                        .map_err(|e| wrong(&format!("--for: {e}")))?,
+                )
+            }
+            "--authority" => authority = value("a name")?,
+            "--routes" => routes = Some(value("a file")?),
+            "-h" | "--help" => return Err(USAGE.into()),
+            other if other.starts_with('-') => return Err(wrong(&format!("unexpected {other:?}"))),
+            _ => words.push(arg),
+        }
+    }
+    let socket = socket.unwrap_or_else(|| PathBuf::from(ROOT_SOCKET));
+    let words: Vec<&str> = words.iter().map(String::as_str).collect();
+    let remote = |host: &str, what: RootRemote| RootAsked::Remote {
+        host: host.to_owned(),
+        what,
+        authority: authority.clone(),
+        routes: routes.clone(),
+    };
+    Ok(match words[..] {
+        ["serve"] => RootAsked::Serve {
+            config: config.ok_or_else(|| wrong("serve needs --config FILE"))?,
+            state: state.ok_or_else(|| wrong("serve needs --state DIR"))?,
+            socket,
+        },
+        ["ask"] if !command.is_empty() => RootAsked::Ask { socket, by, command },
+        ["ask"] => return Err(wrong("ask needs -- COMMAND ...")),
+        ["submit"] => RootAsked::Submit { socket },
+        ["pending"] => RootAsked::Here {
+            socket,
+            asked: Asked::Pending,
+        },
+        ["declared"] => RootAsked::Here {
+            socket,
+            asked: Asked::Declared,
+        },
+        ["show", id] => RootAsked::Here {
+            socket,
+            asked: Asked::Show(id.to_owned()),
+        },
+        ["status", id] => RootAsked::Here {
+            socket,
+            asked: Asked::Status(id.to_owned()),
+        },
+        ["pending", host] => remote(host, RootRemote::Pending),
+        ["approve", host, id] => remote(host, RootRemote::Approve(id.to_owned())),
+        ["grant", host, scope] => remote(
+            host,
+            RootRemote::Grant {
+                scope: scope.to_owned(),
+                holder,
+                seconds: seconds.unwrap_or(86_400),
+            },
+        ),
+        ["revoke", host] => remote(host, RootRemote::Revoke),
+        _ => {
+            return Err(wrong(
+                "it needs serve, ask, submit, pending, declared, show, status, approve, grant or revoke",
+            ));
+        }
+    })
+}
+
+/// Pass `asked` to the root service on `host`: `ssh HOST provable root submit`, the message
+/// on its standard input.
+fn root_remote(host: &str, asked: &provable_cli::root::Asked) -> Result<provable_cli::root::Answer, String> {
+    let mut child = std::process::Command::new("ssh")
+        .args([host, "provable", "root", "submit"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("ssh {host}: {e}"))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        use std::io::Write as _;
+        writeln!(stdin, "{}", serde_json::to_string(asked).expect("JSON")).map_err(|e| format!("ssh {host}: {e}"))?;
+    }
+    let output = child.wait_with_output().map_err(|e| format!("ssh {host}: {e}"))?;
+    if !output.status.success() {
+        return Err(format!("ssh {host} provable root submit ended with {}", output.status));
+    }
+    serde_json::from_slice(&output.stdout).map_err(|e| format!("{host}'s root service answered: {e}"))
+}
+
+/// Say an answer of the root service's; and the exit code it means.
+fn say_root(answer: &provable_cli::root::Answer) -> u8 {
+    use provable_cli::root::Answer;
+    match answer {
+        Answer::Ran(ran) => {
+            for line in &ran.tail {
+                println!("  {line}");
+            }
+            match (ran.exit_code, &ran.error) {
+                (_, Some(error)) => {
+                    eprintln!("provable root: {} could not start: {error}", ran.request.said());
+                    1
+                }
+                (Some(code), None) => {
+                    println!(
+                        "provable root: `{}` ran as root ({}), exit code {code}; log {}",
+                        ran.request.said(),
+                        ran.authorized_by,
+                        ran.log
+                    );
+                    u8::try_from(code).unwrap_or(1)
+                }
+                (None, None) => {
+                    println!(
+                        "provable root: `{}` ended by a signal; log {}",
+                        ran.request.said(),
+                        ran.log
+                    );
+                    1
+                }
+            }
+        }
+        Answer::Refused(why) => {
+            eprintln!("provable root: refused: {why}");
+            1
+        }
+        other => {
+            println!("{}", serde_json::to_string_pretty(other).expect("JSON"));
+            0
+        }
+    }
+}
+
+fn run_root(asked: RootAsked) -> ExitCode {
+    use provable_cli::root::{Answer, Asked};
+    let failed = |why: String| {
+        eprintln!("provable root: {why}");
+        ExitCode::from(2)
+    };
+    match asked {
+        RootAsked::Serve { config, state, socket } => {
+            let config = match provable_cli::root::Config::read(&config) {
+                Ok(config) => config,
+                Err(why) => return failed(why),
+            };
+            if let Some(folder) = socket.parent()
+                && let Err(error) = std::fs::create_dir_all(folder)
+            {
+                return failed(format!("{}: {error}", folder.display()));
+            }
+            let service = std::sync::Arc::new(provable_cli::root::Service::new(config, state));
+            match provable_cli::root::serve(service, &socket) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(why) => failed(why),
+            }
+        }
+        RootAsked::Ask { socket, by, command } => {
+            let machine = match provable_cli::root::ask(&socket, &Asked::Declared) {
+                Ok(Answer::Declared(config)) => config.machine,
+                Ok(other) => return failed(format!("the service answered {other:?}")),
+                Err(why) => return failed(why),
+            };
+            let by = by
+                .or_else(|| std::env::var("USER").ok())
+                .unwrap_or_else(|| "someone".into());
+            let request = match provable_cli::root::Request::new(&machine, &command, &by) {
+                Ok(request) => request,
+                Err(why) => return failed(why),
+            };
+            let mut answer = provable_cli::root::ask(&socket, &Asked::Ask(request.clone()));
+            let mut said = false;
+            while let Ok(Answer::Waiting(id) | Answer::Running(id)) = &answer {
+                if !said {
+                    eprintln!(
+                        "provable root: waiting for approval of `{}` ({id}): from the owner's machine, \
+                         provable root approve {machine} {id}",
+                        request.said()
+                    );
+                    said = true;
+                }
+                std::thread::sleep(std::time::Duration::from_secs(2));
+                answer = provable_cli::root::ask(&socket, &Asked::Status(request.id.clone()));
+            }
+            match answer {
+                Ok(answer) => ExitCode::from(say_root(&answer)),
+                Err(why) => failed(why),
+            }
+        }
+        RootAsked::Here { socket, asked } => match provable_cli::root::ask(&socket, &asked) {
+            Ok(answer) => ExitCode::from(say_root(&answer)),
+            Err(why) => failed(why),
+        },
+        RootAsked::Submit { socket } => {
+            let mut line = String::new();
+            if let Err(error) = std::io::stdin().read_line(&mut line) {
+                return failed(format!("the message on standard input: {error}"));
+            }
+            let asked: Asked = match serde_json::from_str(&line) {
+                Ok(asked) => asked,
+                Err(error) => return failed(format!("the message on standard input: {error}")),
+            };
+            match provable_cli::root::ask(&socket, &asked) {
+                Ok(answer) => {
+                    println!("{}", serde_json::to_string(&answer).expect("JSON"));
+                    ExitCode::SUCCESS
+                }
+                Err(why) => failed(why),
+            }
+        }
+        RootAsked::Remote {
+            host,
+            what,
+            authority,
+            routes,
+        } => {
+            let signed = (|| -> Result<Asked, String> {
+                Ok(match what {
+                    RootRemote::Pending => Asked::Pending,
+                    RootRemote::Approve(id) => match root_remote(&host, &Asked::Show(id))? {
+                        Answer::Request(request) => {
+                            Asked::Approve(provable_cli::root::approval(&request, &authority, routes.as_deref())?)
+                        }
+                        other => return Err(format!("{host} answered {other:?}")),
+                    },
+                    RootRemote::Grant { scope, holder, seconds } => match root_remote(&host, &Asked::Declared)? {
+                        Answer::Declared(declared) => Asked::Grant(provable_cli::root::grant(
+                            &declared,
+                            &scope,
+                            holder.as_deref(),
+                            seconds,
+                            &authority,
+                            routes.as_deref(),
+                        )?),
+                        other => return Err(format!("{host} answered {other:?}")),
+                    },
+                    RootRemote::Revoke => match root_remote(&host, &Asked::Declared)? {
+                        Answer::Declared(declared) => Asked::Revoke(provable_cli::root::revocation(
+                            &declared.machine,
+                            &authority,
+                            routes.as_deref(),
+                        )?),
+                        other => return Err(format!("{host} answered {other:?}")),
+                    },
+                })
+            })();
+            match signed.and_then(|asked| root_remote(&host, &asked)) {
+                Ok(answer) => ExitCode::from(say_root(&answer)),
+                Err(why) => failed(why),
+            }
+        }
+    }
+}
+
 /// Say what a look at the store came to (`provable gc`, and `provable due` after its
 /// checks), as `command`; and its exit code: 0 when it collected or nothing was due,
 /// [`NOT_NOW`] when runs held the store, 1 when it failed.
@@ -2632,6 +2952,7 @@ fn main() -> ExitCode {
                 }
             }
         }
+        Request::Root(asked) => run_root(asked),
         Request::Gc { cache } => {
             ExitCode::from(say_collection(provable_cli::collect::look(&NixCli, &cache, true), "gc"))
         }

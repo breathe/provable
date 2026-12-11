@@ -31,6 +31,9 @@ Built today, on macOS and Linux:
   stands, as a document a program that shows it can rely on.
 - **Credentials by name** (`provable authority`): keys a machine's hardware holds.
 - **A shell that is the flake's** (`provable shell`, `shell-env`, `shell-hook`).
+- **Root on a machine, approved in person** (`provable root`): a command runs as root
+  only once its owner approved it by name, or a declared scope of commands for a while,
+  with a key that asks for their touch; each request and run recorded.
 - **The store's garbage collection** (`provable gc`): a step of provable's, due once a
   root it held was let go and never run during a run, each collection recorded, and any
   other collector on the machine named by `status`.

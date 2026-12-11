@@ -11862,6 +11862,115 @@ fn real_nix_the_switch_command_takes_only_a_built_system() {
     assert!(!fake.join("switch-to-configuration.ran").exists());
 }
 
+/// Real Nix: the NixOS module for root declares what the root service reads
+/// (`/etc/provable/root.json`: the machine, its pinned keys, its scopes and its grants'
+/// limit), the service that serves it as root on a socket only the group of those who may
+/// ask can reach, and that group. A key that is no ML-DSA-65 key, or a grant limit past a
+/// day, is refused; a machine that does not enable it declares nothing. NixOS's own options
+/// are stood in for.
+#[test]
+fn real_nix_the_root_module_declares_the_service_and_what_it_reads() {
+    let nixpkgs = std::env::var("PROVABLE_TEST_NIXPKGS")
+        .expect("PROVABLE_TEST_NIXPKGS names a nixpkgs source; the development shell sets it");
+    let helpers = Path::new(&std::env::var("CARGO_MANIFEST_DIR").unwrap())
+        .join("../../nix")
+        .canonicalize()
+        .unwrap();
+    let system = NixCli.system().unwrap();
+    let evaluated = |root: &str| -> Result<serde_json::Value, String> {
+        let expression = format!(
+            r#"let
+  pkgs = import {nixpkgs} {{ system = {system:?}; }};
+  lib = pkgs.lib;
+  any = lib.mkOption {{ type = lib.types.attrsOf lib.types.anything; default = {{ }}; }};
+  nixos = {{
+    options.networking.hostName = lib.mkOption {{ type = lib.types.str; default = "box"; }};
+    options.environment.etc = any;
+    options.users.groups = any;
+    options.systemd.services = any;
+  }};
+  config = (lib.evalModules {{
+    specialArgs = {{ inherit pkgs; }};
+    modules = [ nixos {helpers}/root.nix {{
+      provable.root = {root};
+      provable.root.package = pkgs.writeShellScriptBin "provable" "";
+    }} ];
+  }}).config;
+in {{
+  declared = config.environment.etc."provable/root.json".text or null;
+  groups = config.users.groups;
+  service = config.systemd.services.provable-root or null;
+}}"#,
+            helpers = helpers.display()
+        );
+        let output = std::process::Command::new("nix")
+            .args([
+                "--extra-experimental-features",
+                "nix-command flakes",
+                "eval",
+                "--impure",
+                "--json",
+                "--expr",
+                &expression,
+            ])
+            .output()
+            .unwrap();
+        match output.status.success() {
+            true => Ok(serde_json::from_slice(&output.stdout).unwrap()),
+            false => Err(String::from_utf8_lossy(&output.stderr).into_owned()),
+        }
+    };
+    let declared = evaluated(
+        r#"{ enable = true; approvedBy = [ "mldsa65 QUJD" ]; users = [ "me" ];
+             scopes.services = [ "/run/current-system/sw/bin/systemctl restart *" ]; grantLimit = 3600; }"#,
+    )
+    .unwrap();
+    let read: crate::root::Config = serde_json::from_str(declared["declared"].as_str().unwrap()).unwrap();
+    assert_eq!(
+        read,
+        crate::root::Config {
+            machine: "box".into(),
+            approved_by: vec!["mldsa65 QUJD".into()],
+            scopes: [(
+                "services".to_owned(),
+                vec!["/run/current-system/sw/bin/systemctl restart *".to_owned()]
+            )]
+            .into(),
+            grant_limit: 3600,
+        }
+    );
+    assert_eq!(
+        declared["groups"]["provable-root"]["members"],
+        serde_json::json!(["me"])
+    );
+    let service = &declared["service"]["serviceConfig"];
+    assert!(
+        service["ExecStart"]
+            .as_str()
+            .unwrap()
+            .ends_with("/bin/provable root serve --config /etc/provable/root.json --state /var/lib/provable-root --socket /run/provable/root.sock"),
+        "{service}"
+    );
+    assert_eq!(
+        (&service["StateDirectoryMode"], &service["RuntimeDirectory"]),
+        (&serde_json::json!("0700"), &serde_json::json!("provable"))
+    );
+    assert!(
+        service["ExecStartPost"]
+            .as_str()
+            .unwrap()
+            .contains("chgrp provable-root /run/provable/root.sock")
+    );
+    // Refused: a key of another kind, a grant longer than a day.
+    let refused = evaluated(r#"{ enable = true; approvedBy = [ "ssh-ed25519 AAAA" ]; }"#).unwrap_err();
+    assert!(refused.contains("approvedBy"), "{refused}");
+    let refused = evaluated(r#"{ enable = true; approvedBy = [ "mldsa65 QUJD" ]; grantLimit = 86401; }"#).unwrap_err();
+    assert!(refused.contains("grantLimit"), "{refused}");
+    // Not enabled: nothing.
+    let none = evaluated("{ }").unwrap();
+    assert_eq!((none["declared"].is_null(), none["service"].is_null()), (true, true));
+}
+
 /// Real Nix: the home-manager module gives each followed channel a program in the profile
 /// and a launchd agent that watches the repository's channel folder and runs that program
 /// through the profile. Home-manager's own options are stood in for.
@@ -14040,6 +14149,188 @@ fn the_hints_waiting_on_a_handed_over_socket_are_taken_at_once() {
     // It still listens: the next hint waits for the next start.
     assert!(send(std::slice::from_ref(&address))[0].1.is_ok());
     assert_eq!(drain(&listener), 1);
+}
+
+/// Root on a machine: a request runs only once a key the machine pins, one that asks for
+/// its holder, signed for it: an approval of that request, whose prompt names the command,
+/// or a live grant of a declared scope that covers the command and its asker, for at most
+/// the machine's limit. A revocation voids what was signed before it. A request for another
+/// machine, one that ended or lasts too long, or one that already ran is refused; anything
+/// else waits. Real signatures, real commands, run once each and recorded; and the service
+/// answers over its socket.
+#[test]
+fn root_runs_only_what_a_pinned_key_approved_or_granted_by_name() {
+    use crate::root::{Answer, Asked, Config, Decision, Request, Service, decide, matches};
+    let keys = tempfile::tempdir().unwrap();
+    let helper = post_quantum_helper(keys.path());
+    let made = provable_trust::hardware::Helper {
+        program: helper.clone(),
+    };
+    // A person's key, its handle and routes: the owner's asks for them; another does not.
+    let person = |name: &str, presence: bool| {
+        let (handle, public) = match presence {
+            true => made.make_key_asking("mldsa65").unwrap(),
+            false => made.make_key_of("mldsa65").unwrap(),
+        };
+        let kept = keys.path().join(format!("{name}.handle"));
+        fs::write(&kept, handle).unwrap();
+        fs::set_permissions(&kept, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
+        let routes = keys.path().join(format!("{name}.json"));
+        fs::write(
+            &routes,
+            serde_json::json!({
+                "schema": "provable.routes.v1",
+                "helper": helper,
+                "authorities": { "root": { "domain": "home", "form": "hardware", "source": kept } },
+            })
+            .to_string(),
+        )
+        .unwrap();
+        (routes.display().to_string(), public)
+    };
+    let (owner, owner_public) = person("owner", true);
+    let (stranger, stranger_public) = person("stranger", true);
+    let (careless, careless_public) = person("careless", false);
+    // The command run as root: a script of the test's own, which says its words (a NixOS
+    // machine has no `/bin/echo`), written `/bin/echo` below for reading.
+    let say = keys.path().join("say");
+    fs::write(&say, "#!/bin/sh\necho \"$@\"\n").unwrap();
+    fs::set_permissions(&say, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    let say = say.display().to_string();
+    let config = Config {
+        machine: "m1".into(),
+        approved_by: vec![owner_public, careless_public],
+        scopes: [("services".to_owned(), vec![format!("{say} restart *")])].into(),
+        grant_limit: 86_400,
+    };
+    let state = tempfile::tempdir().unwrap();
+    let service = Service::new(config.clone(), state.path().into());
+    let words = |command: &str| {
+        command
+            .replace("/bin/echo", &say)
+            .split(' ')
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    let asked = |command: &str, by: &str| Request::new("m1", &words(command), by).unwrap();
+    let ran = |answer: Answer| match answer {
+        Answer::Ran(ran) => *ran,
+        other => panic!("not run: {other:?}"),
+    };
+
+    // Asked: it waits, and is pending.
+    let restart = asked("/bin/echo restart web", "agent-1");
+    assert_eq!(
+        service.answer(Asked::Ask(restart.clone())),
+        Answer::Waiting(restart.id.clone())
+    );
+    assert_eq!(service.answer(Asked::Pending), Answer::Pending(vec![restart.clone()]));
+    // Approved by a key the machine does not pin: refused, and still waiting.
+    let theirs = crate::root::approval(&restart, "root", Some(&stranger)).unwrap();
+    assert!(matches!(service.answer(Asked::Approve(theirs)), Answer::Refused(why) if why.contains("pins")));
+    assert!(!stranger_public.is_empty());
+    // A pinned key that does not ask for its holder signs nothing for root.
+    let refused = crate::root::approval(&restart, "root", Some(&careless)).unwrap_err();
+    assert!(refused.contains("does not ask for its holder's presence"), "{refused}");
+    // Approved by the owner, whose prompt named the command: it runs, once, recorded.
+    let approved = crate::root::approval(&restart, "root", Some(&owner)).unwrap();
+    let said = fs::read_to_string(keys.path().join("said")).unwrap();
+    assert!(
+        said.lines()
+            .any(|line| line == format!("run `{say} restart web` as root on m1 (asked by agent-1)")),
+        "{said}"
+    );
+    let first = ran(service.answer(Asked::Approve(approved.clone())));
+    assert_eq!(
+        (first.exit_code, first.tail.clone(), first.authorized_by.as_str()),
+        (Some(0), vec!["restart web".to_owned()], "approval")
+    );
+    // Asked again, or its approval sent again: what it came to, not a second run.
+    assert_eq!(ran(service.answer(Asked::Status(restart.id.clone()))), first);
+    assert_eq!(ran(service.answer(Asked::Ask(restart.clone()))), first);
+    assert_eq!(ran(service.answer(Asked::Approve(approved))), first);
+    assert_eq!(service.answer(Asked::Pending), Answer::Pending(vec![]));
+
+    // A grant of the services scope to agent-1 for an hour: its requests in scope run
+    // without a prompt each; another asker's, or a command outside the scope, wait.
+    let declared = match service.answer(Asked::Declared) {
+        Answer::Declared(declared) => declared,
+        other => panic!("{other:?}"),
+    };
+    let granted = crate::root::grant(&declared, "services", Some("agent-1"), 3600, "root", Some(&owner)).unwrap();
+    assert!(matches!(service.answer(Asked::Grant(granted)), Answer::Granted(_)));
+    let said = fs::read_to_string(keys.path().join("said")).unwrap();
+    assert!(
+        said.lines()
+            .any(|line| line == format!("let agent-1 run as root on m1 for 1 hours: {say} restart *")),
+        "{said}"
+    );
+    let db = ran(service.answer(Asked::Ask(asked("/bin/echo restart db", "agent-1"))));
+    assert!(db.authorized_by.starts_with("grant grants/"), "{db:?}");
+    let other = asked("/bin/echo restart db", "agent-2");
+    assert_eq!(
+        service.answer(Asked::Ask(other.clone())),
+        Answer::Waiting(other.id.clone())
+    );
+    let outside = asked("/bin/echo remove db", "agent-1");
+    assert_eq!(
+        service.answer(Asked::Ask(outside.clone())),
+        Answer::Waiting(outside.id.clone())
+    );
+    // A grant longer than the machine's limit, or of a scope it does not declare, is not made.
+    assert!(crate::root::grant(&declared, "services", None, 86_401, "root", Some(&owner)).is_err());
+    assert!(crate::root::grant(&declared, "anything", None, 60, "root", Some(&owner)).is_err());
+
+    // Revoked: what was signed before authorizes nothing.
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    let revoked = crate::root::revocation("m1", "root", Some(&owner)).unwrap();
+    assert!(matches!(service.answer(Asked::Revoke(revoked)), Answer::Revoked(_)));
+    let after = asked("/bin/echo restart cache", "agent-1");
+    assert_eq!(
+        service.answer(Asked::Ask(after.clone())),
+        Answer::Waiting(after.id.clone())
+    );
+
+    // Refused outright: another machine's, one that ended, one that lasts too long.
+    let elsewhere = Request::new("m2", &words("/bin/echo hi"), "agent-1").unwrap();
+    assert!(matches!(service.answer(Asked::Ask(elsewhere)), Answer::Refused(why) if why.contains("not m1")));
+    let mut ended = asked("/bin/echo hi", "agent-1");
+    ended.issued -= 1000;
+    ended.expires -= 1000;
+    assert!(
+        matches!(decide(&config, state.path(), &ended, ended.expires + 1), Decision::Refused(why) if why.contains("ended"))
+    );
+    let mut long = asked("/bin/echo hi", "agent-1");
+    long.expires += 1;
+    assert!(
+        matches!(decide(&config, state.path(), &long, long.issued), Decision::Refused(why) if why.contains("at most"))
+    );
+
+    // The patterns: `*` one word, a last `**` any number, every other word itself.
+    let command = words("systemctl restart web");
+    assert!(matches("systemctl restart *", &command) && matches("systemctl **", &command));
+    assert!(!matches("systemctl *", &command) && !matches("systemctl stop *", &command));
+    assert!(matches("systemctl restart web **", &command));
+
+    // Over its socket: one message, one answer. A socket's path is short (about a hundred
+    // bytes), and a check's folders are deep, so it is named from the state folder: this test
+    // runs in a process of its own.
+    std::env::set_current_dir(state.path()).unwrap();
+    let socket = PathBuf::from("root.sock");
+    let serving = std::sync::Arc::new(Service::new(config.clone(), state.path().into()));
+    {
+        let socket = socket.clone();
+        std::thread::spawn(move || crate::root::serve(serving, &socket));
+    }
+    let mut answered = None;
+    for _ in 0..100 {
+        if let Ok(answer) = crate::root::ask(&socket, &Asked::Declared) {
+            answered = Some(answer);
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert_eq!(answered, Some(Answer::Declared(config)));
 }
 
 /// Real commands and real signatures: a deploy command that will not act on its own exits 77

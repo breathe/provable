@@ -27,6 +27,7 @@ pub mod objects;
 pub mod observe;
 pub mod recheck;
 pub mod red;
+pub mod root;
 pub mod roots;
 pub mod run;
 pub mod sample;

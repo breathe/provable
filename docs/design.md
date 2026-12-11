@@ -2129,7 +2129,7 @@ general "may deploy".
 | Build key (a Nix signing key) | each machine that builds | "this machine built this path from this derivation" | sign a path of its choosing; it is installed only where a gate then admits it or a machine substitutes outside provable |
 | Pass key (an ML-DSA-65 key the hardware holds) | each machine whose checks a gate elsewhere relies on | "this machine saw this check pass under this key" | have a gate that pins it admit a commit whose checks did not pass; the builds it offers are still only ones a build key signed |
 | Approval key (an ML-DSA-65 key the hardware holds) | each person who may approve what a deployment holds | "act on exactly this", or "act on what is within these bounds, once confirmed", for a day or a week at most | have a deployment that pins it act on anything its command would do; nothing the command would not do, and nothing on a deployment that does not pin it. Made to ask for its holder's presence (`--presence`), it signs nothing without them: a process in their account cannot approve alone |
-| Root approval key (the same kind, asking for presence; not built) | each person who may act as root on a machine | "run exactly this command as root on this machine, once, before then" | nothing without its holder's touch; with it, that one command on a machine that pins it |
+| Root approval key (the same kind, made to ask for presence) | each person who may act as root on a machine | "run exactly this command as root on this machine, once, before then", or "let this asker run what this declared scope names, until then" | nothing without its holder's touch; with it, that one command, or that scope for at most the machine's limit, on a machine that pins it |
 | Channel key (an SSH key) | the machine that gates a target | "this target's gate admitted this commit, offering these paths" | move the channel to a record of its choosing, naming only paths a trusted build key signed; where consumers take the commit's own outputs from the channel (`channelSource`), also any source for them, whose modules they then evaluate and whose packages they build |
 | Qualified key (an SSH key) | a deployment | "this deployment proved this path of that admitted commit" | declare an admitted commit proven for those who follow that deployment |
 | Write access to the channel's Git remote | whoever may push there | carry the channel's commits and the source a record names | withhold a move or a source (a source is pinned by a hash in the signed record, so another cannot be put in its place), or offer an older signed commit to a machine that has not followed the channel before; a follower goes only forward from what it last followed, and follows nothing unsigned where `signedBy` is set |
@@ -2152,7 +2152,7 @@ nothing reaches a cache as whoever happens to run provable. Not built: an author
 is minted for a short time rather than kept in a file, the broker, and the audit's events;
 a use is a line on the step's record, not yet an event of its own.
 
-### Root on a machine, approved by its owner's presence (designed, not built)
+### Root on a machine, approved by its owner's presence (built in part)
 
 A machine that lets its owner's account act as root without asking (`NOPASSWD: ALL`)
 gives root to every process that account runs, an agent's among them. The aim: nothing
@@ -2182,10 +2182,19 @@ followed channel offers.
   agent on the machine, whose request waits: it is put where the owner's machine sees it
   (the status a menu bar shows), and the owner approves it there or it lapses. Nothing
   waits in a process.
+- **A grant for a while.** One touch may cover many requests: a grant of a scope the
+  machine declares (its command patterns, reviewed where the machine's configuration is),
+  to one asker or any, for no longer than the machine allows (a day at most). Each request
+  it covers runs without a prompt and is recorded with the grant that authorized it. A
+  scope is named, never "any command", since some commands are root by another name (a
+  shell, `nix`, anything that runs what it is given); a machine that wants that declares it
+  as a scope of its own, with a short limit.
 - **Order.** The key that asks (built); the request, its signature and the service with
-  its records, for a request made on the machine and approved from the owner's; the
-  NixOS option; then requests that wait for approval, carried to the owner's machine. Only
-  then does a machine drop `NOPASSWD: ALL`, keeping `provable-switch`. Until then a
+  its records, approvals, grants and revocations (built: `provable root`); the NixOS option
+  (built: `nixosModules.root`); requests that wait, listed from the owner's machine (built:
+  `provable root pending HOST`). Not built: a waiting request said where the owner looks
+  (the menu bar's status), so an agent's ask reaches them without a command. Only then
+  does a machine drop `NOPASSWD: ALL`, keeping `provable-switch`. Until then a
   machine's own configuration may take approval through sudo's PAM stack (a forwarded
   agent whose key asks for Touch ID), which asks for presence but cannot say for what.
 

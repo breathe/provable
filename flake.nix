@@ -105,6 +105,15 @@
           provable.package = lib.mkDefault self.packages.${pkgs.stdenv.hostPlatform.system}.provable;
         };
 
+      # Root on a NixOS machine through provable's root service, approved by its owner's
+      # presence: see nix/root.nix.
+      nixosModules.root =
+        { lib, pkgs, ... }:
+        {
+          imports = [ ./nix/root.nix ];
+          provable.root.package = lib.mkDefault self.packages.${pkgs.stdenv.hostPlatform.system}.provable;
+        };
+
       # The workspace formatted, linted and compiled, then each test binary run alone, in the
       # development shell: `fmt`, `clippy`, `compile`, and one `tests.<binary>` for each
       # binary `compile` made, each with its own time and result.
