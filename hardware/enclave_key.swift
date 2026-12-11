@@ -3,13 +3,14 @@
 // routes file); another platform's program takes the same words.
 //
 // A package of provable's flake (`enclave-key`), built by Nix's Swift against the system's
-// CryptoKit. `key_test` builds it with the machine's own compiler and checks it against
-// ssh-keygen.
+// CryptoKit, and a build entry of provable's own target, so every admitted commit compiles it.
 //
 //   enclave-key make-key            -> {"handle": "<base64>", "public": "ecdsa-sha2-nistp256 <base64>"}
 //   enclave-key make-key mldsa65    -> {"handle": "mldsa65:<base64>", "public": "mldsa65 <base64>"}
+//   enclave-key make-key mldsa65 presence
+//                                   -> {"handle": "mldsa65-presence:<base64>", "public": "mldsa65 <base64>"}
 //   enclave-key public HANDLE_FILE                              -> the key's SSH public key line
-//   enclave-key sign HANDLE_FILE    stdin: the bytes to sign    -> the signature, r||s, 64 bytes
+//   enclave-key sign HANDLE_FILE [REASON]  stdin: the bytes     -> the signature, r||s, 64 bytes
 //   enclave-key seal                stdin: the secret           -> the sealed box
 //   enclave-key open SEALED_FILE                                -> the secret
 //
@@ -19,13 +20,18 @@
 // secure against a quantum computer), which the enclave holds from macOS 26: its public key
 // is the raw key, its handle says its kind, and `sign` gives the ML-DSA signature of the
 // bytes themselves, with no context, 3309 bytes. Nothing is kept anywhere but in the files the caller
-// names; no Keychain, no prompt, so a background process can use it.
+// names; no Keychain, no prompt, so a background process can use it. But a key made as
+// `mldsa65 presence`: the enclave signs with it only once its holder touches the sensor, at each
+// signature, and the prompt says REASON (what the signature approves), so no process in the
+// holder's account can sign with it alone. Its handle says so; its public key does not.
 //
 // A sealed box holds its own enclave key: "NCSB1", then three length-prefixed parts (the
 // enclave key's handle, a one-time public key, AES-GCM's nonce, ciphertext and tag). The
 // AES key comes from the agreement of the two keys, which only the enclave can repeat.
 import CryptoKit
 import Foundation
+import LocalAuthentication
+import Security
 
 struct Failure: Error, CustomStringConvertible { let description: String }
 
@@ -77,25 +83,42 @@ func signingKey(_ path: String) throws -> SecureEnclave.P256.Signing.PrivateKey 
     return try SecureEnclave.P256.Signing.PrivateKey(dataRepresentation: handle)
 }
 
-/// The ML-DSA-65 key a handle file names, when the handle says it is one.
+/// The ML-DSA-65 key a handle file names, when the handle says it is one. One that asks for
+/// its holder's presence asks with `reason` as the prompt's words.
 @available(macOS 26.0, *)
-func postQuantumKey(_ path: String) throws -> SecureEnclave.MLDSA65.PrivateKey? {
+func postQuantumKey(_ path: String, reason: String? = nil) throws -> SecureEnclave.MLDSA65.PrivateKey? {
     let text = String(decoding: try file(path), as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-    guard text.hasPrefix("mldsa65:") else { return nil }
-    guard let handle = Data(base64Encoded: String(text.dropFirst("mldsa65:".count))) else {
-        throw Failure(description: "\(path): not a handle")
+    for prefix in ["mldsa65:", "mldsa65-presence:"] where text.hasPrefix(prefix) {
+        guard let handle = Data(base64Encoded: String(text.dropFirst(prefix.count))) else {
+            throw Failure(description: "\(path): not a handle")
+        }
+        let context = LAContext()
+        context.localizedReason = reason ?? "provable: sign with this machine's key"
+        return try SecureEnclave.MLDSA65.PrivateKey(dataRepresentation: handle, authenticationContext: context)
     }
-    return try SecureEnclave.MLDSA65.PrivateKey(dataRepresentation: handle)
+    return nil
 }
 
 func run(_ args: [String]) throws {
     guard SecureEnclave.isAvailable else { throw Failure(description: "this machine has no Secure Enclave") }
     switch args.first {
-    case "make-key" where args.count == 2 && args[1] == "mldsa65":
+    case "make-key" where (args.count == 2 || (args.count == 3 && args[2] == "presence")) && args[1] == "mldsa65":
         guard #available(macOS 26.0, *) else { throw Failure(description: "an ML-DSA key needs macOS 26 or later") }
-        let key = try SecureEnclave.MLDSA65.PrivateKey()
+        // `presence`: the enclave signs with it only once its holder has touched the sensor,
+        // at each signature; a finger enrolled later does too.
+        let presence = args.count == 3
+        let key: SecureEnclave.MLDSA65.PrivateKey
+        if presence {
+            var error: Unmanaged<CFError>?
+            guard let access = SecAccessControlCreateWithFlags(
+                nil, kSecAttrAccessibleWhenUnlockedThisDeviceOnly, [.privateKeyUsage, .biometryAny], &error)
+            else { throw Failure(description: "no access control: \(String(describing: error?.takeRetainedValue()))") }
+            key = try SecureEnclave.MLDSA65.PrivateKey(accessControl: access)
+        } else {
+            key = try SecureEnclave.MLDSA65.PrivateKey()
+        }
         let json = [
-            "handle": "mldsa65:" + key.dataRepresentation.base64EncodedString(),
+            "handle": (presence ? "mldsa65-presence:" : "mldsa65:") + key.dataRepresentation.base64EncodedString(),
             "public": "mldsa65 " + key.publicKey.rawRepresentation.base64EncodedString(),
         ]
         output(try JSONSerialization.data(withJSONObject: json, options: [.sortedKeys]) + Data("\n".utf8))
@@ -103,8 +126,8 @@ func run(_ args: [String]) throws {
         let key = try SecureEnclave.P256.Signing.PrivateKey()
         let json = ["handle": key.dataRepresentation.base64EncodedString(), "public": sshPublic(key.publicKey)]
         output(try JSONSerialization.data(withJSONObject: json, options: [.sortedKeys]) + Data("\n".utf8))
-    case "sign" where args.count == 2:
-        if #available(macOS 26.0, *), let key = try postQuantumKey(args[1]) {
+    case "sign" where args.count == 2 || args.count == 3:
+        if #available(macOS 26.0, *), let key = try postQuantumKey(args[1], reason: args.count == 3 ? args[2] : nil) {
             output(try key.signature(for: input()))
         } else {
             output(try signingKey(args[1]).signature(for: input()).rawRepresentation)
@@ -130,7 +153,7 @@ func run(_ args: [String]) throws {
         let shared = try key.sharedSecretFromKeyAgreement(with: try P256.KeyAgreement.PublicKey(x963Representation: p[1]))
         output(try AES.GCM.open(try AES.GCM.SealedBox(combined: p[2]), using: wrapKey(shared, p[1])))
     default:
-        throw Failure(description: "usage: enclave-key make-key [mldsa65] | public HANDLE_FILE | sign HANDLE_FILE | seal | open SEALED_FILE")
+        throw Failure(description: "usage: enclave-key make-key [mldsa65 [presence]] | public HANDLE_FILE | sign HANDLE_FILE [REASON] | seal | open SEALED_FILE")
     }
 }
 

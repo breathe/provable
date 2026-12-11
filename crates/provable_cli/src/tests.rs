@@ -8276,7 +8276,9 @@ fn a_channel_moves_to_a_post_quantum_key_a_step_at_a_time() {
 
 /// A stand-in for a machine's hardware that holds ML-DSA-65 keys, as the Mac's helper does
 /// from the Secure Enclave: OpenSSL makes the key and signs, and the "handle" is the key
-/// itself. The words, the public key line and the signature are the real helper's.
+/// itself. The words, the public key line and the signature are the real helper's. A key
+/// made with `presence` has the real helper's handle for one that asks for its holder, and
+/// what a signature with it would say to them is written to `said` beside the helper.
 fn post_quantum_helper(dir: &Path) -> PathBuf {
     let helper = dir.join("pq-helper");
     fs::write(
@@ -8284,17 +8286,21 @@ fn post_quantum_helper(dir: &Path) -> PathBuf {
         r#"#!/bin/sh
 set -eu
 public() { openssl pkey -pubout -outform DER | tail -c 1952 | base64 | tr -d '\n'; }
+key() { sed 's/^mldsa65-presence://; s/^mldsa65://' "$1" | base64 -d; }
 case "$1" in
   make-key)
     [ "${2:-}" = mldsa65 ] || exit 2
+    prefix=mldsa65
+    [ "${3:-}" = presence ] && prefix=mldsa65-presence
     pem=$(openssl genpkey -algorithm ML-DSA-65)
-    printf '{"handle":"mldsa65:%s","public":"mldsa65 %s"}\n' \
+    printf '{"handle":"%s:%s","public":"mldsa65 %s"}\n' "$prefix" \
       "$(printf '%s\n' "$pem" | base64 | tr -d '\n')" "$(printf '%s\n' "$pem" | public)"
     ;;
-  public) printf 'mldsa65 %s\n' "$(sed 's/^mldsa65://' "$2" | base64 -d | public)" ;;
+  public) printf 'mldsa65 %s\n' "$(key "$2" | public)" ;;
   sign)
     work=$(mktemp -d)
-    sed 's/^mldsa65://' "$2" | base64 -d > "$work/key"
+    key "$2" > "$work/key"
+    if grep -q '^mldsa65-presence:' "$2"; then printf '%s\n' "${3:-}" >> "$(dirname "$0")/said"; fi
     cat > "$work/message"
     openssl pkeyutl -sign -inkey "$work/key" -rawin -in "$work/message"
     rm -rf "$work"
@@ -14058,8 +14064,13 @@ fn a_held_deployment_waits_for_an_approval_a_pinned_key_signed() {
         program: helper.clone(),
     };
     // A person's key, as their machine's routes have it; and one the deployment does not pin.
-    let person = |name: &str| {
-        let (handle, public) = made.make_key_of("mldsa65").unwrap();
+    // The owner's asks for them at each signature.
+    let person = |name: &str, presence: bool| {
+        let (handle, public) = match presence {
+            true => made.make_key_asking("mldsa65").unwrap(),
+            false => made.make_key_of("mldsa65").unwrap(),
+        };
+        assert_eq!(handle.starts_with("mldsa65-presence:"), presence);
         let kept = keys.path().join(format!("{name}.handle"));
         fs::write(&kept, handle).unwrap();
         fs::set_permissions(&kept, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
@@ -14076,8 +14087,14 @@ fn a_held_deployment_waits_for_an_approval_a_pinned_key_signed() {
         .unwrap();
         (routes.display().to_string(), public)
     };
-    let (routes, pinned) = person("owner");
-    let (other_routes, other) = person("other");
+    let (routes, pinned) = person("owner", true);
+    let (other_routes, other) = person("other", false);
+    assert!(provable_trust::hardware::asks_presence(
+        &keys.path().join("owner.handle")
+    ));
+    assert!(!provable_trust::hardware::asks_presence(
+        &keys.path().join("other.handle")
+    ));
 
     // The command: holds for the id in `plan` until it is given that id as approved, then
     // has nothing left to do. It notes what it was given each time it is called.
@@ -14245,9 +14262,16 @@ fn a_held_deployment_waits_for_an_approval_a_pinned_key_signed() {
         "{not:?}"
     );
 
-    // Approved: pending again, so the agent runs.
+    // Approved: pending again, so the agent runs. The owner's key asked them, saying what
+    // they approve; the other's, which does not ask, said nothing.
     let (approval, _, _) = approve(&root, "stack", "plan-1", Some(3600), &signing).unwrap();
     assert!(status(&root, "stack").unwrap().pending);
+    let said = fs::read_to_string(keys.path().join("said")).unwrap();
+    assert!(
+        said.lines()
+            .any(|line| line.starts_with("provable: approve plan-1 for deployment stack (")),
+        "{said}"
+    );
     // The same approval with a later end, which nobody signed, and one read after it ended.
     let mut changed: serde_json::Value =
         serde_json::from_slice(&fs::read(dir.join("approvals").join(&approval)).unwrap()).unwrap();

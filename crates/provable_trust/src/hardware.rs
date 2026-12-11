@@ -54,9 +54,29 @@ impl Helper {
         self.run(&["sign".as_ref(), handle.as_os_str()], bytes)
     }
 
+    /// As [`Helper::sign_bytes`], saying `reason` to the key's holder when the key asks for
+    /// their presence (`asks_presence`): the words of the prompt, which name what the
+    /// signature approves. A key that does not ask signs as it would.
+    pub fn sign_bytes_saying(&self, handle: &Path, bytes: &[u8], reason: &str) -> Result<Vec<u8>, String> {
+        self.run(&["sign".as_ref(), handle.as_os_str(), reason.as_ref()], bytes)
+    }
+
     /// A new key of `algorithm` that the hardware holds: its handle and its public key line.
     pub fn make_key_of(&self, algorithm: &str) -> Result<(String, String), String> {
-        let made = self.run(&["make-key".as_ref(), algorithm.as_ref()], b"")?;
+        self.make(&[algorithm])
+    }
+
+    /// As [`Helper::make_key_of`], a key that signs only once its holder is present, at each
+    /// signature (Touch ID on the Mac).
+    pub fn make_key_asking(&self, algorithm: &str) -> Result<(String, String), String> {
+        self.make(&[algorithm, "presence"])
+    }
+
+    fn make(&self, words: &[&str]) -> Result<(String, String), String> {
+        let algorithm = words.join(" ");
+        let mut arguments: Vec<&std::ffi::OsStr> = vec!["make-key".as_ref()];
+        arguments.extend(words.iter().map(|word| std::ffi::OsStr::new(*word)));
+        let made = self.run(&arguments, b"")?;
         let made: serde_json::Value = serde_json::from_slice(&made)
             .map_err(|e| format!("{} make-key {algorithm}: {e}", self.program.display()))?;
         match (made["handle"].as_str(), made["public"].as_str()) {
@@ -112,6 +132,12 @@ impl Helper {
         let raw = self.sign(handle, &signed_data(namespace, message))?;
         armor(&public, namespace, &raw)
     }
+}
+
+/// Whether the key the handle file `handle` names asks for its holder's presence at each
+/// signature: its handle says so (`mldsa65-presence:`).
+pub fn asks_presence(handle: &Path) -> bool {
+    std::fs::read_to_string(handle).is_ok_and(|text| text.trim_start().starts_with("mldsa65-presence:"))
 }
 
 const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";

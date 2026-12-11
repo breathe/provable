@@ -945,7 +945,7 @@ option, an unreadable state file, a state folder a newer provable wrote).
 
 `-h` and `--help` print the usage of every command.
 
-### `provable authority seal|make-key [--helper PROGRAM] [--algorithm NAME] --out FILE`, `provable authority with NAME [--routes FILE] -- COMMAND ...`, `provable authority audit [--routes FILE] [--flake DIR] [--state DIR] [--check]`, `provable authority jwk NAME [--routes FILE]`
+### `provable authority seal|make-key [--helper PROGRAM] [--algorithm NAME [--presence]] --out FILE`, `provable authority with NAME [--routes FILE] -- COMMAND ...`, `provable authority audit [--routes FILE] [--flake DIR] [--state DIR] [--check]`, `provable authority jwk NAME [--routes FILE]`
 
 Makes what a route keeps on this machine (see The routes file), with the machine's helper
 program: `--helper`, or the `helper` of the routes file `PROVABLE_AUTHORITIES` names.
@@ -953,7 +953,7 @@ program: `--helper`, or the `helper` of the routes file `PROVABLE_AUTHORITIES` n
 | Word | Does |
 |---|---|
 | `seal` | Seals the secret on standard input to this machine's hardware and writes the sealed box to `--out`. |
-| `make-key` | Makes a key the hardware holds, writes its handle to `--out`, and prints its SSH public key line (for `channelKeys` and `signedBy`). With `--algorithm mldsa65`, an ML-DSA-65 key, which co-signs a channel (`channelCosigner`); its public key line is `mldsa65 <base64>`. A Secure Enclave holds such a key itself (from macOS 26). A TPM 2.0 has no such algorithm: `tpm-key` makes the key with OpenSSL and keeps it sealed to the TPM, opened for each signature. |
+| `make-key` | Makes a key the hardware holds, writes its handle to `--out`, and prints its SSH public key line (for `channelKeys` and `signedBy`). With `--algorithm mldsa65`, an ML-DSA-65 key, which co-signs a channel (`channelCosigner`); its public key line is `mldsa65 <base64>`. A Secure Enclave holds such a key itself (from macOS 26). A TPM 2.0 has no such algorithm: `tpm-key` makes the key with OpenSSL and keeps it sealed to the TPM, opened for each signature. With `--presence` too, a key that signs only once its holder is present, at each signature: a Secure Enclave key that asks for Touch ID (any finger enrolled, then or later), the prompt saying what the signature approves (`provable: approve <id> for deployment <name> (<target>)`, or `provable: bless <scope> …`); its handle begins `mldsa65-presence:`, and its public key line is as any ML-DSA-65 key's. Pinned as a deployment's `approvedBy`, it makes an approval something no process in the holder's account can sign alone. `tpm-key` makes no such key and says so. |
 
 `--out` is a new file that only its owner can read; one that is there is not written over.
 The last line printed is the route's `form` and `source` as JSON, to put in the routes file

@@ -24,7 +24,7 @@
 //! provable deploy status NAME
 //! provable deploy wait NAME [--commit COMMIT] [--qualified] [--timeout SECONDS]
 //! provable deploy back NAME --flake DIR --input INPUT --channel-repository DIR [--branch BRANCH] [--remote REMOTE]
-//! provable authority seal|make-key [--helper PROGRAM] [--algorithm NAME] --out FILE
+//! provable authority seal|make-key [--helper PROGRAM] [--algorithm NAME [--presence]] --out FILE
 //! provable authority with NAME [--routes FILE] -- COMMAND ...
 //! provable authority audit [--routes FILE] [--flake DIR] [--state DIR] [--check]
 //! provable authority jwk NAME [--routes FILE]
@@ -153,7 +153,7 @@ const USAGE: &str = "usage: provable check [--flake DIR] [--state DIR] [--cache 
        provable deploy status NAME
        provable deploy wait NAME [--commit COMMIT] [--qualified] [--timeout SECONDS]
        provable deploy back NAME --flake DIR --input INPUT --channel-repository DIR [--branch BRANCH] [--remote REMOTE]
-       provable authority seal|make-key [--helper PROGRAM] [--algorithm NAME] --out FILE
+       provable authority seal|make-key [--helper PROGRAM] [--algorithm NAME [--presence]] --out FILE
        provable authority with NAME [--routes FILE] -- COMMAND ...
        provable authority audit [--routes FILE] [--flake DIR] [--state DIR] [--check]
        provable authority jwk NAME [--routes FILE]
@@ -176,6 +176,8 @@ enum Request {
         make_key: bool,
         /// For `make-key`: the kind of key, when not the hardware's first kind.
         algorithm: Option<String>,
+        /// For `make-key`: a key that signs only once its holder is present, each time.
+        presence: bool,
         helper: Option<PathBuf>,
         out: PathBuf,
     },
@@ -393,19 +395,27 @@ fn parse_authority(mut args: impl Iterator<Item = String>) -> Result<Request, St
             ));
         }
     };
-    let (mut helper, mut out, mut algorithm) = (None, None, None);
+    let (mut helper, mut out, mut algorithm, mut presence) = (None, None, None, false);
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--helper" => helper = Some(PathBuf::from(args.next().ok_or("--helper needs a program")?)),
             "--out" => out = Some(PathBuf::from(args.next().ok_or("--out needs a file")?)),
             "--algorithm" if make_key => algorithm = Some(args.next().ok_or("--algorithm needs a name")?),
+            "--presence" if make_key => presence = true,
             "-h" | "--help" => return Err(USAGE.into()),
             other => return Err(format!("provable authority: unexpected {other:?}\n{USAGE}")),
         }
     }
+    if presence && algorithm.is_none() {
+        return Err(format!(
+            "provable authority: --presence is for a key of --algorithm {}, which an approval is signed with\n{USAGE}",
+            provable_trust::algorithms::COSIGN
+        ));
+    }
     Ok(Request::Authority {
         make_key,
         algorithm,
+        presence,
         helper,
         out: out.ok_or("provable authority needs --out FILE")?,
     })
@@ -417,6 +427,7 @@ fn parse_authority(mut args: impl Iterator<Item = String>) -> Result<Request, St
 fn authority(
     make_key: bool,
     algorithm: Option<&str>,
+    presence: bool,
     helper: Option<PathBuf>,
     out: &std::path::Path,
 ) -> Result<(), String> {
@@ -438,9 +449,10 @@ fn authority(
     let helper = provable_trust::hardware::Helper { program };
     let out = std::path::absolute(out).map_err(|e| format!("{}: {e}", out.display()))?;
     let form = if make_key {
-        let (handle, public) = match algorithm {
-            Some(algorithm) => helper.make_key_of(algorithm)?,
-            None => helper.make_key()?,
+        let (handle, public) = match (algorithm, presence) {
+            (Some(algorithm), true) => helper.make_key_asking(algorithm)?,
+            (Some(algorithm), false) => helper.make_key_of(algorithm)?,
+            (None, _) => helper.make_key()?,
         };
         provable_trust::hardware::keep(&out, handle.as_bytes())?;
         println!("{public}");
@@ -2484,9 +2496,10 @@ fn main() -> ExitCode {
         Request::Authority {
             make_key,
             algorithm,
+            presence,
             helper,
             out,
-        } => match authority(make_key, algorithm.as_deref(), helper, &out) {
+        } => match authority(make_key, algorithm.as_deref(), presence, helper, &out) {
             Ok(()) => ExitCode::SUCCESS,
             Err(message) => {
                 eprintln!("provable authority: {message}");

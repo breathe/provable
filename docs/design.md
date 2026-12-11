@@ -2128,7 +2128,8 @@ general "may deploy".
 | Cache write access | each machine that builds | add paths to the cache | add paths; none is used, since no build key signed them and no channel names them |
 | Build key (a Nix signing key) | each machine that builds | "this machine built this path from this derivation" | sign a path of its choosing; it is installed only where a gate then admits it or a machine substitutes outside provable |
 | Pass key (an ML-DSA-65 key the hardware holds) | each machine whose checks a gate elsewhere relies on | "this machine saw this check pass under this key" | have a gate that pins it admit a commit whose checks did not pass; the builds it offers are still only ones a build key signed |
-| Approval key (an ML-DSA-65 key the hardware holds) | each person who may approve what a deployment holds | "act on exactly this", or "act on what is within these bounds, once confirmed", for a day or a week at most | have a deployment that pins it act on anything its command would do; nothing the command would not do, and nothing on a deployment that does not pin it |
+| Approval key (an ML-DSA-65 key the hardware holds) | each person who may approve what a deployment holds | "act on exactly this", or "act on what is within these bounds, once confirmed", for a day or a week at most | have a deployment that pins it act on anything its command would do; nothing the command would not do, and nothing on a deployment that does not pin it. Made to ask for its holder's presence (`--presence`), it signs nothing without them: a process in their account cannot approve alone |
+| Root approval key (the same kind, asking for presence; not built) | each person who may act as root on a machine | "run exactly this command as root on this machine, once, before then" | nothing without its holder's touch; with it, that one command on a machine that pins it |
 | Channel key (an SSH key) | the machine that gates a target | "this target's gate admitted this commit, offering these paths" | move the channel to a record of its choosing, naming only paths a trusted build key signed; where consumers take the commit's own outputs from the channel (`channelSource`), also any source for them, whose modules they then evaluate and whose packages they build |
 | Qualified key (an SSH key) | a deployment | "this deployment proved this path of that admitted commit" | declare an admitted commit proven for those who follow that deployment |
 | Write access to the channel's Git remote | whoever may push there | carry the channel's commits and the source a record names | withhold a move or a source (a source is pinned by a hash in the signed record, so another cannot be put in its place), or offer an older signed commit to a machine that has not followed the channel before; a follower goes only forward from what it last followed, and follows nothing unsigned where `signedBy` is set |
@@ -2150,6 +2151,43 @@ authorities it used. A follower has the cache's read key the same way, by name (
 nothing reaches a cache as whoever happens to run provable. Not built: an authority that
 is minted for a short time rather than kept in a file, the broker, and the audit's events;
 a use is a line on the step's record, not yet an event of its own.
+
+### Root on a machine, approved by its owner's presence (designed, not built)
+
+A machine that lets its owner's account act as root without asking (`NOPASSWD: ALL`)
+gives root to every process that account runs, an agent's among them. The aim: nothing
+becomes root on a machine but a command its owner approved, in person, by name, and the
+one narrow rule provable's own switch needs (`provable-switch`), which runs only what a
+followed channel offers.
+
+- **The key.** An ML-DSA-65 key the owner's hardware holds that asks for its holder at each
+  signature (built: `provable authority make-key --algorithm mldsa65 --presence`; on the
+  Mac, the Secure Enclave asks for Touch ID, and the prompt is provable's, saying what is
+  approved). The machine pins its public key in its own declaration
+  (`provable.root.approvedBy`, a NixOS option), so the key file is the system's, not the
+  account's.
+- **The request names the act.** A request is the command's words, the machine, who asks
+  (a person, or an agent's session), a nonce and an end, at most minutes after it is made.
+  The owner's prompt shows the command; a signature over the request approves exactly
+  that, once, there, until then. A signature over a random challenge (what sudo's PAM
+  modules ask an SSH agent for) could not say what it approves, which is why sudo is not
+  the way in.
+- **The root service.** A small service of the system's (systemd on NixOS, launchd on a
+  Mac) holds root and runs one approved request: it checks the signature against the
+  pinned keys, that the request is for this machine, unexpired and its nonce unused, and
+  runs the command, as systemd's `run0` runs one, not as a shell. It records the request,
+  the approval and how the command ended, create-only, in its own records, which a person
+  or `provable evidence` reads.
+- **Who asks.** The owner, from their machine (`provable root HOST -- COMMAND`), and an
+  agent on the machine, whose request waits: it is put where the owner's machine sees it
+  (the status a menu bar shows), and the owner approves it there or it lapses. Nothing
+  waits in a process.
+- **Order.** The key that asks (built); the request, its signature and the service with
+  its records, for a request made on the machine and approved from the owner's; the
+  NixOS option; then requests that wait for approval, carried to the owner's machine. Only
+  then does a machine drop `NOPASSWD: ALL`, keeping `provable-switch`. Until then a
+  machine's own configuration may take approval through sudo's PAM stack (a forwarded
+  agent whose key asks for Touch ID), which asks for presence but cannot say for what.
 
 ### Passes shared between machines
 
@@ -2611,7 +2649,9 @@ is the advance, and the Nix store holds what is offered.
   What this does not yet do. A key the hardware holds signs without asking, so a process
   in the approver's account can approve: the hold records who authorized what and stops
   an act nobody signed for, and it is a boundary against such a process only once the
-  approving key asks for its holder's presence at each signature (not built). An approval
+  approving key asks for its holder's presence at each signature. Built: a key made with
+  `--presence` asks for it (Touch ID, on the Mac), and the prompt says what is approved; a
+  deployment that pins only such keys has approvals no process signed alone. An approval
   is a file in the deployment's folder, so it is made on the machine that deploys; carrying
   one from another machine is not built. And the command reaches its credentials as it
   did before: giving the authority that acts only to an approved run is direction, and

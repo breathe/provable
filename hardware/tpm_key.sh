@@ -5,7 +5,7 @@
 #   tpm-key make-key            -> {"handle": "<base64>", "public": "ecdsa-sha2-nistp256 <base64>"}
 #   tpm-key make-key mldsa65    -> {"handle": "mldsa65:<base64>", "public": "mldsa65 <base64>"}
 #   tpm-key public HANDLE_FILE                              -> the key's SSH public key line
-#   tpm-key sign HANDLE_FILE    stdin: the bytes to sign    -> the signature, r||s, 64 bytes
+#   tpm-key sign HANDLE_FILE [REASON]  stdin: the bytes     -> the signature, r||s, 64 bytes
 #   tpm-key seal                stdin: the secret           -> the sealed box
 #   tpm-key open SEALED_FILE                                -> the secret
 #
@@ -151,6 +151,8 @@ case "${1:-}" in
       jq -cn --arg handle "mldsa65:$handle" --arg public "mldsa65 $public" '{handle: $handle, public: $public}'
       exit 0
     fi
+    [[ $# -eq 3 && "$3" == presence ]] \
+      && fail "this machine's TPM makes no key that asks for its holder's presence at each signature"
     [[ $# -eq 1 ]] || fail "usage: tpm-key make-key [mldsa65]"
     primary
     tpm2_create --quiet -C "$work/primary.ctx" -G ecc256:ecdsa -u "$work/sign.pub" -r "$work/sign.priv" \
@@ -169,7 +171,9 @@ case "${1:-}" in
     public_line
     ;;
   sign)
-    [[ $# -eq 2 ]] || fail "usage: tpm-key sign HANDLE_FILE"
+    # A third word is what a key that asks for presence would say to its holder; no key of
+    # this program's asks, so it is not used.
+    [[ $# -eq 2 || $# -eq 3 ]] || fail "usage: tpm-key sign HANDLE_FILE [REASON]"
     if post_quantum "$2"; then
       # The key is opened for this one signature, of the bytes themselves.
       cat > "$work/message"

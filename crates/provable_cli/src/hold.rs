@@ -491,7 +491,21 @@ fn sign(wanted: &Deployment, signing: &Signing, mut token: Token) -> Result<Toke
     }
     token.algorithm = COSIGN.into();
     token.public = public.to_owned();
-    token.signature = base64(&helper.sign_bytes(&handle, &token.signed())?);
+    // A key that asks for its holder's presence says to them what they approve.
+    let reason = match token.kind {
+        Kind::Approval => format!(
+            "provable: approve {} for deployment {} ({})",
+            token.covers, token.deployment, token.target
+        ),
+        Kind::Blessing => format!(
+            "provable: bless {} for deployment {} ({}), for {} hours",
+            token.covers,
+            token.deployment,
+            token.target,
+            (token.expires - token.issued) / 3600
+        ),
+    };
+    token.signature = base64(&helper.sign_bytes_saying(&handle, &token.signed(), &reason)?);
     Ok(token)
 }
 
