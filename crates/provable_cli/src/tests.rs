@@ -16658,8 +16658,11 @@ fn a_run_says_what_the_machines_observer_saw_of_each_step() {
             // run's: the observer was told those folders ($5 is `--under`, $6 the first).
             r#"append $4 {"kind":"fork","at_ms":$NOW_MS,"pid":777,"ppid":1,"adopted":"program $5 $6"}"#,
             r#"append $4 {"kind":"open","at_ms":$NOW_MS,"pid":777,"path":"/etc/services","mode":"r"}"#,
+            // A file asked about and not opened.
+            r#"append $4 {"kind":"look","at_ms":$NOW_MS,"pid":4242,"path":"/etc/resolv.conf"}"#,
             "sleep 1.6",
-            r#"append $4 {"kind":"lost","at_ms":$NOW_MS}"#,
+            // Nothing more happens in the tree it follows: it says how far it has written.
+            r#"append $4 {"kind":"mark","at_ms":$NOW_MS}"#,
             "await-input",
             r#"append $4 {"kind":"observed","from_ms":0,"to_ms":$NOW_MS,"events":5}"#,
         ],
@@ -16687,7 +16690,11 @@ fn a_run_says_what_the_machines_observer_saw_of_each_step() {
     let seen = observed("unit");
     // The process this one started, and the one the system started that the observer
     // followed for where its program is: both are the step's.
-    assert_eq!((seen.processes, seen.opens, seen.adopted), (2, 4, 1), "{seen:?}");
+    assert_eq!(
+        (seen.processes, seen.opens, seen.looks, seen.adopted),
+        (2, 4, 1, 1),
+        "{seen:?}"
+    );
     assert_eq!(seen.covers, ["fork", "open"]);
     // The path it was proven to report whole is longer than any the step opened.
     assert!(seen.proven_path_bytes > 240 && seen.longer == 0, "{seen:?}");
@@ -16696,6 +16703,7 @@ fn a_run_says_what_the_machines_observer_saw_of_each_step() {
         seen.paths,
         [
             ("/etc/hosts".to_owned(), "r".to_owned()),
+            ("/etc/resolv.conf".to_owned(), "s".to_owned()),
             ("/etc/services".to_owned(), "r".to_owned()),
             ("/home/someone/.netrc".to_owned(), "-".to_owned())
         ],

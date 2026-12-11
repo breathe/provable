@@ -26,8 +26,15 @@
 //!   - `{"kind":"fork","at_ms":…,"pid":…,"ppid":…}` for every new process, however it was
 //!     made, and `{"kind":"exec",…,"pid":…,"path":…}`, `{"kind":"exit",…,"pid":…}`;
 //!   - `{"kind":"open","at_ms":…,"pid":…,"path":…,"mode":"r"|"w"|"rw"}` for every open that
-//!     succeeded, with the file's whole path;
+//!     succeeded, with the file's whole path; `"ok":false` for one that failed,
+//!     `"resolved":false` for a path it could not make whole, and `"as_asked":true` for a
+//!     path that is only the name as the program gave it, links along it not followed;
+//!   - `{"kind":"look","at_ms":…,"pid":…,"path":…}`, with the same three, for a file
+//!     asked about and not opened (`stat`, `access`), where it covers that;
 //!   - `{"kind":"lost","at_ms":…}` when the kernel says events were dropped;
+//!   - `{"kind":"mark","at_ms":…}` when everything before that time has been written, for
+//!     one that writes only the events of the tree it follows: a step is read once
+//!     something later than its end is written, and a quiet tree writes nothing later;
 //!   - last, `{"kind":"observed","from_ms":…,"to_ms":…,"events":…,"ended":…}`, where
 //!     `ended` is why it stopped: `lease`, or what stopped it while its lease was held.
 //!
@@ -115,8 +122,34 @@ pub(crate) enum Line {
         /// False when the observer could not make the path whole.
         #[serde(default = "yes")]
         resolved: bool,
+        /// True when the path is the name as the program gave it, from the folder it
+        /// started at, and no file was opened to ask the kernel where that led: a link
+        /// along the name was not followed, so the file meant may be another.
+        #[serde(default)]
+        as_asked: bool,
+    },
+    /// A file asked about and not opened: whether it is there, or what it is (`stat`,
+    /// `access`, a link read). A program that finds its work done asks this of what it
+    /// depends on and opens none of it.
+    Look {
+        at_ms: i64,
+        pid: i64,
+        path: String,
+        /// False when what was asked about is not there.
+        #[serde(default = "yes")]
+        ok: bool,
+        #[serde(default = "yes")]
+        resolved: bool,
+        #[serde(default)]
+        as_asked: bool,
     },
     Lost {
+        at_ms: i64,
+    },
+    /// Everything that happened before `at_ms` has been written: said by an observer that
+    /// writes only one tree's events, where nothing later may come to show a reader that a
+    /// quiet step was written to its end.
+    Mark {
         at_ms: i64,
     },
     /// It will stop of its own accord at a time, unless its lease is renewed before then.
@@ -180,10 +213,15 @@ pub struct Observed {
     /// opened in all.
     pub processes: usize,
     pub opens: usize,
+    /// How many files they asked about without opening (`stat`, `access`), where the
+    /// observer covers that (`look`).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub looks: usize,
     /// Of those, the opens of files outside the step's own folders, the Nix store and the
     /// devices: how many by the folder the file is in (its first two parts), and each path
-    /// once with how it was opened (`r`, `w`, and `-` for one looked for and not opened),
-    /// in order of path, up to a limit.
+    /// once with how it was opened or asked about (`r`, `w`; `s` for one asked about and
+    /// there; `-` for one looked for and not there, or `?` when its path is only the name
+    /// as the program asked for it, links not followed), in order of path, up to a limit.
     pub outside: BTreeMap<String, usize>,
     pub paths: Vec<(String, String)>,
     /// The opens of files the operating system shipped, where it keeps those apart: not
@@ -383,7 +421,13 @@ impl Observer {
         let (lines, behind) = loop {
             let (lines, places) = read_from(&self.out, from);
             let later = lines.iter().position(|line| match line {
-                Ok(Line::Fork { at_ms, .. } | Line::Open { at_ms, .. } | Line::Lost { at_ms }) => *at_ms > ended_ms,
+                Ok(
+                    Line::Fork { at_ms, .. }
+                    | Line::Open { at_ms, .. }
+                    | Line::Look { at_ms, .. }
+                    | Line::Lost { at_ms }
+                    | Line::Mark { at_ms },
+                ) => *at_ms > ended_ms,
                 Ok(Line::Observed { .. }) => true,
                 _ => false,
             });
@@ -589,6 +633,16 @@ fn system_build() -> Option<String> {
     Some(build.trim().to_owned())
 }
 
+/// How a path that was looked for and not there is listed: `-`, or `?` when the path is
+/// only the name as the program asked for it, links along it not followed, so that the
+/// file meant may be another.
+fn absent(as_asked: bool) -> char {
+    match as_asked {
+        true => '?',
+        false => '-',
+    }
+}
+
 /// Where a step's opens are placed: its `own` folders, and the system's.
 pub(crate) struct Places<'a> {
     pub own: &'a [PathBuf],
@@ -654,6 +708,7 @@ pub(crate) fn attribute(
                 mode,
                 ok,
                 resolved,
+                as_asked,
                 ..
             } if processes.contains(pid) => {
                 observed.opens += 1;
@@ -693,9 +748,40 @@ pub(crate) fn attribute(
                         .or_default()
                         .extend(mode.chars().filter(|c| "rw".contains(*c))),
                     false => {
-                        paths.entry(path.clone()).or_default().insert('-');
+                        paths.entry(path.clone()).or_default().insert(absent(*as_asked));
                     }
                 }
+            }
+            // A file asked about and not opened. Listed as an open is, where it is outside
+            // the step's own folders and not the system's: `s` for one that was there, and
+            // as a failed open for one that was not. Counted apart from the opens.
+            Line::Look {
+                pid,
+                path,
+                ok,
+                resolved,
+                as_asked,
+                ..
+            } if processes.contains(pid) => {
+                observed.looks += 1;
+                if !resolved {
+                    observed.unresolved += 1;
+                    let kind = (programs.get(pid).cloned().unwrap_or_default(), path.clone());
+                    let (asked, failed) = unplaced.entry(kind).or_default();
+                    *asked += 1;
+                    *failed += usize::from(!ok);
+                    continue;
+                }
+                let of_its_own = own.iter().any(|own| Path::new(path).starts_with(own))
+                    || path == "/dev"
+                    || path.starts_with("/dev/");
+                if of_its_own || of_system(path) {
+                    continue;
+                }
+                paths.entry(path.clone()).or_default().insert(match ok {
+                    true => 's',
+                    false => absent(*as_asked),
+                });
             }
             Line::Exec { pid, path } if processes.contains(pid) && !path.is_empty() => {
                 programs.insert(*pid, path.clone());
@@ -813,6 +899,65 @@ not a line
         assert_eq!(after.paths, [("/etc/after".to_owned(), "r".to_owned())]);
     }
 
+    /// A file asked about and not opened (`look`) is counted apart from the opens and
+    /// listed as `s`; one looked for and not there is `-`, or `?` when its path is only the
+    /// name as the program asked for it; a `mark` is no event of the step's. A look in the
+    /// step's own folders or the system's is counted and not listed.
+    #[test]
+    fn what_was_asked_about_and_not_opened_is_listed_apart_from_what_was_opened() {
+        let said = lines(
+            r#"{"kind":"fork","at_ms":100,"pid":10,"ppid":1}
+{"kind":"exec","at_ms":101,"pid":10,"path":"/nix/store/abc/bin/build"}
+{"kind":"look","at_ms":102,"pid":10,"path":"/etc/tool.conf"}
+{"kind":"look","at_ms":103,"pid":10,"path":"/etc/absent.conf","ok":false}
+{"kind":"look","at_ms":104,"pid":10,"path":"/etc/through/a-link","ok":false,"as_asked":true}
+{"kind":"open","at_ms":105,"pid":10,"path":"/etc/asked.conf","mode":"r","ok":false,"as_asked":true}
+{"kind":"open","at_ms":106,"pid":10,"path":"/etc/tool.conf","mode":"r"}
+{"kind":"look","at_ms":107,"pid":10,"path":"/scratch/unit/src/main.rs"}
+{"kind":"look","at_ms":108,"pid":10,"path":"/usr/share/zoneinfo"}
+{"kind":"look","at_ms":109,"pid":10,"path":"rel/name","resolved":false,"ok":false}
+{"kind":"look","at_ms":110,"pid":99,"path":"/etc/another"}
+{"kind":"mark","at_ms":150}
+"#,
+        );
+        let own = [PathBuf::from("/scratch/unit")];
+        let places = Places {
+            own: &own,
+            system: &["/usr"],
+            not_system: &[],
+        };
+        let observed = attribute(&said, 1, 100, 200, &places, 400);
+        assert_eq!(
+            (observed.opens, observed.looks, observed.unresolved, observed.unread),
+            (2, 6, 1, 0)
+        );
+        assert_eq!(
+            observed.paths,
+            [
+                ("/etc/absent.conf".to_owned(), "-".to_owned()),
+                ("/etc/asked.conf".to_owned(), "?".to_owned()),
+                ("/etc/through/a-link".to_owned(), "?".to_owned()),
+                // Asked about, and then read.
+                ("/etc/tool.conf".to_owned(), "rs".to_owned()),
+            ]
+        );
+        // Only opens are counted by folder, and what the system shipped only by its opens.
+        assert_eq!(
+            observed.outside,
+            BTreeMap::from([("/etc/asked.conf".to_owned(), 1), ("/etc/tool.conf".to_owned(), 1)])
+        );
+        assert_eq!(observed.system, None);
+        assert_eq!(
+            observed.unplaced,
+            [Unplaced {
+                program: "/nix/store/abc/bin/build".into(),
+                path: "rel/name".into(),
+                opens: 1,
+                failed: 1
+            }]
+        );
+    }
+
     /// Where a system keeps what it shipped apart, a step's opens there are counted by
     /// folder and not listed, and a folder under those that is the machine's own is listed
     /// as any other.
@@ -901,9 +1046,21 @@ not a line
                     path,
                     mode,
                     ok,
-                    resolved
+                    resolved,
+                    as_asked: !ok && resolved,
                 })
             ),
+            (0i64..100, pid(), path(), any::<bool>(), any::<bool>(), any::<bool>()).prop_map(
+                |(at_ms, pid, path, ok, resolved, as_asked)| Ok(Line::Look {
+                    at_ms,
+                    pid,
+                    path,
+                    ok,
+                    resolved,
+                    as_asked,
+                })
+            ),
+            (0i64..100).prop_map(|at_ms| Ok(Line::Mark { at_ms })),
             (0i64..100).prop_map(|at_ms| Ok(Line::Lost { at_ms })),
             Just(Err(())),
         ];

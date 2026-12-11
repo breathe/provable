@@ -1177,7 +1177,20 @@ None of that is provable's. So provable asks, and something else answers.
   and a key may be watched many times. A run of a pass again is already shared signed
   between machines and read by `provable evidence`, which then says for each pass what
   the newest watched run of it saw, and how many passes have none.
-- **Not built.** On Linux nothing exists yet: a second program to the same lines. On
+- **What a second system asked of the lines.** An observer for Linux, being written to
+  these lines, differs from the first in three ways, and each became a word. It filters
+  in the kernel and writes one tree's events alone, so nothing later arrives to show that
+  a quiet step was written to its end: it says how far it has written (`mark`). It has a
+  successful open's path whole from the kernel, and for a failed open only the name as
+  the program gave it, where a link along the name may lead elsewhere: such a path says
+  so (`as_asked`) and is listed apart (`?`), not passed off as the file that was meant.
+  And a program there commonly asks about a file without opening it: a build that finds
+  its work done compares times and opens no source, so its opens say nothing of what it
+  depends on. Asking is a kind of its own (`look`), counted apart from the opens and
+  listed with them. Not built: a step's looks and opens inside its own folder, kept as
+  what it read of its inputs, which would give a check that keeps a cache the prediction
+  it cannot have from access times (How far a key is from the narrowest that would do).
+- **Not built.** On Linux nothing is installed yet: a second program to the same lines. On
   provable's side: the store narrowed to the closure a check's key names, a
   target that asks for what was observed (nothing is refused for it), a recheck that asks
   for an observer by itself, and the machine-wide lock that one trace buffer calls for.
