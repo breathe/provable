@@ -518,6 +518,13 @@ counted them.
   many ended otherwise, for itself and for the state folder's newest runs. That is the
   measure: seconds spent on runs predicted to say nothing new, and how often the
   prediction was wrong.
+- **A copy that reads nothing is not seen.** Where a file system copies a file by
+  sharing its blocks (APFS, for a program that asks for a clone, as Rust's `fs::copy`
+  does), the file is used and no byte of it is read, so its time does not move. Found
+  here when a test's data was cut to what its runs had read: the test that copies a
+  model file for another program failed for want of it. That is the safe way round, a
+  failure and not a stale pass, and it is one more reason a prediction is run and not
+  acted on.
 - **Not of a check that keeps a cache.** A build that finds its work done in the folder
   it keeps opens none of its sources: it compares times and stops. What such a run read
   is what was stale, not what it depends on, and the first real count here showed it,

@@ -106,8 +106,26 @@
             exit "$status"
           '';
         };
-      # What the tests read when they run: the Nix helpers and the templates. A change here
-      # runs every test binary again; a change to a crate runs the binaries built from it.
+      # What the tests read when they run. A change to it runs every test binary of the
+      # family that reads it again; a change to a crate runs the binaries built from it.
+      # Most tests read only the front pages when they run. What each family reads was
+      # found by watching (a step's `inputs_read`), and a file a test wants and is not
+      # given fails that test, so a list too short shows at once.
+      frontPages = lib.fileset.toSource {
+        root = ./.;
+        fileset = lib.fileset.unions [
+          ./Cargo.toml
+          # The front pages, which a test holds to the commands and record values the code
+          # has.
+          ./README.md
+          ./SECURITY.md
+          # The model `provable evidence` reads by: its test has Lean judge the chains it
+          # writes. (It copies the file, which on macOS clones it and reads no byte of it,
+          # so watching did not show this one: the test failing without it did.)
+          ./proofs/evidence.lean
+        ];
+      };
+      # And the tests that call Nix itself read the Nix helpers and the templates.
       data = lib.fileset.toSource {
         root = ./.;
         fileset = lib.fileset.unions [
@@ -181,7 +199,7 @@
         self.lib.cargo {
           inherit pkgs;
           src = source;
-          inherit data;
+          data = frontPages;
           shell = self.devShells.${pkgs.stdenv.hostPlatform.system}.default;
           cargoLock = ./Cargo.lock;
           # The files that hold only tests: a fix's changes to these are run against the
@@ -192,8 +210,14 @@
           ];
           # The tests that call Nix itself take most of the suite's time (`provable costs`),
           # so they are a check of their own: the rest answer in a third of the time, and
-          # the target requires both.
-          apart.real-nix = "test(/real_nix_/) | test(/real_shells_/)";
+          # the target requires both. They read the Nix helpers and the templates, which
+          # the others do not, so only they run again when one of those changes.
+          apart.real-nix = {
+            filter = "test(/real_nix_/)";
+            inherit data;
+          };
+          # And the one that drives real shells, the longest of all, reads none of that.
+          apart.real-shells = "test(/real_shells_/)";
         }
         // {
           proofs = {
@@ -292,6 +316,7 @@
           "compile"
           "tests"
           "tests-real-nix"
+          "tests-real-shells"
           "proofs"
           "formats"
           "shell-lint"
@@ -304,6 +329,7 @@
           "compile"
           "tests"
           "tests-real-nix"
+          "tests-real-shells"
           "proofs"
           "formats"
           "shell-lint"

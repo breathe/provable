@@ -202,6 +202,9 @@ rec {
       # (`test(/slow_/)`), and its tests are a check of their own, `tests-<name>`, a family
       # as `tests` is, which then runs every test but those. For tests much slower than
       # the rest: the others' answer no longer waits for them, and a target requires both.
+      # A value may also be `{ filter; data; }`, for tests that read other files when they
+      # run than the rest do: `data` is then what that family reads, in place of the
+      # workspace's `data`, so each family runs again only for the files its own tests read.
       apart ? { },
     }:
     let
@@ -354,13 +357,16 @@ rec {
             --workspace-remap "$PWD" --no-fail-fast --no-tests pass \
             ${lib.optionalString relayed "--message-format libtest-json-plus"} "''${selected[@]}"
         '';
+      # Each family set apart, as its filter and what its tests read.
+      families = builtins.mapAttrs (
+        _: family: if builtins.isString family then { filter = family; } else family
+      ) apart;
       testsOnly =
-        only:
+        only: inputs:
         check (
           {
-            inherit shell;
+            inherit shell inputs;
             command = [ (runOnly only) ];
-            inputs = data;
             each.TEST = "compile";
           }
           # Told which tests to run by their names as the events give them
@@ -404,13 +410,14 @@ rec {
         outputs = "OUT";
       };
       # Every test but those set apart.
-      tests = testsOnly (
-        lib.optionalString (apart != { })
-          "not (${lib.concatMapStringsSep " | " (filter: "(${filter})") (lib.attrValues apart)})"
-      );
+      tests = testsOnly (lib.optionalString (apart != { })
+        "not (${lib.concatMapStringsSep " | " (family: "(${family.filter})") (lib.attrValues families)})"
+      ) data;
     }
     # And each set apart, a family of its own: `tests-<name>.<binary>`.
-    // lib.mapAttrs' (name: filter: lib.nameValuePair "tests-${name}" (testsOnly filter)) apart;
+    // lib.mapAttrs' (
+      name: family: lib.nameValuePair "tests-${name}" (testsOnly family.filter (family.data or data))
+    ) families;
 
   # A declared authority's public key line (`mldsa65 <base64>`), from the lock beside the
   # flake (`authorities.lock`, written by `provable authority sync`): what a pin names, so
