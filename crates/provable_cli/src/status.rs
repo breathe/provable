@@ -62,6 +62,10 @@ pub struct Machine {
     /// a collection not provable's deletes what no record says was let go.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub outside_collectors: Vec<String>,
+    /// The keys held here that are not what a repository's `authorities.lock` has, each a
+    /// line naming the repository and the authority: never re-pinned by themselves.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub authority_drift: Vec<String>,
 }
 
 /// provable's garbage collection of the store, as its records say (`provable gc`).
@@ -297,6 +301,20 @@ pub fn status_with(folders: &[PathBuf], cache: Option<&Path>, follow: Option<&Pa
     status_of(folders, cache, follow, SYSTEM_ROOT.get().map(PathBuf::as_path), now)
 }
 
+/// The keys held here, as `routes` have them, that are not what each of `folders`' lock
+/// has, each said with the repository's folder.
+pub fn authority_drift(folders: &[PathBuf], routes: &provable_trust::Routes) -> Vec<String> {
+    folders
+        .iter()
+        .filter_map(|folder| Some((folder, crate::authorities::Lock::read(folder).ok()?)))
+        .flat_map(|(folder, lock)| {
+            crate::authorities::drift(&lock, routes)
+                .into_iter()
+                .map(move |said| format!("{}: {said}", folder.display()))
+        })
+        .collect()
+}
+
 /// The machine's root folder, whose files say what else collects the store: set once by
 /// the `provable` command (`/`), and by nothing else, so a status made elsewhere (a test's)
 /// reads none of the machine it runs on.
@@ -318,6 +336,7 @@ pub fn status_of(
             following: vec![],
             collection: Some(Collection::of(cache)),
             outside_collectors: vec![],
+            authority_drift: vec![],
         },
         None => Machine {
             held: vec![],
@@ -325,10 +344,16 @@ pub fn status_of(
             following: vec![],
             collection: None,
             outside_collectors: vec![],
+            authority_drift: vec![],
         },
     };
     if let Some(root) = root {
         machine.outside_collectors = crate::collect::outside_collectors(root);
+        // The keys this machine holds against each repository's lock, as its own routes have
+        // them: read on the machine itself, as what else collects is.
+        if let Ok(routes) = crate::deploy::machine_routes(None) {
+            machine.authority_drift = authority_drift(folders, &routes);
+        }
     }
     let mut repositories: Vec<Repository> = folders.iter().map(|folder| repository(folder, now)).collect();
     if let Some(follow) = follow {
@@ -339,7 +364,7 @@ pub fn status_of(
         }
     }
     let mut reasons = vec![];
-    for outside in &machine.outside_collectors {
+    for outside in machine.outside_collectors.iter().chain(&machine.authority_drift) {
         reasons.push(format!("machine: {outside}"));
     }
     if let Some(error) = machine.collection.as_ref().and_then(|c| c.error.as_ref()) {
@@ -1090,7 +1115,12 @@ pub fn said(status: &Status) -> Vec<String> {
             .unwrap_or_default();
         lines.push(format!("garbage collection: {last}{due}"));
     }
-    for outside in &status.machine.outside_collectors {
+    for outside in status
+        .machine
+        .outside_collectors
+        .iter()
+        .chain(&status.machine.authority_drift)
+    {
         lines.push(format!("attention: {outside}"));
     }
     lines

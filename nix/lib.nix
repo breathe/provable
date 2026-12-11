@@ -386,6 +386,18 @@ rec {
       );
     };
 
+  # A declared authority's public key line (`mldsa65 <base64>`), from the lock beside the
+  # flake (`authorities.lock`, written by `provable authority sync`): what a pin names, so
+  # no key is copied by hand. `pin ./authorities.lock "root"`.
+  pin =
+    lock: name:
+    let
+      read = builtins.fromJSON (builtins.readFile lock);
+    in
+    assert lib.assertMsg (read.authorities ? ${name})
+      "provable.lib.pin: ${toString lock} has no authority ${name}; provable authority sync makes and locks it";
+    read.authorities.${name}.public;
+
   # A pytest suite's check: `tests`, pytest run in a copy of `src` by `python` (an
   # interpreter with pytest, `pkgs.python3.withPackages (p: [ p.pytest ])`), with
   # provable's plugin (./provable_pytest.py): each test's start and end is an event named by

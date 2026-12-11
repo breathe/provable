@@ -2152,6 +2152,32 @@ nothing reaches a cache as whoever happens to run provable. Not built: an author
 is minted for a short time rather than kept in a file, the broker, and the audit's events;
 a use is a line on the step's record, not yet an event of its own.
 
+### Declared authorities: the trust model follows from the code (built)
+
+Who may sign what is declared already: the routes, the pins (`signedBy`, `approvedBy`) and
+what each key may do. What was left by hand was making each key and copying its public key
+into every pin, which is where a pin goes stale or a key is trusted that nobody meant to.
+
+- **One declaration per key.** The flake declares each authority
+  (`provable.authorities.<name>`: the machine that holds it, its algorithm, whether it asks
+  for its holder). Pins are read from the lock (`lib.pin`), never copied.
+- **Made where it is held, locked beside the flake.** `provable authority sync` on the
+  holder makes each missing key where the machine's routes keep it and writes its public
+  key into `authorities.lock`, which is committed like `flake.lock`. A key already there is
+  adopted, not remade. A key here that is not the lock's is drift: said by `status`, never
+  re-pinned by itself, since putting another key in the lock is a trust decision.
+- **A new key is trusted only when a trusted key says so.** A key new in the lock, or
+  replaced, carries an endorsement: a signature by a key the lock already trusts to endorse
+  (one that asks for its holder, so the endorsement is a person's touch, the prompt naming
+  what is trusted). A target that requires its authorities has the gate check each against
+  the parent's lock: an unendorsed key, or one endorsed by a key the parent did not trust,
+  is refused. The first lock stands as committed: the one step a person takes by hand.
+  Removing a key needs nothing; it only takes trust away.
+
+Not built: routes generated from the declarations (each machine's routes still name where
+its keys are kept, as the configuration writes them), and `sync` run at activation, its
+lock change committed by the follower.
+
 ### Root on a machine, approved by its owner's presence (built in part)
 
 A machine that lets its owner's account act as root without asking (`NOPASSWD: ALL`)

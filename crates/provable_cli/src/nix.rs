@@ -492,6 +492,10 @@ pub struct Target {
     /// What the commit's claims must come to for the gate that publishes to admit it.
     #[serde(default)]
     pub claims: Option<ClaimsRequired>,
+    /// Whether the commit's `authorities.lock` must stand on its parent's: each key new or
+    /// replaced endorsed by one the parent's lock trusted (`crate::authorities::judge`).
+    #[serde(default)]
+    pub authorities: bool,
 }
 
 /// `provable.targets.<name>.claims`: what a commit's claims must come to, as the gate that
@@ -644,6 +648,10 @@ pub trait Nix: Sync {
     /// Delete every path of the store that no root holds (`nix store gc`).
     fn collect_garbage(&self) -> Result<Garbage, String> {
         Err("this Nix does not collect garbage".into())
+    }
+    /// The authorities the flake at `reference` declares (`provable.authorities`).
+    fn authorities(&self, _reference: &str) -> Result<BTreeMap<String, crate::authorities::Declared>, String> {
+        Err("this Nix does not read declared authorities".into())
     }
 }
 
@@ -1221,6 +1229,24 @@ impl Nix for NixCli {
             serde_json::from_str(&json).map_err(|e| format!("the checks {attribute} evaluated to: {e}"))?;
         specs.sort_by(|a, b| a.name.cmp(&b.name));
         Ok(specs)
+    }
+
+    fn authorities(&self, reference: &str) -> Result<BTreeMap<String, crate::authorities::Declared>, String> {
+        let expression = format!(
+            "((builtins.getFlake {}).provable or {{ }}).authorities or {{ }}",
+            nix_string(reference)
+        );
+        let json = run(nix().args([
+            "eval",
+            "--json",
+            "--impure",
+            "--option",
+            "flake-registry",
+            "",
+            "--expr",
+            &expression,
+        ]))?;
+        serde_json::from_str(&json).map_err(|e| format!("the authorities of {reference} evaluated to: {e}"))
     }
 
     fn targets(&self, reference: &str) -> Result<BTreeMap<String, Target>, String> {

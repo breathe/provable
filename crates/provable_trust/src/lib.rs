@@ -405,6 +405,12 @@ impl Routes {
     /// that what the route keeps is there. For the file form, that only its owner can read
     /// it: a file, or a folder and everything in it (what a tool keeps its configuration
     /// in). Nothing is unsealed and no hardware is asked.
+    /// The route the machine declares for `authority`, as declared: whether or not what it
+    /// names is there yet.
+    pub fn route(&self, authority: &str) -> Option<&Route> {
+        self.routes.get(authority)
+    }
+
     pub fn check(&self, authority: &str) -> Result<Had, Refusal> {
         let Some(route) = self.routes.get(authority) else {
             return Err(Refusal::NoRoute {

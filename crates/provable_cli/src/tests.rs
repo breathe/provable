@@ -2020,6 +2020,7 @@ fn the_reference_names_every_option_variable_and_attribute() {
             "provable.targets.<name>.recheckAfter",
             "provable.targets.<name>.land",
             "provable.targets.<name>.requireConfined",
+            "provable.targets.<name>.authorities",
             "provable.targets.<name>.claims",
             "provable.targets.<name>.passKeys",
             "provable.targets.<name>.passAuthority"
@@ -14149,6 +14150,271 @@ fn the_hints_waiting_on_a_handed_over_socket_are_taken_at_once() {
     // It still listens: the next hint waits for the next start.
     assert!(send(std::slice::from_ref(&address))[0].1.is_ok());
     assert_eq!(drain(&listener), 1);
+}
+
+/// Declared authorities: the keys a configuration declares are made on the machine that
+/// holds them, where its routes say, and their public keys put in `authorities.lock`; one
+/// already there is adopted, one that differs from the lock is said and never re-pinned. The
+/// first lock stands as committed; after it, a key new or replaced stands only when a key the
+/// parent's lock trusts to endorse (one that asks for its holder) signed for it, the prompt
+/// naming what is trusted. A removed key needs nothing. A key held here that is missing or
+/// is not the lock's is drift, said by name.
+#[test]
+fn declared_authorities_are_made_locked_and_endorsed_by_a_key_already_trusted() {
+    use crate::authorities::{Declared, Lock, drift, endorse, judge, sync};
+    let flake = tempfile::tempdir().unwrap();
+    let keys = tempfile::tempdir().unwrap();
+    let helper = post_quantum_helper(keys.path());
+    let routes_file = keys.path().join("routes.json");
+    let routes_of = |names: &[&str]| {
+        let authorities: serde_json::Map<String, serde_json::Value> = names
+            .iter()
+            .map(|name| {
+                (
+                    name.to_string(),
+                    serde_json::json!({ "domain": "home", "form": "hardware", "source": keys.path().join(format!("{name}.handle")) }),
+                )
+            })
+            .collect();
+        fs::write(
+            &routes_file,
+            serde_json::json!({ "schema": "provable.routes.v1", "helper": helper, "authorities": authorities })
+                .to_string(),
+        )
+        .unwrap();
+        provable_trust::Routes::read(&routes_file).unwrap()
+    };
+    let declare = |holder: &str, presence: bool| Declared {
+        holder: holder.into(),
+        algorithm: Some("mldsa65".into()),
+        presence,
+    };
+    let mut declared: std::collections::BTreeMap<String, Declared> = [
+        ("owner".to_owned(), declare("mac", true)),
+        ("approver".to_owned(), declare("mac", true)),
+        ("elsewhere".to_owned(), declare("box", true)),
+    ]
+    .into();
+    let routes = routes_of(&["owner", "approver", "deploy"]);
+    let whats = |synced: Vec<crate::authorities::Synced>| -> Vec<(String, String)> {
+        synced.into_iter().map(|s| (s.authority, s.what)).collect()
+    };
+
+    // Made here, where the routes say, and locked; another machine's is not this one's.
+    let synced = whats(sync(flake.path(), &declared, "mac", &routes).unwrap());
+    assert_eq!(
+        synced,
+        [("approver".into(), "made".into()), ("owner".into(), "made".into())]
+    );
+    assert!(provable_trust::hardware::asks_presence(
+        &keys.path().join("owner.handle")
+    ));
+    let first = Lock::read(flake.path()).unwrap();
+    assert_eq!(first.authorities.keys().collect::<Vec<_>>(), ["approver", "owner"]);
+    assert!(first.authorities["owner"].public.starts_with("mldsa65 "));
+    assert_eq!(
+        whats(sync(flake.path(), &declared, "mac", &routes).unwrap())[0].1,
+        "unchanged"
+    );
+    // The first lock stands as committed.
+    assert_eq!(judge(&Lock::default(), &first).unwrap(), None);
+
+    // A new key: made and locked, and not trusted until a trusted key endorses it.
+    declared.insert("deploy".into(), declare("mac", false));
+    assert_eq!(
+        whats(sync(flake.path(), &declared, "mac", &routes).unwrap())[1],
+        ("deploy".into(), "made".into())
+    );
+    let unendorsed = Lock::read(flake.path()).unwrap();
+    assert_eq!(
+        judge(&first, &unendorsed).unwrap().as_deref(),
+        Some("deploy is new or replaced, and nothing endorsed it")
+    );
+    // A key that does not ask for its holder endorses nothing.
+    let refused = endorse(flake.path(), "deploy", "deploy", Some(routes_file.to_str().unwrap())).unwrap_err();
+    assert!(refused.contains("may not endorse"), "{refused}");
+    endorse(flake.path(), "deploy", "owner", Some(routes_file.to_str().unwrap())).unwrap();
+    let said = fs::read_to_string(keys.path().join("said")).unwrap();
+    assert!(
+        said.lines()
+            .any(|l| l.starts_with("trust ") && l.ends_with(" as deploy, held by mac")),
+        "{said}"
+    );
+    let endorsed = Lock::read(flake.path()).unwrap();
+    assert_eq!(judge(&first, &endorsed).unwrap(), None);
+    // The endorsement covers that key: another put in its place does not verify; an
+    // endorser the parent does not trust is refused.
+    let mut swapped = endorsed.clone();
+    swapped.authorities.get_mut("deploy").unwrap().public = first.authorities["owner"].public.clone();
+    assert!(judge(&first, &swapped).unwrap().unwrap().contains("does not verify"));
+    let mut stranger = endorsed.clone();
+    stranger
+        .authorities
+        .get_mut("deploy")
+        .unwrap()
+        .endorsement
+        .as_mut()
+        .unwrap()
+        .by = "deploy".into();
+    assert!(
+        judge(&first, &stranger)
+            .unwrap()
+            .unwrap()
+            .contains("does not trust to endorse")
+    );
+    // Removing one needs nothing.
+    let mut fewer = first.clone();
+    fewer.authorities.remove("approver");
+    assert_eq!(judge(&first, &fewer).unwrap(), None);
+
+    // Drift: a key here that is missing, or another than the lock's; sync says so and leaves
+    // the lock as it is.
+    assert_eq!(drift(&endorsed, &routes), Vec::<String>::new());
+    fs::remove_file(keys.path().join("approver.handle")).unwrap();
+    fs::copy(keys.path().join("deploy.handle"), keys.path().join("owner.handle")).unwrap();
+    let drifted = drift(&endorsed, &routes);
+    assert_eq!(drifted.len(), 2, "{drifted:?}");
+    assert!(drifted[0].starts_with("approver's key, which authorities.lock has, is not here"));
+    assert!(drifted[1].starts_with("owner's key here") && drifted[1].contains("is not the one authorities.lock has"));
+    declared.remove("approver");
+    let refused = sync(flake.path(), &declared, "mac", &routes).unwrap_err();
+    assert!(
+        refused.contains("owner: the key at") && refused.contains("does not ask"),
+        "{refused}"
+    );
+    fs::copy(keys.path().join("deploy.handle"), keys.path().join("other.handle")).unwrap();
+    let (handle, _) = provable_trust::hardware::Helper {
+        program: helper.clone(),
+    }
+    .make_key_asking("mldsa65")
+    .unwrap();
+    fs::write(keys.path().join("owner.handle"), handle).unwrap();
+    assert_eq!(
+        whats(sync(flake.path(), &declared, "mac", &routes).unwrap())[1],
+        ("owner".into(), "differs".into())
+    );
+    assert_eq!(Lock::read(flake.path()).unwrap(), endorsed);
+    // Held here, with no route that says where: an error, nothing made.
+    declared.insert("unrouted".into(), declare("mac", true));
+    let refused = sync(flake.path(), &declared, "mac", &routes).unwrap_err();
+    assert!(refused.contains("routes name no route for it"), "{refused}");
+}
+
+/// A target that requires its authorities (`authorities = true`): the gate judges the
+/// commit's `authorities.lock` against its parent's, a requirement like a check's. The
+/// first lock is admitted as committed; a key added without an endorsement is refused,
+/// saying which; endorsed by a key the parent trusted, admitted.
+#[test]
+fn the_gate_refuses_a_key_no_trusted_key_endorsed() {
+    use crate::authorities::{Declared, endorse, sync};
+    use crate::gate::{GateOptions, gate};
+    let repo = tempfile::tempdir().unwrap();
+    let store = tempfile::tempdir().unwrap();
+    let keys = tempfile::tempdir().unwrap();
+    let state = repo.path().join(".provable");
+    let git = |args: &[&str]| {
+        let mut with = vec!["-c", "user.name=test", "-c", "user.email=test@example.invalid"];
+        with.extend(args);
+        run_in(repo.path(), "git", &with).trim().to_owned()
+    };
+    git(&["init", "-q", "-b", "main"]);
+    fs::write(repo.path().join(".gitignore"), ".provable\n").unwrap();
+    let helper = post_quantum_helper(keys.path());
+    let routes_file = keys.path().join("routes.json");
+    let source = |name: &str| keys.path().join(format!("{name}.handle"));
+    fs::write(
+        &routes_file,
+        serde_json::json!({ "schema": "provable.routes.v1", "helper": helper, "authorities": {
+            "owner": { "form": "hardware", "source": source("owner") },
+            "deploy": { "form": "hardware", "source": source("deploy") },
+        } })
+        .to_string(),
+    )
+    .unwrap();
+    let routes = provable_trust::Routes::read(&routes_file).unwrap();
+    let declare = |presence: bool| Declared {
+        holder: "mac".into(),
+        algorithm: Some("mldsa65".into()),
+        presence,
+    };
+    let src = store.path().join("src");
+    fs::create_dir(&src).unwrap();
+    let pass = acts(store.path(), "pass", &[]);
+    let nix = FakeNix::new(store.path(), vec![spec("unit", &pass, &src)]);
+    nix.targets.borrow_mut().insert(
+        "main".into(),
+        crate::nix::Target {
+            checks: [("test-system".to_owned(), vec!["unit".to_owned()])].into(),
+            authorities: true,
+            ..Default::default()
+        },
+    );
+    let gated = |message: &str| {
+        git(&["add", "-A"]);
+        git(&["commit", "-q", "--allow-empty", "-m", message]);
+        *nix.head.borrow_mut() = Some(git(&["rev-parse", "HEAD"]));
+        check(
+            &nix,
+            &Options {
+                flake: repo.path().into(),
+                state: state.clone(),
+                only: vec![],
+                cache: no_cache(),
+                interrupted: Default::default(),
+                recheck: false,
+                jobs: 1,
+                select: Default::default(),
+            },
+        )
+        .unwrap();
+        let report = gate(
+            &nix,
+            &GateOptions {
+                flake: repo.path().into(),
+                state: state.clone(),
+                target: "main".into(),
+                commit: None,
+                cache: Default::default(),
+                cache_root: PathBuf::from("/nonexistent/provable-cache"),
+                wait: Default::default(),
+                wait_poll: Default::default(),
+                publish: true,
+                hints: vec![],
+            },
+        )
+        .unwrap();
+        let requirement = report
+            .admission
+            .requirements
+            .iter()
+            .find(|r| r.kind == "authorities")
+            .cloned()
+            .unwrap();
+        (report.admission.admitted, requirement.why.unwrap_or_default())
+    };
+    // The first lock: admitted as committed.
+    sync(
+        repo.path(),
+        &[("owner".to_owned(), declare(true))].into(),
+        "mac",
+        &routes,
+    )
+    .unwrap();
+    assert_eq!(gated("Trust the owner"), (true, String::new()));
+    // A key added that nothing endorsed: refused, saying which.
+    let both = [
+        ("owner".to_owned(), declare(true)),
+        ("deploy".to_owned(), declare(false)),
+    ]
+    .into();
+    sync(repo.path(), &both, "mac", &routes).unwrap();
+    assert_eq!(
+        gated("Add a deploy key"),
+        (false, "deploy is new or replaced, and nothing endorsed it".into())
+    );
+    // Endorsed by the owner, whom the parent trusted: admitted.
+    endorse(repo.path(), "deploy", "owner", Some(routes_file.to_str().unwrap())).unwrap();
+    assert_eq!(gated("Endorse the deploy key"), (true, String::new()));
 }
 
 /// Root on a machine: a request runs only once a key the machine pins, one that asks for

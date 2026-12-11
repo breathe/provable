@@ -3,6 +3,7 @@
 
 pub mod admit;
 pub mod audit;
+pub mod authorities;
 pub mod build;
 pub mod cache;
 pub mod channel;
