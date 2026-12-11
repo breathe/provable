@@ -1892,6 +1892,13 @@ fn run_root(asked: RootAsked) -> ExitCode {
             authority,
             routes,
         } => {
+            // What waits there is left where this machine's status reads it, and a request
+            // approved from here is taken out of it.
+            let cache = provable_cli::cache::CacheConfig::default_root();
+            let approving = match &what {
+                RootRemote::Approve(id) => Some(id.clone()),
+                _ => None,
+            };
             let signed = (|| -> Result<Asked, String> {
                 Ok(match what {
                     RootRemote::Pending => Asked::Pending,
@@ -1923,7 +1930,20 @@ fn run_root(asked: RootAsked) -> ExitCode {
                 })
             })();
             match signed.and_then(|asked| root_remote(&host, &asked)) {
-                Ok(answer) => ExitCode::from(say_root(&answer)),
+                Ok(answer) => {
+                    if let Some(cache) = &cache {
+                        match (&answer, &approving) {
+                            (Answer::Pending(requests), _) => {
+                                if let Err(why) = provable_cli::root::publish_pending(cache, &host, requests) {
+                                    eprintln!("provable root: what waits on {host} was not left for status: {why}");
+                                }
+                            }
+                            (Answer::Ran(_), Some(id)) => provable_cli::root::forget_pending(cache, &host, id),
+                            _ => {}
+                        }
+                    }
+                    ExitCode::from(say_root(&answer))
+                }
                 Err(why) => failed(why),
             }
         }

@@ -66,6 +66,24 @@ pub struct Machine {
     /// line naming the repository and the authority: never re-pinned by themselves.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub authority_drift: Vec<String>,
+    /// The requests for root that wait on other machines for this one's approval, as
+    /// `provable root pending HOST` last left them here, those not yet ended.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub root_pending: Vec<RootPending>,
+}
+
+/// A request for root that waits on a machine (`provable root`).
+#[derive(Debug, Clone, Serialize)]
+pub struct RootPending {
+    pub host: String,
+    pub id: String,
+    /// The command, as a person reads it, and who asked.
+    pub command: String,
+    pub asked_by: String,
+    /// When it ends unapproved.
+    pub expires: String,
+    /// What approves it, from this machine.
+    pub approve: String,
 }
 
 /// provable's garbage collection of the store, as its records say (`provable gc`).
@@ -337,6 +355,19 @@ pub fn status_of(
             collection: Some(Collection::of(cache)),
             outside_collectors: vec![],
             authority_drift: vec![],
+            root_pending: crate::root::pending_seen(cache, (now.max(0) / 1000) as u64)
+                .into_iter()
+                .map(|(host, request)| RootPending {
+                    approve: format!("provable root approve {host} {}", request.id),
+                    command: request.said(),
+                    asked_by: request.asked_by,
+                    expires: provable_steps::timestamp(
+                        std::time::UNIX_EPOCH + std::time::Duration::from_secs(request.expires),
+                    ),
+                    id: request.id,
+                    host,
+                })
+                .collect(),
         },
         None => Machine {
             held: vec![],
@@ -345,6 +376,7 @@ pub fn status_of(
             collection: None,
             outside_collectors: vec![],
             authority_drift: vec![],
+            root_pending: vec![],
         },
     };
     if let Some(root) = root {
@@ -370,8 +402,14 @@ pub fn status_of(
     if let Some(error) = machine.collection.as_ref().and_then(|c| c.error.as_ref()) {
         reasons.push(format!("machine: the newest garbage collection failed: {error}"));
     }
-    // Something else collecting, or provable's collection failing, wants a person; neither
-    // is a check's failure.
+    for pending in &machine.root_pending {
+        reasons.push(format!(
+            "machine: root on {}: `{}`, asked by {}, waits for approval until {} ({})",
+            pending.host, pending.command, pending.asked_by, pending.expires, pending.approve
+        ));
+    }
+    // Something else collecting, provable's collection failing, or a request for root that
+    // waits, wants a person; none is a check's failure.
     let machine_level = match reasons.is_empty() {
         true => Level::Ok,
         false => Level::Attention,
@@ -1101,6 +1139,12 @@ pub fn said(status: &Status) -> Vec<String> {
     }
     for waiting in &status.machine.waiting {
         lines.push(format!("machine waited for by a quiet check: {waiting}"));
+    }
+    for pending in &status.machine.root_pending {
+        lines.push(format!(
+            "attention: root on {}: `{}`, asked by {}, waits until {}: {}",
+            pending.host, pending.command, pending.asked_by, pending.expires, pending.approve
+        ));
     }
     if let Some(collection) = &status.machine.collection {
         let last = match (&collection.last, collection.deleted, &collection.error) {

@@ -2218,9 +2218,12 @@ followed channel offers.
 - **Order.** The key that asks (built); the request, its signature and the service with
   its records, approvals, grants and revocations (built: `provable root`); the NixOS option
   (built: `nixosModules.root`); requests that wait, listed from the owner's machine (built:
-  `provable root pending HOST`). Not built: a waiting request said where the owner looks
-  (the menu bar's status), so an agent's ask reaches them without a command. Only then
-  does a machine drop `NOPASSWD: ALL`, keeping `provable-switch`. Until then a
+  `provable root pending HOST`), and said where the owner looks: what that command found is
+  left for the owner's machine's status, which asks no machine itself, so run at an
+  interval it puts an agent's ask in the menu bar with the command that approves it
+  (built). Not built: the machine telling the owner's at once (a hint), so a request need
+  not wait for the next look. A machine then drops `NOPASSWD: ALL`, keeping
+  `provable-switch`. Until then a
   machine's own configuration may take approval through sudo's PAM stack (a forwarded
   agent whose key asks for Touch ID), which asks for presence but cannot say for what.
 

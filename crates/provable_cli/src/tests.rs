@@ -14599,6 +14599,55 @@ fn root_runs_only_what_a_pinned_key_approved_or_granted_by_name() {
     assert_eq!(answered, Some(Answer::Declared(config)));
 }
 
+/// The requests for root that wait on another machine are left where this machine's status
+/// reads them (status asks no machine): each not yet ended is said, with what approves it,
+/// and wants a person; one that ended, or was approved from here, is not said.
+#[test]
+fn status_says_the_requests_for_root_that_wait_for_this_machines_approval() {
+    use crate::root::{Request, forget_pending, pending_seen, publish_pending};
+    let cache = tempfile::tempdir().unwrap();
+    let words = |command: &str| command.split(' ').map(str::to_owned).collect::<Vec<_>>();
+    let waits = Request::new("box", &words("systemctl restart web"), "agent-1").unwrap();
+    let mut ended = Request::new("box", &words("systemctl restart db"), "agent-2").unwrap();
+    ended.issued -= 1000;
+    ended.expires -= 1000;
+    let now = (waits.issued * 1000) as i64;
+    let status = || crate::status::status_of(&[], Some(cache.path()), None, None, now);
+    assert_eq!(status().level, crate::status::Level::Ok);
+
+    publish_pending(cache.path(), "box", &[ended.clone(), waits.clone()]).unwrap();
+    assert_eq!(
+        pending_seen(cache.path(), waits.issued),
+        [("box".to_owned(), waits.clone())]
+    );
+    let seen = status();
+    assert_eq!(seen.level, crate::status::Level::Attention);
+    assert_eq!(seen.machine.root_pending.len(), 1);
+    let pending = &seen.machine.root_pending[0];
+    assert_eq!(
+        (
+            pending.host.as_str(),
+            pending.command.as_str(),
+            pending.asked_by.as_str()
+        ),
+        ("box", "systemctl restart web", "agent-1")
+    );
+    assert_eq!(pending.approve, format!("provable root approve box {}", waits.id));
+    assert!(seen.reasons[0].starts_with("machine: root on box: `systemctl restart web`, asked by agent-1"));
+    assert!(
+        crate::status::said(&seen)
+            .iter()
+            .any(|line| line.starts_with("attention: root on box: `systemctl restart web`")),
+    );
+    // Past its end, it is no longer said; approved from here, it is taken out at once.
+    let later = crate::status::status_of(&[], Some(cache.path()), None, None, (waits.expires as i64 + 1) * 1000);
+    assert_eq!(later.level, crate::status::Level::Ok);
+    forget_pending(cache.path(), "box", &waits.id);
+    assert_eq!(status().level, crate::status::Level::Ok);
+    // A host's name that could not name a file is refused.
+    assert!(publish_pending(cache.path(), "../box", &[]).is_err());
+}
+
 /// Real commands and real signatures: a deploy command that will not act on its own exits 77
 /// and names what it would do, and the deployment is held. The agent does not call it again
 /// until something authorizes that id: an approval a pinned key signed, or a blessing of the

@@ -738,3 +738,75 @@ pub fn revocation(machine: &str, authority: &str, routes: Option<&str>) -> Resul
         signed: sign(authority, routes, &Revocation::message(machine, issued), &reason)?,
     })
 }
+
+/// The requests that waited on a machine, as this one last saw them
+/// (`<cache>/root/pending/<host>.json`), for `provable status` and what shows it: status
+/// asks no machine, so whoever asks (`provable root pending HOST`, run at an interval)
+/// leaves what it found here.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Seen {
+    pub host: String,
+    /// When it was asked.
+    pub at: String,
+    pub requests: Vec<Request>,
+}
+
+fn seen_file(cache: &Path, host: &str) -> Option<PathBuf> {
+    let plain = !host.is_empty()
+        && !host.starts_with('.')
+        && host
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '@'));
+    plain.then(|| cache.join("root").join("pending").join(format!("{host}.json")))
+}
+
+/// Leave what `host` said waits there under `cache`, replacing what was left before:
+/// written beside the file and renamed over it, so a reader sees one whole.
+pub fn publish_pending(cache: &Path, host: &str, requests: &[Request]) -> Result<(), String> {
+    let file = seen_file(cache, host).ok_or_else(|| format!("{host:?} cannot name a file"))?;
+    let io = |error: std::io::Error| format!("{}: {error}", file.display());
+    fs::create_dir_all(file.parent().expect("in a folder")).map_err(io)?;
+    let seen = Seen {
+        host: host.to_owned(),
+        at: provable_steps::timestamp(SystemTime::now()),
+        requests: requests.to_vec(),
+    };
+    let beside = file.with_extension(format!("json.{}", std::process::id()));
+    fs::write(&beside, serde_json::to_vec_pretty(&seen).expect("plain data")).map_err(io)?;
+    fs::rename(&beside, &file).map_err(io)
+}
+
+/// Take the request `id` out of what was left for `host`: it was approved from here.
+pub fn forget_pending(cache: &Path, host: &str, id: &str) {
+    if let Some(mut seen) = seen_file(cache, host)
+        .and_then(|file| fs::read(file).ok())
+        .and_then(|bytes| serde_json::from_slice::<Seen>(&bytes).ok())
+    {
+        seen.requests.retain(|request| request.id != id);
+        let _ = publish_pending(cache, host, &seen.requests);
+    }
+}
+
+/// The requests left under `cache` that have not ended at `now` (seconds since 1970), each
+/// with the machine it waits on, by machine and then by when it was asked.
+pub fn pending_seen(cache: &Path, now: u64) -> Vec<(String, Request)> {
+    let mut files: Vec<PathBuf> = fs::read_dir(cache.join("root").join("pending"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().is_some_and(|e| e == "json"))
+        .collect();
+    files.sort();
+    files
+        .into_iter()
+        .filter_map(|file| serde_json::from_slice::<Seen>(&fs::read(file).ok()?).ok())
+        .flat_map(|seen| {
+            let host = seen.host;
+            let mut requests = seen.requests;
+            requests.sort_by_key(|request| request.issued);
+            requests.into_iter().map(move |request| (host.clone(), request))
+        })
+        .filter(|(_, request)| now <= request.expires)
+        .collect()
+}

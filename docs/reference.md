@@ -149,7 +149,10 @@ pins.
   that declared scope for `--for` seconds (a day by default, at most the machine's
   `grantLimit`) to `--holder` (any asker without it), the prompt naming the scope's
   patterns; `revoke HOST` signs a revocation, which voids every approval and grant signed
-  for that machine before it; `pending HOST` lists what waits there. The key is the
+  for that machine before it; `pending HOST` lists what waits there, and leaves it where
+  this machine's `provable status` reads it (`<cache>/root/pending/<HOST>.json`, Files), so
+  run at an interval it is how a waiting request reaches what shows the status; a request
+  approved from here is taken out of it at once. The key is the
   authority `--authority` (`root` by default) as the machine's routes have it (`--routes`,
   else `PROVABLE_AUTHORITIES`): a hardware key of `mldsa65` made with `--presence`; any
   other is refused before anything is signed.
@@ -562,7 +565,10 @@ collection's end, `last`, how many paths it `deleted` and its `error`, and why o
 `due`; `outside_collectors`, each a line naming the file to change; and
 `authority_drift`, each key held here, as the machine's routes have it, that a repository's
 `authorities.lock` has and is missing or another here, which makes the machine
-`attention`), and
+`attention`; and `root_pending`, each request for root that waits on another machine for
+this one's approval and has not ended, as `provable root pending HOST` last left it: its
+`host`, `id`, `command`, who it was `asked_by`, when it `expires`, and the command that
+`approve`s it, which also makes the machine `attention`), and
 `repositories`, each with its `folder`, `level`, `updated_at` (when its newest run
 started), `checks` (`check`, `level`, `state`, `cause` with `code` and `summary`, `run`, the
 `command` that made it, `ended`, the step `record` it is read from, and `every`,
@@ -1350,6 +1356,7 @@ not starting with `.`:
 | `<cache>/collections/collected.jsonl` | `gc`, `due` | Every store path a collection deleted, one JSON object to a line (`at`, when the collection began; `pid`; `path`), written before its record, under the file's lock. Its older half is cut when it passes 1 MiB. |
 | `<cache>/machine/store/` | `check`, `due`, `recheck`, `admit`, `take`, `build`, `shell-env`, `shell`, `run`, `deploy`, `gc` | The store's lock: `lock`, held shared by every run of provable's between what Nix makes for it and the root provable gives that, and alone by a collection, which takes it only when no run holds it; and `held/`, one small note per holder, removed when it lets go, which a collection that cannot run names. |
 | `authorities.lock` in the flake's folder | `authority sync`, `authority endorse` | The flake's declared authorities, committed with it: `{"version": 1, "authorities": {NAME: {...}}}`, each with its `holder`, `algorithm`, `presence`, its `public` key line, and an `endorsement` when it has one (`by`, the endorsing authority's name in the lock, and its `signature`, base64, over `provable-authority-endorsement-v1`, NAME, `holder`, `algorithm` or `-`, `presence` and `public`, each on a line). Keys sorted, written whole. Read by `lib.pin`, the gate of a target that requires its authorities, and `provable status` (drift: a key held here, as the machine's routes have it, that is missing or is not the lock's, `machine.authority_drift`, which makes the status `attention`; never re-pinned by itself). |
+| `<cache>/root/pending/<host>.json` | `root pending HOST`, `root approve` | What waited for root on `host` when this machine last asked: `host`, `at`, and the `requests`. One small file for each machine asked, replaced whole (written beside it and renamed over it); `provable status` reads those not yet ended. |
 | `/etc/provable/root.json` | `nixosModules.root` | What the machine declares of root (`provable root serve --config`): `machine`, `approvedBy`, `scopes`, `grantLimit`. |
 | `/var/lib/provable-root/` (`provable root serve --state`) | `root serve` | The root service's records, create-only, readable by root alone: `requests/<id>.json` (`provable.root_request.v1`: `id`, the nonce; `machine`; `command`, its words; `asked_by`; `issued` and `expires`, seconds since 1970), `approvals/<id>.json` (`provable.root_approval.v1`: the `request`, `issued`, and the key's `algorithm`, `public` and `signature` over the request's fields and `issued`), `grants/<issued>-<digest>.json` (`provable.root_grant.v1`: `machine`, `scope`, `holder`, `issued`, `expires`, and the key's), `revocations/<issued>.json` (`provable.root_revocation.v1`), `runs/<id>.json` (`provable.root_run.v1`: the `request`, what `authorized_by` it, `approval` or `grant <record>`, `started`, `ended`, `exit_code` or `error`, its `log` and the end of it, `tail`), and `logs/<id>.log`, the command's output. One request runs once: its run record is what says it ran. Small records, one set for each request; nothing removes them. |
 | `refs/provable/channel/<target>` in the flake's repository | `gate` | The target's channel: one commit for each move, holding `channel.json` (`provable.channel.v2`, or with `channelSource` `provable.channel.v3`, which has `source` too: `url`, `ref`, `nar_hash`, `code`, `outputs` and `packages`, each system's packages by name with their derivations; a channel last published as `provable.channel.v1`, where every offer was a check's outputs, is still read and moved on from), the generated `flake.nix`, and with `channelCosigner` `channel.sig` (`provable.cosignature.v1`: `algorithm`, `public`, `moves` and `signature`). Written with Git's own commands; the working tree and the branches are not touched. |
