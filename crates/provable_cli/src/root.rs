@@ -761,10 +761,22 @@ fn seen_file(cache: &Path, host: &str) -> Option<PathBuf> {
 }
 
 /// Leave what `host` said waits there under `cache`, replacing what was left before:
-/// written beside the file and renamed over it, so a reader sees one whole.
-pub fn publish_pending(cache: &Path, host: &str, requests: &[Request]) -> Result<(), String> {
+/// written beside the file and renamed over it, so a reader sees one whole. Whether it
+/// differs from what was left: when it is the same requests, nothing is written (`at` is
+/// when what waits last changed), so asking at an interval writes only when something
+/// changed, and the machine's status is published again only then.
+pub fn publish_pending(cache: &Path, host: &str, requests: &[Request]) -> Result<bool, String> {
     let file = seen_file(cache, host).ok_or_else(|| format!("{host:?} cannot name a file"))?;
     let io = |error: std::io::Error| format!("{}: {error}", file.display());
+    let before = fs::read(&file)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Seen>(&bytes).ok());
+    if before
+        .as_ref()
+        .map_or(requests.is_empty(), |seen| seen.requests == requests)
+    {
+        return Ok(false);
+    }
     fs::create_dir_all(file.parent().expect("in a folder")).map_err(io)?;
     let seen = Seen {
         host: host.to_owned(),
@@ -773,18 +785,21 @@ pub fn publish_pending(cache: &Path, host: &str, requests: &[Request]) -> Result
     };
     let beside = file.with_extension(format!("json.{}", std::process::id()));
     fs::write(&beside, serde_json::to_vec_pretty(&seen).expect("plain data")).map_err(io)?;
-    fs::rename(&beside, &file).map_err(io)
+    fs::rename(&beside, &file).map_err(io)?;
+    Ok(true)
 }
 
 /// Take the request `id` out of what was left for `host`: it was approved from here.
-pub fn forget_pending(cache: &Path, host: &str, id: &str) {
+/// Whether it was there.
+pub fn forget_pending(cache: &Path, host: &str, id: &str) -> bool {
     if let Some(mut seen) = seen_file(cache, host)
         .and_then(|file| fs::read(file).ok())
         .and_then(|bytes| serde_json::from_slice::<Seen>(&bytes).ok())
     {
         seen.requests.retain(|request| request.id != id);
-        let _ = publish_pending(cache, host, &seen.requests);
+        return publish_pending(cache, host, &seen.requests).unwrap_or(false);
     }
+    false
 }
 
 /// The requests left under `cache` that have not ended at `now` (seconds since 1970), each

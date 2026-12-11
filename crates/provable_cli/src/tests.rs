@@ -6201,6 +6201,43 @@ fn a_check_keeps_one_scratch_folder_and_a_pass_keeps_none() {
     fs::remove_dir_all(latest.parent().unwrap()).unwrap();
 }
 
+/// Outputs let go for the cache budget are never those of another checkout in which a run
+/// is going on: that run holds them to read them (time to explain, case 38: a run in one
+/// repository evicted what a run in another had made a moment before). Once that run has
+/// ended, they go.
+#[test]
+fn outputs_of_a_checkout_whose_run_is_going_on_are_not_evicted_by_another() {
+    use crate::roots::{evict_outputs, hold_outputs, outputs_root, run_lock};
+    let store = tempfile::tempdir().unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    let nix = FakeNix::new(store.path(), vec![]);
+    let made = |name: &str| {
+        let path = store.path().join(name);
+        fs::create_dir(&path).unwrap();
+        fs::write(path.join("made"), name).unwrap();
+        path.display().to_string()
+    };
+    let (here, there) = (Path::new("/checkouts/here"), Path::new("/checkouts/there"));
+    // Another checkout's run holds its compile's outputs, and is going on.
+    let theirs = made("theirs-compile-outputs");
+    let their_root = outputs_root(cache.path(), there, "compile");
+    let (running, _) = run_lock(cache.path(), there, "run-there").unwrap();
+    hold_outputs(&nix, &their_root, &theirs).unwrap();
+    // This checkout's run makes outputs, and is over the budget by everything held.
+    let ours = made("ours-compile-outputs");
+    let our_root = outputs_root(cache.path(), here, "compile");
+    hold_outputs(&nix, &our_root, &ours).unwrap();
+    let evicted = evict_outputs(&nix, cache.path(), &our_root, u64::MAX).unwrap();
+    assert!(evicted.is_empty(), "{evicted:?}");
+    assert!(Path::new(&theirs).exists() && their_root.exists());
+    // Their run ended: now they go.
+    drop(running);
+    let evicted = evict_outputs(&nix, cache.path(), &our_root, u64::MAX).unwrap();
+    assert_eq!(evicted.len(), 1);
+    assert_eq!(evicted[0].released.path, theirs);
+    assert!(!Path::new(&theirs).exists() && Path::new(&ours).exists());
+}
+
 /// The outputs checks hold count toward the cache budget: when it is passed, the least
 /// recently used outputs of other checks are let go and deleted, never the ones just made,
 /// and their passes stand.
@@ -14615,7 +14652,12 @@ fn status_says_the_requests_for_root_that_wait_for_this_machines_approval() {
     let status = || crate::status::status_of(&[], Some(cache.path()), None, None, now);
     assert_eq!(status().level, crate::status::Level::Ok);
 
-    publish_pending(cache.path(), "box", &[ended.clone(), waits.clone()]).unwrap();
+    // Nothing waits and nothing was left: nothing changed. Then something does; asked
+    // again with the same answer, nothing is written and nothing changed.
+    assert!(!publish_pending(cache.path(), "box", &[]).unwrap());
+    let both = [ended.clone(), waits.clone()];
+    assert!(publish_pending(cache.path(), "box", &both).unwrap());
+    assert!(!publish_pending(cache.path(), "box", &both).unwrap());
     assert_eq!(
         pending_seen(cache.path(), waits.issued),
         [("box".to_owned(), waits.clone())]
@@ -14642,7 +14684,8 @@ fn status_says_the_requests_for_root_that_wait_for_this_machines_approval() {
     // Past its end, it is no longer said; approved from here, it is taken out at once.
     let later = crate::status::status_of(&[], Some(cache.path()), None, None, (waits.expires as i64 + 1) * 1000);
     assert_eq!(later.level, crate::status::Level::Ok);
-    forget_pending(cache.path(), "box", &waits.id);
+    assert!(forget_pending(cache.path(), "box", &waits.id));
+    assert!(!forget_pending(cache.path(), "box", &waits.id));
     assert_eq!(status().level, crate::status::Level::Ok);
     // A host's name that could not name a file is refused.
     assert!(publish_pending(cache.path(), "../box", &[]).is_err());

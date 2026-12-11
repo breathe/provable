@@ -397,8 +397,21 @@ pub struct EvictedOutputs {
 }
 
 /// Let go of the least recently used outputs under `cache`, and delete them from the
-/// store, until `over` bytes are freed or none but `keep`'s are left.
+/// store, until `over` bytes are freed or none but `keep`'s are left. The outputs of
+/// another checkout in which a run is going on (its run lock is held, [`run_lock`]) are
+/// left: that run made them, or reused them, to read them, and a step of it would find them
+/// gone (time to explain, case 38). They go once that run has ended. Those of `keep`'s own
+/// checkout are this run's to let go, as before.
 pub fn evict_outputs(nix: &dyn Nix, cache: &Path, keep: &Path, over: u64) -> io::Result<Vec<EvictedOutputs>> {
+    // A root folder's checkout: the digest its name ends with.
+    let checkout = |root: &Path| -> String {
+        root.file_name()
+            .and_then(|name| name.to_str())
+            .and_then(|name| name.rsplit('-').next())
+            .unwrap_or_default()
+            .to_owned()
+    };
+    let own = checkout(keep);
     let (mut freed, mut evicted) = (0, vec![]);
     for (last_used, root, bytes) in held_outputs(cache) {
         if freed >= over {
@@ -407,6 +420,19 @@ pub fn evict_outputs(nix: &dyn Nix, cache: &Path, keep: &Path, over: u64) -> io:
         if root == keep {
             continue;
         }
+        // Another checkout's run lock, held here while its outputs go: none there, no run
+        // has been; held by another, a run is going on.
+        let digest = checkout(&root);
+        let _unused = match (digest != own)
+            .then(|| fs::File::open(cache.join("locks").join(format!("run-{digest}"))).ok())
+            .flatten()
+        {
+            Some(lock) => match lock.try_lock() {
+                Ok(()) => Some(lock),
+                Err(_) => continue,
+            },
+            None => None,
+        };
         let Ok(path) = fs::read_link(root.join(OUTPUTS_LINK)) else {
             continue;
         };

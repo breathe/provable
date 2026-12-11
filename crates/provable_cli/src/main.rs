@@ -1932,14 +1932,20 @@ fn run_root(asked: RootAsked) -> ExitCode {
             match signed.and_then(|asked| root_remote(&host, &asked)) {
                 Ok(answer) => {
                     if let Some(cache) = &cache {
-                        match (&answer, &approving) {
+                        let changed = match (&answer, &approving) {
                             (Answer::Pending(requests), _) => {
-                                if let Err(why) = provable_cli::root::publish_pending(cache, &host, requests) {
+                                provable_cli::root::publish_pending(cache, &host, requests).unwrap_or_else(|why| {
                                     eprintln!("provable root: what waits on {host} was not left for status: {why}");
-                                }
+                                    false
+                                })
                             }
                             (Answer::Ran(_), Some(id)) => provable_cli::root::forget_pending(cache, &host, id),
-                            _ => {}
+                            _ => false,
+                        };
+                        // The machine's published status says it when what waits changed, and
+                        // only then: what watches the file is not woken at each look.
+                        if changed && let Err(why) = provable_cli::status::publish(cache, cache) {
+                            eprintln!("provable root: the machine's status was not published: {why}");
                         }
                     }
                     ExitCode::from(say_root(&answer))
