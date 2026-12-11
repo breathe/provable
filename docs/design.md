@@ -3157,7 +3157,15 @@ first check that ended differently.
    consumer's own history carries what each take brought. Not built: the consumer's checks
    that ended differently named beside the claims that might explain them.
 3. A refused take recorded on the input's side, as a contradiction of what it admitted.
-4. A target may require claims' verdicts, as it requires checks.
+4. A target may require claims' verdicts, as it requires checks. Built: `claims =
+   "uncontradicted"` (no claim's verdict is `not_borne_out`) or `"borne_out"` (each is).
+   The gate that publishes judges the claims before it decides, from the admission as it
+   would be written, and they are one of its requirements; red, when a fix names its
+   test, runs before that gate, which `admit` gates for twice (once without publishing,
+   which red reads, then with red's finding). A target chooses how much of the gradient
+   it holds a commit to: `uncontradicted` refuses only what an observation contradicts,
+   so an unobserved claim (a test seen on another machine, a measure not yet read) does
+   not hold a commit back.
 5. `performance` claims, read from quiet measuring checks over their spread; releases as
    points made by hand, with notes generated from claims. Built: a check sends each number
    it reads as a `measure` event, and a `performance` claim, or a `fix` proven by a measure

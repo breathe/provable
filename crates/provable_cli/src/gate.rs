@@ -1028,14 +1028,14 @@ pub fn gate(nix: &dyn Nix, options: &GateOptions) -> Result<GateReport, String> 
             ..Default::default()
         });
     }
-    let admitted = admits(&requirements);
-    let admission = Admission {
+    let record = Name::new(format!("admissions/{}/{commit}/{run}.json", options.target)).map_err(|e| e.to_string())?;
+    let admission_of = |requirements: Vec<Requirement>| Admission {
         target: options.target.clone(),
         commit: commit.clone(),
-        evaluated: at,
+        evaluated: at.clone(),
         run: run.clone(),
         at: timestamp(SystemTime::now()),
-        admitted,
+        admitted: admits(&requirements),
         requirements,
         require_confined: target.require_confined,
         channel_keys: (!target.channel.is_empty()).then(|| target.channel_keys.clone()),
@@ -1045,13 +1045,63 @@ pub fn gate(nix: &dyn Nix, options: &GateOptions) -> Result<GateReport, String> 
             read_authority: place.reads.as_ref().map(|reads| reads.authority.clone()),
         }),
     };
-    let record = Name::new(format!("admissions/{}/{commit}/{run}.json", options.target)).map_err(|e| e.to_string())?;
+    // What the commit claims, judged from the passes it and its parent stand on. Where the
+    // target requires something of its claims, the gate that publishes judges them before
+    // it decides, from the admission as it would be written, and they are one of its
+    // requirements; a gate that only answers for its system leaves them to that gate.
+    let judge = |requirements: &[Requirement]| {
+        let given = serde_json::to_value(admission_of(requirements.to_vec())).map_err(|e| e.to_string())?;
+        crate::claims::judge_with(
+            &state,
+            &options.flake,
+            &options.target,
+            &commit,
+            Some((record.to_string(), given)),
+        )
+    };
+    let mut judged = None;
+    if let (Some(required), true, true) = (target.claims, admits(&requirements), options.publish) {
+        let judgement = judge(&requirements);
+        let unmet = match &judgement {
+            Ok(judgement) => judgement
+                .verdicts
+                .iter()
+                .find(|verdict| match required {
+                    crate::nix::ClaimsRequired::Uncontradicted => {
+                        verdict.bearing == crate::claims::Bearing::NotBorneOut
+                    }
+                    crate::nix::ClaimsRequired::BorneOut => verdict.bearing != crate::claims::Bearing::BorneOut,
+                })
+                .map(|verdict| format!("{}: {}", verdict.kind, verdict.said)),
+            Err(why) => Some(format!("the claims could not be judged: {why}")),
+        };
+        let word = match required {
+            crate::nix::ClaimsRequired::Uncontradicted => "uncontradicted",
+            crate::nix::ClaimsRequired::BorneOut => "borne_out",
+        };
+        requirements.push(Requirement {
+            kind: "claims",
+            system: String::new(),
+            name: word.into(),
+            met: unmet.is_none(),
+            why: unmet,
+            ..Default::default()
+        });
+        judged = Some(judgement);
+    }
+    let admission = admission_of(requirements);
+    let admitted = admission.admitted;
     provable_records::create(&store, &record, &admission).map_err(|e| format!("{record}: {e}"))?;
-    // What an admitted commit claims, judged from the passes it and its parent stand on,
-    // and recorded beside the admission when it claims anything.
-    let claims = admitted
-        .then(|| {
-            crate::claims::judge(&state, &options.flake, &options.target, &commit).and_then(|judgement| {
+    // Recorded beside the admission when the commit claims anything: judged above, or now
+    // that it is admitted.
+    let claims = match judged {
+        Some(judged) => Some(judged),
+        None if admitted => Some(judge(&admission.requirements)),
+        None => None,
+    }
+    .and_then(|judged| {
+        judged
+            .and_then(|judgement| {
                 if judgement.verdicts.is_empty() {
                     return Ok(None);
                 }
@@ -1059,8 +1109,8 @@ pub fn gate(nix: &dyn Nix, options: &GateOptions) -> Result<GateReport, String> 
                 provable_records::create(&store, &name, &judgement).map_err(|e| format!("{name}: {e}"))?;
                 Ok(Some(judgement))
             })
-        })
-        .and_then(|judged| judged.transpose());
+            .transpose()
+    });
     // An admitted commit moves the target's channel, forward only.
     let channel = (admitted && !target.channel.is_empty() && options.publish).then(|| {
         let message = format!("{} at {commit}\n\nAdmitted by {record}.", options.target);

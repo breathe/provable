@@ -800,14 +800,31 @@ fn seen(state: &Path, admission: &serde_json::Value) -> Seen {
 ///   beyond the parent's readings, the way it says (`by_measures`).
 /// - `declaration`: not judged yet.
 pub fn judge(state: &Path, repository: &Path, target: &str, commit: &str) -> Result<Judgement, String> {
+    judge_with(state, repository, target, commit, None)
+}
+
+/// As [`judge`], from `given`, an admission not yet recorded (its record's name and what it
+/// will hold), in place of the newest one recorded: what a gate does when the claims are
+/// one of the commit's requirements.
+pub fn judge_with(
+    state: &Path,
+    repository: &Path,
+    target: &str,
+    commit: &str,
+    given: Option<(String, serde_json::Value)>,
+) -> Result<Judgement, String> {
     let message = git(repository, &["log", "-1", "--format=%B", commit])?;
     let claims = claims(&message);
     let parent = git(repository, &["rev-parse", "--verify", "--quiet", &format!("{commit}^")])
         .ok()
         .map(|parent| parent.trim().to_owned())
         .filter(|parent| !parent.is_empty());
-    let (admitted, record) =
-        admission(state, target, commit).ok_or_else(|| format!("{commit} is not admitted for {target} here"))?;
+    let (admitted, record) = match given {
+        Some(given) => given,
+        None => {
+            admission(state, target, commit).ok_or_else(|| format!("{commit} is not admitted for {target} here"))?
+        }
+    };
     let at_commit = seen(state, &record);
     let parent_admitted = parent.as_deref().and_then(|parent| admission(state, target, parent));
     let at_parent = parent_admitted.as_ref().map(|(_, record)| seen(state, record));

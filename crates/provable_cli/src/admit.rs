@@ -91,6 +91,27 @@ fn red_then_judged(nix: &dyn Nix, options: &AdmitOptions, commit: &str) -> Resul
     Ok(judgement)
 }
 
+/// Run red for `commit` before the gate that decides on its claims (`red_first`): what it
+/// found is recorded, and that gate reads it. One that cannot run is said, and the gate
+/// decides without it.
+fn red_first_run(nix: &dyn Nix, options: &AdmitOptions, commit: &str) {
+    let ran = crate::red::red(
+        nix,
+        &crate::red::RedOptions {
+            flake: options.flake.clone(),
+            state: options.state.clone(),
+            target: options.target.clone(),
+            cache: options.cache.clone(),
+            interrupted: options.interrupted.clone(),
+            jobs: options.jobs,
+        },
+        commit,
+    );
+    if let Err(why) = ran {
+        eprintln!("provable admit: red did not run: {why}");
+    }
+}
+
 pub fn admit(nix: &dyn Nix, options: &AdmitOptions, said: &mut dyn FnMut(Step)) -> Result<Ended, String> {
     let resolved = nix.resolve(&options.flake)?;
     let Some(head) = resolved.head.clone() else {
@@ -137,6 +158,27 @@ pub fn admit(nix: &dyn Nix, options: &AdmitOptions, said: &mut dyn FnMut(Step)) 
     }
     let before: Vec<String> = tasks.iter().map(|task| task.name.clone()).collect();
     tasks.push(task("gate", before));
+    // A target that requires something of the claims, and a commit that claims a fix and
+    // names its test: red is part of what the gate decides on, so the gate first judges
+    // without publishing (red reads that admission), red runs, and the gate then judges
+    // again, with red, and publishes.
+    let red_first = target.claims.is_some() && {
+        let message = crate::red::git(&options.flake, &[], &["log", "-1", "--format=%B", &head]).unwrap_or_default();
+        let claims = crate::claims::claims(&message);
+        claims.changes.iter().any(|kind| kind == "fix") && !claims.tests.is_empty()
+    };
+    let gate_options = |publish: bool| GateOptions {
+        flake: options.flake.clone(),
+        state: options.state.clone(),
+        target: options.target.clone(),
+        commit: Some(head.clone()),
+        cache: options.binary_cache.clone(),
+        cache_root: options.cache.root.clone(),
+        wait: options.wait,
+        hints: options.hints.clone(),
+        wait_poll: std::time::Duration::from_secs(5),
+        publish,
+    };
     let act = |index: usize| -> Done {
         match tasks[index].name.as_str() {
             "checks" => Done::Checked(check(
@@ -162,24 +204,7 @@ pub fn admit(nix: &dyn Nix, options: &AdmitOptions, said: &mut dyn FnMut(Step)) 
                     roots: Some(options.cache.root.clone()),
                 },
             )),
-            _ => Done::Gated(
-                gate(
-                    nix,
-                    &GateOptions {
-                        flake: options.flake.clone(),
-                        state: options.state.clone(),
-                        target: options.target.clone(),
-                        commit: Some(head.clone()),
-                        cache: options.binary_cache.clone(),
-                        cache_root: options.cache.root.clone(),
-                        wait: options.wait,
-                        hints: options.hints.clone(),
-                        wait_poll: std::time::Duration::from_secs(5),
-                        publish: true,
-                    },
-                )
-                .map(Box::new),
-            ),
+            _ => Done::Gated(gate(nix, &gate_options(!red_first)).map(Box::new)),
         }
     };
     let (mut checked, mut built, mut error): (Option<Ended>, Option<Ended>, Option<String>) = (None, None, None);
@@ -208,8 +233,22 @@ pub fn admit(nix: &dyn Nix, options: &AdmitOptions, said: &mut dyn FnMut(Step)) 
                         v.kind == "fix" && v.bearing == crate::claims::Bearing::Unobserved
                             && v.tests.iter().all(|t| t.at_commit.as_deref() == Some("passed"))
                     }));
-                if red_wanted {
-                    report.claims = Some(red_then_judged(nix, options, &head));
+                match (red_wanted, red_first) {
+                    (true, false) => report.claims = Some(red_then_judged(nix, options, &head)),
+                    (wanted, true) => {
+                        if wanted {
+                            red_first_run(nix, options, &head);
+                        }
+                        // The gate that decides on the claims, red's among them, and publishes.
+                        match gate(nix, &gate_options(true)) {
+                            Ok(decided) => *report = decided,
+                            Err(why) => {
+                                error.get_or_insert(why);
+                                return false;
+                            }
+                        }
+                    }
+                    (false, false) => {}
                 }
                 said(Step::Gated(&report));
                 let published = !matches!(report.channel, Some(Err(_))) && !matches!(report.landed, Some(Err(_)));

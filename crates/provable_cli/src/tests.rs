@@ -2020,6 +2020,7 @@ fn the_reference_names_every_option_variable_and_attribute() {
             "provable.targets.<name>.recheckAfter",
             "provable.targets.<name>.land",
             "provable.targets.<name>.requireConfined",
+            "provable.targets.<name>.claims",
             "provable.targets.<name>.passKeys",
             "provable.targets.<name>.passAuthority"
         ]
@@ -2029,6 +2030,7 @@ fn the_reference_names_every_option_variable_and_attribute() {
         nix.contains("pub wait: Option<u64>")
             && nix.contains("rename = \"recheckAfter\"")
             && nix.contains("pub land: Option<Land>")
+            && nix.contains("pub claims: Option<ClaimsRequired>")
     );
     let target = &nix[nix.find("pub struct Target").unwrap()..];
     let target = &target[..target.find('}').unwrap()];
@@ -2728,6 +2730,117 @@ fn real_nix_builds_pushes_reads_back_and_locks_a_commit() {
         refused.contains("names a secret key") && refused.contains("signAuthority"),
         "{refused}"
     );
+}
+
+/// A target may require something of the commit's claims (`claims`): `uncontradicted`, that
+/// no claim's verdict is `not_borne_out`, or `borne_out`, that each is. The gate that
+/// publishes judges them before it decides, and they are a requirement of the admission
+/// like a check's: unmet, the commit is refused, saying which claim and why. A gate that
+/// only answers for its system leaves them to the gate that publishes.
+#[test]
+fn a_target_that_requires_its_claims_refuses_a_commit_they_do_not_hold_for() {
+    use crate::gate::{GateOptions, gate};
+    use crate::nix::ClaimsRequired;
+    let repo = tempfile::tempdir().unwrap();
+    let store = tempfile::tempdir().unwrap();
+    let state = repo.path().join(".provable");
+    let git = |args: &[&str]| {
+        let mut with = vec!["-c", "user.name=test", "-c", "user.email=test@example.invalid"];
+        with.extend(args);
+        run_in(repo.path(), "git", &with).trim().to_owned()
+    };
+    git(&["init", "-q", "-b", "main"]);
+    fs::write(repo.path().join(".gitignore"), ".provable\n").unwrap();
+    let src = store.path().join("src");
+    fs::create_dir(&src).unwrap();
+    let tests = acts(store.path(), "tests", &["event test name=old outcome=passed"]);
+    let nix = FakeNix::new(store.path(), vec![spec("unit", &tests, &src)]);
+    let require = |claims: Option<ClaimsRequired>| {
+        nix.targets.borrow_mut().insert(
+            "main".into(),
+            crate::nix::Target {
+                checks: [("test-system".to_owned(), vec!["unit".to_owned()])].into(),
+                claims,
+                ..Default::default()
+            },
+        );
+    };
+    let options = |publish: bool| GateOptions {
+        flake: repo.path().into(),
+        state: state.clone(),
+        target: "main".into(),
+        commit: None,
+        cache: Default::default(),
+        cache_root: PathBuf::from("/nonexistent/provable-cache"),
+        wait: Default::default(),
+        wait_poll: Default::default(),
+        publish,
+        hints: vec![],
+    };
+    // Commit, run the check there, and gate.
+    let gated = |message: &str, publish: bool| {
+        git(&["add", "-A"]);
+        git(&["commit", "-q", "--allow-empty", "-m", message]);
+        *nix.head.borrow_mut() = Some(git(&["rev-parse", "HEAD"]));
+        check(
+            &nix,
+            &Options {
+                flake: repo.path().into(),
+                state: state.clone(),
+                only: vec![],
+                cache: no_cache(),
+                interrupted: Default::default(),
+                recheck: false,
+                jobs: 1,
+                select: Default::default(),
+            },
+        )
+        .unwrap();
+        gate(&nix, &options(publish)).unwrap()
+    };
+    let claims_requirement = |report: &crate::gate::GateReport| {
+        report
+            .admission
+            .requirements
+            .iter()
+            .find(|r| r.kind == "claims")
+            .map(|r| (r.name.clone(), r.met, r.why.clone().unwrap_or_default()))
+    };
+    require(Some(ClaimsRequired::Uncontradicted));
+    // Claiming nothing contradicts nothing.
+    let start = gated("Start", true);
+    assert!(start.admission.admitted);
+    assert_eq!(
+        claims_requirement(&start),
+        Some(("uncontradicted".into(), true, String::new()))
+    );
+
+    // A fix whose named test did not run here: contradicted, and refused for it.
+    let unrun = gated("Guard\n\nChange: fix\nRule: r\nTest: guards", true);
+    assert!(!unrun.admission.admitted, "{:?}", unrun.admission.requirements);
+    let (_, met, why) = claims_requirement(&unrun).unwrap();
+    assert!(!met && why == "fix: guards did not run at this commit", "{why}");
+    let judged = unrun.claims.clone().unwrap().unwrap();
+    assert_eq!(judged.verdicts[0].bearing, crate::claims::Bearing::NotBorneOut);
+    // A gate that only answers for its system does not judge them: its system's part is met.
+    let answering = gate(&nix, &options(false)).unwrap();
+    assert!(answering.admission.admitted && claims_requirement(&answering).is_none());
+
+    // A feature naming no test is not contradicted, and not borne out either.
+    let feature = gated("Add\n\nChange: feature", true);
+    assert!(feature.admission.admitted);
+    require(Some(ClaimsRequired::BorneOut));
+    let strict = gate(&nix, &options(true)).unwrap();
+    assert!(!strict.admission.admitted);
+    assert_eq!(
+        claims_requirement(&strict),
+        Some(("borne_out".into(), false, "feature: it names no test (Test:)".into()))
+    );
+    // Not required: admitted, and the claims judged and said as before.
+    require(None);
+    let free = gate(&nix, &options(true)).unwrap();
+    assert!(free.admission.admitted && claims_requirement(&free).is_none());
+    assert_eq!(free.claims.unwrap().unwrap().verdicts[0].kind, "feature");
 }
 
 /// The gate evaluates at the commit, runs nothing, and admits only on evidence: a pass under
@@ -20517,7 +20630,10 @@ fn real_nix_a_fixs_test_written_beside_its_code_is_run_against_the_parents_code(
       }};
     in {{
       provable.checks.{system:?} = plib.cargo {{ inherit pkgs shell; src = ./crate; }};
-      provable.targets.main.checks.{system:?} = [ "tests" ];
+      provable.targets.main = {{
+        checks.{system:?} = [ "tests" ];
+        claims = "uncontradicted";
+      }};
     }};
 }}
 "#,
@@ -20597,4 +20713,32 @@ fn real_nix_a_fixs_test_written_beside_its_code_is_run_against_the_parents_code(
     // What ran is the parent's code with the commit's tests.
     let ran = git(&["show", &format!("{}:crate/src/lib.rs", red.tree.unwrap())]);
     assert!(ran.contains("x / 3") && ran.contains("fn four()"), "{ran}");
+
+    // The target requires claims no observation contradicts, and red is part of that: a
+    // fix whose test passes on the code before it too is refused before it is published.
+    let six = "\n    #[test]\n    fn six() {\n        assert_eq!(halve(6), 3);\n    }\n";
+    lib("x >> 1", &format!("{zero}{four}{six}"));
+    git(&["add", "-A"]);
+    git(&[
+        "commit",
+        "-q",
+        "-m",
+        "Shift\n\nChange: fix\nRule: halving is a shift\nTest: six",
+    ]);
+    let mut judged = None;
+    let ended = admit(&NixCli, &options, &mut |step| {
+        if let Step::Gated(report) = step {
+            judged = Some(report.admission.requirements.clone());
+        }
+    })
+    .unwrap();
+    assert_eq!(ended, crate::admit::Ended::Refused);
+    let requirements = judged.unwrap();
+    let claims = requirements.iter().find(|r| r.kind == "claims").unwrap();
+    assert!(!claims.met, "{claims:?}");
+    assert!(
+        claims.why.as_deref().unwrap_or_default()
+            == "fix: green: six passed; red: it passes against the parent's code too, so it does not show what was broken",
+        "{claims:?}"
+    );
 }
