@@ -3172,7 +3172,9 @@ first check that ended differently.
    `provable due` look runs the measuring check once on the parent's code, checked out
    apart and recorded apart from the branch's runs, as red runs a fix's test there, and
    judges the claim again; bounded, so a check that cannot read on the parent's code is
-   not run there for ever. Not built: "by about how much".
+   not run there for ever. And by about how much it moved: median to median, with the
+   nearest and farthest any reading at the commit is from any at the parent ("down by
+   about 46% (36–58%)").
 6. The scheduler runs a claim's predicted observations first.
 
 ## Direction: one task model for CI and production (not built yet)

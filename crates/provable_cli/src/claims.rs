@@ -212,8 +212,9 @@ pub fn span(repository: &Path, from: &str, to: &str) -> Result<Span, String> {
 }
 
 /// The schema of a judgement of a commit's claims.
-/// `v1` had no `measures`, and is read as this.
-pub const JUDGEMENT_SCHEMA: &str = "provable.claims.v2";
+/// `v1` had no `measures`, and `v2` no `median` of a measure's readings or `change`; both
+/// are read as this.
+pub const JUDGEMENT_SCHEMA: &str = "provable.claims.v3";
 
 /// What the records say of each claim of an admitted commit: written beside its admission
 /// (`claims/<commit>/<run>.json`) by the gate that admitted it. Like the gate's, it is a
@@ -234,6 +235,7 @@ pub struct Judgement {
 
 impl provable_records::Schema for Judgement {
     const SCHEMA: &'static str = JUDGEMENT_SCHEMA;
+    const BEFORE: &'static [&'static str] = &["provable.claims.v1", "provable.claims.v2"];
 }
 
 /// Whether what was observed bears a claim out.
@@ -286,6 +288,62 @@ pub struct MeasureSeen {
     /// with at least [`READINGS`] on each side.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub moved: Option<String>,
+    /// By about how much, when it moved and the parent's readings are above zero.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub change: Option<Moved>,
+}
+
+/// How much a measure moved, each as a fraction of the parent's reading (`-0.46` is 46%
+/// lower): `about`, from the median at the parent to the median at the commit; `least` and
+/// `most`, the nearest and farthest any reading at the commit is from any at the parent.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Moved {
+    pub about: f64,
+    pub least: f64,
+    pub most: f64,
+}
+
+impl Moved {
+    /// From the readings on either side, when the parent's are all above zero.
+    fn of(parent: &Readings, commit: &Readings) -> Option<Moved> {
+        let (Some(p_low), Some(p_high), Some(p_median)) = (parent.low, parent.high, parent.median) else {
+            return None;
+        };
+        let (Some(c_low), Some(c_high), Some(c_median)) = (commit.low, commit.high, commit.median) else {
+            return None;
+        };
+        if p_low <= 0.0 {
+            return None;
+        }
+        let ratios = [
+            (c_low - p_low) / p_low,
+            (c_low - p_high) / p_high,
+            (c_high - p_low) / p_low,
+            (c_high - p_high) / p_high,
+        ];
+        let by_size = |a: &f64, b: &f64| a.abs().total_cmp(&b.abs());
+        Some(Moved {
+            about: (c_median - p_median) / p_median,
+            least: *ratios.iter().min_by(|a, b| by_size(a, b))?,
+            most: *ratios.iter().max_by(|a, b| by_size(a, b))?,
+        })
+    }
+
+    /// `by about 46% (36–58%)`; with no range when its ends are said the same.
+    fn said(&self) -> String {
+        let percent = |fraction: f64| {
+            let percent = fraction.abs() * 100.0;
+            match percent < 1.0 {
+                true => format!("{percent:.1}"),
+                false => format!("{percent:.0}"),
+            }
+        };
+        let (least, most) = (percent(self.least), percent(self.most));
+        match least == most {
+            true => format!("by about {}%", percent(self.about)),
+            false => format!("by about {}% ({least}–{most}%)", percent(self.about)),
+        }
+    }
 }
 
 /// How many readings, and the lowest and highest.
@@ -296,14 +354,25 @@ pub struct Readings {
     pub low: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub high: Option<f64>,
+    /// The middle reading, or the mean of the middle two.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub median: Option<f64>,
 }
 
 impl Readings {
     fn of(values: &[f64]) -> Readings {
+        let mut sorted = values.to_vec();
+        sorted.sort_by(f64::total_cmp);
+        let middle = sorted.len() / 2;
         Readings {
             n: values.len(),
-            low: values.iter().copied().reduce(f64::min),
-            high: values.iter().copied().reduce(f64::max),
+            low: sorted.first().copied(),
+            high: sorted.last().copied(),
+            median: match sorted.len() {
+                0 => None,
+                n if n % 2 == 1 => Some(sorted[middle]),
+                _ => Some((sorted[middle - 1] + sorted[middle]) / 2.0),
+            },
         }
     }
 
@@ -426,6 +495,7 @@ fn found(state: &Path, parent: Option<&str>, commit: &str) -> Found {
                 (Some(low), _, _, Some(high)) if enough && high < low => Some("down".to_owned()),
                 _ => None,
             };
+            let change = moved.as_ref().and_then(|_| Moved::of(&at_parent, &at_commit));
             MeasureSeen {
                 check,
                 measure,
@@ -434,6 +504,7 @@ fn found(state: &Path, parent: Option<&str>, commit: &str) -> Found {
                 at_commit,
                 same_inputs,
                 moved,
+                change,
             }
         })
         .collect();
@@ -500,11 +571,17 @@ fn by_measures(kind: &str, named: &[String], found: &Found) -> Verdict {
                 match (series.moved.as_deref(), way) {
                     (Some(went), Some(claimed)) if went != claimed => {
                         against = true;
-                        format!("{went}, not {claimed}")
+                        match &series.change {
+                            Some(change) => format!("{went} {}, not {claimed}", change.said()),
+                            None => format!("{went}, not {claimed}"),
+                        }
                     }
                     (Some(went), _) => {
                         moved = true;
-                        went.to_owned()
+                        match &series.change {
+                            Some(change) => format!("{went} {}", change.said()),
+                            None => went.to_owned(),
+                        }
                     }
                     (None, _) => "within the parent's spread".to_owned(),
                 }

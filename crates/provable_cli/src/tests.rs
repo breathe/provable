@@ -19930,7 +19930,10 @@ fn a_measures_claim_is_judged_again_as_its_check_reads_the_commit() {
     judged(check(&nix, &options).unwrap());
     let third = judged(check(&nix, &options).unwrap());
     assert_eq!(third.bearing, Bearing::BorneOut);
-    assert_eq!(third.said, "idle.wakeups 12/s (3) at the parent, 6.5/s (3) here: down");
+    assert_eq!(
+        third.said,
+        "idle.wakeups 12/s (3) at the parent, 6.5/s (3) here: down by about 46%"
+    );
     assert_eq!(third.measures[0].moved.as_deref(), Some("down"));
     // Borne out: nothing more is judged, and each change was recorded once.
     assert!(check(&nix, &options).unwrap().claims.is_none());
@@ -20033,7 +20036,7 @@ fn a_measures_claim_short_of_readings_on_the_parent_is_given_them_by_due() {
     assert_eq!(newest().bearing, Bearing::BorneOut);
     assert_eq!(
         newest().said,
-        "idle.wakeups 12/s (3) at the parent, 6.5/s (3) here: down"
+        "idle.wakeups 12/s (3) at the parent, 6.5/s (3) here: down by about 46%"
     );
     assert!(parent_readings(&nix, &options).is_empty(), "nothing is short");
     // Kept apart from the branch's runs, whose steps were all at the commit; the checkout
@@ -20150,7 +20153,8 @@ fn a_measures_claim_is_judged_by_the_readings_on_either_side() {
         said(&worse),
         (
             Bearing::NotBorneOut,
-            "idle.wakeups 10–12 (4) at the parent, 14–16 (3) here: up, not down".into()
+            // Medians 10.75 and 15; nearest 12 to 14, farthest 10 to 16.
+            "idle.wakeups 10–12 (4) at the parent, 14–16 (3) here: up by about 40% (17–60%), not down".into()
         )
     );
     // Overlapping the parent's spread.
@@ -20178,7 +20182,8 @@ fn a_measures_claim_is_judged_by_the_readings_on_either_side() {
         said(&fix),
         (
             Bearing::BorneOut,
-            "idle.wakeups 13–15 (6) at the parent, 6–7 (3) here: down".into()
+            // Medians 14 and 6.5; nearest 13 to 7, farthest 15 to 6.
+            "idle.wakeups 13–15 (6) at the parent, 6–7 (3) here: down by about 54% (46–60%)".into()
         )
     );
     // A check that ran and sent no reading: unobserved, saying how it would be read.
