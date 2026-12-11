@@ -18642,9 +18642,85 @@ fn what_failed_last_runs_first_then_the_quickest() {
     assert!(ranks["a_slow"].seconds.unwrap() >= 1.2, "{ranks:?}");
 }
 
+/// A commit's claims say what it predicts: a fix's named test, a performance change's
+/// measure. The check whose recent runs observed it runs first, before one that failed
+/// last, so a claim that misses is said first; a commit that claims nothing is ordered as
+/// before.
+#[test]
+fn a_check_that_observes_what_the_commit_predicts_runs_first() {
+    let repo = tempfile::tempdir().unwrap();
+    let store = tempfile::tempdir().unwrap();
+    let state = repo.path().join(".provable");
+    let git = |args: &[&str]| {
+        let mut with = vec!["-c", "user.name=test", "-c", "user.email=test@example.invalid"];
+        with.extend(args);
+        run_in(repo.path(), "git", &with).trim().to_owned()
+    };
+    git(&["init", "-q", "-b", "main"]);
+    fs::write(repo.path().join(".gitignore"), ".provable\n").unwrap();
+    git(&["add", "-A"]);
+    git(&["commit", "-q", "-m", "Start"]);
+    let src = store.path().join("src");
+    fs::create_dir(&src).unwrap();
+    let fails = acts(store.path(), "fails", &["exit 1"]);
+    let tests = acts(
+        store.path(),
+        "tests",
+        &["event test name=app::tests::guards outcome=passed"],
+    );
+    let measures = acts(store.path(), "measures", &["event measure name=wakeups value:=3"]);
+    let always = |name: &str, program: &str| Spec {
+        always: true,
+        ..spec(name, program, &src)
+    };
+    let nix = FakeNix::new(
+        store.path(),
+        vec![
+            always("a_fails", &fails),
+            always("m_measures", &measures),
+            always("t_tests", &tests),
+        ],
+    );
+    let run = |message: &str| -> Vec<String> {
+        git(&["commit", "-q", "--allow-empty", "-m", message]);
+        *nix.head.borrow_mut() = Some(git(&["rev-parse", "HEAD"]));
+        let report = check(
+            &nix,
+            &Options {
+                flake: repo.path().into(),
+                state: state.clone(),
+                only: vec![],
+                cache: no_cache(),
+                interrupted: Default::default(),
+                recheck: false,
+                jobs: 1,
+                select: Default::default(),
+            },
+        )
+        .unwrap();
+        report.outcomes.iter().map(|o| o.name.clone()).collect()
+    };
+    // Nothing recorded yet: by name. Then what failed last goes first.
+    assert_eq!(run("One"), ["a_fails", "m_measures", "t_tests"]);
+    assert_eq!(run("Two"), ["a_fails", "m_measures", "t_tests"]);
+    // A fix naming a test t_tests observed: it goes first.
+    assert_eq!(
+        run("Guard\n\nChange: fix\nRule: r\nTest: guards"),
+        ["t_tests", "a_fails", "m_measures"]
+    );
+    // A performance change naming a measure, with its way.
+    assert_eq!(
+        run("Wake less\n\nChange: performance\nMeasure: wakeups down"),
+        ["m_measures", "a_fails", "t_tests"]
+    );
+    // Claiming nothing: as before.
+    assert_eq!(run("Three"), ["a_fails", "m_measures", "t_tests"]);
+}
+
 /// Whatever the checks need of each other and whatever their runs recorded, every check runs
-/// once and after each check it needs; and a check that failed last and needs nothing runs
-/// before every check that did not fail and needs nothing.
+/// once and after each check it needs; a check that observes what the commit's claims
+/// predict and needs nothing runs before every check that does not and needs nothing; and
+/// of those alike in that, one that failed last runs before one that did not.
 #[test]
 fn the_order_keeps_what_a_check_needs_whatever_was_recorded() {
     use crate::check::{Rank, order_by};
@@ -18654,6 +18730,7 @@ fn the_order_keeps_what_a_check_needs_whatever_was_recorded() {
             prop::collection::vec(any::<bool>(), 8),
             any::<bool>(),
             prop::option::of(0u16..600),
+            any::<bool>(),
         ),
         1..8,
     );
@@ -18662,7 +18739,7 @@ fn the_order_keeps_what_a_check_needs_whatever_was_recorded() {
         let specs: Vec<Spec> = checks
             .iter()
             .enumerate()
-            .map(|(index, (needs, _, _))| {
+            .map(|(index, (needs, _, _, _))| {
                 let mut made = spec(&format!("c{index}"), "/nix/store/tool", src);
                 // Only checks declared before it, so the declarations can be ordered.
                 made.needs = (0..index).filter(|n| needs[*n]).map(|n| format!("c{n}")).collect();
@@ -18672,10 +18749,11 @@ fn the_order_keeps_what_a_check_needs_whatever_was_recorded() {
         let ranks = checks
             .iter()
             .enumerate()
-            .map(|(index, (_, failed, seconds))| {
+            .map(|(index, (_, failed, seconds, predicted))| {
                 (
                     format!("c{index}"),
                     Rank {
+                        predicted: *predicted,
                         failed: *failed,
                         seconds: seconds.map(|s| f64::from(s) / 10.0),
                     },
@@ -18702,8 +18780,16 @@ fn the_order_keeps_what_a_check_needs_whatever_was_recorded() {
         let free: Vec<usize> = (0..specs.len())
             .filter(|index| specs[*index].needs.is_empty())
             .collect();
+        for predicted in free.iter().filter(|index| checks[**index].3) {
+            for other in free.iter().filter(|index| !checks[**index].3) {
+                prop_assert!(at(*predicted) < at(*other), "{:?}", order);
+            }
+        }
         for failed in free.iter().filter(|index| checks[**index].1) {
-            for other in free.iter().filter(|index| !checks[**index].1) {
+            for other in free
+                .iter()
+                .filter(|index| !checks[**index].1 && checks[**index].3 == checks[*failed].3)
+            {
                 prop_assert!(at(*failed) < at(*other), "{:?}", order);
             }
         }
@@ -18809,6 +18895,7 @@ fn a_check_with_more_work_behind_it_goes_first() {
         tests,
     ];
     let took = |seconds: f64| Rank {
+        predicted: false,
         failed: false,
         seconds: Some(seconds),
     };

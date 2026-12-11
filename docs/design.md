@@ -1450,7 +1450,8 @@ substituter that can build it"), which is how a hit learns the outputs are gone.
   to the store path of the named check's outputs. They stay in the store, read-only, beside
   the check's own `inputs`; nothing is copied or joined. So the key binds two kinds of
   store path, the inputs and each consumed outputs, where the design above said one.
-- Checks run each after the checks it consumes from, and otherwise what failed last first,
+- Checks run each after the checks it consumes from, and otherwise what observes the
+  commit's claims first (A change says what it is), then what failed last,
   then the one with the most work after it, then the quickest, then by name. Naming a check on the
   command line brings those checks with it. A check that consumes from an undeclared
   check, from one without `outputs`, or from itself through others is refused before
@@ -3190,7 +3191,11 @@ first check that ended differently.
    not run there for ever. And by about how much it moved: median to median, with the
    nearest and farthest any reading at the commit is from any at the parent ("down by
    about 46% (36–58%)").
-6. The scheduler runs a claim's predicted observations first.
+6. The scheduler runs a claim's predicted observations first. Built: of the checks that
+   may run next, one whose recent runs observed a test the commit's `Test:` names or a
+   measure its `Measure:` names (and what it follows) goes before the rest, before what
+   failed last, so a claim that misses is said as soon as its check ends. Not built: a
+   test new with the commit, which no run has observed yet, found by its files.
 
 ## Direction: one task model for CI and production (not built yet)
 

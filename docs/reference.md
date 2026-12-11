@@ -17,8 +17,12 @@ lock.
 
 Runs the flake's checks each after the checks whose outputs it `consumes` or is made from
 (`each`), one recorded step each, reusing stored passes. Of the checks that may run next,
-the one that failed in the newest of the last 20 runs in the state folder that ran it runs
-first, then the one with the longest chain of checks after it (those that consume from it,
+one that observes what the commit's claims predict runs first: when the checkout's HEAD
+has nothing changed, a check one of whose last 20 runs here sent a test event for a test
+its `Test:` trailers name (by its full name, or one ending `::NAME` or `$NAME`, each word of
+a trailer tried) or a measure event for a measure its `Measure:` trailers name, or a check
+a trailer names itself; and each check those follow. Then the one that failed in the
+newest of the last 20 runs in the state folder that ran it, then the one with the longest chain of checks after it (those that consume from it,
 are made from it or need it), by how long their commands took there, then the one whose
 command took least there, all by whole seconds and under 10 seconds as none (so that checks
 that quick keep their order by name whatever their timing), then by name; a check no

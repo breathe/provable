@@ -744,10 +744,41 @@ fn check_begun(
         }
         specs.retain(|s| wanted.contains(&s.name));
     }
-    // Every check after the checks whose outputs it consumes; of the rest, what failed last
-    // first, then the quickest, by what earlier runs here recorded.
+    // Every check after the checks whose outputs it consumes; of the rest, what observes
+    // what the commit's claims predict first (its named tests, its measures), then what
+    // failed last, then the quickest, by what earlier runs here recorded.
     let names: Vec<String> = specs.iter().map(|spec| spec.name.clone()).collect();
-    let specs: Vec<Spec> = order_by(&specs, &ranks(&state, &names))?
+    let mut ranked = ranks(&state, &names);
+    let observations: Vec<String> = match &source {
+        Some(source) if !source.dirty => {
+            let message =
+                crate::red::git(&flake_dir, &[], &["log", "-1", "--format=%B", &source.revision]).unwrap_or_default();
+            let claims = crate::claims::claims(&message);
+            // A test by each of its words (a trailer may name its file too); a measure by its
+            // name, its way (`down`, `up`) no part of it.
+            let tests = claims.tests.iter().flat_map(|test| test.split_whitespace());
+            let measures = claims
+                .measures
+                .iter()
+                .filter_map(|measure| measure.split_whitespace().next());
+            tests.chain(measures).map(str::to_owned).collect()
+        }
+        _ => vec![],
+    };
+    let mut predicted = predicting(&state, &names, &observations);
+    // And what those follow, so nothing holds them back.
+    let mut next: Vec<String> = predicted.iter().cloned().collect();
+    while let Some(name) = next.pop() {
+        for producer in specs.iter().filter(|s| s.name == name).flat_map(before) {
+            if predicted.insert(producer.clone()) {
+                next.push(producer.clone());
+            }
+        }
+    }
+    for name in &predicted {
+        ranked.entry(name.clone()).or_default().predicted = true;
+    }
+    let specs: Vec<Spec> = order_by(&specs, &ranked)?
         .into_iter()
         .map(|index| specs[index].clone())
         .collect();
@@ -3384,8 +3415,81 @@ pub fn members(
 /// members' commands, for a family) took there; none where no run here ran it.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Rank {
+    /// It observes what the commit's claims predict (`predicting`), or a check that does
+    /// follows it: it goes first, so a claim that misses is said first.
+    pub predicted: bool,
     pub failed: bool,
     pub seconds: Option<f64>,
+}
+
+/// Of the checks named in `names` (a family by its own name), those whose newest
+/// [`RANK_RUNS`] runs in `state` observed one of `observations`: a test of that name (its
+/// full name, or one that ends `::name` or `$name`), or a measure of that name; and a check
+/// named itself, as a measure's claim may name the check that sends it.
+pub fn predicting(state: &Path, names: &[String], observations: &[String]) -> BTreeSet<String> {
+    let mut found: BTreeSet<String> = names
+        .iter()
+        .filter(|name| {
+            observations
+                .iter()
+                .any(|o| o == *name || o.starts_with(&format!("{name}.")))
+        })
+        .cloned()
+        .collect();
+    if observations.is_empty() {
+        return found;
+    }
+    let runs = state.join("runs");
+    let mut folders: Vec<String> = fs::read_dir(&runs)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| entry.file_name().into_string().ok())
+        .collect();
+    folders.sort();
+    let matches = |seen: &str| {
+        observations.iter().any(|o| {
+            // A measure's claim may be `<check>.<measure>`: its measure's part is the name.
+            let o = o.rsplit('.').next().unwrap_or(o);
+            seen == o || seen.ends_with(&format!("::{o}")) || seen.ends_with(&format!("${o}"))
+        })
+    };
+    for run in folders.iter().rev().take(RANK_RUNS) {
+        for entry in fs::read_dir(runs.join(run).join("events"))
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
+            let file = entry.file_name().to_string_lossy().into_owned();
+            let Some(step) = file.strip_suffix(".jsonl") else {
+                continue;
+            };
+            let Some(name) = names
+                .iter()
+                .filter(|name| step == name.as_str() || step.starts_with(&format!("{name}.")))
+                .max_by_key(|name| name.len())
+            else {
+                continue;
+            };
+            if found.contains(name) {
+                continue;
+            }
+            let observed = fs::read_to_string(entry.path())
+                .unwrap_or_default()
+                .lines()
+                .any(|line| {
+                    serde_json::from_str::<serde_json::Value>(line).is_ok_and(|sent| {
+                        let event = &sent["event"];
+                        matches!(event["kind"].as_str(), Some("test" | "measure"))
+                            && event["name"].as_str().is_some_and(matches)
+                    })
+                });
+            if observed {
+                found.insert(name.clone());
+            }
+        }
+    }
+    found
 }
 
 /// How many of the newest runs `ranks` reads.
@@ -3530,8 +3634,9 @@ pub fn order_by(specs: &[Spec], ranks: &BTreeMap<String, Rank>) -> Result<Vec<us
     }
     place(specs, &|a, b| {
         let (ra, rb) = (rank(a), rank(b));
-        rb.failed
-            .cmp(&ra.failed)
+        rb.predicted
+            .cmp(&ra.predicted)
+            .then_with(|| rb.failed.cmp(&ra.failed))
             .then_with(|| whole(behind[b]).total_cmp(&whole(behind[a])))
             .then_with(|| whole(seconds(a)).total_cmp(&whole(seconds(b))))
             .then_with(|| a.cmp(&b))
