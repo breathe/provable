@@ -2814,7 +2814,7 @@ pub fn prepare(
         None => None,
         Some(shell) => {
             let json = phases
-                .time("shell", || roots::rooted_dev_env(nix, shell, root))
+                .time("shell", || roots::rooted_dev_env(nix, shell, root, &[]))
                 .map_err(|error| match error {
                     roots::DevEnvError::Unrooted(error) => refused(
                         "shell_unrooted",

@@ -87,12 +87,15 @@ fn real_shells_follow_a_projects_shell() {
 
     // What each shell is asked: a prompt outside, one inside, a second inside, one after the
     // project's shell changed, and one outside again. A prompt is the hook the lines installed.
+    // The changed flake is copied with its time of change, so it is one state of the files
+    // each time: Nix evaluates the two states for the first shell, and the others are given
+    // what the root remembers.
     let steps = |prompt: &str, path: &str| {
         format!(
             "cd /; {prompt}; echo \"outside:${{ANSWER:-none}}\"\n\
              cd '{deep}'; {prompt}; echo \"inside:$ANSWER:$PROVABLE_SHELL\"; echo \"path:{path}\"\n\
              {prompt}; echo \"again:$ANSWER:{path}\"\n\
-             cp '{work}/next.nix' ../flake.nix; {prompt}; echo \"changed:$ANSWER:{path}\"\n\
+             cp -p '{work}/next.nix' ../flake.nix; {prompt}; echo \"changed:$ANSWER:{path}\"\n\
              cd /; {prompt}; echo \"left:${{ANSWER:-none}}:${{PROVABLE_SHELL:-none}}:{path}\"\n"
         )
     };
@@ -126,7 +129,7 @@ fn real_shells_follow_a_projects_shell() {
                  cd /; emit fish_prompt; echo outside:(answer)\n\
                  cd '{deep}'; emit fish_prompt; echo inside:$ANSWER:$PROVABLE_SHELL; echo path:(added)\n\
                  emit fish_prompt; echo again:$ANSWER:(added)\n\
-                 cp '{work}/next.nix' ../flake.nix; emit fish_prompt; echo changed:$ANSWER:(added)\n\
+                 cp -p '{work}/next.nix' ../flake.nix; emit fish_prompt; echo changed:$ANSWER:(added)\n\
                  cd /; emit fish_prompt\n\
                  echo left:(answer):(set -q PROVABLE_SHELL; and echo $PROVABLE_SHELL; or echo none):(added)\n",
                 hooked("fish"),
@@ -172,7 +175,7 @@ fn real_shells_follow_a_projects_shell() {
     );
     assert!(line.starts_with("eval \"$('") && line.lines().count() == 1, "{line}");
     let script = format!(
-        "cd /\n{line}echo \"first:$ANSWER\"\ncp '{work}/next.nix' '{}/flake.nix'\n{line}echo \"second:$ANSWER\"\n",
+        "cd /\n{line}echo \"first:$ANSWER\"\ncp -p '{work}/next.nix' '{}/flake.nix'\n{line}echo \"second:$ANSWER\"\n",
         project.display()
     );
     let (out, said) = run("bash", &["--norc", "--noprofile", "-c"], &script, cache.path());

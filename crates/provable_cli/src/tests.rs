@@ -13311,12 +13311,107 @@ fn a_session_is_remembered_until_a_tracked_file_changes() {
         .insert("devShells.test-system.default".into(), shell.clone());
     let flake_path = flake.path().canonicalize().unwrap();
     let root = crate::roots::shell_root(cache.path(), &flake_path, "devShells.test-system.default");
-    fs::remove_file(root.join(crate::roots::SHELL_PROFILE)).unwrap();
+    // The generation of the profile is the root Nix knows; the session names it.
+    let generation = fs::read_link(root.join(crate::roots::SHELL_PROFILE)).unwrap();
+    fs::remove_file(root.join(generation)).unwrap();
     assert!(
         shell_env(&nix, flake.path(), None, cache.path())
             .unwrap()
             .contains("export A='1'\n")
     );
+}
+
+/// A project gone back to a state it was in, as to another branch and back, has that state's
+/// shell without Nix being asked for it, and each remembered state's shell is held from
+/// collection. A root remembers the few states used last: the one used longest ago is
+/// forgotten, its shell let go, and evaluated again when the project is next in it.
+#[test]
+fn a_project_back_in_a_state_it_was_in_has_that_states_shell_unevaluated() {
+    let store = tempfile::tempdir().unwrap();
+    let flake = tempfile::tempdir().unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    let (nix, _) = project_with_shell(store.path(), flake.path(), &[("PATH", "/shell/bin"), ("A", "0")]);
+    let identity = ["-c", "user.name=test", "-c", "user.email=test@example.invalid"];
+    // The shell Nix has now: one of its own for each state, so which was evaluated shows.
+    let has = |answer: usize| {
+        let drv = format!("shell{answer}.drv");
+        let answer = answer.to_string();
+        nix.dev_envs
+            .borrow_mut()
+            .insert(drv.clone(), dev_env(&[("PATH", "/shell/bin"), ("A", &answer)], ""));
+        nix.shells.borrow_mut().insert(
+            "devShells.test-system.default".into(),
+            ShellRef {
+                path: store.path().join(format!("shell{answer}")).to_str().unwrap().into(),
+                drv,
+            },
+        );
+    };
+    let commit = |state: usize| {
+        fs::write(flake.path().join("flake.nix"), format!("{{ state = {state}; }}")).unwrap();
+        let message = format!("state {state}");
+        run_in(
+            flake.path(),
+            "git",
+            &[&identity[..], &["commit", "-q", "-a", "-m", &message]].concat(),
+        );
+        run_in(flake.path(), "git", &["tag", &message.replace(' ', "-")]);
+    };
+    let at = |state: usize| {
+        run_in(
+            flake.path(),
+            "git",
+            &["checkout", "-q", "--detach", &format!("state-{state}")],
+        );
+    };
+    let answer = || {
+        let lines = shell_env(&nix, flake.path(), None, cache.path()).unwrap();
+        let line = lines.lines().find(|line| line.starts_with("export A=")).unwrap();
+        line.trim_start_matches("export A=").trim_matches('\'').to_owned()
+    };
+    let held = |state: usize| !collect(store.path(), cache.path()).contains(&format!("env-shell{state}.drv"));
+
+    // Two states, each evaluated once.
+    for state in [1, 2] {
+        commit(state);
+        has(state);
+        assert_eq!(answer(), state.to_string());
+    }
+    // Back and forth: Nix has another shell there now, and is not asked.
+    has(9);
+    for state in [1, 2, 1] {
+        at(state);
+        assert_eq!(answer(), state.to_string());
+    }
+    assert!(held(1) && held(2));
+
+    // Three more states: with the two there are five, one more than a root remembers. State
+    // 2 was used longest ago, so its shell is let go; state 1's, used since, is kept.
+    at(2);
+    for state in [3, 4, 5] {
+        commit(state);
+        has(state);
+        assert_eq!(answer(), state.to_string());
+    }
+    assert_eq!(crate::run::SESSIONS_KEPT, 4);
+    let flake_path = flake.path().canonicalize().unwrap();
+    let root = crate::roots::shell_root(cache.path(), &flake_path, "devShells.test-system.default");
+    let generations = || {
+        fs::read_dir(&root)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .filter(|name| name.ends_with("-link"))
+            .count()
+    };
+    assert_eq!(generations(), 4);
+    assert!(store.path().join("env-shell2.drv").exists());
+    assert!(!held(2), "the forgotten state's shell may be collected");
+    has(9);
+    at(1);
+    assert_eq!(answer(), "1");
+    at(2);
+    assert_eq!(answer(), "9", "a forgotten state is evaluated again");
+    assert_eq!(generations(), 4);
 }
 
 /// Before each prompt a session gets the shell of the project it is in: loaded on entering,

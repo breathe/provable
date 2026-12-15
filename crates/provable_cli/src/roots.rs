@@ -91,9 +91,10 @@ pub fn mark_used(dir: &Path) -> io::Result<()> {
     fs::write(dir.join(USED), provable_steps::timestamp(SystemTime::now()))
 }
 
-/// Remove the generations of `profile` other than the one it points to: each is a root, and
-/// an older one would keep an older shell from collection.
-pub fn prune_profile(profile: &Path) -> io::Result<()> {
+/// Remove the generations of `profile` other than the one it points to and those named in
+/// `keep` (file names beside the profile): each is a root, and one nothing uses would keep
+/// an older shell from collection.
+pub fn prune_profile(profile: &Path, keep: &[String]) -> io::Result<()> {
     let (Some(dir), Some(name)) = (profile.parent(), profile.file_name().and_then(|n| n.to_str())) else {
         return Ok(());
     };
@@ -107,7 +108,7 @@ pub fn prune_profile(profile: &Path) -> io::Result<()> {
             .strip_prefix(&prefix)
             .and_then(|rest| rest.strip_suffix("-link"))
             .is_some_and(|number| number.chars().all(|c| c.is_ascii_digit()));
-        if generation && Path::new(file) != current {
+        if generation && Path::new(file) != current && !keep.iter().any(|kept| kept == file) {
             fs::remove_file(entry.path())?;
         }
     }
@@ -299,13 +300,14 @@ pub enum DevEnvError {
 }
 
 /// What `nix print-dev-env --json` prints for `shell`, with its whole environment held by
-/// the profile [`SHELL_PROFILE`] in the root folder `dir`. There is no unrooted reading: a
-/// shell that cannot be held is an error, never a shell used without its root.
-pub fn rooted_dev_env(nix: &dyn Nix, shell: &ShellRef, dir: &Path) -> Result<String, DevEnvError> {
+/// the profile [`SHELL_PROFILE`] in the root folder `dir`. The profile's other generations
+/// go, but for those named in `keep`. There is no unrooted reading: a shell that cannot be
+/// held is an error, never a shell used without its root.
+pub fn rooted_dev_env(nix: &dyn Nix, shell: &ShellRef, dir: &Path, keep: &[String]) -> Result<String, DevEnvError> {
     mark_used(dir).map_err(|error| DevEnvError::Unrooted(format!("{}: {error}", dir.display())))?;
     let profile = dir.join(SHELL_PROFILE);
     let json = nix.dev_env(shell, Some(&profile)).map_err(DevEnvError::Unreadable)?;
-    prune_profile(&profile).map_err(|error| DevEnvError::Unrooted(format!("{}: {error}", profile.display())))?;
+    prune_profile(&profile, keep).map_err(|error| DevEnvError::Unrooted(format!("{}: {error}", profile.display())))?;
     Ok(json)
 }
 

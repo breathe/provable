@@ -423,7 +423,10 @@ changed, which needs the answer "has it?" to cost far less than loading it:
   the same shell. On provable's own repository a remembered session takes 13 ms (one `git
   status`, one file) against 0.9 s evaluated; asking Nix its system, when no shell attribute
   is given, adds 35 ms. The key holds every tracked file because nothing says which ones a
-  shell reads: an edit to a source file costs the next command one evaluation.
+  shell reads: an edit to a source file costs the next command one evaluation. The root
+  remembers the four states used last and holds each one's shell, so a project gone back
+  to a state it was in (another branch and back) is given that shell unevaluated; the
+  state used longest ago is forgotten and its shell let go.
 - *A person's shell* evaluates, once, what `provable shell-hook bash|fish|zsh DIR ...`
   prints. Before each prompt it then asks `provable shell-env --within DIR`, which prints
   nothing while the session has the shell of the project it is in, and otherwise the lines
@@ -2963,8 +2966,10 @@ by any check's step once 7 days old; the step records what it removed and what i
 (`output.scratch`).
 Nix store roots are folders under `<cache>/roots/`, each with a `used` time:
 - `provable shell-env` holds the shell it prints as a Nix profile, one per flake and shell
-  attribute; a newer shell replaces the older generation. The same root folder holds the
-  session it remembers (one file, replaced by each evaluation), the key of a failed load,
+  attribute, with a generation for each of the four states of the project's files it
+  remembers a session for; a fifth state's shell replaces that of the state used longest
+  ago. The same root folder holds the sessions it remembers (one file of at most four,
+  written whole), the key of a failed load,
   and for a deferred line the `provable` it names (one link, replaced by a newer one); all
   go with the folder.
 - A check holds its shell the same way. A pass holds none of its inputs: explain reads

@@ -228,16 +228,29 @@ impl Session {
     }
 }
 
-/// The file, in a shell's root, that remembers the session last loaded from it and the key
-/// ([`crate::tree::key`]) of the files it was evaluated from. One per root, replaced by each
-/// evaluation and removed with the root.
+/// The file, in a shell's root, that remembers the sessions last loaded from it, each with
+/// the key ([`crate::tree::key`]) of the files it was evaluated from and the generation of
+/// the root's profile that holds its shell. One per root, of at most [`SESSIONS_KEPT`]
+/// sessions, the one used last first; written whole and removed with the root.
 pub const SESSION_FILE: &str = "session.json";
-const SESSION_SCHEMA: &str = "provable.session.v1";
+const SESSION_SCHEMA: &str = "provable.session.v2";
+
+/// How many states of a project's files a shell's root remembers a session for, and so how
+/// many shells it holds: going back to a state, as to another branch and back, evaluates
+/// nothing, and the state used longest ago is the one forgotten.
+pub const SESSIONS_KEPT: usize = 4;
+
+#[derive(Serialize, Deserialize)]
+struct Sessions {
+    schema: String,
+    sessions: Vec<Remembered>,
+}
 
 #[derive(Serialize, Deserialize)]
 struct Remembered {
-    schema: String,
     key: String,
+    /// The generation of the root's profile that holds this session's shell: its file name.
+    generation: String,
     loaded: String,
     variables: std::collections::BTreeMap<String, String>,
     homes: Vec<(String, PathBuf)>,
@@ -245,38 +258,22 @@ struct Remembered {
     under_home: Vec<(String, String)>,
 }
 
-/// The session `root` remembers under `key`, while Nix still holds its shell: the store has
-/// the shell's environment and the root's profile names it.
-fn remembered(root: &Path, key: &str) -> Option<Session> {
-    let text = fs::read_to_string(root.join(SESSION_FILE)).ok()?;
-    let kept: Remembered = serde_json::from_str(&text).ok()?;
-    if kept.schema != SESSION_SCHEMA || kept.key != key {
-        return None;
-    }
-    fs::metadata(root.join(crate::roots::SHELL_PROFILE)).ok()?;
-    for (_, home) in &kept.homes {
-        fs::create_dir_all(home).ok()?;
-    }
-    crate::roots::mark_used(root).ok()?;
-    Some(Session {
-        shell: ShellEnv {
-            variables: kept.variables,
-        },
-        homes: kept.homes,
-        under_home: kept.under_home,
-        loaded: kept.loaded,
-    })
+/// The sessions `root` remembers, the one used last first: none when it has no file, or one
+/// of another schema.
+fn sessions(root: &Path) -> Vec<Remembered> {
+    fs::read_to_string(root.join(SESSION_FILE))
+        .ok()
+        .and_then(|text| serde_json::from_str::<Sessions>(&text).ok())
+        .filter(|kept| kept.schema == SESSION_SCHEMA)
+        .map(|kept| kept.sessions)
+        .unwrap_or_default()
 }
 
-/// Remember `session` in `root` under `key`, replacing what was remembered.
-fn remember(root: &Path, key: &str, session: &Session) -> Result<(), String> {
-    let kept = Remembered {
+/// Write `sessions` as what `root` remembers.
+fn keep_sessions(root: &Path, sessions: Vec<Remembered>) -> Result<(), String> {
+    let kept = Sessions {
         schema: SESSION_SCHEMA.into(),
-        key: key.into(),
-        loaded: session.loaded.clone(),
-        variables: session.shell.variables.clone(),
-        homes: session.homes.clone(),
-        under_home: session.under_home.clone(),
+        sessions,
     };
     let file = root.join(SESSION_FILE);
     let new = root.join(format!("{SESSION_FILE}.{}", std::process::id()));
@@ -286,14 +283,86 @@ fn remember(root: &Path, key: &str, session: &Session) -> Result<(), String> {
         .map_err(|error| format!("{}: {error}", file.display()))
 }
 
+/// Whether `name` is the file name of a generation of the root's profile.
+fn generation(name: &str) -> bool {
+    name.strip_prefix(crate::roots::SHELL_PROFILE)
+        .and_then(|rest| rest.strip_prefix('-'))
+        .and_then(|rest| rest.strip_suffix("-link"))
+        .is_some_and(|number| !number.is_empty() && number.chars().all(|c| c.is_ascii_digit()))
+}
+
+/// The generations `sessions` name.
+fn generations(sessions: &[Remembered]) -> Vec<String> {
+    sessions.iter().map(|kept| kept.generation.clone()).collect()
+}
+
+/// The session `root` remembers under `key`, while Nix still holds its shell: the store has
+/// the shell's environment and a generation of the root's profile names it. It is then the
+/// one used last.
+fn remembered(root: &Path, key: &str) -> Option<Session> {
+    let mut all = sessions(root);
+    let at = all.iter().position(|kept| kept.key == key)?;
+    if !generation(&all[at].generation) {
+        return None;
+    }
+    fs::metadata(root.join(&all[at].generation)).ok()?;
+    for (_, home) in &all[at].homes {
+        fs::create_dir_all(home).ok()?;
+    }
+    crate::roots::mark_used(root).ok()?;
+    let kept = all.remove(at);
+    let session = Session {
+        shell: ShellEnv {
+            variables: kept.variables.clone(),
+        },
+        homes: kept.homes.clone(),
+        under_home: kept.under_home.clone(),
+        loaded: kept.loaded.clone(),
+    };
+    if at > 0 {
+        all.insert(0, kept);
+        keep_sessions(root, all).ok()?;
+    }
+    Some(session)
+}
+
+/// Remember `session` in `root` under `key`, as the one used last and held by the generation
+/// the root's profile names now. What was remembered under `key` is replaced; beyond
+/// [`SESSIONS_KEPT`] the sessions used longest ago are forgotten, and the generations no
+/// remembered session names are removed, so their shells may be collected.
+fn remember(root: &Path, key: &str, session: &Session) -> Result<(), String> {
+    let profile = root.join(crate::roots::SHELL_PROFILE);
+    let now = fs::read_link(&profile)
+        .ok()
+        .and_then(|link| link.file_name().and_then(|name| name.to_str()).map(str::to_owned))
+        .ok_or_else(|| format!("{}: names no generation", profile.display()))?;
+    let mut all = sessions(root);
+    all.retain(|kept| kept.key != key);
+    all.insert(
+        0,
+        Remembered {
+            key: key.into(),
+            generation: now,
+            loaded: session.loaded.clone(),
+            variables: session.shell.variables.clone(),
+            homes: session.homes.clone(),
+            under_home: session.under_home.clone(),
+        },
+    );
+    all.truncate(SESSIONS_KEPT);
+    let held = generations(&all);
+    keep_sessions(root, all)?;
+    crate::roots::prune_profile(&profile, &held).map_err(|error| format!("{}: {error}", profile.display()))
+}
+
 /// The shell at `attribute` of `flake` (the default shell when `None`) loaded for a session.
 /// The shell's whole environment is first held by a root under `cache`, so a garbage
 /// collection cannot take the tools from a session using it; a shell that cannot be held is
 /// an error. Each tool home is a folder in that root.
 ///
 /// A flake in a Git repository is evaluated once for each state of its tracked files: the
-/// root remembers the session and the files' key, and while the key is the same the session
-/// is read from there, with Nix asked only its system.
+/// root remembers the session and the files' key, for the [`SESSIONS_KEPT`] states used
+/// last, and in one of those the session is read from there, with Nix asked only its system.
 pub fn session(nix: &dyn Nix, flake: &Path, attribute: Option<&str>, cache: &Path) -> Result<Session, String> {
     let flake = flake.canonicalize().map_err(|e| format!("{}: {e}", flake.display()))?;
     // Read before evaluating: a file changed meanwhile then gives another key next time.
@@ -321,7 +390,9 @@ pub(crate) fn session_keyed(
     // unrooted, until its environment is held: no collection runs between.
     let _store = crate::check::held_store(cache, &format!("shell of {}", flake.display()));
     let shell = nix.shell(flake, &attribute)?;
-    let json = crate::roots::rooted_dev_env(nix, &shell, &root).map_err(|error| match error {
+    // The shells the remembered sessions use stay held; `remember` lets go of the rest.
+    let held = generations(&sessions(&root));
+    let json = crate::roots::rooted_dev_env(nix, &shell, &root, &held).map_err(|error| match error {
         crate::roots::DevEnvError::Unrooted(error) => format!(
             "the shell could not be held from garbage collection under {}: {error}",
             root.display()
