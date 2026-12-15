@@ -9858,6 +9858,69 @@ fn a_channel_gives_the_admitted_commits_own_outputs() {
     assert_eq!(names(repo.path(), "refs/provable/source/main"), ids[1]);
     assert_eq!(record(repo.path())["commit"], ids[1].as_str());
 
+    // A target that offers nothing and gives its source has a channel all the same: the
+    // record names the source and no system, and the keys the target pins are the
+    // admission's.
+    let fourth = commits_more(repo.path(), "four");
+    let only_source = Target {
+        channel_source: Some(ChannelSource::default()),
+        ..Default::default()
+    };
+    nix.targets.borrow_mut().insert("main".into(), only_source.clone());
+    *nix.builds.borrow_mut() = Some(builds(Some(&fourth), vec![]));
+    let options = |commit: &str| GateOptions {
+        flake: repo.path().into(),
+        state: state.path().into(),
+        target: "main".into(),
+        commit: Some(commit.into()),
+        cache: Default::default(),
+        cache_root: cache.path().into(),
+        wait: Default::default(),
+        wait_poll: Default::default(),
+        publish: true,
+        hints: vec![],
+    };
+    let report = gate(&nix, &options(&fourth)).unwrap();
+    assert!(report.admission.admitted, "{:#?}", report.admission);
+    assert!(
+        matches!(report.channel, Some(Ok(Published::Moved { .. }))),
+        "{:?}",
+        report.channel
+    );
+    assert_eq!(report.no_channel, None);
+    assert_eq!(report.admission.channel_keys, Some(vec![]));
+    let named = record(repo.path());
+    assert_eq!(named["commit"], fourth.as_str());
+    assert_eq!(named["systems"], serde_json::json!({}));
+    assert_eq!(named["source"]["nar_hash"], "sha256-source");
+    assert_eq!(names(repo.path(), "refs/provable/source/main"), fourth);
+
+    // A target that names who signs a channel and where it goes, and neither offers
+    // anything nor gives its source, has none: the commit is admitted, nothing is
+    // published, and the gate says which attributes name a channel that is not there.
+    let fifth = commits_more(repo.path(), "five");
+    let declared_only = Target {
+        channel_authority: Some("channel".into()),
+        channel_remote: Some(remote.display().to_string()),
+        ..Default::default()
+    };
+    nix.targets.borrow_mut().insert("main".into(), declared_only);
+    *nix.builds.borrow_mut() = Some(builds(Some(&fifth), vec![]));
+    let report = gate(&nix, &options(&fifth)).unwrap();
+    assert!(report.admission.admitted, "{:#?}", report.admission);
+    assert!(report.channel.is_none());
+    let why = report.no_channel.unwrap();
+    assert!(
+        why.contains("provable.targets.main names channelAuthority, channelRemote and has no channel")
+            && why.contains("channelSource"),
+        "{why}"
+    );
+    assert_eq!(record(repo.path())["commit"], fourth.as_str());
+    // A target that declares nothing of a channel says nothing of one.
+    nix.targets.borrow_mut().insert("main".into(), Target::default());
+    let report = gate(&nix, &options(&fifth)).unwrap();
+    assert!(report.channel.is_none() && report.no_channel.is_none());
+
     // What Git calls a repository, as a flake names it.
     for (address, flake) in [
         (
@@ -10102,6 +10165,34 @@ fn real_nix_a_channel_with_a_source_gives_the_commits_own_flake() {
     let said = String::from_utf8_lossy(&refused.stderr).into_owned();
     assert!(!refused.status.success() && said.contains("was admitted"), "{said}");
     assert_eq!(evaluated(&format!("packages.{system}.tool.outPath")), prebuilt);
+
+    // A channel of the source alone, with no offer for any system: its flake gives the
+    // commit's outputs, and every package is the one the admitted source derives.
+    let bare = Channel {
+        target: "bare".into(),
+        systems: Default::default(),
+        source: Some(Source {
+            reference: source_reference("bare"),
+            ..channel(&here).source.unwrap()
+        }),
+        ..channel(&here)
+    };
+    let published = publish(&NixCli, &repo, cache.path(), &bare, "bare at one", &Default::default()).unwrap();
+    assert!(matches!(published, Published::Moved { .. }), "{published:?}");
+    let reference = format!("git+file://{}?ref=refs/provable/channel/bare", repo.display());
+    let evaluated = |attribute: &str| {
+        let output = nix(&["eval", "--raw", &format!("{reference}#{attribute}")]);
+        assert!(output.status.success(), "{attribute}: {output:?}");
+        String::from_utf8(output.stdout).unwrap()
+    };
+    assert_eq!(evaluated("lib.said"), "from the admitted commit");
+    for name in ["tool", "other", "default"] {
+        let derived = if name == "default" { "tool" } else { name };
+        assert_eq!(
+            evaluated(&format!("packages.{system}.{name}.drvPath")),
+            packages[derived]
+        );
+    }
 
     fs::remove_dir_all(cache.path().join("roots")).unwrap();
     let _ = NixCli.delete(&other);

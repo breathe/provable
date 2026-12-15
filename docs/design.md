@@ -2677,7 +2677,13 @@ is the advance, and the Nix store holds what is offered.
   carries the commit to a ref of its own beside the channel's
   (`refs/provable/source/<target>`) before the channel names it: the source is where the
   channel is, whether or not its branch was pushed. Nothing is fetched for an offer; the
-  source is fetched when another output is used.
+  source is fetched when another output is used. A target may give its source and offer
+  nothing: the channel is then the admitted commit under the channel's signature, every
+  package built by whoever follows it, which needs no binary cache and suits a project
+  whose one machine both gates and installs. A target that names a channel's keys or
+  remote and has neither an offer nor a source publishes nothing, and its gate says so:
+  the first project to declare a channel that way got "admitted" and no channel, and
+  found why only in the gate's source.
 - **What a move changes.** A channel moves once for each admitted commit, and most commits
   change little of what a given consumer uses: a commit to a document moves the channel
   and changes nothing. A consumer that took every move would commit a lock, switch, and

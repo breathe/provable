@@ -504,6 +504,31 @@ pub struct Target {
     pub authorities: bool,
 }
 
+impl Target {
+    /// Whether the target has a channel: it offers something for a system, or gives its
+    /// admitted commit's own outputs (`channelSource`), which is a channel by itself.
+    pub fn has_channel(&self) -> bool {
+        !self.channel.is_empty() || self.channel_source.is_some()
+    }
+
+    /// What the target declares of a channel it does not have, each by its attribute's
+    /// name: empty for a target that has a channel, or declares nothing of one.
+    pub fn of_no_channel(&self) -> Vec<&'static str> {
+        if self.has_channel() {
+            return vec![];
+        }
+        [
+            ("channelKeys", !self.channel_keys.is_empty()),
+            ("channelAuthority", self.channel_authority.is_some()),
+            ("channelCosigner", self.channel_cosigner.is_some()),
+            ("channelRemote", self.channel_remote.is_some()),
+        ]
+        .into_iter()
+        .filter_map(|(name, declared)| declared.then_some(name))
+        .collect()
+    }
+}
+
 /// `provable.targets.<name>.claims`: what a commit's claims must come to, as the gate that
 /// publishes judges them (`crate::claims`), for it to be admitted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]

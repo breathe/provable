@@ -571,6 +571,7 @@ fn authority_audit(routes: Option<PathBuf>, flake: &std::path::Path, state: Opti
     let reference = nix.resolve(flake)?.reference;
     let mut declared = Declared::default();
     for (name, target) in nix.targets(&reference)? {
+        let has_channel = target.has_channel();
         for (authority, by) in [
             (target.channel_authority, "channelAuthority"),
             (target.channel_cosigner, "channelCosigner"),
@@ -586,7 +587,7 @@ fn authority_audit(routes: Option<PathBuf>, flake: &std::path::Path, state: Opti
         }
         let list = format!("provable.targets.{name}.channelKeys");
         // A target that publishes a channel and pins no key for it publishes it unsigned.
-        if !target.channel.is_empty() && target.channel_keys.is_empty() {
+        if has_channel && target.channel_keys.is_empty() {
             declared.unpinned.push(list.clone());
         }
         declared
@@ -2380,6 +2381,9 @@ fn say_gated(report: &provable_cli::gate::GateReport, state: &std::path::Path) -
         Some(remote) => format!(", pushed to {remote}"),
         None => String::new(),
     };
+    if let Some(why) = &report.no_channel {
+        println!("channel: none published: {why}");
+    }
     let published = match &report.channel {
         None => true,
         Some(Ok(Published::Moved {

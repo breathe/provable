@@ -135,6 +135,9 @@ pub struct GateReport {
     /// What publishing the target's channel did, or why it could not be published, when
     /// the target declares one and the commit is admitted.
     pub channel: Option<Result<Published, String>>,
+    /// Why nothing was published, for an admitted commit of a target that declares
+    /// something of a channel (its keys, who signs it, where it goes) and has none.
+    pub no_channel: Option<String>,
     /// The next step of each list of pinned keys on its way to post-quantum keys (see
     /// `provable_trust::algorithms`): said at every gate until there is none.
     pub trust: Vec<String>,
@@ -1119,7 +1122,7 @@ pub fn gate(nix: &dyn Nix, options: &GateOptions) -> Result<GateReport, String> 
         admitted: admits(&requirements),
         requirements,
         require_confined: target.require_confined,
-        channel_keys: (!target.channel.is_empty()).then(|| target.channel_keys.clone()),
+        channel_keys: target.has_channel().then(|| target.channel_keys.clone()),
         shared: place.map(|place| SharedFrom {
             url: place.url.clone(),
             keys: place.keys.clone(),
@@ -1193,7 +1196,17 @@ pub fn gate(nix: &dyn Nix, options: &GateOptions) -> Result<GateReport, String> 
             .transpose()
     });
     // An admitted commit moves the target's channel, forward only.
-    let channel = (admitted && !target.channel.is_empty() && options.publish).then(|| {
+    // A target that declares something of a channel and has none publishes nothing, and
+    // that is said: silence there reads as a channel that moved.
+    let declared = target.of_no_channel();
+    let no_channel = (admitted && options.publish && !declared.is_empty()).then(|| {
+        format!(
+            "provable.targets.{} names {} and has no channel: it offers nothing (channel.<system>) and does not give its source (channelSource)",
+            options.target,
+            declared.join(", ")
+        )
+    });
+    let channel = (admitted && target.has_channel() && options.publish).then(|| {
         let message = format!("{} at {commit}\n\nAdmitted by {record}.", options.target);
         let signers = signers(options, target)?;
         let to = signers.publication(target);
@@ -1228,7 +1241,7 @@ pub fn gate(nix: &dyn Nix, options: &GateOptions) -> Result<GateReport, String> 
     let algorithms =
         |keys: &[String]| -> Vec<String> { keys.iter().map(|key| crate::audit::algorithm_of(key)).collect() };
     let mut trust = vec![];
-    if !target.channel.is_empty() {
+    if target.has_channel() {
         let list = format!("provable.targets.{}.channelKeys", options.target);
         trust.extend(migration(Surface::Channel, &algorithms(&target.channel_keys)).next(&list));
     }
@@ -1315,6 +1328,7 @@ pub fn gate(nix: &dyn Nix, options: &GateOptions) -> Result<GateReport, String> 
         record,
         locks,
         channel,
+        no_channel,
         trust,
         waited: waits,
         hinted,
