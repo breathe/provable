@@ -9962,6 +9962,150 @@ fn a_channel_gives_the_admitted_commits_own_outputs() {
     assert!(flake_url("origin").is_err());
 }
 
+/// `provable show change` says where one commit stands, stage by stage, from the records:
+/// admitted and published for a commit a gate admitted and the channel names, waiting for
+/// one no gate has judged, with the commit the channel names instead. A follower here, and
+/// one another machine says it has, each stand with the commit they follow: at it, or
+/// still at an earlier one. A machine that gave no status is said, with why, and judged
+/// nothing.
+#[test]
+fn a_change_says_where_it_stands_stage_by_stage() {
+    use crate::change::{Asked, State, change, said};
+    use crate::gate::{GateOptions, gate};
+    use crate::nix::{Offered, Target};
+    let store = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    let follow = tempfile::tempdir().unwrap();
+    let repo = tempfile::tempdir().unwrap();
+    let ids = commits(repo.path(), &["one", "two"]);
+    let nix = FakeNix::new(store.path(), vec![]);
+    let out = store.path().join("tool-out").display().to_string();
+    fs::create_dir(&out).unwrap();
+    nix.cached.borrow_mut().insert(out.clone());
+    let tool = crate::nix::Entry {
+        outputs: [("out".to_owned(), out)].into(),
+        ..entry("tool", false)
+    };
+    *nix.builds.borrow_mut() = Some(builds(Some(&ids[0]), vec![tool]));
+    nix.targets.borrow_mut().insert(
+        "main".into(),
+        Target {
+            builds: [("test-system".to_owned(), vec!["tool".to_owned()])].into(),
+            channel: [(
+                "test-system".to_owned(),
+                [("tool".to_owned(), Offered::Build { build: "tool".into() })].into(),
+            )]
+            .into(),
+            ..Default::default()
+        },
+    );
+    let report = gate(
+        &nix,
+        &GateOptions {
+            flake: repo.path().into(),
+            state: state.path().into(),
+            target: "main".into(),
+            commit: Some(ids[0].clone()),
+            cache: Default::default(),
+            cache_root: cache.path().into(),
+            wait: Default::default(),
+            wait_poll: Default::default(),
+            publish: true,
+            hints: vec![],
+        },
+    )
+    .unwrap();
+    assert!(report.admission.admitted, "{:#?}", report.admission);
+    let channel = run_in(repo.path(), "git", &["rev-parse", "refs/provable/channel/main"])
+        .trim()
+        .to_owned();
+    // A follower here took the channel's move.
+    fs::write(follow.path().join("tool"), &channel).unwrap();
+    let asked = |commit: &str, machines: &[(String, Result<serde_json::Value, String>)]| {
+        change(&Asked {
+            repository: repo.path(),
+            state: state.path(),
+            target: "main",
+            commit,
+            cache: Some(cache.path()),
+            follow: Some(follow.path()),
+            machines,
+        })
+    };
+    let stage = |found: &crate::change::Change, name: &str| {
+        found.stages.iter().find(|stage| stage.stage == name).unwrap().clone()
+    };
+
+    let first = asked(&ids[0], &[]);
+    assert_eq!(first.subject.as_deref(), Some("one"));
+    assert_eq!(stage(&first, "admitted").state, State::Done);
+    let published = stage(&first, "published");
+    assert!(
+        published.state == State::Done && published.said.contains(&channel[..12]),
+        "{published:?}"
+    );
+    let deployed = stage(&first, "deployed");
+    assert_eq!(
+        (
+            deployed.state,
+            deployed.parts[0].who.as_str(),
+            deployed.parts[0].said.as_str()
+        ),
+        (State::Done, "this machine: tool", "follows it")
+    );
+    assert_eq!(first.stands, State::Done);
+
+    // The next commit: no gate has judged it, the channel names the one before, and the
+    // follower is still there.
+    let second = asked(&ids[1], &[]);
+    assert_eq!(stage(&second, "proved").state, State::NotSeen);
+    assert_eq!(stage(&second, "admitted").state, State::Waiting);
+    let published = stage(&second, "published");
+    assert!(
+        published.state == State::Waiting && published.said.contains(&ids[0][..12]),
+        "{published:?}"
+    );
+    let deployed = stage(&second, "deployed");
+    assert!(
+        deployed.state == State::Waiting && deployed.parts[0].said == format!("still at {}", &ids[0][..12]),
+        "{deployed:?}"
+    );
+    assert_eq!(second.stands, State::Waiting);
+    assert!(
+        said(&second).last().unwrap().starts_with("stands: waiting at admitted"),
+        "{:#?}",
+        said(&second)
+    );
+
+    // Another machine's word, as its status says it: its follower took the same move. One
+    // that gave no status is said with why, and counts for nothing either way.
+    let machines = [
+        (
+            "other".to_owned(),
+            Ok(serde_json::json!({ "machine": { "following": [
+                { "name": "tool", "channel_commit": channel, "at": "2026-01-01T00:00:00.000Z" },
+                { "name": "another", "channel_commit": "0000000000000000000000000000000000000000" },
+            ] } })),
+        ),
+        ("gone".to_owned(), Err("no route to it".to_owned())),
+    ];
+    let seen = asked(&ids[0], &machines);
+    let parts = stage(&seen, "deployed").parts;
+    let part = |who: &str| parts.iter().find(|part| part.who == who).unwrap().clone();
+    assert_eq!(part("other: tool").state, State::Done);
+    assert!(parts.iter().all(|part| part.who != "other: another"), "{parts:?}");
+    let gone = part("gone");
+    assert!(
+        gone.state == State::NotSeen && gone.said.contains("no route to it"),
+        "{gone:?}"
+    );
+    assert_eq!(seen.stands, State::Done);
+    let document = serde_json::to_value(&seen).unwrap();
+    assert_eq!(document["schema"], "provable.change.v1");
+    assert_eq!(document["stands"], "done");
+}
+
 /// Real Nix: a channel with a source is a flake that gives the admitted commit's own
 /// outputs. An offer lies over the package of its name; a package the channel does not
 /// offer has the derivation the record names and builds from the admitted source; nothing

@@ -1454,6 +1454,36 @@ renders that schema and reads none of `.provable/` itself.
   for it, since there its standard error is what it has to say. Not built: the same for a
   service's health command, whose output is kept only when it fails.
 
+### Where one change stands (built; the board that shows many is not)
+
+A change makes things due, and each due thing moves through the same stages: its checks
+are proved, on each system the target asks; a gate admits the commit; the channel names
+it; the repositories that follow take it through their own gates; the machines that
+follow run it. At each stage it is done, waits on something that can be named, or is held
+for a reason. Every one of those facts was recorded, and each was read by a different
+command (`evidence`, `taken`, `status`, a deployment's own status), so "did my change get
+there, and if not what is it waiting on" was four questions and a comparison by hand.
+
+`provable show change` reads them together for one commit and answers in those five
+stages, and `--wait` stays with a change that waits until it is done or held. It is the
+view an operator follows a change to completion with, and the document (`--json`) a page
+that shows many changes at once would be drawn from; that page is not built.
+
+Two things had to be true first. The gate kept what it waited for in the admission
+(`waited`): how long a commit took to be admitted, and for which machine, was printed and
+kept nowhere. And what another machine follows is in no record this machine has, so it is
+asked: `--machine HOST` reads that machine's own `provable status --json` over `ssh`, the
+way a root request reaches a machine's root service, and takes it as that machine's word.
+That is a pull by whoever asks, with no new record and no new key. It does not serve a
+machine that cannot be reached so: for that, a machine would share a signed note of where
+a change stands there, beside the passes it shares, as it does when it takes a request
+for a build. Not built.
+
+What it does not do. A take is recorded in the repository that took, on the machine where
+the take ran, and a held take is pushed nowhere: so `taken` is the view of the machines
+looked at, not of every repository that follows. A repository that follows from a machine
+nobody asked is not seen, and is not said to be missing, since nothing lists who follows.
+
 ### Explain from records
 
 Explain works from records alone, never from the earlier pass's inputs in the Nix store:

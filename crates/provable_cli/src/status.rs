@@ -873,7 +873,7 @@ fn targets(state: &Path) -> Vec<Target> {
 /// The channels the machine follows, from its followers' folder: each `<name>` file that
 /// holds a commit. A channel's commit is resolved, in the repository here that holds it,
 /// to the commit its `channel.json` says was admitted.
-fn following(follow: &Path, folders: &[PathBuf]) -> Vec<Followed> {
+pub(crate) fn following(follow: &Path, folders: &[PathBuf]) -> Vec<Followed> {
     let Ok(entries) = fs::read_dir(follow) else {
         return vec![];
     };

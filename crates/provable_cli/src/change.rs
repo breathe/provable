@@ -1,0 +1,600 @@
+//! Where one change stands, from what was recorded of it (`provable show change`).
+//!
+//! A change to a repository makes things due, and each moves through the same stages: its
+//! checks are proved, on each system the target asks; a gate admits the commit; the
+//! target's channel names it; the repositories that follow take it through their own
+//! gates; and the machines that follow run it. Each stage leaves a record, and those
+//! records were read one command at a time: the admission by `evidence`, the takes by
+//! `taken`, what a machine follows by `status`. This reads them together for one commit and
+//! says of each stage whether it is done, waits on something named, or is held and why.
+//!
+//! Nothing is run and nothing is judged again. What another machine follows is in no
+//! record this machine has: it is asked for its own `provable status --json`, when the
+//! caller names it, and what it says is read as that machine's word.
+
+use serde::Serialize;
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+pub const SCHEMA: &str = "provable.change.v1";
+/// How many of the channel's newest moves are read to find the one that names a commit.
+pub const CHANNEL_MOVES: usize = 500;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum State {
+    Done,
+    /// Not there yet, and nothing has refused it.
+    Waiting,
+    /// Something said no, and says why.
+    Held,
+    /// No record here says.
+    NotSeen,
+}
+
+impl State {
+    fn word(self) -> &'static str {
+        match self {
+            State::Done => "done",
+            State::Waiting => "waiting",
+            State::Held => "held",
+            State::NotSeen => "not seen",
+        }
+    }
+}
+
+/// One thing a stage is made of: a system's checks, a repository's take, a machine's
+/// follower.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Part {
+    pub who: String,
+    pub state: State,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub at: Option<String>,
+    pub said: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Stage {
+    pub stage: &'static str,
+    pub state: State,
+    pub said: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub parts: Vec<Part>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Change {
+    pub schema: &'static str,
+    pub target: String,
+    pub commit: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub subject: Option<String>,
+    /// `held` when any stage is, else `waiting` when any is, else `done`.
+    pub stands: State,
+    pub stages: Vec<Stage>,
+}
+
+/// What to read a change from.
+pub struct Asked<'a> {
+    /// The repository's checkout, its state folder, and the target.
+    pub repository: &'a Path,
+    pub state: &'a Path,
+    pub target: &'a str,
+    /// The commit, whole.
+    pub commit: &'a str,
+    /// The machine's cache folder, which names the repositories that have run here, and
+    /// its followers' folder.
+    pub cache: Option<&'a Path>,
+    pub follow: Option<&'a Path>,
+    /// Each other machine asked, by the name it was asked by, with its status document or
+    /// why it gave none.
+    pub machines: &'a [(String, Result<serde_json::Value, String>)],
+}
+
+fn git(dir: &Path, arguments: &[&str]) -> Result<String, String> {
+    let output = std::process::Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(arguments)
+        .output()
+        .map_err(|error| format!("git: {error}"))?;
+    match output.status.success() {
+        true => Ok(String::from_utf8_lossy(&output.stdout).into_owned()),
+        false => Err(String::from_utf8_lossy(&output.stderr).trim().to_owned()),
+    }
+}
+
+fn short(commit: &str) -> &str {
+    &commit[..commit.len().min(12)]
+}
+
+fn json(file: &Path) -> Option<serde_json::Value> {
+    fs::read(file)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+}
+
+fn sorted(folder: &Path) -> Vec<PathBuf> {
+    let mut files: Vec<PathBuf> = fs::read_dir(folder)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.path())
+        .collect();
+    files.sort();
+    files
+}
+
+/// The channel's moves, newest first: each move's commit, when it was made, and the commit
+/// it names as admitted. A gate writes a move's subject as `<target> at <commit>`.
+fn moves(repository: &Path, target: &str) -> Result<Vec<(String, String, String)>, String> {
+    let reference = format!("refs/provable/channel/{target}");
+    let limit = CHANNEL_MOVES.to_string();
+    let log = git(
+        repository,
+        &["log", "-n", &limit, "--format=%H%x09%cI%x09%s", &reference, "--"],
+    )?;
+    let prefix = format!("{target} at ");
+    Ok(log
+        .lines()
+        .filter_map(|line| {
+            let mut fields = line.splitn(3, '\t');
+            let (channel, at, subject) = (fields.next()?, fields.next()?, fields.next()?);
+            let admitted = subject.strip_prefix(&prefix)?;
+            Some((channel.to_owned(), at.to_owned(), admitted.to_owned()))
+        })
+        .collect())
+}
+
+/// Where `other` is beside `commit` among the commits the channel has named, newest first:
+/// the same, after it, before it, or not one the channel named.
+#[derive(PartialEq)]
+enum Beside {
+    Same,
+    After,
+    Before,
+    Elsewhere,
+}
+
+fn beside(order: &[&str], commit: &str, other: &str) -> Beside {
+    let at = |wanted: &str| order.iter().position(|named| *named == wanted);
+    match (at(commit), at(other)) {
+        _ if commit == other => Beside::Same,
+        (Some(this), Some(that)) if that < this => Beside::After,
+        (Some(_), Some(_)) => Beside::Before,
+        // A commit the channel has not named yet is newer than any it has.
+        (None, Some(_)) => Beside::Before,
+        _ => Beside::Elsewhere,
+    }
+}
+
+/// A follower's, or a take's, standing with a commit beside the change's.
+fn standing(order: &[&str], commit: &str, theirs: &str, took: bool, said: &str) -> Option<(State, String)> {
+    match (beside(order, commit, theirs), took) {
+        (Beside::Same, true) => Some((State::Done, said.to_owned())),
+        (Beside::Same, false) => Some((State::Held, said.to_owned())),
+        (Beside::After, true) => Some((State::Done, format!("stands on a later commit, {}", short(theirs)))),
+        (Beside::After, false) => Some((
+            State::Held,
+            format!("held at a later commit, {}: {said}", short(theirs)),
+        )),
+        (Beside::Before, _) => Some((State::Waiting, format!("still at {}", short(theirs)))),
+        (Beside::Elsewhere, _) => None,
+    }
+}
+
+fn of(parts: &[Part]) -> State {
+    let any = |state: State| parts.iter().any(|part| part.state == state);
+    if any(State::Held) {
+        State::Held
+    } else if any(State::Waiting) {
+        State::Waiting
+    } else if any(State::Done) {
+        State::Done
+    } else {
+        State::NotSeen
+    }
+}
+
+fn counted(parts: &[Part], what: &str) -> String {
+    let count = |state: State| parts.iter().filter(|part| part.state == state).count();
+    let mut said = vec![];
+    for state in [State::Done, State::Waiting, State::Held, State::NotSeen] {
+        if count(state) > 0 {
+            said.push(format!("{} {}", count(state), state.word()));
+        }
+    }
+    format!("{what}: {}", said.join(", "))
+}
+
+/// Where the change `asked` names stands.
+pub fn change(asked: &Asked) -> Change {
+    let commit = asked.commit;
+    let subject = git(asked.repository, &["log", "-1", "--format=%s", commit])
+        .ok()
+        .map(|subject| subject.trim().to_owned())
+        .filter(|subject| !subject.is_empty());
+    let admissions: Vec<serde_json::Value> = sorted(&asked.state.join("admissions").join(asked.target).join(commit))
+        .iter()
+        .filter_map(|file| json(file))
+        .collect();
+    let newest = admissions.last();
+
+    // Proved: each system's checks, as the newest admission found them, with what any
+    // gate of this commit waited for from that system.
+    let mut systems: BTreeMap<String, (usize, usize, usize, Option<String>)> = BTreeMap::new();
+    for requirement in newest
+        .and_then(|admission| admission["requirements"].as_array())
+        .into_iter()
+        .flatten()
+        .filter(|requirement| requirement["kind"] == "check")
+    {
+        let system = requirement["system"].as_str().unwrap_or_default().to_owned();
+        let (met, all, taken, why) = systems.entry(system).or_default();
+        *all += 1;
+        *met += usize::from(requirement["met"] == true);
+        *taken += usize::from(requirement["signed_by"].is_string());
+        if requirement["met"] != true && why.is_none() {
+            *why = Some(format!(
+                "{}: {}",
+                requirement["name"].as_str().unwrap_or_default(),
+                requirement["why"].as_str().unwrap_or("it does not say why")
+            ));
+        }
+    }
+    let waited = |system: &str| -> Option<String> {
+        admissions
+            .iter()
+            .flat_map(|admission| admission["waited"].as_array().into_iter().flatten())
+            .filter(|wait| wait["system"] == system)
+            .map(|wait| {
+                let seconds = wait["seconds"].as_u64().unwrap_or(0);
+                let what = wait["what"].as_str().unwrap_or("its part");
+                match (wait["met"] == true, wait["said"].as_str()) {
+                    (true, _) => format!("after waiting {seconds}s for its {what}"),
+                    (false, Some(said)) => format!("waited {seconds}s for its {what}, and it said: {said}"),
+                    (false, None) => format!("waited {seconds}s for its {what}, which did not come"),
+                }
+            })
+            .next_back()
+    };
+    let proved: Vec<Part> = systems
+        .iter()
+        .map(|(system, (met, all, taken, why))| {
+            let mut said = format!("{met} of {all} checks");
+            if *taken > 0 {
+                said.push_str(&format!(", {taken} taken signed from another machine"));
+            }
+            if let Some(waited) = waited(system) {
+                said.push_str(&format!(", {waited}"));
+            }
+            if let Some(why) = why {
+                said.push_str(&format!("; {why}"));
+            }
+            Part {
+                who: system.clone(),
+                state: if met == all { State::Done } else { State::Waiting },
+                at: None,
+                said,
+            }
+        })
+        .collect();
+    let proved = match newest {
+        None => Stage {
+            stage: "proved",
+            state: State::NotSeen,
+            said: "no gate here has judged this commit".into(),
+            parts: vec![],
+        },
+        Some(_) if proved.is_empty() => Stage {
+            stage: "proved",
+            state: State::NotSeen,
+            said: "the target requires no check".into(),
+            parts: vec![],
+        },
+        Some(_) => Stage {
+            stage: "proved",
+            state: of(&proved),
+            said: counted(&proved, "systems"),
+            parts: proved,
+        },
+    };
+
+    // Admitted: the newest gate's answer, and what the commit's claims came to.
+    let claims: Option<String> = sorted(&asked.state.join("claims").join(commit))
+        .iter()
+        .filter_map(|file| json(file))
+        .next_back()
+        .and_then(|claims| {
+            let said: Vec<String> = claims["verdicts"]
+                .as_array()?
+                .iter()
+                .map(|verdict| {
+                    format!(
+                        "{} {}",
+                        verdict["kind"].as_str().unwrap_or("a claim"),
+                        verdict["bearing"].as_str().unwrap_or("unjudged").replace('_', " ")
+                    )
+                })
+                .collect();
+            (!said.is_empty()).then(|| format!("claims: {}", said.join(", ")))
+        });
+    let admitted = match newest {
+        None => Stage {
+            stage: "admitted",
+            state: State::Waiting,
+            said: format!(
+                "not judged here yet: `provable admit {}` judges it and says what it waits on",
+                asked.target
+            ),
+            parts: vec![],
+        },
+        Some(admission) if admission["admitted"] == true => Stage {
+            stage: "admitted",
+            state: State::Done,
+            said: [
+                Some(format!("at {}", admission["at"].as_str().unwrap_or("a time not said"))),
+                claims,
+            ]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join("; "),
+            parts: vec![],
+        },
+        Some(admission) => {
+            let unmet: Vec<String> = admission["requirements"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|requirement| requirement["met"] != true)
+                .map(|requirement| {
+                    format!(
+                        "{} {}",
+                        requirement["kind"].as_str().unwrap_or_default(),
+                        requirement["name"].as_str().unwrap_or_default()
+                    )
+                })
+                .collect();
+            Stage {
+                stage: "admitted",
+                state: State::Held,
+                said: format!(
+                    "the newest gate, at {}, did not admit it: {} unmet ({}{})",
+                    admission["at"].as_str().unwrap_or("a time not said"),
+                    unmet.len(),
+                    unmet.iter().take(3).cloned().collect::<Vec<_>>().join(", "),
+                    if unmet.len() > 3 { ", …" } else { "" }
+                ),
+                parts: vec![],
+            }
+        }
+    };
+
+    // Published: the move of the target's channel that names it.
+    let moves = moves(asked.repository, asked.target);
+    let order: Vec<&str> = moves
+        .as_ref()
+        .map(|moves| moves.iter().map(|(_, _, admitted)| admitted.as_str()).collect())
+        .unwrap_or_default();
+    let published = match &moves {
+        Err(_) => Stage {
+            stage: "published",
+            state: State::NotSeen,
+            said: format!("this repository has no channel for {}", asked.target),
+            parts: vec![],
+        },
+        Ok(moves) => match moves.iter().find(|(_, _, admitted)| admitted == commit) {
+            Some((channel, at, _)) => Stage {
+                stage: "published",
+                state: State::Done,
+                said: format!("the channel named it at {at} ({})", short(channel)),
+                parts: vec![],
+            },
+            None => Stage {
+                stage: "published",
+                state: State::Waiting,
+                said: match moves.first() {
+                    Some((_, _, names)) => format!("the channel names {}, and not this commit", short(names)),
+                    None => "the channel has named nothing".into(),
+                },
+                parts: vec![],
+            },
+        },
+    };
+
+    // Taken: each repository that has run on this machine and takes this one's commits,
+    // by its own records; and those another machine says it has.
+    let mut taken: Vec<Part> = vec![];
+    let this = asked.repository.canonicalize().ok();
+    for folder in asked.cache.map(crate::status::registered).unwrap_or_default() {
+        if folder.canonicalize().ok() == this {
+            continue;
+        }
+        let state = folder.join(".provable");
+        for input in sorted(&state.join("takes")) {
+            let Some(input) = input.file_name().and_then(|name| name.to_str()) else {
+                continue;
+            };
+            let records = crate::take::takes(&state, input);
+            // Of this repository's commits: a take of one the channel named, or of this one.
+            let ours = |taken: &str| taken == commit || order.contains(&taken);
+            let Some(record) = records
+                .iter()
+                .rev()
+                .find(|record| record.commit == commit)
+                .or_else(|| records.iter().rev().find(|record| ours(&record.commit)))
+            else {
+                continue;
+            };
+            let took = record.ended.name() == "admitted";
+            if let Some((state, said)) = standing(&order, commit, &record.commit, took, &record.said) {
+                taken.push(Part {
+                    who: folder.file_name().map_or_else(
+                        || folder.display().to_string(),
+                        |name| name.to_string_lossy().into_owned(),
+                    ),
+                    state,
+                    at: Some(record.at.clone()),
+                    said,
+                });
+            }
+        }
+    }
+    // Deployed: what this machine's followers run, and what each machine asked says it runs.
+    let mut running: Vec<Part> = vec![];
+    if let Some(follow) = asked.follow {
+        for followed in crate::status::following(follow, &[asked.repository.to_path_buf()]) {
+            let Some(theirs) = &followed.commit else { continue };
+            if let Some((state, said)) = standing(&order, commit, theirs, true, "follows it") {
+                running.push(Part {
+                    who: format!("this machine: {}", followed.name),
+                    state,
+                    at: followed.at.clone(),
+                    said,
+                });
+            }
+        }
+    }
+    let admitted_by = |channel: &str| -> Option<&str> {
+        moves
+            .as_ref()
+            .ok()?
+            .iter()
+            .find(|(named, _, _)| named == channel)
+            .map(|(_, _, admitted)| admitted.as_str())
+    };
+    for (machine, said) in asked.machines {
+        let status = match said {
+            Ok(status) => status,
+            Err(why) => {
+                running.push(Part {
+                    who: machine.clone(),
+                    state: State::NotSeen,
+                    at: None,
+                    said: format!("it gave no status: {why}"),
+                });
+                continue;
+            }
+        };
+        let mut seen = false;
+        for followed in status["machine"]["following"].as_array().into_iter().flatten() {
+            let Some(theirs) = followed["channel_commit"].as_str().and_then(admitted_by) else {
+                continue;
+            };
+            if let Some((state, said)) = standing(&order, commit, theirs, true, "follows it") {
+                seen = true;
+                running.push(Part {
+                    who: format!("{machine}: {}", followed["name"].as_str().unwrap_or("a follower")),
+                    state,
+                    at: followed["at"].as_str().map(str::to_owned),
+                    said,
+                });
+            }
+        }
+        for repository in status["repositories"].as_array().into_iter().flatten() {
+            for take in repository["takes"].as_array().into_iter().flatten() {
+                let (Some(theirs), Some(ended)) = (take["commit"].as_str(), take["ended"].as_str()) else {
+                    continue;
+                };
+                let said = take["said"].as_str().unwrap_or_default();
+                if let Some((state, said)) = standing(&order, commit, theirs, ended == "admitted", said) {
+                    let folder = repository["folder"].as_str().unwrap_or("a repository");
+                    taken.push(Part {
+                        who: format!("{machine}: {}", folder.rsplit('/').next().unwrap_or(folder)),
+                        state,
+                        at: take["at"].as_str().map(str::to_owned),
+                        said,
+                    });
+                }
+            }
+        }
+        if !seen {
+            running.push(Part {
+                who: machine.clone(),
+                state: State::NotSeen,
+                at: None,
+                said: "it follows no channel of this repository".into(),
+            });
+        }
+    }
+    let taken = Stage {
+        stage: "taken",
+        state: of(&taken),
+        said: match taken.is_empty() {
+            true => "no repository seen here takes this one's commits".into(),
+            false => counted(&taken, "repositories"),
+        },
+        parts: taken,
+    };
+    let deployed = Stage {
+        stage: "deployed",
+        state: of(&running),
+        said: match running.is_empty() {
+            true => {
+                "no follower seen here runs this repository's channel; another machine is asked with --machine".into()
+            }
+            false => counted(&running, "followers"),
+        },
+        parts: running,
+    };
+
+    let stages = vec![proved, admitted, published, taken, deployed];
+    Change {
+        schema: SCHEMA,
+        target: asked.target.to_owned(),
+        commit: commit.to_owned(),
+        subject,
+        stands: of(&stages
+            .iter()
+            .map(|stage| Part {
+                who: String::new(),
+                state: stage.state,
+                at: None,
+                said: String::new(),
+            })
+            .collect::<Vec<_>>()),
+        stages,
+    }
+}
+
+/// The lines for a person.
+pub fn said(change: &Change) -> Vec<String> {
+    let mut lines = vec![format!(
+        "change {} of {}: {}",
+        short(&change.commit),
+        change.target,
+        change
+            .subject
+            .as_deref()
+            .unwrap_or("a commit this repository does not have")
+    )];
+    for stage in &change.stages {
+        lines.push(format!("  {:9}  {:8}  {}", stage.stage, stage.state.word(), stage.said));
+        for part in &stage.parts {
+            lines.push(format!(
+                "             {:8}  {}: {}{}",
+                part.state.word(),
+                part.who,
+                part.said,
+                part.at.as_deref().map(|at| format!(" ({at})")).unwrap_or_default()
+            ));
+        }
+    }
+    let first = |state: State| change.stages.iter().find(|stage| stage.state == state);
+    lines.push(match change.stands {
+        State::Held => format!(
+            "stands: held at {}",
+            first(State::Held).map_or("a stage", |stage| stage.stage)
+        ),
+        State::Waiting => format!(
+            "stands: waiting at {}",
+            first(State::Waiting).map_or("a stage", |stage| stage.stage)
+        ),
+        State::Done => "stands: done, as far as the records here and the machines asked say".into(),
+        State::NotSeen => "stands: no record here says anything of it".into(),
+    });
+    lines
+}

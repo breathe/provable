@@ -555,6 +555,50 @@ with what a person types (`check`, `admit`, `status`, `show`, `shell`), and then
 every command with its options: most of those are run by the jobs a machine keeps
 (the follower, a deployment, a builder) and by provable itself, and are seldom typed.
 
+### `provable show change [--flake DIR] [--state DIR] [--cache DIR] [--target TARGET] [--machine HOST ...] [--wait SECONDS] [--json] [COMMIT]`
+
+Says where one commit stands, stage by stage, from what was recorded of it: it runs
+nothing and judges nothing again. `COMMIT` is any name Git resolves in the repository,
+`HEAD` when none is given. Each stage is `done`, `waiting` (not there yet, and nothing has
+refused it), `held` (something said no, and says why) or `not seen` (no record here says):
+
+- `proved`: each system's checks, as the commit's newest admission found them: how many
+  are met, how many of those were taken signed from another machine, and what any gate of
+  this commit waited for from that system (the admission's `waited`).
+- `admitted`: the newest gate's answer, when it was given, and what the commit's claims
+  came to; `waiting` when no gate here has judged the commit, `held` when the newest did
+  not admit it, with what is unmet.
+- `published`: the move of the target's channel that names the commit, read from the
+  channel's newest 500 moves; `waiting` with the commit the channel names instead.
+- `taken`: each repository that has run on this machine (the cache folder's registry)
+  and takes this repository's commits, by its own take records: its take of this commit
+  and how it ended, or that it stands on a later commit, or is still at an earlier one.
+  A take that did not end admitted is `held`, with what it said.
+- `deployed`: each of this machine's followers of this repository's channel (the
+  followers' folder), at this commit, past it, or still before it.
+
+A take is recorded where it ran, and a follower's state where it runs, so those two stages
+are this machine's view. `--machine HOST` adds another machine's: it is asked for its own
+`provable status --json` over `ssh HOST` (as `provable root pending HOST` asks its root
+service), and its followers and its repositories' newest takes are read from that as its
+word, each named with the machine. One that gives no status is said, with why, and counts
+for neither done nor waiting.
+
+The change `stands` held when any stage is, else waiting when any is, else done.
+
+| Option | Default | Meaning |
+|---|---|---|
+| `--flake DIR` | `.` | The repository. |
+| `--state DIR` | `.provable` in it | The state folder whose admissions and claims are read. |
+| `--cache DIR` | as for `check` | The machine's cache folder, which names the repositories that have run here. |
+| `--target TARGET` | the one target the state folder has admissions of | The target. |
+| `--machine HOST` | none | Another machine to ask, as `ssh` reaches it. Repeatable. |
+| `--wait SECONDS` | `0` | While the change waits, look again every 5 seconds for this long: until it is done or held, or the time is up. |
+| `--json` | off | One document (`provable.change.v1`): `target`, `commit`, `subject`, `stands`, and `stages`, each with its `stage`, `state`, `said` and `parts` (`who`, `state`, `at`, `said`). |
+
+Exit status: 0 when the change stands done; 1 when it waits or is held; 2 when the commit
+or the target cannot be told.
+
 ### `provable costs [--state DIR] [--runs N] [--json]`
 
 Says where the time of a repository's checks goes, from its records: it runs nothing and

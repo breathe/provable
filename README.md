@@ -29,8 +29,11 @@ Built today, on macOS and Linux:
   doing now, whether marked data or files outside a check's own folders reached it, how
   long runs take to say something and where that time goes, and where each repository
   stands, as a document a program that shows it can rely on.
-- **What the records say** (`provable show`): the reports below under one name, `show
-  costs`, `show keys`, `show signal` and `show evidence`, each with its own options.
+- **What the records say** (`provable show`): `show change` says where one commit
+  stands, stage by stage (proved, admitted, published, taken by the repositories that
+  follow, deployed to the machines that do), what each stage waits on and what holds it,
+  here and on each machine it is told to ask. The reports below are under the same name:
+  `show costs`, `show keys`, `show signal` and `show evidence`, each with its own options.
 - **Where the time goes** (`provable costs`): which checks and which of their tests a
   repository's runs spend their time in, from records alone.
 - **How right the keys are** (`provable keys`): for each check, how often a pass run

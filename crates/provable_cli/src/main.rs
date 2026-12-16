@@ -131,6 +131,7 @@ const USAGE: &str = "usage, what a person types:
        provable check [CHECK ...]            prove here what a change made due
        provable admit TARGET                 take a commit through every stage, or say what it waits on
        provable status [DIR ...]             where each repository and this machine stand
+       provable show change [COMMIT]         where one change stands, stage by stage, and what holds it
        provable show costs|keys|signal|evidence ...   what the records say, one view at a time
        provable shell [-- COMMAND ...]       the project's own environment
 every command and its options; most are run by the jobs a machine keeps, and seldom typed:
@@ -149,6 +150,7 @@ every command and its options; most are run by the jobs a machine keeps, and sel
        provable status [--json] [--cache DIR] [DIR ...]
        provable costs [--state DIR] [--runs N] [--json]
        provable keys [--state DIR] [--runs N] [--json]
+       provable show change [--flake DIR] [--state DIR] [--cache DIR] [--target TARGET] [--machine HOST ...] [--wait SECONDS] [--json] [COMMIT]
        provable gc [--cache DIR]
        provable root serve --config FILE --state DIR [--socket PATH]
        provable root ask [--socket PATH] [--as WHO] -- COMMAND ...
@@ -244,6 +246,17 @@ enum Request {
     /// Collect the store now, unless a run of provable's holds it.
     Gc {
         cache: PathBuf,
+    },
+    /// Where one change stands: `show change`.
+    Change {
+        flake: PathBuf,
+        state: Option<PathBuf>,
+        cache: Option<PathBuf>,
+        target: Option<String>,
+        commit: String,
+        machines: Vec<String>,
+        wait: u64,
+        json: bool,
     },
     /// Where the time of the checks recorded in a state folder goes.
     Costs {
@@ -846,6 +859,44 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
         // The reports that read a repository's records are views of one command: `show
         // costs` is `costs`, with its options.
         Some(c) if c == "show" => {
+            let mut args = args.peekable();
+            if args.peek().map(String::as_str) == Some("change") {
+                args.next();
+                let wrong = |what: &str| format!("provable show change: {what}\n{USAGE}");
+                let (mut flake, mut state, mut cache, mut target) = (PathBuf::from("."), None, None, None);
+                let (mut commit, mut machines, mut wait, mut json) = (None, vec![], 0u64, false);
+                while let Some(arg) = args.next() {
+                    let mut value = |what: &str| args.next().ok_or_else(|| wrong(&format!("{arg} needs {what}")));
+                    match arg.as_str() {
+                        "--json" => json = true,
+                        "--flake" => flake = PathBuf::from(value("a folder")?),
+                        "--state" => state = Some(PathBuf::from(value("a folder")?)),
+                        "--cache" => cache = Some(PathBuf::from(value("a folder")?)),
+                        "--target" => target = Some(value("a target's name")?),
+                        "--machine" => machines.push(value("a machine, as ssh reaches it")?),
+                        "--wait" => {
+                            let given = value("a number of seconds")?;
+                            wait = given
+                                .parse()
+                                .map_err(|_| wrong(&format!("--wait takes a number of seconds, not {given:?}")))?;
+                        }
+                        "-h" | "--help" => return Err(USAGE.into()),
+                        other if other.starts_with('-') => return Err(wrong(&format!("unexpected {other:?}"))),
+                        other if commit.is_none() => commit = Some(other.to_owned()),
+                        other => return Err(wrong(&format!("one commit at a time, and {other:?} is a second"))),
+                    }
+                }
+                return Ok(Request::Change {
+                    flake,
+                    state,
+                    cache,
+                    target,
+                    commit: commit.unwrap_or_else(|| "HEAD".into()),
+                    machines,
+                    wait,
+                    json,
+                });
+            }
             let view = args
                 .next()
                 .filter(|view| SHOWN.contains(&view.as_str()))
@@ -3185,6 +3236,99 @@ fn main() -> ExitCode {
         Request::Root(asked) => run_root(asked),
         Request::Gc { cache } => {
             ExitCode::from(say_collection(provable_cli::collect::look(&NixCli, &cache, true), "gc"))
+        }
+        Request::Change {
+            flake,
+            state,
+            cache,
+            target,
+            commit,
+            machines,
+            wait,
+            json,
+        } => {
+            use provable_cli::change::{Asked, State, change, said};
+            let fail = |what: String| {
+                eprintln!("provable show change: {what}");
+                ExitCode::from(2)
+            };
+            let resolved = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&flake)
+                .args(["rev-parse", "--verify", "--quiet", &format!("{commit}^{{commit}}")])
+                .output();
+            let whole = match resolved {
+                Ok(output) if output.status.success() => String::from_utf8_lossy(&output.stdout).trim().to_owned(),
+                _ => return fail(format!("{commit:?} names no commit of {}", flake.display())),
+            };
+            let state = state.unwrap_or_else(|| flake.join(".provable"));
+            // The target, when not said: the one this state folder has admissions of.
+            let target = match target {
+                Some(target) => target,
+                None => {
+                    let mut targets: Vec<String> = std::fs::read_dir(state.join("admissions"))
+                        .into_iter()
+                        .flatten()
+                        .flatten()
+                        .filter_map(|entry| entry.file_name().into_string().ok())
+                        .collect();
+                    targets.sort();
+                    match targets.len() {
+                        0 | 1 => targets.pop().unwrap_or_else(|| "main".into()),
+                        _ => {
+                            return fail(format!(
+                                "gates here have judged {}: say which with --target",
+                                targets.join(", ")
+                            ));
+                        }
+                    }
+                }
+            };
+            let cache = cache.or_else(provable_cli::cache::CacheConfig::default_root);
+            let follow = provable_cli::status::follow_folder();
+            // Another machine's word for what it follows: its own status, asked as the
+            // root service on a machine is, over ssh.
+            let ask = |machine: &String| -> Result<serde_json::Value, String> {
+                let output = std::process::Command::new("ssh")
+                    .args(["-o", "BatchMode=yes", machine, "provable", "status", "--json"])
+                    .output()
+                    .map_err(|error| format!("ssh {machine}: {error}"))?;
+                // A status that wants attention exits otherwise and is a status all the same.
+                serde_json::from_slice(&output.stdout).map_err(|_| {
+                    format!(
+                        "ssh {machine} provable status --json ended with {} and no status: {}",
+                        output.status,
+                        String::from_utf8_lossy(&output.stderr).trim()
+                    )
+                })
+            };
+            let began = std::time::Instant::now();
+            let found = loop {
+                let said_by: Vec<(String, Result<serde_json::Value, String>)> =
+                    machines.iter().map(|machine| (machine.clone(), ask(machine))).collect();
+                let found = change(&Asked {
+                    repository: &flake,
+                    state: &state,
+                    target: &target,
+                    commit: &whole,
+                    cache: cache.as_deref(),
+                    follow: follow.as_deref(),
+                    machines: &said_by,
+                });
+                // A change that waits may yet move; one that is done or held will not.
+                if found.stands != State::Waiting || began.elapsed().as_secs() >= wait {
+                    break found;
+                }
+                std::thread::sleep(std::time::Duration::from_secs(5));
+            };
+            match json {
+                true => println!("{}", serde_json::to_string_pretty(&found).expect("plain data")),
+                false => said(&found).iter().for_each(|line| println!("{line}")),
+            }
+            match found.stands {
+                State::Done => ExitCode::SUCCESS,
+                _ => ExitCode::from(1),
+            }
         }
         request @ (Request::Costs { .. } | Request::Keys { .. }) => {
             let lines = match request {
