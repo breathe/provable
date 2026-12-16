@@ -493,7 +493,11 @@ fetches that commit into `<state>/take/<INPUT>.git`, refuses one that no key giv
 `channel.json`. When the lock names that commit, or the channel's own commit, there is
 nothing to take. Otherwise it checks the branch out, as the remote has it, into
 `<state>/take/<INPUT>.checkout`, has Nix move the input there to what its source names now,
-fetched now, runs there what the repository says moves with the input
+fetched now. When that is still the commit the lock had, the input's source has not moved
+yet: a publisher's branch lands after its channel moves, and a take that looks between the
+two finds this. It says so, records nothing and takes nothing, and the next look tries
+again (exit 0). When it is some other commit than the one admitted, the take ends
+`lock_not_moved`, which is held. Otherwise it runs there what the repository says moves with the input
 (`provable.takes.<INPUT>.also`, when it says any), commits what changed (`flake.lock`
 alone, without such a command), and admits that commit as `provable admit TARGET` does, with
 this repository's state folder. Admitted, the commit is pushed to `BRANCH` of `REMOTE`,

@@ -19701,6 +19701,23 @@ fn a_repository_takes_what_an_inputs_gate_admitted_through_its_own_gate() {
         }
     };
 
+    // The channel named the commit, and what the input names still fetches the commit the
+    // lock has: the publisher's branch lands after its channel moves, and this take looked
+    // between the two. Nothing is learnt of the two commits, so nothing is recorded and
+    // nothing is held: the same look again finds the same, and is not refused as held.
+    *nix.updates_to.borrow_mut() = Some(first.clone());
+    for _ in 0..2 {
+        assert_eq!(
+            take(&nix, &options, &mut ends(Ended::Admitted, &[])).unwrap(),
+            Took::NotYet {
+                commit: second.clone(),
+                fetches: first.clone()
+            }
+        );
+    }
+    assert!(takes(state.path(), "dep").is_empty() && asked.get() == 0);
+    assert_eq!(git(&work, &["worktree", "list"]).lines().count(), 1);
+
     // The input's source names something the channel did not admit: nothing is committed.
     *nix.updates_to.borrow_mut() = Some("f".repeat(40));
     let Took::Tried(record) = take(&nix, &options, &mut ends(Ended::Admitted, &[])).unwrap() else {

@@ -3533,6 +3533,14 @@ fn main() -> ExitCode {
                     );
                     ExitCode::SUCCESS
                 }
+                Ok(Took::NotYet { commit, fetches }) => {
+                    println!(
+                        "provable take: the channel of {} admitted {commit}, and the input still fetches {fetches}: \
+                         what it names has not moved yet; nothing taken, and it is looked at again",
+                        taking.input
+                    );
+                    ExitCode::SUCCESS
+                }
                 Ok(Took::Current { commit }) => {
                     println!(
                         "provable take: {} is at {commit}, the commit its channel admitted; nothing to take",

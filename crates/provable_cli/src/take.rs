@@ -451,6 +451,11 @@ pub enum Took {
     NoChannel { url: String, reference: String },
     /// The lock names what the channel admitted.
     Current { commit: String },
+    /// The channel admitted `commit`, and what the input names still fetches the commit
+    /// the lock has: the publisher's branch lands after its channel moves, and a take that
+    /// looks between the two finds this. Nothing is recorded and nothing is held: the next
+    /// look tries again.
+    NotYet { commit: String, fetches: String },
     /// This commit was tried from this commit of the branch before, and did not get
     /// through: nothing has changed that could change that.
     Held(TakeRecord),
@@ -761,6 +766,7 @@ pub fn take(
         ],
     )?;
     let at = provable_steps::timestamp(SystemTime::now());
+    let not_yet = std::cell::Cell::new(false);
     let worked = (|| -> Result<(TakeEnded, String), String> {
         // What else the repository says moves with this input (`provable.takes`), read
         // from the branch as it is, before anything is changed.
@@ -768,6 +774,13 @@ pub fn take(
         nix.update_input(&checkout, &options.input)?;
         let now = fs::read_to_string(checkout.join("flake.lock")).map_err(|e| format!("flake.lock: {e}"))?;
         let (_, got) = locked(&now, &options.input)?;
+        // What the input names is still what the lock has: the channel named the commit
+        // and what the input fetches (the publisher's branch, which lands after its
+        // channel moves) does not yet. Nothing was learnt about the two commits.
+        if got == from && got != commit && got != channel_commit {
+            not_yet.set(true);
+            return Err(String::new());
+        }
         if got != commit && got != channel_commit {
             return Ok((
                 TakeEnded::LockNotMoved,
@@ -898,6 +911,9 @@ pub fn take(
         })
     })();
     remove();
+    if not_yet.get() {
+        return Ok(Took::NotYet { commit, fetches: from });
+    }
     let (ended, said) = match worked {
         Ok((ended, said)) => (ended, said),
         Err(why) => (TakeEnded::Error, why),
