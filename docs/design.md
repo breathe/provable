@@ -474,10 +474,26 @@ two worlds with one key end differently.
 | (B) The key fixes the answers to what it covers. | A store path names one content: the inputs' tree (so every file, absence and listing in it), each word of the command, the shell's tools, the outputs it consumes; and the system. | Nix, for a path made from content (the inputs). For a built path (a tool), one machine's store holds one content under it; two machines agree only as far as the build repeats. A pass shared between machines rests on that. |
 | (C) The run asked nothing the key does not cover. | The command read nothing but its inputs, its tools and what it consumes. | In part. **Enforced:** the working folder is a copy of the inputs and nothing else; the environment is the shell's variables, with `HOME` and `TMPDIR` in the scratch folder, and nothing of the caller's. The network is cut on macOS but for loopback, unless the check declares one, which its key then says (No network unless declared). **Not enforced:** a read of an absolute path outside the store; the machine's loopback on macOS and its unix sockets on Linux (What confines a check, by system); the clock and random numbers; a kept cache folder (assumed to change how long a check takes and not how it ends); the machine beyond its system (its kernel, its hardware). A host check says in its key and record that its tools are the machine's. |
 
-Nothing records what a command read, so (C) is not observed for a run: it is what the
+(C) is observed only for a run the machine's observer watched (see An observer of what
+a step's processes do): its step record then says what its processes opened or asked about outside the
+step's own folders, the store and the devices. For any other run it is what the
 confinement allows, and each line under "not enforced" is a way a reused pass can be
-wrong. They are the work this names: confine reads to the store and
-the scratch folder, and say what a kept cache may hold.
+wrong. They are the work this names: confine reads to the store and the scratch folder,
+and say what a kept cache may hold.
+
+`provable keys` adds up what the records say of each check's key, both ways it can be
+wrong: the passes run again and how many ended otherwise; the watched runs and how many
+reached outside their key, by folder; and the runs predicted to end as their last pass
+did (below) and how many did not. On provable's own repository, over its first 1,424
+runs on one machine: 2,705 passes run again and none ended otherwise; and of 53 runs an
+observer watched, 47 reached outside their key, in 20,972 opens. Most were questions
+whose answer was "not there". Cargo looks for `.cargo/config` in the scratch folder and
+then in each folder above it, up to the root; programs ask for a text-encoding file in
+the home folder and for preference files of the system's. No such file was there, so no
+pass was wrong, and every one of them is an answer the key does not fix: a file put at
+one of those paths changes what the command does and leaves the key as it was. That is
+(C) not holding, seen and not inferred, and the paths say where confinement has to
+reach first.
 
 The condition is more than reuse needs. A command may ask what it then ignores (the time,
 to say how long it took) and its pass is still reused rightly: what reuse needs is that

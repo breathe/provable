@@ -138,6 +138,7 @@ const USAGE: &str = "usage: provable check [--flake DIR] [--state DIR] [--cache 
        provable taken [--json] INPUT [DIR ...]
        provable status [--json] [--cache DIR] [DIR ...]
        provable costs [--state DIR] [--runs N] [--json]
+       provable keys [--state DIR] [--runs N] [--json]
        provable gc [--cache DIR]
        provable root serve --config FILE --state DIR [--socket PATH]
        provable root ask [--socket PATH] [--as WHO] -- COMMAND ...
@@ -236,6 +237,12 @@ enum Request {
     },
     /// Where the time of the checks recorded in a state folder goes.
     Costs {
+        state: PathBuf,
+        runs: usize,
+        json: bool,
+    },
+    /// How right each check's key has been, from what a state folder recorded.
+    Keys {
         state: PathBuf,
         runs: usize,
         json: bool,
@@ -976,9 +983,18 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
                 .ok_or_else(|| wrong("no cache folder: neither XDG_CACHE_HOME nor HOME is set; give --cache"))?;
             return Ok(Request::Gc { cache });
         }
-        Some(c) if c == "costs" => {
-            let wrong = |what: &str| format!("provable costs: {what}\n{USAGE}");
-            let (mut state, mut runs, mut json) = (PathBuf::from(".provable"), provable_cli::costs::RUNS, false);
+        Some(c) if c == "costs" || c == "keys" => {
+            let keys = c == "keys";
+            let wrong = |what: &str| format!("provable {c}: {what}\n{USAGE}");
+            let (mut state, mut runs, mut json) = (
+                PathBuf::from(".provable"),
+                if keys {
+                    provable_cli::keys::RUNS
+                } else {
+                    provable_cli::costs::RUNS
+                },
+                false,
+            );
             let mut args = args;
             while let Some(arg) = args.next() {
                 match arg.as_str() {
@@ -996,7 +1012,10 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
                     other => return Err(wrong(&format!("unexpected {other:?}"))),
                 }
             }
-            return Ok(Request::Costs { state, runs, json });
+            return Ok(match keys {
+                true => Request::Keys { state, runs, json },
+                false => Request::Costs { state, runs, json },
+            });
         }
         Some(c) if c == "status" => {
             let wrong = |what: &str| format!("provable status: {what}\n{USAGE}");
@@ -3142,11 +3161,23 @@ fn main() -> ExitCode {
         Request::Gc { cache } => {
             ExitCode::from(say_collection(provable_cli::collect::look(&NixCli, &cache, true), "gc"))
         }
-        Request::Costs { state, runs, json } => {
-            let costs = provable_cli::costs::costs(&state, runs);
-            let lines = match json {
-                true => vec![serde_json::to_string_pretty(&costs).expect("plain data")],
-                false => provable_cli::costs::said(&costs, &state),
+        request @ (Request::Costs { .. } | Request::Keys { .. }) => {
+            let lines = match request {
+                Request::Costs { state, runs, json } => {
+                    let costs = provable_cli::costs::costs(&state, runs);
+                    match json {
+                        true => vec![serde_json::to_string_pretty(&costs).expect("plain data")],
+                        false => provable_cli::costs::said(&costs, &state),
+                    }
+                }
+                Request::Keys { state, runs, json } => {
+                    let keys = provable_cli::keys::keys(&state, runs);
+                    match json {
+                        true => vec![serde_json::to_string_pretty(&keys).expect("plain data")],
+                        false => provable_cli::keys::said(&keys, &state),
+                    }
+                }
+                _ => unreachable!("matched above"),
             };
             // A reader that has read enough (`| head`) closes the pipe: that ends the
             // saying, and is no failure.

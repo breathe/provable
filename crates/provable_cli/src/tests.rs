@@ -16952,6 +16952,22 @@ fn a_run_says_what_the_machines_observer_saw_of_each_step() {
         ],
         "{seen:?}"
     );
+    // `provable keys` counts it: of the two steps one was watched, and it reached outside
+    // what its key holds, by the folders the files are in.
+    let keys = crate::keys::keys(state.path(), 50);
+    let of = |name: &str| keys.checks.iter().find(|c| c.check == name).unwrap().seen.clone();
+    assert_eq!((of("later").watched, of("later").reached_outside), (0, 0));
+    let unit_keys = of("unit");
+    assert_eq!(
+        (unit_keys.watched, unit_keys.reached_outside, unit_keys.outside_opens),
+        (1, 1, seen.outside.values().sum::<usize>())
+    );
+    assert!(unit_keys.outside_opens > 0 && unit_keys.outside == seen.outside);
+    assert!(
+        crate::keys::said(&keys, state.path())
+            .iter()
+            .any(|l| l.contains("1 runs watched, 1 opened files outside their key")),
+    );
     // The observer was given the run's own scratch folder to follow programs under.
     let told = fs::read_to_string(ran.run_dir.join("observed.jsonl")).unwrap();
     assert!(
@@ -20626,6 +20642,80 @@ fn costs_say_which_checks_and_tests_the_time_is_in() {
     let json = serde_json::to_value(&found).unwrap();
     assert_eq!(json["schema"], "provable.costs.v1");
     assert_eq!(json["tests"][0]["test"], "slow");
+}
+
+/// `provable keys` says how right each check's key has been, from records alone: how often
+/// its command ran and how often a pass stood in for it, and, of the passes run again, how
+/// many ended otherwise. A pass that fails when it is run again is one whose key did not
+/// hold what its command read, and is counted against that check and no other.
+#[test]
+fn keys_say_how_often_a_pass_run_again_ended_otherwise() {
+    use crate::keys::{keys, said};
+    let store = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let src = store.path().join("src");
+    fs::create_dir(&src).unwrap();
+    fs::write(src.join("a.txt"), "a").unwrap();
+    let steady = acts(store.path(), "steady", &[]);
+    let fickle = acts(store.path(), "fickle", &[]);
+    let nix = FakeNix::new(
+        store.path(),
+        vec![spec("steady", &steady, &src), spec("fickle", &fickle, &src)],
+    );
+    let options = |recheck: bool| Options {
+        flake: PathBuf::from("."),
+        state: state.path().into(),
+        only: vec![],
+        cache: no_cache(),
+        interrupted: Default::default(),
+        recheck,
+        jobs: 1,
+        select: Default::default(),
+    };
+    // Each runs once, a pass stands in for each once, and each pass is run again and holds.
+    assert!(check(&nix, &options(false)).unwrap().all_passed());
+    assert!(check(&nix, &options(false)).unwrap().all_passed());
+    assert!(check(&nix, &options(true)).unwrap().all_passed());
+    let found = keys(state.path(), 50);
+    assert_eq!(found.runs, 3);
+    let of = |found: &crate::keys::Keys, name: &str| {
+        let seen = &found.checks.iter().find(|c| c.check == name).unwrap().seen;
+        (seen.ran, seen.reused, seen.again, seen.ended_otherwise)
+    };
+    assert_eq!(of(&found, "steady"), (2, 1, 1, 0));
+    assert_eq!(of(&found, "fickle"), (2, 1, 1, 0));
+    assert_eq!((found.all.again, found.all.ended_otherwise), (2, 0));
+
+    // The same key, and one command now ends otherwise: its pass, run again, does not hold.
+    fs::write(format!("{fickle}.steps"), "exit 1").unwrap();
+    assert!(!check(&nix, &options(true)).unwrap().all_passed());
+    let found = keys(state.path(), 50);
+    assert_eq!(of(&found, "steady"), (3, 1, 2, 0));
+    assert_eq!(of(&found, "fickle"), (3, 1, 2, 1));
+    assert_eq!((found.all.again, found.all.ended_otherwise), (4, 1));
+    let lines = said(&found, state.path());
+    assert!(
+        lines
+            .iter()
+            .any(|l| l.contains("4 passes run again, 1 ended otherwise")),
+        "{lines:#?}"
+    );
+    assert!(lines.iter().any(|l| l.contains("no run was watched by an observer")));
+    // Only the newest runs asked for are read for what ran; every pass run again is kept.
+    let newest = keys(state.path(), 1);
+    assert_eq!(of(&newest, "fickle"), (1, 0, 2, 1));
+    // The document a program reads names the same.
+    let json = serde_json::to_value(&found).unwrap();
+    assert_eq!(json["schema"], "provable.keys.v1");
+    assert_eq!(json["all"]["ended_otherwise"], 1);
+    assert_eq!(json["checks"][0]["check"], "fickle");
+    // A state folder with no records says so.
+    let empty = tempfile::tempdir().unwrap();
+    assert!(
+        said(&keys(empty.path(), 50), empty.path())
+            .iter()
+            .any(|l| l.contains("the records say nothing of any check")),
+    );
 }
 
 /// A check whose key moved only by files the run of its last pass never read is predicted,

@@ -31,6 +31,9 @@ Built today, on macOS and Linux:
   stands, as a document a program that shows it can rely on.
 - **Where the time goes** (`provable costs`): which checks and which of their tests a
   repository's runs spend their time in, from records alone.
+- **How right the keys are** (`provable keys`): for each check, how often a pass run
+  again ended otherwise, what a watched run opened that its key does not hold, and how
+  often a run for files it never read ended as predicted.
 - **Credentials by name** (`provable authority`): keys a machine's hardware holds.
 - **A shell that is the flake's** (`provable shell`, `shell-env`, `shell-hook`).
 - **Root on a machine, approved in person** (`provable root`): a command runs as root

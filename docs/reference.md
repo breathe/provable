@@ -564,6 +564,34 @@ was: the slowest 20 for a person, all of them with `--json`.
 
 Exit status: 0; 2 when the options are wrong.
 
+### `provable keys [--state DIR] [--runs N] [--json]`
+
+Says how right each check's key has been, from the state folder's records: it runs
+nothing and measures nothing anew. A key can be wrong two ways, and it says what was seen
+of each, in all and for each check by name.
+
+Too narrow, so that a reused pass could be wrong: every run of a pass again that the
+state folder keeps (`rechecks/`, whichever run made it) and how many did not end as the
+pass did; and, in the runs read, the steps an observer watched (`check --observer`), how
+many of those opened or asked about a file outside the step's own folders, the Nix store
+and the devices, how many such opens, and the folders they were in, the most first (five
+for a person, all with `--json`). The opens of files the operating system shipped are
+counted apart. A step the observer wrote no process of was not watched.
+
+Too wide, so that a check ran again for nothing: in the runs read, the steps that ran
+predicted to end as their last pass did (`output.predicted`), how many did not, and the
+seconds their commands took.
+
+And, in the runs read, how many steps ran their command and how many a pass stood in for.
+
+| Option | Default | Meaning |
+|---|---|---|
+| `--state DIR` | `.provable` | The state folder whose records are read. |
+| `--runs N` | 500 | How many of the newest runs are read for what ran, was watched and was predicted. |
+| `--json` | off | One document (`provable.keys.v1`): `runs`, how many were read; `all`, the counts added up; and `checks`, each with its `check` and the same counts: `ran`, `reused`, `again`, `ended_otherwise`, `watched`, `reached_outside`, `outside_opens`, `outside` (opens by folder), `system_opens`, `predicted`, `predicted_otherwise` and `predicted_seconds`. |
+
+Exit status: 0; 2 when the options are wrong.
+
 ### `provable status [--json] [--cache DIR] [DIR ...]`
 
 Says where each repository in `DIR ...` (the current folder, with none) stands, and who

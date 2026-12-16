@@ -22,6 +22,7 @@ pub mod hint;
 pub mod hold;
 pub mod hook;
 pub mod inline_tests;
+pub mod keys;
 pub mod machine;
 pub mod marks;
 pub mod nix;
