@@ -124,7 +124,17 @@ fn brief() -> bool {
     BRIEF.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-const USAGE: &str = "usage: provable check [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--cache-budget SIZE] [--cache-slot-limit SIZE] [--recheck] [--then-recheck] [--observer PROGRAM] [--jobs N] [--target TARGET | CHECK ...]
+/// What `provable show` shows: each a command of its own too, reading the same records.
+const SHOWN: &[&str] = &["costs", "keys", "signal", "evidence"];
+
+const USAGE: &str = "usage, what a person types:
+       provable check [CHECK ...]            prove here what a change made due
+       provable admit TARGET                 take a commit through every stage, or say what it waits on
+       provable status [DIR ...]             where each repository and this machine stand
+       provable show costs|keys|signal|evidence ...   what the records say, one view at a time
+       provable shell [-- COMMAND ...]       the project's own environment
+every command and its options; most are run by the jobs a machine keeps, and seldom typed:
+       provable check [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--cache-budget SIZE] [--cache-slot-limit SIZE] [--recheck] [--then-recheck] [--observer PROGRAM] [--jobs N] [--target TARGET | CHECK ...]
        provable due [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--jobs N]
        provable recheck [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--budget SECONDS]
        provable run [--flake DIR] [--state DIR] [--cache DIR] CHECK [-- COMMAND ...]
@@ -832,6 +842,21 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
             ) =>
         {
             c
+        }
+        // The reports that read a repository's records are views of one command: `show
+        // costs` is `costs`, with its options.
+        Some(c) if c == "show" => {
+            let view = args
+                .next()
+                .filter(|view| SHOWN.contains(&view.as_str()))
+                .ok_or_else(|| {
+                    format!(
+                        "provable show: it shows one of {}, with that view's options\n{USAGE}",
+                        SHOWN.join(", ")
+                    )
+                })?;
+            let rest: Vec<String> = std::iter::once(view).chain(args).collect();
+            return parse(rest.into_iter());
         }
         Some(c) if c == "deploy" => return parse_deploy(args),
         Some(c) if c == "authority" => return parse_authority(args),

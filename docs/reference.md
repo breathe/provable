@@ -543,6 +543,18 @@ tried and did not end admitted and pushed, now or before (held); 2 when it could
 started (the branch, the lock or the channel could not be read, or the channel's commit is
 not signed by a named key).
 
+### `provable show costs|keys|signal|evidence ...`
+
+One name for the reports that read a repository's records and change nothing: `show costs`
+is `costs`, `show keys` is `keys`, `show signal` is `signal` and `show evidence` is
+`evidence`, each with that command's own options and exit status, which follow. Asked for
+another view, or none, it says which there are and exits 2.
+
+`provable --help`, and any command that is given wrongly, prints the usage text. It leads
+with what a person types (`check`, `admit`, `status`, `show`, `shell`), and then lists
+every command with its options: most of those are run by the jobs a machine keeps
+(the follower, a deployment, a builder) and by provable itself, and are seldom typed.
+
 ### `provable costs [--state DIR] [--runs N] [--json]`
 
 Says where the time of a repository's checks goes, from its records: it runs nothing and
