@@ -10031,6 +10031,7 @@ fn a_change_says_where_it_stands_stage_by_stage() {
             cache: Some(cache.path()),
             follow: Some(follow.path()),
             machines,
+            takers: &[],
         })
     };
     let stage = |found: &crate::change::Change, name: &str| {
@@ -10104,6 +10105,90 @@ fn a_change_says_where_it_stands_stage_by_stage() {
     let document = serde_json::to_value(&seen).unwrap();
     assert_eq!(document["schema"], "provable.change.v1");
     assert_eq!(document["stands"], "done");
+
+    // A repository that takes this one's commits says how each take ended where its own
+    // channel is published: on its taken ref, one commit a take, in commits and the names
+    // of its checks. Whoever can read that repository reads it from there, wherever the
+    // take ran.
+    use crate::channel::{Took, publish_taken, taken_reference, taken_said};
+    let elsewhere = tempfile::tempdir().unwrap();
+    let taker = elsewhere.path().join("consumer");
+    fs::create_dir(&taker).unwrap();
+    commits(&taker, &["its own"]);
+    let took = |ended: &str, failed: &[&str], at: &str| Took {
+        input: "tool".into(),
+        commit: ids[0].clone(),
+        channel_commit: channel.clone(),
+        from: "0".repeat(40),
+        branch: "main".into(),
+        branch_at: "1".repeat(40),
+        made: None,
+        at: at.into(),
+        ended: ended.into(),
+        failed: failed.iter().map(|name| (*name).to_owned()).collect(),
+        differed: vec![],
+    };
+    let held = took("checks_failed", &["unit", "lint"], "2026-01-01T00:00:00.000Z");
+    let said_once = publish_taken(&taker, &held, &Default::default()).unwrap();
+    assert_eq!(said_once.reference, "refs/provable/taken/tool");
+    assert!(!said_once.signed && said_once.pushed.is_none());
+    // The same take said again is said once.
+    assert_eq!(
+        publish_taken(&taker, &held, &Default::default()).unwrap().at,
+        said_once.at
+    );
+    assert_eq!(
+        taken_said(&taker, &taken_reference("tool")),
+        std::slice::from_ref(&held)
+    );
+    // What is published is the record and nothing else of the repository's.
+    assert_eq!(
+        run_in(&taker, "git", &["ls-tree", "--name-only", "refs/provable/taken/tool"]).trim(),
+        "took.json"
+    );
+    let with_takers = |takers: &[String]| {
+        change(&Asked {
+            repository: repo.path(),
+            state: state.path(),
+            target: "main",
+            commit: &ids[0],
+            cache: Some(cache.path()),
+            follow: Some(follow.path()),
+            machines: &[],
+            takers,
+        })
+    };
+    let asked_of = [taker.display().to_string(), "/nonexistent/repository".to_owned()];
+    let found = with_takers(&asked_of);
+    let taken = stage(&found, "taken");
+    assert_eq!(taken.state, State::Held, "{taken:?}");
+    assert_eq!(
+        (taken.parts[0].who.as_str(), taken.parts[0].said.as_str()),
+        ("consumer, as it says", "checks failed: unit, lint")
+    );
+    assert!(
+        taken.parts[1].state == State::NotSeen && taken.parts[1].said.contains("could not be fetched"),
+        "{taken:?}"
+    );
+    assert_eq!(found.stands, State::Held);
+    // It takes the commit again and admits it: its newest word for that commit is read.
+    publish_taken(
+        &taker,
+        &took("admitted", &[], "2026-01-02T00:00:00.000Z"),
+        &Default::default(),
+    )
+    .unwrap();
+    assert_eq!(
+        run_in(&taker, "git", &["rev-list", "--count", "refs/provable/taken/tool"]).trim(),
+        "2"
+    );
+    let found = with_takers(&asked_of[..1]);
+    let taken = stage(&found, "taken");
+    assert_eq!(
+        (taken.state, taken.parts[0].said.as_str()),
+        (State::Done, "admitted"),
+        "{taken:?}"
+    );
 }
 
 /// Real Nix: a channel with a source is a flake that gives the admitted commit's own

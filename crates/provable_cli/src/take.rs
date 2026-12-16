@@ -951,3 +951,37 @@ pub fn take(
     provable_records::create(&store, &name, &record).map_err(|e| format!("{name}: {e}"))?;
     Ok(Took::Tried(record))
 }
+
+impl TakeRecord {
+    /// How the take ended, as its repository says it where others read it
+    /// ([`crate::channel::Took`]): the commits and the names of its checks, and none of
+    /// the words said of it.
+    pub fn took(&self) -> crate::channel::Took {
+        let (made, failed) = match &self.ended {
+            TakeEnded::ChecksFailed { commit, failed } => (Some(commit.made.clone()), failed.clone()),
+            other => (
+                serde_json::to_value(other)
+                    .ok()
+                    .and_then(|ended| ended["made"].as_str().map(str::to_owned)),
+                vec![],
+            ),
+        };
+        crate::channel::Took {
+            input: self.input.clone(),
+            commit: self.commit.clone(),
+            channel_commit: self.channel_commit.clone(),
+            from: self.from.clone(),
+            branch: self.branch.clone(),
+            branch_at: self.branch_at.clone(),
+            made,
+            at: self.at.clone(),
+            ended: self.ended.name().to_owned(),
+            failed,
+            differed: self
+                .differed
+                .iter()
+                .map(|differed| (differed.check.clone(), differed.before.clone(), differed.after.clone()))
+                .collect(),
+        }
+    }
+}

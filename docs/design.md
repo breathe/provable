@@ -1479,10 +1479,24 @@ machine that cannot be reached so: for that, a machine would share a signed note
 a change stands there, beside the passes it shares, as it does when it takes a request
 for a build. Not built.
 
-What it does not do. A take is recorded in the repository that took, on the machine where
-the take ran, and a held take is pushed nowhere: so `taken` is the view of the machines
-looked at, not of every repository that follows. A repository that follows from a machine
-nobody asked is not seen, and is not said to be missing, since nothing lists who follows.
+A take's record is in the repository that took, on the machine where the take ran, and a
+held take was pushed nowhere: so what a repository made of a commit could be seen only
+from that machine. A take now also says how it ended on a ref of the repository's own
+(`refs/provable/taken/<input>`), where its channel is published, as the publisher says
+what it admitted on its channel: the follower's word, in the follower's repository, with
+the follower's visibility, and needing no access to what it follows. What is said is
+small (about a kilobyte a take) and holds commits and the names of checks only. A take's
+own record also holds what was said of it and what the input's commits claim; those are a
+machine's words and another project's, and a public repository that follows a private one
+would publish the private one's commit subjects with them. So they are not said there.
+`show change --taker` reads a repository's word for a commit from that ref.
+
+What it does not do. Nothing lists who follows a repository, so the repositories to ask
+are named by whoever asks. The relation is declared, once, where it is true: a repository
+that follows names the channel as an input in its own flake and lock. The set of who
+follows what, among repositories one can list, is read from their locks; a command that
+gathers it is not built. And what is said on a taken ref is read as fetched: its signature
+is not yet checked against keys the reader pins.
 
 ### Explain from records
 

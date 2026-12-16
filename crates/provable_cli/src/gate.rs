@@ -1493,3 +1493,23 @@ fn pass_signer(options: &GateOptions, authority: &str) -> Result<Signer, String>
         )),
     }
 }
+
+/// Say how a take ended where the repository's channel is published: on its taken ref for
+/// the input, signed as its channel is (`crate::channel::publish_taken`). Nothing is said
+/// by a repository whose target names no `channelRemote`, which publishes nowhere: none.
+pub fn say_taken(
+    nix: &dyn Nix,
+    options: &GateOptions,
+    took: &crate::channel::Took,
+) -> Result<Option<crate::channel::TookSaid>, String> {
+    let resolved = nix.resolve(&options.flake)?;
+    let targets = nix.targets(&resolved.reference)?;
+    let Some(target) = targets
+        .get(&options.target)
+        .filter(|target| target.channel_remote.is_some())
+    else {
+        return Ok(None);
+    };
+    let signers = signers(options, target)?;
+    crate::channel::publish_taken(&options.flake, took, &signers.publication(target)).map(Some)
+}

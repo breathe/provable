@@ -91,6 +91,9 @@ pub struct Asked<'a> {
     /// Each other machine asked, by the name it was asked by, with its status document or
     /// why it gave none.
     pub machines: &'a [(String, Result<serde_json::Value, String>)],
+    /// Each repository asked for what it says of its own takes (its taken refs): a
+    /// folder, or an address Git fetches.
+    pub takers: &'a [String],
 }
 
 fn git(dir: &Path, arguments: &[&str]) -> Result<String, String> {
@@ -441,6 +444,58 @@ pub fn change(asked: &Asked) -> Change {
                     said,
                 });
             }
+        }
+    }
+    // And each repository asked: what it says of its own takes where its channel is
+    // published, fetched and read as its word. This is seen from any machine that can read
+    // the repository, where a take's record is seen only where the take ran.
+    for address in asked.takers {
+        let name = address.trim_end_matches('/').rsplit('/').next().unwrap_or(address);
+        let who = format!("{}, as it says", name.trim_end_matches(".git"));
+        let refs = match crate::channel::taken_of(asked.repository, address) {
+            Ok(refs) => refs,
+            Err(why) => {
+                taken.push(Part {
+                    who,
+                    state: State::NotSeen,
+                    at: None,
+                    said: why,
+                });
+                continue;
+            }
+        };
+        let mut seen = false;
+        for (_, reference) in refs {
+            let said = crate::channel::taken_said(asked.repository, &reference);
+            let ours = |taken: &str| taken == commit || order.contains(&taken);
+            let Some(took) = said
+                .iter()
+                .find(|took| took.commit == commit)
+                .or_else(|| said.iter().find(|took| ours(&took.commit)))
+            else {
+                continue;
+            };
+            let words = match took.failed.is_empty() {
+                true => took.ended.replace('_', " "),
+                false => format!("{}: {}", took.ended.replace('_', " "), took.failed.join(", ")),
+            };
+            if let Some((state, said)) = standing(&order, commit, &took.commit, took.ended == "admitted", &words) {
+                seen = true;
+                taken.push(Part {
+                    who: who.clone(),
+                    state,
+                    at: Some(took.at.clone()),
+                    said,
+                });
+            }
+        }
+        if !seen {
+            taken.push(Part {
+                who,
+                state: State::NotSeen,
+                at: None,
+                said: "it says nothing of a take of this repository's commits".into(),
+            });
         }
     }
     // Deployed: what this machine's followers run, and what each machine asked says it runs.

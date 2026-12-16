@@ -150,7 +150,7 @@ every command and its options; most are run by the jobs a machine keeps, and sel
        provable status [--json] [--cache DIR] [DIR ...]
        provable costs [--state DIR] [--runs N] [--json]
        provable keys [--state DIR] [--runs N] [--json]
-       provable show change [--flake DIR] [--state DIR] [--cache DIR] [--target TARGET] [--machine HOST ...] [--wait SECONDS] [--json] [COMMIT]
+       provable show change [--flake DIR] [--state DIR] [--cache DIR] [--target TARGET] [--machine HOST ...] [--taker REPOSITORY ...] [--wait SECONDS] [--json] [COMMIT]
        provable gc [--cache DIR]
        provable root serve --config FILE --state DIR [--socket PATH]
        provable root ask [--socket PATH] [--as WHO] -- COMMAND ...
@@ -255,6 +255,7 @@ enum Request {
         target: Option<String>,
         commit: String,
         machines: Vec<String>,
+        takers: Vec<String>,
         wait: u64,
         json: bool,
     },
@@ -865,6 +866,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
                 let wrong = |what: &str| format!("provable show change: {what}\n{USAGE}");
                 let (mut flake, mut state, mut cache, mut target) = (PathBuf::from("."), None, None, None);
                 let (mut commit, mut machines, mut wait, mut json) = (None, vec![], 0u64, false);
+                let mut takers = vec![];
                 while let Some(arg) = args.next() {
                     let mut value = |what: &str| args.next().ok_or_else(|| wrong(&format!("{arg} needs {what}")));
                     match arg.as_str() {
@@ -874,6 +876,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
                         "--cache" => cache = Some(PathBuf::from(value("a folder")?)),
                         "--target" => target = Some(value("a target's name")?),
                         "--machine" => machines.push(value("a machine, as ssh reaches it")?),
+                        "--taker" => takers.push(value("a repository: a folder, or an address Git fetches")?),
                         "--wait" => {
                             let given = value("a number of seconds")?;
                             wait = given
@@ -893,6 +896,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
                     target,
                     commit: commit.unwrap_or_else(|| "HEAD".into()),
                     machines,
+                    takers,
                     wait,
                     json,
                 });
@@ -3244,6 +3248,7 @@ fn main() -> ExitCode {
             target,
             commit,
             machines,
+            takers,
             wait,
             json,
         } => {
@@ -3314,6 +3319,7 @@ fn main() -> ExitCode {
                     cache: cache.as_deref(),
                     follow: follow.as_deref(),
                     machines: &said_by,
+                    takers: &takers,
                 });
                 // A change that waits may yet move; one that is done or held will not.
                 if found.stands != State::Waiting || began.elapsed().as_secs() >= wait {
@@ -3564,6 +3570,38 @@ fn main() -> ExitCode {
                         provable_cli::take::tell_input(&options.cache.root, &taking.flake, &taking.channel, &record)
                     {
                         println!("  told: {}", told.display());
+                    }
+                    // And said where the repository's channel is published, for whoever
+                    // can read the repository: how it ended, in commits and check names.
+                    let said = provable_cli::gate::say_taken(
+                        &NixCli,
+                        &GateOptions {
+                            flake: taking.flake.clone(),
+                            state: taking.state.clone(),
+                            target: options.target.clone(),
+                            commit: None,
+                            cache: options.binary_cache.clone(),
+                            cache_root: options.cache.root.clone(),
+                            wait: Default::default(),
+                            wait_poll: Default::default(),
+                            publish: false,
+                            hints: vec![],
+                        },
+                        &record.took(),
+                    );
+                    match said {
+                        Ok(Some(said)) => println!(
+                            "  said: {} ({}){}{}",
+                            said.reference,
+                            said.at,
+                            if said.signed { ", signed" } else { "" },
+                            said.pushed
+                                .map(|remote| format!(", pushed to {remote}"))
+                                .unwrap_or_default()
+                        ),
+                        Ok(None) => {}
+                        // What the take did stands; that it was not said is said.
+                        Err(why) => println!("  not said where its channel is published: {why}"),
                     }
                     match record.ended {
                         provable_cli::take::TakeEnded::Admitted { .. } => ExitCode::SUCCESS,

@@ -1468,3 +1468,148 @@ pub fn publish_qualified(repository: &Path, proved: &Proved, to: &Publication) -
         pushed: remote.map(str::to_owned),
     })
 }
+
+/// How a take ended, as the repository that took says it where others can read it: the
+/// commits and the names of its own checks, and no words of a log or of an error. A take's
+/// own record (`takes/`) also holds what was said of it and what the input's commits
+/// claim; those are the input's words and a machine's, and are not published.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Took {
+    pub input: String,
+    /// The commit the input's gate admitted, the commit of its channel that says so, and
+    /// the commit the lock named before.
+    pub commit: String,
+    pub channel_commit: String,
+    pub from: String,
+    /// The branch, the commit it was at, and the commit made on it, when one was.
+    pub branch: String,
+    pub branch_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub made: Option<String>,
+    pub at: String,
+    /// How it ended, by the name a take's record has for it (`admitted`, `checks_failed`, …).
+    pub ended: String,
+    /// The repository's checks that did not pass with it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub failed: Vec<String>,
+    /// Its checks that ended otherwise with the take than before it: each with its state
+    /// before and after.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub differed: Vec<(String, String, String)>,
+}
+
+impl Schema for Took {
+    const SCHEMA: &'static str = "provable.took.v1";
+}
+
+/// The ref a repository says its takes of `input` on: one commit for each take, newest
+/// last, holding `took.json`.
+pub fn taken_reference(input: &str) -> String {
+    format!("refs/provable/taken/{input}")
+}
+
+/// What saying a take did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TookSaid {
+    pub reference: String,
+    pub at: String,
+    pub pushed: Option<String>,
+    pub signed: bool,
+}
+
+/// Say `took` on the repository's taken ref for its input: a commit after the ref's last
+/// that holds the record, signed as the repository's channel is when it has a key to sign
+/// with, and pushed to `to.remote` first when there is one, as a channel is. The same take
+/// said twice is said once.
+pub fn publish_taken(repository: &Path, took: &Took, to: &Publication) -> Result<TookSaid, String> {
+    let reference = taken_reference(&took.input);
+    let signing = signer_for(to, &reference)?;
+    let before = git(repository, &["rev-parse", "--verify", "--quiet", &reference], None)
+        .ok()
+        .map(|at| at.trim().to_owned());
+    if let Some(at) = &before
+        && taken_at(repository, at).as_ref() == Some(took)
+    {
+        if let Some(remote) = to.remote {
+            push(repository, remote, at, &reference)?;
+        }
+        return Ok(TookSaid {
+            reference,
+            at: at.clone(),
+            pushed: to.remote.map(str::to_owned),
+            signed: signing.is_some(),
+        });
+    }
+    let json = provable_records::encode(took).map_err(|e| e.to_string())?;
+    let blob = git(repository, &["hash-object", "-w", "--stdin"], Some(&json))?;
+    let tree = format!("100644 blob {}\ttook.json\n", blob.trim());
+    let tree = git(repository, &["mktree"], Some(tree.as_bytes()))?;
+    let message = format!("{} at {}: {}", took.input, took.commit, took.ended);
+    let parents: Vec<&str> = before.iter().map(String::as_str).collect();
+    let at = commit_signed(repository, tree.trim(), &message, &parents, &signing)?;
+    let at = at.trim().to_owned();
+    if let Some(remote) = to.remote {
+        push(repository, remote, &at, &reference)?;
+    }
+    let zero = "0".repeat(40);
+    git(
+        repository,
+        &["update-ref", &reference, &at, before.as_deref().unwrap_or(&zero)],
+        None,
+    )?;
+    Ok(TookSaid {
+        reference,
+        at,
+        pushed: to.remote.map(str::to_owned),
+        signed: signing.is_some(),
+    })
+}
+
+fn taken_at(repository: &Path, at: &str) -> Option<Took> {
+    let json = git(repository, &["show", &format!("{at}:took.json")], None).ok()?;
+    provable_records::decode::<Took>(json.as_bytes()).ok()
+}
+
+/// How many of a taken ref's newest commits are read.
+pub const TAKEN_READ: usize = 100;
+
+/// The takes said on `reference` in `repository`, newest first.
+pub fn taken_said(repository: &Path, reference: &str) -> Vec<Took> {
+    let limit = format!("--max-count={TAKEN_READ}");
+    git(repository, &["rev-list", &limit, reference, "--"], None)
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|at| taken_at(repository, at))
+        .collect()
+}
+
+/// Bring the taken refs of the repository at `address` (a folder, or a URL Git fetches)
+/// into `repository`, under a name made from the address, and name each ref brought with
+/// the input it is of. What they say is that repository's word, read as it was fetched.
+pub fn taken_of(repository: &Path, address: &str) -> Result<Vec<(String, String)>, String> {
+    let seen = format!("refs/provable/seen/{}", digest(address));
+    git(
+        repository,
+        &[
+            "fetch",
+            "--quiet",
+            "--prune",
+            address,
+            &format!("+refs/provable/taken/*:{seen}/*"),
+        ],
+        None,
+    )
+    .map_err(|error| format!("its taken refs could not be fetched: {error}"))?;
+    let listed = git(
+        repository,
+        &["for-each-ref", "--format=%(refname)", &format!("{seen}/")],
+        None,
+    )?;
+    Ok(listed
+        .lines()
+        .filter_map(|reference| {
+            let input = reference.strip_prefix(&format!("{seen}/"))?;
+            Some((input.to_owned(), reference.to_owned()))
+        })
+        .collect())
+}

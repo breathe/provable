@@ -530,6 +530,14 @@ that commit for the channel's target gets a record of it (Files, `taken_by/`), s
 input's `provable status` says so until the consumer's newer take of the commit is
 admitted (`refused_by`).
 
+And it is said where the repository's own channel is published, when its target names a
+`channelRemote`: one commit on `refs/provable/taken/<INPUT>` of the repository (Files),
+holding how the take ended in commits and the names of the repository's checks, signed as
+its channel is when the target has a key to sign with, and pushed to that remote. Printed
+as `said:` with the ref; when it could not be said, as `not said where its channel is
+published:` with why, and the take stands as it ended. Whoever can read the repository
+reads it there (`provable show change --taker`), on whatever machine the take ran.
+
 | Option | Default | Meaning |
 |---|---|---|
 | `--branch BRANCH` | `main` | The branch the lock is moved on. |
@@ -584,6 +592,15 @@ service), and its followers and its repositories' newest takes are read from tha
 word, each named with the machine. One that gives no status is said, with why, and counts
 for neither done nor waiting.
 
+`--taker REPOSITORY` asks a repository itself, wherever its takes ran: a folder, or an
+address Git fetches. Its taken refs (`refs/provable/taken/*`, which `provable take`
+writes) are fetched into this repository under `refs/provable/seen/<digest of the
+address>/`, and its newest word for this commit is read from them: admitted, or how it
+ended otherwise with the checks that did not pass, or that it stands on a later commit or
+is still at an earlier one. That is the repository's own word, read as it was fetched: a
+signature on it is not checked here. One whose refs cannot be fetched, or that says
+nothing of this repository's commits, is said so.
+
 The change `stands` held when any stage is, else waiting when any is, else done.
 
 | Option | Default | Meaning |
@@ -593,6 +610,7 @@ The change `stands` held when any stage is, else waiting when any is, else done.
 | `--cache DIR` | as for `check` | The machine's cache folder, which names the repositories that have run here. |
 | `--target TARGET` | the one target the state folder has admissions of | The target. |
 | `--machine HOST` | none | Another machine to ask, as `ssh` reaches it. Repeatable. |
+| `--taker REPOSITORY` | none | A repository to ask what it says of its own takes: a folder, or an address Git fetches. Repeatable. |
 | `--wait SECONDS` | `0` | While the change waits, look again every 5 seconds for this long: until it is done or held, or the time is up. |
 | `--json` | off | One document (`provable.change.v1`): `target`, `commit`, `subject`, `stands`, and `stages`, each with its `stage`, `state`, `said` and `parts` (`who`, `state`, `at`, `said`). |
 
@@ -1508,6 +1526,8 @@ not starting with `.`:
 | `refs/provable/channel/<target>` in the flake's repository | `gate` | The target's channel: one commit for each move, holding `channel.json` (`provable.channel.v2`, or with `channelSource` `provable.channel.v3`, which has `source` too: `url`, `ref`, `nar_hash`, `code`, `outputs` and `packages`, each system's packages by name with their derivations; a channel last published as `provable.channel.v1`, where every offer was a check's outputs, is still read and moved on from), the generated `flake.nix`, and with `channelCosigner` `channel.sig` (`provable.cosignature.v1`: `algorithm`, `public`, `moves` and `signature`). Written with Git's own commands; the working tree and the branches are not touched. |
 | `refs/provable/wanted/<target>` in the flake's repository | `gate --wait` | The commit whose builds a gate is waiting on: a signed commit holding `wanted.json`, after the commit to build. The newest request replaces the one before (the ref is pushed forced, and is no history). |
 | `refs/provable/source/<target>` in the flake's repository | `gate` | With `channelSource`: the admitted commit the channel names, which the channel's flake fetches the source by. It moves with the channel, and is pushed to the channel's remote before the channel is. No branch. |
+| `refs/provable/taken/<input>` in a repository that takes an input | `take` | What the repository says of its takes of the input: one commit for each take, after the one before, holding `took.json` (`provable.took.v1`): the `input`, the `commit` taken and the `channel_commit` that names it, the commit the lock named before (`from`), the `branch`, the commit it was at (`branch_at`) and the one `made` on it, `at`, how it `ended` (the name a take's record has for it), the checks that `failed`, and those that `differed` (each with its state before and after). It holds no words of a log, of an error or of the input's commits: names and commits only. Signed as the repository's channel is when its target has a key to sign with; pushed to the target's `channelRemote`, and written only when the target names one. |
+| `refs/provable/seen/<digest>/<input>` in a repository | `show change --taker` | Another repository's taken refs, as last fetched from the address the digest is of. Small, replaced by each fetch, and read only by that command. |
 | `refs/provable/qualified/<target>/<deployment>` in the channel's repository | `deploy run`, `deploy qualify` | What a deployment with a `--qualified-authority` proved: one signed commit for each commit of the target it qualified, holding the channel's `channel.json` and `flake.nix` for that commit and `qualification.json` (`provable.qualified.v1`: the target, the commit, the path, the deployment, its record of the proof, and the channel's commit). Its parents are the ref's commit before and the channel's commit. Forward only, and pushed to `--qualified-remote` before it moves, as a channel is. |
 | `<cache>/roots/channel-<target>-<repository hash>/` | `gate` | Holds what a target's channel names now for this machine's system (`current-<system>-<offer>`) and named before its last move (`previous-…`), links Nix registers as roots, and `used`. Another system's offers are not in this store and are not held. When the channel moves, the offers it no longer holds are deleted from the store unless another root holds them. Removed, with its offers, when no gate has published to it for 30 days (`output.roots.expired`, with `offers`). |
 | `<cache>/locks/run-<flake hash>` | `check` | The lock of one checkout, held to its end by a run whose checks make or read outputs, so that no other run deletes outputs it reads; a second such run waits. It names the run that held it last (`<run> <pid>`). |
