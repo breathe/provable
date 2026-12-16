@@ -99,6 +99,47 @@ pub struct Admission {
     /// can read such a pass itself and check its signature (see `evidence`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub shared: Option<SharedFrom>,
+    /// What this gate waited for from machines of other systems before it answered: how
+    /// long the answer took is part of the answer, and was only printed.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub waited: Vec<WaitedFor>,
+}
+
+/// One wait, as an admission records it: see [`Waited`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, serde::Deserialize)]
+pub struct WaitedFor {
+    pub system: String,
+    /// `passes` or `builds`.
+    pub what: String,
+    pub seconds: u64,
+    /// The commit of the wanted ref that asked, or why nothing was asked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asked: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not_asked: Option<String>,
+    /// When a machine of that system said it took the request, if one did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub taken: Option<String>,
+    /// Whether what was waited for was there when the wait ended.
+    pub met: bool,
+    /// What the machine asked said was unmet there, when the wait ended on that.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub said: Option<String>,
+}
+
+impl From<&Waited> for WaitedFor {
+    fn from(waited: &Waited) -> WaitedFor {
+        WaitedFor {
+            system: waited.system.clone(),
+            what: if waited.passes { "passes" } else { "builds" }.into(),
+            seconds: waited.seconds,
+            asked: waited.asked.clone().ok(),
+            not_asked: waited.asked.clone().err(),
+            taken: waited.taken.clone(),
+            met: waited.held,
+            said: waited.said.clone(),
+        }
+    }
 }
 
 /// Where shared passes are, and whose are taken, as an admission records it.
@@ -123,7 +164,7 @@ pub fn admits(requirements: &[Requirement]) -> bool {
 }
 
 impl Schema for Admission {
-    const SCHEMA: &'static str = "provable.admission.v6";
+    const SCHEMA: &'static str = "provable.admission.v7";
 }
 
 #[derive(Debug)]
@@ -1128,6 +1169,7 @@ pub fn gate(nix: &dyn Nix, options: &GateOptions) -> Result<GateReport, String> 
             keys: place.keys.clone(),
             read_authority: place.reads.as_ref().map(|reads| reads.authority.clone()),
         }),
+        waited: waits.iter().map(WaitedFor::from).collect(),
     };
     // What the commit claims, judged from the passes it and its parent stand on. Where the
     // target requires something of its claims, the gate that publishes judges them before

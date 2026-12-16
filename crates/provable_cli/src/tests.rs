@@ -2937,7 +2937,9 @@ fn the_gate_admits_a_commit_on_evidence_alone() {
     assert_eq!(first.locks, [("test-system".to_owned(), LockOutcome::Incomplete)]);
     let recorded: serde_json::Value =
         serde_json::from_slice(&fs::read(state.path().join(first.record.as_str())).unwrap()).unwrap();
-    assert_eq!(recorded["schema"], "provable.admission.v6");
+    assert_eq!(recorded["schema"], "provable.admission.v7");
+    // A gate that waited for nothing says nothing of waiting.
+    assert!(recorded.get("waited").is_none());
     assert_eq!(recorded["admitted"], false);
     assert!(
         nix.realised.borrow().is_empty() && nix.built.borrow().is_empty(),
@@ -15864,6 +15866,22 @@ fn the_gate_waits_for_another_systems_passes() {
         waited.passes && waited.held && waited.system == "other-system",
         "{waited:?}"
     );
+    // The admission's record keeps the wait: for which system, for what, how long, and
+    // that it was met. How long an answer took is read from the record afterwards.
+    let recorded: serde_json::Value =
+        serde_json::from_slice(&fs::read(state.path().join(report.record.as_str())).unwrap()).unwrap();
+    assert_eq!(recorded["schema"], "provable.admission.v7");
+    let kept = &recorded["waited"][0];
+    assert_eq!(
+        (&kept["system"], &kept["what"], &kept["met"]),
+        (
+            &serde_json::json!("other-system"),
+            &serde_json::json!("passes"),
+            &serde_json::json!(true)
+        ),
+        "{recorded:#}"
+    );
+    assert_eq!(kept["seconds"], waited.seconds);
 
     // A pass that is shared and cannot be read is not one still coming: a gate told to wait
     // a minute looks a few times, finds the same thing, and stops, saying what it could not

@@ -261,8 +261,13 @@ struct Admitted {
 }
 
 /// The admissions before this one that are read as a chain: v4 does not say where shared
-/// passes were looked for, and v5 does not say as which authority the cache was read.
-const ADMISSIONS_BEFORE: [&str; 2] = ["provable.admission.v4", "provable.admission.v5"];
+/// passes were looked for, v5 does not say as which authority the cache was read, and v6
+/// does not say what the gate waited for.
+const ADMISSIONS_BEFORE: [&str; 3] = [
+    "provable.admission.v4",
+    "provable.admission.v5",
+    "provable.admission.v6",
+];
 
 /// The admission `name` of `store`, when it is one this provable reads as a chain.
 fn admitted(store: &dyn Store, name: &Name) -> Result<Option<Admitted>, String> {
