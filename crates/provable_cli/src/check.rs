@@ -2579,6 +2579,13 @@ pub const HOST_PATH: &str = "/usr/bin:/bin:/usr/sbin:/sbin";
 pub const HOST_PATH: &str = "/usr/bin:/bin:/usr/sbin:/sbin:/run/current-system/sw/bin";
 
 /// What a check may not name as a cache: what provable itself sets.
+/// What a check's command is given when its shell does not say: the time zone, the locale
+/// and where OpenSSL reads its settings. Unset, a program takes each from the machine (its
+/// zone file, its locale files, `openssl.cnf` under a prefix of the machine's), which is an
+/// answer no key holds: two machines with one key could end a check differently. An
+/// observer saw checks read each of the three.
+pub const PINNED: &[(&str, &str)] = &[("TZ", "UTC"), ("LC_ALL", "C.UTF-8"), ("OPENSSL_CONF", "/dev/null")];
+
 const RESERVED: &[&str] = &["HOME", "TMPDIR", "PATH", "NIX_BUILD_TOP", provable_events::VARIABLE];
 
 /// Whether provable may set `variable` to a folder it keeps: an upper-case name that is not
@@ -3038,6 +3045,13 @@ pub fn prepare(
     }
     environment.insert("HOME".into(), scratch.display().to_string());
     environment.insert("TMPDIR".into(), tmp.display().to_string());
+    // What a program otherwise asks the machine, which no key holds: each is the same on
+    // every machine unless the check's shell says its own. A host check is the machine's.
+    if !spec.host {
+        for (variable, value) in PINNED {
+            environment.entry((*variable).into()).or_insert((*value).into());
+        }
+    }
     // Where the command says what changes while it runs: a file of its own to add events
     // to, which is there whoever runs the command, and followed when a step does.
     let channel = crate::events::open(scratch).map_err(|error| {

@@ -606,6 +606,10 @@ fn a_pass_is_reused_a_failure_runs_again_and_a_changed_input_is_named() {
             "empty $PROVABLE_INPUTS$PROVABLE_CHECK",
             "same $HOME ..",
             "ends $HOME /unit",
+            // What it would otherwise ask the machine is the same on every machine.
+            "is $TZ UTC",
+            "is $LC_ALL C.UTF-8",
+            "is $OPENSSL_CONF /dev/null",
             "append a.txt 1",
             "empty $CARGO_MANIFEST_DIR",
             "say ok",
@@ -1052,7 +1056,13 @@ fn a_check_runs_in_its_shell_and_a_shell_hook_is_refused() {
             "say ran",
             "is $1 arg",
             "is $GREETING hi",
-            "empty $LOCAL_ONLY$buildInputs$TZ$NIX_ENFORCE_PURITY",
+            "empty $LOCAL_ONLY$buildInputs$NIX_ENFORCE_PURITY",
+            // The time zone is never the shell's or the machine's. The shell names a locale,
+            // which is the command's; it says nothing of OpenSSL's settings, so the command
+            // has the same on every machine and none of this one's.
+            "is $TZ UTC",
+            "is $LC_ALL en_GB.UTF-8",
+            "is $OPENSSL_CONF /dev/null",
             "is $NIX_BUILD_TOP $TMPDIR",
             "same $HOME ..",
             &format!("is $PATH {}", bin.display()),
@@ -1068,7 +1078,8 @@ fn a_check_runs_in_its_shell_and_a_shell_hook_is_refused() {
         ("PATH", bin.to_str().unwrap()),
         ("GREETING", "hi"),
         ("HOME", "/homeless-shelter"),
-        ("TZ", "UTC"),
+        ("TZ", "Elsewhere/Zone"),
+        ("LC_ALL", "en_GB.UTF-8"),
         ("NIX_BUILD_TOP", "/build"),
         ("NIX_ENFORCE_PURITY", "1"),
     ];
@@ -6575,6 +6586,8 @@ fn a_host_check_runs_a_program_of_the_machine_with_the_callers_home() {
         &[
             "is $HOME $1",
             &format!("is $PATH {}", crate::check::HOST_PATH),
+            // The machine's own time zone, locale and OpenSSL settings: nothing is pinned.
+            "empty $TZ$LC_ALL$OPENSSL_CONF",
             "take line a.txt",
             "say $line",
         ],
