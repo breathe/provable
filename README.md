@@ -49,7 +49,9 @@ Built today, on macOS and Linux:
   other collector on the machine named by `status`.
 
 Designed and not built: short-lived credentials from a broker with an audit, checks keyed
-per crate, and one task model for integration and production. [docs/design.md](docs/design.md)
+per crate, and one task model for integration and production.
+[docs/how_it_works.md](docs/how_it_works.md) is a short map: what a change goes through,
+what a person types, and how machines exchange information. [docs/design.md](docs/design.md)
 is the target and says of each part whether it exists. [docs/reference.md](docs/reference.md)
 lists every option, environment variable, flake attribute and file, and
 [SECURITY.md](SECURITY.md) says what provable protects against and what it does not.
