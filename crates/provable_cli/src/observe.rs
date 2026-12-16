@@ -228,6 +228,12 @@ pub struct Observed {
     /// among `outside`, since they are the system's build and not this machine's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub system: Option<System>,
+    /// How many opens and looks the step's confinement refused: those that failed in the
+    /// folder it hid from the step (the home folder of whoever ran provable). Not among
+    /// `outside` or `paths`: the answer is "refused" whatever the folder holds, so it is
+    /// one the key need not fix.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub refused: usize,
     /// How many opens were of a path the observer could not make whole.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub unresolved: usize,
@@ -421,6 +427,7 @@ impl Observer {
         ended_ms: i64,
         own: &[PathBuf],
         inputs: Option<&Path>,
+        hidden: Option<&Path>,
     ) -> Result<(Observed, Option<BTreeSet<String>>), String> {
         // The observer writes as things happen, a little behind: the step is read once it
         // has written something later than the step's end, or has had long enough to.
@@ -463,6 +470,7 @@ impl Observer {
             own,
             system: SYSTEM,
             not_system: NOT_SYSTEM,
+            hidden,
         };
         let (mut observed, within) = attributed(
             &lines,
@@ -663,6 +671,9 @@ pub(crate) struct Places<'a> {
     pub own: &'a [PathBuf],
     pub system: &'a [&'a str],
     pub not_system: &'a [&'a str],
+    /// The folder the step's confinement hid from it, when it hid one: a read there that
+    /// failed was refused, whatever the folder holds.
+    pub hidden: Option<&'a Path>,
 }
 
 /// What a step's processes opened or asked about inside one folder, the one its command
@@ -729,6 +740,8 @@ pub(crate) fn attributed(
         let under = |folders: &[&str]| folders.iter().any(|folder| Path::new(path).starts_with(folder));
         under(places.system) && !under(places.not_system)
     };
+    // In the folder confinement hid from the step: a read there that failed was refused.
+    let refused = |path: &str| places.hidden.is_some_and(|hidden| Path::new(path).starts_with(hidden));
     let mut observed = Observed {
         proven_path_bytes: proven,
         ..Observed::default()
@@ -803,6 +816,10 @@ pub(crate) fn attributed(
                     *system.folders.entry(folder(path)).or_default() += 1;
                     continue;
                 }
+                if !ok && refused(path) {
+                    observed.refused += 1;
+                    continue;
+                }
                 *observed.outside.entry(folder(path)).or_default() += 1;
                 // One that was looked for and not there is listed as that (`-`): make the
                 // file and what the step does may change, as with one it read.
@@ -841,6 +858,10 @@ pub(crate) fn attributed(
                     || path == "/dev"
                     || path.starts_with("/dev/");
                 if of_its_own || of_system(path) {
+                    continue;
+                }
+                if !ok && refused(path) {
+                    observed.refused += 1;
                     continue;
                 }
                 paths.entry(path.clone()).or_default().insert(match ok {
@@ -920,6 +941,7 @@ not a line
             own: &own,
             system: &[],
             not_system: &[],
+            hidden: None,
         };
         let observed = attribute(&said, 1, 100, 200, &own, 19);
         assert_eq!(observed.system, None);
@@ -990,6 +1012,7 @@ not a line
             own: &own,
             system: &["/usr"],
             not_system: &[],
+            hidden: None,
         };
         let observed = attribute(&said, 1, 100, 200, &places, 400);
         assert_eq!(
@@ -1034,6 +1057,7 @@ not a line
             own: &[],
             system: &[],
             not_system: &[],
+            hidden: None,
         };
         let work = Path::new("/scratch/unit/inputs");
         let within = |more: &str| {
@@ -1097,6 +1121,7 @@ not a line
             own: &[],
             system: &["/usr", "/bin"],
             not_system: &["/usr/local"],
+            hidden: None,
         };
         let observed = attribute(&said, 1, 100, 200, &places, 400);
         let system = observed.system.unwrap();
@@ -1109,6 +1134,45 @@ not a line
             observed.paths.iter().map(|(path, _)| path.as_str()).collect::<Vec<_>>(),
             ["/etc/hosts", "/usr/local/ssl/openssl.cnf", "/usrlocal/x"]
         );
+    }
+
+    /// A read that failed in the folder a step's confinement hid from it was refused: it is
+    /// counted as that and is not among what the step reached outside its key, since the
+    /// answer is the same whatever the folder holds. A read there that did not fail got
+    /// through, and is listed; so is a failed read anywhere else, which only says the file
+    /// was not there. With nothing hidden, a failed read in that folder is listed too.
+    #[test]
+    fn a_read_the_confinement_refused_is_counted_apart_from_what_reached_outside() {
+        let said = lines(
+            r#"{"kind":"fork","at_ms":100,"pid":10,"ppid":1}
+{"kind":"open","at_ms":101,"pid":10,"path":"/home/someone/.settings","mode":"r","ok":false}
+{"kind":"look","at_ms":102,"pid":10,"path":"/home/someone/.netrc","ok":false}
+{"kind":"open","at_ms":103,"pid":10,"path":"/home/someone/leaked","mode":"r"}
+{"kind":"open","at_ms":104,"pid":10,"path":"/home/someone/.cache/own/kept","mode":"r","ok":false}
+{"kind":"open","at_ms":105,"pid":10,"path":"/tmp/.tool/config","mode":"r","ok":false}
+"#,
+        );
+        let own = [PathBuf::from("/home/someone/.cache/own")];
+        let places = |hidden| Places {
+            own: &own,
+            system: &[],
+            not_system: &[],
+            hidden,
+        };
+        let listed = |observed: &Observed| -> Vec<(String, String)> { observed.paths.clone() };
+        let hid = attribute(&said, 1, 100, 200, &places(Some(Path::new("/home/someone"))), 400);
+        assert_eq!(hid.refused, 2);
+        assert_eq!(
+            listed(&hid),
+            [
+                ("/home/someone/leaked".to_owned(), "r".to_owned()),
+                ("/tmp/.tool/config".to_owned(), "-".to_owned())
+            ]
+        );
+        assert_eq!(hid.outside.values().sum::<usize>(), 2);
+        let open = attribute(&said, 1, 100, 200, &places(None), 400);
+        assert_eq!(open.refused, 0);
+        assert_eq!(listed(&open).len(), 4);
     }
 
     /// A lease is renewed for as long as it is held, by a line on its pipe each time, and
@@ -1191,6 +1255,7 @@ not a line
                     own: &[PathBuf::from("/own")],
                     system: &["/a"],
                     not_system: &["/a/b"],
+                    hidden: None,
                 };
                 let observed = attribute(&lines, 1, from, to, &places, proven);
                 let of_system = observed.system.as_ref().map_or(0, |system| system.opens);

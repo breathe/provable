@@ -1137,7 +1137,14 @@ fn check_begun(
                         // The folder the command worked in, as the system names it.
                         let worked = PathBuf::from(&process.directory);
                         let worked = worked.canonicalize().unwrap_or(worked);
-                        match observer.step(started, ended, &own, Some(&worked)) {
+                        // The home folder, where the step's confinement hid it: a read
+                        // there that failed is one it refused.
+                        let hidden = (record.output.get("reads").and_then(|reads| reads.as_str())
+                            == Some("home_hidden"))
+                        .then(|| std::env::var_os("HOME").map(PathBuf::from))
+                        .flatten()
+                        .map(|home| home.canonicalize().unwrap_or(home));
+                        match observer.step(started, ended, &own, Some(&worked), hidden.as_deref()) {
                             Ok((observed, within)) => {
                                 // What the step read of its inputs, as the observer saw
                                 // it, in place of what access times showed: kept for the

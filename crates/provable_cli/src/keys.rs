@@ -62,6 +62,9 @@ pub struct Seen {
     pub outside_opens: usize,
     pub outside: BTreeMap<String, usize>,
     pub system_opens: usize,
+    /// And the reads their confinement refused, in the folder it hid from them: no key
+    /// need hold those, since the answer is the same whatever is there.
+    pub refused: usize,
     /// Too wide, in the runs read: the steps that ran predicted to end as their last pass
     /// did, how many did not, and the seconds their commands took.
     pub predicted: usize,
@@ -82,6 +85,7 @@ impl Seen {
             *self.outside.entry(folder.clone()).or_default() += opens;
         }
         self.system_opens += other.system_opens;
+        self.refused += other.refused;
         self.predicted += other.predicted;
         self.predicted_otherwise += other.predicted_otherwise;
         self.predicted_seconds += other.predicted_seconds;
@@ -144,6 +148,7 @@ pub fn keys(state: &Path, runs: usize) -> Keys {
                 seen.outside_opens += opens;
                 seen.reached_outside += usize::from(opens > 0);
                 seen.system_opens += observed["system"]["opens"].as_u64().unwrap_or(0) as usize;
+                seen.refused += observed["refused"].as_u64().unwrap_or(0) as usize;
             }
             if let Some(one) = crate::reads::of_step(&record) {
                 seen.predicted += one.predicted;
@@ -251,6 +256,12 @@ pub fn said(keys: &Keys, state: &Path) -> Vec<String> {
         lines.push(format!(
             "  and {} opens of files the operating system shipped, which no key holds",
             all.system_opens
+        ));
+    }
+    if all.refused > 0 {
+        lines.push(format!(
+            "  and {} reads of the home folder that confinement refused, whatever is there",
+            all.refused
         ));
     }
     lines.push("too wide (a check run again for nothing):".into());
