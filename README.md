@@ -241,9 +241,6 @@ nix develop --command cargo run --bin provable -- check
 
 For the tests without a record: `nix develop --command cargo nextest run`.
 
-On Linux, the same `provable check` runs on every push to `main` in GitHub Actions
-(`.github/workflows/check.yml`), and its `.provable/` records are kept as the run's artifact.
-
 Before a commit lands, the gate judges it against the target `main`: its checks passed on
 the Mac, and the `provable` command built for the Mac and for Linux in a binary cache both
 kinds of machine reach. The gating machine builds its own system's; a machine of the other
