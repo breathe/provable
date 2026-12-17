@@ -22,7 +22,7 @@ pkgs.writeShellScriptBin "provable-due-${name}" ''
   }:$PATH:/nix/var/nix/profiles/default/bin"
   ${lib.optionalString (routes != null) "export PROVABLE_AUTHORITIES=${lib.escapeShellArg routes}"}
   status=0
-  ${lib.escapeShellArg "${provable}/bin/provable"} due --brief --flake ${lib.escapeShellArg flake} || status=$?
+  ${lib.escapeShellArg "${provable}/bin/provable"} job due --brief --flake ${lib.escapeShellArg flake} || status=$?
   # 1: a check that was due did not pass; its records say why. Anything else could not be
   # run at all.
   if ((status > 1)); then echo "$(date '+%F %T') provable-due-${name}: could not run (exit $status)"; fi

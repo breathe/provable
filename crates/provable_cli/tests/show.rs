@@ -53,7 +53,7 @@ fn show_is_each_report_under_one_name() {
         );
         // And with the command's own lines of the usage text, not every command's.
         assert!(error.contains("provable show costs|keys|signal|evidence"), "{error}");
-        assert!(!error.contains("provable gate"), "{error}");
+        assert!(!error.contains("provable job gate"), "{error}");
     }
     // Asked for help, it says what a person types, and how to see every command.
     let (_, help) = said(&run(&["--help"]));
@@ -61,10 +61,23 @@ fn show_is_each_report_under_one_name() {
         help.starts_with("usage, what a person types:") && help.contains("provable --help all"),
         "{help}"
     );
-    assert!(!help.contains("provable gate"), "{help}");
+    assert!(!help.contains("provable job gate"), "{help}");
+    // A job's command is read under the word and by its bare name alike, and the word
+    // takes no other command.
+    for typed in [&["job", "taken"][..], &["taken"][..]] {
+        let (_, error) = said(&run(typed));
+        assert!(error.contains("provable taken: it needs a flake input"), "{error}");
+        assert!(error.contains("provable job taken [--json] INPUT"), "{error}");
+    }
+    let refused = run(&["job", "check"]);
+    assert_eq!(refused.status.code(), Some(2), "{refused:?}");
+    assert!(
+        said(&refused).1.contains("provable job: \"check\" is not one of"),
+        "{refused:?}"
+    );
     let (_, all) = said(&run(&["--help", "all"]));
     assert!(
-        all.contains("provable gate") && all.contains("provable hint drain"),
+        all.contains("provable job gate") && all.contains("provable job hint drain"),
         "{all}"
     );
 }

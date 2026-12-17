@@ -13,6 +13,15 @@ Every command that evaluates a flake does so without changing its `flake.lock` (
 error that says to run `nix flake lock`, and the command exits 2. provable never writes the
 lock.
 
+The commands a machine's jobs run are under one word, `job`: `provable job gate`, and so
+`due`, `recheck`, `build`, `take`, `taken`, `gc`, `hint` and `service`. The follower, a
+builder, a deployment and `admit` run them; a person seldom does, and what is left at the
+top is what a person types. Each is also read by its bare name (`provable gate`), as it
+was spelt before there was the word, with the same options and exit status: a job written
+for an older provable keeps running, and the rest of this documentation, which often
+names them bare, means the same command. `provable job` with a word that is none of them
+exits 2.
+
 ### `provable check [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--cache-budget SIZE] [--cache-slot-limit SIZE] [--recheck] [--then-recheck] [--observer PROGRAM] [--jobs N] [--target TARGET | CHECK ...]`
 
 Runs the flake's checks each after the checks whose outputs it `consumes` or is made from
@@ -62,7 +71,7 @@ Exit status: 0 when every check `Succeeded` or was `Reused`, 75 when every one t
 said it could not observe now (`notNow`), 1 when any other did not, 2 when the
 checks could not be evaluated, or name outputs to consume that no check makes, or the options are wrong, 130 when interrupted.
 
-### `provable due [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--jobs N]`
+### `provable job due [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--jobs N]`
 
 Runs the flake's checks that run of themselves (`on.every`, Flake attributes) and are due: a
 check is due when no step of it has passed (succeeded or been reused) in a run recorded in
@@ -102,7 +111,7 @@ runs that held the store as `output.held_by`; and, as a check's step says it, wh
 registered and removed while it ran (`output.store`, phase `collect`). A look that found
 nothing due makes no run.
 
-### `provable gc [--cache DIR]`
+### `provable job gc [--cache DIR]`
 
 Collects the Nix store (`nix store gc`): deletes every path no root holds. First, roots
 unused for their time to live are let go (as a check's step does). It runs only while no
@@ -165,7 +174,7 @@ pins.
   else `PROVABLE_AUTHORITIES`): a hardware key of `mldsa65` made with `--presence`; any
   other is refused before anything is signed.
 
-### `provable recheck [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--budget SECONDS]`
+### `provable job recheck [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--budget SECONDS]`
 
 Tries passes again where nothing waits on them: what `check --then-recheck` and `admit
 --then-recheck` start behind themselves, and a command of its own. Each check that has a
@@ -256,7 +265,7 @@ caller's own shell (`SHELL`, else `/bin/sh`). `SHELL` (the attribute), `--flake`
 are as for `shell-env`. It records nothing. Exit status: the command's (128 plus the signal
 when a signal ended it), or 2 when the shell cannot be used or the command cannot start.
 
-### `provable build [--flake DIR] [--state DIR] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [ENTRY ...]`
+### `provable job build [--flake DIR] [--state DIR] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [ENTRY ...]`
 
 Builds the flake's `provable.builds.<system>` entries in name order, one recorded step
 each, from one snapshot of its source, and pushes them to its `provable.binaryCache`.
@@ -282,7 +291,7 @@ lock is written, or confirmed if the same one is there; a different one for that
 refused. Exit status: 0 when every entry `Succeeded` or was `Reused` and no lock was
 refused, 1 otherwise, 2 when the entries could not be evaluated or the options are wrong.
 
-### `provable gate [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--rev COMMIT] [--no-channel] [--taking] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--wait SECONDS] TARGET`
+### `provable job gate [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--rev COMMIT] [--no-channel] [--taking] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--wait SECONDS] TARGET`
 
 Judges whether a commit meets a target, from evidence alone: it evaluates the flake at the
 commit and runs and builds nothing.
@@ -481,7 +490,7 @@ commit. What the target requires on another system is not made here; the gate sa
 missing. Exit status: 0 admitted, 1 when a check, a build or the gate did not let it be, 2
 when it could not be tried, 130 when it was interrupted.
 
-### `provable take [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--branch BRANCH] [--remote REMOTE] [--channel TARGET] [--signed-by KEY ...] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--wait SECONDS] [--hint HOST:PORT ...] [--jobs N] INPUT TARGET`
+### `provable job take [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--branch BRANCH] [--remote REMOTE] [--channel TARGET] [--signed-by KEY ...] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--wait SECONDS] [--hint HOST:PORT ...] [--jobs N] INPUT TARGET`
 
 Takes the newest commit of the flake input `INPUT` that the input's own gate admitted,
 through this repository's target `TARGET`.
@@ -814,7 +823,7 @@ renamed over it, so a reader sees one whole document; a watcher watches the fold
 opens the file again after each change. One that could not be written is said on standard
 error and fails nothing.
 
-### `provable taken [--json] INPUT [DIR ...]`
+### `provable job taken [--json] INPUT [DIR ...]`
 
 Says where each repository in `DIR ...` (the current folder, with none) is with the flake
 input `INPUT`, from the records of takes in each one's `.provable/takes/INPUT/`. It reads
@@ -1294,7 +1303,7 @@ markers and look for them by hand.
 - `--marks DIR`: where markers are written down. Default `$HOME/.local/state/provable-marks`.
 - `--planted WORDS`: where the marker is planted, in the planter's words.
 
-### `provable hint send HOST:PORT ...`, `provable hint drain`
+### `provable job hint send HOST:PORT ...`, `provable job hint drain`
 
 Being told to look. `send` connects to each address, prints what
 became of each hint, and exits 0 when all were delivered, 1 otherwise. `drain` is for a
@@ -1307,7 +1316,7 @@ reachable only by machines trusted to make this one look (a private network's ad
 What is then done is what the interval does: a ref is read, and only what a named key
 signed is acted on.
 
-### `provable service restart launchd LABEL --plist FILE [--installed FILE] [--domain DOMAIN] [--running] [--settle SECONDS] [--if-running] [--program PATH] [--within SECONDS] [-- COMMAND ...]`, `provable service remove launchd LABEL [--installed FILE] [--domain DOMAIN] [--within SECONDS]`, `provable service stop launchd LABEL [--domain DOMAIN] [--program PATH] [--within SECONDS] [--holding]`
+### `provable job service restart launchd LABEL --plist FILE [--installed FILE] [--domain DOMAIN] [--running] [--settle SECONDS] [--if-running] [--program PATH] [--within SECONDS] [-- COMMAND ...]`, `provable service remove launchd LABEL [--installed FILE] [--domain DOMAIN] [--within SECONDS]`, `provable service stop launchd LABEL [--domain DOMAIN] [--program PATH] [--within SECONDS] [--holding]`
 
 Brings a long-lived program to what is declared of it, in stages that are each confirmed,
 so that no project writes the stop, the swap and the start itself. A stage that does not

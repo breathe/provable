@@ -69,7 +69,7 @@ in
       while read -r name; do
         [ -n "$name" ] || continue
         if [ ! -e "$declared/entries/$name" ]; then
-          "$service" service remove launchd "provable.$name" --installed "$loaded/provable.$name.plist" >&2 || true
+          "$service" job service remove launchd "provable.$name" --installed "$loaded/provable.$name.plist" >&2 || true
           rm -f "$folder/agents/$name"
         fi
       done < "$folder/installed"
@@ -93,7 +93,7 @@ in
         && /bin/launchctl print "$domain/provable.$name" > /dev/null 2>&1; then
         continue
       fi
-      "$service" service restart launchd "provable.$name" --plist "$plist" \
+      "$service" job service restart launchd "provable.$name" --plist "$plist" \
         --installed "$loaded/provable.$name.plist" --if-running >&2 \
         || echo "provable: the agent provable.$name is not as declared; see the line above" >&2
     done

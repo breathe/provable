@@ -112,10 +112,10 @@ pkgs.writeShellScriptBin "provable-build-${name}" ''
   # First, that this machine has taken the request: the gate that asked then knows a machine
   # is working on it, where a request nobody takes and one still being built both said
   # nothing. Not being able to say so is no reason not to build.
-  ${lib.escapeShellArg "${provable}/bin/provable"} gate --flake "$checkout" --state "$state/${name}.records" \
+  ${lib.escapeShellArg "${provable}/bin/provable"} job gate --flake "$checkout" --state "$state/${name}.records" \
     --rev "$commit" --taking ${lib.escapeShellArg target} || say "it could not say that it took the request"
   status=0
-  ${lib.escapeShellArg "${provable}/bin/provable"} build --flake "$checkout" --state "$state/${name}.records" || status=$?
+  ${lib.escapeShellArg "${provable}/bin/provable"} job build --flake "$checkout" --state "$state/${name}.records" || status=$?
   # The checks the target requires of this system, which no machine of another system can
   # run. Then the commit is judged here, publishing nothing: a gate shares the passes it
   # read from its own folder beside the builds, signed as this machine, whatever it
@@ -148,6 +148,8 @@ pkgs.writeShellScriptBin "provable-build-${name}" ''
   fi
   # Judged whatever came before: the gate also answers the one that asked, which then
   # learns of a build or a check that failed here from this machine, and stops waiting.
+  # By its bare name, not `job gate`: the judge may be the provable a commit builds, and a
+  # commit from before there was the word reads only the bare name.
   "$judge" gate --flake "$checkout" --state "$state/${name}.records" --rev "$commit" --no-channel ${lib.escapeShellArg target} > "$state/${name}.judged" 2>&1 || shared=$?
   rm -rf "$checkout"
   git -C "$holding" worktree prune

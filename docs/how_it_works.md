@@ -67,10 +67,11 @@ from its own records.
 Setting a machine or a project up uses `provable authority` (keys the hardware holds) and
 `provable root` (a command run as root on a machine, approved in person).
 
-Every other command is run by the jobs a machine keeps, which provable's Nix modules
-generate (a follower, a deployment, a builder), or by provable itself: `gate`, `build`,
-`take`, `due`, `recheck`, `deploy`, `hint`, `service`, `gc`. They are documented in the
-reference and seldom typed.
+What the jobs a machine keeps run (a follower, a deployment, a builder, which provable's
+Nix modules generate), and what provable runs itself, is under one word: `provable job
+gate`, and so `build`, `take`, `taken`, `due`, `recheck`, `hint`, `service` and `gc`. They
+are documented in the reference and seldom typed. `provable --help` says the commands in
+the table; `provable job --help` these; `provable --help all` every command.
 
 ## How machines exchange information
 
@@ -144,10 +145,6 @@ Not built, or built in part. Each is a direction, not a promise of a date.
 - **A board that stays current.** `show board` writes a page of the newest changes at the
   moment it is asked. One that is written again as records change, or that covers several
   repositories at once, is not built.
-- **A smaller surface.** `provable --help` says the commands above and no others; the rest
-  are listed by `provable --help all`. They are still top-level commands: moving the ones
-  only jobs call under one internal name is not done, since it would change every job on
-  every machine for no change in what any of them does.
 - **Who follows what.** A repository that follows says so in its own lock. Nothing gathers
   those into a list, so a view of what a change was taken by names the repositories to ask.
 - **A machine's word, without asking it.** What a machine follows is read by asking that

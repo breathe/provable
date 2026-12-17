@@ -22,6 +22,9 @@ Built today, on macOS and Linux:
   what a binary cache holds, running nothing; passes are shared between machines, signed;
   `evidence` reads the chain behind an admitted commit.
 - **Builds** (`provable build`): built, pushed to a binary cache, read back and locked.
+- **One word for what jobs run** (`provable job`): the commands a machine's jobs run and a
+  person seldom types (`due`, `recheck`, `build`, `gate`, `take`, `taken`, `gc`, `hint`,
+  `service`) are `provable job gate` and so on; `provable --help` says the rest.
 - **Channels and deployment** (`provable deploy`, `take`, `taken`, `hint`, `service`): an admitted
   commit is published for machines to follow, a deployment is run until it is proven,
   and a repository takes what an input's gate admitted through its own gate.

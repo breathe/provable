@@ -2148,10 +2148,15 @@ fn the_front_pages_name_the_commands_and_the_confinement_the_code_has() {
     let main = include_str!("main.rs");
     let usage = &main[main.find("const USAGE").unwrap()..];
     let usage = &usage[..usage.find("\";").unwrap()];
+    // A command a machine's jobs run is named by the word after `job`, and `job` is one too.
     let commands: BTreeSet<&str> = usage
         .lines()
         .filter_map(|line| line.split_once("provable ").map(|(_, rest)| rest))
-        .filter_map(|rest| rest.split_whitespace().next())
+        .flat_map(|rest| {
+            let mut words = rest.split_whitespace();
+            let first = words.next();
+            first.into_iter().chain(words.next().filter(|_| first == Some("job")))
+        })
         .filter(|word| !word.starts_with('-'))
         .collect();
     assert!(commands.contains("check") && commands.contains("take"), "{commands:?}");
@@ -9297,7 +9302,7 @@ fn real_nix_a_builder_builds_what_a_signed_request_asks_for() {
     fs::write(
         stub.path().join("bin/provable"),
         format!(
-            "#!/bin/sh\ncommand=$1\necho \"$1 $2 $(git -C \"$3\" rev-parse HEAD) $4 routes=$PROVABLE_AUTHORITIES cache=$PROVABLE_BINARY_CACHE\" >> {calls}\nshift 5\necho \"  $*\" >> {calls}\nexit \"$(cat {status}.$command 2>/dev/null || cat {status} 2>/dev/null || echo 0)\"\n",
+            "#!/bin/sh\nword=\nif [ \"$1\" = job ]; then word=\"job \"; shift; fi\ncommand=$1\necho \"$word$1 $2 $(git -C \"$3\" rev-parse HEAD) $4 routes=$PROVABLE_AUTHORITIES cache=$PROVABLE_BINARY_CACHE\" >> {calls}\nshift 5\necho \"  $*\" >> {calls}\nexit \"$(cat {status}.$command 2>/dev/null || cat {status} 2>/dev/null || echo 0)\"\n",
             calls = calls.display(),
             status = stub.path().join("status").display()
         ),
@@ -9369,14 +9374,16 @@ fn real_nix_a_builder_builds_what_a_signed_request_asks_for() {
     let line = called();
     let lines: Vec<&str> = line.lines().collect();
     assert_eq!(lines.len(), 8, "{line}");
-    // First of all it says that it took the request, for the gate that waits on it.
+    // First of all it says that it took the request, for the gate that waits on it. What
+    // this machine's own provable runs is under `job`; what judges, which may be the
+    // provable the commit builds, is called by the bare name an older one reads too.
     assert!(
-        lines[0].starts_with(&format!("gate --flake {} --state", ids[1])),
+        lines[0].starts_with(&format!("job gate --flake {} --state", ids[1])),
         "{line}"
     );
     assert_eq!(lines[1].trim(), format!("--rev {} --taking main", ids[1]), "{line}");
     assert!(
-        lines[2].starts_with(&format!("build --flake {} --state", ids[1])),
+        lines[2].starts_with(&format!("job build --flake {} --state", ids[1])),
         "{line}"
     );
     assert!(lines[2].contains("routes=/routes.json cache=file:///cache"), "{line}");

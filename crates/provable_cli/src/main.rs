@@ -2,15 +2,15 @@
 //!
 //! ```text
 //! provable check [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--cache-budget SIZE] [--cache-slot-limit SIZE] [--recheck] [--then-recheck] [--observer PROGRAM] [--jobs N] [--target TARGET | CHECK ...]
-//! provable due [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--jobs N]
-//! provable recheck [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--budget SECONDS]
+//! provable job due [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--jobs N]
+//! provable job recheck [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--budget SECONDS]
 //! provable run [--flake DIR] [--state DIR] [--cache DIR] CHECK [-- COMMAND ...]
 //! provable update [--flake DIR] [--state DIR] [--cache DIR] [CHECK ...]
 //! provable shell-env [--flake DIR] [--cache DIR] [--format FORMAT] [--within DIR ...] [--deferred] [SHELL]
 //! provable shell-hook bash|fish|zsh [--cache DIR] DIR ...
 //! provable shell [--flake DIR] [--cache DIR] [SHELL] [-- COMMAND ...]
-//! provable build [--flake DIR] [--state DIR] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [ENTRY ...]
-//! provable gate [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--rev COMMIT] [--no-channel] [--taking] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--wait SECONDS] [--hint HOST:PORT ...] TARGET
+//! provable job build [--flake DIR] [--state DIR] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [ENTRY ...]
+//! provable job gate [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--rev COMMIT] [--no-channel] [--taking] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--wait SECONDS] [--hint HOST:PORT ...] TARGET
 //! provable admit [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--cache-budget SIZE] [--cache-slot-limit SIZE] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--wait SECONDS] [--hint HOST:PORT ...] [--jobs N] [--then-recheck] TARGET
 //! provable evidence [--flake DIR] [--state DIR] [--rev COMMIT] [--shared] [--lean FILE] [--json] TARGET
 //! provable signal [--flake DIR] [--state DIR] [--runs N] [--json]
@@ -28,12 +28,12 @@
 //! provable authority with NAME [--routes FILE] -- COMMAND ...
 //! provable authority audit [--routes FILE] [--flake DIR] [--state DIR] [--check]
 //! provable authority jwk NAME [--routes FILE]
-//! provable hint send HOST:PORT ...
-//! provable hint drain
+//! provable job hint send HOST:PORT ...
+//! provable job hint drain
 //! provable mark new|plant|list|scan [--marks DIR] [--planted WORDS] [FILE ...]
-//! provable service restart launchd LABEL --plist FILE [--installed FILE] [--domain DOMAIN] [--running] [--settle SECONDS] [--if-running] [--program PATH] [--within SECONDS] [-- COMMAND ...]
-//! provable service remove launchd LABEL [--installed FILE] [--domain DOMAIN] [--within SECONDS]
-//! provable service stop launchd LABEL [--domain DOMAIN] [--program PATH] [--within SECONDS] [--holding]
+//! provable job service restart launchd LABEL --plist FILE [--installed FILE] [--domain DOMAIN] [--running] [--settle SECONDS] [--if-running] [--program PATH] [--within SECONDS] [-- COMMAND ...]
+//! provable job service remove launchd LABEL [--installed FILE] [--domain DOMAIN] [--within SECONDS]
+//! provable job service stop launchd LABEL [--domain DOMAIN] [--program PATH] [--within SECONDS] [--holding]
 //! ```
 //!
 //! `check` exits 0 when every check Succeeded or was Reused, 1 when any did not, 2 when the
@@ -120,6 +120,35 @@ fn brief() -> bool {
 /// What `provable show` shows: each a command of its own too, reading the same records.
 const SHOWN: &[&str] = &["costs", "keys", "signal", "evidence"];
 
+/// The word the commands a machine's jobs run are under: `provable job gate`. No person
+/// types them in ordinary use, and under one word the commands a person does type are the
+/// ones left at the top.
+const JOB: &str = "job";
+
+/// The commands under [`JOB`]. Each is also still read by its bare name, as it was spelt
+/// before there was the word: a job written for an older provable keeps running.
+const JOBS: &[&str] = &[
+    "due", "recheck", "build", "gate", "take", "taken", "gc", "hint", "service",
+];
+
+/// What was typed, with [`JOB`] taken from its front when a job's command follows it.
+fn without_job(mut typed: Vec<String>) -> Result<Vec<String>, String> {
+    if typed.first().map(String::as_str) != Some(JOB) {
+        return Ok(typed);
+    }
+    match typed.get(1).map(String::as_str) {
+        Some(command) if JOBS.contains(&command) => {
+            typed.remove(0);
+            Ok(typed)
+        }
+        Some("-h" | "--help") | None => Err(USAGE.into()),
+        Some(other) => Err(format!(
+            "provable job: {other:?} is not one of {}\n{USAGE}",
+            JOBS.join(", ")
+        )),
+    }
+}
+
 /// As much of the usage text as bears on what was `typed`, its first two words: the
 /// commands a person types, for `--help` or no command that is known; every command, for
 /// `--help all`; and for a command given wrongly, that command's own lines. Most commands
@@ -133,16 +162,28 @@ fn usage_for(typed: &[String]) -> String {
     if asks && word(1) == Some("all") {
         return USAGE.to_owned();
     }
-    let command = if asks { word(1) } else { word(0) };
+    // The command asked about: the word after `--help`, or the one typed; and for a job's
+    // command, the word after `job`. A job's command typed by its bare name is found too.
+    let command = match (asks, word(0), word(1)) {
+        (true, _, about) => about,
+        (false, Some(JOB), which) => which.filter(|which| JOBS.contains(which)).or(Some(JOB)),
+        (false, typed, _) => typed,
+    };
     let own: Vec<&str> = command
         .map(|command| {
             USAGE
                 .lines()
                 .filter(|line| {
-                    line.trim_start()
+                    let mut words = line
+                        .trim_start()
                         .strip_prefix("provable ")
-                        .and_then(|rest| rest.split_whitespace().next())
-                        == Some(command)
+                        .unwrap_or("")
+                        .split_whitespace();
+                    match words.next() {
+                        // Asked about the word itself: every job's command.
+                        Some(JOB) => command == JOB || words.next() == Some(command),
+                        first => first == Some(command),
+                    }
                 })
                 .collect()
         })
@@ -150,7 +191,10 @@ fn usage_for(typed: &[String]) -> String {
     match own.is_empty() {
         false => format!("usage:\n{}\nprovable --help all lists every command", own.join("\n")),
         true => {
-            format!("{person}every command and its options: provable --help all, or provable COMMAND --help for one")
+            format!(
+                "{person}what a machine's jobs run: provable job --help\n\
+                 every command and its options: provable --help all, or provable COMMAND --help for one"
+            )
         }
     }
 }
@@ -164,23 +208,23 @@ const USAGE: &str = "usage, what a person types:
        provable shell [-- COMMAND ...]       the project's own environment
 every command and its options; most are run by the jobs a machine keeps, and seldom typed:
        provable check [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--cache-budget SIZE] [--cache-slot-limit SIZE] [--recheck] [--then-recheck] [--observer PROGRAM] [--jobs N] [--target TARGET | CHECK ...]
-       provable due [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--jobs N]
-       provable recheck [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--budget SECONDS]
+       provable job due [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--jobs N]
+       provable job recheck [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--budget SECONDS]
        provable run [--flake DIR] [--state DIR] [--cache DIR] CHECK [-- COMMAND ...]
        provable update [--flake DIR] [--state DIR] [--cache DIR] [CHECK ...]
        provable shell-env [--flake DIR] [--cache DIR] [--format FORMAT] [--within DIR ...] [--deferred] [SHELL]
        provable shell-hook bash|fish|zsh [--cache DIR] DIR ...
        provable shell [--flake DIR] [--cache DIR] [SHELL] [-- COMMAND ...]
-       provable build [--flake DIR] [--state DIR] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [ENTRY ...]
-       provable gate [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--rev COMMIT] [--no-channel] [--taking] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--wait SECONDS] [--hint HOST:PORT ...] TARGET
-       provable take [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--branch BRANCH] [--remote REMOTE] [--channel TARGET] [--signed-by KEY ...] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--wait SECONDS] [--hint HOST:PORT ...] [--jobs N] INPUT TARGET
-       provable taken [--json] INPUT [DIR ...]
+       provable job build [--flake DIR] [--state DIR] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [ENTRY ...]
+       provable job gate [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--rev COMMIT] [--no-channel] [--taking] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--wait SECONDS] [--hint HOST:PORT ...] TARGET
+       provable job take [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--branch BRANCH] [--remote REMOTE] [--channel TARGET] [--signed-by KEY ...] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--wait SECONDS] [--hint HOST:PORT ...] [--jobs N] INPUT TARGET
+       provable job taken [--json] INPUT [DIR ...]
        provable status [--json] [--cache DIR] [DIR ...]
        provable costs [--state DIR] [--runs N] [--json]
        provable keys [--state DIR] [--runs N] [--json]
        provable show change [--flake DIR] [--state DIR] [--cache DIR] [--target TARGET] [--machine HOST ...] [--taker REPOSITORY ...] [--signed-by KEY ...] [--wait SECONDS] [--json] [COMMIT]
        provable show board [--flake DIR] [--state DIR] [--cache DIR] [--target TARGET] [--changes N] [--machine HOST ...] [--taker REPOSITORY ...] [--signed-by KEY ...] [--json]
-       provable gc [--cache DIR]
+       provable job gc [--cache DIR]
        provable root serve --config FILE --state DIR [--socket PATH]
        provable root ask [--socket PATH] [--as WHO] -- COMMAND ...
        provable root pending|declared|show ID|status ID|submit [--socket PATH]
@@ -206,15 +250,15 @@ every command and its options; most are run by the jobs a machine keeps, and sel
        provable authority jwk NAME [--routes FILE]
        provable authority sync --machine NAME [--keys-only] [--flake DIR] [--routes FILE]
        provable authority endorse NAME --by AUTHORITY [--flake DIR] [--routes FILE]
-       provable hint send HOST:PORT ...
-       provable hint drain
+       provable job hint send HOST:PORT ...
+       provable job hint drain
        provable mark new [--marks DIR] [--planted WORDS]
        provable mark plant [--marks DIR] [--planted WORDS] FILE
        provable mark list [--marks DIR]
        provable mark scan [--marks DIR] FILE ...
-       provable service restart launchd LABEL --plist FILE [--installed FILE] [--domain DOMAIN] [--running] [--settle SECONDS] [--if-running] [--program PATH] [--within SECONDS] [-- COMMAND ...]
-       provable service remove launchd LABEL [--installed FILE] [--domain DOMAIN] [--within SECONDS]
-       provable service stop launchd LABEL [--domain DOMAIN] [--program PATH] [--within SECONDS] [--holding]
+       provable job service restart launchd LABEL --plist FILE [--installed FILE] [--domain DOMAIN] [--running] [--settle SECONDS] [--if-running] [--program PATH] [--within SECONDS] [-- COMMAND ...]
+       provable job service remove launchd LABEL [--installed FILE] [--domain DOMAIN] [--within SECONDS]
+       provable job service stop launchd LABEL [--domain DOMAIN] [--program PATH] [--within SECONDS] [--holding]
        provable --help [all|COMMAND]";
 
 enum Request {
@@ -1211,7 +1255,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
             }));
         }
         Some(c) if c == "hint" => {
-            let wrong = || format!("provable hint send HOST:PORT ..., or provable hint drain\n{USAGE}");
+            let wrong = || format!("provable job hint send HOST:PORT ..., or provable job hint drain\n{USAGE}");
             return match args.next().as_deref() {
                 Some("send") => {
                     let to: Vec<String> = args.collect();
@@ -2650,7 +2694,7 @@ fn say_gated(report: &provable_cli::gate::GateReport, state: &std::path::Path) -
 fn main() -> ExitCode {
     // What else collects this machine's store is said by its own files, read from here.
     let _ = provable_cli::status::SYSTEM_ROOT.set(PathBuf::from("/"));
-    let request = match parse(std::env::args().skip(1)) {
+    let request = match without_job(std::env::args().skip(1).collect()).and_then(|typed| parse(typed.into_iter())) {
         Ok(request) => request,
         Err(message) => {
             // A refusal ends with the usage text: said as much of it as bears on what was
