@@ -3332,6 +3332,28 @@ fn main() -> ExitCode {
             };
             let cache = cache.or_else(provable_cli::cache::CacheConfig::default_root);
             let follow = provable_cli::status::follow_folder();
+            // Who follows this repository, and by which keys, as the machine's file says: a
+            // file that cannot be read is said and names none.
+            let remotes: Vec<String> = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&flake)
+                .args(["config", "--get-regexp", r"^remote\..*\.url$"])
+                .output()
+                .map(|output| {
+                    String::from_utf8_lossy(&output.stdout)
+                        .lines()
+                        .filter_map(|line| line.split_whitespace().nth(1).map(str::to_owned))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let declared = provable_cli::machine::file()
+                .and_then(|file| {
+                    provable_cli::machine::read(&file)
+                        .map_err(|why| eprintln!("provable: {why}"))
+                        .ok()
+                })
+                .map(|machine| machine.takers_of(&flake, &remotes))
+                .unwrap_or_default();
             // Another machine's word for what it follows: its own status, asked as the
             // root service on a machine is, over ssh.
             let ask = |machine: &String| -> Result<serde_json::Value, String> {
@@ -3366,6 +3388,7 @@ fn main() -> ExitCode {
                             machines: &said_by,
                             takers: &takers,
                             signed_by: &signed_by,
+                            declared: &declared,
                         })
                     })
                     .collect();
@@ -3400,6 +3423,7 @@ fn main() -> ExitCode {
                     machines: &said_by,
                     takers: &takers,
                     signed_by: &signed_by,
+                    declared: &declared,
                 });
                 // A change that waits may yet move; one that is done or held will not.
                 if found.stands != State::Waiting || began.elapsed().as_secs() >= wait {

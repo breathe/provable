@@ -25,6 +25,47 @@ pub struct Machine {
     /// The machines it tells to look, `host:port` each, as `PROVABLE_HINTS` lists them.
     #[serde(default)]
     pub hints: Vec<String>,
+    /// The repositories that follow others, as this machine knows them: who takes what, and
+    /// by which key each signs what it says of its takes.
+    #[serde(default)]
+    pub takers: Vec<Taker>,
+}
+
+/// One repository that follows another: `of` is the repository followed, as a checkout of
+/// it on this machine or an address one of its Git remotes has; `repository` is the one
+/// that takes, a folder or an address Git fetches; `signed_by` are the SSH public keys one
+/// of which signs what it says of its takes. Which repositories follow which, and their
+/// keys, is known where they are kept and not to the repository followed, whose own
+/// declaration is public where it is: so the machine's file says, and no flake attribute.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct Taker {
+    pub of: String,
+    pub repository: String,
+    #[serde(default)]
+    pub signed_by: Vec<String>,
+}
+
+/// An address as two spellings of it compare: without a trailing slash or `.git`.
+fn plain(address: &str) -> &str {
+    let address = address.trim_end_matches('/');
+    address.strip_suffix(".git").unwrap_or(address).trim_end_matches('/')
+}
+
+impl Machine {
+    /// The repositories this machine says follow the one checked out at `repository`,
+    /// whose remotes have the addresses `remotes`.
+    pub fn takers_of(&self, repository: &std::path::Path, remotes: &[String]) -> Vec<Taker> {
+        let here = repository.canonicalize().unwrap_or_else(|_| repository.to_path_buf());
+        self.takers
+            .iter()
+            .filter(|taker| {
+                let of = std::path::Path::new(&taker.of);
+                of.canonicalize().is_ok_and(|of| of == here)
+                    || remotes.iter().any(|remote| plain(remote) == plain(&taker.of))
+            })
+            .cloned()
+            .collect()
+    }
 }
 
 impl Schema for Machine {

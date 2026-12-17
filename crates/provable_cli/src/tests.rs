@@ -10393,6 +10393,7 @@ fn a_change_says_where_it_stands_stage_by_stage() {
             machines,
             takers: &[],
             signed_by: &[],
+            declared: &[],
         })
     };
     let stage = |found: &crate::change::Change, name: &str| {
@@ -10541,6 +10542,7 @@ fn a_change_says_where_it_stands_stage_by_stage() {
             machines: &[],
             takers,
             signed_by: &[],
+            declared: &[],
         })
     };
     let asked_of = [taker.display().to_string(), "/nonexistent/repository".to_owned()];
@@ -10590,6 +10592,7 @@ fn a_change_says_where_it_stands_stage_by_stage() {
             machines: &[],
             takers: &asked_of[..1],
             signed_by: keys,
+            declared: &[],
         })
     };
     let taken = stage(&with_keys(std::slice::from_ref(&public)), "taken");
@@ -10659,6 +10662,49 @@ fn a_change_says_where_it_stands_stage_by_stage() {
             "checks failed: unit"
         ),
         "{again:?}"
+    );
+
+    // The machine's file says who follows this repository and by which key: the
+    // repository is then asked with nobody naming it, and only that key's word is read,
+    // over the key first seen. Here the file names the other key, whose word is "admitted".
+    let machine: crate::machine::Machine = serde_json::from_value(serde_json::json!({
+        "schema": "provable.machine.v1",
+        "takers": [
+            { "of": repo.path(), "repository": taker, "signed_by": [another] },
+            { "of": "https://example.invalid/other.git", "repository": "/nonexistent/other" },
+        ],
+    }))
+    .unwrap();
+    // A repository is the one followed by a checkout of it, or by an address a remote has.
+    let declared = machine.takers_of(repo.path(), &[]);
+    assert_eq!(declared.len(), 1, "{declared:?}");
+    assert_eq!(
+        machine
+            .takers_of(Path::new("/elsewhere"), &["https://example.invalid/other/".to_owned()])
+            .len(),
+        1
+    );
+    let by_the_file = change(&Asked {
+        repository: repo.path(),
+        state: state.path(),
+        target: "main",
+        commit: &ids[0],
+        cache: Some(cache.path()),
+        follow: Some(follow.path()),
+        machines: &[],
+        takers: &[],
+        signed_by: &[],
+        declared: &declared,
+    });
+    let taken = stage(&by_the_file, "taken");
+    assert_eq!(
+        (taken.state, taken.parts[0].who.as_str(), taken.parts[0].said.as_str()),
+        (
+            State::Done,
+            "consumer, as it says, signed by a key this machine names for it",
+            "admitted"
+        ),
+        "{taken:?}"
     );
 }
 
@@ -17049,6 +17095,7 @@ fn a_machine_says_what_it_knows_of_itself_in_one_file() {
             binary_cache: Some("file:///cache".into()),
             authorities: Some("/etc/routes.json".into()),
             hints: vec!["builder:7377".into(), "other:7377".into()],
+            takers: vec![],
         }
     );
     fs::write(&file, r#"{"schema":"provable.routes.v1"}"#).unwrap();

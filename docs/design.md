@@ -1520,14 +1520,21 @@ machine's words and another project's, and a public repository that follows a pr
 would publish the private one's commit subjects with them. So they are not said there.
 `show change --taker` reads a repository's word for a commit from that ref.
 
-What it does not do. Nothing lists who follows a repository, so the repositories to ask
-are named by whoever asks. The relation is declared, once, where it is true: a repository
-that follows names the channel as an input in its own flake and lock. The set of who
-follows what, among repositories one can list, is read from their locks; a command that
-gathers it is not built. What is said on a taken ref is read only when one of the keys the
+Who follows a repository is said by the machine, not by the repository followed. The
+relation is declared, once, where it is true: a repository that follows names the channel
+as an input in its own flake and lock. But the repository followed cannot list its
+followers in its own flake without publishing them, and a public tool's followers are
+often private; and a follower's own word for its key is as writable as its ref. So the
+list a reader uses is the machine's: its file (`takers` of `provable/machine.json`) names
+each repository that follows one, and the keys that sign its word, and `show change`
+asks those with nobody naming them. Whoever asks may still name others (`--taker`). Not
+built: gathering the list from the followers' locks, so that it is not written twice.
+
+What is said on a taken ref is read only when one of the keys the
 reader gives signed it (`--signed-by`): whoever can push to a repository can write the
-ref, and only who holds its channel's key can sign what is on it. With no key given, the
-key is remembered: the one that signed the repository's newest signed word the first time
+ref, and only who holds its channel's key can sign what is on it. A key the machine's file
+names for the repository is asked for the same way, and stands over what is remembered.
+With no key given by either, the key is remembered: the one that signed the repository's newest signed word the first time
 it was read, kept in the reader's state folder, and from then on the only key whose word
 is read. That is trust on first use, as a host's key is taken the first time one connects
 to it: whoever writes the ref before the first reading is believed, and nobody after. A

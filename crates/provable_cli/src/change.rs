@@ -113,6 +113,9 @@ pub struct Asked<'a> {
     /// The SSH public keys one of which must have signed what a repository asked says of
     /// a take, for it to be read; with none, it is read unchecked.
     pub signed_by: &'a [String],
+    /// The repositories this machine's file says follow this one, each asked as one of
+    /// `takers` is, and each by the keys the file gives for it.
+    pub declared: &'a [crate::machine::Taker],
 }
 
 fn git(dir: &Path, arguments: &[&str]) -> Result<String, String> {
@@ -468,7 +471,24 @@ pub fn change(asked: &Asked) -> Change {
     // And each repository asked: what it says of its own takes where its channel is
     // published, fetched and read as its word. This is seen from any machine that can read
     // the repository, where a take's record is seen only where the take ran.
-    for address in asked.takers {
+    // Those named when asked, then those the machine's file names and the asking did not.
+    let addresses: Vec<&String> = asked
+        .takers
+        .iter()
+        .chain(
+            asked
+                .declared
+                .iter()
+                .map(|taker| &taker.repository)
+                .filter(|address| !asked.takers.contains(address)),
+        )
+        .collect();
+    for address in addresses {
+        let declared: &[String] = asked
+            .declared
+            .iter()
+            .find(|taker| &taker.repository == address)
+            .map_or(&[], |taker| &taker.signed_by);
         let name = address.trim_end_matches('/').rsplit('/').next().unwrap_or(address);
         let name = name.trim_end_matches(".git");
         let refs = match crate::channel::taken_of(asked.repository, address) {
@@ -487,7 +507,8 @@ pub fn change(asked: &Asked) -> Change {
             .iter()
             .flat_map(|(_, reference)| crate::channel::taken_commits(asked.repository, reference))
             .collect();
-        // Whose signature is asked for. The keys given, when any are. Else the key this
+        // Whose signature is asked for. The keys given, when any are. Else the keys this
+        // machine's file names for the repository, when it names any. Else the key this
         // state folder remembers for the repository: the one that signed what it said the
         // first time it was read. Else, this being that first time, the key that signed
         // its newest word, which is remembered from now on. Whoever can push to a
@@ -500,6 +521,10 @@ pub fn change(asked: &Asked) -> Change {
             .and_then(|pin| provable_records::read::<TakerKey>(&store, pin).ok().flatten());
         let (keys, how) = if !asked.signed_by.is_empty() {
             (asked.signed_by.to_vec(), "signed")
+        } else if !declared.is_empty() {
+            // What the machine's file says is taken over what was first seen: it is said
+            // by whoever keeps the machine, and a key first seen is only what was there.
+            (declared.to_vec(), "signed by a key this machine names for it")
         } else if let Some(remembered) = &remembered {
             (vec![remembered.key.clone()], "signed by the key first seen")
         } else {
@@ -567,7 +592,7 @@ pub fn change(asked: &Asked) -> Change {
                 at: None,
                 said: match (unsigned, &remembered) {
                     (0, _) => "it says nothing of a take of this repository's commits".into(),
-                    (unsigned, Some(_)) if asked.signed_by.is_empty() => format!(
+                    (unsigned, Some(_)) if asked.signed_by.is_empty() && declared.is_empty() => format!(
                         "nothing it says of a take of this repository's commits is signed by the key first \
                          seen for it; {unsigned} unsigned or signed by another were not read (to take another \
                          key as its own, remove {})",

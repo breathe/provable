@@ -157,8 +157,10 @@ Not built, or built in part. Each is a direction, not a promise of a date.
 - **A board that stays current.** `show board` writes a page of the newest changes at the
   moment it is asked. One that is written again as records change, or that covers several
   repositories at once, is not built.
-- **Who follows what.** A repository that follows says so in its own lock. Nothing gathers
-  those into a list, so a view of what a change was taken by names the repositories to ask.
+- **Who follows what, written once.** A repository that follows says so in its own lock,
+  and the machine's file lists who follows what with the key each signs by, which is what
+  `show change` reads. The two are written separately; gathering the list from the locks
+  is not built.
 - **A machine's word, without asking it.** What a machine follows is read by asking that
   machine over SSH. A machine that cannot be reached so would share a signed note of where
   a change stands there, beside the passes it shares.
