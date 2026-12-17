@@ -144,9 +144,10 @@ Not built, or built in part. Each is a direction, not a promise of a date.
 - **A board that stays current.** `show board` writes a page of the newest changes at the
   moment it is asked. One that is written again as records change, or that covers several
   repositories at once, is not built.
-- **A smaller surface.** The usage text leads with the commands above and still lists
-  every command at the top level. The commands only jobs call are to move under one
-  internal name, and three that nothing calls are to go.
+- **A smaller surface.** `provable --help` says the commands above and no others; the rest
+  are listed by `provable --help all`. They are still top-level commands: moving the ones
+  only jobs call under one internal name is not done, since it would change every job on
+  every machine for no change in what any of them does.
 - **Who follows what.** A repository that follows says so in its own lock. Nothing gathers
   those into a list, so a view of what a change was taken by names the repositories to ask.
 - **A machine's word, without asking it.** What a machine follows is read by asking that

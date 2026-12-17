@@ -51,7 +51,20 @@ fn show_is_each_report_under_one_name() {
             error.contains("provable show: it shows one of costs, keys, signal, evidence"),
             "{error}"
         );
-        // The usage text leads with what a person types.
-        assert!(error.contains("usage, what a person types:"), "{error}");
+        // And with the command's own lines of the usage text, not every command's.
+        assert!(error.contains("provable show costs|keys|signal|evidence"), "{error}");
+        assert!(!error.contains("provable gate"), "{error}");
     }
+    // Asked for help, it says what a person types, and how to see every command.
+    let (_, help) = said(&run(&["--help"]));
+    assert!(
+        help.starts_with("usage, what a person types:") && help.contains("provable --help all"),
+        "{help}"
+    );
+    assert!(!help.contains("provable gate"), "{help}");
+    let (_, all) = said(&run(&["--help", "all"]));
+    assert!(
+        all.contains("provable gate") && all.contains("provable hint drain"),
+        "{all}"
+    );
 }

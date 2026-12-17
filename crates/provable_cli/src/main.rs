@@ -28,12 +28,10 @@
 //! provable authority with NAME [--routes FILE] -- COMMAND ...
 //! provable authority audit [--routes FILE] [--flake DIR] [--state DIR] [--check]
 //! provable authority jwk NAME [--routes FILE]
-//! provable hint listen HOST:PORT -- COMMAND ...
 //! provable hint send HOST:PORT ...
 //! provable hint drain
 //! provable mark new|plant|list|scan [--marks DIR] [--planted WORDS] [FILE ...]
 //! provable service restart launchd LABEL --plist FILE [--installed FILE] [--domain DOMAIN] [--running] [--settle SECONDS] [--if-running] [--program PATH] [--within SECONDS] [-- COMMAND ...]
-//! provable service restart systemd UNIT [--user] [--within SECONDS]
 //! provable service remove launchd LABEL [--installed FILE] [--domain DOMAIN] [--within SECONDS]
 //! provable service stop launchd LABEL [--domain DOMAIN] [--program PATH] [--within SECONDS] [--holding]
 //! ```
@@ -109,11 +107,6 @@ enum ServiceRequest {
         program: Option<PathBuf>,
         within: std::time::Duration,
     },
-    Unit {
-        unit: String,
-        user: bool,
-        within: std::time::Duration,
-    },
 }
 
 /// Whether only what needs attention is said: what did not pass, what is not met, and the
@@ -126,6 +119,41 @@ fn brief() -> bool {
 
 /// What `provable show` shows: each a command of its own too, reading the same records.
 const SHOWN: &[&str] = &["costs", "keys", "signal", "evidence"];
+
+/// As much of the usage text as bears on what was `typed`, its first two words: the
+/// commands a person types, for `--help` or no command that is known; every command, for
+/// `--help all`; and for a command given wrongly, that command's own lines. Most commands
+/// are run by the jobs a machine keeps, and sixty lines of them answer no one's question.
+fn usage_for(typed: &[String]) -> String {
+    let (person, _) = USAGE
+        .split_once("every command and its options")
+        .expect("the usage text has both parts");
+    let word = |at: usize| typed.get(at).map(String::as_str);
+    let asks = matches!(word(0), Some("-h" | "--help" | "help"));
+    if asks && word(1) == Some("all") {
+        return USAGE.to_owned();
+    }
+    let command = if asks { word(1) } else { word(0) };
+    let own: Vec<&str> = command
+        .map(|command| {
+            USAGE
+                .lines()
+                .filter(|line| {
+                    line.trim_start()
+                        .strip_prefix("provable ")
+                        .and_then(|rest| rest.split_whitespace().next())
+                        == Some(command)
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    match own.is_empty() {
+        false => format!("usage:\n{}\nprovable --help all lists every command", own.join("\n")),
+        true => {
+            format!("{person}every command and its options: provable --help all, or provable COMMAND --help for one")
+        }
+    }
+}
 
 const USAGE: &str = "usage, what a person types:
        provable check [CHECK ...]            prove here what a change made due
@@ -178,7 +206,6 @@ every command and its options; most are run by the jobs a machine keeps, and sel
        provable authority jwk NAME [--routes FILE]
        provable authority sync --machine NAME [--keys-only] [--flake DIR] [--routes FILE]
        provable authority endorse NAME --by AUTHORITY [--flake DIR] [--routes FILE]
-       provable hint listen HOST:PORT -- COMMAND ...
        provable hint send HOST:PORT ...
        provable hint drain
        provable mark new [--marks DIR] [--planted WORDS]
@@ -186,10 +213,9 @@ every command and its options; most are run by the jobs a machine keeps, and sel
        provable mark list [--marks DIR]
        provable mark scan [--marks DIR] FILE ...
        provable service restart launchd LABEL --plist FILE [--installed FILE] [--domain DOMAIN] [--running] [--settle SECONDS] [--if-running] [--program PATH] [--within SECONDS] [-- COMMAND ...]
-       provable service restart systemd UNIT [--user] [--within SECONDS]
        provable service remove launchd LABEL [--installed FILE] [--domain DOMAIN] [--within SECONDS]
        provable service stop launchd LABEL [--domain DOMAIN] [--program PATH] [--within SECONDS] [--holding]
-       provable --help";
+       provable --help [all|COMMAND]";
 
 enum Request {
     /// Make what a route keeps on this machine: seal a secret, or make a hardware key.
@@ -343,11 +369,6 @@ enum Request {
     },
     /// Tell machines to look.
     HintSend(Vec<String>),
-    /// Run a command each time this machine is told to look.
-    HintListen {
-        at: String,
-        command: Vec<String>,
-    },
     /// Take the hints waiting on the socket this was started with.
     HintDrain,
     /// Marked data: make a marker, plant one in a file, list them, or scan files for any.
@@ -939,10 +960,10 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
             let name = args
                 .next()
                 .filter(|name| !name.starts_with('-'))
-                .ok_or_else(|| wrong("it takes restart or remove, launchd or systemd, and a label or unit"))?;
+                .ok_or_else(|| wrong("it takes restart, stop or remove, launchd, and a label"))?;
             let (mut plist, mut installed, mut domain) = (None, None, None);
             let mut program: Option<PathBuf> = None;
-            let (mut running, mut if_running, mut user) = (false, false, false);
+            let (mut running, mut if_running) = (false, false);
             let mut holding = false;
             let (mut within, mut settle) = (30u64, 2u64);
             let mut while_stopped: Option<Vec<String>> = None;
@@ -960,7 +981,6 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
                     "--program" => program = Some(PathBuf::from(value("the program's place")?)),
                     "--running" => running = true,
                     "--if-running" => if_running = true,
-                    "--user" => user = true,
                     "--holding" => holding = true,
                     "--within" => within = seconds(value("a number of seconds")?, "--within")?,
                     "--settle" => settle = seconds(value("a number of seconds")?, "--settle")?,
@@ -1001,15 +1021,8 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
                     program,
                     within,
                 },
-                ("restart", "systemd") => ServiceRequest::Unit {
-                    unit: name,
-                    user,
-                    within,
-                },
                 _ => {
-                    return Err(wrong(
-                        "it takes restart launchd, stop launchd, remove launchd or restart systemd",
-                    ));
+                    return Err(wrong("it takes restart launchd, stop launchd or remove launchd"));
                 }
             };
             return Ok(Request::Service(ServiceAsked { request, holding }));
@@ -1198,11 +1211,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
             }));
         }
         Some(c) if c == "hint" => {
-            let wrong = || {
-                format!(
-                    "provable hint listen HOST:PORT -- COMMAND ..., provable hint send HOST:PORT ..., or provable hint drain\n{USAGE}"
-                )
-            };
+            let wrong = || format!("provable hint send HOST:PORT ..., or provable hint drain\n{USAGE}");
             return match args.next().as_deref() {
                 Some("send") => {
                     let to: Vec<String> = args.collect();
@@ -1210,17 +1219,6 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
                         return Err(wrong());
                     }
                     Ok(Request::HintSend(to))
-                }
-                Some("listen") => {
-                    let at = args.next().filter(|at| !at.starts_with('-')).ok_or_else(wrong)?;
-                    if args.next().as_deref() != Some("--") {
-                        return Err(wrong());
-                    }
-                    let command: Vec<String> = args.collect();
-                    if command.is_empty() {
-                        return Err(wrong());
-                    }
-                    Ok(Request::HintListen { at, command })
                 }
                 Some("drain") if args.next().is_none() => Ok(Request::HintDrain),
                 _ => Err(wrong()),
@@ -2655,7 +2653,13 @@ fn main() -> ExitCode {
     let request = match parse(std::env::args().skip(1)) {
         Ok(request) => request,
         Err(message) => {
-            eprintln!("{message}");
+            // A refusal ends with the usage text: said as much of it as bears on what was
+            // typed.
+            let typed: Vec<String> = std::env::args().skip(1).take(2).collect();
+            match message.strip_suffix(USAGE) {
+                Some(said) => eprintln!("{said}{}", usage_for(&typed)),
+                None => eprintln!("{message}"),
+            }
             return ExitCode::from(2);
         }
     };
@@ -2756,7 +2760,7 @@ fn main() -> ExitCode {
             if reached { ExitCode::SUCCESS } else { ExitCode::from(1) }
         }
         Request::Service(request) => {
-            use provable_cli::service::{Agent, Did, Hands, Launchctl, remove, restart, restart_unit};
+            use provable_cli::service::{Agent, Did, Hands, Launchctl, remove, restart};
             // A person's agents are loaded into their own session, and kept where launchd
             // looks for them.
             let own = |domain: Option<String>| {
@@ -2801,7 +2805,6 @@ fn main() -> ExitCode {
                 ServiceRequest::Restart { label, .. }
                 | ServiceRequest::Remove { label, .. }
                 | ServiceRequest::Stop { label, .. } => label.clone(),
-                ServiceRequest::Unit { unit, .. } => unit.clone(),
             };
             let _turn = match provable_cli::service::turn(&name, holding, "provable service") {
                 Ok(turn) => turn,
@@ -2891,13 +2894,6 @@ fn main() -> ExitCode {
                     false => format!(
                         "{label}: nothing to take away: launchd did not have it, and no property list was there"
                     ),
-                }),
-                ServiceRequest::Unit { unit, user, within } => restart_unit(&unit, user, within).map(|did| {
-                    format!(
-                        "{unit}: restarted; it ran as {}, and now runs as {}",
-                        process(did.before),
-                        process(did.now)
-                    )
                 }),
             };
             match outcome {
@@ -3010,24 +3006,6 @@ fn main() -> ExitCode {
             }
             ExitCode::SUCCESS
         }
-        Request::HintListen { at, command } => match std::net::TcpListener::bind(&at) {
-            Err(error) => {
-                eprintln!("provable hint: {at} cannot be listened on: {error}");
-                ExitCode::from(2)
-            }
-            Ok(listener) => {
-                // Each look is the command, run to its end; one that fails is said and the
-                // next hint is still heard.
-                provable_cli::hint::listen(listener, || {
-                    match std::process::Command::new(&command[0]).args(&command[1..]).status() {
-                        Ok(status) if status.success() => {}
-                        Ok(status) => eprintln!("provable hint: {} ended with {status}", command[0]),
-                        Err(error) => eprintln!("provable hint: {}: {error}", command[0]),
-                    }
-                });
-                ExitCode::SUCCESS
-            }
-        },
         Request::AuthorityWith { name, routes, command } => match authority_with(&name, routes, &command) {
             Ok(code) => code,
             Err(message) => {

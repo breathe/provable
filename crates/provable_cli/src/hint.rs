@@ -11,7 +11,6 @@
 
 use std::io::Write;
 use std::net::{TcpListener, TcpStream, ToSocketAddrs};
-use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 /// How long a hint may take to reach a machine before it is given up on: the machine will
@@ -33,33 +32,6 @@ pub fn send(addresses: &[String]) -> Vec<(String, Result<(), String>)> {
             (address.clone(), told)
         })
         .collect()
-}
-
-/// Listen on `listener`, and call `look` once for each hint, or once for several that came
-/// while it was looking: a burst of hints is one more look, never one each. It does not
-/// return while the listener stands.
-pub fn listen(listener: TcpListener, mut look: impl FnMut()) {
-    let pending = Arc::new((Mutex::new(false), Condvar::new()));
-    let told = Arc::clone(&pending);
-    std::thread::spawn(move || {
-        for stream in listener.incoming() {
-            // Whatever was sent is not read: a connection is the whole hint.
-            drop(stream);
-            let (wanted, woken) = &*told;
-            *wanted.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = true;
-            woken.notify_one();
-        }
-    });
-    let (wanted, woken) = &*pending;
-    loop {
-        let mut hinted = wanted.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        while !*hinted {
-            hinted = woken.wait(hinted).unwrap_or_else(|poisoned| poisoned.into_inner());
-        }
-        *hinted = false;
-        drop(hinted);
-        look();
-    }
 }
 
 /// Take every hint that is waiting on `listener` and close it: how many there were. For a

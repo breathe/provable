@@ -295,7 +295,7 @@ commit and runs and builds nothing.
 | `--taking` | off | Judge nothing: say only that this machine has taken the request for its system's part of the commit and is working on it, as a signed note where its passes are shared (`provable/working/`, below), once for a commit. A machine that builds when asked says it first (`provable.build` does). The gate that waits reads it, says on standard error when it sees it, and says at the end which silence it met: no machine took the request, or one took it and had not answered. It does nothing for a target that names no one to sign shared passes. Exit 0 when it was said or there was nothing to say, 2 when it could not be said. |
 | `--no-channel` | off | Judge, record and share passes as ever, and never move the target's channel: for a machine that makes its system's part of the evidence for a gate elsewhere. Such a gate never waits for another system's part and never asks for it, whatever `--wait` or the target's `wait` says: the gate that publishes is the one that waits, and two that waited for each other's passes would each share its own only when the other had given up. Where the target names who signs shared passes, it also answers for its system (`provable/answers/`, below): what the commit does not meet there, or that nothing is unmet. |
 | `--brief` | off | As for `check`. |
-| `--hint HOST:PORT` | `PROVABLE_HINTS` | A machine to tell to look, when this gate asks for a build (`--wait`) or moves the channel: it connects to that address, where the machine listens (`provable hint listen`, the modules' `provable.hint.listen`), and the machine's follower runs at once, not at its next interval. Repeatable; given, these stand in place of the variable's. A hint that cannot be delivered is printed and changes nothing: the machine looks by itself on its interval. |
+| `--hint HOST:PORT` | `PROVABLE_HINTS` | A machine to tell to look, when this gate asks for a build (`--wait`) or moves the channel: it connects to that address, where the machine listens (the modules' `provable.hint.listen`), and the machine's follower runs at once, not at its next interval. Repeatable; given, these stand in place of the variable's. A hint that cannot be delivered is printed and changes nothing: the machine looks by itself on its interval. |
 | `--wait SECONDS` | `0` | How long to wait for what a machine of another system must make: a required build the binary cache lacks, or a required check of that system with no pass, this machine's or shared (where the target pins `passKeys`). The gate first asks for it where the target's channel is published (`channelRemote`): it pushes, forced, a commit to `refs/provable/wanted/<TARGET>` that holds `wanted.json` (`provable.wanted.v1`: the target and the commit), has the commit to build as its parent, and is signed as the channel's commits are; a machine that builds for that repository (`provable.build`, below) answers it. It then looks every 5 seconds for the passes under the keys its own evaluation names, and at the cache for the output paths it names, and judges when they are there or the time is up, which is one length for both. It also looks for that machine's answer: one that says a check is not met there ends the wait for its system at once, and the requirement says what that machine said. A pass that is shared and cannot be read here (a signature that does not verify, or one this machine could not check) also ends the wait for its system, once three looks running found the same: it is there, and waiting reads the same thing. A target with no `channelRemote`, or that pins no SSH key in `channelKeys`, asks no one, and the gate still waits. The record's `build` requirement says that it waited, how long and for which system; a check's says where its pass was made; the gate says on standard error when a wait begins, and prints a `waited:` line with its verdict. `0`, or not given: as the target's `wait` says, and without one, judge at once. |
 | `--cache DIR` | as for `check` | Where the roots that hold a channel's offers are. |
 | `PROVABLE_HINTS` | Unset or empty: the machine's file says (`hints` of `provable/machine.json`, below). The machines `gate` and `admit` tell to look when `--hint` is not given: `HOST:PORT`, several separated by commas. Which machines follow or build for what this one gates, and where they listen, is this machine's knowledge of its network, so no flake attribute names it. Unset or empty: none. |
@@ -562,10 +562,12 @@ is `costs`, `show keys` is `keys`, `show signal` is `signal` and `show evidence`
 `evidence`, each with that command's own options and exit status, which follow. Asked for
 another view, or none, it says which there are and exits 2.
 
-`provable --help`, and any command that is given wrongly, prints the usage text. It leads
-with what a person types (`check`, `admit`, `status`, `show`, `shell`), and then lists
-every command with its options: most of those are run by the jobs a machine keeps
-(the follower, a deployment, a builder) and by provable itself, and are seldom typed.
+`provable --help` prints what a person types (`check`, `admit`, `status`, `show`, `shell`)
+and how to see the rest. `provable --help all` lists every command with its options: most
+of those are run by the jobs a machine keeps (the follower, a deployment, a builder) and
+by provable itself, and are seldom typed. `provable --help COMMAND`, `provable COMMAND
+--help` and a command given wrongly print that command's own lines, after what was wrong.
+Each exits 2.
 
 ### `provable show change [--flake DIR] [--state DIR] [--cache DIR] [--target TARGET] [--machine HOST ...] [--wait SECONDS] [--json] [COMMIT]`
 
@@ -1292,12 +1294,9 @@ markers and look for them by hand.
 - `--marks DIR`: where markers are written down. Default `$HOME/.local/state/provable-marks`.
 - `--planted WORDS`: where the marker is planted, in the planter's words.
 
-### `provable hint listen HOST:PORT -- COMMAND ...`, `provable hint send HOST:PORT ...`, `provable hint drain`
+### `provable hint send HOST:PORT ...`, `provable hint drain`
 
-Being told to look. `listen` binds the address and runs `COMMAND` once for each hint, to
-its end, and once more for however many came while it ran; a command that fails is said
-on standard error and the next hint is still heard. It runs until it is stopped, and
-exits 2 when the address cannot be bound. `send` connects to each address, prints what
+Being told to look. `send` connects to each address, prints what
 became of each hint, and exits 0 when all were delivered, 1 otherwise. `drain` is for a
 machine whose service manager owns the socket and starts the follower on a connection
 (the modules' `provable.hint.listen`): it takes every hint waiting on the listening socket
@@ -1308,7 +1307,7 @@ reachable only by machines trusted to make this one look (a private network's ad
 What is then done is what the interval does: a ref is read, and only what a named key
 signed is acted on.
 
-### `provable service restart launchd LABEL --plist FILE [--installed FILE] [--domain DOMAIN] [--running] [--settle SECONDS] [--if-running] [--program PATH] [--within SECONDS] [-- COMMAND ...]`, `provable service restart systemd UNIT [--user] [--within SECONDS]`, `provable service remove launchd LABEL [--installed FILE] [--domain DOMAIN] [--within SECONDS]`, `provable service stop launchd LABEL [--domain DOMAIN] [--program PATH] [--within SECONDS] [--holding]`
+### `provable service restart launchd LABEL --plist FILE [--installed FILE] [--domain DOMAIN] [--running] [--settle SECONDS] [--if-running] [--program PATH] [--within SECONDS] [-- COMMAND ...]`, `provable service remove launchd LABEL [--installed FILE] [--domain DOMAIN] [--within SECONDS]`, `provable service stop launchd LABEL [--domain DOMAIN] [--program PATH] [--within SECONDS] [--holding]`
 
 Brings a long-lived program to what is declared of it, in stages that are each confirmed,
 so that no project writes the stop, the swap and the start itself. A stage that does not
@@ -1343,9 +1342,6 @@ is; `restart` starts it again. It is what stops a service a check borrows.
 `remove launchd`: the agent is unloaded, waited for, and its installed property list
 removed; when neither was there it says there was nothing to take away.
 
-`restart systemd`: `systemctl restart UNIT` (which waits for the stop), then confirmed
-active as a new process.
-
 | Option | Default | Meaning |
 |---|---|---|
 | `--plist FILE` | | The property list the agent should be loaded from, as it was made. |
@@ -1356,7 +1352,6 @@ active as a new process.
 | `--program PATH` | | The program the agent runs, by its place. A stop then also ends a copy of it running outside the agent, and with `--running` the confirm fails when another process runs it beside the agent's. A copy is a process of that program started with no arguments, as opening an application starts it; the same program started with arguments (a command of its own, run from a terminal) is no copy, and is left running. |
 | `--if-running` | off | Leave alone an agent that is loaded, whose list is the same, and that is not running: one an interval or a socket starts is not started for having a new program to start. |
 | `-- COMMAND ...` | | Run the command while the agent is stopped. |
-| `--user` | off | The unit is one of the user's own manager (`systemctl --user`). |
 | `--within SECONDS` | `30` | How long each stage may take. |
 | `--holding` | off | Whoever calls already holds the service's turn, so the command does not wait for it: for the stop and start commands a machine declares for a service, which provable runs while a check that borrowed the service holds its turn. |
 

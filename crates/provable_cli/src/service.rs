@@ -24,9 +24,6 @@
 //! A command may be given to run while the agent is stopped, between the stop and the
 //! start: what replaces the program it runs. One restart of a label runs at a time.
 //!
-//! For a systemd unit `systemctl restart` already waits for the stop, so the steps are
-//! restart and confirm.
-//!
 //! What asks launchd is a trait, so the tests can stand in a launchd that is slow to let a
 //! job go, which is the case the steps exist for.
 
@@ -663,60 +660,6 @@ pub fn held(label: &str) -> Option<Turn> {
         Err(fs::TryLockError::WouldBlock) => turn(read_holder(&path), None),
         Err(fs::TryLockError::Error(error)) => turn(None, Some(format!("{}: {error}", path.display()))),
     }
-}
-
-/// Restart the systemd unit `unit` and confirm it is active as a new process. `user`: a
-/// unit of the user's own manager.
-pub fn restart_unit(unit: &str, user: bool, within: Duration) -> Result<Restarted, Failed> {
-    let systemctl = |arguments: &[&str]| -> Result<String, String> {
-        let mut command = Command::new("systemctl");
-        if user {
-            command.arg("--user");
-        }
-        let output = command
-            .args(arguments)
-            .output()
-            .map_err(|error| format!("systemctl could not be started: {error}"))?;
-        if output.status.success() {
-            Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
-        } else {
-            Err(String::from_utf8_lossy(&output.stderr).trim().to_owned())
-        }
-    };
-    let main = || {
-        systemctl(&["show", "--property=MainPID", "--value", unit])
-            .ok()
-            .and_then(|pid| pid.parse::<u32>().ok())
-            .filter(|pid| *pid != 0)
-    };
-    let before = main();
-    // It waits for the stop itself.
-    systemctl(&["restart", unit]).map_err(|why| Failed {
-        stage: Stage::Start,
-        why,
-    })?;
-    let mut now = None;
-    let there = until(within, &|long| std::thread::sleep(long), || {
-        now = main();
-        systemctl(&["is-active", "--quiet", unit]).is_ok() && now.is_some_and(|now| Some(now) != before)
-    });
-    if !there {
-        return Err(Failed {
-            stage: Stage::Confirm,
-            why: format!(
-                "{unit} is not active as a new process {}s after its restart",
-                within.as_secs()
-            ),
-        });
-    }
-    Ok(Restarted {
-        did: Did::Restarted,
-        was_loaded: before.is_some(),
-        before,
-        now,
-        took: vec![],
-        outside: vec![],
-    })
 }
 
 /// Where a machine keeps what it knows of its services, and their locks:

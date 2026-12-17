@@ -14558,41 +14558,33 @@ fn the_audit_names_what_a_machine_can_act_as_and_what_to_act_on() {
     );
 }
 
-/// A hint is a connection and nothing more: a machine told to look looks once for it, and
-/// once more for however many come while it is looking. One that cannot be delivered is
-/// said, and is nobody's failure. A gate that moves a channel tells the machines it was
-/// given.
+/// A hint is a connection and nothing more: a machine that listens is reached by one. One
+/// that cannot be delivered is said, and is nobody's failure. A gate that moves a channel
+/// tells the machines it was given. (How many looks a burst of hints is, is the listening
+/// machine's: `the_hints_waiting_on_a_handed_over_socket_are_taken_at_once`.)
 #[test]
-fn a_machine_told_to_look_looks_once_for_a_burst_of_hints() {
-    use crate::hint::{listen, send};
+fn a_hint_reaches_a_machine_that_listens_and_a_gate_sends_them() {
+    use crate::hint::send;
     use std::sync::atomic::{AtomicUsize, Ordering};
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap().to_string();
-    let looks = std::sync::Arc::new(AtomicUsize::new(0));
-    let counted = looks.clone();
+    let hints = std::sync::Arc::new(AtomicUsize::new(0));
+    let counted = hints.clone();
     std::thread::spawn(move || {
-        listen(listener, move || {
+        for stream in listener.incoming() {
+            drop(stream);
             counted.fetch_add(1, Ordering::SeqCst);
-            // A look takes a while: hints that come meanwhile are one more look.
-            std::thread::sleep(std::time::Duration::from_millis(300));
-        })
+        }
     });
     let settled = |at_least: usize| {
         let began = std::time::Instant::now();
-        while looks.load(Ordering::SeqCst) < at_least {
-            assert!(began.elapsed() < std::time::Duration::from_secs(10), "no look");
+        while hints.load(Ordering::SeqCst) < at_least {
+            assert!(began.elapsed() < std::time::Duration::from_secs(10), "no hint");
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
     };
     assert!(send(std::slice::from_ref(&address))[0].1.is_ok());
     settled(1);
-    // Five more while that look runs: one more look, not five.
-    for _ in 0..5 {
-        assert!(send(std::slice::from_ref(&address))[0].1.is_ok());
-    }
-    settled(2);
-    std::thread::sleep(std::time::Duration::from_millis(900));
-    assert_eq!(looks.load(Ordering::SeqCst), 2);
     // A machine that is not there: said, with why.
     let gone = send(&["127.0.0.1:9".to_owned()]);
     assert!(gone[0].1.is_err(), "{gone:?}");
@@ -14649,7 +14641,7 @@ fn a_machine_told_to_look_looks_once_for_a_burst_of_hints() {
         "{:?}",
         report.hinted
     );
-    settled(3);
+    settled(2);
     // A channel that did not move tells no one.
     assert!(gated().hinted.is_empty());
 }
