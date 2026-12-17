@@ -66,6 +66,11 @@ pub struct KeyInputs {
     /// the key, which says only that it may.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub network: bool,
+    /// Whether the check declares that it uses the machine's graphics processor: which one
+    /// it finds is outside the key, which says only that it may. Absent when it does not,
+    /// so a key made before there was a choice is the same key.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub gpu: bool,
     /// The tests the command was told to run, when it was told to run only some
     /// (`selectTests`): a pass of them is not a pass of the check. Empty, and absent from
     /// the record, for a run of them all, so a key made before there was a choice is the

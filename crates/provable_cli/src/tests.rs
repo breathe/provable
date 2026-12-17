@@ -567,6 +567,7 @@ fn spec(name: &str, program: &str, inputs: &Path) -> Spec {
         generates: None,
         host: false,
         network: false,
+        gpu: false,
         exclusive: vec![],
         borrows: Default::default(),
         on: Default::default(),
@@ -776,6 +777,7 @@ fn a_check_outside_the_store_fails_unkeyed_and_an_unknown_name_is_refused() {
                 generates: None,
                 host: false,
                 network: false,
+                gpu: false,
                 exclusive: vec![],
                 borrows: Default::default(),
                 on: Default::default(),
@@ -806,6 +808,7 @@ fn a_check_outside_the_store_fails_unkeyed_and_an_unknown_name_is_refused() {
                 generates: None,
                 host: false,
                 network: false,
+                gpu: false,
                 exclusive: vec![],
                 borrows: Default::default(),
                 on: Default::default(),
@@ -1155,6 +1158,7 @@ fn a_check_runs_in_its_shell_and_a_shell_hook_is_refused() {
         generates: None,
         host: false,
         network: false,
+        gpu: false,
         exclusive: vec![],
         borrows: Default::default(),
         on: Default::default(),
@@ -1308,6 +1312,7 @@ fn shell_env_exports_the_shell_and_run_reproduces_a_check() {
             generates: None,
             host: false,
             network: false,
+            gpu: false,
             exclusive: vec![],
             borrows: Default::default(),
             on: Default::default(),
@@ -2020,7 +2025,7 @@ fn the_reference_names_every_option_variable_and_attribute() {
     .into_iter()
     .map(|w| w.trim_start_matches("check.").to_owned())
     .collect();
-    assert_eq!(attributes.len(), 25, "{attributes:?}");
+    assert_eq!(attributes.len(), 26, "{attributes:?}");
     // provable.lib.check accepts exactly those.
     let lib = include_str!("../../../nix/lib.nix");
     let known = &lib[lib.find("known = [").unwrap()..];
@@ -17313,7 +17318,7 @@ fn a_service_is_restarted_in_stages_that_are_each_confirmed() {
 #[test]
 fn the_namespaces_of_a_check_hold_only_its_folders_to_write() {
     let folders = [PathBuf::from("/scratch/run"), PathBuf::from("/slot")];
-    let start = crate::confine::namespaces("/store/bin/bwrap", &folders, true, None);
+    let start = crate::confine::namespaces("/store/bin/bwrap", &folders, true, false, None);
     assert_eq!(
         start,
         [
@@ -17338,14 +17343,42 @@ fn the_namespaces_of_a_check_hold_only_its_folders_to_write() {
         ]
     );
     // A check that declares a network keeps the machine's.
-    let open = crate::confine::namespaces("/store/bin/bwrap", &folders, false, None);
+    let open = crate::confine::namespaces("/store/bin/bwrap", &folders, false, false, None);
     assert!(!open.contains(&"--unshare-net".to_owned()) && open.last().unwrap() == "--");
+    // A check that declares it uses the graphics processor has the machine's render
+    // devices in its `/dev`, laid over it; one that does not has none of them.
+    assert!(!start.iter().any(|word| word.contains("dri")), "{start:?}");
+    let rendering = crate::confine::namespaces("/store/bin/bwrap", &folders, true, true, None);
+    assert_eq!(
+        rendering[6..13],
+        [
+            "--dev",
+            "/dev",
+            "--proc",
+            "/proc",
+            "--dev-bind-try",
+            "/dev/dri",
+            "/dev/dri"
+        ]
+    );
+    // Which processor that is, a pass says: each render device's vendor and device, as the
+    // system names them, and nothing where it keeps none.
+    let nodes = tempfile::tempdir().unwrap();
+    for (node, vendor, device) in [("renderD129", "0x10de", "0x2684"), ("renderD128", "0x1002", "0x1586")] {
+        let folder = nodes.path().join(node).join("device");
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("vendor"), format!("{vendor}\n")).unwrap();
+        fs::write(folder.join("device"), format!("{device}\n")).unwrap();
+    }
+    fs::create_dir_all(nodes.path().join("card1/device")).unwrap();
+    assert_eq!(crate::confine::gpus(nodes.path()), ["1002:1586", "10de:2684"]);
+    assert!(crate::confine::gpus(&nodes.path().join("none")).is_empty());
     // With a folder hidden: an empty one in its place, before what is put back inside it.
     let hidden = crate::confine::Hidden {
         folder: PathBuf::from("/home/someone"),
         but: vec![PathBuf::from("/home/someone/store")],
     };
-    let hiding = crate::confine::namespaces("/store/bin/bwrap", &folders, false, Some(&hidden));
+    let hiding = crate::confine::namespaces("/store/bin/bwrap", &folders, false, false, Some(&hidden));
     assert_eq!(
         hiding[10..19],
         [
@@ -17391,7 +17424,7 @@ fn a_check_reads_nothing_of_the_home_folder_but_its_own_folders() {
     fs::write(own.join("note"), "mine\n").unwrap();
     let tool = test_tool_as(&own, "tool");
     let hidden = Hidden::home(Some(&home), &[], &[]).unwrap();
-    let confinement = Confinement::of(false, std::slice::from_ref(&own), false, Some(&hidden));
+    let confinement = Confinement::of(false, std::slice::from_ref(&own), false, false, Some(&hidden));
     let holds = |step: String| {
         confinement
             .command(tool.to_str().unwrap(), &["--steps".to_owned(), step])
@@ -17894,7 +17927,7 @@ fn a_confined_command_places_its_events_in_a_log_kept_in_the_hidden_home_folder(
     .unwrap();
     let tool = test_tool_as(&own, "tool");
     let hidden = Hidden::home(Some(&home), &[], &[]).unwrap();
-    let confinement = Confinement::of(false, std::slice::from_ref(&own), false, Some(&hidden)).seeing(&log_path);
+    let confinement = Confinement::of(false, std::slice::from_ref(&own), false, false, Some(&hidden)).seeing(&log_path);
     let steps = ["--steps", "say before", "event progress done:=1 of:=2", "say after"].map(str::to_owned);
     let ran = confinement
         .command(tool.to_str().unwrap(), &steps)

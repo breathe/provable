@@ -15,7 +15,7 @@ only once it exists and is tested.
 | **Step** | One unit of work: a name, a kind (build, test, change, read), whom it acts as, and an optional reuse key. Ends in exactly one state. |
 | **State** | `Succeeded`, `Failed`, `Reused`, `Blocked`, `NotStarted`, `Uncertain`. A state that is not a success has a cause holding the original error. |
 | **Run** | Steps run in order or as a graph, sharing one evidence directory. |
-| **Key** | The digest of what a check depends on: the check, its command, the shell it runs in, one store path holding everything it reads, the variable naming its outputs if it declares any, the outputs of other checks it consumes, for a member of a family its item, the variable naming what it generates, whether it is a host check, whether it declares a network, and the runner contract. |
+| **Key** | The digest of what a check depends on: the check, its command, the shell it runs in, one store path holding everything it reads, the variable naming its outputs if it declares any, the outputs of other checks it consumes, for a member of a family its item, the variable naming what it generates, whether it is a host check, whether it declares a network or a graphics processor, and the runner contract. |
 | **Verdict** | A check's outcome, stored create-only under its key. A stored pass stands in for running the check (`Reused`). |
 | **Explain** | Why a key missed: the nearest earlier pass of the same check, which key field differs, and which files changed since which commit, from records alone. |
 | **Event** | Something that changed while a step ran, said as a typed value with a `kind`: by provable (the step started, was reused, waits, ended) or by the step's command, on the channel it is given. Recorded by provable beside the step's log, with when it happened and where in the command's output; nothing the command prints is one. |
@@ -352,7 +352,7 @@ name (see One evidence model);
 as many at once as `--jobs` allows, where they need nothing of each other and hold nothing
 alone in common (see Every action a step); one step each (a family: one for each item):
 - The key binds the check's name, the system, every word of the command, the inputs' store
-  path, the shell's, the variable naming its outputs, the outputs it consumes, a member's item, whether it declares a network, and the runner contract (see Which
+  path, the shell's, the variable naming its outputs, the outputs it consumes, a member's item, whether it declares a network or a graphics processor, and the runner contract (see Which
   provable ran a check). A pass under
   the key is `Reused` without building or running anything.
 - Otherwise the step record's `output.reuse` says why it ran: no earlier pass, or which key
@@ -1272,6 +1272,16 @@ they mean on the system that made it.
 | **When it cannot be applied** | Inside a sandbox that forbids another (an agent's session): `inherited`. | Where namespaces are refused (some containers): `inherited`. Where provable was built without bubblewrap's place: `none`. |
 
 A check that declares `network = true` keeps the machine's network on both.
+
+A check that declares `gpu = true` has the machine's graphics processor. On Linux the
+check's `/dev` is its own and holds no render device, so a test of code that runs on one
+found none, or a software one too small for the work, and skipped: the path was proved on
+macOS, whose profile denies no such device, and never on Linux. Declared, the machine's
+render devices are put in that `/dev`. Which processor a check found is outside its key,
+as what a host check reads of its machine is: the key says only that it may use one, and
+the pass says which it was made on (`output.gpu`). Not built: a target that takes a pass
+only from a named processor, and a processor's identity in the key, which a gate on
+another machine could not then compute.
 
 A pass says how the run that made it was confined (`confined`: `provable`, `inherited` or
 `none`; `network`: `cut`, `declared` or `open`). It is true of its key wherever it was

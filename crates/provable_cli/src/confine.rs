@@ -51,12 +51,13 @@ impl Confinement {
     }
 
     /// What confines a check that may write under each of `writable`, folders that exist,
-    /// that declares it reaches a network or does not, and from which `hidden` is hidden.
-    pub fn of(host: bool, writable: &[PathBuf], network: bool, hidden: Option<&Hidden>) -> Confinement {
+    /// that declares it reaches a network or does not, that declares it uses the machine's
+    /// graphics processor or does not, and from which `hidden` is hidden.
+    pub fn of(host: bool, writable: &[PathBuf], network: bool, gpu: bool, hidden: Option<&Hidden>) -> Confinement {
         if host {
             return Confinement::Host;
         }
-        platform::confinement(writable, network, hidden)
+        platform::confinement(writable, network, gpu, hidden)
     }
 
     /// What a step record says of the check's network; nothing for a host check. `cut`:
@@ -301,7 +302,9 @@ mod platform {
         })
     }
 
-    pub fn confinement(writable: &[PathBuf], network: bool, hidden: Option<&Hidden>) -> Confinement {
+    // The profile denies no device a graphics processor is reached by, so `gpu` changes
+    // nothing here.
+    pub fn confinement(writable: &[PathBuf], network: bool, _gpu: bool, hidden: Option<&Hidden>) -> Confinement {
         match applies() {
             Err(why) => Confinement::Inherited { why: why.clone() },
             Ok(()) => {
@@ -326,6 +329,38 @@ mod platform {
     }
 }
 
+/// Where Linux keeps the devices a graphics processor is rendered with.
+const DRI: &str = "/dev/dri";
+
+/// Where Linux says what each render device is.
+pub const RENDER_NODES: &str = "/sys/class/drm";
+
+/// The graphics processors under `nodes` (`RENDER_NODES`), each as the vendor and device
+/// its bus names it by (`1002:1586`), sorted; none where the system keeps no such folder.
+pub fn gpus(nodes: &std::path::Path) -> Vec<String> {
+    let read = |file: PathBuf| {
+        std::fs::read_to_string(file)
+            .ok()
+            .map(|said| said.trim().trim_start_matches("0x").to_owned())
+    };
+    let mut found: Vec<String> = std::fs::read_dir(nodes)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|entry| entry.file_name().to_string_lossy().starts_with("renderD"))
+        .filter_map(|entry| {
+            let device = entry.path().join("device");
+            Some(format!(
+                "{}:{}",
+                read(device.join("vendor"))?,
+                read(device.join("device"))?
+            ))
+        })
+        .collect();
+    found.sort();
+    found
+}
+
 /// The words a command is started behind on Linux: `bwrap`, bubblewrap, and what it is
 /// told. The whole filesystem is there, read-only, with a `/dev` and a `/proc` of the
 /// command's own; each of `writable` is there to write; the command is alone in a process
@@ -333,8 +368,9 @@ mod platform {
 /// with `cut` it has a network namespace of its own, which holds a loopback and nothing
 /// else. The Nix daemon's socket is a file, and files are all still there. With `hidden`,
 /// that folder is an empty one of the command's own, in which only `writable` and what it
-/// excepts are put back.
-pub fn namespaces(bwrap: &str, writable: &[PathBuf], cut: bool, hidden: Option<&Hidden>) -> Vec<String> {
+/// excepts are put back. With `gpu`, the machine's render devices (`/dev/dri`) are put in
+/// that `/dev`, where there are any: without, a command finds no graphics processor.
+pub fn namespaces(bwrap: &str, writable: &[PathBuf], cut: bool, gpu: bool, hidden: Option<&Hidden>) -> Vec<String> {
     let mut start: Vec<String> = [
         bwrap,
         "--die-with-parent",
@@ -349,6 +385,10 @@ pub fn namespaces(bwrap: &str, writable: &[PathBuf], cut: bool, hidden: Option<&
     ]
     .map(str::to_owned)
     .into();
+    if gpu {
+        // After the `/dev` it is laid over; `try`, since a machine may have none.
+        start.extend(["--dev-bind-try", DRI, DRI].map(str::to_owned));
+    }
     // Before the folders put back inside it: each later word lays over the earlier.
     if let Some(hidden) = hidden {
         start.extend(["--tmpfs".to_owned(), hidden.folder.display().to_string()]);
@@ -386,7 +426,7 @@ mod platform {
         static APPLIES: OnceLock<Result<&'static str, Option<String>>> = OnceLock::new();
         APPLIES.get_or_init(|| {
             let bwrap = BWRAP.filter(|bwrap| !bwrap.is_empty()).ok_or(None)?;
-            let mut start = namespaces(bwrap, &[], true, None);
+            let mut start = namespaces(bwrap, &[], true, false, None);
             start.push("/bin/sh".into());
             start.extend(["-c".to_owned(), ":".to_owned()]);
             let output = Command::new(&start[0])
@@ -402,7 +442,7 @@ mod platform {
         })
     }
 
-    pub fn confinement(writable: &[PathBuf], network: bool, hidden: Option<&Hidden>) -> Confinement {
+    pub fn confinement(writable: &[PathBuf], network: bool, gpu: bool, hidden: Option<&Hidden>) -> Confinement {
         match applies() {
             Err(None) => Confinement::None,
             Err(Some(why)) => Confinement::Inherited { why: why.clone() },
@@ -413,7 +453,7 @@ mod platform {
                     .map(|path| path.canonicalize().unwrap_or_else(|_| path.clone()))
                     .collect();
                 Confinement::Provable {
-                    start: namespaces(bwrap, &resolved, !network, hidden),
+                    start: namespaces(bwrap, &resolved, !network, gpu, hidden),
                     network_cut: !network,
                     home_hidden: hidden.is_some(),
                 }
@@ -427,7 +467,7 @@ mod platform {
     use super::{Confinement, Hidden};
     use std::path::PathBuf;
 
-    pub fn confinement(_writable: &[PathBuf], _network: bool, _hidden: Option<&Hidden>) -> Confinement {
+    pub fn confinement(_writable: &[PathBuf], _network: bool, _gpu: bool, _hidden: Option<&Hidden>) -> Confinement {
         Confinement::None
     }
 }

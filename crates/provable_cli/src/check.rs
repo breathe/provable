@@ -1686,6 +1686,14 @@ fn one(
     if let Some(network) = prepared.confinement.network(spec.network) {
         record.output.insert("network".into(), json!(network));
     }
+    // And the graphics processors it was given, for a check that declares it uses one:
+    // which one a pass was made on is in no key, so the pass says.
+    if spec.gpu && !spec.host {
+        record.output.insert(
+            "gpu".into(),
+            json!({ "devices": crate::confine::gpus(Path::new(crate::confine::RENDER_NODES)) }),
+        );
+    }
     // And what it could read of the home folder of whoever runs provable: nothing but its
     // own folders, or everything because nothing here hid it.
     if let Some(reads) = prepared.confinement.reads() {
@@ -2388,6 +2396,7 @@ pub fn key_inputs(spec: &Spec, system: &str, consumes: BTreeMap<String, Consumed
         generates: spec.generates.clone(),
         host: spec.host,
         network: spec.network,
+        gpu: spec.gpu,
         selected: spec.selected.clone(),
         runner: RUNNER,
     }
@@ -3102,7 +3111,7 @@ pub fn prepare(
         std::slice::from_ref(&store),
         &[Path::new("/nix/store"), Path::new("/usr"), Path::new("/bin")],
     );
-    let confinement = Confinement::of(spec.host, &writable, spec.network, hidden.as_ref());
+    let confinement = Confinement::of(spec.host, &writable, spec.network, spec.gpu, hidden.as_ref());
     if let Some(config) = confinement.nix_config(environment.get(crate::confine::NIX_CONFIG).map(String::as_str)) {
         environment.insert(crate::confine::NIX_CONFIG.into(), config);
     }

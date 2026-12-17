@@ -24,6 +24,7 @@ let
     "generates"
     "host"
     "network"
+    "gpu"
     "exclusive"
     "borrows"
     "timeout"

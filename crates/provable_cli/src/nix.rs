@@ -67,6 +67,11 @@ pub struct Spec {
     /// Whether the check declares that it reaches a network. Without it, where provable
     /// confines a check, its network is cut but for the machine's own loopback.
     pub network: bool,
+    /// Whether the check declares that it uses the machine's graphics processor (`gpu`).
+    /// Without it, where provable confines a check on Linux, the check has no device of
+    /// the machine's to render with.
+    #[serde(default)]
+    pub gpu: bool,
     /// The machine-wide locks the check holds while its command runs, by name.
     #[serde(default)]
     pub exclusive: Vec<String>,
@@ -994,6 +999,7 @@ checks: builtins.attrValues (builtins.mapAttrs (name: check:
     generates = check.generates or null;
     host = check.host or false;
     network = check.network or false;
+    gpu = check.gpu or false;
     exclusive = if (check.exclusive or [ ]) == true then [ ] else check.exclusive or [ ];
     borrows = check.borrows or { };
     on = check.on or { };
