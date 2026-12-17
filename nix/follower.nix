@@ -397,7 +397,7 @@ pkgs.writeShellScriptBin "provable-follow-${name}" ''
       }
     done < <(
       git -C "$holding" show "$new:channel.json" | jq -r --arg system "$system" \
-        '.systems[$system].offers // {} | to_entries[] | select(.value.of == "build") | [.key, .value.path, .value.binary_cache] | @tsv'
+        '.systems[$system].offers // {} | to_entries[] | select(.value.of == "build") | [.key, .value.path, (.value.binary_cache // "")] | @tsv'
     )
 
     # Whether an earlier commit of the lock file named $1 for the input.

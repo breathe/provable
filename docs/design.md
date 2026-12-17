@@ -2300,6 +2300,18 @@ remote cache holds, by the cache's name; provable asks with that memory turned o
 cache that lost a path, or was emptied and made again under the same name, is not
 believed to hold it, and a push to it is not skipped.
 
+Where builds are fetched from is said by whoever fetches. A channel's record names what it
+offers by store path, and once named, for each build, the cache its gate had read it at.
+That address is one machine's own word for the cache: the spelling its credentials need,
+a host only its network reaches. Published, it put one setup's address in a public
+repository's refs, pointed a stranger who followed at a place they could not reach, and
+meant a cache could not move without every record already published naming a dead one. So
+the record names no cache, and a machine that follows says where it fetches from
+(`provable.follow.<name>.binaryCache`); a path is the same path whichever cache holds it,
+and its signature is what is trusted, not where it came from. A publisher that has an
+address meant for those who follow, a public one say, declares it
+(`provable.binaryCache.substituter`) and the record names that.
+
 What does not compress is not compressed. Nix compresses what it pushes, on one
 processor, and a build entry of a model's weights (ten gigabytes that shrink by almost
 nothing) spent most of an hour there, to be undone again at every fetch. A flake names

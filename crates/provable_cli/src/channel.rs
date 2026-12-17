@@ -60,8 +60,23 @@ pub struct Source {
     pub packages: BTreeMap<String, BTreeMap<String, String>>,
 }
 
-/// The record with a source. One without is written as it was before a channel could give
-/// one, so what reads channels and knows nothing of sources reads those unchanged.
+/// The record as it is written: a build's offer names a binary cache only when the flake
+/// declares one for those who follow, and the source is there when the target gives one.
+#[derive(Serialize, Deserialize)]
+struct ChannelV4 {
+    target: String,
+    commit: String,
+    systems: BTreeMap<String, System>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    source: Option<Source>,
+}
+
+impl Schema for ChannelV4 {
+    const SCHEMA: &'static str = "provable.channel.v4";
+}
+
+/// The record with a source, as it was written when every build's offer named the cache its
+/// gate read it at. One without a source was written as `ChannelV2`.
 #[derive(Serialize, Deserialize)]
 struct ChannelV3 {
     target: String,
@@ -117,30 +132,31 @@ impl Channel {
             systems,
             source,
         } = self.clone();
-        match source {
-            Some(source) => provable_records::encode(&ChannelV3 {
-                target,
-                commit,
-                systems,
-                source,
-            }),
-            None => provable_records::encode(&ChannelV2 {
-                target,
-                commit,
-                systems,
-            }),
-        }
+        provable_records::encode(&ChannelV4 {
+            target,
+            commit,
+            systems,
+            source,
+        })
         .map_err(|e| e.to_string())
     }
 
     /// The channel `bytes` record, in any version a channel was published as.
     pub fn decode(bytes: &[u8]) -> Result<Channel, String> {
-        let newest = provable_records::decode::<ChannelV3>(bytes).map(|record| Channel {
+        let newest = provable_records::decode::<ChannelV4>(bytes).map(|record| Channel {
             target: record.target,
             commit: record.commit,
             systems: record.systems,
-            source: Some(record.source),
+            source: record.source,
         });
+        let sourced = |_| {
+            provable_records::decode::<ChannelV3>(bytes).map(|record| Channel {
+                target: record.target,
+                commit: record.commit,
+                systems: record.systems,
+                source: Some(record.source),
+            })
+        };
         let earlier = |_| {
             provable_records::decode::<ChannelV2>(bytes).map(|record| Channel {
                 target: record.target,
@@ -152,7 +168,7 @@ impl Channel {
         let first = |_| provable_records::decode::<ChannelV1>(bytes).map(Channel::from);
         // What is said of a record no version reads is what the newest version found.
         newest
-            .or_else(|error| earlier(()).or_else(first).map_err(|_| error))
+            .or_else(|error| sourced(()).or_else(earlier).or_else(first).map_err(|_| error))
             .map_err(|e| e.to_string())
     }
 }
@@ -185,7 +201,11 @@ pub enum Offer {
         path: String,
         /// The derivation whose output it is.
         drv: String,
-        /// The binary cache the gate found it in, signed.
+        /// The binary cache it is fetched from, as the flake declares one for those who
+        /// follow (`provable.binaryCache.substituter`); empty, and absent from the record,
+        /// when it declares none: a machine that follows then says where it fetches from.
+        /// A record before `provable.channel.v4` always names one: where its gate read it.
+        #[serde(default, skip_serializing_if = "String::is_empty")]
         binary_cache: String,
     },
 }

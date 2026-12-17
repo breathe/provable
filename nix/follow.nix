@@ -471,7 +471,7 @@ in
                         "--commit"
                         follow.deploy.channel.commit
                         "--path"
-                        (offered follow.deploy).path
+                        (offered follow.binaryCache follow.deploy).path
                         "--command"
                         follow.deploy.command
                         "--log"
@@ -481,7 +481,7 @@ in
                         "--retry-interval"
                         (toString follow.deploy.retryInterval)
                       ]
-                      ++ (offered follow.deploy).from
+                      ++ (offered follow.binaryCache follow.deploy).from
                       ++ lib.optionals (follow.repository != null) [
                         "--repository"
                         follow.repository

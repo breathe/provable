@@ -825,7 +825,10 @@ pub fn gate(nix: &dyn Nix, options: &GateOptions) -> Result<GateReport, String> 
     // The keys a required build must be signed by, for what is said of their algorithms.
     let mut pinned_for_builds: Vec<String> = vec![];
     // Each declared entry the binary cache holds, with that cache: what the channel may offer.
-    let mut built: BTreeMap<(String, String), Result<(crate::nix::Entry, String), String>> = BTreeMap::new();
+    // Each build entry held: the entry, the cache this gate found it in, and the address
+    // the channel's record gives for it, which is none unless the flake declares one.
+    type Held = (crate::nix::Entry, String, String);
+    let mut built: BTreeMap<(String, String), Result<Held, String>> = BTreeMap::new();
     for (system, names) in &target.builds {
         let builds = builds_of(system)?;
         let cache = match options.cache.apply(builds.binary_cache.clone(), nix) {
@@ -952,13 +955,17 @@ pub fn gate(nix: &dyn Nix, options: &GateOptions) -> Result<GateReport, String> 
                         .map_err(|error| format!("the binary cache's copy does not verify: {error}")),
                 }
             };
-            // What a follower fetches it from: the cache as its readers reach it.
+            // What the record says a follower fetches it from: the address the flake
+            // declares for those who follow (`substituter`), and nothing otherwise. Where
+            // this gate read the cache is this machine's own word for it (its credentials'
+            // spelling, a host only it reaches), and is no part of what is published: a
+            // machine that follows says where it fetches from.
             let read_from = builds
                 .binary_cache
                 .as_ref()
                 .and_then(|declared| declared.substituter.clone())
-                .unwrap_or_else(|| cache.url.clone());
-            let offered = status.clone().map(|()| (entry.clone(), read_from));
+                .unwrap_or_default();
+            let offered = status.clone().map(|()| (entry.clone(), cache.url.clone(), read_from));
             built.insert((system.clone(), entry.name.clone()), offered);
             held.insert(entry.name.clone(), status);
         }
@@ -1046,7 +1053,7 @@ pub fn gate(nix: &dyn Nix, options: &GateOptions) -> Result<GateReport, String> 
                         )),
                         None => Err(format!("no build entry {build:?} is declared for {system} at {commit}")),
                         Some(Err(why)) => Err(format!("{build}, which it offers, is not held: {why}")),
-                        Some(Ok((entry, cache))) => match entry.outputs.get("out") {
+                        Some(Ok((entry, cache, read_from))) => match entry.outputs.get("out") {
                             None => Err(format!("{build}, which it offers, has no output named out")),
                             // The channel's flake names the path and fetches nothing. For this
                             // machine's system it must be here; another system's is fetched
@@ -1061,7 +1068,7 @@ pub fn gate(nix: &dyn Nix, options: &GateOptions) -> Result<GateReport, String> 
                                     build: build.clone(),
                                     path: path.clone(),
                                     drv: entry.drv.clone(),
-                                    binary_cache: cache.clone(),
+                                    binary_cache: read_from.clone(),
                                 };
                                 Ok((evidence, offer))
                             }

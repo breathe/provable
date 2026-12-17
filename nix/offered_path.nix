@@ -10,7 +10,10 @@
 # without having; something of the configuration's own) is said as it is, and the
 # configuration brings it.
 { lib }:
-system: deploy:
+# `binaryCache` is the cache this machine says it fetches a followed channel's builds from
+# (`provable.follow.<name>.binaryCache`); without one, the address the channel's record
+# gives, which a record names only when its flake declares one for those who follow.
+system: binaryCache: deploy:
 let
   text = builtins.unsafeDiscardStringContext deploy.path;
   offers = lib.attrValues ((deploy.channel.systems.${system} or { }).offers or { });
@@ -25,10 +28,15 @@ if built == null then
     from = [ ];
   }
 else
+  let
+    from = if binaryCache != null then binaryCache else built.binary_cache or null;
+  in
+  assert lib.assertMsg (from != null)
+    "provable: the deployment's path ${text} is a build the channel offers (${built.build}), and neither this machine's configuration (the follow's binaryCache) nor the channel's record says which binary cache to fetch it from";
   {
     path = text;
     from = [
       "--from"
-      built.binary_cache
+      from
     ];
   }
