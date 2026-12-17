@@ -194,6 +194,24 @@ The statement of when reuse is sound, and what it assumes, is in Lean
 
 Not built, or built in part. Each is a direction, not a promise of a date.
 
+- **One word for moving a lock.** Today there are two, for one act. A *take* moves a
+  repository's lock to a channel's new commit through that repository's checks and gate. A
+  *follow* moves a machine configuration's lock to it through no gate, and then builds the
+  configuration and switches the machine. The first step is the same, and a machine's
+  configuration is a repository like any other. The shape intended:
+  - *Take* is the only way a lock moves, a machine configuration's included: the move is a
+    commit that passes the configuration's own checks and gate, or is held and says why.
+  - *Deploy* is what a machine does with an admitted commit: switching to its own
+    configuration is one deployment, of that configuration's channel, and an application it
+    installs is another. Each has the command that switches and the one that verifies.
+  - So every consumer is taken, and some are then deployed, as the stages already say; and
+    what a machine declares is which repositories it takes for, and what it deploys.
+
+  What it costs: a machine picks up a new commit after its configuration's checks have
+  passed, not seconds after the channel moved; and a configuration whose own checks are
+  broken stops moving until someone mends it or deploys by hand. Not built, and not
+  decided in its details: which machine takes for a configuration several machines share,
+  and what its target requires of each.
 - **A board that stays current.** `show board` writes a page of the newest changes at the
   moment it is asked. One that is written again as records change, or that covers several
   repositories at once, is not built.
