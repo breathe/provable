@@ -793,8 +793,7 @@ sets to kept folders, so a miss builds only what changed instead of everything.
   environment is the shell's, so `~/.cargo/config.toml`, `~/.gitconfig`, `RUSTFLAGS`,
   `CARGO_HOME`, an inherited `PATH` and the rest never affect a check.
 - **What only one check may use at a time is named.** A check that needs the machine to
-  itself in some way (the screen, an installed application, a port, quiet for a
-  measurement) names a lock: `exclusive = [ "idle-measure" ]`. It holds the lock while its
+  itself in some way (the screen, an installed application, a port) names a lock: `exclusive = [ "idle-measure" ]`. It holds the lock while its
   command runs, across checkouts and projects, and a second check naming it waits, says
   who holds it and records the wait. Waiting is not the command's time, so it uses none of
   the timeout. The name is not in the key: it says how the check is run, not what it
@@ -829,42 +828,44 @@ Exit status of `provable check`: 0 when every check `Succeeded` or was `Reused`,
 otherwise, 2 when the checks could not be evaluated. `provable run` exits with the
 command's status.
 
-### A quiet machine (built)
+### The machine to one check (built)
 
 A measurement is spoilt by work beside it: a check that measures what a program costs at
 rest cannot run beside a build. An `exclusive` name keeps out only the checks that name it,
 so every heavy check in every repository would have to name it too. A check declared
-`quiet` instead runs while no other step of provable's runs its command on the machine:
+`exclusive = true` instead has the whole machine: it runs while no other step of
+provable's runs its command there. (It was first declared `quiet = true`, which is still
+read as the same. The name changed because what the check is given is the machine to
+itself, of which a quiet machine is one use.)
 
-- **A shared lock and a quiet one.** Every step whose command runs holds the machine's lock
-  shared, and so does a build step while Nix builds; a quiet check waits until none does
-  and holds it alone. A gate in front of it,
-  which a waiting quiet check holds, keeps steps that keep starting from holding it off for
-  ever. In its own run a quiet check runs with no other step beside it (the scheduler's
-  `alone`).
-- **One long holder does not stop the machine.** A waiting quiet check that held the gate
+- **A shared lock and an exclusive one.** Every step whose command runs holds the machine's
+  lock shared, and so does a build step while Nix builds; an exclusive check waits until
+  none does and holds it alone. A gate in front of it, which a waiting exclusive check
+  holds, keeps steps that keep starting from holding it off for ever. In its own run an
+  exclusive check runs with no other step beside it (the scheduler's `alone`).
+- **One long holder does not stop the machine.** A waiting exclusive check that held the gate
   for as long as it waited made every step that started after it wait too, for whatever
   it waited for. A build that held the machine through a download of several gigabytes,
   and a scheduled measurement that then waited for it, kept every step of every repository
   on a machine waiting for the download (time to explain, case 43). The gate is not what
-  gives way: a quiet check that waits is certain of its turn, and that it holds everything
-  else while it waits is what quiet means. (For a day a waiting quiet check stood aside
+  gives way: an exclusive check that waits is certain of its turn, and that it holds
+  everything else while it waits is what exclusive means. (For a day a waiting one stood aside
   every 30 seconds; it could then wait for ever, and a measurement that may never run is
   no measurement.) Two other things give way. A build fetches what it would download
   before it holds the machine at all: of the derivations Nix says it would build, those
   whose output is named by its content are realised first, holding nothing, since a fetch
-  uses the network and none of the machine (`output.fetched_first`). And a quiet check is
+  uses the network and none of the machine (`output.fetched_first`). And an exclusive check is
   run when someone asks for its answer (`on.named`), who then accepts that the machine
   stops for it; one on a schedule (`on.every`) stops the machine whenever the schedule
   says, beside whatever a person is doing, and is to be the exception.
-- **Observed as held.** A quiet check records that it held the machine alone, how long it
+- **Observed as held.** An exclusive check records that it held the machine alone, how long it
   waited and for which steps (`output.machine`), from a note each holder leaves while it
   holds the lock, so whether a measurement ran beside anything of provable's is evidence
   and not assumed.
 - **What it does not hold back.** Only provable's steps take the lock: another program, the
   system's own work, a build someone starts by hand still run. That is the world's, and
   where a measurement needs to know of it, the process observer or the measurement itself
-  is the evidence. Not built: a quiet check saying the machine's load before and after.
+  is the evidence. Not built: an exclusive check saying the machine's load before and after.
 - **Could not observe now.** A measurement may find the machine not as it needs it (a
   display asleep, a machine on battery) when no commit is at fault. Reporting that as a
   failure would be a false observation, and reporting it as a pass a false one the other
@@ -3371,7 +3372,7 @@ worth a kind:
 | `fix` | A named rule was broken and now holds; a named test states it | The test passes on the commit and fails on its parent: run on the parent, under the parent's key, as a recheck is run (red, then green) |
 | `feature` | New behaviour, stated by named tests | The tests exist on the commit and pass; they are new or newly passing since the parent |
 | `refactor` | Nothing observable changes | Every check that ran on both the parent and the commit ended the same, and no test was removed |
-| `performance` | A named measure moves, by about how much | A measuring check (usually `quiet`) on the parent and the commit, its value moved as said, beyond its own spread over earlier runs |
+| `performance` | A named measure moves, by about how much | A measuring check (usually `exclusive = true`) on the parent and the commit, its value moved as said, beyond its own spread over earlier runs |
 | `dependency` | An input moved; nothing else in the tree did | The lock changed and no other file did; the checks it reaches are the ones the keys say |
 | `declaration` | What is declared to provable changed (a check, an attribute, a target) | The evaluation's steps differ from the parent's as said |
 
@@ -3495,7 +3496,7 @@ first check that ended differently.
    it holds a commit to: `uncontradicted` refuses only what an observation contradicts,
    so an unobserved claim (a test seen on another machine, a measure not yet read) does
    not hold a commit back.
-5. `performance` claims, read from quiet measuring checks over their spread; releases as
+5. `performance` claims, read from exclusive measuring checks over their spread; releases as
    points made by hand, with notes generated from claims. Built: a check sends each number
    it reads as a `measure` event, and a `performance` claim, or a `fix` proven by a measure
    rather than a test, is judged by the readings on the parent's inputs against those on

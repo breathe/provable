@@ -79,11 +79,12 @@ pub struct Spec {
     /// run. Not part of its key: it says when the check runs, not what it reads.
     #[serde(default)]
     pub on: On,
-    /// Whether the check runs on a quiet machine: no other step of provable's, of any run or
-    /// repository on this machine, runs its command while this one's does (`quiet`). Not
-    /// part of its key: it says what runs beside it, not what it reads.
+    /// Whether the check has the machine to itself: no other step of provable's, of any run
+    /// or repository on this machine, runs its command while this one's does
+    /// (`exclusive = true`; `quiet = true` is its older name). Not part of its key: it says
+    /// what runs beside it, not what it reads.
     #[serde(default)]
-    pub quiet: bool,
+    pub alone: bool,
     /// Whether a host check's command is started by the machine's service manager, apart
     /// from provable's processes (`detached`, launchd on macOS): what a process below
     /// provable is not shown of the machine, it is shown. Not part of its key.
@@ -993,10 +994,10 @@ checks: builtins.attrValues (builtins.mapAttrs (name: check:
     generates = check.generates or null;
     host = check.host or false;
     network = check.network or false;
-    exclusive = check.exclusive or [ ];
+    exclusive = if (check.exclusive or [ ]) == true then [ ] else check.exclusive or [ ];
     borrows = check.borrows or { };
     on = check.on or { };
-    quiet = check.quiet or false;
+    alone = (check.exclusive or [ ]) == true || (check.quiet or false);
     detached = check.detached or false;
     silent = check.silent or false;
     not_now = check.notNow or null;

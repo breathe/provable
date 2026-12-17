@@ -249,7 +249,7 @@ pub fn write_lock(
 }
 
 /// `machine` is the cache folder whose machine lock a build holds shared while Nix builds,
-/// so that a quiet check elsewhere does not run beside it; none where no cache folder is
+/// so that an exclusive check elsewhere does not run beside it; none where no cache folder is
 /// given.
 fn one(
     nix: &dyn Nix,
@@ -411,7 +411,7 @@ fn one(
         logs: vec![log_path.display().to_string()],
     };
     // What the build would download is fetched before the machine is held: a fetch uses the
-    // network and none of the machine, and a quiet check must not wait for one. A fetch
+    // network and none of the machine, and an exclusive check must not wait for one. A fetch
     // that fails here is left to the build, which says why.
     let fetching = Instant::now();
     match nix.fetch_first(&installables) {
@@ -426,8 +426,8 @@ fn one(
             record.output.insert("fetched_first".into(), json!({ "not": why }));
         }
     }
-    // The machine, held shared while Nix builds: a quiet check waits for the build, and a
-    // build waits for a quiet check.
+    // The machine, held shared while Nix builds: an exclusive check waits for the build, and a
+    // build waits for an exclusive check.
     let held = machine.map(|root| {
         let holder = format!("run {run}, build {name}");
         crate::roots::machine(root, false, &holder, None)
@@ -436,7 +436,7 @@ fn one(
         Some(Ok(machine)) if machine.waited.is_some() => {
             record.output.insert(
                 "machine".into(),
-                json!({ "quiet": false, "waited_seconds": machine.waited, "waited_for": machine.waited_for }),
+                json!({ "exclusive": false, "waited_seconds": machine.waited, "waited_for": machine.waited_for }),
             );
         }
         Some(Err(crate::roots::ExclusiveError::Io(_, error))) => {

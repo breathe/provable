@@ -953,9 +953,9 @@ fn check_begun(
                             name: spec.name.clone(),
                             follows: vec![],
                             holds: holds(&spec),
-                            // A quiet check runs with no other step of this run beside it;
-                            // the machine's lock keeps every other run's steps out.
-                            alone: spec.quiet,
+                            // An exclusive check runs with no other step of this run beside
+                            // it; the machine's lock keeps every other run's steps out.
+                            alone: spec.alone,
                         },
                         family: family.name.clone(),
                         spec,
@@ -1691,15 +1691,16 @@ fn one(
     if let Some(reads) = prepared.confinement.reads() {
         record.output.insert("reads".into(), json!(reads));
     }
-    // The machine, held shared by every step whose command runs, and alone by a quiet one,
-    // from here to the end of the step: a quiet check's command runs with no other step's of
-    // provable's on this machine. What it waited for is said, and a quiet one says so.
+    // The machine, held shared by every step whose command runs, and alone by an exclusive
+    // one, from here to the end of the step: an exclusive check's command runs with no other
+    // step's of provable's on this machine. What it waited for is said, and an exclusive one
+    // says so.
     let holder = format!("run {run}, check {}, in {}", spec.name, flake.display());
     let asked = Instant::now();
-    match roots::machine(&cache.root, spec.quiet, &holder, Some(interrupted)) {
+    match roots::machine(&cache.root, spec.alone, &holder, Some(interrupted)) {
         Ok(machine) => {
-            if machine.quiet || machine.waited.is_some() {
-                // A phase where it counts: a quiet check's, or one that waited for one.
+            if machine.exclusive || machine.waited.is_some() {
+                // A phase where it counts: an exclusive check's, or one that waited for one.
                 phases.0.push(Phase {
                     phase: "machine",
                     seconds: asked.elapsed().as_secs_f64(),
@@ -1707,7 +1708,7 @@ fn one(
                 record.output.insert(
                     "machine".into(),
                     json!({
-                        "quiet": machine.quiet,
+                        "exclusive": machine.exclusive,
                         "waited_seconds": machine.waited,
                         "waited_for": machine.waited_for,
                     }),
@@ -1723,26 +1724,31 @@ fn one(
             return finish(
                 record,
                 State::NotStarted,
-                cause("interrupted", summary, json!({ "machine": spec.quiet }), vec![]),
+                cause("interrupted", summary, json!({ "machine": spec.alone }), vec![]),
             );
         }
-        // Where the cache folder cannot hold the lock, a step that need not be quiet runs as
-        // it would and says the machine was not held; a quiet one cannot be, and fails.
-        Err(roots::ExclusiveError::Io(_, error)) if !spec.quiet => {
+        // Where the cache folder cannot hold the lock, a step that need not be alone runs as
+        // it would and says the machine was not held; an exclusive one cannot, and fails.
+        Err(roots::ExclusiveError::Io(_, error)) if !spec.alone => {
             record
                 .output
                 .insert("machine".into(), json!({ "unheld": error.to_string() }));
         }
         Err(roots::ExclusiveError::Name(_) | roots::ExclusiveError::Io(..)) => {
             let summary = format!(
-                "{}: the machine's lock under {} could not be taken, so it cannot run on a quiet machine",
+                "{}: the machine's lock under {} could not be taken, so it cannot have the machine to itself",
                 spec.name,
                 cache.root.display()
             );
             return finish(
                 record,
                 State::Failed,
-                cause("machine_lock_failed", summary, json!({ "quiet": spec.quiet }), vec![]),
+                cause(
+                    "machine_lock_failed",
+                    summary,
+                    json!({ "exclusive": spec.alone }),
+                    vec![],
+                ),
             );
         }
     }
@@ -2568,7 +2574,7 @@ pub struct Prepared {
     pub hidden_home: Option<(PathBuf, Vec<PathBuf>)>,
     /// The machine-wide locks held until this is dropped, taken once it is prepared.
     pub exclusive: Vec<roots::Exclusive>,
-    /// The machine, held shared, or alone for a quiet check, until this is dropped.
+    /// The machine, held shared, or alone for an exclusive check, until this is dropped.
     pub machine: Option<roots::Machine>,
 }
 

@@ -67,6 +67,11 @@ rec {
     # its standard error from its standard output.
     assert lib.assertMsg (!(attrs.silent or false) || !(attrs.detached or false))
       "provable.lib.check: a `detached` check cannot be `silent`: its output is written by the machine's service manager";
+    # `exclusive` is the whole machine or the locks it names. `quiet` is the older name for
+    # the whole machine, still read.
+    assert lib.assertMsg (
+      !(attrs ? exclusive) || attrs.exclusive == true || builtins.isList attrs.exclusive
+    ) "provable.lib.check: `exclusive` is true, for the whole machine, or a list of lock names";
     assert lib.assertMsg (
       !(attrs ? on)
       || (

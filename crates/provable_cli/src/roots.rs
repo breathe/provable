@@ -484,17 +484,17 @@ pub fn run_lock(cache: &Path, flake: &Path, run: &str) -> io::Result<(fs::File, 
     Ok((lock, waited))
 }
 
-/// The machine held while a step's command runs: shared by every step, so that a quiet one
-/// can hold it alone (`quiet`). Held until dropped; its note goes with it.
+/// The machine held while a step's command runs: shared by every step, so that an exclusive one
+/// can hold it alone (`exclusive = true`). Held until dropped; its note goes with it.
 #[derive(Debug)]
 pub struct Machine {
-    pub quiet: bool,
+    pub exclusive: bool,
     /// How long the step waited for it, when it did.
     pub waited: Option<f64>,
     /// The steps it waited for, as each wrote itself: its run, check and checkout.
     pub waited_for: Vec<String>,
     _lock: fs::File,
-    /// A quiet step holds the gate too, so that no step starts while it waits or runs.
+    /// An exclusive step holds the gate too, so that no step starts while it waits or runs.
     _gate: Option<fs::File>,
     note: PathBuf,
 }
@@ -529,23 +529,23 @@ pub fn notes_in(folder: &Path) -> Vec<String> {
     notes
 }
 
-/// Hold the machine (`<cache>/machine/machine`) for a step: shared, or alone when `quiet`.
+/// Hold the machine (`<cache>/machine/machine`) for a step: shared, or alone when `exclusive`.
 ///
-/// A step that holds it shared runs beside any other; a quiet one waits until none holds it,
+/// A step that holds it shared runs beside any other; an exclusive one waits until none holds it,
 /// and then none starts until it ends. The gate (`<cache>/machine/gate`) comes first: a
-/// shared step passes through it, and a quiet one holds it while it waits, so that steps
-/// starting one after another cannot keep a quiet one waiting for ever. Each holder writes a
-/// note of itself (`<cache>/machine/held/`), removed when it lets go, so that a quiet step
+/// shared step passes through it, and an exclusive one holds it while it waits, so that steps
+/// starting one after another cannot keep an exclusive one waiting for ever. Each holder writes a
+/// note of itself (`<cache>/machine/held/`), removed when it lets go, so that an exclusive step
 /// can say what it waited for. Only provable's steps take it: what else runs on the machine, it does not
 /// hold back.
 ///
-/// So a quiet step that waits is certain of its turn, and for as long as it waits nothing
-/// else starts: that is what quiet means, and what it costs. A quiet check is for when
+/// So an exclusive step that waits is certain of its turn, and for as long as it waits nothing
+/// else starts: that is what exclusive means, and what it costs. An exclusive check is for when
 /// someone asks for its answer (`on.named`), not for a schedule that runs it beside
 /// whatever the machine is doing.
 pub fn machine(
     cache: &Path,
-    quiet: bool,
+    exclusive: bool,
     holder: &str,
     interrupted: Option<&std::sync::atomic::AtomicBool>,
 ) -> Result<Machine, ExclusiveError> {
@@ -570,24 +570,24 @@ pub fn machine(
     let mut wait = |what: &str| -> Result<(), ExclusiveError> {
         if waited_for.is_none() {
             let holders = notes_in(&notes);
-            // Held at the gate, a step waits for the quiet check that holds it, which waits
-            // in turn for the steps that hold the machine: both are said, the quiet one first.
-            let quiet = match what {
-                "a quiet check" => notes_in(&waiting),
+            // Held at the gate, a step waits for the exclusive check that holds it, which waits
+            // in turn for the steps that hold the machine: both are said, the exclusive one first.
+            let exclusive = match what {
+                "an exclusive check" => notes_in(&waiting),
                 _ => vec![],
             };
-            match quiet.is_empty() {
+            match exclusive.is_empty() {
                 true => eprintln!("provable: waiting for {what}, held by {}", holders.join("; ")),
                 false => eprintln!(
-                    "provable: waiting for a quiet check ({}), which waits for {}",
-                    quiet.join("; "),
+                    "provable: waiting for an exclusive check ({}), which waits for {}",
+                    exclusive.join("; "),
                     match holders.is_empty() {
                         true => "nothing now".to_owned(),
                         false => holders.join("; "),
                     }
                 ),
             }
-            waited_for = Some(quiet.into_iter().chain(holders).collect());
+            waited_for = Some(exclusive.into_iter().chain(holders).collect());
         }
         if interrupted.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::SeqCst)) {
             return Err(ExclusiveError::Interrupted("machine".into()));
@@ -595,17 +595,17 @@ pub fn machine(
         std::thread::sleep(std::time::Duration::from_millis(50));
         Ok(())
     };
-    // Through the gate: held, by a quiet step, for as long as it waits and runs.
+    // Through the gate: held, by an exclusive step, for as long as it waits and runs.
     loop {
         match gate.try_lock() {
             Ok(()) => break,
             Err(fs::TryLockError::Error(error)) => return Err(io(error)),
-            Err(fs::TryLockError::WouldBlock) => wait("a quiet check")?,
+            Err(fs::TryLockError::WouldBlock) => wait("an exclusive check")?,
         }
     }
-    // A quiet step that holds the gate says so while it waits for the machine, so that a
+    // An exclusive step that holds the gate says so while it waits for the machine, so that a
     // step held at the gate can name it; the note goes when it holds the machine or gives up.
-    let waiting_note = quiet
+    let waiting_note = exclusive
         .then(|| {
             let _ = fs::create_dir_all(&waiting);
             let note = Note(waiting.join(format!(
@@ -617,15 +617,23 @@ pub fn machine(
         })
         .flatten();
     loop {
-        let taken = if quiet { lock.try_lock() } else { lock.try_lock_shared() };
+        let taken = if exclusive {
+            lock.try_lock()
+        } else {
+            lock.try_lock_shared()
+        };
         match taken {
             Ok(()) => break,
             Err(fs::TryLockError::Error(error)) => return Err(io(error)),
-            Err(fs::TryLockError::WouldBlock) => wait(if quiet { "a quiet machine" } else { "a quiet check" })?,
+            Err(fs::TryLockError::WouldBlock) => wait(if exclusive {
+                "the machine alone"
+            } else {
+                "an exclusive check"
+            })?,
         }
     }
     drop(waiting_note);
-    let gate = if quiet {
+    let gate = if exclusive {
         Some(gate)
     } else {
         let _ = gate.unlock();
@@ -638,7 +646,7 @@ pub fn machine(
     ));
     fs::write(&note, format!("{holder}\n")).map_err(io)?;
     Ok(Machine {
-        quiet,
+        exclusive,
         waited: waited_for.is_some().then(|| started.elapsed().as_secs_f64()),
         waited_for: waited_for.unwrap_or_default(),
         _lock: lock,

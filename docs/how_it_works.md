@@ -158,6 +158,3 @@ Not built, or built in part. Each is a direction, not a promise of a date.
 - **A channel that restarts.** A follower refuses a channel that does not come after the
   one it followed. Starting a channel again is done by removing the follower's state; a
   recorded, signed step is not built.
-- **A quiet check, by another name.** A check declared `quiet` has the machine to itself
-  while it runs, and stops every step that starts while it waits. That is exclusive use of
-  the machine, and the name is to say so.

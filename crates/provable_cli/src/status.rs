@@ -10,7 +10,7 @@
 //!   when it last passed and when it is next due;
 //! - each input's newest take, and what it brought;
 //! - the runs going on now;
-//! - who holds the machine (`quiet`), and which quiet check waits for it;
+//! - who holds the machine (`exclusive = true`), and which exclusive check waits for it;
 //! - one level for each repository and one for all: `ok`, `attention` or `failing`.
 
 use serde::Serialize;
@@ -122,7 +122,7 @@ impl Noise {
 #[derive(Debug, Clone, Serialize)]
 pub struct Machine {
     pub held: Vec<String>,
-    /// Quiet checks waiting for the steps that hold it.
+    /// Exclusive checks waiting for the steps that hold it.
     pub waiting: Vec<String>,
     /// The channels this machine follows, and what each runs.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -484,12 +484,12 @@ pub fn status_of(
     if let Some(error) = machine.collection.as_ref().and_then(|c| c.error.as_ref()) {
         reasons.push(format!("machine: the newest garbage collection failed: {error}"));
     }
-    // A quiet check that waits holds every step that starts after it, on the whole machine,
+    // An exclusive check that waits holds every step that starts after it, on the whole machine,
     // for as long as what it waits for runs: the one state in which nothing of provable's
     // starts, and it looks like nothing at all. It wants a look while it lasts.
     for waiting in &machine.waiting {
         reasons.push(format!(
-            "machine: a quiet check waits for the machine, and every step that starts now waits behind it: {waiting}; it waits for {}",
+            "machine: an exclusive check waits for the machine, and every step that starts now waits behind it: {waiting}; it waits for {}",
             match machine.held.is_empty() {
                 true => "nothing that says so".to_owned(),
                 false => machine.held.join("; "),
@@ -1328,11 +1328,11 @@ pub fn said(status: &Status) -> Vec<String> {
             ));
         }
     }
-    // A quiet check that waits stops every step that starts after it, for as long as what
+    // An exclusive check that waits stops every step that starts after it, for as long as what
     // holds the machine holds it: said first, and with what it stops.
     for waiting in &status.machine.waiting {
         lines.push(format!(
-            "attention: a quiet check waits for the machine, and every step that starts now waits behind it: {waiting}"
+            "attention: an exclusive check waits for the machine, and every step that starts now waits behind it: {waiting}"
         ));
     }
     for held in &status.machine.held {

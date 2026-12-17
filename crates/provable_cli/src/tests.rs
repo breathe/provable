@@ -570,7 +570,7 @@ fn spec(name: &str, program: &str, inputs: &Path) -> Spec {
         exclusive: vec![],
         borrows: Default::default(),
         on: Default::default(),
-        quiet: false,
+        alone: false,
         detached: false,
         silent: false,
         not_now: None,
@@ -779,7 +779,7 @@ fn a_check_outside_the_store_fails_unkeyed_and_an_unknown_name_is_refused() {
                 exclusive: vec![],
                 borrows: Default::default(),
                 on: Default::default(),
-                quiet: false,
+                alone: false,
                 detached: false,
                 silent: false,
                 not_now: None,
@@ -809,7 +809,7 @@ fn a_check_outside_the_store_fails_unkeyed_and_an_unknown_name_is_refused() {
                 exclusive: vec![],
                 borrows: Default::default(),
                 on: Default::default(),
-                quiet: false,
+                alone: false,
                 detached: false,
                 silent: false,
                 not_now: None,
@@ -915,6 +915,50 @@ fn real_nix_evaluates_runs_and_reuses_a_flake_check() {
 
     let second = check(&NixCli, &options).unwrap();
     assert_eq!(states(&second), [("answer".into(), State::Reused)]);
+}
+
+/// `exclusive` says what a check has to itself: `true` the whole machine, a list the
+/// machine-wide locks it names. `quiet = true`, the older name for the whole machine, is
+/// read as the same. Through the real `nix` command.
+#[test]
+fn real_nix_an_exclusive_check_has_the_machine_or_the_locks_it_names() {
+    let flake = tempfile::tempdir().unwrap();
+    fs::create_dir(flake.path().join("src")).unwrap();
+    fs::write(flake.path().join("src/value.txt"), "42\n").unwrap();
+    let system = NixCli.system().unwrap();
+    fs::write(
+        flake.path().join("flake.nix"),
+        format!(
+            r#"{{
+  outputs = {{ self }}: {{
+    provable.checks.{system:?} = {{
+      machine = {{ command = [ "true" ]; inputs = ./src; exclusive = true; }};
+      older = {{ command = [ "true" ]; inputs = ./src; quiet = true; }};
+      screen = {{ command = [ "true" ]; inputs = ./src; exclusive = [ "screen" ]; }};
+      plain = {{ command = [ "true" ]; inputs = ./src; }};
+    }};
+  }};
+}}
+"#
+        ),
+    )
+    .unwrap();
+    let mut read: Vec<(String, bool, Vec<String>)> = NixCli
+        .checks(flake.path(), &system)
+        .unwrap()
+        .into_iter()
+        .map(|spec| (spec.name, spec.alone, spec.exclusive))
+        .collect();
+    read.sort();
+    assert_eq!(
+        read,
+        [
+            ("machine".into(), true, vec![]),
+            ("older".into(), true, vec![]),
+            ("plain".into(), false, vec![]),
+            ("screen".into(), false, vec!["screen".to_owned()]),
+        ]
+    );
 }
 
 /// A flake that says so has every run of its checks start a recheck behind itself, with
@@ -1114,7 +1158,7 @@ fn a_check_runs_in_its_shell_and_a_shell_hook_is_refused() {
         exclusive: vec![],
         borrows: Default::default(),
         on: Default::default(),
-        quiet: false,
+        alone: false,
         detached: false,
         silent: false,
         not_now: None,
@@ -1267,7 +1311,7 @@ fn shell_env_exports_the_shell_and_run_reproduces_a_check() {
             exclusive: vec![],
             borrows: Default::default(),
             on: Default::default(),
-            quiet: false,
+            alone: false,
             detached: false,
             silent: false,
             not_now: None,
@@ -10080,7 +10124,7 @@ fn a_channel_gives_the_admitted_commits_own_outputs() {
 /// When that one lets go, the quiet step has the machine alone, and the step that came
 /// after it has it only once the quiet one is done.
 #[test]
-fn a_quiet_step_that_waits_is_certain_of_its_turn() {
+fn an_exclusive_step_that_waits_is_certain_of_its_turn() {
     use crate::roots::machine;
     use std::sync::mpsc;
     use std::time::{Duration, Instant};
@@ -21010,7 +21054,7 @@ fn a_check_that_could_not_observe_now_is_due_again_and_failed_nothing() {
 /// any run that shares the cache folder: it waits for the steps running and says which, and
 /// a step that starts while it runs waits for it. Nothing of the two overlaps.
 #[test]
-fn a_quiet_check_runs_alone_on_the_machine_and_says_what_it_waited_for() {
+fn an_exclusive_check_runs_alone_on_the_machine_and_says_what_it_waited_for() {
     let store = tempfile::tempdir().unwrap();
     let cache = tempfile::tempdir().unwrap();
     let src = store.path().join("src");
@@ -21020,7 +21064,7 @@ fn a_quiet_check_runs_alone_on_the_machine_and_says_what_it_waited_for() {
     let quiet = FakeNix::new(
         store.path(),
         vec![Spec {
-            quiet: true,
+            alone: true,
             always: true,
             ..spec("measure", &sleeps, &src)
         }],
@@ -21064,7 +21108,7 @@ fn a_quiet_check_runs_alone_on_the_machine_and_says_what_it_waited_for() {
     let ((h0, h1), (m0, m1)) = (window(&heavy), window(&measured));
     assert!(h1 <= m0 || m1 <= h0, "heavy {h0}..{h1}, measure {m0}..{m1}");
     let machine = &measured.outcomes[0].record.output["machine"];
-    assert_eq!(machine["quiet"], true, "{machine}");
+    assert_eq!(machine["exclusive"], true, "{machine}");
     assert!(machine["waited_seconds"].as_f64().unwrap() > 0.3, "{machine}");
     assert!(
         machine["waited_for"][0].as_str().unwrap().contains("check heavy"),
@@ -21082,7 +21126,7 @@ fn a_quiet_check_runs_alone_on_the_machine_and_says_what_it_waited_for() {
     let ((h0, h1), (m0, m1)) = (window(&heavy), window(&measured));
     assert!(h1 <= m0 || m1 <= h0, "heavy {h0}..{h1}, measure {m0}..{m1}");
     let machine = &heavy.outcomes[0].record.output["machine"];
-    assert_eq!(machine["quiet"], false, "{machine}");
+    assert_eq!(machine["exclusive"], false, "{machine}");
     assert!(machine["waited_seconds"].as_f64().unwrap() > 0.3, "{machine}");
 
     // A heavy step runs; a quiet one waits for it, holding the gate; a second heavy one,
@@ -21985,7 +22029,7 @@ fn status_says_where_each_repository_stands_from_its_records() {
     let stops = seen
         .reasons
         .iter()
-        .find(|reason| reason.contains("a quiet check waits for the machine"))
+        .find(|reason| reason.contains("an exclusive check waits for the machine"))
         .unwrap_or_else(|| panic!("{:#?}", seen.reasons));
     assert!(
         stops.contains("every step that starts now waits behind it: run r2 check idle in /b")
@@ -21995,7 +22039,7 @@ fn status_says_where_each_repository_stands_from_its_records() {
     let lines = crate::status::said(&seen);
     let at = lines
         .iter()
-        .position(|line| line.starts_with("attention: a quiet check waits for the machine"))
+        .position(|line| line.starts_with("attention: an exclusive check waits for the machine"))
         .unwrap_or_else(|| panic!("{lines:#?}"));
     assert_eq!(lines[at + 1], "  it waits for: run r1 check compile in /a");
 
