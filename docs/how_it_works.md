@@ -32,6 +32,40 @@ what proves a change and what admits and publishes it, and the configuration of 
 machine that follows says what that machine takes and deploys. provable itself holds none
 of it.
 
+### How repositories chain
+
+The stages do not end at one repository. What one publishes, another takes, and what that
+one publishes, a machine follows.
+
+```mermaid
+flowchart LR
+  X["Repository X<br/>its flake: checks, a target, a channel key"]
+  CX(("X's channel"))
+  Y["Repository Y<br/>an input names X's channel"]
+  CY(("Y's channel"))
+  C["A machine's configuration<br/>declares what it takes and follows,<br/>and pins the keys"]
+  M["The machine"]
+  X -- "admitted: the channel moves, signed" --> CX
+  CX -- "take: Y's lock moves,<br/>through Y's own checks and gate" --> Y
+  Y -- "admitted: Y's channel moves,<br/>and Y says how the take ended" --> CY
+  CX -- "follow" --> C
+  CY -- "follow" --> C
+  C -- "switch, then verify" --> M
+```
+
+- **A publisher never names who follows it.** X declares what it proves and publishes. Who
+  takes or follows X, and which keys they require X's channel to be signed by, is declared
+  by the machine that does it. So a publisher cannot widen whom it is trusted by, and need
+  not know its followers.
+- **There are two ways to consume a channel.** A *take* moves another repository's lock to
+  the new commit and puts that through that repository's own gate: it ends in a commit
+  there, or in a refusal that names the checks that failed. A *follow* moves a machine
+  configuration's lock and switches the machine. One follower on each machine makes every
+  such move.
+- **They chain.** X is admitted; Y takes X through Y's gate; Y's channel moves; a machine
+  follows Y and switches. Each arrow is the five stages again, for the repository it
+  arrives in, and each is held where it fails without disturbing what came before it.
+
 A pass is not signed where it is made: it is a file in the state folder of the machine
 that ran the check, and that machine's gate reads it as its own. It is signed when it
 leaves the machine: a gate whose target names a key for passes (`passAuthority`) copies
