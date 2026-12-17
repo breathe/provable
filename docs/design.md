@@ -2289,6 +2289,12 @@ such entries (`provable.binaryCache.uncompressed`) and they are pushed as they a
 said by the flake and not found out: whether something compresses is known to whoever
 declares it, and trying is the cost.
 
+A large file goes to an object store in parts. Such a store refuses a file over 5 GiB sent
+as one request, and Nix sends each file as one unless told otherwise, so a model's weights
+could never be pushed. `build` pushes to an `s3://` address with Nix's setting for it
+(`multipart-upload`, in parts of 64 MiB), which Nix applies to files over 100 MiB. And what
+Nix says of a push that failed is written to the step's log, not only to its record.
+
 Otherwise provable builds what is missing, pushes it with `nix copy`, which skips what the
 cache holds, and reads it back once: one batched query that every path of the closure is
 there with a signature that verifies against the cache's public key, named in the

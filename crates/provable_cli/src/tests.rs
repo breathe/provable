@@ -99,6 +99,8 @@ struct FakeNix {
     pushed: Shared<Vec<String>>,
     /// The URL each push was to, in order.
     pushed_to: Shared<Vec<String>>,
+    /// What a push fails saying, when it is to fail.
+    push_fails: Shared<Option<String>>,
     /// Each time the cache was reached, and as which authority.
     accessed: Shared<Vec<(&'static str, Option<String>)>>,
     /// Every link made a root, and each path deleted, in order.
@@ -154,6 +156,7 @@ impl FakeNix {
             built: Default::default(),
             pushed: Default::default(),
             pushed_to: Default::default(),
+            push_fails: Default::default(),
             accessed: Default::default(),
             links: Default::default(),
             deleted: Default::default(),
@@ -382,6 +385,9 @@ impl Nix for FakeNix {
             .push(("push", with.map(|a| a.authority.clone())));
         if !key.exists() {
             return Err(format!("{}: no such file", key.display()));
+        }
+        if let Some(said) = self.push_fails.borrow().clone() {
+            return Err(said);
         }
         self.pushed.borrow_mut().extend(paths.iter().cloned());
         self.cached.borrow_mut().extend(paths.iter().cloned());
@@ -2442,6 +2448,56 @@ fn an_entry_that_does_not_compress_is_pushed_as_it_is() {
     assert_eq!(
         uncompressed("file:///cache?compression=zstd"),
         "file:///cache?compression=zstd"
+    );
+}
+
+/// An object store refuses a file over 5 GiB sent as one request, so what is pushed to one
+/// is pushed in parts; and what Nix says of a push that fails is in the step's log, where a
+/// step's failure is read.
+#[test]
+fn a_push_to_an_object_store_is_in_parts_and_a_failed_one_is_in_the_log() {
+    use crate::build::{BuildOptions, build};
+    use crate::nix::in_parts;
+    let state = tempfile::tempdir().unwrap();
+    let key = state.path().join("signing.key");
+    fs::write(&key, "test-1:secret").unwrap();
+    let nix = FakeNix::new(Path::new("/nix/store"), vec![]);
+    let mut declared = builds(Some("c0ffee"), vec![entry("weights", false)]);
+    let cache = declared.binary_cache.as_mut().unwrap();
+    cache.url = Some("s3://bucket?region=here".into());
+    cache.uncompressed = vec!["weights".into()];
+    *nix.builds.borrow_mut() = Some(declared);
+    *nix.push_fails.borrow_mut() = Some("EntityTooLarge: the upload exceeds the maximum".into());
+    let cache = signing(&key);
+    let built = build(
+        &nix,
+        &BuildOptions {
+            flake: PathBuf::from("."),
+            state: state.path().into(),
+            only: vec![],
+            cache,
+            roots: None,
+        },
+    )
+    .unwrap();
+    assert_eq!(states(&built.report), [("weights".into(), State::Failed)]);
+    assert_eq!(
+        *nix.pushed_to.borrow(),
+        ["s3://bucket?region=here&compression=none&multipart-upload=true&multipart-chunk-size=67108864"]
+    );
+    let log = fs::read_to_string(crate::events::log(&built.report.run_dir, "weights")).unwrap();
+    assert!(log.contains("push to s3://bucket?region=here: EntityTooLarge"), "{log}");
+
+    // A store that is a folder has no such setting, and an address that already says how
+    // it sends large files is left to say it.
+    assert_eq!(in_parts("file:///cache"), "file:///cache");
+    assert_eq!(
+        in_parts("s3://bucket"),
+        "s3://bucket?multipart-upload=true&multipart-chunk-size=67108864"
+    );
+    assert_eq!(
+        in_parts("s3://bucket?multipart-upload=false"),
+        "s3://bucket?multipart-upload=false"
     );
 }
 

@@ -497,7 +497,16 @@ fn one(
         true => crate::nix::uncompressed(&cache.url),
         false => cache.url.clone(),
     };
+    let to = crate::nix::in_parts(&to);
     let pushed = nix.push(&to, key, &outputs, writes);
+    if let Err(error) = &pushed {
+        // What Nix said of a push that failed is the step's log too: the log is where a
+        // step's failure is read, and a push says nothing there otherwise.
+        use std::io::Write as _;
+        if let Ok(mut log) = fs::OpenOptions::new().create(true).append(true).open(&log_path) {
+            let _ = writeln!(log, "push to {}: {error}", cache.url);
+        }
+    }
     part(
         "pushed",
         json!({

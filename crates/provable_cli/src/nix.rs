@@ -182,6 +182,28 @@ pub fn uncompressed(url: &str) -> String {
     format!("{url}{separator}compression=none")
 }
 
+/// The size of one part of a file pushed in parts: 64 MiB. An object store takes a file in
+/// at most ten thousand parts, so Nix's own 5 MiB ends at 48 GiB and makes two thousand
+/// requests of a file of ten.
+const PART_BYTES: u64 = 64 * 1024 * 1024;
+
+/// `url`, a binary cache's, as one a large file is pushed to in parts. An object store
+/// refuses a file over 5 GiB sent as one request, and Nix sends each file as one unless
+/// its store is told otherwise (`multipart-upload`, which it applies to files over
+/// 100 MiB). Only an `s3://` address has the setting; one that already says is left as it
+/// is.
+pub fn in_parts(url: &str) -> String {
+    if !url.starts_with("s3://") || url.contains("multipart-upload=") {
+        return url.to_owned();
+    }
+    let separator = if url.contains('?') { '&' } else { '?' };
+    let size = match url.contains("multipart-chunk-size=") {
+        true => String::new(),
+        false => format!("&multipart-chunk-size={PART_BYTES}"),
+    };
+    format!("{url}{separator}multipart-upload=true{size}")
+}
+
 /// What a flake declares of its binary cache: `provable.binaryCache`. Either part may be
 /// left to the run: a project may declare only who signs, and each machine name its cache.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
