@@ -1512,9 +1512,14 @@ that follows names the channel as an input in its own flake and lock. The set of
 follows what, among repositories one can list, is read from their locks; a command that
 gathers it is not built. What is said on a taken ref is read only when one of the keys the
 reader gives signed it (`--signed-by`): whoever can push to a repository can write the
-ref, and only who holds its channel's key can sign what is on it. The keys are given by
-whoever asks; reading them from the repository's own declaration, as a follower pins a
-channel's, is not built.
+ref, and only who holds its channel's key can sign what is on it. With no key given, the
+key is remembered: the one that signed the repository's newest signed word the first time
+it was read, kept in the reader's state folder, and from then on the only key whose word
+is read. That is trust on first use, as a host's key is taken the first time one connects
+to it: whoever writes the ref before the first reading is believed, and nobody after. A
+repository's own declaration of its keys would be no better, being as writable as the ref;
+a key given by the reader, or pinned in the reader's own configuration, is the stronger
+form and stands over what is remembered.
 
 ### Explain from records
 

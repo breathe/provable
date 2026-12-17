@@ -10443,11 +10443,45 @@ fn a_change_says_where_it_stands_stage_by_stage() {
         "{taken:?}"
     );
     // Signed by a key that was not given, it is not read either.
-    let (_, another) = ssh_key(elsewhere.path(), "another-key");
+    let (another_key, another) = ssh_key(elsewhere.path(), "another-key");
     let taken = stage(&with_keys(std::slice::from_ref(&another)), "taken");
     assert!(
         taken.state == State::NotSeen && taken.parts[0].said.contains("3 unsigned or signed by another"),
         "{taken:?}"
+    );
+
+    // With no key given, the key that signed the repository's newest signed word is
+    // remembered, the first time it is read, and said to be new; from then on only that
+    // key's word is read, with nobody having to give it.
+    let first = stage(&with_takers(&asked_of[..1]), "taken");
+    assert_eq!(
+        (first.state, first.parts[0].who.as_str(), first.parts[0].said.as_str()),
+        (
+            State::Held,
+            "consumer, as it says, signed by a key first seen now",
+            "checks failed: unit"
+        ),
+        "{first:?}"
+    );
+    let remembered: Vec<_> = fs::read_dir(state.path().join("takers")).unwrap().collect();
+    assert_eq!(remembered.len(), 1);
+    // Someone who can push to the repository, and has not its key, says the commit was
+    // admitted, signed with a key of their own. It is not read: the word that stands is
+    // still the one the remembered key signed.
+    let forging = crate::channel::Publication {
+        key: Some(&another_key),
+        ..Default::default()
+    };
+    publish_taken(&taker, &took("admitted", &[], "2026-01-04T00:00:00.000Z"), &forging).unwrap();
+    let again = stage(&with_takers(&asked_of[..1]), "taken");
+    assert_eq!(
+        (again.state, again.parts[0].who.as_str(), again.parts[0].said.as_str()),
+        (
+            State::Held,
+            "consumer, as it says, signed by the key first seen",
+            "checks failed: unit"
+        ),
+        "{again:?}"
     );
 }
 

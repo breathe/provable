@@ -160,7 +160,8 @@ pub fn base64(bytes: &[u8]) -> String {
     out
 }
 
-fn unbase64(text: &str) -> Option<Vec<u8>> {
+/// The bytes `text` is the base64 of; none when a character of it is no base64.
+pub fn unbase64(text: &str) -> Option<Vec<u8>> {
     let mut out = vec![];
     let (mut n, mut bits) = (0u32, 0);
     for c in text.bytes().filter(|c| *c != b'=') {

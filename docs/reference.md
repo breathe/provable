@@ -604,9 +604,14 @@ ended otherwise with the checks that did not pass, or that it stands on a later 
 is still at an earlier one. With `--signed-by KEY`, only what one of the keys given signed
 is read: whoever can push to a repository can write its taken ref, and only who holds the
 key can sign what is on it. What is unsigned, or signed by another key, is counted and not
-read, and the repository is named `as it says, signed`. With no key given it is read as
-fetched and named `as it says, unchecked`. One whose refs cannot be fetched, or that says
-nothing of this repository's commits, is said so.
+read, and the repository is named `as it says, signed`. With no key given, the key is the
+one this state folder remembers for the repository (`takers/`, Files): the key that signed
+its newest signed word the first time it was read here, named then `signed by a key first
+seen now` and after that `signed by the key first seen`. What another key signed is then
+not read, and the message names the file to remove to take another key as the
+repository's. A repository that has signed nothing is read as fetched and named `as it
+says, unchecked`. One whose refs cannot be fetched, or that says nothing of this
+repository's commits, is said so.
 
 The change `stands` held when any stage is, else waiting when any is, else done.
 
@@ -1536,6 +1541,7 @@ not starting with `.`:
 | `refs/provable/wanted/<target>` in the flake's repository | `gate --wait` | The commit whose builds a gate is waiting on: a signed commit holding `wanted.json`, after the commit to build. The newest request replaces the one before (the ref is pushed forced, and is no history). |
 | `refs/provable/source/<target>` in the flake's repository | `gate` | With `channelSource`: the admitted commit the channel names, which the channel's flake fetches the source by. It moves with the channel, and is pushed to the channel's remote before the channel is. No branch. |
 | `refs/provable/taken/<input>` in a repository that takes an input | `take` | What the repository says of its takes of the input: one commit for each take, after the one before, holding `took.json` (`provable.took.v1`): the `input`, the `commit` taken and the `channel_commit` that names it, the commit the lock named before (`from`), the `branch`, the commit it was at (`branch_at`) and the one `made` on it, `at`, how it `ended` (the name a take's record has for it), the checks that `failed`, and those that `differed` (each with its state before and after). It holds no words of a log, of an error or of the input's commits: names and commits only. Signed as the repository's channel is when its target has a key to sign with; pushed to the target's `channelRemote`, and written only when the target names one. |
+| `<state>/takers/<digest>.json` | `show change --taker` | The key a repository's word about its takes is taken by (`provable.taker.v1`): its `address`, the SSH public `key` that signed its newest signed word when it was first read here with no key given, and `at`. Written once; while it is there only that key's word is read. Removing it has the next reading remember the key it finds then. `<digest>` is of the address. |
 | `refs/provable/seen/<digest>/<input>` in a repository | `show change --taker` | Another repository's taken refs, as last fetched from the address the digest is of. Small, replaced by each fetch, and read only by that command. |
 | `refs/provable/qualified/<target>/<deployment>` in the channel's repository | `deploy run`, `deploy qualify` | What a deployment with a `--qualified-authority` proved: one signed commit for each commit of the target it qualified, holding the channel's `channel.json` and `flake.nix` for that commit and `qualification.json` (`provable.qualified.v1`: the target, the commit, the path, the deployment, its record of the proof, and the channel's commit). Its parents are the ref's commit before and the channel's commit. Forward only, and pushed to `--qualified-remote` before it moves, as a channel is. |
 | `<cache>/roots/channel-<target>-<repository hash>/` | `gate` | Holds what a target's channel names now for this machine's system (`current-<system>-<offer>`) and named before its last move (`previous-…`), links Nix registers as roots, and `used`. Another system's offers are not in this store and are not held. When the channel moves, the offers it no longer holds are deleted from the store unless another root holds them. Removed, with its offers, when no gate has published to it for 30 days (`output.roots.expired`, with `offers`). |

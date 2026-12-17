@@ -1622,3 +1622,36 @@ pub fn taken_of(repository: &Path, address: &str) -> Result<Vec<(String, String)
         })
         .collect())
 }
+
+/// The SSH public key that signed `commit`, as a key line (`ssh-ed25519 AAAA…`), read from
+/// the signature the commit carries: a signature names its key. None when the commit is not
+/// signed so. That the signature is good is another question ([`signed_by`]).
+pub fn signer_of(repository: &Path, commit: &str) -> Option<String> {
+    let object = git(repository, &["cat-file", "commit", commit], None).ok()?;
+    // The header's first line follows `gpgsig `, and each line after it a space.
+    let mut armored = String::new();
+    let mut within = false;
+    for line in object.lines() {
+        if let Some(first) = line.strip_prefix("gpgsig ") {
+            within = true;
+            armored.push_str(first.trim());
+        } else if within && line.starts_with(' ') {
+            armored.push_str(line.trim());
+        } else if within || line.is_empty() {
+            break;
+        }
+    }
+    let body = armored
+        .strip_prefix("-----BEGIN SSH SIGNATURE-----")?
+        .strip_suffix("-----END SSH SIGNATURE-----")?;
+    let bytes = provable_trust::hardware::unbase64(body)?;
+    // An SSH signature: `SSHSIG`, a version, then the public key as SSH writes a string.
+    let rest = bytes.strip_prefix(b"SSHSIG")?.get(4..)?;
+    let string = |from: &[u8]| -> Option<Vec<u8>> {
+        let length = u32::from_be_bytes(from.get(..4)?.try_into().ok()?) as usize;
+        from.get(4..4 + length).map(<[u8]>::to_vec)
+    };
+    let key = string(rest)?;
+    let kind = String::from_utf8(string(&key)?).ok()?;
+    Some(format!("{kind} {}", provable_trust::hardware::base64(&key)))
+}

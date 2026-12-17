@@ -12,12 +12,28 @@
 //! record this machine has: it is asked for its own `provable status --json`, when the
 //! caller names it, and what it says is read as that machine's word.
 
+use provable_records::{DirectoryStore, Name};
 use serde::Serialize;
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 pub const SCHEMA: &str = "provable.change.v1";
+
+/// The key a repository's word is taken by, as this state folder first saw it sign:
+/// `takers/<digest of its address>.json`. Written once, when what the repository says of
+/// its takes is first read with no key given; after that only that key's word is read.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, serde::Deserialize)]
+pub struct TakerKey {
+    pub address: String,
+    /// An SSH public key line.
+    pub key: String,
+    pub at: String,
+}
+
+impl provable_records::Schema for TakerKey {
+    const SCHEMA: &'static str = "provable.taker.v1";
+}
 /// How many of the channel's newest moves are read to find the one that names a commit.
 pub const CHANNEL_MOVES: usize = 500;
 
@@ -454,23 +470,12 @@ pub fn change(asked: &Asked) -> Change {
     // the repository, where a take's record is seen only where the take ran.
     for address in asked.takers {
         let name = address.trim_end_matches('/').rsplit('/').next().unwrap_or(address);
-        // With keys given, only what one of them signed is read; with none, what it says
-        // is read as fetched, and said to be unchecked.
-        let checked = !asked.signed_by.is_empty();
-        let who = format!(
-            "{}, {}",
-            name.trim_end_matches(".git"),
-            if checked {
-                "as it says, signed"
-            } else {
-                "as it says, unchecked"
-            }
-        );
+        let name = name.trim_end_matches(".git");
         let refs = match crate::channel::taken_of(asked.repository, address) {
             Ok(refs) => refs,
             Err(why) => {
                 taken.push(Part {
-                    who,
+                    who: name.to_owned(),
                     state: State::NotSeen,
                     at: None,
                     said: why,
@@ -478,39 +483,81 @@ pub fn change(asked: &Asked) -> Change {
                 continue;
             }
         };
+        let said_by_it: Vec<(String, crate::channel::Took)> = refs
+            .iter()
+            .flat_map(|(_, reference)| crate::channel::taken_commits(asked.repository, reference))
+            .collect();
+        // Whose signature is asked for. The keys given, when any are. Else the key this
+        // state folder remembers for the repository: the one that signed what it said the
+        // first time it was read. Else, this being that first time, the key that signed
+        // its newest word, which is remembered from now on. Whoever can push to a
+        // repository can write its taken ref; only who holds the key can sign what is on
+        // it, and after the first reading only that key's word is taken.
+        let pin = Name::new(format!("takers/{}.json", crate::roots::digest(address))).ok();
+        let store = DirectoryStore::new(asked.state);
+        let remembered: Option<TakerKey> = pin
+            .as_ref()
+            .and_then(|pin| provable_records::read::<TakerKey>(&store, pin).ok().flatten());
+        let (keys, how) = if !asked.signed_by.is_empty() {
+            (asked.signed_by.to_vec(), "signed")
+        } else if let Some(remembered) = &remembered {
+            (vec![remembered.key.clone()], "signed by the key first seen")
+        } else {
+            let first = said_by_it.iter().find_map(|(at, _)| {
+                let key = crate::channel::signer_of(asked.repository, at)?;
+                crate::channel::signed_by(asked.repository, at, std::slice::from_ref(&key))
+                    .unwrap_or(false)
+                    .then_some(key)
+            });
+            match (first, &pin) {
+                (Some(key), Some(pin)) => {
+                    let _ = provable_records::create(
+                        &store,
+                        pin,
+                        &TakerKey {
+                            address: address.clone(),
+                            key: key.clone(),
+                            at: provable_steps::timestamp(std::time::SystemTime::now()),
+                        },
+                    );
+                    (vec![key], "signed by a key first seen now")
+                }
+                _ => (vec![], "unchecked"),
+            }
+        };
+        let checked = !keys.is_empty();
+        let who = format!("{name}, as it says, {how}");
         let mut seen = false;
         let mut unsigned = 0;
-        for (_, reference) in refs {
-            let said: Vec<crate::channel::Took> = crate::channel::taken_commits(asked.repository, &reference)
+        {
+            let said: Vec<crate::channel::Took> = said_by_it
                 .into_iter()
                 .filter(|(at, _)| {
-                    let signed =
-                        !checked || crate::channel::signed_by(asked.repository, at, asked.signed_by).unwrap_or(false);
+                    let signed = !checked || crate::channel::signed_by(asked.repository, at, &keys).unwrap_or(false);
                     unsigned += usize::from(!signed);
                     signed
                 })
                 .map(|(_, took)| took)
                 .collect();
             let ours = |taken: &str| taken == commit || order.contains(&taken);
-            let Some(took) = said
+            let took = said
                 .iter()
                 .find(|took| took.commit == commit)
-                .or_else(|| said.iter().find(|took| ours(&took.commit)))
-            else {
-                continue;
-            };
-            let words = match took.failed.is_empty() {
-                true => took.ended.replace('_', " "),
-                false => format!("{}: {}", took.ended.replace('_', " "), took.failed.join(", ")),
-            };
-            if let Some((state, said)) = standing(&order, commit, &took.commit, took.ended == "admitted", &words) {
-                seen = true;
-                taken.push(Part {
-                    who: who.clone(),
-                    state,
-                    at: Some(took.at.clone()),
-                    said,
-                });
+                .or_else(|| said.iter().find(|took| ours(&took.commit)));
+            if let Some(took) = took {
+                let words = match took.failed.is_empty() {
+                    true => took.ended.replace('_', " "),
+                    false => format!("{}: {}", took.ended.replace('_', " "), took.failed.join(", ")),
+                };
+                if let Some((state, said)) = standing(&order, commit, &took.commit, took.ended == "admitted", &words) {
+                    seen = true;
+                    taken.push(Part {
+                        who: who.clone(),
+                        state,
+                        at: Some(took.at.clone()),
+                        said,
+                    });
+                }
             }
         }
         if !seen {
@@ -518,9 +565,18 @@ pub fn change(asked: &Asked) -> Change {
                 who,
                 state: State::NotSeen,
                 at: None,
-                said: match unsigned {
-                    0 => "it says nothing of a take of this repository's commits".into(),
-                    unsigned => format!(
+                said: match (unsigned, &remembered) {
+                    (0, _) => "it says nothing of a take of this repository's commits".into(),
+                    (unsigned, Some(_)) if asked.signed_by.is_empty() => format!(
+                        "nothing it says of a take of this repository's commits is signed by the key first \
+                         seen for it; {unsigned} unsigned or signed by another were not read (to take another \
+                         key as its own, remove {})",
+                        asked
+                            .state
+                            .join(pin.as_ref().map_or("takers", |pin| pin.as_str()))
+                            .display()
+                    ),
+                    (unsigned, _) => format!(
                         "nothing it says of a take of this repository's commits is signed by a key given; \
                          {unsigned} unsigned or signed by another were not read"
                     ),
