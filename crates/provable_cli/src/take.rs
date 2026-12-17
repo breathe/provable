@@ -777,7 +777,16 @@ pub fn take(
         // What the input names is still what the lock has: the channel named the commit
         // and what the input fetches (the publisher's branch, which lands after its
         // channel moves) does not yet. Nothing was learnt about the two commits.
-        if got == from && got != commit && got != channel_commit {
+        // And so it is when what the input fetches is a commit before the admitted one, in
+        // the publisher's history or its channel's: the input's source lags the channel
+        // (a cache of what a ref names, a remote that has not caught up). That is the same
+        // look made too early, whatever the lock had, and holding the repository for it
+        // would hold it until the publisher's channel next moved.
+        let before = |earlier: &str, later: &str| {
+            earlier != later && git(&holding, &["merge-base", "--is-ancestor", earlier, later]).is_ok()
+        };
+        let lags = got == from || before(&got, &commit) || before(&got, &channel_commit);
+        if lags && got != commit && got != channel_commit {
             not_yet.set(true);
             return Err(String::new());
         }

@@ -20320,6 +20320,20 @@ fn a_repository_takes_what_an_inputs_gate_admitted_through_its_own_gate() {
     assert!(takes(state.path(), "dep").is_empty() && asked.get() == 0);
     assert_eq!(git(&work, &["worktree", "list"]).lines().count(), 1);
 
+    // And so it is when what the input fetches is another commit before the admitted one,
+    // not the one the lock has: the input's source lags the channel. It is the same look
+    // made too early, and holds nothing; held, the repository would stay where it is until
+    // the publisher's channel next moved.
+    *nix.updates_to.borrow_mut() = Some(claimed.clone());
+    assert!(
+        matches!(
+            take(&nix, &options, &mut ends(Ended::Admitted, &[])).unwrap(),
+            Took::NotYet { .. }
+        ),
+        "a source that lags the channel is not yet, not a hold"
+    );
+    assert!(takes(state.path(), "dep").is_empty() && asked.get() == 0);
+
     // The input's source names something the channel did not admit: nothing is committed.
     *nix.updates_to.borrow_mut() = Some("f".repeat(40));
     let Took::Tried(record) = take(&nix, &options, &mut ends(Ended::Admitted, &[])).unwrap() else {
