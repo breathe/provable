@@ -2274,6 +2274,13 @@ remote cache holds, by the cache's name; provable asks with that memory turned o
 cache that lost a path, or was emptied and made again under the same name, is not
 believed to hold it, and a push to it is not skipped.
 
+What does not compress is not compressed. Nix compresses what it pushes, on one
+processor, and a build entry of a model's weights (ten gigabytes that shrink by almost
+nothing) spent most of an hour there, to be undone again at every fetch. A flake names
+such entries (`provable.binaryCache.uncompressed`) and they are pushed as they are. It is
+said by the flake and not found out: whether something compresses is known to whoever
+declares it, and trying is the cost.
+
 Otherwise provable builds what is missing, pushes it with `nix copy`, which skips what the
 cache holds, and reads it back once: one batched query that every path of the closure is
 there with a signature that verifies against the cache's public key, named in the

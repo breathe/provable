@@ -490,10 +490,22 @@ fn one(
         record.trust.push(writes.used());
     }
     let began = Instant::now();
-    let pushed = nix.push(&cache.url, key, &outputs, writes);
+    // An entry the flake says does not compress is written as it is: Nix compresses what
+    // it pushes on one processor, and gigabytes that will not shrink take as long as any.
+    let as_it_is = cache.uncompressed.iter().any(|entry| entry == name);
+    let to = match as_it_is {
+        true => crate::nix::uncompressed(&cache.url),
+        false => cache.url.clone(),
+    };
+    let pushed = nix.push(&to, key, &outputs, writes);
     part(
         "pushed",
-        json!({ "ok": pushed.is_ok(), "binary_cache": cache.url, "seconds": began.elapsed().as_secs_f64() }),
+        json!({
+            "ok": pushed.is_ok(),
+            "binary_cache": cache.url,
+            "compressed": !as_it_is,
+            "seconds": began.elapsed().as_secs_f64(),
+        }),
     );
     if let Err(error) = pushed {
         let summary = format!("{name} could not be pushed to {}", cache.url);

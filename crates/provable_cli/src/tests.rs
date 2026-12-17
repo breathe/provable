@@ -97,6 +97,8 @@ struct FakeNix {
     /// What was built and pushed, in order.
     built: Shared<Vec<String>>,
     pushed: Shared<Vec<String>>,
+    /// The URL each push was to, in order.
+    pushed_to: Shared<Vec<String>>,
     /// Each time the cache was reached, and as which authority.
     accessed: Shared<Vec<(&'static str, Option<String>)>>,
     /// Every link made a root, and each path deleted, in order.
@@ -151,6 +153,7 @@ impl FakeNix {
             signing_cures: Default::default(),
             built: Default::default(),
             pushed: Default::default(),
+            pushed_to: Default::default(),
             accessed: Default::default(),
             links: Default::default(),
             deleted: Default::default(),
@@ -368,11 +371,12 @@ impl Nix for FakeNix {
     }
     fn push(
         &self,
-        _: &str,
+        url: &str,
         key: &Path,
         paths: &[String],
         with: Option<&provable_trust::Acquired>,
     ) -> Result<(), String> {
+        self.pushed_to.borrow_mut().push(url.to_owned());
         self.accessed
             .borrow_mut()
             .push(("push", with.map(|a| a.authority.clone())));
@@ -2010,7 +2014,8 @@ fn the_reference_names_every_option_variable_and_attribute() {
             "provable.binaryCache.substituter",
             "provable.binaryCache.readAuthority",
             "provable.binaryCache.writeAuthority",
-            "provable.binaryCache.signAuthority"
+            "provable.binaryCache.signAuthority",
+            "provable.binaryCache.uncompressed"
         ]
     );
     assert!(builds.contains(".builds.${system}") && builds.contains("provable.binaryCache"));
@@ -2264,6 +2269,7 @@ fn builds(revision: Option<&str>, entries: Vec<crate::nix::Entry>) -> crate::nix
             write_authority: None,
             // The authority whose key signs what the tests push: a machine has it as a key file.
             sign_authority: Some("signer".into()),
+            uncompressed: vec![],
         }),
         entries,
     }
@@ -2295,6 +2301,8 @@ fn a_build_pushes_what_the_cache_lacks_and_locks_a_commit() {
     );
     assert_eq!(*nix.built.borrow(), ["/nix/store/app.drv^*"]);
     assert_eq!(*nix.pushed.borrow(), ["/nix/store/app"]);
+    // Pushed to the cache as it is named: compressed as that cache compresses.
+    assert_eq!(*nix.pushed_to.borrow(), ["file:///cache"]);
     let app = &first.report.outcomes[0].record;
     assert_eq!(app.kind, provable_steps::Kind::Build);
     assert_eq!(app.output["read_back"], "verified");
@@ -2387,6 +2395,54 @@ fn a_build_pushes_what_the_cache_lacks_and_locks_a_commit() {
     nix.cached.borrow_mut().insert("/nix/store/app2".into());
     let third = build(&nix, &options).unwrap();
     assert!(matches!(third.lock, LockOutcome::Conflict(_)), "{:?}", third.lock);
+}
+
+/// A flake may say which of its build entries do not compress (a model's weights, an
+/// archive already compressed). Such an entry is pushed to the cache as it is, by Nix's own
+/// setting for the store it writes to; the others are pushed as the cache compresses.
+#[test]
+fn an_entry_that_does_not_compress_is_pushed_as_it_is() {
+    use crate::build::{BuildOptions, build};
+    use crate::nix::uncompressed;
+    let state = tempfile::tempdir().unwrap();
+    let key = state.path().join("signing.key");
+    fs::write(&key, "test-1:secret").unwrap();
+    let nix = FakeNix::new(Path::new("/nix/store"), vec![]);
+    let mut declared = builds(Some("c0ffee"), vec![entry("app", false), entry("weights", false)]);
+    declared.binary_cache.as_mut().unwrap().uncompressed = vec!["weights".into()];
+    *nix.builds.borrow_mut() = Some(declared);
+    let built = build(
+        &nix,
+        &BuildOptions {
+            flake: PathBuf::from("."),
+            state: state.path().into(),
+            only: vec![],
+            cache: signing(&key),
+            roots: None,
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        states(&built.report),
+        [("app".into(), State::Succeeded), ("weights".into(), State::Succeeded)]
+    );
+    assert_eq!(
+        *nix.pushed_to.borrow(),
+        ["file:///cache", "file:///cache?compression=none"]
+    );
+    // Read back from the cache as it is named: how it was written is the push's alone.
+    assert_eq!(built.report.outcomes[1].record.output["read_back"], "verified");
+
+    // A cache whose address has settings of its own takes one more; one that already says
+    // how it compresses is left to say it.
+    assert_eq!(
+        uncompressed("s3://bucket?region=here"),
+        "s3://bucket?region=here&compression=none"
+    );
+    assert_eq!(
+        uncompressed("file:///cache?compression=zstd"),
+        "file:///cache?compression=zstd"
+    );
 }
 
 /// An entry that reads the revision is refused and not built; a snapshot with uncommitted
@@ -3771,6 +3827,7 @@ fn a_binary_cache_given_for_a_run_stands_over_the_flakes() {
         read_authority: None,
         write_authority: None,
         sign_authority: None,
+        uncompressed: vec![],
     };
     let given = |url: Option<&str>, keys: &[&str]| CacheOverride {
         url: url.map(str::to_owned),

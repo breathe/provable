@@ -167,6 +167,19 @@ pub struct BinaryCache {
     /// The authority whose key signs what is pushed, or why this machine has not got it:
     /// had by `build` alone, when no signing key was given for the run.
     pub signs: Result<Option<Acquired>, String>,
+    /// The build entries, by name, whose outputs are pushed as they are and not compressed
+    /// (`provable.binaryCache.uncompressed`).
+    pub uncompressed: Vec<String>,
+}
+
+/// `url`, a binary cache's, as one that what is pushed to is written to uncompressed: Nix's
+/// own setting for such a store. A URL that already says how it compresses is left as it is.
+pub fn uncompressed(url: &str) -> String {
+    if url.contains("compression=") {
+        return url.to_owned();
+    }
+    let separator = if url.contains('?') { '&' } else { '?' };
+    format!("{url}{separator}compression=none")
 }
 
 /// What a flake declares of its binary cache: `provable.binaryCache`. Either part may be
@@ -193,6 +206,11 @@ pub struct DeclaredCache {
     /// machine has it (sealed, or in a file). A signing key given for a run stands over it.
     #[serde(default, rename = "signAuthority")]
     pub sign_authority: Option<String>,
+    /// The build entries, by name, whose outputs are pushed uncompressed: what does not
+    /// compress (a model's weights, an archive already compressed) costs the time to try,
+    /// at every push and every fetch, and is no smaller for it.
+    #[serde(default)]
+    pub uncompressed: Vec<String>,
 }
 
 /// A binary cache given for one run, over the one the flake declares: a cache's folder and
@@ -274,6 +292,7 @@ impl CacheOverride {
         // environment holds.
         let named = declared.clone().unwrap_or_default();
         let sign_authority = named.sign_authority.clone();
+        let uncompressed = named.uncompressed.clone();
         // A folder asks for no credentials: a cache given for the run as one (`file://`) is
         // reached without the authorities the flake names for its shared cache, so a machine
         // that has none of them still builds into a folder of its own.
@@ -309,6 +328,7 @@ impl CacheOverride {
                 reads,
                 writes,
                 signs: Ok(None),
+                uncompressed,
             },
             sign_authority,
         })
