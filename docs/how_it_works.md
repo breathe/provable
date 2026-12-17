@@ -102,8 +102,8 @@ not branches: a plain clone does not bring them and a Git host's pages do not li
 
 What is acted on is checked first: a follower takes a channel's move, and a builder takes a
 request, only when it is signed by a key that follower or builder pins. `taken` is read to
-say where a change stands and nothing acts on it; a reader does not yet check its
-signature.
+say where a change stands and nothing acts on it; a reader given the repository's key
+reads only what that key signed, and one given none says what it read is unchecked.
 
 ## Where things are kept
 

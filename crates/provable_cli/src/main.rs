@@ -150,7 +150,7 @@ every command and its options; most are run by the jobs a machine keeps, and sel
        provable status [--json] [--cache DIR] [DIR ...]
        provable costs [--state DIR] [--runs N] [--json]
        provable keys [--state DIR] [--runs N] [--json]
-       provable show change [--flake DIR] [--state DIR] [--cache DIR] [--target TARGET] [--machine HOST ...] [--taker REPOSITORY ...] [--wait SECONDS] [--json] [COMMIT]
+       provable show change [--flake DIR] [--state DIR] [--cache DIR] [--target TARGET] [--machine HOST ...] [--taker REPOSITORY ...] [--signed-by KEY ...] [--wait SECONDS] [--json] [COMMIT]
        provable gc [--cache DIR]
        provable root serve --config FILE --state DIR [--socket PATH]
        provable root ask [--socket PATH] [--as WHO] -- COMMAND ...
@@ -256,6 +256,7 @@ enum Request {
         commit: String,
         machines: Vec<String>,
         takers: Vec<String>,
+        signed_by: Vec<String>,
         wait: u64,
         json: bool,
     },
@@ -866,7 +867,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
                 let wrong = |what: &str| format!("provable show change: {what}\n{USAGE}");
                 let (mut flake, mut state, mut cache, mut target) = (PathBuf::from("."), None, None, None);
                 let (mut commit, mut machines, mut wait, mut json) = (None, vec![], 0u64, false);
-                let mut takers = vec![];
+                let (mut takers, mut signed_by) = (vec![], vec![]);
                 while let Some(arg) = args.next() {
                     let mut value = |what: &str| args.next().ok_or_else(|| wrong(&format!("{arg} needs {what}")));
                     match arg.as_str() {
@@ -877,6 +878,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
                         "--target" => target = Some(value("a target's name")?),
                         "--machine" => machines.push(value("a machine, as ssh reaches it")?),
                         "--taker" => takers.push(value("a repository: a folder, or an address Git fetches")?),
+                        "--signed-by" => signed_by.push(value("an SSH public key")?),
                         "--wait" => {
                             let given = value("a number of seconds")?;
                             wait = given
@@ -897,6 +899,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
                     commit: commit.unwrap_or_else(|| "HEAD".into()),
                     machines,
                     takers,
+                    signed_by,
                     wait,
                     json,
                 });
@@ -3249,6 +3252,7 @@ fn main() -> ExitCode {
             commit,
             machines,
             takers,
+            signed_by,
             wait,
             json,
         } => {
@@ -3320,6 +3324,7 @@ fn main() -> ExitCode {
                     follow: follow.as_deref(),
                     machines: &said_by,
                     takers: &takers,
+                    signed_by: &signed_by,
                 });
                 // A change that waits may yet move; one that is done or held will not.
                 if found.stands != State::Waiting || began.elapsed().as_secs() >= wait {

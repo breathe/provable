@@ -1506,8 +1506,11 @@ What it does not do. Nothing lists who follows a repository, so the repositories
 are named by whoever asks. The relation is declared, once, where it is true: a repository
 that follows names the channel as an input in its own flake and lock. The set of who
 follows what, among repositories one can list, is read from their locks; a command that
-gathers it is not built. And what is said on a taken ref is read as fetched: its signature
-is not yet checked against keys the reader pins.
+gathers it is not built. What is said on a taken ref is read only when one of the keys the
+reader gives signed it (`--signed-by`): whoever can push to a repository can write the
+ref, and only who holds its channel's key can sign what is on it. The keys are given by
+whoever asks; reading them from the repository's own declaration, as a follower pins a
+channel's, is not built.
 
 ### Explain from records
 

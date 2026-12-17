@@ -94,6 +94,9 @@ pub struct Asked<'a> {
     /// Each repository asked for what it says of its own takes (its taken refs): a
     /// folder, or an address Git fetches.
     pub takers: &'a [String],
+    /// The SSH public keys one of which must have signed what a repository asked says of
+    /// a take, for it to be read; with none, it is read unchecked.
+    pub signed_by: &'a [String],
 }
 
 fn git(dir: &Path, arguments: &[&str]) -> Result<String, String> {
@@ -451,7 +454,18 @@ pub fn change(asked: &Asked) -> Change {
     // the repository, where a take's record is seen only where the take ran.
     for address in asked.takers {
         let name = address.trim_end_matches('/').rsplit('/').next().unwrap_or(address);
-        let who = format!("{}, as it says", name.trim_end_matches(".git"));
+        // With keys given, only what one of them signed is read; with none, what it says
+        // is read as fetched, and said to be unchecked.
+        let checked = !asked.signed_by.is_empty();
+        let who = format!(
+            "{}, {}",
+            name.trim_end_matches(".git"),
+            if checked {
+                "as it says, signed"
+            } else {
+                "as it says, unchecked"
+            }
+        );
         let refs = match crate::channel::taken_of(asked.repository, address) {
             Ok(refs) => refs,
             Err(why) => {
@@ -465,8 +479,18 @@ pub fn change(asked: &Asked) -> Change {
             }
         };
         let mut seen = false;
+        let mut unsigned = 0;
         for (_, reference) in refs {
-            let said = crate::channel::taken_said(asked.repository, &reference);
+            let said: Vec<crate::channel::Took> = crate::channel::taken_commits(asked.repository, &reference)
+                .into_iter()
+                .filter(|(at, _)| {
+                    let signed =
+                        !checked || crate::channel::signed_by(asked.repository, at, asked.signed_by).unwrap_or(false);
+                    unsigned += usize::from(!signed);
+                    signed
+                })
+                .map(|(_, took)| took)
+                .collect();
             let ours = |taken: &str| taken == commit || order.contains(&taken);
             let Some(took) = said
                 .iter()
@@ -494,7 +518,13 @@ pub fn change(asked: &Asked) -> Change {
                 who,
                 state: State::NotSeen,
                 at: None,
-                said: "it says nothing of a take of this repository's commits".into(),
+                said: match unsigned {
+                    0 => "it says nothing of a take of this repository's commits".into(),
+                    unsigned => format!(
+                        "nothing it says of a take of this repository's commits is signed by a key given; \
+                         {unsigned} unsigned or signed by another were not read"
+                    ),
+                },
             });
         }
     }

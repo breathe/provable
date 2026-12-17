@@ -10183,6 +10183,7 @@ fn a_change_says_where_it_stands_stage_by_stage() {
             follow: Some(follow.path()),
             machines,
             takers: &[],
+            signed_by: &[],
         })
     };
     let stage = |found: &crate::change::Change, name: &str| {
@@ -10307,6 +10308,7 @@ fn a_change_says_where_it_stands_stage_by_stage() {
             follow: Some(follow.path()),
             machines: &[],
             takers,
+            signed_by: &[],
         })
     };
     let asked_of = [taker.display().to_string(), "/nonexistent/repository".to_owned()];
@@ -10315,7 +10317,7 @@ fn a_change_says_where_it_stands_stage_by_stage() {
     assert_eq!(taken.state, State::Held, "{taken:?}");
     assert_eq!(
         (taken.parts[0].who.as_str(), taken.parts[0].said.as_str()),
-        ("consumer, as it says", "checks failed: unit, lint")
+        ("consumer, as it says, unchecked", "checks failed: unit, lint")
     );
     assert!(
         taken.parts[1].state == State::NotSeen && taken.parts[1].said.contains("could not be fetched"),
@@ -10338,6 +10340,58 @@ fn a_change_says_where_it_stands_stage_by_stage() {
     assert_eq!(
         (taken.state, taken.parts[0].said.as_str()),
         (State::Done, "admitted"),
+        "{taken:?}"
+    );
+
+    // With a key given, only what that key signed is read. Whoever can push to the
+    // repository can write its taken ref; only who holds the key can sign what is on it.
+    // Both of its words so far are unsigned: neither is read, and that is said.
+    let (key, public) = ssh_key(elsewhere.path(), "taker-key");
+    let with_keys = |keys: &[String]| {
+        change(&Asked {
+            repository: repo.path(),
+            state: state.path(),
+            target: "main",
+            commit: &ids[0],
+            cache: Some(cache.path()),
+            follow: Some(follow.path()),
+            machines: &[],
+            takers: &asked_of[..1],
+            signed_by: keys,
+        })
+    };
+    let taken = stage(&with_keys(std::slice::from_ref(&public)), "taken");
+    assert_eq!(taken.state, State::NotSeen, "{taken:?}");
+    assert!(
+        taken.parts[0]
+            .said
+            .contains("2 unsigned or signed by another were not read"),
+        "{taken:?}"
+    );
+    // It says a take signed with that key: that word is read, and the unsigned
+    // "admitted" before it, which anyone could have written, is not.
+    let signing = crate::channel::Publication {
+        key: Some(&key),
+        ..Default::default()
+    };
+    let said = publish_taken(
+        &taker,
+        &took("checks_failed", &["unit"], "2026-01-03T00:00:00.000Z"),
+        &signing,
+    )
+    .unwrap();
+    assert!(said.signed);
+    let taken = stage(&with_keys(std::slice::from_ref(&public)), "taken");
+    assert_eq!(
+        (taken.state, taken.parts[0].who.as_str(), taken.parts[0].said.as_str()),
+        (State::Held, "consumer, as it says, signed", "checks failed: unit"),
+        "{taken:?}"
+    );
+    // Signed by a key that was not given, it is not read either.
+    let (_, another) = ssh_key(elsewhere.path(), "another-key");
+    let taken = stage(&with_keys(std::slice::from_ref(&another)), "taken");
+    assert!(
+        taken.state == State::NotSeen && taken.parts[0].said.contains("3 unsigned or signed by another"),
         "{taken:?}"
     );
 }

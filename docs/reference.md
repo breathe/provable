@@ -601,8 +601,11 @@ address Git fetches. Its taken refs (`refs/provable/taken/*`, which `provable ta
 writes) are fetched into this repository under `refs/provable/seen/<digest of the
 address>/`, and its newest word for this commit is read from them: admitted, or how it
 ended otherwise with the checks that did not pass, or that it stands on a later commit or
-is still at an earlier one. That is the repository's own word, read as it was fetched: a
-signature on it is not checked here. One whose refs cannot be fetched, or that says
+is still at an earlier one. With `--signed-by KEY`, only what one of the keys given signed
+is read: whoever can push to a repository can write its taken ref, and only who holds the
+key can sign what is on it. What is unsigned, or signed by another key, is counted and not
+read, and the repository is named `as it says, signed`. With no key given it is read as
+fetched and named `as it says, unchecked`. One whose refs cannot be fetched, or that says
 nothing of this repository's commits, is said so.
 
 The change `stands` held when any stage is, else waiting when any is, else done.
@@ -615,6 +618,7 @@ The change `stands` held when any stage is, else waiting when any is, else done.
 | `--target TARGET` | the one target the state folder has admissions of | The target. |
 | `--machine HOST` | none | Another machine to ask, as `ssh` reaches it. Repeatable. |
 | `--taker REPOSITORY` | none | A repository to ask what it says of its own takes: a folder, or an address Git fetches. Repeatable. |
+| `--signed-by KEY` | none | An SSH public key that must have signed what a `--taker` says, for it to be read: the key its channel is signed by. Repeatable; with none, what a taker says is read unchecked. |
 | `--wait SECONDS` | `0` | While the change waits, look again every 5 seconds for this long: until it is done or held, or the time is up. |
 | `--json` | off | One document (`provable.change.v1`): `target`, `commit`, `subject`, `stands`, and `stages`, each with its `stage`, `state`, `said` and `parts` (`who`, `state`, `at`, `said`). |
 
