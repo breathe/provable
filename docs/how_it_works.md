@@ -17,15 +17,27 @@ A change arrives: a commit in a repository, or something the repository follows 
 due thing moves through the same five stages. At each stage it is done, waits on something
 that can be named, or is held for a reason.
 
-| Stage | The question | What happens | What it leaves |
-|---|---|---|---|
-| Proved | Do the checks pass with this change? | Each check whose key moved runs, confined, on a machine of each system the target asks. A check whose key did not move keeps its pass. | A pass for each check, under the key of everything the check could read; signed when shared with another machine. |
-| Admitted | May this commit go in? | The gate reads the passes, the builds in the binary cache and the commit's claims, and decides. It runs nothing. | An admission: every requirement, met or why not, and what the gate waited for. |
-| Published | Where do others find what was admitted? | The target's channel moves forward to the commit, signed. | A commit on `refs/provable/channel/<target>`. |
-| Taken | Does it work for what depends on it? | A repository that follows moves its lock to the commit and puts that through its own checks and its own gate. It keeps the move, or stays where it was and says why. | A commit in the following repository, and how the take ended on its `refs/provable/taken/<input>`. |
-| Deployed | Is it running, and well? | A machine that follows switches to it, and a deployment's verify command proves it. | The follower's state on the machine, and what a deployment qualified. |
+| Stage | The question | What happens | What it leaves | Where it is declared |
+|---|---|---|---|---|
+| Proved | Do the checks pass with this change? | Each check whose key moved runs, confined, on a machine of each system the target asks. A check whose key did not move keeps its pass. | A pass for each check, under the key of everything the check could read, in the state folder of the machine that ran it. | The repository's `flake.nix`: each check, with its command, inputs and shell (`provable.checks.<system>.<name>`). |
+| Admitted | May this commit go in? | The gate reads the passes, the builds in the binary cache and the commit's claims, and decides. It runs nothing. | An admission: every requirement, met or why not, and what the gate waited for. | The repository's `flake.nix`: a target, with the checks and builds it requires of each system, what it asks of claims, and whose passes it takes (`provable.targets.<name>`). |
+| Published | Where do others find what was admitted? | The target's channel moves forward to the commit, signed. | A commit on `refs/provable/channel/<target>`. | The same target: what the channel offers and which authority signs it (`provable.targets.<name>.channel`, `channelAuthority`); the builds and the cache they go to (`provable.builds`, `provable.binaryCache`). |
+| Taken | Does it work for what depends on it? | A repository that follows moves its lock to the commit and puts that through its own checks and its own gate. It keeps the move, or stays where it was and says why. | A commit in the following repository, and how the take ended on its `refs/provable/taken/<input>`. | The following repository's `flake.nix`: an input that names the channel. And the configuration of the machine that takes: which input, and whose signature it requires (`provable.take.<name>`). |
+| Deployed | Is it running, and well? | A machine that follows switches to it, and a deployment's verify command proves it. | The follower's state on the machine, and what a deployment qualified. | The machine's configuration: what it follows, whose signature it requires, the command that switches and the one that verifies (`provable.follow.<name>`). |
 
 `provable show change` reads all five for one commit and says where it stands.
+
+So what is particular to a repository is in two places, both Nix: its own `flake.nix` says
+what proves a change and what admits and publishes it, and the configuration of each
+machine that follows says what that machine takes and deploys. provable itself holds none
+of it.
+
+A pass is not signed where it is made: it is a file in the state folder of the machine
+that ran the check, and that machine's gate reads it as its own. It is signed when it
+leaves the machine: a gate whose target names a key for passes (`passAuthority`) copies
+each pass it read beside the builds in the binary cache, signed by a key that machine's
+hardware holds, and a gate elsewhere takes only a pass signed by a key its target pins
+(`passKeys`).
 
 ```mermaid
 sequenceDiagram
