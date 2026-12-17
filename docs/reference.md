@@ -715,7 +715,7 @@ for each thing not `ok`, naming its repository by its folder's name, or `machine
 predicted to write nothing, a check that declares `silent` or a deployment's verify
 command, naming its repository or deployment and quoting the first 100 characters of its
 first line; never part of any level, and left out when there are none),
-`machine` (`held` and `waiting`, each holder as it wrote itself; `noise`, each deployment
+`machine` (`held` and `waiting`, each holder as it wrote itself: while a quiet check is among `waiting`, the machine is `attention`, with a reason naming it, that every step that starts now waits behind it, and what it waits for, since nothing of provable's starts on the machine until it has run; `noise`, each deployment
 here whose verify command, at its newest run, qualified and wrote to its standard error:
 `deployment`, how many `lines`, its `first` five, the `digest` of all of it, the `runs` in a
 row, among those kept, that wrote the same, `since` the oldest of them ended, and the `log`

@@ -21867,6 +21867,24 @@ fn status_says_where_each_repository_stands_from_its_records() {
     );
     assert_eq!(seen.machine.held, ["run r1 check compile in /a"]);
     assert_eq!(seen.machine.waiting, ["run r2 check idle in /b"]);
+    // A quiet check that waits stops every step that starts after it: the status wants a
+    // look for that alone, and says which check, what it stops and what it waits for.
+    let stops = seen
+        .reasons
+        .iter()
+        .find(|reason| reason.contains("a quiet check waits for the machine"))
+        .unwrap_or_else(|| panic!("{:#?}", seen.reasons));
+    assert!(
+        stops.contains("every step that starts now waits behind it: run r2 check idle in /b")
+            && stops.ends_with("it waits for run r1 check compile in /a"),
+        "{stops}"
+    );
+    let lines = crate::status::said(&seen);
+    let at = lines
+        .iter()
+        .position(|line| line.starts_with("attention: a quiet check waits for the machine"))
+        .unwrap_or_else(|| panic!("{lines:#?}"));
+    assert_eq!(lines[at + 1], "  it waits for: run r1 check compile in /a");
 
     // It passes: due again in an hour, and nothing wants a look there.
     run(&measured, vec![hourly(&pass)]);

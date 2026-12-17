@@ -484,6 +484,18 @@ pub fn status_of(
     if let Some(error) = machine.collection.as_ref().and_then(|c| c.error.as_ref()) {
         reasons.push(format!("machine: the newest garbage collection failed: {error}"));
     }
+    // A quiet check that waits holds every step that starts after it, on the whole machine,
+    // for as long as what it waits for runs: the one state in which nothing of provable's
+    // starts, and it looks like nothing at all. It wants a look while it lasts.
+    for waiting in &machine.waiting {
+        reasons.push(format!(
+            "machine: a quiet check waits for the machine, and every step that starts now waits behind it: {waiting}; it waits for {}",
+            match machine.held.is_empty() {
+                true => "nothing that says so".to_owned(),
+                false => machine.held.join("; "),
+            }
+        ));
+    }
     for pending in &machine.root_pending {
         reasons.push(format!(
             "machine: root on {}: `{}`, asked by {}, waits for approval until {} ({})",
@@ -1316,11 +1328,18 @@ pub fn said(status: &Status) -> Vec<String> {
             ));
         }
     }
-    for held in &status.machine.held {
-        lines.push(format!("machine held by: {held}"));
-    }
+    // A quiet check that waits stops every step that starts after it, for as long as what
+    // holds the machine holds it: said first, and with what it stops.
     for waiting in &status.machine.waiting {
-        lines.push(format!("machine waited for by a quiet check: {waiting}"));
+        lines.push(format!(
+            "attention: a quiet check waits for the machine, and every step that starts now waits behind it: {waiting}"
+        ));
+    }
+    for held in &status.machine.held {
+        lines.push(match status.machine.waiting.is_empty() {
+            true => format!("machine held by: {held}"),
+            false => format!("  it waits for: {held}"),
+        });
     }
     for pending in &status.machine.root_pending {
         lines.push(format!(
