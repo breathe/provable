@@ -9962,32 +9962,29 @@ fn a_channel_gives_the_admitted_commits_own_outputs() {
     assert!(flake_url("origin").is_err());
 }
 
-/// A quiet step waits at the gate for the machine, and the steps that start after it wait
-/// behind it. It does not hold them there for as long as it waits: one step that holds the
-/// machine for a long time would then hold up every other, through the quiet one. After
-/// its time at the gate it stands aside, a step behind it takes the machine beside the
-/// one that holds it, and the quiet step has the machine alone once both let go.
+/// A quiet step that waits for the machine is certain of its turn: while it waits, no step
+/// that starts after it takes the machine, however long the step it waits for holds it.
+/// When that one lets go, the quiet step has the machine alone, and the step that came
+/// after it has it only once the quiet one is done.
 #[test]
-fn a_quiet_step_that_waits_does_not_keep_every_other_step_waiting() {
-    use crate::roots::machine_within;
-    use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::{Arc, mpsc};
+fn a_quiet_step_that_waits_is_certain_of_its_turn() {
+    use crate::roots::machine;
+    use std::sync::mpsc;
     use std::time::{Duration, Instant};
     let cache = tempfile::tempdir().unwrap();
     let root = cache.path().to_path_buf();
-    let long = Duration::from_secs(3600);
-    // A step holds the machine, as a build that is fetching does, for as long as it likes.
-    let fetching = machine_within(&root, false, "a long step", None, long).unwrap();
+    // A step holds the machine for as long as it likes.
+    let long_step = machine(&root, false, "a long step", None).unwrap();
 
-    // A quiet step waits for it, standing aside from the gate after a moment.
+    // A quiet step waits for it, and stays with the machine until it is told to let go.
     let (quiet_has_it, quiet_had_it) = mpsc::channel();
-    let alone = Arc::new(AtomicBool::new(false));
+    let (let_go, told_to_let_go) = mpsc::channel::<()>();
     let quiet = {
-        let (root, alone) = (root.clone(), alone.clone());
+        let root = root.clone();
         std::thread::spawn(move || {
-            let held = machine_within(&root, true, "a quiet step", None, Duration::from_millis(200)).unwrap();
-            alone.store(true, Ordering::SeqCst);
+            let held = machine(&root, true, "a quiet step", None).unwrap();
             quiet_has_it.send(held.waited_for.clone()).unwrap();
+            told_to_let_go.recv().unwrap();
             drop(held);
         })
     };
@@ -9999,38 +9996,39 @@ fn a_quiet_step_that_waits_does_not_keep_every_other_step_waiting() {
         std::thread::sleep(Duration::from_millis(10));
     }
 
-    // Another step starts behind it. It is through while the long step still holds the
-    // machine and the quiet one still waits: it was not kept for the long step's sake.
-    let began = Instant::now();
-    let beside = machine_within(&root, false, "a step behind it", None, long).unwrap();
-    assert!(began.elapsed() < Duration::from_secs(20), "{:?}", began.elapsed());
-    assert!(!beside.quiet && !alone.load(Ordering::SeqCst));
+    // Another step starts behind it, and does not get the machine: not while the quiet
+    // step waits, though the machine is held shared and it would share it.
+    let (started, had_started) = mpsc::channel();
+    let behind = {
+        let root = root.clone();
+        std::thread::spawn(move || {
+            let held = machine(&root, false, "a step behind it", None).unwrap();
+            started.send(held.waited_for.clone()).unwrap();
+            drop(held);
+        })
+    };
+    assert!(had_started.recv_timeout(Duration::from_millis(400)).is_err());
     assert!(quiet_had_it.try_recv().is_err());
 
-    // Both let go: the quiet step has the machine, and names a step it waited for.
-    drop(beside);
-    drop(fetching);
+    // The long step lets go: the quiet step has the machine, alone, and names what it
+    // waited for. The step behind it still waits, for as long as the quiet one runs.
+    drop(long_step);
     let waited_for = quiet_had_it.recv_timeout(Duration::from_secs(20)).unwrap();
     assert!(
         waited_for.iter().any(|holder| holder == "a long step"),
         "{waited_for:?}"
     );
+    assert!(had_started.recv_timeout(Duration::from_millis(400)).is_err());
+
+    // The quiet step is done: the step behind it runs, and says it waited for a quiet one.
+    let_go.send(()).unwrap();
+    let waited_for = had_started.recv_timeout(Duration::from_secs(20)).unwrap();
+    assert!(
+        waited_for.iter().any(|holder| holder == "a quiet step"),
+        "{waited_for:?}"
+    );
     quiet.join().unwrap();
-    // And a quiet step still holds the gate while it runs: none starts beside it.
-    let held = machine_within(&root, true, "a quiet step", None, long).unwrap();
-    let (started, had_started) = mpsc::channel();
-    let other = {
-        let root = root.clone();
-        std::thread::spawn(move || {
-            let held = machine_within(&root, false, "a step", None, long).unwrap();
-            started.send(()).unwrap();
-            drop(held);
-        })
-    };
-    assert!(had_started.recv_timeout(Duration::from_millis(300)).is_err());
-    drop(held);
-    had_started.recv_timeout(Duration::from_secs(20)).unwrap();
-    other.join().unwrap();
+    behind.join().unwrap();
 }
 
 /// What Nix says it will build, before it builds anything, is read from under its heading

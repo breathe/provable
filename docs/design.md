@@ -846,13 +846,17 @@ so every heavy check in every repository would have to name it too. A check decl
   for as long as it waited made every step that started after it wait too, for whatever
   it waited for. A build that held the machine through a download of several gigabytes,
   and a scheduled measurement that then waited for it, kept every step of every repository
-  on a machine waiting for the download (time to explain, case 43). So a quiet check holds
-  the gate for 30 seconds at a time: then it stands aside, the steps behind it pass, and
-  it takes the gate again. It can be kept waiting by steps that keep coming; it is never
-  what keeps them all waiting. And a build fetches what it would download before it holds
-  the machine at all: of the derivations Nix says it would build, those whose output is
-  named by its content are realised first, holding nothing, since a fetch uses the network
-  and none of the machine (`output.fetched_first`).
+  on a machine waiting for the download (time to explain, case 43). The gate is not what
+  gives way: a quiet check that waits is certain of its turn, and that it holds everything
+  else while it waits is what quiet means. (For a day a waiting quiet check stood aside
+  every 30 seconds; it could then wait for ever, and a measurement that may never run is
+  no measurement.) Two other things give way. A build fetches what it would download
+  before it holds the machine at all: of the derivations Nix says it would build, those
+  whose output is named by its content are realised first, holding nothing, since a fetch
+  uses the network and none of the machine (`output.fetched_first`). And a quiet check is
+  run when someone asks for its answer (`on.named`), who then accepts that the machine
+  stops for it; one on a schedule (`on.every`) stops the machine whenever the schedule
+  says, beside whatever a person is doing, and is to be the exception.
 - **Observed as held.** A quiet check records that it held the machine alone, how long it
   waited and for which steps (`output.machine`), from a note each holder leaves while it
   holds the lock, so whether a measurement ran beside anything of provable's is evidence
