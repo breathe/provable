@@ -1959,7 +1959,9 @@ A NixOS module (`nix/nixos.nix`) that follows provable channels with the machine
 configuration: when a followed channel moves, the flake holding the machine's configuration
 has its input moved to it, the lock file committed, and the committed system built and
 switched to. It takes `provable.follow.<name>` exactly as the home-manager module does
-(above), deployments included, and these in place of `provable.flake.homeConfiguration`:
+(above), deployments included, and `provable.take.<name>`, `provable.build.<name>` and
+`provable.due.<name>` as it does, each run by the machine's one follower; and these in
+place of `provable.flake.homeConfiguration`:
 
 | Option | Default | Meaning |
 |---|---|---|

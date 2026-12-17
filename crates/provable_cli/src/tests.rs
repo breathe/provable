@@ -10706,6 +10706,13 @@ fn a_change_says_where_it_stands_stage_by_stage() {
         ),
         "{taken:?}"
     );
+    // A repository heard more than once is counted once.
+    let names: std::collections::BTreeSet<&str> = taken
+        .parts
+        .iter()
+        .map(|part| part.who.split(", as it says").next().unwrap())
+        .collect();
+    assert_eq!(taken.said, format!("repositories: {} done", names.len()), "{taken:?}");
 }
 
 /// Real Nix: a channel with a source is a flake that gives the admitted commit's own
@@ -12610,6 +12617,7 @@ fn real_nix_the_nixos_module_follows_as_one_user_with_one_root_command() {
         }};
         provable.follow.far = {{ interval = 600; }};
         provable.due.store = {{ flake = "/home/me/store"; }};
+        provable.take.tool = {{ flake = "/home/me/tool"; signedBy = [ "ssh-ed25519 AAAA" ]; }};
         provable.hint.listen = "100.64.0.7:7411";
       }})
     ];
@@ -12702,10 +12710,19 @@ in {{
             "provable-follow",
             "provable-follow-app",
             "provable-follow-far",
+            "provable-take-tool",
             "provable-due-store",
             "provable-deploy-app"
         ])
     );
+    // A repository this machine keeps at an input's newest admitted commit is taken by the
+    // one follower too, after the followers and before the checks that are due.
+    let all = declared["all"].as_str().unwrap();
+    let (take, due) = (
+        all.find(&format!("{bin}/provable-take-tool || true")),
+        all.find(&format!("{bin}/provable-due-store || true")),
+    );
+    assert!(take.is_some() && take < due, "{all}");
     // The checks that run of themselves are run by the one follower, last.
     assert!(
         declared["all"]

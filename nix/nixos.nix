@@ -70,10 +70,31 @@ let
       inherit (cfg) routes;
       provable = cfg.package;
     };
+  # Each repository this machine keeps at the newest admitted commit of an input
+  # (`taker.nix`), as the home-manager module has them.
+  takeProgram =
+    name: take:
+    import ./taker.nix { inherit pkgs lib; } {
+      inherit name;
+      inherit (take)
+        flake
+        input
+        target
+        channel
+        branch
+        remote
+        signedBy
+        binaryCache
+        wait
+        ;
+      inherit (cfg) routes;
+      provable = cfg.package;
+    };
   # The machine's one follower, over each channel's program in the current system.
   all = import ./follow_all.nix { inherit pkgs lib; } {
     hinted = if cfg.hint.listen != null then cfg.package else null;
     builders = lib.mapAttrsToList (name: _: "${current}/provable-build-${name}") cfg.build;
+    takers = lib.mapAttrsToList (name: _: "${current}/provable-take-${name}") cfg.take;
     dues = lib.mapAttrsToList (name: _: "${current}/provable-due-${name}") cfg.due;
     programs = lib.mapAttrsToList (name: _: {
       inherit name;
@@ -231,10 +252,14 @@ in
     };
     build = import ./build_options.nix { inherit lib; };
     due = import ./due_options.nix { inherit lib; };
+    take = import ./take_options.nix { inherit lib; };
   };
 
   config =
-    lib.mkIf (cfg.follow != { } || cfg.build != { } || cfg.due != { } || cfg.deployments != { })
+    lib.mkIf
+      (
+        cfg.follow != { } || cfg.build != { } || cfg.take != { } || cfg.due != { } || cfg.deployments != { }
+      )
       {
         assertions = [
           (own.clash cfg.follow cfg.deployments)
@@ -251,6 +276,7 @@ in
         ]
         ++ lib.mapAttrsToList program cfg.follow
         ++ lib.mapAttrsToList buildProgram cfg.build
+        ++ lib.mapAttrsToList takeProgram cfg.take
         ++ lib.mapAttrsToList dueProgram cfg.due
         ++ lib.mapAttrsToList deployProgram deployments;
 
@@ -367,6 +393,7 @@ in
               OnUnitActiveSec = lib.foldl' lib.min 86400 (
                 lib.mapAttrsToList (_: follow: follow.interval) cfg.follow
                 ++ lib.mapAttrsToList (_: build: build.interval) cfg.build
+                ++ lib.mapAttrsToList (_: take: take.interval) cfg.take
                 ++ lib.mapAttrsToList (_: due: due.interval) cfg.due
               );
             };

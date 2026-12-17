@@ -691,7 +691,35 @@ pub fn change(asked: &Asked) -> Change {
         state: of(&taken),
         said: match taken.is_empty() {
             true => "no repository seen here takes this one's commits".into(),
-            false => counted(&taken, "repositories"),
+            // A repository may be heard twice, by its take's record here and by its own
+            // word: it is one repository, standing as the worse of the two says, and as
+            // either says when the other has not seen.
+            false => {
+                let rank = |state: State| match state {
+                    State::Held => 3,
+                    State::Waiting => 2,
+                    State::Done => 1,
+                    State::NotSeen => 0,
+                };
+                let mut each: BTreeMap<&str, State> = BTreeMap::new();
+                for part in &taken {
+                    let name = part.who.split(", as it says").next().unwrap_or(&part.who);
+                    let stands = each.entry(name).or_insert(part.state);
+                    if rank(part.state) > rank(*stands) {
+                        *stands = part.state;
+                    }
+                }
+                let once: Vec<Part> = each
+                    .into_iter()
+                    .map(|(who, state)| Part {
+                        who: who.to_owned(),
+                        state,
+                        at: None,
+                        said: String::new(),
+                    })
+                    .collect();
+                counted(&once, "repositories")
+            }
         },
         parts: taken,
     };
