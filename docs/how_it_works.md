@@ -12,10 +12,16 @@ signature it carries.
 
 ## What a change goes through
 
-A change arrives: a commit in a repository, or something the repository follows moving
-(another repository's channel, a machine's configuration). It makes things due, and each
-due thing moves through the same five stages. At each stage it is done, waits on something
-that can be named, or is held for a reason.
+A change is either a new commit in a repository or a new admitted commit on a channel the
+repository follows. provable compares each change against the evidence it has recorded.
+Anything whose recorded evidence no longer covers its current inputs is *due*: a check
+whose key changed, a build the binary cache does not hold, a dependency that has moved
+ahead of the lock, a check that runs on a schedule and whose time has come.
+
+Every change then passes through the same five stages. At each stage it is in one of three
+states: *done*; *waiting* on something provable can name; or *held*, with the reason
+recorded. When a repository takes a change, that produces a new commit there, which passes
+through the same stages in turn.
 
 | Stage | The question | What happens | What it leaves | Where it is declared |
 |---|---|---|---|---|
