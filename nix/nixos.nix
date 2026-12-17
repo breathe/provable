@@ -287,6 +287,10 @@ in
             serviceConfig = {
               Type = "oneshot";
               ExecStart = "${current}/provable-follow";
+              # Behind whoever is at the machine, as the macOS agent is: the takes and
+              # checks a channel's move sets off yield the processor and the disk.
+              Nice = 10;
+              IOSchedulingClass = "idle";
             };
           };
         }

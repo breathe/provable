@@ -2809,7 +2809,13 @@ is the advance, and the Nix store holds what is offered.
   committed configuration, never the working tree. It leaves a consumer alone whose
   checkout is on another branch or whose lock file or index has changes of its own. A
   machine has one follower for all its channels: each run asks every channel and the
-  configuration's remote, moves every lock that needs it, and switches once. It runs on
+  configuration's remote, moves every lock that needs it, and switches once. One run at a
+  time, so channels that move several times while it works are taken once, at what they
+  name when it looks next. And it works behind whoever is at the machine: one move of a
+  channel many repositories follow sets all of them taking it and running their checks,
+  on the machine where a person is working, so the follower's service is declared to
+  yield the processor and the disk (a background agent at low priority on macOS; `Nice`
+  and idle input and output under systemd). It runs on
   what is cheap to notice (a local ref's folder changing) and otherwise on a short
   interval, since asking a remote what a ref names costs a fraction of a second and
   following a channel does not fetch the publisher's source: a channel's commits hold two

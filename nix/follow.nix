@@ -311,7 +311,14 @@ in
                 ++ lib.mapAttrsToList (_: due: due.interval) cfg.due
               );
               RunAtLoad = true;
+              # The follower works behind whoever is at the machine: a channel that moves
+              # makes every repository that follows it take the move and run its checks, and
+              # none of that is to be felt by work a person started. Background is the
+              # system's own word for it; the two below say the same of the processor and
+              # the disk to anything that asks them and not the type.
               ProcessType = "Background";
+              LowPriorityIO = true;
+              Nice = 10;
               StandardOutPath = "${home}/Library/Logs/provable-follow.log";
               StandardErrorPath = "${home}/Library/Logs/provable-follow.log";
             }
