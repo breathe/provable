@@ -410,6 +410,22 @@ fn one(
         signal: None,
         logs: vec![log_path.display().to_string()],
     };
+    // What the build would download is fetched before the machine is held: a fetch uses the
+    // network and none of the machine, and a quiet check must not wait for one. A fetch
+    // that fails here is left to the build, which says why.
+    let fetching = Instant::now();
+    match nix.fetch_first(&installables) {
+        Ok(fetched) if !fetched.is_empty() => {
+            record.output.insert(
+                "fetched_first".into(),
+                json!({ "derivations": fetched, "seconds": fetching.elapsed().as_secs_f64() }),
+            );
+        }
+        Ok(_) => {}
+        Err(why) => {
+            record.output.insert("fetched_first".into(), json!({ "not": why }));
+        }
+    }
     // The machine, held shared while Nix builds: a quiet check waits for the build, and a
     // build waits for a quiet check.
     let held = machine.map(|root| {

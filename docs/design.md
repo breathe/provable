@@ -842,6 +842,17 @@ so every heavy check in every repository would have to name it too. A check decl
   which a waiting quiet check holds, keeps steps that keep starting from holding it off for
   ever. In its own run a quiet check runs with no other step beside it (the scheduler's
   `alone`).
+- **One long holder does not stop the machine.** A waiting quiet check that held the gate
+  for as long as it waited made every step that started after it wait too, for whatever
+  it waited for. A build that held the machine through a download of several gigabytes,
+  and a scheduled measurement that then waited for it, kept every step of every repository
+  on a machine waiting for the download (time to explain, case 43). So a quiet check holds
+  the gate for 30 seconds at a time: then it stands aside, the steps behind it pass, and
+  it takes the gate again. It can be kept waiting by steps that keep coming; it is never
+  what keeps them all waiting. And a build fetches what it would download before it holds
+  the machine at all: of the derivations Nix says it would build, those whose output is
+  named by its content are realised first, holding nothing, since a fetch uses the network
+  and none of the machine (`output.fetched_first`).
 - **Observed as held.** A quiet check records that it held the machine alone, how long it
   waited and for which steps (`output.machine`), from a note each holder leaves while it
   holds the lock, so whether a measurement ran beside anything of provable's is evidence

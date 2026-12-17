@@ -643,6 +643,13 @@ pub trait Nix: Sync {
     /// Build `installables`, held by links starting at `link` while they are used. What
     /// Nix says while it builds is given to `said` as it says it.
     fn build(&self, installables: &[String], link: &Path, said: &mut dyn FnMut(Building)) -> Result<BuildLog, String>;
+    /// Fetch what building `installables` would fetch from a source: each derivation Nix
+    /// would build for them whose output is named by its content (a download), realised
+    /// now. Their derivations. A build is then left with what computes; none when this Nix
+    /// does not say.
+    fn fetch_first(&self, _installables: &[String]) -> Result<Vec<String>, String> {
+        Ok(vec![])
+    }
     /// Which of `paths` the binary cache at `url` does not hold.
     fn cache_missing(&self, url: &str, paths: &[String], with: Option<&Acquired>) -> Result<Vec<String>, String>;
     /// Copy `paths` and their closures to the binary cache at `url`, signing what it writes
@@ -989,6 +996,24 @@ shell: {
   drv = builtins.unsafeDiscardStringContext shell.drvPath;
 }
 "#;
+
+/// The derivations `nix build --dry-run` says will be built: the lines under its "will be
+/// built" heading, each a derivation's path, up to the next heading.
+pub fn planned_builds(said: &str) -> Vec<String> {
+    let mut listing = false;
+    let mut planned = vec![];
+    for line in said.lines() {
+        let path = line.trim();
+        if line.starts_with(char::is_whitespace) && path.starts_with('/') {
+            if listing && path.ends_with(".drv") {
+                planned.push(path.to_owned());
+            }
+            continue;
+        }
+        listing = path.contains("will be built");
+    }
+    planned
+}
 
 fn run(command: &mut Command) -> Result<String, String> {
     let shown = format!("{command:?}");
@@ -1404,6 +1429,52 @@ impl Nix for NixCli {
                 .unwrap_or_default();
         }
         Ok(builds)
+    }
+
+    fn fetch_first(&self, installables: &[String]) -> Result<Vec<String>, String> {
+        // What Nix would build, as it says before it builds anything.
+        let mut planned = nix();
+        planned.args(["build", "--dry-run"]).args(installables);
+        let shown = format!("{planned:?}");
+        let output = planned
+            .stdin(Stdio::null())
+            .output()
+            .map_err(|e| format!("{shown}: {e}"))?;
+        if !output.status.success() {
+            return Err(format!(
+                "{shown} exited with {}: {}",
+                output.status,
+                String::from_utf8_lossy(&output.stderr).trim()
+            ));
+        }
+        let to_build = planned_builds(&String::from_utf8_lossy(&output.stderr));
+        if to_build.is_empty() {
+            return Ok(vec![]);
+        }
+        // Of those, the ones whose output is named by its content: Nix says an output's
+        // `hash` for exactly those.
+        let shown = run(nix().args(["derivation", "show"]).args(&to_build))?;
+        let shown: serde_json::Value = serde_json::from_str(&shown).map_err(|e| format!("nix derivation show: {e}"))?;
+        let derivations = shown.get("derivations").unwrap_or(&shown);
+        let fetches: Vec<String> = to_build
+            .into_iter()
+            .filter(|drv| {
+                let name = drv.rsplit('/').next().unwrap_or(drv);
+                derivations
+                    .as_object()
+                    .into_iter()
+                    .flatten()
+                    .find(|(key, _)| key.as_str() == drv || key.as_str() == name)
+                    .and_then(|(_, derivation)| derivation["outputs"].as_object())
+                    .is_some_and(|outputs| outputs.values().any(|output| output.get("hash").is_some()))
+            })
+            .collect();
+        if fetches.is_empty() {
+            return Ok(vec![]);
+        }
+        let outputs: Vec<String> = fetches.iter().map(|drv| format!("{drv}^*")).collect();
+        run(nix().args(["build", "--no-link"]).args(&outputs))?;
+        Ok(fetches)
     }
 
     fn build(&self, installables: &[String], link: &Path, said: &mut dyn FnMut(Building)) -> Result<BuildLog, String> {

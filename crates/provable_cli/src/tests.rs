@@ -9962,6 +9962,157 @@ fn a_channel_gives_the_admitted_commits_own_outputs() {
     assert!(flake_url("origin").is_err());
 }
 
+/// A quiet step waits at the gate for the machine, and the steps that start after it wait
+/// behind it. It does not hold them there for as long as it waits: one step that holds the
+/// machine for a long time would then hold up every other, through the quiet one. After
+/// its time at the gate it stands aside, a step behind it takes the machine beside the
+/// one that holds it, and the quiet step has the machine alone once both let go.
+#[test]
+fn a_quiet_step_that_waits_does_not_keep_every_other_step_waiting() {
+    use crate::roots::machine_within;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, mpsc};
+    use std::time::{Duration, Instant};
+    let cache = tempfile::tempdir().unwrap();
+    let root = cache.path().to_path_buf();
+    let long = Duration::from_secs(3600);
+    // A step holds the machine, as a build that is fetching does, for as long as it likes.
+    let fetching = machine_within(&root, false, "a long step", None, long).unwrap();
+
+    // A quiet step waits for it, standing aside from the gate after a moment.
+    let (quiet_has_it, quiet_had_it) = mpsc::channel();
+    let alone = Arc::new(AtomicBool::new(false));
+    let quiet = {
+        let (root, alone) = (root.clone(), alone.clone());
+        std::thread::spawn(move || {
+            let held = machine_within(&root, true, "a quiet step", None, Duration::from_millis(200)).unwrap();
+            alone.store(true, Ordering::SeqCst);
+            quiet_has_it.send(held.waited_for.clone()).unwrap();
+            drop(held);
+        })
+    };
+    // It is at the gate, and says so.
+    let waiting = root.join("machine").join("waiting");
+    let began = Instant::now();
+    while crate::roots::notes_in(&waiting).is_empty() {
+        assert!(began.elapsed() < Duration::from_secs(20), "the quiet step never waited");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+
+    // Another step starts behind it. It is through while the long step still holds the
+    // machine and the quiet one still waits: it was not kept for the long step's sake.
+    let began = Instant::now();
+    let beside = machine_within(&root, false, "a step behind it", None, long).unwrap();
+    assert!(began.elapsed() < Duration::from_secs(20), "{:?}", began.elapsed());
+    assert!(!beside.quiet && !alone.load(Ordering::SeqCst));
+    assert!(quiet_had_it.try_recv().is_err());
+
+    // Both let go: the quiet step has the machine, and names a step it waited for.
+    drop(beside);
+    drop(fetching);
+    let waited_for = quiet_had_it.recv_timeout(Duration::from_secs(20)).unwrap();
+    assert!(
+        waited_for.iter().any(|holder| holder == "a long step"),
+        "{waited_for:?}"
+    );
+    quiet.join().unwrap();
+    // And a quiet step still holds the gate while it runs: none starts beside it.
+    let held = machine_within(&root, true, "a quiet step", None, long).unwrap();
+    let (started, had_started) = mpsc::channel();
+    let other = {
+        let root = root.clone();
+        std::thread::spawn(move || {
+            let held = machine_within(&root, false, "a step", None, long).unwrap();
+            started.send(()).unwrap();
+            drop(held);
+        })
+    };
+    assert!(had_started.recv_timeout(Duration::from_millis(300)).is_err());
+    drop(held);
+    had_started.recv_timeout(Duration::from_secs(20)).unwrap();
+    other.join().unwrap();
+}
+
+/// What Nix says it will build, before it builds anything, is read from under its heading
+/// and no other: what it will fetch from a cache is not a build.
+#[test]
+fn what_nix_plans_to_build_is_read_from_its_dry_run() {
+    use crate::nix::planned_builds;
+    let said = "these 2 derivations will be built:\n  /nix/store/aaa-weights.drv\n  /nix/store/bbb-bundle.drv\n\
+                these 3 paths will be fetched (1.2 MiB download, 4.0 MiB unpacked):\n  /nix/store/ccc-tool\n  \
+                /nix/store/ddd-other.drv\n";
+    assert_eq!(
+        planned_builds(said),
+        ["/nix/store/aaa-weights.drv", "/nix/store/bbb-bundle.drv"]
+    );
+    assert!(planned_builds("").is_empty());
+    assert!(planned_builds("these 2 paths will be fetched (1 MiB download):\n  /nix/store/ccc-tool\n").is_empty());
+    // One derivation, as Nix words it for one.
+    assert_eq!(
+        planned_builds("this derivation will be built:\n  /nix/store/eee-one.drv\n"),
+        ["/nix/store/eee-one.drv"]
+    );
+}
+
+/// Real Nix: what a build would download is fetched before the build, by itself. Of the
+/// derivations Nix would build, the one whose output is named by its content is realised,
+/// and the one that computes from it is left for the build; asked again, there is nothing
+/// left to fetch.
+#[test]
+fn real_nix_a_builds_downloads_are_fetched_before_it() {
+    use sha2::{Digest, Sha256};
+    let stamp = format!("fetched {:?} {}", std::time::SystemTime::now(), std::process::id());
+    let hash: String = Sha256::digest(format!("{stamp}\n").as_bytes())
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    // A download, as Nix sees one: an output named by the hash of what it holds. And a
+    // derivation that reads it.
+    let expression = |attribute: &str| {
+        format!(
+            r#"let
+  system = builtins.currentSystem;
+  fetched = derivation {{
+    name = "fetched"; inherit system; builder = "/bin/sh";
+    args = [ "-c" "echo '{stamp}' > $out" ];
+    outputHashMode = "flat"; outputHashAlgo = "sha256"; outputHash = "{hash}";
+  }};
+  built = derivation {{
+    name = "built"; inherit system; builder = "/bin/sh";
+    args = [ "-c" "read line < ${{fetched}}; echo \"$line, built\" > $out" ];
+  }};
+in {attribute}"#
+        )
+    };
+    let evaluated = |attribute: &str| {
+        run_in(
+            Path::new("/"),
+            "nix",
+            &[
+                "--extra-experimental-features",
+                "nix-command flakes",
+                "eval",
+                "--raw",
+                "--impure",
+                "--expr",
+                &expression(attribute),
+            ],
+        )
+    };
+    let (fetched_drv, fetched_out) = (evaluated("fetched.drvPath"), evaluated("fetched.outPath"));
+    let (built_drv, built_out) = (evaluated("built.drvPath"), evaluated("built.outPath"));
+    assert!(!Path::new(&fetched_out).exists() && !Path::new(&built_out).exists());
+
+    let installables = [format!("{built_drv}^*")];
+    assert_eq!(NixCli.fetch_first(&installables).unwrap(), [fetched_drv]);
+    assert_eq!(fs::read_to_string(&fetched_out).unwrap().trim(), stamp);
+    assert!(!Path::new(&built_out).exists(), "what computes is the build's to make");
+    // Nothing is left to fetch: only what computes would be built.
+    assert!(NixCli.fetch_first(&installables).unwrap().is_empty());
+
+    assert!(NixCli.delete(&fetched_out).unwrap());
+}
+
 /// `provable show change` says where one commit stands, stage by stage, from the records:
 /// admitted and published for a commit a gate admitted and the channel names, waiting for
 /// one no gate has judged, with the commit the channel names instead. A follower here, and

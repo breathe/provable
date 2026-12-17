@@ -538,11 +538,34 @@ pub fn notes_in(folder: &Path) -> Vec<String> {
 /// note of itself (`<cache>/machine/held/`), removed when it lets go, so that a quiet step
 /// can say what it waited for. Only provable's steps take it: what else runs on the machine, it does not
 /// hold back.
+///
+/// A quiet step does not hold the gate for as long as it waits. One step that holds the
+/// machine for a long time (a build that is fetching, say) would otherwise keep the quiet
+/// step waiting, and the quiet step every step behind it: the whole machine, for one
+/// holder. After [`QUIET_HOLDS_GATE`] at the gate it stands aside for a moment, the steps
+/// behind it pass, and it takes the gate again. It can so be kept waiting by steps that
+/// keep coming; it is never what keeps them all waiting.
 pub fn machine(
     cache: &Path,
     quiet: bool,
     holder: &str,
     interrupted: Option<&std::sync::atomic::AtomicBool>,
+) -> Result<Machine, ExclusiveError> {
+    machine_within(cache, quiet, holder, interrupted, QUIET_HOLDS_GATE)
+}
+
+/// How long a quiet step holds the gate while it waits for the machine, before it lets the
+/// steps behind it through; and for how long it then stands aside.
+pub const QUIET_HOLDS_GATE: std::time::Duration = std::time::Duration::from_secs(30);
+const QUIET_STANDS_ASIDE: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// [`machine`], with how long a quiet step holds the gate before it stands aside.
+pub fn machine_within(
+    cache: &Path,
+    quiet: bool,
+    holder: &str,
+    interrupted: Option<&std::sync::atomic::AtomicBool>,
+    holds_gate: std::time::Duration,
 ) -> Result<Machine, ExclusiveError> {
     static NOTES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let io = |error| ExclusiveError::Io("machine".into(), error);
@@ -590,36 +613,48 @@ pub fn machine(
         std::thread::sleep(std::time::Duration::from_millis(50));
         Ok(())
     };
-    // Through the gate: held, by a quiet step, for as long as it waits and runs.
     loop {
-        match gate.try_lock() {
-            Ok(()) => break,
-            Err(fs::TryLockError::Error(error)) => return Err(io(error)),
-            Err(fs::TryLockError::WouldBlock) => wait("a quiet check")?,
+        // Through the gate: held, by a quiet step, while it waits (for so long at a time)
+        // and while it runs.
+        loop {
+            match gate.try_lock() {
+                Ok(()) => break,
+                Err(fs::TryLockError::Error(error)) => return Err(io(error)),
+                Err(fs::TryLockError::WouldBlock) => wait("a quiet check")?,
+            }
         }
-    }
-    // A quiet step that holds the gate says so while it waits for the machine, so that a
-    // step held at the gate can name it; the note goes when it holds the machine or gives up.
-    let waiting_note = quiet
-        .then(|| {
-            let _ = fs::create_dir_all(&waiting);
-            let note = Note(waiting.join(format!(
-                "{}-{}",
-                std::process::id(),
-                NOTES.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
-            )));
-            fs::write(&note.0, format!("{holder}\n")).ok().map(|_| note)
-        })
-        .flatten();
-    loop {
-        let taken = if quiet { lock.try_lock() } else { lock.try_lock_shared() };
-        match taken {
-            Ok(()) => break,
-            Err(fs::TryLockError::Error(error)) => return Err(io(error)),
-            Err(fs::TryLockError::WouldBlock) => wait(if quiet { "a quiet machine" } else { "a quiet check" })?,
+        // A quiet step that holds the gate says so while it waits for the machine, so that
+        // a step held at the gate can name it; the note goes when it holds the machine,
+        // stands aside or gives up.
+        let waiting_note = quiet
+            .then(|| {
+                let _ = fs::create_dir_all(&waiting);
+                let note = Note(waiting.join(format!(
+                    "{}-{}",
+                    std::process::id(),
+                    NOTES.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+                )));
+                fs::write(&note.0, format!("{holder}\n")).ok().map(|_| note)
+            })
+            .flatten();
+        let at_gate = std::time::Instant::now();
+        let taken = loop {
+            let taken = if quiet { lock.try_lock() } else { lock.try_lock_shared() };
+            match taken {
+                Ok(()) => break true,
+                Err(fs::TryLockError::Error(error)) => return Err(io(error)),
+                // Long enough at the gate: the steps behind it are let through.
+                Err(fs::TryLockError::WouldBlock) if quiet && at_gate.elapsed() >= holds_gate => break false,
+                Err(fs::TryLockError::WouldBlock) => wait(if quiet { "a quiet machine" } else { "a quiet check" })?,
+            }
+        };
+        drop(waiting_note);
+        if taken {
+            break;
         }
+        let _ = gate.unlock();
+        std::thread::sleep(QUIET_STANDS_ASIDE);
     }
-    drop(waiting_note);
     let gate = if quiet {
         Some(gate)
     } else {
