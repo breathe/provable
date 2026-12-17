@@ -40,6 +40,10 @@
   # machine's routes file has it, with the provable command that has it for the one copy;
   # none: the cache is asked with no credentials.
   cacheAuthority ? null,
+  # The binary cache offered builds are fetched from, as this machine reaches it. None: the
+  # address the channel's record gives, which is the publisher's own and may be one this
+  # machine cannot reach.
+  binaryCache ? null,
   routes ? null,
   provable ? null,
   # The Git remote, by name or URL, that the flake's branch is brought up to before a move
@@ -366,6 +370,12 @@ pkgs.writeShellScriptBin "provable-follow-${name}" ''
     while IFS=$'\t' read -r offer path from; do
       if [[ -n "$same" ]]; then break; fi
       if nix path-info "$path" > /dev/null 2>&1; then continue; fi
+      # Where builds are fetched from is this machine's to say: the record's address is
+      # where the publisher pushed them, as the publisher reaches it.
+      ${lib.optionalString (binaryCache != null) "from=${lib.escapeShellArg binaryCache}"}
+      if [[ -z "$from" ]]; then
+        refuse "$path, which $ref offers as $offer, is not in this machine's store, and neither this machine's configuration (provable.follow.${name}.binaryCache) nor the channel's record says where to fetch it from"
+      fi
       say "fetching $offer ($path) from $from"
       ${
         if cacheAuthority == null then

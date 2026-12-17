@@ -4150,7 +4150,7 @@ fn real_nix_another_project_declares_its_checks_with_provables_lib() {
       provable.checks.{system:?} = plib.cargo {{
         inherit pkgs shell;
         src = ./crate;
-        apart.slow = "test(/slow_/)";
+        apart.slow = {{ filter = "test(/slow_/)"; gpu = true; }};
         apart.noted = {{ filter = "test(/noted_/)"; data = ./noted; }};
       }};
       misspelt = plib.check {{ command = [ "true" ]; inputs = ./crate; timout = 5; }};
@@ -4233,6 +4233,15 @@ fn real_nix_another_project_declares_its_checks_with_provables_lib() {
     assert!(Path::new(&spec_inputs("tests-noted")).join("note.txt").is_file());
     assert!(!Path::new(&spec_inputs("tests")).join("note.txt").exists());
     assert_ne!(spec_inputs("tests-noted"), spec_inputs("tests-slow"));
+    // A family that says it uses the graphics processor declares it, and no other does.
+    let declares_gpu: Vec<String> = NixCli
+        .checks(project.path(), &system)
+        .unwrap()
+        .into_iter()
+        .filter(|spec| spec.gpu)
+        .map(|spec| spec.name)
+        .collect();
+    assert_eq!(declares_gpu, ["tests-slow"]);
     // One slot, shared by clippy and compile; the tests ran the binary compile made.
     let slots: Vec<_> = fs::read_dir(cache.path())
         .unwrap()
@@ -12489,6 +12498,37 @@ fn real_nix_a_follower_fetches_a_build_offer_or_says_why_it_cannot() {
     );
     let refused = fs::read_to_string(home.path().join(".local/state/provable-follow/app.refused")).unwrap();
     assert!(refused.contains("as the authority cache-read"), "{refused}");
+
+    // A machine that says where it fetches builds from fetches from there, whatever
+    // address the channel's record gives: the record's is the publisher's own.
+    let declared = nix(
+        &consumer_dir,
+        &[
+            "build",
+            "--impure",
+            "--no-link",
+            "--print-out-paths",
+            "--expr",
+            &expression.replace(
+                "# how the cache is read",
+                "binaryCache = \"file:///this/machines/cache\";",
+            ),
+        ],
+    );
+    let output = std::process::Command::new(Path::new(declared.trim()).join("bin/provable-follow-app"))
+        .env("HOME", home.path())
+        .output()
+        .unwrap();
+    let said = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        said.contains(&format!("fetching tool ({path}) from file:///this/machines/cache")),
+        "{said}"
+    );
+    assert!(!said.contains(&format!("from {from}")), "{said}");
 }
 
 /// Real Nix: the NixOS module evaluates in a NixOS configuration, for a Linux machine. The

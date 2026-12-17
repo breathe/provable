@@ -211,6 +211,8 @@ rec {
       # A value may also be `{ filter; data; }`, for tests that read other files when they
       # run than the rest do: `data` is then what that family reads, in place of the
       # workspace's `data`, so each family runs again only for the files its own tests read.
+      # And `{ filter; gpu = true; }`, for tests that use the machine's graphics processor:
+      # that family's check then declares `gpu`, and the others stay without one.
       apart ? { },
     }:
     let
@@ -422,7 +424,11 @@ rec {
     }
     # And each set apart, a family of its own: `tests-<name>.<binary>`.
     // lib.mapAttrs' (
-      name: family: lib.nameValuePair "tests-${name}" (testsOnly family.filter (family.data or data))
+      name: family:
+      lib.nameValuePair "tests-${name}" (
+        testsOnly family.filter (family.data or data)
+        // lib.optionalAttrs (family.gpu or false) { gpu = true; }
+      )
     ) families;
 
   # A declared authority's public key line (`mldsa65 <base64>`), from the lock beside the

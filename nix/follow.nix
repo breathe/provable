@@ -201,6 +201,7 @@ let
         signedBy
         qualifiedBy
         cacheAuthority
+        binaryCache
         ;
     };
 in

@@ -29,6 +29,11 @@ lib.mkOption {
             default = null;
             description = "The name of the authority that reads the binary cache offered builds are fetched from, as the machine's routes file (`provable.routes`) has it: a sealed secret, one a vault keeps, or a file. `null`: the cache is asked with no credentials.";
           };
+          binaryCache = lib.mkOption {
+            type = lib.types.nullOr lib.types.str;
+            default = null;
+            description = "The binary cache offered builds are fetched from, as this machine reaches it (a Nix store URL). `null`: the address the channel's record gives, which is where the publisher pushed them and as the publisher reaches it.";
+          };
           interval = lib.mkOption {
             type = lib.types.ints.positive;
             default = 30;
