@@ -10119,6 +10119,39 @@ fn a_channel_gives_the_admitted_commits_own_outputs() {
     assert!(flake_url("origin").is_err());
 }
 
+/// A step says it waited for an exclusive check only when one held it back. Two ordinary
+/// steps starting at the same moment pass through the gate together: one that finds the
+/// other in it does not wait, and records no wait.
+#[test]
+fn a_step_passing_the_gate_beside_another_does_not_wait() {
+    use crate::roots::machine;
+    use std::sync::mpsc;
+    use std::time::Duration;
+    let cache = tempfile::tempdir().unwrap();
+    let root = cache.path().to_path_buf();
+    // Another ordinary step, stopped where it passes through the gate.
+    fs::create_dir_all(root.join("machine")).unwrap();
+    let gate = fs::File::options()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(root.join("machine/gate"))
+        .unwrap();
+    gate.try_lock_shared().unwrap();
+
+    let (has_it, had_it) = mpsc::channel();
+    let step = std::thread::spawn(move || {
+        let held = machine(&root, false, "a step", None).unwrap();
+        has_it.send((held.waited, held.waited_for.clone())).unwrap();
+    });
+    let (waited, waited_for) = had_it
+        .recv_timeout(Duration::from_secs(5))
+        .expect("a step held back by another that only passes the gate");
+    assert_eq!((waited, waited_for), (None, vec![]));
+    step.join().unwrap();
+}
+
 /// A quiet step that waits for the machine is certain of its turn: while it waits, no step
 /// that starts after it takes the machine, however long the step it waits for holds it.
 /// When that one lets go, the quiet step has the machine alone, and the step that came

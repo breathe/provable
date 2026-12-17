@@ -596,10 +596,25 @@ pub fn machine(
         Ok(())
     };
     // Through the gate: held, by an exclusive step, for as long as it waits and runs.
+    // A step that is not exclusive passes through it shared, so two of them starting at the
+    // same moment do not find each other in it: only an exclusive step holds one back, and
+    // only then does a step say it waited for one. An exclusive step takes it alone, and
+    // may find a step passing through, which is gone in a moment and is not waited for by
+    // name.
+    let mut passing = 0;
     loop {
-        match gate.try_lock() {
+        let taken = if exclusive {
+            gate.try_lock()
+        } else {
+            gate.try_lock_shared()
+        };
+        match taken {
             Ok(()) => break,
             Err(fs::TryLockError::Error(error)) => return Err(io(error)),
+            Err(fs::TryLockError::WouldBlock) if exclusive && passing < 40 => {
+                passing += 1;
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
             Err(fs::TryLockError::WouldBlock) => wait("an exclusive check")?,
         }
     }
