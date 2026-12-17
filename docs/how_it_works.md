@@ -60,6 +60,7 @@ from its own records.
 | `provable admit TARGET` | Take a commit through every stage, or say what it waits on. |
 | `provable status` | Where each repository and this machine stand. |
 | `provable show change [COMMIT]` | Where one change stands, stage by stage, and what holds it. |
+| `provable show board > board.html` | The same for the newest changes, as one page: a row a change, a column a stage. |
 | `provable show costs`, `keys`, `signal`, `evidence` | What the records say: where time goes, how right the keys are, how long runs take to answer, the chain behind an admission. |
 | `provable shell` | The project's own environment. |
 
@@ -140,9 +141,9 @@ The statement of when reuse is sound, and what it assumes, is in Lean
 
 Not built, or built in part. Each is a direction, not a promise of a date.
 
-- **One view of many changes.** `show change` answers for one commit. A page that shows
-  every recent change as a row and the five stages as columns, drawn from the same
-  document, is not built.
+- **A board that stays current.** `show board` writes a page of the newest changes at the
+  moment it is asked. One that is written again as records change, or that covers several
+  repositories at once, is not built.
 - **A smaller surface.** The usage text leads with the commands above and still lists
   every command at the top level. The commands only jobs call are to move under one
   internal name, and three that nothing calls are to go.
@@ -157,6 +158,6 @@ Not built, or built in part. Each is a direction, not a promise of a date.
 - **A channel that restarts.** A follower refuses a channel that does not come after the
   one it followed. Starting a channel again is done by removing the follower's state; a
   recorded, signed step is not built.
-- **Followers that yield.** A change to a repository many follow makes all of them take it
-  at once, on the same machine as the person working. Running that work at low priority,
-  and taking only the newest of several moves, is not built.
+- **A quiet check, by another name.** A check declared `quiet` has the machine to itself
+  while it runs, and stops every step that starts while it waits. That is exclusive use of
+  the machine, and the name is to say so.

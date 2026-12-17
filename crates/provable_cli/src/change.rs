@@ -739,3 +739,121 @@ pub fn said(change: &Change) -> Vec<String> {
     });
     lines
 }
+
+/// The newest `count` commits of the repository's history from its checked-out commit: the
+/// changes a board shows, newest first.
+pub fn recent(repository: &Path, count: usize) -> Vec<String> {
+    let limit = count.to_string();
+    git(
+        repository,
+        &["log", "-n", &limit, "--first-parent", "--format=%H", "HEAD"],
+    )
+    .unwrap_or_default()
+    .lines()
+    .map(str::to_owned)
+    .collect()
+}
+
+fn escaped(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+/// A page that shows `changes`, one to a row, and each stage in a column: whether it is
+/// done, waits or is held, what it said, and each part of it. One file that needs nothing
+/// else: no script, no address it loads from, light or dark as the reader's system is.
+pub fn board(changes: &[Change], of: &str, at: &str) -> String {
+    let class = |state: State| match state {
+        State::Done => "done",
+        State::Waiting => "waiting",
+        State::Held => "held",
+        State::NotSeen => "unseen",
+    };
+    let mut rows = String::new();
+    for change in changes {
+        rows.push_str(&format!(
+            "<tr><th scope=\"row\"><span class=\"chip {}\">{}</span><p class=\"subject\">{}</p><p class=\"id\">{}</p></th>",
+            class(change.stands),
+            change.stands.word(),
+            escaped(change.subject.as_deref().unwrap_or("a commit this repository does not have")),
+            escaped(short(&change.commit)),
+        ));
+        for stage in &change.stages {
+            rows.push_str(&format!(
+                "<td><span class=\"chip {}\">{}</span><p class=\"said\">{}</p>",
+                class(stage.state),
+                stage.state.word(),
+                escaped(&stage.said)
+            ));
+            if !stage.parts.is_empty() {
+                rows.push_str("<ul>");
+                for part in &stage.parts {
+                    rows.push_str(&format!(
+                        "<li><span class=\"dot {}\"></span><b>{}</b> {}</li>",
+                        class(part.state),
+                        escaped(&part.who),
+                        escaped(&part.said)
+                    ));
+                }
+                rows.push_str("</ul>");
+            }
+            rows.push_str("</td>");
+        }
+        rows.push_str("</tr>\n");
+    }
+    let stages: String = ["proved", "admitted", "published", "taken", "deployed"]
+        .iter()
+        .map(|stage| format!("<th scope=\"col\">{stage}</th>"))
+        .collect();
+    format!(
+        r#"<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Where each change stands: {of}</title>
+<style>
+:root {{ --bg:#f3f5f6; --surface:#fff; --ink:#14202b; --soft:#4a5864; --line:#d3dadf;
+  --done:#1e6b45; --done-bg:#e2f2e8; --waiting:#8a5a00; --waiting-bg:#fbefd2; --held:#a32a1f; --held-bg:#fbe4e1; }}
+@media (prefers-color-scheme: dark) {{ :root {{ --bg:#111a22; --surface:#18242f; --ink:#edf1f3; --soft:#a9b8c3; --line:#2e3f4d;
+  --done:#7fd3a2; --done-bg:#163526; --waiting:#e6b450; --waiting-bg:#33290f; --held:#f29a8f; --held-bg:#3d1b17; color-scheme:dark; }} }}
+body {{ margin:0; padding:24px 16px 48px; background:var(--bg); color:var(--ink); font:14px/1.45 system-ui, sans-serif; }}
+h1 {{ font-size:1.4rem; margin:0 0 4px; }}
+.lede {{ color:var(--soft); margin:0 0 20px; max-width:80ch; }}
+.frame {{ overflow-x:auto; background:var(--surface); border:1px solid var(--line); border-radius:10px; }}
+table {{ border-collapse:collapse; width:100%; min-width:1100px; }}
+th, td {{ text-align:left; vertical-align:top; padding:10px 12px; border-bottom:1px solid var(--line); font-weight:normal; }}
+thead th {{ font-size:.75rem; letter-spacing:.06em; text-transform:uppercase; color:var(--soft); font-weight:600; }}
+tr:last-child th, tr:last-child td {{ border-bottom:none; }}
+tbody th {{ min-width:230px; max-width:300px; }}
+p {{ margin:4px 0 0; }}
+.subject {{ font-weight:600; }}
+.id {{ font-family:ui-monospace, Menlo, monospace; font-size:.8rem; color:var(--soft); }}
+.said {{ font-size:.82rem; color:var(--soft); overflow-wrap:anywhere; }}
+ul {{ margin:6px 0 0; padding:0; list-style:none; font-size:.8rem; }}
+li {{ margin-top:4px; overflow-wrap:anywhere; }}
+.chip {{ display:inline-block; border-radius:999px; padding:1px 9px; font-size:.75rem; font-weight:600; white-space:nowrap; }}
+.dot {{ display:inline-block; width:8px; height:8px; border-radius:50%; margin-right:6px; }}
+.done {{ color:var(--done); background:var(--done-bg); }} .dot.done {{ background:var(--done); }}
+.waiting {{ color:var(--waiting); background:var(--waiting-bg); }} .dot.waiting {{ background:var(--waiting); }}
+.held {{ color:var(--held); background:var(--held-bg); }} .dot.held {{ background:var(--held); }}
+.unseen {{ color:var(--soft); border:1px dashed var(--line); }} .dot.unseen {{ background:var(--line); }}
+</style>
+</head>
+<body>
+<h1>Where each change stands</h1>
+<p class="lede">{of}, as its records and the machines and repositories asked said at {at}. One row a change, newest first; each column a stage every change goes through. Written by <code>provable show board</code>, which runs nothing.</p>
+<div class="frame"><table>
+<thead><tr><th scope="col">change</th>{stages}</tr></thead>
+<tbody>
+{rows}</tbody>
+</table></div>
+</body>
+</html>
+"#,
+        of = escaped(of),
+        at = escaped(at),
+    )
+}

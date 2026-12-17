@@ -1469,7 +1469,7 @@ renders that schema and reads none of `.provable/` itself.
   for it, since there its standard error is what it has to say. Not built: the same for a
   service's health command, whose output is kept only when it fails.
 
-### Where one change stands (built; the board that shows many is not)
+### Where one change stands, and a board of many (built)
 
 A change makes things due, and each due thing moves through the same stages: its checks
 are proved, on each system the target asks; a gate admits the commit; the channel names
@@ -1481,8 +1481,11 @@ there, and if not what is it waiting on" was four questions and a comparison by 
 
 `provable show change` reads them together for one commit and answers in those five
 stages, and `--wait` stays with a change that waits until it is done or held. It is the
-view an operator follows a change to completion with, and the document (`--json`) a page
-that shows many changes at once would be drawn from; that page is not built.
+view an operator follows a change to completion with. `provable show board` is the same
+reading for the newest changes, written as one page: a row a change, a column a stage. It
+is a file provable writes and nothing serves: no script and nothing loaded, so it is as
+true as the moment it was written and says that moment. A page that stays current
+(written again as records change, or served) is not built.
 
 Two things had to be true first. The gate kept what it waited for in the admission
 (`waited`): how long a commit took to be admitted, and for which machine, was printed and

@@ -151,6 +151,7 @@ every command and its options; most are run by the jobs a machine keeps, and sel
        provable costs [--state DIR] [--runs N] [--json]
        provable keys [--state DIR] [--runs N] [--json]
        provable show change [--flake DIR] [--state DIR] [--cache DIR] [--target TARGET] [--machine HOST ...] [--taker REPOSITORY ...] [--signed-by KEY ...] [--wait SECONDS] [--json] [COMMIT]
+       provable show board [--flake DIR] [--state DIR] [--cache DIR] [--target TARGET] [--changes N] [--machine HOST ...] [--taker REPOSITORY ...] [--signed-by KEY ...] [--json]
        provable gc [--cache DIR]
        provable root serve --config FILE --state DIR [--socket PATH]
        provable root ask [--socket PATH] [--as WHO] -- COMMAND ...
@@ -254,6 +255,8 @@ enum Request {
         cache: Option<PathBuf>,
         target: Option<String>,
         commit: String,
+        /// For `show board`: how many of the newest changes the page shows.
+        board: Option<usize>,
         machines: Vec<String>,
         takers: Vec<String>,
         signed_by: Vec<String>,
@@ -862,12 +865,15 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
         // costs` is `costs`, with its options.
         Some(c) if c == "show" => {
             let mut args = args.peekable();
-            if args.peek().map(String::as_str) == Some("change") {
-                args.next();
-                let wrong = |what: &str| format!("provable show change: {what}\n{USAGE}");
+            if matches!(args.peek().map(String::as_str), Some("change" | "board")) {
+                // The board is the same reading, for the newest changes, as a page.
+                let board = args.next().as_deref() == Some("board");
+                let view = if board { "board" } else { "change" };
+                let wrong = |what: &str| format!("provable show {view}: {what}\n{USAGE}");
                 let (mut flake, mut state, mut cache, mut target) = (PathBuf::from("."), None, None, None);
                 let (mut commit, mut machines, mut wait, mut json) = (None, vec![], 0u64, false);
                 let (mut takers, mut signed_by) = (vec![], vec![]);
+                let mut changes = 10usize;
                 while let Some(arg) = args.next() {
                     let mut value = |what: &str| args.next().ok_or_else(|| wrong(&format!("{arg} needs {what}")));
                     match arg.as_str() {
@@ -879,7 +885,14 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
                         "--machine" => machines.push(value("a machine, as ssh reaches it")?),
                         "--taker" => takers.push(value("a repository: a folder, or an address Git fetches")?),
                         "--signed-by" => signed_by.push(value("an SSH public key")?),
-                        "--wait" => {
+                        "--changes" if board => {
+                            let given = value("a number")?;
+                            changes =
+                                given.parse().ok().filter(|changes| *changes > 0).ok_or_else(|| {
+                                    wrong(&format!("--changes takes a number above 0, not {given:?}"))
+                                })?;
+                        }
+                        "--wait" if !board => {
                             let given = value("a number of seconds")?;
                             wait = given
                                 .parse()
@@ -897,6 +910,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
                     cache,
                     target,
                     commit: commit.unwrap_or_else(|| "HEAD".into()),
+                    board: board.then_some(changes),
                     machines,
                     takers,
                     signed_by,
@@ -3250,6 +3264,7 @@ fn main() -> ExitCode {
             cache,
             target,
             commit,
+            board,
             machines,
             takers,
             signed_by,
@@ -3311,6 +3326,44 @@ fn main() -> ExitCode {
                     )
                 })
             };
+            // The board: the newest changes, each read as one is, with every machine asked
+            // once for all of them; as a page, or as the documents it is drawn from.
+            if let Some(count) = board {
+                let said_by: Vec<(String, Result<serde_json::Value, String>)> =
+                    machines.iter().map(|machine| (machine.clone(), ask(machine))).collect();
+                let changes: Vec<provable_cli::change::Change> = provable_cli::change::recent(&flake, count)
+                    .iter()
+                    .map(|commit| {
+                        change(&Asked {
+                            repository: &flake,
+                            state: &state,
+                            target: &target,
+                            commit,
+                            cache: cache.as_deref(),
+                            follow: follow.as_deref(),
+                            machines: &said_by,
+                            takers: &takers,
+                            signed_by: &signed_by,
+                        })
+                    })
+                    .collect();
+                let of = flake
+                    .canonicalize()
+                    .ok()
+                    .and_then(|folder| folder.file_name().map(|name| name.to_string_lossy().into_owned()))
+                    .unwrap_or_else(|| flake.display().to_string());
+                let out = match json {
+                    true => serde_json::to_string_pretty(&changes).expect("plain data"),
+                    false => provable_cli::change::board(
+                        &changes,
+                        &format!("{of}, target {target}"),
+                        &provable_steps::timestamp(std::time::SystemTime::now()),
+                    ),
+                };
+                // A reader that has read enough closes the pipe, which is no failure.
+                let _ = std::io::Write::write_all(&mut std::io::stdout().lock(), format!("{out}\n").as_bytes());
+                return ExitCode::SUCCESS;
+            }
             let began = std::time::Instant::now();
             let found = loop {
                 let said_by: Vec<(String, Result<serde_json::Value, String>)> =

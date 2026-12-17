@@ -10313,6 +10313,29 @@ fn a_change_says_where_it_stands_stage_by_stage() {
     assert_eq!(document["schema"], "provable.change.v1");
     assert_eq!(document["stands"], "done");
 
+    // The board shows the newest changes, one to a row and newest first, as one page that
+    // needs nothing else: each change's standing, each stage's, and what was said, with
+    // whatever a commit's subject holds written as text.
+    assert_eq!(crate::change::recent(repo.path(), 5), [ids[1].clone(), ids[0].clone()]);
+    let page = crate::change::board(
+        &[asked(&ids[1], &[]), asked(&ids[0], &[])],
+        "a repository <of ours>",
+        "a time",
+    );
+    assert!(
+        page.starts_with("<!doctype html>") && !page.contains("<script"),
+        "{page}"
+    );
+    assert!(page.contains("a repository &lt;of ours&gt;, as its records"), "{page}");
+    let (two, one) = (page.find(">two</p>").unwrap(), page.find(">one</p>").unwrap());
+    assert!(two < one, "newest first");
+    assert!(
+        page.contains("<span class=\"chip waiting\">waiting</span><p class=\"subject\">two</p>")
+            && page.contains("<span class=\"chip done\">done</span><p class=\"subject\">one</p>"),
+        "{page}"
+    );
+    assert!(page.contains("<b>this machine: tool</b> follows it"), "{page}");
+
     // A repository that takes this one's commits says how each take ended where its own
     // channel is published: on its taken ref, one commit a take, in commits and the names
     // of its checks. Whoever can read that repository reads it from there, wherever the

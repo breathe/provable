@@ -630,6 +630,25 @@ The change `stands` held when any stage is, else waiting when any is, else done.
 Exit status: 0 when the change stands done; 1 when it waits or is held; 2 when the commit
 or the target cannot be told.
 
+### `provable show board [--flake DIR] [--state DIR] [--cache DIR] [--target TARGET] [--changes N] [--machine HOST ...] [--taker REPOSITORY ...] [--signed-by KEY ...] [--json]`
+
+Writes, on standard output, a page that shows where each of the repository's newest
+changes stands: one row a change, newest first, and the five stages of `show change` in
+columns, each with whether it is done, waits or is held, what was said of it, and its
+parts. It reads each change as `show change` does, with the same options and the same
+meaning, asking each machine once for all of them, and runs nothing.
+
+The page is one HTML file that needs nothing else: no script, nothing it loads, light or
+dark as the reader's system is. `provable show board > board.html`, and open it.
+
+| Option | Default | Meaning |
+|---|---|---|
+| `--changes N` | 10 | How many changes: the newest commits from the one checked out, by first parent. |
+| `--json` | off | The changes as a list of `provable.change.v1` documents, in place of the page. |
+
+The other options are those of `show change`. Exit status: 0; 2 when the target cannot be
+told.
+
 ### `provable costs [--state DIR] [--runs N] [--json]`
 
 Says where the time of a repository's checks goes, from its records: it runs nothing and
