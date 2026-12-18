@@ -1055,6 +1055,29 @@ command's words, which would make them a small language. So a check whose comman
 one of provable's folders as an argument is a short script. A pin is true of one
 machine at a time: a second machine with another toolchain fails until the pin is updated.
 
+### A check on a device
+
+A phone, a tablet or a board attached to a machine is a resource, and a test on it is not
+a computation. Putting the build on the device is an effect on the device. Running the
+tests there is an observation of it: what it says depends on the device's system, on what
+else it holds and on how warm it is, none of which a key covers. So a check on a device is
+a transaction (The model): the effect, then the observation, and how it ended.
+
+- **What it leaves** is a measurement and not a pass: of which build, by its key, on which
+  device, with that device's model and the version of its system, and whatever else the
+  check says of the state it found. The build itself is a computation's output, keyed and
+  reused as any other.
+- **Whether it stands in for running again is declared**, not an accident of a key. A
+  check on a device says for how long its measurement serves: never, so every change that
+  reaches it runs it; or for the same build on the same device and system. Nothing is
+  reused across devices unless the check says they are one kind.
+- **Which machine runs it** is by what the machine holds. A machine declares the devices
+  attached to it, by kind, and a target requires the check of a machine that holds one, as
+  it requires another check of a system.
+- **provable holds the device and records; it does not drive it.** One check at a time has
+  a device. Choosing it, starting it, installing and retrying are the check's own command,
+  supervised and recorded as any command is, with each test's end said as an event.
+
 ### No network unless declared
 
 A check fetches nothing. Everything from outside (a revision of another repository, a
