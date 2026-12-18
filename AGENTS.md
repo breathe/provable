@@ -2,8 +2,12 @@
 
 - provable is a general open-source tool. It names no company, product, service, host or
   person, and its examples use generic names.
-- docs/design.md is the target. A crate or command is described as supported only once it
-  exists and is tested; whoever changes behaviour keeps the design doc true for it.
+- docs/design.md is the target: the shape provable is meant to have, written so that work
+  can move toward it without being told each step. It does not say what is built. A change
+  to what provable should do changes the design first.
+- docs/status.md says where the code falls short of the design, and nothing else. It stays
+  small and is meant to shrink: whoever closes a gap removes its entry in the same commit,
+  and whoever finds or opens one adds it.
 - docs/reference.md catalogues every command-line option, environment variable, flake
   attribute and file provable reads or writes. A change to any of them updates it in the
   same commit; a test holds the lists to the code. Add an environment variable only when no

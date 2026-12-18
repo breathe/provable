@@ -2,8 +2,10 @@
 
 provable builds, tests, lands and deploys with Nix so that every result can be shown: each
 step leaves a record, each reused result names the pass it stands on, and each credential
-use is audited. This document is the target. A crate or command is described as supported
-only once it exists and is tested.
+use is audited. This document is the target: the shape provable is meant to have, so that
+work can move toward it. Where the code falls short of it is said in
+[status.md](status.md), and is being moved there from the sections below, which still say
+it in places.
 
 ## Concepts
 
@@ -98,7 +100,7 @@ Later, designed for now so they need no record changes:
   macOS), the step writes a short-lived token file into the container's mount: one use, no
   refresh. A container that is itself a host runs its own broker.
 
-### Chains, roots and domains (direction; not built)
+### Chains, roots and domains
 
 An authority is never had from nowhere. Each is the end of a chain: a cloud credential
 acquires a network credential, which acquires what the network's policy grants.
@@ -505,7 +507,7 @@ enforces it.
 What the proof is not. It is of this statement, not of the Rust that computes a key: the
 two agree only as far as the table's middle column is true of the code.
 
-### How far a key is from the narrowest that would do (the first measure built)
+### How far a key is from the narrowest that would do
 
 The proof and the rechecks are about a reused pass being right. The other question is
 whether a check that ran had to: its key holds every file of its inputs, so it runs again
@@ -828,7 +830,7 @@ Exit status of `provable check`: 0 when every check `Succeeded` or was `Reused`,
 otherwise, 2 when the checks could not be evaluated. `provable run` exits with the
 command's status.
 
-### The machine to one check (built)
+### The machine to one check
 
 A measurement is spoilt by work beside it: a check that measures what a program costs at
 rest cannot run beside a build. An `exclusive` name keeps out only the checks that name it,
@@ -875,7 +877,7 @@ itself, of which a quiet machine is one use.)
   The commit stays unproven by it, which is what is true. The code is declared rather than
   fixed, so a check that never meant it is not read as saying it.
 
-### A check started by the machine, not by provable (built, on macOS)
+### A check started by the machine, not by provable
 
 A host check that observes the machine (which ports listen, what runs) must be shown what
 the machine shows a program it starts. On macOS it is not, below provable: a process with a
@@ -1028,7 +1030,7 @@ one only by a path written out; now such a path does not read.
   be built: for the store, only the closure of what the check declares; for the system's
   files, the folders a machine's own tools are installed to.
 
-### Marked data (the first part built: markers, the scan of a step, and the evidence line)
+### Marked data
 
 Hiding says what a check may not read. Of what is left, provable cannot watch what is read
 (above), but it can put something there and look for where it turns up. The idea is the
@@ -1069,7 +1071,7 @@ in the records a commit's evidence is read from, that one was read.
   reads, run by its harness on each tool result, and how a session's findings are tied to
   a commit.
 
-### What the store gained while a step ran (built)
+### What the store gained while a step ran
 
 A step's key is what is predicted: the same inputs give the same result. What Nix did to
 get those inputs is not. A path the store kept costs nothing; one a garbage collection
@@ -1100,7 +1102,7 @@ observed, and recorded beside the prediction, as evidence of what the world did:
   collection having them held by a root of its own, as its shell is, with a bound and a
   time after which it is let go; and a summary over runs of what each check fetched.
 
-### An observer of what a step's processes do (built; one observer exists, on macOS)
+### An observer of what a step's processes do
 
 Markers say what flowed. What was read and never printed needs something that watches the
 kernel, which takes a privilege, code for one system, and a process that outlives a step.
@@ -1332,7 +1334,7 @@ time T":
 Reading again on a schedule is the read run periodically: an unmoved head costs one
 request and reused passes.
 
-### A repository takes what an input's gate admitted (built for an input that publishes a channel)
+### A repository takes what an input's gate admitted
 
 The first of those two, for the inputs where "the newest revision worth having" has an
 answer already: a repository whose own gate publishes a channel. Its channel says which
@@ -1412,7 +1414,7 @@ taking repository's own gate:
   repositories on other machines, which needs their records shared. The NixOS module
   has no such option yet.
 
-### A status for whatever shows it (built)
+### A status for whatever shows it
 
 A person should see where their repositories stand without running anything: what fails,
 what wants a look, what is running, who holds the machine. Something that shows that (a
@@ -1480,7 +1482,7 @@ renders that schema and reads none of `.provable/` itself.
   for it, since there its standard error is what it has to say. Not built: the same for a
   service's health command, whose output is kept only when it fails.
 
-### Where one change stands, and a board of many (built)
+### Where one change stands, and a board of many
 
 A change makes things due, and each due thing moves through the same stages: its checks
 are proved, on each system the target asks; a gate admits the commit; the channel names
@@ -1582,7 +1584,7 @@ read as a pass that lacks it. A record type says which earlier versions it still
 of that kind does not make every machine run every check again, and does not need every
 machine to change at once.
 
-### Checks keyed by what they consume (outputs, consuming and families built; the rest not yet)
+### Checks keyed by what they consume
 
 One rule decides when any check runs again: **a check's key is the content of what it
 consumes, and what it consumes is either source or another check's outputs.** Nothing else
@@ -1922,7 +1924,7 @@ provable made it and the key says under which rules.
   keying on the contract follows the rule that a key holds what can change the result.
   Explain names `runner` when it differs.
 
-### Sampling a run, and when to look (events, run records, lock waits, `provable sample`, its report and the wake policy built)
+### Sampling a run, and when to look
 
 Explain answers "why did it end this way", after the end. An agent waiting on a step needs
 the same evidence before the end: what has happened so far, whether that is what it was
@@ -2393,7 +2395,7 @@ nothing reaches a cache as whoever happens to run provable. Not built: an author
 is minted for a short time rather than kept in a file, the broker, and the audit's events;
 a use is a line on the step's record, not yet an event of its own.
 
-### Declared authorities: the trust model follows from the code (built)
+### Declared authorities: the trust model follows from the code
 
 Who may sign what is declared already: the routes, the pins (`signedBy`, `approvedBy`) and
 what each key may do. What was left by hand was making each key and copying its public key
@@ -2423,7 +2425,7 @@ endorses. Not built: carrying a key made on one machine to where its endorser is
 lock is written in a checkout on the holder, committed and pushed, and endorsed from the
 endorser's checkout).
 
-### Root on a machine, approved by its owner's presence (built in part)
+### Root on a machine, approved by its owner's presence
 
 A machine that lets its owner's account act as root without asking (`NOPASSWD: ALL`)
 gives root to every process that account runs, an agent's among them. The aim: nothing
@@ -3167,7 +3169,7 @@ small), a scratch folder counts toward no size budget, and there is no free-spac
 (the space free is recorded at each collection). What provable does not own it does not
 remove; what nothing roots, a collection of provable's deletes with the rest.
 
-## Direction: one evidence model, for faster feedback (not built except where said)
+## One evidence model, for faster feedback
 
 What the pieces above add up to: provable keeps a theory of a repository and the evidence
 for and against it. The theory says what a change can affect. Observations of what
@@ -3292,7 +3294,7 @@ every step fails in its first run.
 7. Indexes over records, once a reader is slow without one.
 8. Targets that name the observations they require.
 
-## Direction: every action a step, a pipeline declared, run on change (not built except where said)
+## Every action a step, a pipeline declared, run on change
 
 What provable does is still several programs with loops of their own: `check` runs checks
 one after another, `build` its entries, `gate` judges, `admit` calls the three in turn, `take`
@@ -3381,7 +3383,7 @@ of what it did.
 
 The task model below is where the same steps are bound to production's inputs.
 
-## Direction: a change says what it is, and points in history gather it (not built except where said)
+## A change says what it is, and points in history gather it
 
 A commit says what changed in its tree and, in its message, why, in prose no program can
 hold to account. The step records say what was observed of the commit, but not what the
@@ -3548,7 +3550,7 @@ first check that ended differently.
    failed last, so a claim that misses is said as soon as its check ends. Not built: a
    test new with the commit, which no run has observed yet, found by its files.
 
-## Direction: one task model for CI and production (not built yet)
+## One task model for CI and production
 
 Where the pieces above are meant to lead: CI assembled from Nix-defined tasks with
 structured concurrency, and a production task system built from the same tasks, so that
@@ -3606,7 +3608,7 @@ provable's own part is Nix closures as the identity of what ran and evidence on 
 result; it does not remove production's hard problems (durable scheduling across
 restarts, backpressure, partial failure of effects), which step 5 has to meet.
 
-## Direction: observable tasks (not built)
+## Observable tasks
 
 Sampling a run (above) reads what a step chose to say. This is where it leads: a task
 declares how it can be observed, at what rate its observations may change, and what must
