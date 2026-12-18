@@ -12,10 +12,12 @@ as the design says.
   dropped, as its section is reworked.
 - The model's words are not yet the words everywhere. The text below it, the reference and
   the code still say *verdict* for a pass (and a crate is named for it), *follow* for a
-  machine's take, *observation* for a measurement in places, and *measure* for a metric (the `measure` event and the `Measure:` line of a commit among
-  them).
-- how_it_works.md describes what is built and keeps the intended shape in its last
-  section. It is to describe the design, with its gaps listed here.
+  machine's take, *observation* for a measurement in places, and *measure* for a metric
+  (the `measure` event and the `Measure:` line of a commit among them).
+- The names a person types and declares are not yet the model's either: a machine's take
+  and deploy are declared as `provable.follow.<name>`, the observation that proves a
+  deployment is `provable deploy qualify`, and a step's record says `change` and `read`.
+  Each is a change to an interface that other repositories use, to be made with them.
 
 ## Gaps, by section of the design
 
@@ -40,11 +42,19 @@ as the design says.
 
 ## Gaps in how repositories and machines chain
 
-From how_it_works.md, The shape it is moving toward:
+What [how_it_works.md](how_it_works.md) describes and the code does not do:
 
-- A machine *follows* a channel: its lock moves through no gate. The design is that it
-  takes, as a repository does, and then deploys.
-- A board that stays current, or covers several repositories.
-- Who follows what, gathered from the locks and not written twice.
-- A machine's signed note of where a change stands, for a machine that cannot be asked.
-- A recorded, signed step that restarts a channel.
+- A machine *follows* a channel: a follower moves its configuration's lock file through no
+  gate, builds the configuration and switches, seconds after the channel moves. The design
+  is that the configuration is taken for as any repository is, through its own checks and
+  gate, and the machine then deploys its channel. Not decided: which machine takes for a
+  configuration several machines share, and what its target requires of each.
+- A board that stays current as records change, or covers several repositories.
+- Who takes what is written twice: in each taking repository's lock file, and in the
+  machine's file that lists who takes what and the key each signs by. Gathering it from the
+  lock files is not built.
+- What a machine has taken and deployed is read by asking it over SSH. A signed note of
+  where a change stands there, shared beside its passes, for a machine that cannot be
+  asked, is not built.
+- A channel is started again by removing the state of whoever took it. A recorded, signed
+  step that restarts one is not built.
