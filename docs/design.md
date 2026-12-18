@@ -12,8 +12,8 @@ it in places.
 **provable decides whether a change is good from recorded evidence, and reruns only what
 the change could have affected.**
 
-A **change** is a commit. Either someone wrote it, or it moves a dependency to something
-newly published.
+A **change** is a commit: the one thing provable decides about. An update of a dependency
+to a newer admitted version is a commit too, and is treated exactly as one a person wrote.
 
 A **step** is one unit of work. Steps are of three kinds, by their relation to the world
 outside what they declare:
