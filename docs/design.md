@@ -180,6 +180,49 @@ Later, designed for now so they need no record changes:
   work as supervised steps. The store mirrors the file records; commands still run with no
   database. SQLite first, Postgres next, other stores as adapters.
 
+## Executors
+
+A step runs where provable was asked, unless it cannot: a check of another system, a test
+on a device another machine holds, an effect on a machine that is not this one, a command
+that needs root. Whatever runs a step for someone else is an **executor**, and there is one
+shape for all of them.
+
+- **A request** names the steps wanted (a commit and what a target requires of it, or one
+  step), and is signed by a key the executor pins. A request for an effect carries the
+  judgement that allows it.
+- **Taking it** is said: the executor records that it took the request, so whoever asked
+  can tell work in hand from a request nobody has seen. It then runs the steps as its own,
+  supervised and recorded as any step is.
+- **The answer** is records, signed by the executor's key, put where the asker reads them.
+  The asker takes only records signed by a key it pins. An executor that could not do what
+  was asked says that the same way, and the asker stops waiting.
+
+**The transport is not the executor, and carries no trust.** A request and its answer may
+travel by a Git ref and a hint to look, over SSH, through a socket on the same machine, or
+by a queue or a service's interface. A transport moves bytes: what makes a request
+acceptable is its signature, and what makes an answer evidence is its own (rule 2). So a
+new way of reaching a machine adds a transport and changes no step, and an executor that
+only ever asks outward needs no way in.
+
+**An executor says what it can run**: the systems it is, the devices attached to it by
+kind (A check on a device), the resources it may change and as whom. A step goes to an
+executor that can run it, and a target requires a step of a capability, not of a named
+machine.
+
+The cases, in this shape:
+
+| Executor | Runs | Reached by |
+|---|---|---|
+| A builder | The checks and builds a target requires of its system | A signed ref in the repository, and a hint |
+| A machine, for its own state | The observation of what it runs and where a change stands there | Whatever reaches it; its answer is signed |
+| Root on a machine | An effect that needs root there, allowed by its owner's approval, which is the judgement | A socket on that machine; from elsewhere, the same request by any transport |
+| A device's holder | A check on a device it holds | As a builder is |
+
+A command run as root is an effect like any other: what differs is the judgement it
+needs, which is a person's approval given in their presence (Root on a machine, approved by
+its owner's presence), and that its executor is the only thing on the machine that holds
+root.
+
 ## Trust
 
 ### Rules
