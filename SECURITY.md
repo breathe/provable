@@ -13,7 +13,7 @@ system, and how to reproduce it. There is no bounty, and no promised response ti
 
 ## What provable runs
 
-`provable check`, `run`, `admit` and `take` execute the commands a flake declares, and
+`provable prove`, `run`, `admit` and `take` execute the commands a flake declares, and
 evaluating a flake runs its Nix code. Running provable on a flake is running that
 repository's code as you. Check only what you would build.
 
@@ -55,7 +55,7 @@ Two things record what a check did, and neither refuses anything:
 - **Marked data.** A marker planted in a file a check should never read is looked for in
   what each step leaves (its log, its events, its outputs), and a finding is in the step's
   record and its pass.
-- **An observer.** A run given the machine's observer (`check --observer`) records, for
+- **An observer.** A run given the machine's observer (`prove --observer`) records, for
   each step, the files its processes opened outside its own folders and the Nix store. The
   run proves the observer before it believes it, and a step says how complete the
   observation was. On the one system with an observer, about one open in five cannot be

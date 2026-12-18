@@ -236,7 +236,7 @@ pub enum Due {
     Ran(Box<Report>),
 }
 
-/// Run the checks of `options.flake` that are due, as `provable check` runs named checks.
+/// Run the checks of `options.flake` that are due, as `provable prove` runs named checks.
 pub fn due(nix: &dyn Nix, options: &Options) -> Result<Due, String> {
     let system = nix.system()?;
     let specs = nix.checks(&options.flake, &system)?;

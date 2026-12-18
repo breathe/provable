@@ -843,7 +843,7 @@ pub fn gate(nix: &dyn Nix, options: &GateOptions) -> Result<GateReport, String> 
                         None => Err(format!("{check}, whose outputs it offers, has no pass at this commit")),
                         Some((_, None)) => Err(format!("{check}, whose outputs it offers, declares no outputs")),
                         Some((pass, Some(outputs))) if !Path::new(&outputs.path).exists() => Err(format!(
-                            "{}, the outputs of {check} that {pass} names, is no longer in the store; run provable check {check}",
+                            "{}, the outputs of {check} that {pass} names, is no longer in the store; run provable prove {check}",
                             outputs.path
                         )),
                         Some((pass, Some(outputs))) => nix

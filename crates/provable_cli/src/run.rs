@@ -1,6 +1,6 @@
 //! `provable run`, `provable shell-env` and `provable shell`: a check's environment and a
 //! development shell's variables, for a person or an agent working by hand. None records
-//! anything; a pass counts only from `provable check`.
+//! anything; a pass counts only from `provable prove`.
 
 use crate::check::{Prepared, prepare};
 use crate::nix::{Nix, ShellRef};
@@ -42,7 +42,7 @@ pub fn prepare_run(nix: &dyn Nix, options: &RunOptions) -> Result<Prepared, Stri
     // makes no outputs and no pass, and holds nothing.
     crate::check::order(&specs)?;
     let records = provable_records::DirectoryStore::new(&options.state);
-    let first = |why: String| format!("{why}; run `provable check {}` first", declared.name);
+    let first = |why: String| format!("{why}; run `provable prove {}` first", declared.name);
     let member = if declared.each.is_empty() {
         None
     } else {
@@ -91,7 +91,7 @@ pub fn prepare_run(nix: &dyn Nix, options: &RunOptions) -> Result<Prepared, Stri
     for (variable, outputs) in &consumed {
         if fs::symlink_metadata(&outputs.path).is_err() {
             return Err(format!(
-                "{variable}, the outputs of {}, is no longer in the store ({}); run `provable check {}` first",
+                "{variable}, the outputs of {}, is no longer in the store ({}); run `provable prove {}` first",
                 outputs.check, outputs.path, outputs.check
             ));
         }
@@ -100,7 +100,7 @@ pub fn prepare_run(nix: &dyn Nix, options: &RunOptions) -> Result<Prepared, Stri
         && fs::symlink_metadata(&member.from).is_err()
     {
         return Err(format!(
-            "{}, item {} of the outputs of {}, is no longer in the store ({}); run `provable check {}` first",
+            "{}, item {} of the outputs of {}, is no longer in the store ({}); run `provable prove {}` first",
             member.item.variable, member.item.name, member.item.check, member.from, member.item.check
         ));
     }
@@ -491,7 +491,7 @@ pub struct Updated {
 /// `provable update`: run each check that declares `generates` (those of `only`, or all)
 /// as `provable run` would, and write what it generated into the flake's working tree, at
 /// the same places. A file already the same is left alone. Records nothing: the next
-/// `provable check` judges the tree. This is the one command that writes into a source tree.
+/// `provable prove` judges the tree. This is the one command that writes into a source tree.
 pub fn update(nix: &dyn Nix, options: &RunOptions, only: &[String]) -> Result<Vec<Updated>, String> {
     use provable_judgement::{Entry, Manifest};
     let system = nix.system()?;

@@ -14,7 +14,7 @@ else's judges a commit, and what was judged can be read afterwards from records.
 
 Built today, on macOS and Linux:
 
-- **Checks with evidence** (`provable check`, `run`, `update`, `recheck`, `due`): each
+- **Checks with evidence** (`provable prove`, `run`, `update`, `recheck`, `due`): each
   check runs confined, its pass is reused until something it read changes, passes are
   tried again to see that they still hold, steps that need nothing of each other run at
   once, and a check can say how often it runs of itself.
@@ -102,10 +102,10 @@ The helpers in provable's `lib` declare common shapes; for a Cargo workspace:
 }
 ```
 
-Then `provable check` and `provable gate main` in that project. `provable.lib.check { … }`
+Then `provable prove` and `provable gate main` in that project. `provable.lib.check { … }`
 declares any other check, and refuses an attribute provable does not know.
 
-## provable check
+## provable prove
 
 Declare checks in your flake. The command and the inputs are copied to the store, so a
 check's key covers their bytes:
@@ -120,16 +120,16 @@ provable.checks.aarch64-darwin.no_trailing_spaces = {
 Then run them:
 
 ```text
-$ provable check
-provable check: 1 checks on aarch64-darwin, run 20261123T174931473Z-28897
+$ provable prove
+provable prove: 1 checks on aarch64-darwin, run 20261123T174931473Z-28897
   no_trailing_spaces  Succeeded      0.0s  ran: no earlier pass
-$ provable check
+$ provable prove
   no_trailing_spaces  Reused         0.0s  reused the pass from run 20261123T174931473Z-28897
-$ printf 'wasp \n' >> words/insects.txt; provable check
+$ printf 'wasp \n' >> words/insects.txt; provable prove
   no_trailing_spaces  Failed         0.0s  no_trailing_spaces ended with exit code 1; see logs/no_trailing_spaces.log
     | insects.txt:3 ends with a space
 $ # fix the file
-$ provable check
+$ provable prove
   no_trailing_spaces  Succeeded      0.0s  ran: inputs changed (1 file: ~insects.txt)
 ```
 
@@ -178,7 +178,7 @@ provable run tests -- cargo test -p some-crate
 
 `provable shell-env` prints the development shell's variables as `export` lines by the same
 rule, for loading the shell without `nix develop`. It first holds the shell by a Nix
-garbage-collection root, so a collection cannot take a session's tools; `provable check`
+garbage-collection root, so a collection cannot take a session's tools; `provable prove`
 likewise holds each check's shell, and the outputs of each pass that declares any. Roots unused
 for 30 days are let go, a pass's outputs after 7. A flake may name tool
 homes (`provable.homes = [ "CARGO_HOME" ];`): `shell-env` points each at a folder of its
@@ -238,7 +238,7 @@ the definition its proofs are about (`proofs/evidence.lean`).
 
 ## Development
 
-provable checks itself: the flake declares `fmt` (`cargo fmt --check`), `clippy` (warnings
+provable proves itself: the flake declares `fmt` (`cargo fmt --check`), `clippy` (warnings
 denied), `compile` (the workspace's test binaries built, with `cargo nextest run --no-run`)
 and `tests`, one step for each test binary (`tests.provable-cli`, `tests.provable-records`
 and so on), each with its own time and result, run in the development shell, offline, with

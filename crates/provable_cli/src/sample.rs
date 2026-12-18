@@ -1215,7 +1215,7 @@ mod tests {
     #[test]
     fn events_are_read_in_order_each_with_its_time_and_its_place_in_the_output() {
         let run = "20261206T010000000Z-1";
-        let text = "# provable check c\nplain line\n! {\"kind\": \"state\", \"state\": \"A\"}\n\
+        let text = "# provable prove c\nplain line\n! {\"kind\": \"state\", \"state\": \"A\"}\n\
                     ! not json\n! [1, 2]\nmore output\n! {\"kind\": \"progress\", \"n\": 3}";
         let state = state_with(run, "c", text, None);
         let recorded = crate::events::file(&state.path().join("runs").join(run), "c");
@@ -1223,10 +1223,10 @@ mod tests {
         assert_eq!(found.iter().map(|e| e.index).collect::<Vec<_>>(), vec![1, 2, 3, 4]);
         assert_eq!(found[0].kind(), Some("state"));
         // Its place is how much output there was when it happened, and it says when.
-        assert_eq!(found[0].log_bytes, "# provable check c\nplain line\n".len() as u64);
+        assert_eq!(found[0].log_bytes, "# provable prove c\nplain line\n".len() as u64);
         assert_eq!(
             found[3].log_bytes,
-            "# provable check c\nplain line\nmore output\n".len() as u64
+            "# provable prove c\nplain line\nmore output\n".len() as u64
         );
         assert!(millis(&found[0].at).is_some() && found[0].by == "command");
         // What was recorded in place of an event is kept as one that could not be read.

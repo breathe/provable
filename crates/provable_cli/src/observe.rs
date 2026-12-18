@@ -3,7 +3,7 @@
 //!
 //! Provable cannot see what a command reads. A program with the privilege can, and what it
 //! takes (a privilege, code for one system, a process that outlives a step) is not
-//! provable's to hold. So `provable check --observer PROGRAM` starts that program once for
+//! provable's to hold. So `provable prove --observer PROGRAM` starts that program once for
 //! the run and reads what it writes. Provable names no such program; this is all it asks
 //! of one:
 //!

@@ -30,7 +30,7 @@
   and `~/.cache/provable` (which holds the session's `CARGO_HOME`) are writable, `~/.cargo`
   is not, the Nix daemon's socket is reachable, and the hosts Nix and Cargo fetch from are
   allowed. Commands should not need the sandbox turned off; if one does, say why.
-- `provable check` runs provable's own checks (`clippy`, `compile`, `fmt`, `formats`, `proofs`,
+- `provable prove` runs provable's own checks (`clippy`, `compile`, `fmt`, `formats`, `proofs`,
   `shell-lint`, `tests`, and `tests-real-nix` and `tests-real-shells`, the tests that call Nix
   itself or drive real shells) and reuses their passes until something they read changes.
   `cargo nextest run` is the same tests, unrecorded. `nix fmt` writes every Nix, TOML and shell

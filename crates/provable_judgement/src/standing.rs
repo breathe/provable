@@ -143,7 +143,7 @@ pub fn judge_pass(unmet: Requirement, found: &Found) -> Requirement {
         };
         requirement.why = Some(format!(
             "its newest run under this key failed (run {failed}{whose}), after it passed in run {}: {} of {} \
-             runs since its pass failed; run provable check {} again, and fix what makes it differ",
+             runs since its pass failed; run provable prove {} again, and fix what makes it differ",
             pass.run, seen.failed, seen.runs, found.check
         ));
         return requirement;
@@ -154,7 +154,7 @@ pub fn judge_pass(unmet: Requirement, found: &Found) -> Requirement {
     if found.require_confined && !found.host && pass.confined.as_deref() != Some("provable") {
         requirement.why = Some(format!(
             "its pass (run {}) was made where {}, and this target takes only passes made under \
-             provable's own confinement (requireConfined); run provable check {} where provable \
+             provable's own confinement (requireConfined); run provable prove {} where provable \
              confines it",
             pass.run,
             match pass.confined.as_deref() {

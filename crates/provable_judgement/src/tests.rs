@@ -436,7 +436,7 @@ fn package_and_dependencies(manifest: &str) -> (String, Vec<String>) {
     (package, dependencies)
 }
 
-/// Each crate's manifest, as it was when this test was built: a test under `provable check`
+/// Each crate's manifest, as it was when this test was built: a test under `provable prove`
 /// reads no source tree, so what it judges is compiled in.
 const MANIFESTS: &[(&str, &str)] = &[
     ("crates/provable_cli", include_str!("../../provable_cli/Cargo.toml")),

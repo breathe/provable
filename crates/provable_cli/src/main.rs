@@ -1,7 +1,7 @@
 //! `provable`: the command.
 //!
 //! ```text
-//! provable check [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--cache-budget SIZE] [--cache-slot-limit SIZE] [--recheck] [--then-recheck] [--observer PROGRAM] [--jobs N] [--target TARGET | CHECK ...]
+//! provable prove [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--cache-budget SIZE] [--cache-slot-limit SIZE] [--recheck] [--then-recheck] [--observer PROGRAM] [--jobs N] [--target TARGET | CHECK ...]
 //! provable job due [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--jobs N]
 //! provable job recheck [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--budget SECONDS]
 //! provable run [--flake DIR] [--state DIR] [--cache DIR] CHECK [-- COMMAND ...]
@@ -75,7 +75,7 @@ const AUTHORITIES_VARIABLE: &str = "PROVABLE_AUTHORITIES";
 /// The variable naming the machines this one tells to look when its gate asks for a build
 /// or moves a channel: `host:port`, comma-separated.
 const HINTS_VARIABLE: &str = "PROVABLE_HINTS";
-/// The exit status of `provable check` when nothing failed but a check said it could not
+/// The exit status of `provable prove` when nothing failed but a check said it could not
 /// observe now (`notNow`): sysexits' "try again later".
 const NOT_NOW: u8 = 75;
 use std::process::ExitCode;
@@ -200,14 +200,14 @@ fn usage_for(typed: &[String]) -> String {
 }
 
 const USAGE: &str = "usage, what a person types:
-       provable check [CHECK ...]            prove here what a change made due
+       provable prove [CHECK ...]            prove here what a change made due
        provable admit TARGET                 take a commit through every stage, or say what it waits on
        provable status [DIR ...]             where each repository and this machine stand
        provable show change [COMMIT]         where one change stands, stage by stage, and what holds it
        provable show costs|keys|signal|evidence ...   what the records say, one view at a time
        provable shell [-- COMMAND ...]       the project's own environment
 every command and its options; most are run by the jobs a machine keeps, and seldom typed:
-       provable check [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--cache-budget SIZE] [--cache-slot-limit SIZE] [--recheck] [--then-recheck] [--observer PROGRAM] [--jobs N] [--target TARGET | CHECK ...]
+       provable prove [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--cache-budget SIZE] [--cache-slot-limit SIZE] [--recheck] [--then-recheck] [--observer PROGRAM] [--jobs N] [--target TARGET | CHECK ...]
        provable job due [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--jobs N]
        provable job recheck [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--budget SECONDS]
        provable run [--flake DIR] [--state DIR] [--cache DIR] CHECK [-- COMMAND ...]
@@ -905,11 +905,18 @@ fn parse_deploy(mut args: impl Iterator<Item = String>) -> Result<Request, Strin
 }
 
 fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
-    let command = match args.next() {
+    // `check` was this command's word before `prove`, and is still read: a machine's builder
+    // runs the provable a commit builds by the word its own installed script has, so the
+    // old word goes only once every builder says the new one (docs/status.md).
+    let first = args.next().map(|word| match word.as_str() {
+        "check" => "prove".to_string(),
+        _ => word,
+    });
+    let command = match first {
         Some(c)
             if matches!(
                 c.as_str(),
-                "check"
+                "prove"
                     | "due"
                     | "recheck"
                     | "build"
@@ -1340,7 +1347,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
             "--state"
                 if matches!(
                     command.as_str(),
-                    "check" | "due" | "recheck" | "build" | "gate" | "admit" | "take" | "evidence" | "run" | "update"
+                    "prove" | "due" | "recheck" | "build" | "gate" | "admit" | "take" | "evidence" | "run" | "update"
                 ) =>
             {
                 state = Some(PathBuf::from(args.next().ok_or("--state needs a directory")?))
@@ -1376,7 +1383,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
             "--cache"
                 if matches!(
                     command.as_str(),
-                    "check"
+                    "prove"
                         | "due"
                         | "recheck"
                         | "gate"
@@ -1391,10 +1398,10 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
             {
                 cache_root = Some(PathBuf::from(args.next().ok_or("--cache needs a directory")?))
             }
-            "--cache-budget" if command == "check" || command == "admit" => {
+            "--cache-budget" if command == "prove" || command == "admit" => {
                 budget = Some(size(&args.next().ok_or("--cache-budget needs a size")?)?)
             }
-            "--cache-slot-limit" if command == "check" || command == "admit" => {
+            "--cache-slot-limit" if command == "prove" || command == "admit" => {
                 slot_limit = size(&args.next().ok_or("--cache-slot-limit needs a size")?)?
             }
             "--format" if command == "shell-env" => {
@@ -1414,13 +1421,13 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
             "--brief"
                 if matches!(
                     command.as_str(),
-                    "check" | "due" | "recheck" | "gate" | "admit" | "take"
+                    "prove" | "due" | "recheck" | "gate" | "admit" | "take"
                 ) =>
             {
                 BRIEF.store(true, std::sync::atomic::Ordering::Relaxed)
             }
-            "--recheck" if command == "check" => recheck = true,
-            "--jobs" if matches!(command.as_str(), "check" | "due" | "admit" | "take") => {
+            "--recheck" if command == "prove" => recheck = true,
+            "--jobs" if matches!(command.as_str(), "prove" | "due" | "admit" | "take") => {
                 let given = args.next().ok_or("--jobs needs a number of steps")?;
                 jobs = given
                     .parse::<usize>()
@@ -1428,8 +1435,8 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
                     .filter(|jobs| *jobs > 0)
                     .ok_or(format!("--jobs takes a number above 0, not {given:?}"))?;
             }
-            "--then-recheck" if command == "check" || command == "admit" => then_recheck = true,
-            "--observer" if command == "check" => {
+            "--then-recheck" if command == "prove" || command == "admit" => then_recheck = true,
+            "--observer" if command == "prove" => {
                 observer = Some(PathBuf::from(args.next().ok_or("--observer needs a program")?))
             }
             "--budget" if command == "recheck" => {
@@ -1440,7 +1447,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
                         .map_err(|_| format!("--budget takes a number of seconds, not {seconds:?}"))?,
                 );
             }
-            "--target" if command == "check" => of_target = Some(args.next().ok_or("--target needs a target")?),
+            "--target" if command == "prove" => of_target = Some(args.next().ok_or("--target needs a target")?),
             "--" if command == "run" || command == "shell" => {
                 rest = args.by_ref().collect();
                 if rest.is_empty() {
@@ -1492,11 +1499,11 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
         None => return Err("no cache folder: set HOME or XDG_CACHE_HOME, or pass --cache".into()),
     };
     match command.as_str() {
-        "check" => {
+        "prove" => {
             let state = state.unwrap_or_else(|| flake.join(".provable"));
             if of_target.is_some() && !words.is_empty() {
                 return Err(format!(
-                    "provable check takes a target or checks by name, not both\n{USAGE}"
+                    "provable prove takes a target or checks by name, not both\n{USAGE}"
                 ));
             }
             Ok(Request::Check(
@@ -3157,12 +3164,12 @@ fn main() -> ExitCode {
             if let Some(target) = &of_target {
                 match provable_cli::admit::required_checks(&NixCli, &options.flake, target) {
                     Ok((system, checks)) if checks.is_empty() => {
-                        println!("provable check: the target {target} requires no check of {system}");
+                        println!("provable prove: the target {target} requires no check of {system}");
                         return ExitCode::SUCCESS;
                     }
                     Ok((_, checks)) => options.only = checks,
                     Err(message) => {
-                        eprintln!("provable check: {message}");
+                        eprintln!("provable prove: {message}");
                         return ExitCode::from(2);
                     }
                 }
@@ -3172,13 +3179,13 @@ fn main() -> ExitCode {
             options.interrupted = match provable_supervise::interrupt_flag() {
                 Ok(flag) => flag,
                 Err(error) => {
-                    eprintln!("provable check: interrupts cannot be caught: {error}");
+                    eprintln!("provable prove: interrupts cannot be caught: {error}");
                     return ExitCode::from(2);
                 }
             };
             match provable_cli::check::check_observed(&NixCli, &options, observer.as_deref()) {
                 Ok(report) => {
-                    print(&report, "check", "checks");
+                    print(&report, "prove", "checks");
                     // Asked for here, or by the flake for every run; a run that was itself
                     // a recheck has done it.
                     if !report.interrupted && !options.recheck && (then_recheck || flake_rechecks(&options.flake)) {
@@ -3196,7 +3203,7 @@ fn main() -> ExitCode {
                     }
                 }
                 Err(message) => {
-                    eprintln!("provable check: {message}");
+                    eprintln!("provable prove: {message}");
                     ExitCode::from(2)
                 }
             }
@@ -3528,7 +3535,7 @@ fn main() -> ExitCode {
                 }
             };
             match provable_cli::recheck::run(&NixCli, &options, budget, &mut |report| {
-                print(report, "check", "checks")
+                print(report, "prove", "checks")
             }) {
                 Ok(done) if done.another => {
                     println!("provable recheck: another recheck of this checkout is running");
@@ -3586,7 +3593,7 @@ fn main() -> ExitCode {
                             .filter(|outcome| !outcome.record.state.is_success())
                             .map(|outcome| outcome.name.clone())
                             .collect();
-                        print(report, "check", "checks")
+                        print(report, "prove", "checks")
                     }
                     Step::Built(built) => {
                         let _ = say_built(built, &state);
@@ -3743,7 +3750,7 @@ fn main() -> ExitCode {
             // recheck's time is a share of the work.
             let waited = std::cell::Cell::new(0u64);
             let mut said = |step: Step| match step {
-                Step::Checked(report) => print(report, "check", "checks"),
+                Step::Checked(report) => print(report, "prove", "checks"),
                 Step::Built(built) => {
                     let _ = say_built(built, &state);
                 }

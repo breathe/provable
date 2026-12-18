@@ -17,6 +17,19 @@ as the design says.
   code still say *follow* for a machine's take, *observation* for a measurement in places,
   and *measure* for a metric (the `measure` event and the `Measure:` line of a commit among
   them).
+- **`provable check` is still read**, as `provable prove`, and nothing says so but this
+  line. A machine's builder runs the provable a commit builds by the word its own installed
+  script has, so a provable that refused `check` could not be admitted by a builder that
+  still says it. It goes when every machine's builder has taken a provable whose script
+  says `prove`; a run it starts is recorded under the word that was typed. The builder
+  calls `gate` by its bare name for the same reason, which goes with it.
+- The commands do not yet follow the stages as how_it_works.md says. `provable take` and
+  `show taken`, `show due` are `provable job take`, `job taken` and nothing. `provable
+  deploy NAME`, `deploy verify` and `deploy undo` are `deploy want` then `deploy run`,
+  `deploy qualify` and `deploy back`. `prove` does not build: `job build` does, and `job
+  due` and `job recheck` run what `prove` is to run. `job gate` judges where `admit` is to,
+  with an option. `costs`, `keys`, `signal` and `evidence` are spelled twice, bare and under
+  `show`. The upkeep commands are under the word `job`, which is to go.
 - The names a person types and declares are not yet the model's either: a machine's take
   and deploy are declared as `provable.follow.<name>`, the observation that proves a
   deployment is `provable deploy qualify`, and a step's record says `change` and `read`.

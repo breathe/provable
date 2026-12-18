@@ -4,7 +4,7 @@
   `.claude/settings.json` writes the line that loads it (`provable shell-env --deferred`)
   before every Bash command, as the flake has it then; elsewhere, use
   `provable shell -- <command>` or `nix develop --command <command>`.
-- `provable check` runs the checks the flake declares (`clippy`, `compile`, `fmt`, `tests`) and reuses a
+- `provable prove` runs the checks the flake declares (`clippy`, `compile`, `fmt`, `tests`) and reuses a
   pass until something they read changes. Records are in `.provable/`.
 - Before a commit lands: check, commit, then `provable gate main`, which judges the commit
   from the passes alone and runs nothing.

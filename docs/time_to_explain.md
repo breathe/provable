@@ -16,6 +16,9 @@ longer be got wrong, say how and keep it as a record of why.
 
 ## Cases
 
+A case says the commands as they were on its date: `provable check` in the cases before
+2026-12-18 is the command that is now `provable prove`.
+
 | # | Date | What failed | Time to explain | Why that long | What changed |
 |---|---|---|---|---|---|
 | 1 | 2026-11-23 | The first Linux run of `provable check`: `compile` failed in 2.5 s | about 2 minutes | The step's cause gave the log's last lines (`linking with cc failed`), but the reason, `NIX_BUILD_TOP: unbound variable` in the compiler wrapper, was only in the full log, which the run kept as an artifact | A shell's checks get `NIX_BUILD_TOP` (S2, S6) |

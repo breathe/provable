@@ -1,4 +1,4 @@
-//! `provable check`: run a flake's declared checks, each as one recorded step, reusing a
+//! `provable prove`: run a flake's declared checks, each as one recorded step, reusing a
 //! stored pass when the check's key has one.
 //!
 //! A check runs its command in a writable copy of its inputs, inside a fresh scratch folder
@@ -606,7 +606,7 @@ pub fn check(nix: &dyn Nix, options: &Options) -> Result<Report, String> {
     // same folders, and what this run is asked for is not to wait on it.
     let flake = options.flake.canonicalize().unwrap_or_else(|_| options.flake.clone());
     if let Some(waited) = crate::recheck::give_way(&options.cache.root, &flake) {
-        eprintln!("provable check: a recheck was running behind an earlier run; stopped it ({waited:.1}s)");
+        eprintln!("provable prove: a recheck was running behind an earlier run; stopped it ({waited:.1}s)");
     }
     check_within(nix, options, None)
 }
@@ -646,7 +646,7 @@ pub(crate) fn check_within(nix: &dyn Nix, options: &Options, until: Option<Withi
 pub fn check_observed(nix: &dyn Nix, options: &Options, observer: Option<&Path>) -> Result<Report, String> {
     let flake = options.flake.canonicalize().unwrap_or_else(|_| options.flake.clone());
     if let Some(waited) = crate::recheck::give_way(&options.cache.root, &flake) {
-        eprintln!("provable check: a recheck was running behind an earlier run; stopped it ({waited:.1}s)");
+        eprintln!("provable prove: a recheck was running behind an earlier run; stopped it ({waited:.1}s)");
     }
     check_run(nix, options, None, observer)
 }
@@ -882,10 +882,10 @@ fn check_begun(
         .map_err(|why| format!("{}: {why}", program.display()));
         match &started {
             Ok(observer) => eprintln!(
-                "provable check: observed by {} {} (ready in {:.1}s)",
+                "provable prove: observed by {} {} (ready in {:.1}s)",
                 observer.name, observer.version, observer.ready_seconds
             ),
-            Err(why) => eprintln!("provable check: not observed: {why}"),
+            Err(why) => eprintln!("provable prove: not observed: {why}"),
         }
         started
     });
@@ -1266,7 +1266,7 @@ fn check_begun(
     if let Some(Ok(observer)) = observing
         && !observer.end()
     {
-        eprintln!("provable check: the observer ended without its last line; what it wrote is kept as it is");
+        eprintln!("provable prove: the observer ended without its last line; what it wrote is kept as it is");
     }
     // A measurement read at a commit may be what its claims waited for.
     let claims = source
@@ -1611,7 +1611,7 @@ fn one(
         .find(|(_, consumed)| fs::symlink_metadata(&consumed.path).is_err())
     {
         let summary = format!(
-            "{}: {variable}, the outputs of {}, is no longer in the store; run `provable check {}` to make them",
+            "{}: {variable}, the outputs of {}, is no longer in the store; run `provable prove {}` to make them",
             spec.name, gone.check, gone.check
         );
         let details = json!({ "variable": variable, "check": gone.check, "outputs": gone.path });
@@ -1675,7 +1675,7 @@ fn one(
         };
         let summary = format!(
             "{} did not run: this flake's checks run only under provable's own confinement \
-             (provable.requireConfined), and {here}; run provable check outside that sandbox",
+             (provable.requireConfined), and {here}; run provable prove outside that sandbox",
             spec.name
         );
         return finish(
@@ -3311,7 +3311,7 @@ fn log_begun(log_path: &Path, spec: &Spec) -> std::io::Result<File> {
     fs::create_dir_all(log_path.parent().expect("logs/<name>.log"))?;
     let mut log = fs::OpenOptions::new().create(true).append(true).open(log_path)?;
     if log.metadata()?.len() == 0 {
-        writeln!(log, "# provable check {}: {:?}", spec.name, spec.command)?;
+        writeln!(log, "# provable prove {}: {:?}", spec.name, spec.command)?;
     }
     Ok(log)
 }

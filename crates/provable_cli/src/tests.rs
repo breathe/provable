@@ -1001,7 +1001,7 @@ fn real_nix_a_flake_asks_for_a_recheck_behind_every_run() {
         .expect("the provable command is built beside this test program");
     let checked = || {
         let output = std::process::Command::new(&provable)
-            .args(["check", "--flake"])
+            .args(["prove", "--flake"])
             .arg(flake.path())
             .arg("--cache")
             .arg(cache.path())
@@ -2160,7 +2160,7 @@ fn the_front_pages_name_the_commands_and_the_confinement_the_code_has() {
         })
         .filter(|word| !word.starts_with('-'))
         .collect();
-    assert!(commands.contains("check") && commands.contains("take"), "{commands:?}");
+    assert!(commands.contains("prove") && commands.contains("take"), "{commands:?}");
     // Read when the test runs, not when it is built: a change to a front page then runs
     // the tests again and builds nothing.
     let root = Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("Cargo and nextest set it when a test runs"))
@@ -2169,7 +2169,7 @@ fn the_front_pages_name_the_commands_and_the_confinement_the_code_has() {
     let security = fs::read_to_string(root.join("SECURITY.md")).unwrap();
     let (readme, security) = (readme.as_str(), security.as_str());
     let opening = &readme[readme.find("Built today").unwrap()..readme.find("Designed and not built").unwrap()];
-    // Commands are named in the lines' parentheses: `provable check`, `run`, …
+    // Commands are named in the lines' parentheses: `provable prove`, `run`, …
     let named: BTreeSet<&str> = opening
         .split('(')
         .skip(1)
@@ -5256,7 +5256,7 @@ fn a_check_consumes_another_checks_outputs_and_runs_again_only_when_they_differ(
     );
     let error = run(&nix).unwrap_err();
     assert!(
-        error.contains("has no pass") && error.contains("run `provable check a_link` first"),
+        error.contains("has no pass") && error.contains("run `provable prove a_link` first"),
         "{error}"
     );
 
@@ -6339,7 +6339,7 @@ fn outputs_that_are_gone_are_made_again_only_when_a_check_that_reads_them_runs()
         },
     )
     .unwrap_err();
-    assert!(error.contains("run `provable check z_compile` first"), "{error}");
+    assert!(error.contains("run `provable prove z_compile` first"), "{error}");
 
     // A consumer that is to run needs them: the producer makes them first, and says why;
     // the member, whose pass stands, does not run.
@@ -9414,7 +9414,7 @@ fn real_nix_a_builder_builds_what_a_signed_request_asks_for() {
     );
     assert!(lines[2].contains("routes=/routes.json cache=file:///cache"), "{line}");
     assert!(
-        lines[4].starts_with(&format!("check --flake {} --state", ids[1])),
+        lines[4].starts_with(&format!("prove --flake {} --state", ids[1])),
         "{line}"
     );
     assert_eq!(lines[5].trim(), "--target main", "{line}");
@@ -9465,11 +9465,11 @@ fn real_nix_a_builder_builds_what_a_signed_request_asks_for() {
 
     // A check that fails here is said, after what did pass was judged and shared, and the
     // commit is not tried again.
-    fs::write(stub.path().join("status.check"), "1").unwrap();
+    fs::write(stub.path().join("status.prove"), "1").unwrap();
     let fifth = ask(&ids[4], &key);
     let said = build();
     assert!(
-        said.contains(&format!("provable check of {}", ids[4])) && said.contains("ended with 1"),
+        said.contains(&format!("provable prove of {}", ids[4])) && said.contains("ended with 1"),
         "{said}"
     );
     assert_eq!(read("app.failed").unwrap(), fifth);
@@ -16515,7 +16515,7 @@ fn a_recheck_runs_a_pass_again_and_records_whether_it_held() {
     assert!(
         why.contains(&format!("its newest run under this key failed (run {})", caught.run))
             && why.contains("1 of 2 runs since its pass failed")
-            && why.contains("run provable check unit again"),
+            && why.contains("run provable prove unit again"),
         "{why}"
     );
 
@@ -18275,8 +18275,8 @@ fn a_check_borrows_a_service_and_it_is_given_back_whatever_happens() {
         (events[1]["kind"].as_str(), events[1]["phase"].as_str()),
         (Some("step"), Some("started"))
     );
-    assert!(unit_log.starts_with("# provable check unit:"), "one header: {unit_log}");
-    assert_eq!(unit_log.matches("# provable check unit:").count(), 1);
+    assert!(unit_log.starts_with("# provable prove unit:"), "one header: {unit_log}");
+    assert_eq!(unit_log.matches("# provable prove unit:").count(), 1);
 
     // The check fails: the service is given back all the same.
     let record = ran(borrowing(&fails, &name, "stopped"));
@@ -21412,7 +21412,7 @@ fn a_detached_host_check_is_started_by_the_service_manager() {
         let log = fs::read_to_string(report.run_dir.join("logs/seen.log")).unwrap();
         // Its folder is the check's, and the shell that ran it was launchd's, not provable's.
         assert!(log.contains("one") && log.contains("parent=1"), "{log}");
-        assert!(log.starts_with("# provable check seen"), "{log}");
+        assert!(log.starts_with("# provable prove seen"), "{log}");
         assert_eq!(seen.output["supervision"]["containment"], "service_manager");
         // Its time up, the job is removed, and with it what it ran.
         let slow = record("slow");

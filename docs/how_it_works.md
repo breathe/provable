@@ -129,22 +129,25 @@ decides from its own records.
 
 | Command | For |
 |---|---|
-| `provable check` | Prove here what a change made due. |
-| `provable admit TARGET` | Take a commit through every stage, or say what it waits on. |
+| `provable prove` | Prove here what a change made due: its checks and its builds. |
+| `provable admit TARGET` | Judge a commit and publish it, proving first what is due; or say what it waits on. |
+| `provable take INPUT` | Move this repository's lock file to what an input's channel admitted, through its own gate. |
+| `provable deploy NAME` | Bring what a deployment looks after to the admitted commit and verify it; `verify` and `undo` are its two halves by name. |
 | `provable status` | Where each repository and this machine stand. |
 | `provable show change [COMMIT]` | Where one change stands, stage by stage, and what holds it. |
 | `provable show board > board.html` | The same for the newest changes, as one page: a row a change, a column a stage. |
-| `provable show costs`, `keys`, `signal`, `evidence` | What the records say: where time goes, how right the keys are, how long runs take to answer, the chain behind an admission. |
+| `provable show due`, `taken`, `costs`, `keys`, `signal`, `evidence` | What the records say: what is due, how each take ended, where time goes, how right the keys are, how long runs take to answer, the chain behind an admission. |
 | `provable shell` | The project's own environment. |
 
 Setting a machine or a project up uses `provable authority` (keys the hardware holds) and
 `provable root` (a command run as root on a machine, approved in person).
 
-What the jobs a machine keeps run (one that takes, a deployment, a builder, which
-provable's Nix modules generate), and what provable runs itself, is under one word:
-`provable job gate`, and so `build`, `take`, `taken`, `due`, `recheck`, `hint`, `service`
-and `gc`. They are documented in the reference and seldom typed. `provable --help` says the
-commands in the table; `provable job --help` these; `provable --help all` every command.
+The commands follow the stages: one verb for each, and `show` for reading. The jobs a
+machine keeps (one that takes, a deployment, a builder, which provable's Nix modules
+generate) run these same commands, with options a person seldom gives. What is left is a
+machine's upkeep, which is no stage: collecting the store, telling another machine to
+look, restarting a service safely. `provable --help` says the commands in the table, and
+`provable --help all` every command.
 
 ## How machines exchange information
 

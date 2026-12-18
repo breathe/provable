@@ -1,5 +1,5 @@
 {
-  description = "provable check on the smallest flake: one check that reads its inputs";
+  description = "provable prove on the smallest flake: one check that reads its inputs";
 
   outputs =
     { self }:

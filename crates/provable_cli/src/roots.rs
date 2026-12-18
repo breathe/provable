@@ -470,7 +470,7 @@ pub fn run_lock(cache: &Path, flake: &Path, run: &str) -> io::Result<(fs::File, 
         Err(fs::TryLockError::WouldBlock) => {
             let holder = fs::read_to_string(&path).unwrap_or_default();
             eprintln!(
-                "provable check: waiting for run {} in this checkout, which holds its checks' outputs",
+                "provable prove: waiting for run {} in this checkout, which holds its checks' outputs",
                 holder.trim()
             );
             let started = std::time::Instant::now();

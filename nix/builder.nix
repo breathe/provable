@@ -144,7 +144,7 @@ pkgs.writeShellScriptBin "provable-build-${name}" ''
     fi
   fi
   if ((status == 0)); then
-    "$judge" check --flake "$checkout" --state "$state/${name}.records" --target ${lib.escapeShellArg target} || checked=$?
+    "$judge" prove --flake "$checkout" --state "$state/${name}.records" --target ${lib.escapeShellArg target} || checked=$?
   fi
   # Judged whatever came before: the gate also answers the one that asked, which then
   # learns of a build or a check that failed here from this machine, and stops waiting.
@@ -157,7 +157,7 @@ pkgs.writeShellScriptBin "provable-build-${name}" ''
     refuse "provable build of $commit ended with $status; its records are in $state/${name}.records. Not tried again until another commit is asked for"
   fi
   if ((checked != 0)); then
-    refuse "provable check of $commit, for what ${target} requires of this system, ended with $checked; its records are in $state/${name}.records. Not tried again until another commit is asked for"
+    refuse "provable prove of $commit, for what ${target} requires of this system, ended with $checked; its records are in $state/${name}.records. Not tried again until another commit is asked for"
   fi
   if ((shared > 1)); then
     refuse "the passes of $commit could not be judged and shared (provable gate ended with $shared); what it said is in $state/${name}.judged. Not tried again until another commit is asked for"

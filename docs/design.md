@@ -95,7 +95,7 @@ alone, is the metric the design is held to (Practice).
    between is computation.
 
 **One example.** A library X, an application Y, a machine M. Someone commits to X: two of
-its nine checks are due, and `provable check` runs those two. `provable admit main` finds
+its nine checks are due, and `provable prove` runs those two. `provable admit main` finds
 nine passes and moves X's channel. Y takes X: it observes the channel, its lock moves, its
 own due checks run, and its channel moves. M deploys Y: it switches to Y's configuration,
 and its verify reads M and passes. `provable show change` says where that one commit of X stands at each point,
@@ -467,7 +467,7 @@ provable.checks.${system}.tests = {
 - The shell's store path is a key field, `shell`, so a toolchain change runs the check
   again and explain names `shell`.
 
-`provable check [--flake DIR] [--state DIR] [CHECK ...]` runs the checks each after the checks
+`provable prove [--flake DIR] [--state DIR] [CHECK ...]` runs the checks each after the checks
 whose outputs it consumes, and of those that may run next, the one that failed in its newest
 run first, then the one with the most recorded work after it, then the quickest, then by
 name (see One evidence model);
@@ -504,7 +504,7 @@ person reproduces a check that fails as a check and passes for them.
 `export` lines, by the same rule, with `PATH` put before the caller's: an agent's session
 loads the shell this way, without `nix develop`. `SHELL` is an attribute of the flake,
 `devShells.<system>.default` by default. It also exports `PROVABLE_SHELL` (the shell's
-store path, then the flake and attribute); `provable check` and `provable run` evaluate that
+store path, then the flake and attribute); `provable prove` and `provable run` evaluate that
 attribute again and warn when the session's shell is out of date. Before printing, it holds
 the shell's whole environment by a garbage-collection root (see Resources and cleanup), so
 a collection cannot take the tools from a session that loaded them; a root that cannot be
@@ -566,7 +566,7 @@ changed, which needs the answer "has it?" to cost far less than loading it:
   in [time_to_explain.md](time_to_explain.md)).
 
 Not built: a shell loaded another way (`provable shell`, or inherited without
-`PROVABLE_SHELL_BEFORE`) is not reloaded, only warned about by `check` and `run`; harnesses
+`PROVABLE_SHELL_BEFORE`) is not reloaded, only warned about by `prove` and `run`; harnesses
 other than one that evaluates a file before each command; and a key narrower than every
 tracked file.
 
@@ -695,7 +695,7 @@ counted them.
 ### Trying the claim
 
 The proof says when a reused pass is right; nothing in it says a given check is such a
-check. `provable check --recheck` tries it: each named check that has a pass under its key
+check. `provable prove --recheck` tries it: each named check that has a pass under its key
 runs anyway, and whether it ended as the pass says is recorded
 (`rechecks/<key>/<run>.json`). It is the one measure of the conclusion itself, so it
 catches what no confinement does: a command that reads what its key does not hold by a way
@@ -707,7 +707,7 @@ still open, and a command that passes only sometimes, which is assumption (A).
   failure counts. A run that was interrupted, timed out or could not start observed
   nothing and records nothing.
 - **The newest run under a key decides.** A pass whose newest run failed is not taken: by
-  `check`, which runs the check and says why (`its pass from run … was contradicted by
+  `prove`, which runs the check and says why (`its pass from run … was contradicted by
   run …`), or by the gate, which refuses the commit by that check and says what mends it.
   Once the check passes again under the key, the pass is taken again by both. The pass
   itself stays: records are not deleted.
@@ -736,7 +736,7 @@ unmet, saying which object and why.
 Not built. A target cannot yet refuse a check that failed more often than it allows.
 
 **Behind a run, not in it.** Trying a pass costs the time of its check, so it is kept off
-what anyone waits for. `check --then-recheck` and `admit --then-recheck` report, and only
+what anyone waits for. `prove --then-recheck` and `admit --then-recheck` report, and only
 then start `provable recheck` as a process of its own, which they do not wait for: the
 result, the build, the gate and the channel are no later for it.
 - It is given a tenth of the time the run took, and 30 seconds at least, and spends it
@@ -752,7 +752,7 @@ result, the build, the gate and the channel are no later for it.
   tree moved on, is left alone. What a first run finds belongs to a run someone asked for.
 - It works in the checkout's own folders, so the next run in the checkout stops it first,
   as an interrupt would, and a check it had not finished records nothing. Measured on
-  this repository: stopped 0.8 s after the next `provable check` began.
+  this repository: stopped 0.8 s after the next `provable prove` began.
 - What it finds changes nothing already said. The next run and the next gate read it,
   and the newest run under a key decides.
 
@@ -823,7 +823,7 @@ proving them gone.
   the step is `Failed` with `timed_out`. A timeout is not a key field.
 - **Interrupt.** `SIGINT`, `SIGTERM` or `SIGHUP` to provable stops the running check's group:
   that step is `Failed` with `interrupted`, every later check gets a `NotStarted` record with
-  the same cause, and `provable check` exits 130.
+  the same cause, and `provable prove` exits 130.
 - **Following (macOS).** A process can leave the group: `setsid` (a daemon's double
   fork), `setpgid`, or job control, as `cargo nextest` gives each test a group of its own.
   On macOS provable follows every process descending from the command with kqueue: when one
@@ -909,7 +909,7 @@ sets to kept folders, so a miss builds only what changed instead of everything.
 
 ### What a check is
 
-- **The check is the authority.** A pass counts only from `provable check`; an interactive
+- **The check is the authority.** A pass counts only from `provable prove`; an interactive
   shell or `provable run` is a convenience for getting there.
 - **The caller's configuration does not reach it.** `HOME` is the scratch folder and the
   environment is the shell's, so `~/.cargo/config.toml`, `~/.gitconfig`, `RUSTFLAGS`,
@@ -946,7 +946,7 @@ sets to kept folders, so a miss builds only what changed instead of everything.
   anything else must take it as an input. An interactive shell adds the caller's own
   `HOME`, `PATH` tail and variables.
 
-Exit status of `provable check`: 0 when every check `Succeeded` or was `Reused`, 1
+Exit status of `provable prove`: 0 when every check `Succeeded` or was `Reused`, 1
 otherwise, 2 when the checks could not be evaluated. `provable run` exits with the
 command's status.
 
@@ -1042,7 +1042,7 @@ and the gate stays a function of the commit: it runs nothing and observes no mac
 - `provable update` runs the same command and writes the files into the working tree. It
   is the one command that writes into a source tree, and it records nothing.
 - A generator that reads the machine declares `always = true`: its pass is never reused
-  by `provable check`, so every run observes the machine, and a machine that changed is
+  by `provable prove`, so every run observes the machine, and a machine that changed is
   noticed even when every other check is reused. A generator that reads only its inputs
   (snapshots, generated code) leaves `always` out and is reused like any check.
 - A check that must not run on a machine that differs names the generator in `needs`:
@@ -1255,7 +1255,7 @@ None of that is provable's. So provable asks, and something else answers.
   started and ended): which files they opened, to read or to write, which programs they
   started, between the step's start and its end. And of the answer itself: who observed,
   at which version, over which window, and whether anything was lost.
-- **Who answers.** Any program named to a run as its observer (`check --observer`),
+- **Who answers.** Any program named to a run as its observer (`prove --observer`),
   started once before any step and told which process to follow the descendants of: the
   provable that runs the checks. It writes one event to a line as things happen (`fork`,
   `exec`, `exit`, `open` with the path and whether to read or write, an open that failed
@@ -1776,7 +1776,7 @@ Before this was built the rule held, but its unit was too coarse: `lib.cargo` ga
   keeps one set of outputs, not one for every edit. Outputs unused for 7 days are let go
   and deleted the same way (see Resources and cleanup). Outputs another flake's root
   still holds are kept by Nix, and the step says they were not deleted.
-- A pass whose outputs the store no longer has still stands, for `provable check` as for
+- A pass whose outputs the store no longer has still stands, for `provable prove` as for
   the gate: its step is `Reused` and names the outputs without holding them
   (`"held": false`). A check that consumes them is keyed by what the pass names, so its
   own pass is found without the bytes. The producer runs to make them again only when
@@ -1852,7 +1852,7 @@ outputs store path, so the consumer's pass was reused.
   cannot name a step, or a member named as a declared check is, leave one failed step
   under the family's own name. When the producer did not pass, the family is one step
   that did not start.
-- `provable check <check>.<item>` runs one member and the producer; `provable run` takes
+- `provable prove <check>.<item>` runs one member and the producer; `provable run` takes
   one member by that name.
 - The gate reads the producer's pass at the commit, lists the items from its outputs'
   manifest, and requires each member's pass; the admission names each member.
@@ -1929,7 +1929,7 @@ caller's fetcher cache, which a check's own `HOME` does not have, so it is not a
   they are deleted, a producer that does not make the same bytes again never has the
   pass's outputs in the store. While its consumers have passes nothing runs. A consumer
   that then changes is keyed by the outputs made now, so it passes under a key the gate,
-  which derives the pass's outputs, does not find; and the next `provable check` makes
+  which derives the pass's outputs, does not find; and the next `provable prove` makes
   the outputs and runs that consumer again. Whether to refuse such a producer, or to
   record the remade outputs so the gate can follow them, is not settled.
 - *Size.* A check holds one set of outputs, and a family member one each, counted toward
@@ -2677,7 +2677,7 @@ may require a check of a system the gating machine is not; a gate told to wait
 (`--wait`) that finds no pass for one, its own or shared, makes the same signed request
 as for a build and looks again every few seconds for a pass under the key its own
 evaluation names. The machine that answers (`provable.build`) builds, runs the checks
-the target requires of its system (`provable check --target`), and judges the commit
+the target requires of its system (`provable prove --target`), and judges the commit
 without moving any channel (`provable gate --no-channel`), which shares the passes it
 read, signed as that machine. So a change is run on each kind of machine before any
 machine follows it, where before it was run on one kind and found wrong on the other
@@ -2854,7 +2854,7 @@ Two different things run work elsewhere, and provable keeps them apart.
 - **Runners** are machines that run provable itself, for steps that are not derivations: a
   check for another system, a check that needs a device, later a deploy or a qualify from a
   machine that holds the authority it needs. Nix cannot send these anywhere. For now a
-  runner is `provable check` run on that machine; bringing its records into a shared record
+  runner is `provable prove` run on that machine; bringing its records into a shared record
   store comes with `provable-records`' remote stores, and handing out work unattended
   (claims, leases, a pool) with `provable-control`.
 - **A build another system must make** is the first work a runner takes unattended. A
@@ -2891,7 +2891,7 @@ Two different things run work elsewhere, and provable keeps them apart.
 
 A target may offer what its checks or its builds made, for other things on the machine to
 follow: an application to install, a tool a session uses. The model is a channel of a package set
-that advances only when its tests pass: `provable check` is the tests, the gate's admission
+that advances only when its tests pass: `provable prove` is the tests, the gate's admission
 is the advance, and the Nix store holds what is offered.
 
 - **Declared.** `provable.targets.<name>.channel.<system> = { app = "release"; }` offers
@@ -3417,7 +3417,7 @@ no one. And by the provable command that made them: a build's run times no phase
 counted with a check's it read as time no one accounted for. A gate's own time is not in
 it. Nor is the time from an edit to the run that read it: nothing records an edit.
 
-Measured on this repository on 2026-12-08, over its newest 300 runs. A `check` that ran
+Measured on this repository on 2026-12-08, over its newest 300 runs. A `prove` that ran
 (70) said something in 115 s at the median, 137 s at the 90th percentile; one where every
 step was reused, in 1 s. Of the time to signal of the checks that ran, commands were 85%:
 one family member (`tests.provable-cli`) 60%, and the member split from it for the shell
@@ -3441,7 +3441,7 @@ every step fails in its first run.
 
 ## Every action a step, a pipeline declared, run on change
 
-What provable does is still several programs with loops of their own: `check` runs checks
+What provable does is still several programs with loops of their own: `prove` runs checks
 one after another, `build` its entries, `gate` judges, `admit` calls the three in turn, `take`
 calls `admit`, a follower moves a lock and activates, `deploy run` converges, `recheck` spends
 a budget. Each decides on its own what comes next. The direction is one mechanism under all of
@@ -3449,7 +3449,7 @@ them.
 
 **The step is the smallest unit that is scheduled.** Every action is a step: it has a name,
 the steps it follows, the resources it holds alone, and a key where its result can be
-reused, and it leaves one step record (`provable.step.v1`, already written by `check` and
+reused, and it leaves one step record (`provable.step.v1`, already written by `prove` and
 `build`). Each is one of the three kinds (The model): a check or a build computes; a
 verify, a read of a channel and a check on a schedule observe; a channel's move, a take's
 commit, a switch of a machine and a removal are effects. A gate is a computation whose
@@ -3479,10 +3479,10 @@ nothing of each other run at once. A run that must not overlap (one observed by 
 a recheck spending a fixed budget) asks for one at a time, and its records say so.
 
 **Order**, each useful alone:
-1. The scheduler, with `check` as its first executor: checks and family members that need
+1. The scheduler, with `prove` as its first executor: checks and family members that need
    nothing of each other run at once (measured here: the two largest test members took
    71 s one after the other, 46 s at once). Built: `crate::schedule` decides, from the
-   steps known, those ended and those running, what starts and why each other waits; `check`
+   steps known, those ended and those running, what starts and why each other waits; `prove`
    runs each step on a thread of its own and keeps every record, event and pass as before,
    in the order steps end. A check's steps are known once every check it follows has ended,
    since a family's members are what its producer made. What a step holds alone is its
@@ -3611,11 +3611,11 @@ first check that ended differently.
 
 **Order**, each useful alone:
 1. Read the trailers into a claim and record the verdict of `fix` (red, then green) and
-   `refactor` (nothing changed) for a commit `check` ran, with the parent's passes. Built:
+   `refactor` (nothing changed) for a commit `prove` ran, with the parent's passes. Built:
    reading them (`crate::claims`), and the gate's verdict on an admitted commit's `fix`,
    `feature`, `refactor` and `dependency` claims, from the passes its admission and its
    parent's stand on (each pass names its run, whose events say each test's end),
-   recorded beside the admission and said. It is made at the gate, not at `check`: a check
+   recorded beside the admission and said. It is made at the gate, not at `prove`: a check
    runs before its commit exists, and only the admission ties passes to a commit. A fix's
    test is usually new with it, or changed by it, so the parent's passes never ran it:
    measured on this repository's history, of 8 recent commits, features with new tests
@@ -3682,7 +3682,7 @@ first check that ended differently.
    same key counts): moved when there are three at least on each side and none overlap.
    The first real case was a fix that named a measure and no test, which the test rules
    could only call unobserved. A measuring check runs of itself after the gate, so a run
-   of `check` at the commit judges the claim again until it is no longer unobserved. Each
+   of `prove` at the commit judges the claim again until it is no longer unobserved. Each
    such verdict says what it lacks (a check that sends no reading, too few readings), the
    same gradient as red's. Built too: when the parent has too few readings, each
    `provable due` look runs the measuring check once on the parent's code, checked out
