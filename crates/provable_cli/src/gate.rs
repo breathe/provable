@@ -1,4 +1,4 @@
-//! `provable gate`: whether a commit meets a target, read from evidence, running and building
+//! The gate, `provable admit --only-judge`: whether a commit meets a target, read from evidence, running and building
 //! nothing.
 //!
 //! The gate evaluates the flake at the commit and looks up what that evaluation names: each
@@ -516,7 +516,7 @@ pub fn gate(nix: &dyn Nix, options: &GateOptions) -> Result<GateReport, String> 
             hinted.extend(crate::hint::send(&options.hints));
         }
         eprintln!(
-            "provable gate: no pass is shared for a check of {}; {}; waiting up to {}s",
+            "provable admit: no pass is shared for a check of {}; {}; waiting up to {}s",
             lacked.join(", "),
             match &asked {
                 Ok(at) => format!(
@@ -546,7 +546,7 @@ pub fn gate(nix: &dyn Nix, options: &GateOptions) -> Result<GateReport, String> 
                     && let Some(Ok(Some(note))) = place.map(|place| place.working(&options.target, &commit, &system))
                 {
                     eprintln!(
-                        "provable gate: a machine of {system} took the request at {} and is working on it",
+                        "provable admit: a machine of {system} took the request at {} and is working on it",
                         note.at
                     );
                     took.insert(system.clone(), note.at);
@@ -700,7 +700,7 @@ pub fn gate(nix: &dyn Nix, options: &GateOptions) -> Result<GateReport, String> 
                 // Said when the wait begins, on standard error: a gate that says nothing for
                 // minutes looks stuck.
                 eprintln!(
-                    "provable gate: the binary cache lacks a build for {system}; {}; waiting up to {}s",
+                    "provable admit: the binary cache lacks a build for {system}; {}; waiting up to {}s",
                     match &asked {
                         Ok(at) => format!(
                             "asked for it ({} at {at})",

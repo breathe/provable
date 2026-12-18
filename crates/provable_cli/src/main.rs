@@ -10,7 +10,7 @@
 //! provable shell-hook bash|fish|zsh [--cache DIR] DIR ...
 //! provable shell [--flake DIR] [--cache DIR] [SHELL] [-- COMMAND ...]
 //! provable job build [--flake DIR] [--state DIR] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [ENTRY ...]
-//! provable job gate [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--rev COMMIT] [--no-channel] [--taking] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--wait SECONDS] [--hint HOST:PORT ...] TARGET
+//! provable admit --only-judge [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--rev COMMIT] [--no-channel] [--taking] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--wait SECONDS] [--hint HOST:PORT ...] TARGET
 //! provable admit [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--cache-budget SIZE] [--cache-slot-limit SIZE] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--wait SECONDS] [--hint HOST:PORT ...] [--jobs N] [--then-recheck] TARGET
 //! provable show evidence [--flake DIR] [--state DIR] [--rev COMMIT] [--shared] [--lean FILE] [--json] TARGET
 //! provable show signal [--flake DIR] [--state DIR] [--runs N] [--json]
@@ -121,7 +121,7 @@ fn brief() -> bool {
 /// typed only after `show`.
 const SHOWN: &[&str] = &["taken", "costs", "keys", "signal", "evidence"];
 
-/// The word the commands a machine's jobs run are under: `provable job gate`. No person
+/// The word the commands a machine's jobs run are under: `provable admit --only-judge`. No person
 /// types them in ordinary use, and under one word the commands a person does type are the
 /// ones left at the top.
 const JOB: &str = "job";
@@ -216,7 +216,7 @@ every command and its options; most are run by the jobs a machine keeps, and sel
        provable shell-hook bash|fish|zsh [--cache DIR] DIR ...
        provable shell [--flake DIR] [--cache DIR] [SHELL] [-- COMMAND ...]
        provable job build [--flake DIR] [--state DIR] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [ENTRY ...]
-       provable job gate [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--rev COMMIT] [--no-channel] [--taking] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--wait SECONDS] [--hint HOST:PORT ...] TARGET
+       provable admit --only-judge [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--rev COMMIT] [--no-channel] [--taking] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--wait SECONDS] [--hint HOST:PORT ...] TARGET
        provable take [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--branch BRANCH] [--remote REMOTE] [--channel TARGET] [--signed-by KEY ...] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--wait SECONDS] [--hint HOST:PORT ...] [--jobs N] INPUT TARGET
        provable show taken [--json] INPUT [DIR ...]
        provable status [--json] [--cache DIR] [DIR ...]
@@ -920,6 +920,12 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Request, String> {
             words.retain(|word| word != "--recheck");
             words[0] = "recheck".into();
         }
+        // Admitting is a judgement, and `admit` proves first what is due so that there is
+        // something to judge. Told to only judge, it runs and builds nothing: the gate.
+        Some("admit") if has(&words, "--only-judge") => {
+            words.retain(|word| word != "--only-judge");
+            words[0] = "gate".into();
+        }
         Some(word @ ("due" | "recheck")) => {
             let typed = if word == "due" {
                 "--due"
@@ -1620,7 +1626,7 @@ fn parse_as(mut args: impl Iterator<Item = String>, shown: bool) -> Result<Reque
                     false => Request::Gate(options),
                 })
             }
-            Err(_) => Err(format!("provable gate takes one target\n{USAGE}")),
+            Err(_) => Err(format!("provable admit --only-judge takes one target\n{USAGE}")),
         },
         "evidence" => match <[String; 1]>::try_from(words) {
             Ok([target]) => Ok(Request::Evidence(
@@ -2535,7 +2541,7 @@ fn say_evidence(chain: &provable_cli::evidence::Chain) -> ExitCode {
 fn say_gated(report: &provable_cli::gate::GateReport, state: &std::path::Path) -> ExitCode {
     let admission = &report.admission;
     println!(
-        "provable gate: {} at {}: {}",
+        "provable admit: {} at {}: {}",
         admission.target,
         admission.commit,
         if admission.admitted { "admitted" } else { "refused" }
@@ -3540,22 +3546,22 @@ fn main() -> ExitCode {
         },
         Request::Taking(options) => match provable_cli::gate::taking(&NixCli, &options) {
             Ok(true) => {
-                println!("provable gate: said that this machine took the request, for the gate that asked");
+                println!("provable admit: said that this machine took the request, for the gate that asked");
                 ExitCode::SUCCESS
             }
             Ok(false) => {
-                println!("provable gate: nothing to say: it was said already, or the target names no one to sign it");
+                println!("provable admit: nothing to say: it was said already, or the target names no one to sign it");
                 ExitCode::SUCCESS
             }
             Err(message) => {
-                eprintln!("provable gate: it could not be said that this machine took the request: {message}");
+                eprintln!("provable admit: it could not be said that this machine took the request: {message}");
                 ExitCode::from(2)
             }
         },
         Request::Gate(options) => match gate(&NixCli, &options) {
             Ok(report) => say_gated(&report, &options.state),
             Err(message) => {
-                eprintln!("provable gate: {message}");
+                eprintln!("provable admit: {message}");
                 ExitCode::from(2)
             }
         },

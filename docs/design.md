@@ -399,7 +399,7 @@ stands and what the next step away from a failing algorithm is.
   unsigned: whoever can write its ref moves it, and a follower cannot tell. It has no
   algorithm to migrate from, so a table of algorithms alone would pass over it; the gate
   and the audit say it as they say a step, and the check fails for it.
-- **Said where trust is used, not only when asked.** `provable gate` prints the next step
+- **Said where trust is used, not only when asked.** `provable admit --only-judge` prints the next step
   for the keys its target pins at every judgement, admitted or not, until there is none;
   `provable authority audit` lists it among its findings, with each key's algorithm and
   standing.
@@ -2423,7 +2423,7 @@ events. The record of what happened is not changed by the act of looking at it.
 
 How a build is made, kept and judged. Built (see [docs/reference.md](reference.md)): `provable
 build` (declared entries, the revision check, a local binary cache with read-back, the lock
-per commit and system) and `provable gate` (targets, judged at a commit from passes and the
+per commit and system) and `provable admit --only-judge` (targets, judged at a commit from passes and the
 cache, with an admission record and the lock). A build records which machine built each
 derivation, from Nix's machine-readable log, and holds the newest lock's outputs from
 garbage collection. Not yet built: the per-deployment stamp, caches that need credentials,
@@ -2721,7 +2721,7 @@ may require a check of a system the gating machine is not; a gate told to wait
 as for a build and looks again every few seconds for a pass under the key its own
 evaluation names. The machine that answers (`provable.build`) builds, runs the checks
 the target requires of its system (`provable prove --target`), and judges the commit
-without moving any channel (`provable gate --no-channel`), which shares the passes it
+without moving any channel (`provable admit --only-judge --no-channel`), which shares the passes it
 read, signed as that machine. So a change is run on each kind of machine before any
 machine follows it, where before it was run on one kind and found wrong on the other
 (time-to-explain cases 20 and 23). One wait's length covers passes and builds together.

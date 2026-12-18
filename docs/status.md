@@ -17,15 +17,15 @@ as the design says.
   code still say *follow* for a machine's take, *observation* for a measurement in places,
   and *measure* for a metric (the `measure` event and the `Measure:` line of a commit among
   them).
-- A job's command is still read by its bare name (`provable gate` for `provable job gate`),
-  and a machine's builder calls `gate` so: it runs the provable a commit builds by the word
-  its own installed script has, so a word goes only once every builder says the new one.
-  It goes when `gate` is folded into `admit`.
+- **`provable gate` and `provable job gate` are still read**, as `provable admit
+  --only-judge`, and nothing says so but this line. A machine's builder runs the provable a
+  commit builds by the word its own installed script has, so the old word goes only once
+  every machine's builder says `admit --only-judge`, and every repository that types `gate`
+  has moved.
 - The commands do not yet follow the stages as how_it_works.md says. Nothing shows what
   is due (`show due`). `provable
   deploy NAME`, `deploy verify` and `deploy undo` are `deploy want` then `deploy run`,
-  `deploy qualify` and `deploy back`. `prove` does not build: `job build` does. `job gate` judges where `admit` is to,
-  with an option. The upkeep commands are under the word `job`, which is to go.
+  `deploy qualify` and `deploy back`. `prove` does not build: `job build` does. The upkeep commands are under the word `job`, which is to go.
 - The names a person types and declares are not yet the model's either: a machine's take
   and deploy are declared as `provable.follow.<name>`, the observation that proves a
   deployment is `provable deploy qualify`, and a step's record says `change` and `read`.

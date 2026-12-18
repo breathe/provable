@@ -9328,7 +9328,7 @@ fn real_nix_a_builder_builds_what_a_signed_request_asks_for() {
     fs::write(
         stub.path().join("bin/provable"),
         format!(
-            "#!/bin/sh\nword=\nif [ \"$1\" = job ]; then word=\"job \"; shift; fi\ncommand=$1\necho \"$word$1 $2 $(git -C \"$3\" rev-parse HEAD) $4 routes=$PROVABLE_AUTHORITIES cache=$PROVABLE_BINARY_CACHE\" >> {calls}\nshift 5\necho \"  $*\" >> {calls}\nexit \"$(cat {status}.$command 2>/dev/null || cat {status} 2>/dev/null || echo 0)\"\n",
+            "#!/bin/sh\nword=\nif [ \"$1\" = job ]; then word=\"job \"; shift; fi\ncommand=$1\nif [ \"$2\" = --only-judge ]; then word=\"$word$1 \"; shift; fi\necho \"$word$1 $2 $(git -C \"$3\" rev-parse HEAD) $4 routes=$PROVABLE_AUTHORITIES cache=$PROVABLE_BINARY_CACHE\" >> {calls}\nshift 5\necho \"  $*\" >> {calls}\nexit \"$(cat {status}.$command 2>/dev/null || cat {status} 2>/dev/null || echo 0)\"\n",
             calls = calls.display(),
             status = stub.path().join("status").display()
         ),
@@ -9404,7 +9404,7 @@ fn real_nix_a_builder_builds_what_a_signed_request_asks_for() {
     // this machine's own provable runs is under `job`; what judges, which may be the
     // provable the commit builds, is called by the bare name an older one reads too.
     assert!(
-        lines[0].starts_with(&format!("job gate --flake {} --state", ids[1])),
+        lines[0].starts_with(&format!("admit --only-judge --flake {} --state", ids[1])),
         "{line}"
     );
     assert_eq!(lines[1].trim(), format!("--rev {} --taking main", ids[1]), "{line}");
@@ -9419,7 +9419,7 @@ fn real_nix_a_builder_builds_what_a_signed_request_asks_for() {
     );
     assert_eq!(lines[5].trim(), "--target main", "{line}");
     assert!(
-        lines[6].starts_with(&format!("gate --flake {} --state", ids[1])),
+        lines[6].starts_with(&format!("admit --only-judge --flake {} --state", ids[1])),
         "{line}"
     );
     assert_eq!(lines[7].trim(), format!("--rev {} --no-channel main", ids[1]), "{line}");
@@ -9442,7 +9442,13 @@ fn real_nix_a_builder_builds_what_a_signed_request_asks_for() {
     // A commit that did not build is not checked, and is judged all the same: the gate
     // answers the one that asked, which stops waiting for this machine.
     assert_eq!(called().lines().count(), 14);
-    assert!(called().lines().nth(12).unwrap().starts_with("gate --flake"));
+    assert!(
+        called()
+            .lines()
+            .nth(12)
+            .unwrap()
+            .starts_with("admit --only-judge --flake")
+    );
     fs::remove_file(stub.path().join("status")).unwrap();
 
     // A request another key signed is not built, whoever could write the ref.
@@ -9455,7 +9461,7 @@ fn real_nix_a_builder_builds_what_a_signed_request_asks_for() {
     assert_eq!(called().lines().count(), 14);
     // The same commit asked for by the channel's key is. That it is not admitted here is
     // no failure: the machine that asked has passes this one has not been given yet.
-    fs::write(stub.path().join("status.gate"), "1").unwrap();
+    fs::write(stub.path().join("status.admit"), "1").unwrap();
     let fourth = ask(&ids[3], &key);
     let said = build();
     assert!(said.contains(&format!("built {}", ids[3])), "{said}");
@@ -9475,7 +9481,10 @@ fn real_nix_a_builder_builds_what_a_signed_request_asks_for() {
     assert_eq!(read("app.failed").unwrap(), fifth);
     let line = called();
     assert_eq!(line.lines().count(), 30, "{line}");
-    assert!(line.lines().nth(28).unwrap().starts_with("gate --flake"), "{line}");
+    assert!(
+        line.lines().nth(28).unwrap().starts_with("admit --only-judge --flake"),
+        "{line}"
+    );
 }
 
 /// A deployment with a key publishes what its verify command proved: a signed ref of its
@@ -19830,7 +19839,7 @@ fn the_records_behind_an_admitted_commit_are_read_as_one_chain() {
     // Nothing judged the commit yet: there is no chain to read, and the way to one is said.
     let none = chain(&ids[0]).unwrap_err();
     assert!(
-        none.contains("no admission") && none.contains("provable gate main --rev"),
+        none.contains("no admission") && none.contains("provable admit --only-judge main --rev"),
         "{none}"
     );
 

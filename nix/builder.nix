@@ -4,7 +4,7 @@
 #
 # A gate that finds a required build of another system missing asks for it where its
 # channel is published: `refs/provable/wanted/<target>`, a commit signed as the channel's
-# are, whose parent is the commit to build (`provable gate --wait`). This program asks that
+# are, whose parent is the commit to build (`provable admit --wait`). This program asks that
 # ref what it names; when that is a request it has not answered, signed by a key this
 # configuration names, it checks the commit out by itself (no checkout anyone pushed to)
 # and runs `provable build` there, with this machine's routes, then the checks the target
@@ -112,7 +112,7 @@ pkgs.writeShellScriptBin "provable-build-${name}" ''
   # First, that this machine has taken the request: the gate that asked then knows a machine
   # is working on it, where a request nobody takes and one still being built both said
   # nothing. Not being able to say so is no reason not to build.
-  ${lib.escapeShellArg "${provable}/bin/provable"} job gate --flake "$checkout" --state "$state/${name}.records" \
+  ${lib.escapeShellArg "${provable}/bin/provable"} admit --only-judge --flake "$checkout" --state "$state/${name}.records" \
     --rev "$commit" --taking ${lib.escapeShellArg target} || say "it could not say that it took the request"
   status=0
   ${lib.escapeShellArg "${provable}/bin/provable"} job build --flake "$checkout" --state "$state/${name}.records" || status=$?
@@ -148,9 +148,9 @@ pkgs.writeShellScriptBin "provable-build-${name}" ''
   fi
   # Judged whatever came before: the gate also answers the one that asked, which then
   # learns of a build or a check that failed here from this machine, and stops waiting.
-  # By its bare name, not `job gate`: the judge may be the provable a commit builds, and a
-  # commit from before there was the word reads only the bare name.
-  "$judge" gate --flake "$checkout" --state "$state/${name}.records" --rev "$commit" --no-channel ${lib.escapeShellArg target} > "$state/${name}.judged" 2>&1 || shared=$?
+  # The judge may be the provable a commit builds: a commit from before `admit` could be
+  # told to only judge cannot be judged by this program.
+  "$judge" admit --only-judge --flake "$checkout" --state "$state/${name}.records" --rev "$commit" --no-channel ${lib.escapeShellArg target} > "$state/${name}.judged" 2>&1 || shared=$?
   rm -rf "$checkout"
   git -C "$holding" worktree prune
   if ((status != 0)); then
@@ -160,7 +160,7 @@ pkgs.writeShellScriptBin "provable-build-${name}" ''
     refuse "provable prove of $commit, for what ${target} requires of this system, ended with $checked; its records are in $state/${name}.records. Not tried again until another commit is asked for"
   fi
   if ((shared > 1)); then
-    refuse "the passes of $commit could not be judged and shared (provable gate ended with $shared); what it said is in $state/${name}.judged. Not tried again until another commit is asked for"
+    refuse "the passes of $commit could not be judged and shared (provable admit --only-judge ended with $shared); what it said is in $state/${name}.judged. Not tried again until another commit is asked for"
   fi
   rm -f "$state/${name}.refused" "$state/${name}.failed"
   echo "$wanted" > "$state/${name}.built"

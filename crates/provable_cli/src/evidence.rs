@@ -319,7 +319,7 @@ pub fn gather_at(options: &Options, commit: String) -> Result<Chain, String> {
     let mut names = store.list(&prefix).map_err(|e| format!("{prefix}: {e}"))?;
     names.sort_by_key(Name::to_string);
     let again = format!(
-        "run provable gate {} --rev {commit}, which judges from the passes there are and runs nothing",
+        "run provable admit --only-judge {} --rev {commit}, which judges from the passes there are and runs nothing",
         options.target
     );
     if names.is_empty() {

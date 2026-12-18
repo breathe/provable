@@ -18,13 +18,13 @@ Built today, on macOS and Linux:
   check runs confined, its pass is reused until something it read changes, passes are
   tried again to see that they still hold, steps that need nothing of each other run at
   once, and a check can say how often it runs of itself.
-- **A gate** (`provable gate`, `admit`): a commit is admitted from passes and
+- **A gate** (`provable admit`): a commit is admitted from passes and
   what a binary cache holds, running nothing; passes are shared between machines, signed;
   `show evidence` reads the chain behind an admitted commit.
 - **Builds** (`provable build`): built, pushed to a binary cache, read back and locked.
 - **One word for what jobs run** (`provable job`): the commands a machine's jobs run and a
-  person seldom types (`build`, `gate`, `gc`, `hint`,
-  `service`) are `provable job gate` and so on; `provable --help` says the rest.
+  person seldom types (`build`, `gc`, `hint`,
+  `service`) are `provable job build` and so on; `provable --help` says the rest.
 - **Channels and deployment** (`provable deploy`, `take`, `hint`, `service`): an admitted
   commit is published for machines to follow, a deployment is run until it is proven,
   and a repository takes what an input's gate admitted through its own gate; `show taken`
@@ -104,7 +104,7 @@ The helpers in provable's `lib` declare common shapes; for a Cargo workspace:
 }
 ```
 
-Then `provable prove` and `provable gate main` in that project. `provable.lib.check { … }`
+Then `provable prove` and `provable admit main` in that project. `provable.lib.check { … }`
 declares any other check, and refuses an attribute provable does not know.
 
 ## provable prove
@@ -218,7 +218,7 @@ A `file://` cache needs an absolute path to a folder you can write. On macOS tha
 under `/` (the system volume is read-only and has no `/srv`): use a folder in your home or
 on another volume.
 
-## provable gate
+## provable admit
 
 A target names what a commit must meet:
 
@@ -226,7 +226,7 @@ A target names what a commit must meet:
 provable.targets.main = { checks.${system} = [ "tests" ]; builds.${system} = [ "app" ]; };
 ```
 
-`provable gate main` judges the repository's HEAD (or `--rev COMMIT`) from evidence alone:
+`provable admit --only-judge main` judges the repository's HEAD (or `--rev COMMIT`) from evidence alone:
 each check's pass under the key it has at that commit, and each build held in the binary
 cache. It runs and builds nothing, so work checked and built before it was committed counts
 for the commit that holds exactly that work. A refusal says which check lacks a pass and
@@ -253,7 +253,7 @@ stated to do (`proofs/`; docs/design.md, What reuse assumes and What the decisio
 stated to do).
 
 ```bash
-nix develop --command cargo run --bin provable -- check
+nix develop --command cargo run --bin provable -- prove
 ```
 
 For the tests without a record: `nix develop --command cargo nextest run`.
@@ -291,12 +291,12 @@ the channel of admitted commits before the gate pushes it to `origin`, and
 `provable-channel-pq`, the post-quantum key that co-signs it. On a machine without
 the channel's key the gate still judges and records; it says the channel did not move.
 
-Then check, commit, build and push, and judge the commit, running nothing:
+Then prove, commit, build and push, and judge the commit, running nothing:
 
 ```bash
-nix develop --command cargo run --bin provable -- check
-nix develop --command cargo run --bin provable -- build
-nix develop --command cargo run --bin provable -- gate main
+nix develop --command cargo run --bin provable -- prove
+nix develop --command cargo run --bin provable -- job build
+nix develop --command cargo run --bin provable -- admit --only-judge main
 ```
 
 Or, once the work is committed, all three in one step, stopping at the first that does not

@@ -34,7 +34,7 @@
   `shell-lint`, `tests`, and `tests-real-nix` and `tests-real-shells`, the tests that call Nix
   itself or drive real shells) and reuses their passes until something they read changes.
   `cargo nextest run` is the same tests, unrecorded. `nix fmt` writes every Nix, TOML and shell
-  file as `formats` asks; `cargo fmt` the Rust. `provable gate main` then judges a commit from
+  file as `formats` asks; `cargo fmt` the Rust. `provable admit --only-judge main` then judges a commit from
   those passes and the built `provable` command in this machine's binary cache, running
   nothing: check, commit, build, then gate the commit. `build` and `gate` find this machine's
   binary cache in `PROVABLE_BINARY_CACHE`; the README says how to make it.
