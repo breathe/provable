@@ -119,7 +119,7 @@
           # has.
           ./README.md
           ./SECURITY.md
-          # The model `provable evidence` reads by: its test has Lean judge the chains it
+          # The model `provable show evidence` reads by: its test has Lean judge the chains it
           # writes. (It copies the file, which on macOS clones it and reads no byte of it,
           # so watching did not show this one: the test failing without it did.)
           ./proofs/evidence.lean
@@ -139,7 +139,7 @@
           # has.
           ./README.md
           ./SECURITY.md
-          # The model `provable evidence` reads by: its test has Lean judge the chains it
+          # The model `provable show evidence` reads by: its test has Lean judge the chains it
           # writes.
           ./proofs/evidence.lean
           # The two crates the event tools are built from, which a fixture flake gives
@@ -208,7 +208,7 @@
             "crates/*/src/tests.rs"
             "crates/*/tests/**"
           ];
-          # The tests that call Nix itself take most of the suite's time (`provable costs`),
+          # The tests that call Nix itself take most of the suite's time (`provable show costs`),
           # so they are a check of their own: the rest answer in a third of the time, and
           # the target requires both. They read the Nix helpers and the templates, which
           # the others do not, so only they run again when one of those changes.

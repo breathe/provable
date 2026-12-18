@@ -38,7 +38,7 @@ pkgs.writeShellScriptBin "provable-take-${name}" ''
   ) "export PROVABLE_BINARY_CACHE=${lib.escapeShellArg binaryCache}"}
   say() { echo "$(date '+%F %T') provable-take-${name}: $*"; }
   status=0
-  ${lib.escapeShellArg "${provable}/bin/provable"} job take --brief \
+  ${lib.escapeShellArg "${provable}/bin/provable"} take --brief \
     --flake ${lib.escapeShellArg flake} \
     --branch ${lib.escapeShellArg branch} --remote ${lib.escapeShellArg remote} \
     --channel ${lib.escapeShellArg channel} --wait ${toString wait} \

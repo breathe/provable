@@ -646,7 +646,7 @@ confinement allows, and each line under "not enforced" is a way a reused pass ca
 wrong. They are the work this names: confine reads to the store and the scratch folder,
 and say what a kept cache may hold.
 
-`provable keys` adds up what the records say of each check's key, both ways it can be
+`provable show keys` adds up what the records say of each check's key, both ways it can be
 wrong: the passes run again and how many ended otherwise; the watched runs and how many
 reached outside their key, by folder; and the runs predicted to end as their last pass
 did (below) and how many did not. On provable's own repository, over its first 1,424
@@ -822,9 +822,9 @@ against the same cases; a change to one is a change to the other.
 | [channel.lean](../proofs/channel.lean) | A good offer is taken when what is named is an ancestor of it; otherwise what is named stays. Good is "admitted" for the gate that moves a channel and "signed by a pinned key" for a follower. | Whatever is offered, in any order, by whoever can write the ref: what is named never goes back, and was offered good. A follower that starts with nothing follows only admitted commits, if the pinned key signs only those. |
 | [hold.lean](../proofs/hold.lean) | A token releases a hold when it is live, not revoked, for this deployment, within its kind's limit, signed by a pinned key, and of this id and path (an approval) or of the scope the command judged the plan within, confirmed (a blessing) (`hold::judged`, then the signature). | A release is by a pinned key. A deployment that pins none is never released. An approval is of one id and path. A blessing needs the command's word and a confirmation. A revocation voids everything issued up to its second. Nothing releases past its kind's limit, whatever expiry was signed. |
 | [service.lean](../proofs/service.lean) | Who may change a running service: one holder at a time; whoever holds it stops it through its agent, works while nothing runs, and starts it through its agent. No code follows it yet but the restart itself (`provable service`): it is the protocol a deployment and a check that borrows a service are to follow. | A borrowed service always comes back as it was, however the check ended. A deployment replaces the copy only while nothing runs, and wherever it stops leaves the service stopped or running one whole version, the last that qualified when it is not healthy. At most one instance, as long as only the agent starts it; and what breaks when something else does. The registration stays at the place, and a copy elsewhere that asks the system about it takes it. |
-| [evidence.lean](../proofs/evidence.lean) | The records behind an admitted commit, read together afterwards: a chain is complete when the admission is of this target and commit and admitted it, every requirement is met, each pass read here is under the key the admission names, did not fail the last time it ran again and was confined as the target asks, each pass not read here was taken signed by a pinned key, and the channel's move named the commit signed by a pinned key (`evidence::complete`, over the chain `provable evidence` gathers). | A complete chain is of one commit. Every pass it read holds under the named key and did not last fail. Where the target asks, each was made under provable's own confinement. What this machine did not read was signed. The channel names the commit the chain is of. One pass whose newest run failed breaks the chain, whatever else it holds. |
+| [evidence.lean](../proofs/evidence.lean) | The records behind an admitted commit, read together afterwards: a chain is complete when the admission is of this target and commit and admitted it, every requirement is met, each pass read here is under the key the admission names, did not fail the last time it ran again and was confined as the target asks, each pass not read here was taken signed by a pinned key, and the channel's move named the commit signed by a pinned key (`evidence::complete`, over the chain `provable show evidence` gathers). | A complete chain is of one commit. Every pass it read holds under the named key and did not last fail. Where the target asks, each was made under provable's own confinement. What this machine did not read was signed. The channel names the commit the chain is of. One pass whose newest run failed breaks the chain, whatever else it holds. |
 
-Facts the system makes reach these statements in one place so far. `provable evidence
+Facts the system makes reach these statements in one place so far. `provable show evidence
 --lean FILE` writes the chain it gathered from a machine's records as a term of
 `evidence.lean`, with what the code judged of it as a statement Lean decides: the file
 checks only if the Lean definition, the one the theorems are about, says of those records
@@ -835,7 +835,7 @@ link holds or fails. What is observed and not only recorded is in the chain too:
 each pass ran again and how that ended, so a complete chain rests on passes that held when
 tried, where that was tried. And what another machine made need not be taken on the
 admission's word: the admission says where shared passes were looked for and which keys
-were pinned, and `provable evidence --shared` reads each such pass from there and checks
+were pinned, and `provable show evidence --shared` reads each such pass from there and checks
 its signature itself, after which the pass is judged as one of this machine's own (its
 key, how its run was confined). What a machine sees of its passes when it runs them again
 is shared the same way, each run signed, by its next gate; and `evidence --shared` counts
@@ -1237,7 +1237,7 @@ in the records a commit's evidence is read from, that one was read.
   outputs is in what the check made, and goes wherever that does.
 - **In the chain.** The pass made from the step holds what the scan found, so it goes
   where the pass goes: a machine that takes another's pass, signed, reads what was seen
-  where it was made. `provable evidence` prints it with the pass: which marker, where it
+  where it was made. `provable show evidence` prints it with the pass: which marker, where it
   was in what the step left, where it was planted. A marker there is something no key
   holds having reached what the step did, which is what a key is there to rule out.
 - **A finding is evidence, and policy decides what it does.** The scan records and
@@ -1405,7 +1405,7 @@ None of that is provable's. So provable asks, and something else answers.
 - **Where the finding goes.** With the run of the pass again that was watched
   (`rechecks/`), not in the pass: a pass is made once and an observation is of one run,
   and a key may be watched many times. A run of a pass again is already shared signed
-  between machines and read by `provable evidence`, which then says for each pass what
+  between machines and read by `provable show evidence`, which then says for each pass what
   the newest watched run of it saw, and how many passes have none.
 - **What a second system asked of the lines.** An observer for Linux, being written to
   these lines, differs from the first in three ways, and each became a word. It filters
@@ -1586,7 +1586,7 @@ taking repository's own gate:
 - **Who runs it.** A machine that gates the repository, from its one follower
   (`provable.take.<name>` in the home-manager module), after its followers and builders:
   on the interval, and at once when a gate elsewhere tells the machine to look.
-- **Where everyone is, read and not asked.** `provable taken INPUT DIR ...` reads the
+- **Where everyone is, read and not asked.** `provable show taken INPUT DIR ...` reads the
   takes of several repositories on one machine and says, for the newest commit any of
   them has a take of, which is at it, which is held and at what, which will try again,
   and which has no take of it. It asks no remote and reads no lock: it is what the
@@ -2635,7 +2635,7 @@ followed channel offers.
   pinned keys, that the request is for this machine, unexpired and its nonce unused, and
   runs the command, as systemd's `run0` runs one, not as a shell. It records the request,
   the approval and how the command ended, create-only, in its own records, which a person
-  or `provable evidence` reads.
+  or `provable show evidence` reads.
 - **Who asks.** The owner, from their machine (`provable root HOST -- COMMAND`), and an
   agent on the machine, whose request waits: it is put where the owner's machine sees it
   (the status a menu bar shows), and the owner approves it there or it lapses. Nothing
@@ -2773,7 +2773,7 @@ around the command is now in it or declared:
   shell, service and agent on it, where it was three variables each had to set.
 - **`--brief`** says only what needs attention, so nothing is piped.
 - **A commit's checks are evaluated once.** The checks, each gate and red all ask what
-  the commit's flake declares, and an evaluation costs seconds: `provable costs` showed a
+  the commit's flake declares, and an evaluation costs seconds: `provable show costs` showed a
   test that admits four commits spending 37 of its 46 seconds in fifteen of them. A tree
   with nothing changed is evaluated as its commit, and what a commit's flake declares for
   a system is kept for the life of the process, so one `admit` evaluates a commit once
@@ -3442,7 +3442,7 @@ model slower. Each has a rule.
   Each would be derived from records alone, deletable and made again, with one owner and
   a bound.
 
-**Time to signal (reported, built: `provable signal`).** Beside time to explain (Practice),
+**Time to signal (reported, built: `provable show signal`).** Beside time to explain (Practice),
 this measures the tool: how long a run takes to say something of a change. It is measured
 from a run's `beginning.json` (`started`) to the `ended` of its first step that failed, or,
 when none did, of its last step. It is split into:
@@ -3517,7 +3517,7 @@ steps that follow them. The triggers that exist (`provable hint`, a follower's t
 ended and what is running to what may start now, and, for each step that may not, why:
 waiting for a step, for a resource (an `exclusive` name, a borrowed service, a cache slot),
 or for capacity. Executors run what it says; each step's record says what it waited for and
-how long, so time lost to waiting is evidence too (`provable signal`). Steps that need
+how long, so time lost to waiting is evidence too (`provable show signal`). Steps that need
 nothing of each other run at once. A run that must not overlap (one observed by time,
 a recheck spending a fixed budget) asks for one at a time, and its records say so.
 

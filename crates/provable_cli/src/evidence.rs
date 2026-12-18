@@ -1,4 +1,4 @@
-//! `provable evidence`: the records behind an admitted commit, read together.
+//! `provable show evidence`: the records behind an admitted commit, read together.
 //!
 //! Each record was checked when it was made: a pass under its key, each run of that pass
 //! again, the admission that names the passes it rests on, the channel's move that names
@@ -568,7 +568,7 @@ pub fn lean_term(chain: &Chain, name: &str) -> String {
 
 /// A Lean file of one gathered chain: see [`lean_term`]. It imports the model, so it is
 /// checked with `proofs/evidence.lean` compiled where Lean looks.
-/// What `provable evidence --json` writes: the chain as it was read, whether it is
+/// What `provable show evidence --json` writes: the chain as it was read, whether it is
 /// complete, and each gap, for a program to read as the lines are for a person.
 pub fn json(chain: &Chain) -> serde_json::Value {
     serde_json::json!({
@@ -581,7 +581,7 @@ pub fn json(chain: &Chain) -> serde_json::Value {
 
 pub fn lean(chain: &Chain) -> String {
     format!(
-        "/-\nThe records behind {} at {}, as provable evidence gathered them from\n{}.\nLean decides whether the \
+        "/-\nThe records behind {} at {}, as provable show evidence gathered them from\n{}.\nLean decides whether the \
          chain is complete, by the definition the theorems of evidence.lean are about.\n-/\nimport evidence\nopen \
          Provable\n\n{}",
         chain.target,

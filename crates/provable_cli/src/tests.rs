@@ -17815,7 +17815,7 @@ fn a_run_says_what_the_machines_observer_saw_of_each_step() {
         ],
         "{seen:?}"
     );
-    // `provable keys` counts it: of the two steps one was watched, and it reached outside
+    // `provable show keys` counts it: of the two steps one was watched, and it reached outside
     // what its key holds, by the folders the files are in.
     let keys = crate::keys::keys(state.path(), 50);
     let of = |name: &str| keys.checks.iter().find(|c| c.check == name).unwrap().seen.clone();
@@ -21435,7 +21435,7 @@ fn a_detached_host_check_is_started_by_the_service_manager() {
     }
 }
 
-/// `provable costs` says where the time of a repository's checks goes, from its records
+/// `provable show costs` says where the time of a repository's checks goes, from its records
 /// alone: each check by what its command took in all, with how often a pass stood in for
 /// it, and each test a command said the end of, the slowest first. A check's tests are
 /// summed apart from its longest test, which no run of the check is shorter than.
@@ -21538,7 +21538,7 @@ fn costs_say_which_checks_and_tests_the_time_is_in() {
     assert_eq!(json["tests"][0]["test"], "slow");
 }
 
-/// `provable keys` says how right each check's key has been, from records alone: how often
+/// `provable show keys` says how right each check's key has been, from records alone: how often
 /// its command ran and how often a pass stood in for it, and, of the passes run again, how
 /// many ended otherwise. A pass that fails when it is run again is one whose key did not
 /// hold what its command read, and is counted against that check and no other.

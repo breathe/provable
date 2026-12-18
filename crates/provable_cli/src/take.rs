@@ -582,7 +582,7 @@ pub fn taken(input: &str, folders: &[PathBuf]) -> (Option<String>, Vec<(PathBuf,
     (newest, stands)
 }
 
-/// What `provable taken --json` writes: for a program to read, as the lines are for a
+/// What `provable show taken --json` writes: for a program to read, as the lines are for a
 /// person.
 pub fn taken_json(input: &str, newest: Option<&str>, stands: &[(PathBuf, Stands)]) -> serde_json::Value {
     serde_json::json!({

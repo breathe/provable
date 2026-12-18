@@ -18,17 +18,18 @@ Built today, on macOS and Linux:
   check runs confined, its pass is reused until something it read changes, passes are
   tried again to see that they still hold, steps that need nothing of each other run at
   once, and a check can say how often it runs of itself.
-- **A gate** (`provable gate`, `admit`, `evidence`): a commit is admitted from passes and
+- **A gate** (`provable gate`, `admit`): a commit is admitted from passes and
   what a binary cache holds, running nothing; passes are shared between machines, signed;
-  `evidence` reads the chain behind an admitted commit.
+  `show evidence` reads the chain behind an admitted commit.
 - **Builds** (`provable build`): built, pushed to a binary cache, read back and locked.
 - **One word for what jobs run** (`provable job`): the commands a machine's jobs run and a
-  person seldom types (`due`, `recheck`, `build`, `gate`, `take`, `taken`, `gc`, `hint`,
+  person seldom types (`due`, `recheck`, `build`, `gate`, `gc`, `hint`,
   `service`) are `provable job gate` and so on; `provable --help` says the rest.
-- **Channels and deployment** (`provable deploy`, `take`, `taken`, `hint`, `service`): an admitted
+- **Channels and deployment** (`provable deploy`, `take`, `hint`, `service`): an admitted
   commit is published for machines to follow, a deployment is run until it is proven,
-  and a repository takes what an input's gate admitted through its own gate.
-- **Looking at a run** (`provable sample`, `mark`, `signal`, `status`): what a step is
+  and a repository takes what an input's gate admitted through its own gate; `show taken`
+  says how each take ended.
+- **Looking at a run** (`provable sample`, `mark`, `status`): what a step is
   doing now, whether marked data or files outside a check's own folders reached it, how
   long runs take to say something and where that time goes, and where each repository
   stands, as a document a program that shows it can rely on.
@@ -36,11 +37,12 @@ Built today, on macOS and Linux:
   stands, stage by stage (proved, admitted, published, taken by the repositories that
   follow, deployed to the machines that do), what each stage waits on and what holds it,
   here and on each machine it is told to ask; `show board` writes the same for the newest
-  changes as one page. The reports below are under the same name:
-  `show costs`, `show keys`, `show signal` and `show evidence`, each with its own options.
-- **Where the time goes** (`provable costs`): which checks and which of their tests a
+  changes as one page. The reports below are under the same name and no other:
+  `show taken`, `show costs`, `show keys`, `show signal` and `show evidence`, each with its
+  own options.
+- **Where the time goes** (`provable show costs`): which checks and which of their tests a
   repository's runs spend their time in, from records alone.
-- **How right the keys are** (`provable keys`): for each check, how often a pass run
+- **How right the keys are** (`provable show keys`): for each check, how often a pass run
   again ended otherwise, what a watched run opened that its key does not hold, and how
   often a run for files it never read ended as predicted.
 - **Credentials by name** (`provable authority`): keys a machine's hardware holds.
@@ -230,7 +232,7 @@ cache. It runs and builds nothing, so work checked and built before it was commi
 for the commit that holds exactly that work. A refusal says which check lacks a pass and
 which files changed; every judgement is recorded under `.provable/admissions/`.
 
-`provable evidence main` reads back what stands behind an admitted commit, as the records
+`provable show evidence main` reads back what stands behind an admitted commit, as the records
 are now: the admission, the pass each check rests on and how it fared each time it ran
 again, and the channel's signed move that named the commit. It says whether that chain is
 complete and which link is not, and `--lean FILE` writes the chain for Lean to judge by

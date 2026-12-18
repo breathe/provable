@@ -1,4 +1,4 @@
-//! Where the time of a repository's checks goes, read from its records (`provable costs`).
+//! Where the time of a repository's checks goes, read from its records (`provable show costs`).
 //!
 //! Feedback is as slow as the slowest thing a change makes run. Which check that is, how
 //! often it runs when a pass could have stood, and which of its tests the time is in, are
@@ -220,7 +220,7 @@ pub fn costs(state: &Path, runs: usize) -> Costs {
 /// For a person: the checks by what they took in all, then the slowest tests.
 pub fn said(costs: &Costs, state: &Path) -> Vec<String> {
     let mut lines = vec![format!(
-        "provable costs: the newest {} runs in {}",
+        "provable show costs: the newest {} runs in {}",
         costs.runs,
         state.display()
     )];

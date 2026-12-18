@@ -1,4 +1,4 @@
-//! How right each check's key has been, read from a repository's records (`provable keys`).
+//! How right each check's key has been, read from a repository's records (`provable show keys`).
 //!
 //! A pass under a key is reused without running anything, so a key can be wrong two ways.
 //! Too narrow: the command read something the key does not hold, and a reused pass may be

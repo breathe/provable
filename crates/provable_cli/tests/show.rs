@@ -27,32 +27,40 @@ fn said(output: &Output) -> (String, String) {
 fn show_is_each_report_under_one_name() {
     let state = tempfile::tempdir().unwrap();
     let state = state.path().to_str().unwrap();
-    // A view is the command of its name: the same words, the same exit, for the same options.
+    // A view is typed after `show` and nowhere else: one spelling for each.
     for (view, options) in [
         ("keys", vec!["--state", state, "--runs", "3"]),
         ("costs", vec!["--state", state, "--json"]),
     ] {
         let shown = run(&[&["show", view][..], &options[..]].concat());
-        let plain = run(&[&[view][..], &options[..]].concat());
         assert!(shown.status.success(), "{view}: {shown:?}");
-        assert_eq!(said(&shown), said(&plain), "{view}");
         assert!(!said(&shown).0.is_empty(), "{view}");
+        let bare = run(&[&[view][..], &options[..]].concat());
+        assert_eq!(bare.status.code(), Some(2), "{view}: {bare:?}");
+        let (_, error) = said(&bare);
+        assert!(
+            error.contains(&format!("unknown command {view:?}: it is provable show {view}")),
+            "{error}"
+        );
     }
     // A view's own wrong option is that view's to refuse, by its own name.
     let wrong = run(&["show", "keys", "--nothing"]);
     assert_eq!(wrong.status.code(), Some(2), "{wrong:?}");
-    assert!(said(&wrong).1.contains("provable keys: unexpected"), "{wrong:?}");
+    assert!(said(&wrong).1.contains("provable show keys: unexpected"), "{wrong:?}");
     // What is no view, and no view at all, are refused with the views there are.
     for arguments in [&["show", "check"][..], &["show"][..]] {
         let refused = run(arguments);
         assert_eq!(refused.status.code(), Some(2), "{refused:?}");
         let (_, error) = said(&refused);
         assert!(
-            error.contains("provable show: it shows one of costs, keys, signal, evidence"),
+            error.contains("provable show: it shows one of taken, costs, keys, signal, evidence"),
             "{error}"
         );
         // And with the command's own lines of the usage text, not every command's.
-        assert!(error.contains("provable show costs|keys|signal|evidence"), "{error}");
+        assert!(
+            error.contains("provable show taken|costs|keys|signal|evidence"),
+            "{error}"
+        );
         assert!(!error.contains("provable job gate"), "{error}");
     }
     // Asked for help, it says what a person types, and how to see every command.
@@ -62,19 +70,21 @@ fn show_is_each_report_under_one_name() {
         "{help}"
     );
     assert!(!help.contains("provable job gate"), "{help}");
-    // A job's command is read under the word and by its bare name alike, and the word
-    // takes no other command.
-    for typed in [&["job", "taken"][..], &["taken"][..]] {
-        let (_, error) = said(&run(typed));
-        assert!(error.contains("provable taken: it needs a flake input"), "{error}");
-        assert!(error.contains("provable job taken [--json] INPUT"), "{error}");
+    // How takes ended is a view, and taking is a command of its own: neither is a job's.
+    let (_, error) = said(&run(&["show", "taken"]));
+    assert!(error.contains("provable show taken: it needs a flake input"), "{error}");
+    assert!(error.contains("provable show taken [--json] INPUT"), "{error}");
+    for typed in [&["job", "taken"][..], &["job", "take"][..], &["job", "prove"][..]] {
+        let refused = run(typed);
+        assert_eq!(refused.status.code(), Some(2), "{refused:?}");
+        let (_, error) = said(&refused);
+        assert!(
+            error.contains("provable job: ") && error.contains("is not one of"),
+            "{error}"
+        );
     }
-    let refused = run(&["job", "check"]);
-    assert_eq!(refused.status.code(), Some(2), "{refused:?}");
-    assert!(
-        said(&refused).1.contains("provable job: \"check\" is not one of"),
-        "{refused:?}"
-    );
+    let (_, error) = said(&run(&["take"]));
+    assert!(error.contains("provable take "), "{error}");
     let (_, all) = said(&run(&["--help", "all"]));
     assert!(
         all.contains("provable job gate") && all.contains("provable job hint drain"),

@@ -6,7 +6,7 @@ tried again, an admission that names the passes it rests on, a channel that name
 commit and is signed. Each record was checked when it was made. This file is about reading
 them together afterwards: a chain is the records behind one commit of one target, and it is
 complete when every link is there and matches the next. A command gathers a chain from a
-machine's records (`provable evidence`); the function here says whether it is complete, and
+machine's records (`provable show evidence`); the function here says whether it is complete, and
 the theorems say what a complete one means.
 
 The model follows the command's own record, field for field. A requirement is something

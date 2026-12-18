@@ -12,8 +12,8 @@
 //! provable job build [--flake DIR] [--state DIR] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [ENTRY ...]
 //! provable job gate [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--rev COMMIT] [--no-channel] [--taking] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--wait SECONDS] [--hint HOST:PORT ...] TARGET
 //! provable admit [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--cache-budget SIZE] [--cache-slot-limit SIZE] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--wait SECONDS] [--hint HOST:PORT ...] [--jobs N] [--then-recheck] TARGET
-//! provable evidence [--flake DIR] [--state DIR] [--rev COMMIT] [--shared] [--lean FILE] [--json] TARGET
-//! provable signal [--flake DIR] [--state DIR] [--runs N] [--json]
+//! provable show evidence [--flake DIR] [--state DIR] [--rev COMMIT] [--shared] [--lean FILE] [--json] TARGET
+//! provable show signal [--flake DIR] [--state DIR] [--runs N] [--json]
 //! provable deploy want NAME [--repository DIR] --target TARGET --commit COMMIT --path PATH --command PROGRAM [--verify PROGRAM] [--qualified-authority NAME] [--routes FILE] [--qualified-remote REMOTE] [--approved-by KEY ...] [--approve-authority NAME] [--service NAME] [--from STORE] [--log FILE] [--timeout SECONDS] [--retry-interval SECONDS]
 //! provable deploy run NAME [--force] [--agent]
 //! provable deploy approve NAME --id ID [--for SECONDS] [--authority NAME] [--routes FILE]
@@ -117,8 +117,9 @@ fn brief() -> bool {
     BRIEF.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-/// What `provable show` shows: each a command of its own too, reading the same records.
-const SHOWN: &[&str] = &["costs", "keys", "signal", "evidence"];
+/// What `provable show` shows, beside a change and the board: each reads records and is
+/// typed only after `show`.
+const SHOWN: &[&str] = &["taken", "costs", "keys", "signal", "evidence"];
 
 /// The word the commands a machine's jobs run are under: `provable job gate`. No person
 /// types them in ordinary use, and under one word the commands a person does type are the
@@ -127,9 +128,7 @@ const JOB: &str = "job";
 
 /// The commands under [`JOB`]. Each is also still read by its bare name, as it was spelt
 /// before there was the word: a job written for an older provable keeps running.
-const JOBS: &[&str] = &[
-    "due", "recheck", "build", "gate", "take", "taken", "gc", "hint", "service",
-];
+const JOBS: &[&str] = &["due", "recheck", "build", "gate", "gc", "hint", "service"];
 
 /// What was typed, with [`JOB`] taken from its front when a job's command follows it.
 fn without_job(mut typed: Vec<String>) -> Result<Vec<String>, String> {
@@ -202,9 +201,10 @@ fn usage_for(typed: &[String]) -> String {
 const USAGE: &str = "usage, what a person types:
        provable prove [CHECK ...]            prove here what a change made due
        provable admit TARGET                 take a commit through every stage, or say what it waits on
-       provable status [DIR ...]             where each repository and this machine stand
+       provable take INPUT TARGET            move the lock file to what an input's channel admitted, through this gate
+       provable status [DIR ...]            where each repository and this machine stand
        provable show change [COMMIT]         where one change stands, stage by stage, and what holds it
-       provable show costs|keys|signal|evidence ...   what the records say, one view at a time
+       provable show taken|costs|keys|signal|evidence ...   what the records say, one view at a time
        provable shell [-- COMMAND ...]       the project's own environment
 every command and its options; most are run by the jobs a machine keeps, and seldom typed:
        provable prove [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--cache-budget SIZE] [--cache-slot-limit SIZE] [--recheck] [--then-recheck] [--observer PROGRAM] [--jobs N] [--target TARGET | CHECK ...]
@@ -217,11 +217,11 @@ every command and its options; most are run by the jobs a machine keeps, and sel
        provable shell [--flake DIR] [--cache DIR] [SHELL] [-- COMMAND ...]
        provable job build [--flake DIR] [--state DIR] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [ENTRY ...]
        provable job gate [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--rev COMMIT] [--no-channel] [--taking] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--wait SECONDS] [--hint HOST:PORT ...] TARGET
-       provable job take [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--branch BRANCH] [--remote REMOTE] [--channel TARGET] [--signed-by KEY ...] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--wait SECONDS] [--hint HOST:PORT ...] [--jobs N] INPUT TARGET
-       provable job taken [--json] INPUT [DIR ...]
+       provable take [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--branch BRANCH] [--remote REMOTE] [--channel TARGET] [--signed-by KEY ...] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--wait SECONDS] [--hint HOST:PORT ...] [--jobs N] INPUT TARGET
+       provable show taken [--json] INPUT [DIR ...]
        provable status [--json] [--cache DIR] [DIR ...]
-       provable costs [--state DIR] [--runs N] [--json]
-       provable keys [--state DIR] [--runs N] [--json]
+       provable show costs [--state DIR] [--runs N] [--json]
+       provable show keys [--state DIR] [--runs N] [--json]
        provable show change [--flake DIR] [--state DIR] [--cache DIR] [--target TARGET] [--machine HOST ...] [--taker REPOSITORY ...] [--signed-by KEY ...] [--wait SECONDS] [--json] [COMMIT]
        provable show board [--flake DIR] [--state DIR] [--cache DIR] [--target TARGET] [--changes N] [--machine HOST ...] [--taker REPOSITORY ...] [--signed-by KEY ...] [--json]
        provable job gc [--cache DIR]
@@ -230,10 +230,10 @@ every command and its options; most are run by the jobs a machine keeps, and sel
        provable root pending|declared|show ID|status ID|submit [--socket PATH]
        provable root approve HOST ID|grant HOST SCOPE [--for SECONDS] [--holder WHO]|revoke HOST|pending HOST [--authority NAME] [--routes FILE]
        provable admit [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--cache-budget SIZE] [--cache-slot-limit SIZE] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--wait SECONDS] [--hint HOST:PORT ...] [--jobs N] [--then-recheck] TARGET
-       provable evidence [--flake DIR] [--state DIR] [--rev COMMIT] [--shared] [--lean FILE] [--json] TARGET
+       provable show evidence [--flake DIR] [--state DIR] [--rev COMMIT] [--shared] [--lean FILE] [--json] TARGET
        provable sample [--flake DIR] [--state DIR] [--deployment NAME] [--run RUN] [--kind KIND] [--after N] [--lines N] [--wait SECONDS] CHECK
        provable sample --report [--flake DIR] [--state DIR] [--deployment NAME] [--run RUN] CHECK
-       provable signal [--flake DIR] [--state DIR] [--runs N] [--json]
+       provable show signal [--flake DIR] [--state DIR] [--runs N] [--json]
        provable deploy want NAME [--repository DIR] --target TARGET --commit COMMIT --path PATH --command PROGRAM [--verify PROGRAM] [--qualified-authority NAME] [--routes FILE] [--qualified-remote REMOTE] [--approved-by KEY ...] [--approve-authority NAME] [--service NAME] [--from STORE] [--log FILE] [--timeout SECONDS] [--retry-interval SECONDS]
        provable deploy run NAME [--force] [--agent]
        provable deploy approve NAME --id ID [--for SECONDS] [--authority NAME] [--routes FILE]
@@ -904,7 +904,12 @@ fn parse_deploy(mut args: impl Iterator<Item = String>) -> Result<Request, Strin
     Ok(Request::Deploy(request))
 }
 
-fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
+fn parse(args: impl Iterator<Item = String>) -> Result<Request, String> {
+    parse_as(args, false)
+}
+
+/// `shown` says the words came after `show`: a view is read only there.
+fn parse_as(mut args: impl Iterator<Item = String>, shown: bool) -> Result<Request, String> {
     // `check` was this command's word before `prove`, and is still read: a machine's builder
     // runs the provable a commit builds by the word its own installed script has, so the
     // old word goes only once every builder says the new one (docs/status.md).
@@ -912,6 +917,9 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
         "check" => "prove".to_string(),
         _ => word,
     });
+    if let Some(view) = first.as_deref().filter(|word| SHOWN.contains(word) && !shown) {
+        return Err(format!("unknown command {view:?}: it is provable show {view}\n{USAGE}"));
+    }
     let command = match first {
         Some(c)
             if matches!(
@@ -1000,7 +1008,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
                     )
                 })?;
             let rest: Vec<String> = std::iter::once(view).chain(args).collect();
-            return parse(rest.into_iter());
+            return parse_as(rest.into_iter(), true);
         }
         Some(c) if c == "deploy" => return parse_deploy(args),
         Some(c) if c == "authority" => return parse_authority(args),
@@ -1079,7 +1087,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
             return Ok(Request::Service(ServiceAsked { request, holding }));
         }
         Some(c) if c == "signal" => {
-            let wrong = |what: &str| format!("provable signal: {what}\n{USAGE}");
+            let wrong = |what: &str| format!("provable show signal: {what}\n{USAGE}");
             let (mut flake, mut state, mut runs, mut json) =
                 (PathBuf::from("."), None, provable_cli::signal::RUNS, false);
             while let Some(arg) = args.next() {
@@ -1104,7 +1112,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
             return Ok(Request::Signal { state, runs, json });
         }
         Some(c) if c == "taken" => {
-            let wrong = |what: &str| format!("provable taken: {what}\n{USAGE}");
+            let wrong = |what: &str| format!("provable show taken: {what}\n{USAGE}");
             let mut words = vec![];
             let mut json = false;
             for arg in args {
@@ -1146,7 +1154,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
         }
         Some(c) if c == "costs" || c == "keys" => {
             let keys = c == "keys";
-            let wrong = |what: &str| format!("provable {c}: {what}\n{USAGE}");
+            let wrong = |what: &str| format!("provable show {c}: {what}\n{USAGE}");
             let (mut state, mut runs, mut json) = (
                 PathBuf::from(".provable"),
                 if keys {
@@ -1601,7 +1609,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
                 lean,
                 evidence_json,
             )),
-            Err(_) => Err(format!("provable evidence takes one target\n{USAGE}")),
+            Err(_) => Err(format!("provable show evidence takes one target\n{USAGE}")),
         },
         "take" => match <[String; 2]>::try_from(words) {
             Ok([input, target]) => {
@@ -2293,7 +2301,7 @@ fn say_evidence(chain: &provable_cli::evidence::Chain) -> ExitCode {
     let start = |key: &str| key.chars().take(12).collect::<String>();
     let whole = complete(chain);
     println!(
-        "provable evidence: {} at {}: {}",
+        "provable show evidence: {} at {}: {}",
         chain.target,
         chain.commit,
         if whole { "complete" } else { "not complete" }
@@ -2726,7 +2734,7 @@ fn main() -> ExitCode {
                 ExitCode::SUCCESS
             }
             Err(why) => {
-                eprintln!("provable signal: {why}");
+                eprintln!("provable show signal: {why}");
                 ExitCode::from(2)
             }
         },
@@ -2760,9 +2768,9 @@ fn main() -> ExitCode {
             } else {
                 match &newest {
                     Some(commit) => {
-                        println!("provable taken: the newest commit of {input} a take here is of is {commit}")
+                        println!("provable show taken: the newest commit of {input} a take here is of is {commit}")
                     }
-                    None => println!("provable taken: no take of {input} is recorded here"),
+                    None => println!("provable show taken: no take of {input} is recorded here"),
                 }
                 for (folder, stands) in &stands {
                     println!("  {}", provable_cli::take::stands_said(folder, stands));
@@ -3487,7 +3495,7 @@ fn main() -> ExitCode {
                 if let Some(file) = &lean
                     && let Err(error) = std::fs::write(file, provable_cli::evidence::lean(&chain))
                 {
-                    eprintln!("provable evidence: {}: {error}", file.display());
+                    eprintln!("provable show evidence: {}: {error}", file.display());
                     return ExitCode::from(2);
                 }
                 if json {
@@ -3501,7 +3509,7 @@ fn main() -> ExitCode {
                 say_evidence(&chain)
             }
             Err(message) => {
-                eprintln!("provable evidence: {message}");
+                eprintln!("provable show evidence: {message}");
                 ExitCode::from(2)
             }
         },

@@ -490,7 +490,7 @@ commit. What the target requires on another system is not made here; the gate sa
 missing. Exit status: 0 admitted, 1 when a check, a build or the gate did not let it be, 2
 when it could not be tried, 130 when it was interrupted.
 
-### `provable job take [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--branch BRANCH] [--remote REMOTE] [--channel TARGET] [--signed-by KEY ...] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--wait SECONDS] [--hint HOST:PORT ...] [--jobs N] INPUT TARGET`
+### `provable take [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--branch BRANCH] [--remote REMOTE] [--channel TARGET] [--signed-by KEY ...] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--wait SECONDS] [--hint HOST:PORT ...] [--jobs N] INPUT TARGET`
 
 Takes the newest commit of the flake input `INPUT` that the input's own gate admitted,
 through this repository's target `TARGET`.
@@ -564,14 +564,17 @@ tried and did not end admitted and pushed, now or before (held); 2 when it could
 started (the branch, the lock or the channel could not be read, or the channel's commit is
 not signed by a named key).
 
-### `provable show costs|keys|signal|evidence ...`
+### `provable show taken|costs|keys|signal|evidence ...`
 
-One name for the reports that read a repository's records and change nothing: `show costs`
-is `costs`, `show keys` is `keys`, `show signal` is `signal` and `show evidence` is
-`evidence`, each with that command's own options and exit status, which follow. Asked for
-another view, or none, it says which there are and exits 2.
+One name for the reports that read records and change nothing: how takes ended (`show
+taken`), where time goes (`show costs`), how right the keys are (`show keys`), how long
+runs take to answer (`show signal`) and the chain behind an admission (`show evidence`),
+each with its own options and exit status, which follow. A view is typed after `show`
+and nowhere else: by its bare name it is no command. Asked for another view, or none,
+`show` says which there are and exits 2.
 
-`provable --help` prints what a person types (`prove`, `admit`, `status`, `show`, `shell`)
+`provable --help` prints what a person types (`prove`, `admit`, `take`, `status`, `show`,
+`shell`)
 and how to see the rest. `provable --help all` lists every command with its options: most
 of those are run by the jobs a machine keeps (the follower, a deployment, a builder) and
 by provable itself, and are seldom typed. `provable --help COMMAND`, `provable COMMAND
@@ -664,7 +667,7 @@ dark as the reader's system is. `provable show board > board.html`, and open it.
 The other options are those of `show change`. Exit status: 0; 2 when the target cannot be
 told.
 
-### `provable costs [--state DIR] [--runs N] [--json]`
+### `provable show costs [--state DIR] [--runs N] [--json]`
 
 Says where the time of a repository's checks goes, from its records: it runs nothing and
 measures nothing anew. It reads the newest runs of the state folder and says each check
@@ -685,7 +688,7 @@ was: the slowest 20 for a person, all of them with `--json`.
 
 Exit status: 0; 2 when the options are wrong.
 
-### `provable keys [--state DIR] [--runs N] [--json]`
+### `provable show keys [--state DIR] [--runs N] [--json]`
 
 Says how right each check's key has been, from the state folder's records: it runs
 nothing and measures nothing anew. A key can be wrong two ways, and it says what was seen
@@ -827,7 +830,7 @@ renamed over it, so a reader sees one whole document; a watcher watches the fold
 opens the file again after each change. One that could not be written is said on standard
 error and fails nothing.
 
-### `provable job taken [--json] INPUT [DIR ...]`
+### `provable show taken [--json] INPUT [DIR ...]`
 
 Says where each repository in `DIR ...` (the current folder, with none) is with the flake
 input `INPUT`, from the records of takes in each one's `.provable/takes/INPUT/`. It reads
@@ -846,7 +849,7 @@ when every folder is at the commit, 1 otherwise.
 |---|---|---|
 | `--json` | off | Say it as one JSON document, for a program (`provable.taken.v1`): the `input`, the `newest` commit (or null), and `repositories`, each with its `folder`, where it `stands` (`at`, `held`, `unsettled` for one that tries again, `behind` for one with no take of it) and the `take` record that says so, as the record has it (for `behind`, its newest take of another commit, or null). |
 
-### `provable signal [--flake DIR] [--state DIR] [--runs N] [--json]`
+### `provable show signal [--flake DIR] [--state DIR] [--runs N] [--json]`
 
 Says how long the newest runs took to say something of a change (time to signal,
 docs/design.md, One evidence model), and where that time went. It reads the runs' records
@@ -878,7 +881,7 @@ cannot be read.
 | `--runs N` | `100` | How many of the newest runs to read. |
 | `--json` | off | Say it as one JSON document (`provable.signal.v1`): `state`; `by_command`, one for each command, with its `command`, its `classes`, each with `runs`, `median_seconds` and `p90_seconds`, and `ran`, with its `split`, `commands` and `phases` (each `name` and `seconds`) and `tests` (each `step`, `name`, `runs`, `median_seconds` and `longest_seconds`); and `runs`, newest first, each with `run`, `command`, `started`, `class`, `said` (`failed` with its `step`, or `passed`; null when no step ended), `seconds` and `split`. |
 
-### `provable evidence [--flake DIR] [--state DIR] [--rev COMMIT] [--shared] [--lean FILE] [--json] TARGET`
+### `provable show evidence [--flake DIR] [--state DIR] [--rev COMMIT] [--shared] [--lean FILE] [--json] TARGET`
 
 Reads together the records behind a commit of a target, as they are now, and says whether
 the chain is complete. It runs nothing and evaluates nothing, and without `--shared` it
@@ -1294,7 +1297,7 @@ Marked data (see the design, Marked data): a marker is a random string of one sh
 `pvmark_` and twenty-six characters of `a`–`z` and `2`–`7`, planted where nothing a flake
 declares should consume it. A step's log and events are scanned for any when its command
 ends, and its record says what was scanned and which were in it (`output.marks`, under
-Files); `provable evidence` says the same of the passes it reads. These commands make
+Files); `provable show evidence` says the same of the passes it reads. These commands make
 markers and look for them by hand.
 
 | Command | What it does |
@@ -1544,7 +1547,7 @@ not starting with `.`:
 | `<state>/red/checkout` | `admit` | The checkout red runs in: a Git worktree of the commit it makes, added for the run and removed after it, at one place so that a check's cache slot, which is named by its checkout, is the same for every red run of the repository. |
 | `provable/machine.json` in the user's configuration folder (`XDG_CONFIG_HOME`, else `~/.config`) | read by `build`, `gate`, `admit`, `deploy`, `show` | What a machine knows of itself, for when no variable says (`provable.machine.v1`): `binary_cache`, as `PROVABLE_BINARY_CACHE` holds it; `authorities`, as `PROVABLE_AUTHORITIES` does (the routes, or the file they are in); `hints`, a list of `host:port`; and `takers`, the repositories that follow others as this machine knows them, each `{ "of", "repository", "signed_by" }`: `of` is the repository followed, as a checkout of it on this machine or an address one of its Git remotes has (compared without a trailing `/` or `.git`); `repository` is the one that takes, a folder or an address Git fetches; `signed_by` lists the SSH public keys one of which signs what it says of its takes (none: the key first seen). `show change` and `show board` ask those that follow the repository they are run in. Which repositories follow which is known where they are kept, and a repository followed may be public where its followers are not, so the machine's file says and no flake attribute does. Each is optional. A variable that is set and not empty is taken over the file's word. provable does not write it: a machine's configuration does. |
 | `provable/passes/<key>.json` in the binary cache's folder or object store | `gate` | A pass as it is shared between machines (`provable.shared_pass.v1`), when the target names `passKeys`: the key, the pass record byte for byte as the machine that made it keeps it (`record`), and that machine's signature (`algorithm`: `mldsa65`, `public`, `signature`, in base64), which is the ML-DSA-65 signature of three lines: `provable-pass-v1`, the key, and the SHA-256 of the record. Written once, by a gate with `passAuthority`; one that is there is left as it is. |
-| `provable/rechecks/<key>/<run>.json` in the binary cache's folder or object store | `gate` | One run of a pass again as the machine that ran it saw it end (`provable.shared_recheck.v1`): the pass's `key`, the `run`, the recheck record byte for byte (`record`), and that machine's signature (`algorithm`, `public`, `signature`), the ML-DSA-65 signature of four lines: `provable-recheck-v1`, the key, the run, and the SHA-256 of the record. A gate with `passAuthority` shares each run of its own passes that it has not shared; `provable evidence --shared` lists and reads them, and so does a gate, for each pass it takes from another machine: those runs and its own decide together, the newest of them all, so a pass whose newest run failed where it was made is not taken (the requirement's `why` names the run and says it was on another machine), and one that is there and cannot be read (not signed by a pinned key, changed, or of another pass) leaves the requirement unmet, saying why. |
+| `provable/rechecks/<key>/<run>.json` in the binary cache's folder or object store | `gate` | One run of a pass again as the machine that ran it saw it end (`provable.shared_recheck.v1`): the pass's `key`, the `run`, the recheck record byte for byte (`record`), and that machine's signature (`algorithm`, `public`, `signature`), the ML-DSA-65 signature of four lines: `provable-recheck-v1`, the key, the run, and the SHA-256 of the record. A gate with `passAuthority` shares each run of its own passes that it has not shared; `provable show evidence --shared` lists and reads them, and so does a gate, for each pass it takes from another machine: those runs and its own decide together, the newest of them all, so a pass whose newest run failed where it was made is not taken (the requirement's `why` names the run and says it was on another machine), and one that is there and cannot be read (not signed by a pinned key, changed, or of another pass) leaves the requirement unmet, saying why. |
 | `<state>/shared/rechecks/<key>/<run>.json` | `gate` | That this machine shared that run, and in which cache (`provable.shared_mark.v1`: `url`), so a gate asks the cache only about runs that are new. |
 | `provable/working/<target>/<commit>/<system>.json` in the binary cache's folder or object store | `gate --taking` | That a machine of that system took the request for its part of the commit, and when (`provable.working.v1`): `target`, `commit`, `system`, `at`, signed with ML-DSA-65 as a shared pass is (`algorithm`, `public`, `signature`, over five lines: `provable-working-v1`, the target, the commit, the system and the time). A gate that waits for that system reads it, and takes it only when a key in the target's `passKeys` signed it. The first for a commit stands. |
 | `provable/answers/<target>/<commit>/<system>.json` in the binary cache's folder or object store | `gate --no-channel` | What the machine of that system says became of its part of the commit (`provable.answer.v1`): `target`, `commit`, `system`, `at`, and `unmet`, each requirement of that system the commit does not meet there (`kind`, `name`, `why`), signed with ML-DSA-65 as a shared pass is (`algorithm`, `public`, `signature`). A gate that waits for that system reads it, and takes it only when a key in the target's `passKeys` signed it. The first answer for a commit stands. |
@@ -1655,7 +1658,7 @@ A project takes provable as a flake input and uses `provable.lib`.
 | Helper | Gives |
 |---|---|
 | `lib.check { command; inputs; … }` | The same check, its attributes checked: one provable does not know (a misspelling such as `timout`) is an evaluation error, as is a missing `command` or `inputs`. |
-| `lib.cargo { pkgs; src; shell; cargoLock ? src + "/Cargo.lock"; outputHashes ? { }; allowBuiltinFetchGit ? false; slot ? "workspace"; data ? src; timeout ? null; testFiles ? [ ]; apart ? { }; }` | `apart` sets tests apart by name: each attribute is a nextest filter (`apart.slow = "test(/slow_/)"`), and its tests are a family of their own, `tests-<name>` (`tests-<name>.<binary>`), declared as `tests` is, which then runs every test but those; a binary with none of a family's tests passes having run none. An attribute may instead be `{ filter; data; }`, for tests that read other files when they run than the rest do: that family's members then run in a copy of its own `data` and not the workspace's, so each family runs again only for the files its own tests read. A test given less than it reads fails for the missing file. It is for tests much slower than the rest, so that the others' answer does not wait for them (`provable costs` says which they are); a target that requires `tests` requires `tests-<name>` too, or those tests gate nothing. The checks of a Cargo workspace: `fmt` (`cargo fmt --check`: from a workspace's root, every member), `clippy` (`cargo clippy --all-targets`, warnings denied), `compile` (`cargo nextest run --no-run`) and the family `tests`, run offline in `shell` (which provides cargo, rustfmt, clippy, cargo-nextest and a linker) on the crates `cargoLock` names, vendored by Nix (`outputHashes` for git dependencies). `clippy` and `compile` share the kept slot `slot`, with `CARGO_TARGET_DIR` kept; `fmt` builds nothing and keeps nothing. `compile`'s outputs hold one folder for each test binary: the binary, the binaries and build-script outputs of its package, and nextest's and Cargo's descriptions of it. `tests` has one member for each (`tests.<binary>`, where the name is nextest's id for the binary with `::` written `.` and `/` written `-`), which runs that binary alone with nextest in a copy of `data`, so it runs again only when its binary or `data` changes. `data` is what the tests read when they run, laid out as the workspace is and holding its root `Cargo.toml`; a test finds it through `CARGO_MANIFEST_DIR` read at run time, since `env!("CARGO_MANIFEST_DIR")` names the folder the binary was compiled in. `testFiles` is the family's `testFiles`: the files that hold only tests, for red. Where its tests send their results (`lib` from provable's flake), the family declares `selectTests` (`SELECT_TESTS`): a test named `<binary>$<test>`, as its event names it, is run alone by the nextest filter `test(=<test>)`, the names joined with `\|`. |
+| `lib.cargo { pkgs; src; shell; cargoLock ? src + "/Cargo.lock"; outputHashes ? { }; allowBuiltinFetchGit ? false; slot ? "workspace"; data ? src; timeout ? null; testFiles ? [ ]; apart ? { }; }` | `apart` sets tests apart by name: each attribute is a nextest filter (`apart.slow = "test(/slow_/)"`), and its tests are a family of their own, `tests-<name>` (`tests-<name>.<binary>`), declared as `tests` is, which then runs every test but those; a binary with none of a family's tests passes having run none. An attribute may instead be `{ filter; data; }`, for tests that read other files when they run than the rest do: that family's members then run in a copy of its own `data` and not the workspace's, so each family runs again only for the files its own tests read. A test given less than it reads fails for the missing file. It is for tests much slower than the rest, so that the others' answer does not wait for them (`provable show costs` says which they are); a target that requires `tests` requires `tests-<name>` too, or those tests gate nothing. The checks of a Cargo workspace: `fmt` (`cargo fmt --check`: from a workspace's root, every member), `clippy` (`cargo clippy --all-targets`, warnings denied), `compile` (`cargo nextest run --no-run`) and the family `tests`, run offline in `shell` (which provides cargo, rustfmt, clippy, cargo-nextest and a linker) on the crates `cargoLock` names, vendored by Nix (`outputHashes` for git dependencies). `clippy` and `compile` share the kept slot `slot`, with `CARGO_TARGET_DIR` kept; `fmt` builds nothing and keeps nothing. `compile`'s outputs hold one folder for each test binary: the binary, the binaries and build-script outputs of its package, and nextest's and Cargo's descriptions of it. `tests` has one member for each (`tests.<binary>`, where the name is nextest's id for the binary with `::` written `.` and `/` written `-`), which runs that binary alone with nextest in a copy of `data`, so it runs again only when its binary or `data` changes. `data` is what the tests read when they run, laid out as the workspace is and holding its root `Cargo.toml`; a test finds it through `CARGO_MANIFEST_DIR` read at run time, since `env!("CARGO_MANIFEST_DIR")` names the folder the binary was compiled in. `testFiles` is the family's `testFiles`: the files that hold only tests, for red. Where its tests send their results (`lib` from provable's flake), the family declares `selectTests` (`SELECT_TESTS`): a test named `<binary>$<test>`, as its event names it, is run alone by the nextest filter `test(=<test>)`, the names joined with `\|`. |
 | `lib.pytest { pkgs; python; src; testFiles ? [ ]; args ? [ ]; timeout ? null; }` | A pytest suite's check, `tests`: `python` (an interpreter with pytest, `pkgs.python3.withPackages (p: [ p.pytest ])`) runs `python -m pytest` with `args` in a copy of `src`, the check's `inputs`, with provable's plugin (`nix/provable_pytest.py`, on `PYTHONPATH`) and pytest's cache off. The plugin sends each test's start and end as an event (`test_started`, `test`), named by pytest's node id (`tests/test_calc.py::test_negative`), and runs only the node ids listed in the file `PYTEST_SELECT` names when it is set (`selectTests`), so a fix's red runs its named test alone; `testFiles` is passed on as the check's. The project writes nothing for provable in its suite, and a `conftest.py` of its own still runs. |
 | `lib.eventTools pkgs` | The event tools as a package: `bin/provable-event` and `bin/provable-nextest-events` (above). Built from provable's two event crates alone, in a workspace of their own with its own lock file (`nix/event_tools`), so it is built again only when they change. `lib.cargo` uses it for its tests: each test binary runs under `provable-nextest-events`, with cargo-nextest told to report as libtest does (`NEXTEST_EXPERIMENTAL_LIBTEST_JSON=1`, `--message-format libtest-json-plus`, a format nextest calls experimental), so every test's result is an event. A flake whose scripts send events puts the package in the shell its checks use. `lib` taken from provable's flake has it; `nix/lib.nix` imported alone, without provable's crates, has none, and its `cargo` runs tests without sending their results. |
 | `lib.pin LOCK NAME` | The public key line (`mldsa65 <base64>`) of the authority `NAME` in the lock file `LOCK` (`./authorities.lock`), for a pin (`signedBy`, `approvedBy`, `provable.root.approvedBy`): no key copied by hand. A name the lock does not have is an evaluation error. The flake declares its authorities as `provable.authorities.<name> = { holder = "<machine>"; algorithm = "mldsa65"; presence = true; }` (`holder`, the machine that holds the key, as `provable authority sync --machine` names it; `algorithm`, none for the hardware's first kind; `presence`, a key that asks for its holder at each signature), which `provable authority sync` reads. |
@@ -1917,7 +1920,7 @@ follower runs after the followers and the builders, without their lock: `provabl
 as `provable take`, with `provable.routes` as `PROVABLE_AUTHORITIES`. What it says goes to
 the follower's log; what became of each take is in the repository's records.
 
-With any take it also adds `provable-taken [INPUT]`: `provable taken INPUT` over the
+With any take it also adds `provable-taken [INPUT]`: `provable show taken INPUT` over the
 checkouts (`flake`) of the takes of that input. `INPUT` may be left out when every take
 here is of one input.
 

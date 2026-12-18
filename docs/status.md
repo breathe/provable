@@ -23,13 +23,12 @@ as the design says.
   still says it. It goes when every machine's builder has taken a provable whose script
   says `prove`; a run it starts is recorded under the word that was typed. The builder
   calls `gate` by its bare name for the same reason, which goes with it.
-- The commands do not yet follow the stages as how_it_works.md says. `provable take` and
-  `show taken`, `show due` are `provable job take`, `job taken` and nothing. `provable
+- The commands do not yet follow the stages as how_it_works.md says. Nothing shows what
+  is due (`show due`). `provable
   deploy NAME`, `deploy verify` and `deploy undo` are `deploy want` then `deploy run`,
   `deploy qualify` and `deploy back`. `prove` does not build: `job build` does, and `job
   due` and `job recheck` run what `prove` is to run. `job gate` judges where `admit` is to,
-  with an option. `costs`, `keys`, `signal` and `evidence` are spelled twice, bare and under
-  `show`. The upkeep commands are under the word `job`, which is to go.
+  with an option. The upkeep commands are under the word `job`, which is to go.
 - The names a person types and declares are not yet the model's either: a machine's take
   and deploy are declared as `provable.follow.<name>`, the observation that proves a
   deployment is `provable deploy qualify`, and a step's record says `change` and `read`.

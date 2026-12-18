@@ -136,7 +136,7 @@ let
       inherit (cfg) routes;
       provable = cfg.package;
     };
-  # Where the repositories this machine keeps at an input are with it: `provable taken`
+  # Where the repositories this machine keeps at an input are with it: `provable show taken`
   # over the checkouts `take` names, so the list is declared once. With one input among
   # them it needs no argument.
   takenInputs = lib.unique (lib.mapAttrsToList (_: take: take.input) cfg.take);
@@ -146,7 +146,7 @@ let
     case "$input" in
     ${lib.concatMapStrings (input: ''
       ${lib.escapeShellArg input})
-        exec ${lib.escapeShellArg "${cfg.package}/bin/provable"} job taken ${lib.escapeShellArg input} ${
+        exec ${lib.escapeShellArg "${cfg.package}/bin/provable"} show taken ${lib.escapeShellArg input} ${
           lib.escapeShellArgs (
             lib.mapAttrsToList (_: take: take.flake) (lib.filterAttrs (_: take: take.input == input) cfg.take)
           )
