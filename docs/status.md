@@ -20,7 +20,9 @@ as the design says.
 - The commands do not yet follow the stages as how_it_works.md says. Nothing shows what
   is due (`show due`). `provable
   deploy NAME`, `deploy verify` and `deploy undo` are `deploy want` then `deploy run`,
-  `deploy qualify` and `deploy back`. `prove` does not build: `job build` does. The upkeep commands are under the word `job`, which is to go.
+  `deploy qualify` and `deploy back`. `provable build` and `provable job build` are still read, as `provable prove --builds`,
+  until every repository that types them has moved. The upkeep commands are under the word
+  `job`, which is to go.
 - The names a person types and declares are not yet the model's either: a machine's take
   and deploy are declared as `provable.follow.<name>`, the observation that proves a
   deployment is `provable deploy qualify`, and a step's record says `change` and `read`.

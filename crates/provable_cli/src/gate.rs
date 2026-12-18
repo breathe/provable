@@ -756,7 +756,7 @@ pub fn gate(nix: &dyn Nix, options: &GateOptions) -> Result<GateReport, String> 
                     Err(error) => Err(format!("the binary cache could not be asked: {error}")),
                     // A store that refuses the key answers as one that lacks the path.
                     Ok(missing) if !missing.is_empty() => Err(format!(
-                        "the binary cache {} lacks {missing:?}; run provable build{}",
+                        "the binary cache {} lacks {missing:?}; run provable prove --builds{}",
                         cache.url,
                         match &cache.reads {
                             Some(reads) => format!(

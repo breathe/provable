@@ -1,4 +1,4 @@
-//! `provable build`: the flake's declared build entries, built from content alone, pushed to
+//! `provable prove --builds`: the flake's declared build entries, built from content alone, pushed to
 //! its binary cache and read back, with a lock when the snapshot is exactly a commit.
 //!
 //! An entry's output paths are its key and the binary cache is where its evidence lives: an

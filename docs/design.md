@@ -2483,7 +2483,7 @@ derivation, from Nix's machine-readable log, and holds the newest lock's outputs
 garbage collection. Not yet built: the per-deployment stamp, caches that need credentials,
 and reading passes made on other machines (the gate reads this machine's state folder).
 
-`provable build` takes its snapshot by copying the source to the store once (`nix flake
+`provable prove --builds` takes its snapshot by copying the source to the store once (`nix flake
 prefetch` of the reference Nix resolves the directory to, so only tracked files), and both
 evaluations read that copy. Nix may read a Git source in place without copying it, and the
 second evaluation needs a real store path.
@@ -2956,7 +2956,7 @@ Two different things run work elsewhere, and provable keeps them apart.
   (claims, leases, a pool) with `provable-control`.
 - **A build another system must make** is the first work a runner takes unattended. A
   target may require a build for a system the gating machine is not, and the gate builds
-  nothing: before, someone ran `provable build` on the other machine by hand, and a gate
+  nothing: before, someone ran `provable prove --builds` on the other machine by hand, and a gate
   run too soon refused. Now the gate, told how long it may wait (`--wait`), asks and
   waits. It asks where the target's channel is published: a ref of its own,
   `refs/provable/wanted/<target>`, holding a commit signed as the channel's are, whose
@@ -2997,7 +2997,7 @@ is the advance, and the Nix store holds what is offered.
   outputs are in the store. `{ tool = { build = "tool"; }; }` offers the output of the
   build entry `tool` instead: the entry is required, the binary cache holds it, and its
   output is in this machine's store. For a system the gating machine is not, the cache's
-  word is enough: a machine of that system ran `provable build` and pushed, and the gate
+  word is enough: a machine of that system ran `provable prove --builds` and pushed, and the gate
   reads what the cache holds, signed, for the paths its own evaluation names.
 - **Published on admission.** The gate writes the admitted commit and each offer's exact
   store path to a Git ref of the repository, `refs/provable/channel/<name>`, one commit for
@@ -3373,7 +3373,7 @@ Nix store roots are folders under `<cache>/roots/`, each with a `used` time:
   failure that shows up later and somewhere else. An expiry that fails is recorded
   (`output.roots.expire_error`) and does not change the result.
 
-- `provable build` holds the newest lock's outputs, one root folder per flake and system;
+- `provable prove --builds` holds the newest lock's outputs, one root folder per flake and system;
   a later commit's lock replaces the earlier one's links.
 
 **Collection is provable's, and part of its pipeline.** What a collection deletes is

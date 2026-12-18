@@ -7,7 +7,7 @@
 # are, whose parent is the commit to build (`provable admit --wait`). This program asks that
 # ref what it names; when that is a request it has not answered, signed by a key this
 # configuration names, it checks the commit out by itself (no checkout anyone pushed to)
-# and runs `provable build` there, with this machine's routes, then the checks the target
+# and runs `provable prove --builds` there, with this machine's routes, then the checks the target
 # requires of this machine's system, whose passes it shares. Nothing reaches into this
 # machine: it asks, as a follower does, and what it builds is only what a signer of the
 # channel asked for.
@@ -115,7 +115,7 @@ pkgs.writeShellScriptBin "provable-build-${name}" ''
   ${lib.escapeShellArg "${provable}/bin/provable"} admit --only-judge --flake "$checkout" --state "$state/${name}.records" \
     --rev "$commit" --taking ${lib.escapeShellArg target} || say "it could not say that it took the request"
   status=0
-  ${lib.escapeShellArg "${provable}/bin/provable"} job build --flake "$checkout" --state "$state/${name}.records" || status=$?
+  ${lib.escapeShellArg "${provable}/bin/provable"} prove --builds --flake "$checkout" --state "$state/${name}.records" || status=$?
   # The checks the target requires of this system, which no machine of another system can
   # run. Then the commit is judged here, publishing nothing: a gate shares the passes it
   # read from its own folder beside the builds, signed as this machine, whatever it
@@ -154,7 +154,7 @@ pkgs.writeShellScriptBin "provable-build-${name}" ''
   rm -rf "$checkout"
   git -C "$holding" worktree prune
   if ((status != 0)); then
-    refuse "provable build of $commit ended with $status; its records are in $state/${name}.records. Not tried again until another commit is asked for"
+    refuse "provable prove --builds of $commit ended with $status; its records are in $state/${name}.records. Not tried again until another commit is asked for"
   fi
   if ((checked != 0)); then
     refuse "provable prove of $commit, for what ${target} requires of this system, ended with $checked; its records are in $state/${name}.records. Not tried again until another commit is asked for"

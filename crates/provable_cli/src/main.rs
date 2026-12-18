@@ -9,7 +9,7 @@
 //! provable shell-env [--flake DIR] [--cache DIR] [--format FORMAT] [--within DIR ...] [--deferred] [SHELL]
 //! provable shell-hook bash|fish|zsh [--cache DIR] DIR ...
 //! provable shell [--flake DIR] [--cache DIR] [SHELL] [-- COMMAND ...]
-//! provable job build [--flake DIR] [--state DIR] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [ENTRY ...]
+//! provable prove --builds [--flake DIR] [--state DIR] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [ENTRY ...]
 //! provable admit --only-judge [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--rev COMMIT] [--no-channel] [--taking] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--wait SECONDS] [--hint HOST:PORT ...] TARGET
 //! provable admit [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--cache-budget SIZE] [--cache-slot-limit SIZE] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--wait SECONDS] [--hint HOST:PORT ...] [--jobs N] [--then-recheck] TARGET
 //! provable show evidence [--flake DIR] [--state DIR] [--rev COMMIT] [--shared] [--lean FILE] [--json] TARGET
@@ -215,7 +215,7 @@ every command and its options; most are run by the jobs a machine keeps, and sel
        provable shell-env [--flake DIR] [--cache DIR] [--format FORMAT] [--within DIR ...] [--deferred] [SHELL]
        provable shell-hook bash|fish|zsh [--cache DIR] DIR ...
        provable shell [--flake DIR] [--cache DIR] [SHELL] [-- COMMAND ...]
-       provable job build [--flake DIR] [--state DIR] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [ENTRY ...]
+       provable prove --builds [--flake DIR] [--state DIR] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [ENTRY ...]
        provable admit --only-judge [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--rev COMMIT] [--no-channel] [--taking] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--wait SECONDS] [--hint HOST:PORT ...] TARGET
        provable take [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--branch BRANCH] [--remote REMOTE] [--channel TARGET] [--signed-by KEY ...] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--wait SECONDS] [--hint HOST:PORT ...] [--jobs N] INPUT TARGET
        provable show taken [--json] INPUT [DIR ...]
@@ -915,6 +915,12 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Request, String> {
         Some("prove") if has(&words, "--due") => {
             words.retain(|word| word != "--due");
             words[0] = "due".into();
+        }
+        // A build is a computation as a check is: `--builds` proves the flake's builds, by
+        // name or all of them, and shares what it built.
+        Some("prove") if has(&words, "--builds") => {
+            words.retain(|word| word != "--builds");
+            words[0] = "build".into();
         }
         Some("prove") if has(&words, "--budget") => {
             words.retain(|word| word != "--recheck");
@@ -3515,7 +3521,7 @@ fn main() -> ExitCode {
         Request::Build(options) => match build(&NixCli, &options) {
             Ok(built) => say_built(&built, &options.state),
             Err(message) => {
-                eprintln!("provable build: {message}");
+                eprintln!("provable prove --builds: {message}");
                 ExitCode::from(2)
             }
         },

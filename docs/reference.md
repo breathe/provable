@@ -15,10 +15,10 @@ lock.
 
 The commands follow the stages a change goes through: `prove`, `admit`, `take`, `deploy`,
 and `show` to read. What a machine's jobs run are these with options a person seldom gives
-(`prove --due`, `prove --recheck --budget`, `admit --only-judge`). What is left under the
-word `job` is `provable job build`, and a machine's upkeep: `gc`, `hint` and `service`.
-Each of those is also read by its bare name (`provable build`), with the same options and
-exit status. `provable job` with a word that is none of them exits 2.
+(`prove --due`, `prove --recheck --budget`, `prove --builds`, `admit --only-judge`). What
+is left under the word `job` is a machine's upkeep: `gc`, `hint` and `service`. Each of
+those is also read by its bare name (`provable gc`), with the same options and exit
+status. `provable job` with a word that is none of them exits 2.
 
 ### `provable prove [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--cache-budget SIZE] [--cache-slot-limit SIZE] [--recheck] [--then-recheck] [--observer PROGRAM] [--jobs N] [--target TARGET | CHECK ...]`
 
@@ -263,7 +263,7 @@ caller's own shell (`SHELL`, else `/bin/sh`). `SHELL` (the attribute), `--flake`
 are as for `shell-env`. It records nothing. Exit status: the command's (128 plus the signal
 when a signal ended it), or 2 when the shell cannot be used or the command cannot start.
 
-### `provable job build [--flake DIR] [--state DIR] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [ENTRY ...]`
+### `provable prove --builds [--flake DIR] [--state DIR] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [ENTRY ...]`
 
 Builds the flake's `provable.builds.<system>` entries in name order, one recorded step
 each, from one snapshot of its source, and pushes them to its `provable.binaryCache`.
@@ -335,7 +335,7 @@ the check is one the target requires on that system, has a pass at the commit wi
 and those outputs are in the Nix store. An offer of a build entry: the entry is one the
 target requires on that system, the binary cache holds it, signed, it has an output named
 `out`, and, when the system is this machine's, that output is in this machine's Nix store
-(the gate copies nothing; `provable build` leaves the output there when it builds it). An
+(the gate copies nothing; `provable prove --builds` leaves the output there when it builds it). An
 entry for another system is offered on the cache's word alone: a machine of that system
 built and pushed it, and the offer's record names the cache a machine of that system
 fetches it from. When the commit is admitted the gate publishes it to the Git ref
@@ -448,7 +448,7 @@ with their options, their records and their output.
 
 1. `provable prove` of the checks the target requires on this machine's system (none: no
    check runs);
-2. `provable build` of every declared entry, when the target requires one on this system;
+2. `provable prove --builds` of every declared entry, when the target requires one on this system;
 3. `provable admit --only-judge TARGET` of HEAD, which also publishes the target's channel, after both.
 
 The first two need nothing of each other: with `--jobs` above 1 they run at once, and the
@@ -1474,7 +1474,7 @@ not starting with `.`:
 
 | Attribute | Required | Meaning |
 |---|---|---|
-| `provable.builds.<system>.<name>` | no | A derivation `provable build` builds, pushes and locks; `<name>` as for a check. It must not read the flake's revision or time (`self.rev`, `self.dirtyRev`, `self.shortRev`, `self.lastModified`, `self.revCount`, …): an entry that does is refused. |
+| `provable.builds.<system>.<name>` | no | A derivation `provable prove --builds` builds, pushes and locks; `<name>` as for a check. It must not read the flake's revision or time (`self.rev`, `self.dirtyRev`, `self.shortRev`, `self.lastModified`, `self.revCount`, …): an entry that does is refused. |
 | `provable.binaryCache.url` | for `build`, unless `--binary-cache` or `PROVABLE_BINARY_CACHE` gives one; a flake may declare `publicKeys` alone | The Nix store URL entries are pushed to and read back from, for example `file:///path/to/nix-cache` (an absolute path to a writable folder; on macOS not under `/`, which is read-only). |
 | `provable.binaryCache.publicKeys` | for `build`, unless `--public-key` is given | Public keys (`name:base64`); every path read back must be signed by one of them. |
 | `provable.binaryCache.substituter` | no | The URL the same cache is read from by those who follow a channel, when it differs from the one it is pushed to: an object store pushed to as `s3://…` with credentials and read as `http://…` with none. A channel's record names it as the `binary_cache` of each build entry it offers. Without it the record names no cache: where a gate read the cache is that machine's own word for it, and a machine that follows says where it fetches from (`provable.follow.<name>.binaryCache`). |
@@ -1890,7 +1890,7 @@ answered. Otherwise it fetches the request into `~/.local/state/provable-build/<
 refuses one not signed by a named key or whose record does not name its parent, checks
 that parent out into `~/.local/state/provable-build/<name>.checkout` (made for the build
 and removed after it), says that it took the request (`provable admit --only-judge --rev <commit> --taking
-<target>`, which the gate that asked reads while it waits), and runs `provable.package` there as `provable build --flake
+<target>`, which the gate that asked reads while it waits), and runs `provable.package` there as `provable prove --builds --flake
 <checkout> --state ~/.local/state/provable-build/<name>.records`, with `provable.routes`
 as `PROVABLE_AUTHORITIES`. When that succeeds it runs `provable prove --target <target>` in the same checkout and state (with the provable the commit builds, where the repository's flake says so: `provable.checkedBy`), for the checks the target requires of this machine's system, and then `provable admit --only-judge --rev <commit> --no-channel <target>`, which shares the passes it read, signed by the target's `passAuthority` as this machine has it, and moves no channel; what that gate said is in `<name>.judged`, and that it did not admit the commit is no failure. The gate runs whether or not the build and the checks succeeded, since it also answers the gate that asked. One build of a repository runs at a time (`<name>.lock`): a run that finds another building leaves it to that one. It records the request in `<name>.built`, or, when the build
 or a check failed or the request was refused, in `<name>.failed` with the reason in `<name>.refused`:

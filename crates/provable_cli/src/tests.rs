@@ -3100,7 +3100,7 @@ fn the_gate_admits_a_commit_on_evidence_alone() {
         "{reason}"
     );
     let (met, reason) = why(&first, "app");
-    assert!(!met && reason.contains("provable build"), "{reason}");
+    assert!(!met && reason.contains("provable prove --builds"), "{reason}");
     assert_eq!(first.locks, [("test-system".to_owned(), LockOutcome::Incomplete)]);
     let recorded: serde_json::Value =
         serde_json::from_slice(&fs::read(state.path().join(first.record.as_str())).unwrap()).unwrap();
@@ -3494,7 +3494,7 @@ fn the_binary_cache_is_reached_as_named_authorities() {
     };
     let why = judging().admission.requirements[0].why.clone().unwrap();
     assert!(
-        why.contains("run provable build") && why.contains("read as cache-reader"),
+        why.contains("run provable prove --builds") && why.contains("read as cache-reader"),
         "{why}"
     );
     *nix.cached.borrow_mut() = held;
@@ -7916,7 +7916,10 @@ fn a_channel_offers_a_build_entry_the_target_requires() {
 
     // Not in the binary cache: the offer is not met, for the build's own reason.
     let why = refused(&gated("tool", "tool"));
-    assert!(why.contains("not held") && why.contains("provable build"), "{why}");
+    assert!(
+        why.contains("not held") && why.contains("provable prove --builds"),
+        "{why}"
+    );
     // In the cache but not in this machine's store, which is what the channel's flake names.
     nix.cached.borrow_mut().insert(out.clone());
     let why = refused(&gated("tool", "tool"));
@@ -9328,7 +9331,7 @@ fn real_nix_a_builder_builds_what_a_signed_request_asks_for() {
     fs::write(
         stub.path().join("bin/provable"),
         format!(
-            "#!/bin/sh\nword=\nif [ \"$1\" = job ]; then word=\"job \"; shift; fi\ncommand=$1\nif [ \"$2\" = --only-judge ]; then word=\"$word$1 \"; shift; fi\necho \"$word$1 $2 $(git -C \"$3\" rev-parse HEAD) $4 routes=$PROVABLE_AUTHORITIES cache=$PROVABLE_BINARY_CACHE\" >> {calls}\nshift 5\necho \"  $*\" >> {calls}\nexit \"$(cat {status}.$command 2>/dev/null || cat {status} 2>/dev/null || echo 0)\"\n",
+            "#!/bin/sh\nword=\nif [ \"$1\" = job ]; then word=\"job \"; shift; fi\ncommand=$1\nif [ \"$2\" = --only-judge ]; then word=\"$word$1 \"; shift; fi\nif [ \"$2\" = --builds ]; then word=\"$word$1 \"; command=$2; shift; fi\necho \"$word$1 $2 $(git -C \"$3\" rev-parse HEAD) $4 routes=$PROVABLE_AUTHORITIES cache=$PROVABLE_BINARY_CACHE\" >> {calls}\nshift 5\necho \"  $*\" >> {calls}\nexit \"$(cat {status}.$command 2>/dev/null || cat {status} 2>/dev/null || echo 0)\"\n",
             calls = calls.display(),
             status = stub.path().join("status").display()
         ),
@@ -9400,16 +9403,14 @@ fn real_nix_a_builder_builds_what_a_signed_request_asks_for() {
     let line = called();
     let lines: Vec<&str> = line.lines().collect();
     assert_eq!(lines.len(), 8, "{line}");
-    // First of all it says that it took the request, for the gate that waits on it. What
-    // this machine's own provable runs is under `job`; what judges, which may be the
-    // provable the commit builds, is called by the bare name an older one reads too.
+    // First of all it says that it took the request, for the gate that waits on it.
     assert!(
         lines[0].starts_with(&format!("admit --only-judge --flake {} --state", ids[1])),
         "{line}"
     );
     assert_eq!(lines[1].trim(), format!("--rev {} --taking main", ids[1]), "{line}");
     assert!(
-        lines[2].starts_with(&format!("job build --flake {} --state", ids[1])),
+        lines[2].starts_with(&format!("prove --builds --flake {} --state", ids[1])),
         "{line}"
     );
     assert!(lines[2].contains("routes=/routes.json cache=file:///cache"), "{line}");
@@ -14585,7 +14586,7 @@ fn the_audit_names_what_a_machine_can_act_as_and_what_to_act_on() {
         // And a second target whose channel pins no key at all.
         unpinned: vec!["provable.targets.nightly.channelKeys".into()],
     };
-    // A step that used the build key, as `provable build` records one.
+    // A step that used the build key, as `provable prove --builds` records one.
     let state = dir.path().join("state");
     fs::create_dir_all(state.join("runs/r1/steps")).unwrap();
     fs::write(

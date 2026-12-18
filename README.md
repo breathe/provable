@@ -21,10 +21,10 @@ Built today, on macOS and Linux:
 - **A gate** (`provable admit`): a commit is admitted from passes and
   what a binary cache holds, running nothing; passes are shared between machines, signed;
   `show evidence` reads the chain behind an admitted commit.
-- **Builds** (`provable build`): built, pushed to a binary cache, read back and locked.
-- **One word for what jobs run** (`provable job`): the commands a machine's jobs run and a
-  person seldom types (`build`, `gc`, `hint`,
-  `service`) are `provable job build` and so on; `provable --help` says the rest.
+- **Builds** (`provable prove --builds`): built, pushed to a binary cache, read back and locked.
+- **One word for a machine's upkeep** (`provable job`): the commands a machine's jobs run
+  and a person seldom types (`gc`, `hint`,
+  `service`) are `provable job gc` and so on; `provable --help` says the rest.
 - **Channels and deployment** (`provable deploy`, `take`, `hint`, `service`): an admitted
   commit is published for machines to follow, a deployment is run until it is proven,
   and a repository takes what an input's gate admitted through its own gate; `show taken`
@@ -195,7 +195,7 @@ repository is evaluated once for each state of its tracked files, so a prompt co
 `git status`. An agent's harness keeps the one line `provable shell-env --deferred` prints,
 which loads the shell before each command.
 
-## provable build
+## provable prove --builds
 
 A flake declares what may be built and pushed, and where:
 
@@ -204,7 +204,7 @@ provable.binaryCache = { url = "file:///path/to/nix-cache"; publicKeys = [ "cach
 provable.builds.${system}.app = self.packages.${system}.app;
 ```
 
-With `signAuthority = "cache-signer";` beside those, `provable build --authority
+With `signAuthority = "cache-signer";` beside those, `provable prove --builds --authority
 cache-signer=FILE` (the key in a file only you can read; or a routes file, for a key sealed
 to the machine) builds each entry the cache lacks, pushes it signed and reads it back; an entry the cache already holds is `Reused` with nothing built. An entry
 that reads the flake's revision or time is refused, so a commit that changes nothing
@@ -295,7 +295,7 @@ Then prove, commit, build and push, and judge the commit, running nothing:
 
 ```bash
 nix develop --command cargo run --bin provable -- prove
-nix develop --command cargo run --bin provable -- job build
+nix develop --command cargo run --bin provable -- prove --builds
 nix develop --command cargo run --bin provable -- admit --only-judge main
 ```
 

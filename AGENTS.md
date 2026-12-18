@@ -37,7 +37,7 @@
   file as `formats` asks; `cargo fmt` the Rust. `provable admit --only-judge main` then judges a commit from
   those passes and the built `provable` command in this machine's binary cache, running
   nothing: prove, commit, build, then judge the commit, which `provable admit main` does in
-  one step. `job build` and `admit` find this machine's binary cache in
+  one step. `prove --builds` and `admit` find this machine's binary cache in
   `PROVABLE_BINARY_CACHE`; the README says how to make it.
 - Design for time to explain: how long it takes to go from "it failed" to "I can say why"
   from what provable recorded. docs/time_to_explain.md holds the cases and strategies. When a
