@@ -39,8 +39,10 @@ of four kinds (One evidence model, below):
 | **Act** | What an effect did, and the judgement that allowed it | A channel's move; a machine switched |
 
 A pass is a measurement the theory predicts will repeat: the key says the same inputs give
-the same outcome, so the pass is reused until running it again says otherwise. Of a
-resource nothing is predicted, so a measurement of it is of that moment.
+the same outcome. So while a check's key is unchanged, its pass stands in for running it.
+The prediction is itself tested: provable runs passes again in the background, under the
+same key, and when such a run fails the newest run decides and the pass is no longer
+reused. Of a resource nothing is predicted, so a measurement of it is of that moment.
 
 A step is **due** when the recorded evidence does not cover the present: no pass under the
 current key, no measurement fresh enough, a resource not at what it should be. Nothing
