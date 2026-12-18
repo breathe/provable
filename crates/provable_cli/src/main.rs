@@ -128,7 +128,7 @@ const JOB: &str = "job";
 
 /// The commands under [`JOB`]. Each is also still read by its bare name, as it was spelt
 /// before there was the word: a job written for an older provable keeps running.
-const JOBS: &[&str] = &["build", "gc", "hint", "service"];
+const JOBS: &[&str] = &["gc", "hint", "service"];
 
 /// What was typed, with [`JOB`] taken from its front when a job's command follows it.
 fn without_job(mut typed: Vec<String>) -> Result<Vec<String>, String> {
@@ -932,10 +932,11 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Request, String> {
             words.retain(|word| word != "--only-judge");
             words[0] = "gate".into();
         }
-        Some(word @ ("due" | "recheck" | "gate")) => {
+        Some(word @ ("due" | "recheck" | "gate" | "build")) => {
             let typed = match word {
                 "due" => "prove --due",
                 "recheck" => "prove --recheck --budget SECONDS",
+                "build" => "prove --builds",
                 _ => "admit --only-judge TARGET",
             };
             return Err(format!("unknown command {word:?}: it is provable {typed}\n{USAGE}"));

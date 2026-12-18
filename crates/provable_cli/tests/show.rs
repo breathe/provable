@@ -83,11 +83,21 @@ fn show_is_each_report_under_one_name() {
             .contains("unknown command \"gate\": it is provable admit --only-judge TARGET"),
         "{old:?}"
     );
+    // A build is proved: the word it had is no command and no job's.
+    let old = run(&["build"]);
+    assert_eq!(old.status.code(), Some(2), "{old:?}");
+    assert!(
+        said(&old)
+            .1
+            .contains("unknown command \"build\": it is provable prove --builds"),
+        "{old:?}"
+    );
     for typed in [
         &["job", "taken"][..],
         &["job", "take"][..],
         &["job", "prove"][..],
         &["job", "gate"][..],
+        &["job", "build"][..],
     ] {
         let refused = run(typed);
         assert_eq!(refused.status.code(), Some(2), "{refused:?}");
