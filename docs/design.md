@@ -22,20 +22,27 @@ outside what they declare:
 |---|---|---|---|
 | **Computation** (a check, a build) | None: it reads only its declared inputs. Its **key** is the digest of them. | A **pass** under its key | Never, while the key's prediction holds |
 | **Observation** (a verify, a read of a channel, a check on a schedule) | It reads a named **resource** and changes nothing | A **measurement**: of what, when, the value | Time passes, or an effect touches its resource |
-| **Effect** (a channel's move, a commit of a lock, a switch of a machine) | It changes one resource | A record of what it did: from, to, when, by whom, on which judgement | It is never reused |
+| **Effect** (a channel's move, a commit of a lock, a switch of a machine) | It changes one resource | An **act**: what it did, from, to, when, by whom, on which judgement | It is never reused |
 
 A **resource** is a named thing in the world that has state: a machine, a service, a
 channel, a repository's branch, a cache. An effect is one action applied to one resource:
-switching five machines is five effects, each with its own holder, outcome and record.
+switching five machines is five effects, each with its own holder, outcome and act.
 
-Every record is one of four kinds (One evidence model, below). A key is a **prediction**:
+The step kinds name what is done, and the record kinds what is left. Every record is one
+of four kinds (One evidence model, below). A key is a **prediction**:
 that its fields decide the outcome. What a step saw is a **measurement**, a pass among
 them: this check, under this key, passed, then, on that machine. What differs between a
 pass and a measurement of a resource is what the theory predicts of doing it again: the key
 predicts the same outcome every time, so a pass is reused until running it again says
 otherwise, and of a resource nothing is predicted, so its measurement is of that moment. A
-**judgement** is a decision read from records, which runs nothing. An **effect** is
-recorded with the judgement that allowed it.
+**judgement** is a decision read from records, which runs nothing. An **act** is what an
+effect leaves, and names the judgement that allowed it.
+
+A **transaction** is what must hold together around an effect: the effect, the observation
+that confirms it, and how it ended, which is one of kept, undone, or uncertain. An effect
+alone promises nothing of the kind: it can end half done. A take is a transaction (the
+lock's move is kept if the repository's gate admits it, and otherwise the repository stays
+where it was), and so is a deploy (the switch, then the verify).
 
 A step is **due** when the recorded evidence does not cover the present: no pass under the
 current key, no measurement fresh enough, a resource not at what it should be. Nothing
@@ -49,6 +56,7 @@ target's **channel**, a signed pointer that only moves forward; moving it is an 
 Whatever depends on a channel **takes** it: it observes the channel and commits the move
 of its lock, which is a change there and goes through the same model. A machine
 **deploys** an admitted commit: an effect, the switch, then an observation, the verify.
+Each is a transaction.
 
 **The rules.**
 
@@ -3232,7 +3240,7 @@ remove; what nothing roots, a collection of provable's deletes with the rest.
 What the pieces above add up to: provable keeps a theory of a repository and the evidence
 for and against it. The theory says what a change can affect. Measurements of what
 actually happened test it. Judgements decide from both, and effects change the world on a
-judgement's word. Every record is one of these four kinds (The model). They all serve one end: knowing
+judgement's word, each leaving an act. Every record is one of these four kinds (The model). They all serve one end: knowing
 sooner, and rightly, what a change did.
 
 **The four kinds.**
@@ -3242,7 +3250,7 @@ sooner, and rightly, what a change did.
 | Prediction | What the theory says a change can affect, stated before anything runs | a check's key and its fields; what a check declares of its confinement (`network`, `host`); a lock's store paths | A function of the change, the system, and the outputs it consumes. A consumed output was made by running its producer, so a consumer's key repeats only as far as its producer's build does (`outputs_agreed`), and a host check's key stands for tools the machine holds. |
 | Measurement | What was seen when something ran: by whom, over what span, and what it cannot tell apart | a step record, its `started`, `ended` and phases; a pass (it passed, once, under its key); rechecks; events and samples; what confined the step (`output.confined`, `output.network`, `output.reads`); `output.observed`, `output.marks`, `output.store`; a pass or recheck another machine shared, as far as a gate reads it | From repeatable (a step whose key covers everything it asked) to the world's (networks, clocks, what else ran on the machine). Each says which, or its limits do. |
 | Judgement | A decision read from other records, running nothing | admissions; explain; `evidence`; `taken`; whether a pass is still taken after its rechecks | Fully, over the records it reads. It can be made again from them, and `evidence --lean` states one as a term Lean checks. |
-| Effect | A change to a resource in the world, recorded with the judgement that allowed it | a channel's move; a take (its lock change and push); a deployment; a removal by a budget. `deploy qualify` is the measurement that confirms one. | Not repeatable: it happened once. What makes it evidence is the judgement it names and the measurement that it took hold. |
+| Act | What an effect did to a resource in the world, recorded with the judgement that allowed it | a channel's move; a take (its lock change and push); a deployment; a removal by a budget. `deploy qualify` is the measurement that confirms one. | Not repeatable: it happened once. What makes it evidence is the judgement it names and the measurement that it took hold. |
 
 The evidence levels of the task model (Verified, Vouched, Declared, below) are a second
 axis: how far a prediction's inputs are vouched for. `check(sample(step(task)))` under
@@ -3260,8 +3268,10 @@ test the same claim from the side: whether a step reached past what its key cove
 - A judgement reads records only. It runs nothing and asks the world nothing.
 - A key holds no measurement but the outputs it consumes, each named, and the system.
 - A measurement states its span and its limits, and of a resource, which one.
-- An effect names the judgement that allowed it and the one resource it changed.
-- An effect on a resource ends what every earlier measurement of that resource says of it.
+- An act names the judgement that allowed it and the one resource it changed.
+- An act on a resource ends what every earlier measurement of that resource says of it.
+- A transaction's record names its act, the measurement that confirmed it, and how it
+  ended: kept, undone, or uncertain.
 - Each record schema says which kind it is.
 
 **What every record should share** (not built; each record now says these in its own
