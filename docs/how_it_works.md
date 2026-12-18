@@ -89,9 +89,17 @@ flowchart LR
   stages again, for the repository it arrives in, and each is held where it fails without
   disturbing what came before it.
 
-What that costs: a machine picks up a new commit after its configuration's checks have
-passed, not seconds after the channel moved, and a configuration whose own checks are
-broken stops moving until someone mends it or deploys by hand.
+A configuration several machines share names one machine that takes for it, and the take
+asks only that every machine's configuration evaluates. Each machine then has its own
+target, which requires its build, and deploys that target's channel: a machine that is
+away holds back only itself. So a machine picks up a new commit after its configuration
+builds, not seconds after the channel moved, and machines may stand at different commits
+for a while.
+
+`provable converge` drives a change to everything that takes or deploys it and says where
+each stands: it asks whoever is to act to look, ends at once on what cannot move (a machine
+out of reach, a failed check, an approval only a person can give), and says what is left
+for a person to do.
 
 A pass is not signed where it is made: it is a file in the state folder of the machine
 that ran the check, and that machine's gate reads it as its own. It is signed when it

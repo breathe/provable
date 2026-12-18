@@ -223,6 +223,60 @@ needs, which is a person's approval given in their presence (Root on a machine, 
 its owner's presence), and that its executor is the only thing on the machine that holds
 root.
 
+## A configuration several machines share
+
+A repository that holds the configurations of several machines is taken for and deployed
+in three levels, each asking only what whoever does it can give.
+
+| Level | What it requires | Who can do it | What moves |
+|---|---|---|---|
+| The take | Every machine's configuration evaluates with the input moved | One machine, the repository's taker: evaluation does not need the machine's system | A commit of the lock file on the branch |
+| A target for each machine | That machine's configuration builds | A machine of its system | That machine's channel |
+| The deploy | The change, then the verify | The machine itself | Nothing others read but its record |
+
+- **One machine takes.** The repository names its taker. No other machine moves its lock
+  file, so no two race to commit the same move, and a take that is held is held in one
+  place.
+- **The take asks for evaluation and no more.** A renamed option or a value of the wrong
+  type fails every machine's evaluation at once, cheaply, before the lock file moves. What
+  only a build shows is each machine's own target's to find.
+- **Each machine has a target, and deploys that target's channel.** A machine that is
+  away holds back its own channel and nobody else's: the others' move when their builds
+  are there. Which commit a machine is to run is its target's channel, and nothing else.
+- **A deploy is never part of a take.** A change that fails on one machine is undone on
+  that machine. Were deploying part of taking, one machine's failure would undo the rest.
+
+So machines may stand at different commits of one configuration for a while, and that is
+said for each: where a change stands is told machine by machine. A machine built by hand,
+or reinstalled, runs what its own target's channel names, as one that deployed it does.
+
+## Converging
+
+A person wants to know that a change is everywhere it should be, and to have it driven
+there. `provable converge [COMMIT]` does both, for the change and everything that takes or
+deploys it, as far as the repositories and machines it is told of reach.
+
+- **It reads first.** For each repository that takes the change and each deployment that
+  runs it: done, waiting on something it names, or held, with the cause (The model, rule
+  4).
+- **It pushes on what waits and can move.** It asks whoever is to act to look now: a taker
+  to take, a builder to build, a deployment to deploy. It does none of their work itself,
+  and what it asked is a request like any other (Executors).
+- **It fails fast on what cannot move.** A machine that does not answer, a device out of
+  reach, a step no executor says it can run, a check that failed, an approval only a
+  person can give: each ends the wait for what depends on it at once, named, with what
+  would let it move and whether that is a person's to do. Nothing that cannot come is
+  waited for.
+- **It ends when there is nothing left to do.** Its exit says which: every consumer is at
+  the commit or a later one; or something is held or out of reach, and the rest is as far
+  as it can go; or its time ran out with work still in hand.
+- **It says the same as a document**, so that a program, or an agent told to see a change
+  through, can run it again until it ends well, and tell a person exactly what is theirs to
+  do when it does not.
+
+Who takes and deploys what is read from what each repository and machine declares, not
+written again for this command.
+
 ## Trust
 
 ### Rules
