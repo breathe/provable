@@ -7,29 +7,87 @@ work can move toward it. Where the code falls short of it is said in
 [status.md](status.md), and is being moved there from the sections below, which still say
 it in places.
 
-## Concepts
+## The model
 
-| Concept | Meaning |
+**provable decides whether a change is good from recorded evidence, and reruns only what
+the change could have affected.**
+
+A **change** is a commit. Either someone wrote it, or it moves a dependency to something
+newly published.
+
+A **step** is one unit of work. Steps are of three kinds, by their relation to the world
+outside what they declare:
+
+| Kind | Relation to the world | What it leaves | Stale when |
+|---|---|---|---|
+| **Computation** (a check, a build) | None: it reads only its declared inputs. Its **key** is the digest of them. | A **pass** under its key | Never, while the key's prediction holds |
+| **Observation** (a verify, a read of a channel, a check on a schedule) | It reads a named **resource** and changes nothing | A **measurement**: of what, when, the value | Time passes, or an effect touches its resource |
+| **Effect** (a channel's move, a commit of a lock, a switch of a machine) | It changes one resource | A record of what it did: from, to, when, by whom, on which judgement | It is never reused |
+
+A **resource** is a named thing in the world that has state: a machine, a service, a
+channel, a repository's branch, a cache. An effect is one action applied to one resource:
+switching five machines is five effects, each with its own holder, outcome and record.
+
+Every record is one of four kinds (One evidence model, below). A key is a **prediction**:
+that its fields decide the outcome. What a step saw is a **measurement**, a pass among
+them: this check, under this key, passed, then, on that machine. What differs between a
+pass and a measurement of a resource is what the theory predicts of doing it again: the key
+predicts the same outcome every time, so a pass is reused until running it again says
+otherwise, and of a resource nothing is predicted, so its measurement is of that moment. A
+**judgement** is a decision read from records, which runs nothing. An **effect** is
+recorded with the judgement that allowed it.
+
+A step is **due** when the recorded evidence does not cover the present: no pass under the
+current key, no measurement fresh enough, a resource not at what it should be. Nothing
+runs for any other reason.
+
+A **target** names what a change must have: which steps, on which systems, and whose
+evidence counts. **Admitting** a commit to a target is a judgement: it reads the evidence
+and admits the commit, or says what is missing. An admitted commit is published on the
+target's **channel**, a signed pointer that only moves forward; moving it is an effect.
+
+Whatever depends on a channel **takes** it: it observes the channel and commits the move
+of its lock, which is a change there and goes through the same model. A machine
+**deploys** an admitted commit: an effect, the switch, then an observation, the verify.
+
+**The rules.**
+
+1. Reuse is by key only. A pass stands in for a run only when every input is the same.
+2. Trust is by signature only. Nothing is believed for where it came from.
+3. Deciding runs nothing. A judgement is a function of records.
+4. Every state has a reason. A change is done, waiting on something named, or held with
+   the cause recorded.
+5. The world enters only through observations and leaves only through effects. Everything
+   between is computation.
+
+**One example.** A library X, an application Y, a machine M. Someone commits to X: two of
+its nine checks are due, and `provable check` runs those two. `provable admit main` finds
+nine passes and moves X's channel. Y takes X: it observes the channel, its lock moves, its
+own due checks run, and its channel moves. M deploys Y: it switches, and its verify reads
+M and passes. `provable show change` says where that one commit of X stands at each point,
+and what holds it where it stops.
+
+## Further terms
+
+| Term | Meaning |
 |---|---|
 | **Source** | A repository, read at a pinned commit from its remote or from a checkout named explicitly; never from a working tree. |
 | **Catalogue** | What a source's flake declares: buildable entries, checks, targets, deployments, authorities. |
 | **Record** | A typed, versioned JSON document, written create-only: the same bytes again are confirmed, other bytes are refused. Files come first; a database only mirrors them. |
-| **Step** | One unit of work: a name, a kind (build, test, change, read), whom it acts as, and an optional reuse key. Ends in exactly one state. |
-| **State** | `Succeeded`, `Failed`, `Reused`, `Blocked`, `NotStarted`, `Uncertain`. A state that is not a success has a cause holding the original error. |
+| **State** | How a step ended: `Succeeded`, `Failed`, `Reused`, `Blocked`, `NotStarted`, `Uncertain`. A state that is not a success has a cause holding the original error. |
 | **Run** | Steps run in order or as a graph, sharing one evidence directory. |
-| **Key** | The digest of what a check depends on: the check, its command, the shell it runs in, one store path holding everything it reads, the variable naming its outputs if it declares any, the outputs of other checks it consumes, for a member of a family its item, the variable naming what it generates, whether it is a host check, whether it declares a network or a graphics processor, and the runner contract. |
-| **Verdict** | A check's outcome, stored create-only under its key. A stored pass stands in for running the check (`Reused`). |
+| **Key, in full** | For a check: the check, its command, the shell it runs in, one store path holding everything it reads, the variable naming its outputs if it declares any, the outputs of other checks it consumes, for a member of a family its item, the variable naming what it generates, whether it is a host check, whether it declares a network or a graphics processor, and the runner contract. |
+| **Metric** | A quantity computed from many records: how often a predicted reuse held, how long a run takes to say something. A measurement is one observation's; a metric is over many. |
 | **Explain** | Why a key missed: the nearest earlier pass of the same check, which key field differs, and which files changed since which commit, from records alone. |
 | **Event** | Something that changed while a step ran, said as a typed value with a `kind`: by provable (the step started, was reused, waits, ended) or by the step's command, on the channel it is given. Recorded by provable beside the step's log, with when it happened and where in the command's output; nothing the command prints is one. |
 | **Sample** | A read of a step's records, during the step or after it, aimed by a selector at what the reader wants to know. It changes nothing and is itself recorded. |
 | **Wake** | Telling a waiting reader to look: when an event it selected arrives, or when a step's silence has gone on past what its recorded runs make ordinary. |
-| **Target** | What a promotion changes (main, a deployment, a release channel) and the checks it requires. |
-| **Gate** | Reads the verdicts a target requires, without running anything, and admits or refuses. |
-| **Lock** | For one commit, a record per deployment of the exact store paths it runs. A deploy reads the lock and builds nothing. |
-| **Land** | Moving main to exactly one tested commit: ancestry plus an exact lease, then main read back. No rewrite, no retry after an uncertain write. |
-| **Deploy** | Switching a deployment to a lock. A target older than what the deployment runs is refused. |
-| **Qualify** | Proving a deployment. It counts only if everything that ran is the commit's. |
-| **Promotion** | A lock moves to the next deployment only after it qualified on the one before. |
+| **Gate** | What admits: it reads the passes a target requires, runs nothing, and admits or refuses. |
+| **Lock file** | A repository's `flake.lock`: the recorded observation of each input. A take moves it. |
+| **Build lock** | For one commit, a record per deployment of the exact store paths it runs. A deploy reads it and builds nothing. |
+| **Land** | Moving main to exactly one tested commit: ancestry plus an exact lease, then main read back. No rewrite, no retry after an uncertain write. An effect on the branch. |
+| **Qualify** | The observation that proves a deployment: its verify. It counts only if everything that ran is the commit's. A deployment refuses a commit older than what it runs. |
+| **Promotion** | A build lock moves to the next deployment only after it qualified on the one before. |
 | **Authority** | A named credential a step may ask for. See Trust. |
 | **Holder / custody** | Who holds a resource (a worktree, a run, a lease). The resource ends with its holder and is settled before another may take it. Connection loss is not proof of stop. |
 
@@ -3172,9 +3230,9 @@ remove; what nothing roots, a collection of provable's deletes with the rest.
 ## One evidence model, for faster feedback
 
 What the pieces above add up to: provable keeps a theory of a repository and the evidence
-for and against it. The theory says what a change can affect. Observations of what
-actually happened test it. Judgements decide from both, and acts change the world on a
-judgement's word. Every record is one of these four kinds. They all serve one end: knowing
+for and against it. The theory says what a change can affect. Measurements of what
+actually happened test it. Judgements decide from both, and effects change the world on a
+judgement's word. Every record is one of these four kinds (The model). They all serve one end: knowing
 sooner, and rightly, what a change did.
 
 **The four kinds.**
@@ -3182,9 +3240,9 @@ sooner, and rightly, what a change did.
 | Kind | What it is | Records today | How repeatable |
 |---|---|---|---|
 | Prediction | What the theory says a change can affect, stated before anything runs | a check's key and its fields; what a check declares of its confinement (`network`, `host`); a lock's store paths | A function of the change, the system, and the outputs it consumes. A consumed output was made by running its producer, so a consumer's key repeats only as far as its producer's build does (`outputs_agreed`), and a host check's key stands for tools the machine holds. |
-| Observation | What was seen when something ran: by whom, over what span, and what it cannot tell apart | a step record, its `started`, `ended` and phases; a pass (it passed, once, under its key); rechecks; events and samples; what confined the step (`output.confined`, `output.network`, `output.reads`); `output.observed`, `output.marks`, `output.store`; a pass or recheck another machine shared, as far as a gate reads it | From repeatable (a step whose key covers everything it asked) to the world's (networks, clocks, what else ran on the machine). Each says which, or its limits do. |
+| Measurement | What was seen when something ran: by whom, over what span, and what it cannot tell apart | a step record, its `started`, `ended` and phases; a pass (it passed, once, under its key); rechecks; events and samples; what confined the step (`output.confined`, `output.network`, `output.reads`); `output.observed`, `output.marks`, `output.store`; a pass or recheck another machine shared, as far as a gate reads it | From repeatable (a step whose key covers everything it asked) to the world's (networks, clocks, what else ran on the machine). Each says which, or its limits do. |
 | Judgement | A decision read from other records, running nothing | admissions; explain; `evidence`; `taken`; whether a pass is still taken after its rechecks | Fully, over the records it reads. It can be made again from them, and `evidence --lean` states one as a term Lean checks. |
-| Act | An effect on the world, recorded with the judgement that allowed it | a channel's move; a take (its lock change and push); a deployment; a removal by a budget; `deploy qualify` (the act's confirming observation) | Not repeatable: it happened once. What makes it evidence is the judgement it names and the observation that it took effect. |
+| Effect | A change to a resource in the world, recorded with the judgement that allowed it | a channel's move; a take (its lock change and push); a deployment; a removal by a budget. `deploy qualify` is the measurement that confirms one. | Not repeatable: it happened once. What makes it evidence is the judgement it names and the measurement that it took hold. |
 
 The evidence levels of the task model (Verified, Vouched, Declared, below) are a second
 axis: how far a prediction's inputs are vouched for. `check(sample(step(task)))` under
@@ -3192,7 +3250,7 @@ observable tasks is the same kinds in motion: a step acts, a sample observes it,
 judges.
 
 Reuse is where they meet. The key predicts that its fields decide the outcome. A pass is
-one observation of that outcome. Reusing the pass is a judgement that rests on the
+one measurement of that outcome. Reusing the pass is a judgement that rests on the
 prediction (What reuse assumes). A recheck observes again and tests the prediction, and
 the newest run under a key decides. The process observer, marked data and store gains
 test the same claim from the side: whether a step reached past what its key covers.
@@ -3200,16 +3258,17 @@ test the same claim from the side: whether a step reached past what its key cove
 **Rules the kinds impose**, so that the classification constrains and is not a relabelling
 (not built as tests):
 - A judgement reads records only. It runs nothing and asks the world nothing.
-- A key holds no observation but the outputs it consumes, each named, and the system.
-- An observation states its span and its limits.
-- An act names the judgement that allowed it.
+- A key holds no measurement but the outputs it consumes, each named, and the system.
+- A measurement states its span and its limits, and of a resource, which one.
+- An effect names the judgement that allowed it and the one resource it changed.
+- An effect on a resource ends what every earlier measurement of that resource says of it.
 - Each record schema says which kind it is.
 
 **What every record should share** (not built; each record now says these in its own
 way): its schema and kind; what it is about (a key, a commit, a step); which provable made
-it, on which machine and system; when (an instant, or a span for an observation); what it
+it, on which machine and system; when (an instant, or a span for a measurement); what it
 rests on, as the records it read by path or digest, so a chain can be walked without
-knowing each kind; and an observation's limits. The kinds stay many. What is shared is
+knowing each kind; and a measurement's limits. The kinds stay many. What is shared is
 how a record is written, found and cited. Records are written create-only; the few state
 files replaced in place (Resources and cleanup) are not records.
 
@@ -3305,9 +3364,11 @@ them.
 **The step is the smallest unit that is scheduled.** Every action is a step: it has a name,
 the steps it follows, the resources it holds alone, and a key where its result can be
 reused, and it leaves one step record (`provable.step.v1`, already written by `check` and
-`build`). The four kinds of evidence (One evidence model) are the kinds of step: a check or
-a build observes, a gate judges, and a channel's move, a take, a deployment and a removal
-act. A command is then a request for some steps, not a loop of its own.
+`build`). Each is one of the three kinds (The model): a check or a build computes; a
+verify, a read of a channel and a check on a schedule observe; a channel's move, a take's
+commit, a switch of a machine and a removal are effects. A gate is a computation whose
+inputs are records, and what it leaves is a judgement. A command is then a request for
+some steps, not a loop of its own.
 
 **The pipeline is declared in Nix, and its edges are inferred where they can be.** The
 flake already says most of it: `provable.checks` and `provable.builds` are steps; a check's
