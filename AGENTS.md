@@ -36,8 +36,9 @@
   `cargo nextest run` is the same tests, unrecorded. `nix fmt` writes every Nix, TOML and shell
   file as `formats` asks; `cargo fmt` the Rust. `provable admit --only-judge main` then judges a commit from
   those passes and the built `provable` command in this machine's binary cache, running
-  nothing: check, commit, build, then gate the commit. `build` and `gate` find this machine's
-  binary cache in `PROVABLE_BINARY_CACHE`; the README says how to make it.
+  nothing: prove, commit, build, then judge the commit, which `provable admit main` does in
+  one step. `job build` and `admit` find this machine's binary cache in
+  `PROVABLE_BINARY_CACHE`; the README says how to make it.
 - Design for time to explain: how long it takes to go from "it failed" to "I can say why"
   from what provable recorded. docs/time_to_explain.md holds the cases and strategies. When a
   failure takes more than a minute to explain, or is explained at once for a reason worth
