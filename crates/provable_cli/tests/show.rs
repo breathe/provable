@@ -85,6 +85,10 @@ fn show_is_each_report_under_one_name() {
     }
     let (_, error) = said(&run(&["take"]));
     assert!(error.contains("provable take "), "{error}");
+    // The word `prove` had before it is no command.
+    let old = run(&["check"]);
+    assert_eq!(old.status.code(), Some(2), "{old:?}");
+    assert!(said(&old).1.contains("unknown command \"check\""), "{old:?}");
     let (_, all) = said(&run(&["--help", "all"]));
     assert!(
         all.contains("provable job gate") && all.contains("provable job hint drain"),

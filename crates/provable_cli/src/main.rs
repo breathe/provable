@@ -910,13 +910,7 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Request, String> {
 
 /// `shown` says the words came after `show`: a view is read only there.
 fn parse_as(mut args: impl Iterator<Item = String>, shown: bool) -> Result<Request, String> {
-    // `check` was this command's word before `prove`, and is still read: a machine's builder
-    // runs the provable a commit builds by the word its own installed script has, so the
-    // old word goes only once every builder says the new one (docs/status.md).
-    let first = args.next().map(|word| match word.as_str() {
-        "check" => "prove".to_string(),
-        _ => word,
-    });
+    let first = args.next();
     if let Some(view) = first.as_deref().filter(|word| SHOWN.contains(word) && !shown) {
         return Err(format!("unknown command {view:?}: it is provable show {view}\n{USAGE}"));
     }
