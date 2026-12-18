@@ -729,3 +729,30 @@ fn a_missing_pass_is_explained_by_whose_system_the_check_is_of() {
         format!("no pass under its key {key}; earlier passes unreadable: x")
     );
 }
+
+/// A required build is met only by the cache holding it: an entry the commit does not
+/// declare, and one the cache lacks, are each not met and say which.
+#[test]
+fn a_required_build_is_met_only_by_what_the_cache_holds() {
+    let keys = ["k1".to_string(), "k2".to_string()];
+    let judge = |held: Option<&Result<(), String>>| judge_build("s", "app", "c0ffee", held, "file:///c", &keys);
+    let held = judge(Some(&Ok(())));
+    assert!(held.met && held.why.is_none());
+    assert_eq!(
+        held.evidence.as_deref(),
+        Some("file:///c holds it, signed by one of k1, k2")
+    );
+    assert_eq!(
+        (held.kind, held.system.as_str(), held.name.as_str()),
+        ("build", "s", "app")
+    );
+    let lacking = judge(Some(&Err("the cache lacks it".into())));
+    assert!(!lacking.met && lacking.evidence.is_none());
+    assert_eq!(lacking.why.as_deref(), Some("the cache lacks it"));
+    let undeclared = judge(None);
+    assert!(!undeclared.met);
+    assert_eq!(
+        undeclared.why.as_deref(),
+        Some("no build entry \"app\" is declared for s at c0ffee")
+    );
+}

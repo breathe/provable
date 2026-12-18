@@ -23,7 +23,7 @@ mod explain;
 mod manifest;
 mod standing;
 
-pub use standing::{Found, Missing, Since, judge_missing, judge_pass, short, since};
+pub use standing::{Found, Missing, Since, judge_build, judge_missing, judge_pass, short, since};
 
 pub use admission::{Admission, Requirement, SharedFrom, WaitedFor, admits};
 pub use explain::{ConsumedChange, FILE_LIMIT, FileChanges, ItemChange, Reuse, compare, explain};

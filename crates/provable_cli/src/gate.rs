@@ -16,8 +16,8 @@ use crate::check::{consumed_from_passes, member_spec, members_from_passes, named
 use crate::nix::{CacheOverride, Nix, Offered, at_commit};
 use crate::shared::{Place, Shared, Sharing, Signer, share};
 use provable_judgement::{
-    Admission, Found, Manifest, Missing, Requirement, SharedFrom, WaitedFor, admits, explain, find_pass, judge_missing,
-    judge_pass, pass_name, since,
+    Admission, Found, Manifest, Missing, Requirement, SharedFrom, WaitedFor, admits, explain, find_pass, judge_build,
+    judge_missing, judge_pass, pass_name, since,
 };
 use provable_records::{DirectoryStore, Name};
 use provable_steps::timestamp;
@@ -786,32 +786,15 @@ pub fn gate(nix: &dyn Nix, options: &GateOptions) -> Result<GateReport, String> 
             held.insert(entry.name.clone(), status);
         }
         for name in names {
-            let (met, evidence, why) = match held.get(name) {
-                None => (
-                    false,
-                    None,
-                    Some(format!("no build entry {name:?} is declared for {system} at {commit}")),
-                ),
-                Some(Ok(())) => (
-                    true,
-                    Some(waited_for(format!(
-                        "{} holds it, signed by one of {}",
-                        cache.url,
-                        cache.public_keys.join(", ")
-                    ))),
-                    None,
-                ),
-                Some(Err(why)) => (false, None, Some(waited_for(why.clone()))),
-            };
-            build_requirements.push(Requirement {
-                kind: "build",
-                system: system.clone(),
-                name: name.clone(),
-                met,
-                evidence,
-                why,
-                ..Default::default()
-            });
+            // What the cache's answer comes to is the judgement crate's to say; what was
+            // waited for to get it is said beside it.
+            let declared = held.contains_key(name);
+            let mut requirement = judge_build(system, name, &commit, held.get(name), &cache.url, &cache.public_keys);
+            if declared {
+                requirement.evidence = requirement.evidence.map(&waited_for);
+                requirement.why = requirement.why.map(&waited_for);
+            }
+            build_requirements.push(requirement);
         }
         let lock = if held.values().all(Result::is_ok) {
             write_lock(&store, &commit, system, &builds.source, &cache.url, &builds.entries)?

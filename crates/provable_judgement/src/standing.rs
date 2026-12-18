@@ -62,6 +62,42 @@ pub struct Found<'a> {
     pub require_confined: bool,
 }
 
+/// The requirement a required build comes to. A build has no pass: its output paths are
+/// its key, and the binary cache holding them, signed by a pinned key, is its evidence.
+/// `held` is what the cache said of the entry, or nothing when the commit declares none of
+/// that name.
+pub fn judge_build(
+    system: &str,
+    name: &str,
+    commit: &str,
+    held: Option<&Result<(), String>>,
+    cache: &str,
+    keys: &[String],
+) -> Requirement {
+    let (met, evidence, why) = match held {
+        None => (
+            false,
+            None,
+            Some(format!("no build entry {name:?} is declared for {system} at {commit}")),
+        ),
+        Some(Ok(())) => (
+            true,
+            Some(format!("{cache} holds it, signed by one of {}", keys.join(", "))),
+            None,
+        ),
+        Some(Err(why)) => (false, None, Some(why.clone())),
+    };
+    Requirement {
+        kind: "build",
+        system: system.to_owned(),
+        name: name.to_owned(),
+        met,
+        evidence,
+        why,
+        ..Default::default()
+    }
+}
+
 /// No pass was found for a required check, and what a judgement of that reads.
 pub struct Missing<'a> {
     pub key: &'a Key,
