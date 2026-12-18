@@ -17,11 +17,6 @@ as the design says.
   code still say *follow* for a machine's take, *observation* for a measurement in places,
   and *measure* for a metric (the `measure` event and the `Measure:` line of a commit among
   them).
-- **`provable gate` and `provable job gate` are still read**, as `provable admit
-  --only-judge`, and nothing says so but this line. A machine's builder runs the provable a
-  commit builds by the word its own installed script has, so the old word goes only once
-  every machine's builder says `admit --only-judge`, and every repository that types `gate`
-  has moved.
 - The commands do not yet follow the stages as how_it_works.md says. Nothing shows what
   is due (`show due`). `provable
   deploy NAME`, `deploy verify` and `deploy undo` are `deploy want` then `deploy run`,

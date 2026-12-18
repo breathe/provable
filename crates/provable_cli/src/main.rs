@@ -121,14 +121,14 @@ fn brief() -> bool {
 /// typed only after `show`.
 const SHOWN: &[&str] = &["taken", "costs", "keys", "signal", "evidence"];
 
-/// The word the commands a machine's jobs run are under: `provable admit --only-judge`. No person
-/// types them in ordinary use, and under one word the commands a person does type are the
-/// ones left at the top.
+/// The word a machine's upkeep commands are under: `provable job gc`. No person types them
+/// in ordinary use, and under one word the commands a person does type are the ones left
+/// at the top.
 const JOB: &str = "job";
 
 /// The commands under [`JOB`]. Each is also still read by its bare name, as it was spelt
 /// before there was the word: a job written for an older provable keeps running.
-const JOBS: &[&str] = &["build", "gate", "gc", "hint", "service"];
+const JOBS: &[&str] = &["build", "gc", "hint", "service"];
 
 /// What was typed, with [`JOB`] taken from its front when a job's command follows it.
 fn without_job(mut typed: Vec<String>) -> Result<Vec<String>, String> {
@@ -926,15 +926,13 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Request, String> {
             words.retain(|word| word != "--only-judge");
             words[0] = "gate".into();
         }
-        Some(word @ ("due" | "recheck")) => {
-            let typed = if word == "due" {
-                "--due"
-            } else {
-                "--recheck --budget SECONDS"
+        Some(word @ ("due" | "recheck" | "gate")) => {
+            let typed = match word {
+                "due" => "prove --due",
+                "recheck" => "prove --recheck --budget SECONDS",
+                _ => "admit --only-judge TARGET",
             };
-            return Err(format!(
-                "unknown command {word:?}: it is provable prove {typed}\n{USAGE}"
-            ));
+            return Err(format!("unknown command {word:?}: it is provable {typed}\n{USAGE}"));
         }
         _ => {}
     }

@@ -74,7 +74,21 @@ fn show_is_each_report_under_one_name() {
     let (_, error) = said(&run(&["show", "taken"]));
     assert!(error.contains("provable show taken: it needs a flake input"), "{error}");
     assert!(error.contains("provable show taken [--json] INPUT"), "{error}");
-    for typed in [&["job", "taken"][..], &["job", "take"][..], &["job", "prove"][..]] {
+    // Judging alone is `admit --only-judge`: the word it had is no command and no job's.
+    let old = run(&["gate", "main"]);
+    assert_eq!(old.status.code(), Some(2), "{old:?}");
+    assert!(
+        said(&old)
+            .1
+            .contains("unknown command \"gate\": it is provable admit --only-judge TARGET"),
+        "{old:?}"
+    );
+    for typed in [
+        &["job", "taken"][..],
+        &["job", "take"][..],
+        &["job", "prove"][..],
+        &["job", "gate"][..],
+    ] {
         let refused = run(typed);
         assert_eq!(refused.status.code(), Some(2), "{refused:?}");
         let (_, error) = said(&refused);
