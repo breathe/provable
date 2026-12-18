@@ -7540,7 +7540,10 @@ fn a_check_holds_the_machine_wide_locks_it_names() {
         select: Default::default(),
     };
 
-    // Another check holds one of the locks for longer than this check's timeout.
+    // Another check holds one of the locks until this check has taken the lock before it
+    // (they are taken in sorted order, and a lock taken names its holder), and for a
+    // while longer than this check's timeout after that: so this check waits for `screen`
+    // past its timeout however slow the machine is.
     let held = crate::roots::exclusive(
         cache.path(),
         &["screen".into()],
@@ -7548,8 +7551,12 @@ fn a_check_holds_the_machine_wide_locks_it_names() {
         None,
     )
     .unwrap();
+    let before = cache.path().join("locks/exclusive-app");
     let holder = std::thread::spawn(move || {
-        std::thread::sleep(std::time::Duration::from_millis(1500));
+        while fs::read_to_string(&before).unwrap_or_default().is_empty() {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1200));
         drop(held);
     });
     let report = check(&nix, &options).unwrap();
