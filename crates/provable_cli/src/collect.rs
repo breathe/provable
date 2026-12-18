@@ -4,7 +4,7 @@
 //! cache's budget are evicted, a root unused for its time to live expires), each written to
 //! the roots folder's release log. So a collection is due when something was let go since
 //! the last one, or when none has run here: a judgement over records, made again the same
-//! from them. `provable due` looks at each run, and `provable gc` collects when asked.
+//! from them. `provable prove --due` looks at each run, and `provable gc` collects when asked.
 //!
 //! A collection holds the store alone (`roots::collecting`), which every run of provable's
 //! holds shared from what Nix makes until provable roots it, so it never deletes what a run
@@ -200,7 +200,7 @@ pub fn look(nix: &dyn Nix, cache: &Path, asked: bool) -> Result<Looked, String> 
     Ok(Looked::Collected(Box::new(collection)))
 }
 
-/// [`look`], as a step of a run in `state` (the repository whose `provable due` look made
+/// [`look`], as a step of a run in `state` (the repository whose `provable prove --due` look made
 /// it): when it collected, failed, or could not run now, a run of one step, `gc`
 /// (`provable.step.v1`), whose output holds the collection (`collection`), or the runs that
 /// held the store (`held_by`), and what the store registered and removed while it ran

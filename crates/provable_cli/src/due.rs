@@ -54,7 +54,7 @@ pub fn schedule(state: &Path, specs: &[Spec], now: i64) -> Vec<(String, u64, Opt
         .collect()
 }
 
-/// The state folder of the runs `provable due` makes on a parent's code for a claim's
+/// The state folder of the runs `provable prove --due` makes on a parent's code for a claim's
 /// readings ([`parent_readings`]): apart from the branch's, so none is read as how the
 /// branch's checks ended, and read by the claims for their readings.
 pub fn parent_state(state: &Path) -> std::path::PathBuf {
@@ -115,7 +115,7 @@ pub fn parent_readings(nix: &dyn Nix, options: &Options) -> Vec<ParentRun> {
     if !runs.is_empty()
         && let Some(Err(error)) = crate::claims::judge_again(&options.state, &options.flake, &head)
     {
-        eprintln!("provable due: the claims of {head} were not judged again: {error}");
+        eprintln!("provable prove --due: the claims of {head} were not judged again: {error}");
     }
     runs
 }
@@ -176,7 +176,7 @@ fn on_parent(nix: &dyn Nix, options: &Options, parent: &str, check_name: &str) -
     ran
 }
 
-/// What one `provable due` look came to: its checks, the runs on a parent's code for a
+/// What one `provable prove --due` look came to: its checks, the runs on a parent's code for a
 /// claim's readings, and the store's collection, when each got to run.
 pub struct Looked {
     pub checks: Result<Due, String>,
@@ -228,7 +228,7 @@ pub fn look(nix: &dyn Nix, options: &Options) -> Looked {
     looked
 }
 
-/// What `provable due` came to.
+/// What `provable prove --due` came to.
 pub enum Due {
     /// Nothing was due: each check that runs of itself, with the seconds until it is.
     Nothing(Vec<(String, i64)>),

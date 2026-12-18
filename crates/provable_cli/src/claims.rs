@@ -433,7 +433,7 @@ fn found(state: &Path, parent: Option<&str>, commit: &str) -> Found {
         dirty: bool,
     }
     let mut steps = vec![];
-    // The branch's runs, and those `provable due` made on a parent's code for its readings
+    // The branch's runs, and those `provable prove --due` made on a parent's code for its readings
     // (`crate::due::parent_readings`).
     let roots = [state.join("runs"), crate::due::parent_state(state).join("runs")];
     for run in roots

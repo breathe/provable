@@ -399,6 +399,24 @@ impl Schema for RunStopped {
     const SCHEMA: &'static str = "provable.run_stopped.v1";
 }
 
+/// What this process was asked to do, as a run says it of itself: `prove`, `due`,
+/// `recheck`, `admit` and so on. It is the kind of run, not the words typed: `provable
+/// prove --due` is a `due` run. Said once, when the command line is read.
+static MADE_BY: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// Say what kind of run this process makes (see [`MADE_BY`]).
+pub fn made_by(command: &str) {
+    let _ = MADE_BY.set(command.to_owned());
+}
+
+/// The kind of run this process makes: as said, else the first word it was given.
+pub fn made() -> String {
+    MADE_BY
+        .get()
+        .cloned()
+        .unwrap_or_else(|| std::env::args().nth(1).unwrap_or_default())
+}
+
 /// Begin a run in `state`: make the folder, which is never anyone's source, name the run,
 /// and say that it is beginning. The state folder as resolved, and the run's id.
 pub fn begin(state: &Path) -> Result<(PathBuf, String), String> {
@@ -415,7 +433,7 @@ pub fn begin(state: &Path) -> Result<(PathBuf, String), String> {
         run: run.clone(),
         pid: std::process::id(),
         started: provable_steps::timestamp(SystemTime::now()),
-        command: std::env::args().nth(1).unwrap_or_default(),
+        command: made(),
     };
     let name = Name::new(format!("runs/{run}/beginning.json")).map_err(|e| e.to_string())?;
     provable_records::create(&DirectoryStore::new(&state), &name, &beginning).map_err(|e| format!("{name}: {e}"))?;

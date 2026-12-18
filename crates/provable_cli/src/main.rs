@@ -2,8 +2,8 @@
 //!
 //! ```text
 //! provable prove [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--cache-budget SIZE] [--cache-slot-limit SIZE] [--recheck] [--then-recheck] [--observer PROGRAM] [--jobs N] [--target TARGET | CHECK ...]
-//! provable job due [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--jobs N]
-//! provable job recheck [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--budget SECONDS]
+//! provable prove --due [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--jobs N]
+//! provable prove --recheck --budget SECONDS [--flake DIR] [--state DIR] [--cache DIR] [--brief]
 //! provable run [--flake DIR] [--state DIR] [--cache DIR] CHECK [-- COMMAND ...]
 //! provable update [--flake DIR] [--state DIR] [--cache DIR] [CHECK ...]
 //! provable shell-env [--flake DIR] [--cache DIR] [--format FORMAT] [--within DIR ...] [--deferred] [SHELL]
@@ -128,7 +128,7 @@ const JOB: &str = "job";
 
 /// The commands under [`JOB`]. Each is also still read by its bare name, as it was spelt
 /// before there was the word: a job written for an older provable keeps running.
-const JOBS: &[&str] = &["due", "recheck", "build", "gate", "gc", "hint", "service"];
+const JOBS: &[&str] = &["build", "gate", "gc", "hint", "service"];
 
 /// What was typed, with [`JOB`] taken from its front when a job's command follows it.
 fn without_job(mut typed: Vec<String>) -> Result<Vec<String>, String> {
@@ -208,8 +208,8 @@ const USAGE: &str = "usage, what a person types:
        provable shell [-- COMMAND ...]       the project's own environment
 every command and its options; most are run by the jobs a machine keeps, and seldom typed:
        provable prove [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--cache-budget SIZE] [--cache-slot-limit SIZE] [--recheck] [--then-recheck] [--observer PROGRAM] [--jobs N] [--target TARGET | CHECK ...]
-       provable job due [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--jobs N]
-       provable job recheck [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--budget SECONDS]
+       provable prove --due [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--jobs N]
+       provable prove --recheck --budget SECONDS [--flake DIR] [--state DIR] [--cache DIR] [--brief]
        provable run [--flake DIR] [--state DIR] [--cache DIR] CHECK [-- COMMAND ...]
        provable update [--flake DIR] [--state DIR] [--cache DIR] [CHECK ...]
        provable shell-env [--flake DIR] [--cache DIR] [--format FORMAT] [--within DIR ...] [--deferred] [SHELL]
@@ -905,7 +905,34 @@ fn parse_deploy(mut args: impl Iterator<Item = String>) -> Result<Request, Strin
 }
 
 fn parse(args: impl Iterator<Item = String>) -> Result<Request, String> {
-    parse_as(args, false)
+    let mut words: Vec<String> = args.collect();
+    // `prove` runs what is due, and has two more forms for what a machine does of itself:
+    // `--due`, the checks whose time has come, and `--recheck --budget SECONDS`, passes
+    // tried again where nothing waits. Each is a kind of run of its own inside, read below
+    // by that kind's word, which is no command to type.
+    let has = |words: &[String], flag: &str| words.iter().any(|word| word == flag);
+    match words.first().map(String::as_str) {
+        Some("prove") if has(&words, "--due") => {
+            words.retain(|word| word != "--due");
+            words[0] = "due".into();
+        }
+        Some("prove") if has(&words, "--budget") => {
+            words.retain(|word| word != "--recheck");
+            words[0] = "recheck".into();
+        }
+        Some(word @ ("due" | "recheck")) => {
+            let typed = if word == "due" {
+                "--due"
+            } else {
+                "--recheck --budget SECONDS"
+            };
+            return Err(format!(
+                "unknown command {word:?}: it is provable prove {typed}\n{USAGE}"
+            ));
+        }
+        _ => {}
+    }
+    parse_as(words.into_iter(), false)
 }
 
 /// `shown` says the words came after `show`: a view is read only there.
@@ -1320,6 +1347,8 @@ fn parse_as(mut args: impl Iterator<Item = String>, shown: bool) -> Result<Reque
         None => return Err(USAGE.into()),
         Some(other) => return Err(format!("unknown command {other:?}\n{USAGE}")),
     };
+    // The kind of run this is, for a run's own record of itself.
+    provable_cli::sample::made_by(&command);
     let (mut flake, mut state, mut words, mut rest) = (PathBuf::from("."), None, vec![], vec![]);
     let (mut cache_root, mut budget, mut rev) = (None, None, None);
     let mut lean: Option<PathBuf> = None;
@@ -1527,7 +1556,7 @@ fn parse_as(mut args: impl Iterator<Item = String>, shown: bool) -> Result<Reque
         "due" => {
             if !words.is_empty() {
                 return Err(format!(
-                    "provable due takes no check: the flake says when each is due\n{USAGE}"
+                    "provable prove --due takes no check: the flake says when each is due\n{USAGE}"
                 ));
             }
             Ok(Request::Due(Options {
@@ -1543,7 +1572,9 @@ fn parse_as(mut args: impl Iterator<Item = String>, shown: bool) -> Result<Reque
         }
         "recheck" => {
             if !words.is_empty() {
-                return Err(format!("provable recheck takes no check: it chooses\n{USAGE}"));
+                return Err(format!(
+                    "provable prove --recheck --budget takes no check: it chooses\n{USAGE}"
+                ));
             }
             let state = state.unwrap_or_else(|| flake.join(".provable"));
             Ok(Request::Recheck(
@@ -2184,7 +2215,7 @@ fn run_root(asked: RootAsked) -> ExitCode {
     }
 }
 
-/// Say what a look at the store came to (`provable gc`, and `provable due` after its
+/// Say what a look at the store came to (`provable gc`, and `provable prove --due` after its
 /// checks), as `command`; and its exit code: 0 when it collected or nothing was due,
 /// [`NOT_NOW`] when runs held the store, 1 when it failed.
 fn say_collection(looked: Result<provable_cli::collect::Looked, String>, command: &str) -> u8 {
@@ -3214,7 +3245,7 @@ fn main() -> ExitCode {
             options.interrupted = match provable_supervise::interrupt_flag() {
                 Ok(flag) => flag,
                 Err(error) => {
-                    eprintln!("provable due: interrupts cannot be caught: {error}");
+                    eprintln!("provable prove --due: interrupts cannot be caught: {error}");
                     return ExitCode::from(2);
                 }
             };
@@ -3229,7 +3260,7 @@ fn main() -> ExitCode {
                 let parent = &run.parent[..run.parent.len().min(12)];
                 match &run.ran {
                     Ok(report) => println!(
-                        "provable due: {} on the parent's code ({parent}) for a claim's readings: {}",
+                        "provable prove --due: {} on the parent's code ({parent}) for a claim's readings: {}",
                         run.check,
                         report
                             .outcomes
@@ -3240,7 +3271,7 @@ fn main() -> ExitCode {
                     ),
                     Err(error) => {
                         eprintln!(
-                            "provable due: {} could not run on the parent's code ({parent}): {error}",
+                            "provable prove --due: {} could not run on the parent's code ({parent}): {error}",
                             run.check
                         )
                     }
@@ -3248,7 +3279,7 @@ fn main() -> ExitCode {
             }
             // What the collection came to fails nothing of the checks'.
             if let Some(collection) = collection {
-                let _ = say_collection(collection, "due");
+                let _ = say_collection(collection, "prove --due");
             }
             // Each look publishes the machine's status, so what depends on the time (a
             // scheduled check overdue) is said as the time passes, by the machine's own clock.
@@ -3262,8 +3293,8 @@ fn main() -> ExitCode {
                         .map(|(name, until)| format!("{name} in {}", short_duration(*until)))
                         .collect();
                     match said.is_empty() {
-                        true => println!("provable due: no check runs of itself (`on.every`)"),
-                        false => println!("provable due: nothing is due; next: {}", said.join(", ")),
+                        true => println!("provable prove --due: no check runs of itself (`on.every`)"),
+                        false => println!("provable prove --due: nothing is due; next: {}", said.join(", ")),
                     }
                     ExitCode::SUCCESS
                 }
@@ -3280,7 +3311,7 @@ fn main() -> ExitCode {
                     }
                 }
                 Err(message) => {
-                    eprintln!("provable due: {message}");
+                    eprintln!("provable prove --due: {message}");
                     ExitCode::from(2)
                 }
             }
@@ -3532,7 +3563,7 @@ fn main() -> ExitCode {
             options.interrupted = match provable_supervise::interrupt_flag() {
                 Ok(flag) => flag,
                 Err(error) => {
-                    eprintln!("provable recheck: interrupts cannot be caught: {error}");
+                    eprintln!("provable prove --recheck: interrupts cannot be caught: {error}");
                     return ExitCode::from(2);
                 }
             };
@@ -3540,12 +3571,12 @@ fn main() -> ExitCode {
                 print(report, "prove", "checks")
             }) {
                 Ok(done) if done.another => {
-                    println!("provable recheck: another recheck of this checkout is running");
+                    println!("provable prove --recheck: another recheck of this checkout is running");
                     ExitCode::SUCCESS
                 }
                 Ok(done) => {
                     println!(
-                        "provable recheck: {} passes ran again in up to {}s, {} failed under the same key, {} passed and made other outputs; runs: {}",
+                        "provable prove --recheck: {} passes ran again in up to {}s, {} failed under the same key, {} passed and made other outputs; runs: {}",
                         done.tally.rechecked,
                         budget.as_secs(),
                         done.tally.contradicted,
@@ -3555,7 +3586,7 @@ fn main() -> ExitCode {
                     ExitCode::SUCCESS
                 }
                 Err(message) => {
-                    eprintln!("provable recheck: {message}");
+                    eprintln!("provable prove --recheck: {message}");
                     ExitCode::from(2)
                 }
             }

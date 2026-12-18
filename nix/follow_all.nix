@@ -76,7 +76,7 @@ pkgs.writeShellScriptBin "provable-follow" ''
   ${lib.concatMapStrings (taker: ''
     ${lib.escapeShellArg taker} || true
   '') takers}
-  # Then each repository's checks that run of themselves and are due (`provable due`):
+  # Then each repository's checks that run of themselves and are due (`provable prove --due`):
   # whether one is due is read from its records, so a run with nothing due runs nothing.
   ${lib.concatMapStrings (due: ''
     ${lib.escapeShellArg due} || true

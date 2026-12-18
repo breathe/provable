@@ -5642,7 +5642,7 @@ fn a_collection_is_due_once_roots_are_let_go_and_never_runs_while_a_run_holds_th
     assert_eq!(records, 23);
 }
 
-/// A `provable due` look is three steps of the scheduler: the checks that are due, the
+/// A `provable prove --due` look is three steps of the scheduler: the checks that are due, the
 /// readings a claim lacks on a parent's code, then the store's collection, which follows
 /// them. A collection that does something is a step of a run in the repository's state
 /// folder, `gc`, whose record says what it did and what the store registered and removed
@@ -13497,7 +13497,7 @@ in {{
             "provable-deploy-stack"
         ])
     );
-    // The checks that run of themselves are run in their checkout by `provable due`, by the
+    // The checks that run of themselves are run in their checkout by `provable prove --due`, by the
     // one follower, last, which looks at the smallest interval any of them names.
     let due = home["due"].as_str().unwrap();
     assert!(due.contains("due --brief --flake /Users/me/store"), "{due}");
@@ -22972,7 +22972,7 @@ fn a_measures_claim_is_judged_again_as_its_check_reads_the_commit() {
 }
 
 /// A measure's claim short of readings on the parent's side, where no run reads the
-/// parent's code of itself any more: each `provable due` look runs the measuring check once
+/// parent's code of itself any more: each `provable prove --due` look runs the measuring check once
 /// on the parent's code, checked out apart and recorded apart from the branch's runs, and
 /// judges the claim again, until it has its readings. A check that cannot read there is
 /// run no more than `PARENT_RUNS` times on one parent.

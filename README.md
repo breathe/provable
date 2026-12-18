@@ -14,7 +14,7 @@ else's judges a commit, and what was judged can be read afterwards from records.
 
 Built today, on macOS and Linux:
 
-- **Checks with evidence** (`provable prove`, `run`, `update`, `recheck`, `due`): each
+- **Checks with evidence** (`provable prove`, `run`, `update`): each
   check runs confined, its pass is reused until something it read changes, passes are
   tried again to see that they still hold, steps that need nothing of each other run at
   once, and a check can say how often it runs of itself.
@@ -23,7 +23,7 @@ Built today, on macOS and Linux:
   `show evidence` reads the chain behind an admitted commit.
 - **Builds** (`provable build`): built, pushed to a binary cache, read back and locked.
 - **One word for what jobs run** (`provable job`): the commands a machine's jobs run and a
-  person seldom types (`due`, `recheck`, `build`, `gate`, `gc`, `hint`,
+  person seldom types (`build`, `gate`, `gc`, `hint`,
   `service`) are `provable job gate` and so on; `provable --help` says the rest.
 - **Channels and deployment** (`provable deploy`, `take`, `hint`, `service`): an admitted
   commit is published for machines to follow, a deployment is run until it is proven,

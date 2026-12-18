@@ -74,7 +74,7 @@ pub fn start(options: &Options, budget: Duration) -> Result<u32, String> {
     let said = fs::File::create(&log).map_err(|e| format!("{}: {e}", log.display()))?;
     let also = said.try_clone().map_err(|e| format!("{}: {e}", log.display()))?;
     std::process::Command::new(program)
-        .arg("recheck")
+        .args(["prove", "--recheck"])
         .arg("--flake")
         .arg(&options.flake)
         .arg("--state")

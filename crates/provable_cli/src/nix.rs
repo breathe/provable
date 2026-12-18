@@ -132,7 +132,7 @@ pub struct Spec {
 /// What starts a check of itself.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct On {
-    /// Seconds after its newest run that it is due again (`provable due`). A check that
+    /// Seconds after its newest run that it is due again (`provable prove --due`). A check that
     /// has it runs when it is due or when it is named, and not in a run of every check.
     #[serde(default)]
     pub every: Option<u64>,

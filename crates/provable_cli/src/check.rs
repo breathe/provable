@@ -856,7 +856,7 @@ fn check_begun(
         run: run.clone(),
         pid: std::process::id(),
         started: provable_steps::timestamp(SystemTime::now()),
-        command: std::env::args().nth(1).unwrap_or_default(),
+        command: crate::sample::made(),
         checks: specs.iter().map(|s| s.name.clone()).collect(),
     };
     let begun_name = Name::new(format!("runs/{run}/run.json")).map_err(|e| e.to_string())?;

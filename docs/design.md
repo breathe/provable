@@ -780,7 +780,7 @@ Not built. A target cannot yet refuse a check that failed more often than it all
 
 **Behind a run, not in it.** Trying a pass costs the time of its check, so it is kept off
 what anyone waits for. `prove --then-recheck` and `admit --then-recheck` report, and only
-then start `provable recheck` as a process of its own, which they do not wait for: the
+then start `provable prove --recheck` as a process of its own, which they do not wait for: the
 result, the build, the gate and the channel are no later for it.
 - It is given a tenth of the time the run took, and 30 seconds at least, and spends it
   where an answer is worth most: checks whose pass failed a recheck before, so that how
@@ -1036,7 +1036,7 @@ itself, of which a quiet machine is one use.)
   failure would be a false observation, and reporting it as a pass a false one the other
   way. A check declares the exit code that means "not now" (`notNow`); exiting with it, its
   step is `NotStarted` with the cause `not_now`: nothing observed, nothing failed, no pass
-  stored, and no hold on its schedule, so `provable due` runs it again at the next look.
+  stored, and no hold on its schedule, so `provable prove --due` runs it again at the next look.
   The commit stays unproven by it, which is what is true. The code is declared rather than
   fixed, so a check that never meant it is not read as saying it.
 
@@ -3327,7 +3327,7 @@ what no root holds, and provable lets go of its roots by the rules above, each r
 in the release log (a root folder that expires included). So whether a collection is due
 is a judgement over records: due when none has run with this cache folder, or when the
 log has a release newer than the newest collection covered. Not a timer of its own: each
-`provable due` look (the machine's one clock, `provable.due`) collects after its checks
+`provable prove --due` look (the machine's one clock, `provable.due`) collects after its checks
 when one is due, and `provable gc` collects when asked. Not a free-space trigger either: a
 collection at a moment nobody chose is one nobody can explain, and a store that fills
 between collections wants a tighter rule for what is kept, in the flake.
@@ -3544,7 +3544,7 @@ a recheck spending a fixed budget) asks for one at a time, and its records say s
 4. `take`, `deploy` and qualify as steps of a follower's pipeline, started by a channel's
    move.
 5. One trigger: a change, the steps it reaches by their keys, and the schedule. Built, for
-   time: a check declares when it runs of itself (`on.every`, seconds), and `provable due`
+   time: a check declares when it runs of itself (`on.every`, seconds), and `provable prove --due`
    runs the checks whose newest recorded run is older than that. Whether one is due is a
    judgement over the step records, made again the same from them; what runs leaves the
    records any check does, so a periodic job whose effect is worth knowing (a garbage
@@ -3728,7 +3728,7 @@ first check that ended differently.
    of `prove` at the commit judges the claim again until it is no longer unobserved. Each
    such verdict says what it lacks (a check that sends no reading, too few readings), the
    same gradient as red's. Built too: when the parent has too few readings, each
-   `provable due` look runs the measuring check once on the parent's code, checked out
+   `provable prove --due` look runs the measuring check once on the parent's code, checked out
    apart and recorded apart from the branch's runs, as red runs a fix's test there, and
    judges the claim again; bounded, so a check that cannot read on the parent's code is
    not run there for ever. And by about how much it moved: median to median, with the
