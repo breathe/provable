@@ -8,6 +8,10 @@
 - docs/status.md says where the code falls short of the design, and nothing else. It stays
   small and is meant to shrink: whoever closes a gap removes its entry in the same commit,
   and whoever finds or opens one adds it.
+- The names a person types and declares (commands, options, flake attributes, a commit's
+  trailers) are part of the design and matter as much as behaviour: they are the model's
+  words, few and plain. When one changes, every repository that uses it is moved to the new
+  name and the old one is removed. No alias or old spelling is kept.
 - docs/reference.md catalogues every command-line option, environment variable, flake
   attribute and file provable reads or writes. A change to any of them updates it in the
   same commit; a test holds the lists to the code. Add an environment variable only when no

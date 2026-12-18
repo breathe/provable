@@ -20,14 +20,15 @@ as the design says.
 - The names a person types and declares are not yet the model's either: a machine's take
   and deploy are declared as `provable.follow.<name>`, the observation that proves a
   deployment is `provable deploy qualify`, and a step's record says `change` and `read`.
-  Each is a change to an interface that other repositories use, to be made with them.
+  The goal is the model's names and no others: each is renamed, every repository that uses
+  it is moved to the new name, and the old name is then removed, not kept beside it.
 
 ## Gaps, by section of the design
 
 | Section | What is not built |
 |---|---|
 | The model | A step's record says its kind as `build`, `test`, `change` or `read`, not as computation, observation or effect, and names no resource. An observation leaves no measurement record of its own kind, and nothing ends a measurement when an effect touches its resource. Rule 5 is held by nothing: a check that declares a network reads the world as a computation. No record is a transaction's: a take records how it ended and a deployment what it qualified, each in its own form. A deploy whose verify fails is not undone, and the design does not yet say when one should be. |
-| Crates | `provable-broker`, `provable-graph`, `provable-custody` and `provable-control` do not exist. Targets, the gate, builds and deployments are in `provable-cli`, not in `provable-judgement`, `provable-build` and `provable-promote`. |
+| Crates | `provable-computation`, `provable-observation`, `provable-effect`, `provable-broker`, `provable-custody` and `provable-control` do not exist. `provable-judgement` holds keys, passes, reuse and explain; everything else the four are to hold is in `provable-cli`, where one function may judge, observe and change. No check holds the dependency graph, an effect takes no judgement as a value, `provable-records` knows no kinds, and `provable-steps` knows no transaction and no graph. |
 | Trust: Chains, roots and domains | All of it. |
 | Trust (`provable-trust`) | Minted credentials, the broker and the audit's events. Built: an authority had by name through a machine's route, delivered to one child. |
 | A check started by the machine, not by provable | Built on macOS only. |

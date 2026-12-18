@@ -120,23 +120,51 @@ and what holds it where it stops.
 
 ## Crates
 
-| Crate | Does | Status |
-|---|---|---|
-| `provable-records` | Create-only record stores: a local directory now; S3, GCS and Azure Blob through the same interface. | Directory store |
-| `provable-steps` | A sequence declared as a plain Rust function over typed steps; one record per declared step, reached or not; reuse of stored passes. The replacement for shell scripts. | Step record |
-| `provable-supervise` | Children as process groups (cgroup v2 on Linux, kqueue on macOS); a whole tree stopped and proven gone; every process journalled into its step. | Process groups: timeout, interrupt, strays; macOS follows processes out of the group (best effort) |
-| `provable-trust` | Authority catalogue, `acquire`, routes, audit. | A first slice: an authority had by name through a machine's route (a key file only its owner reads), delivered to one child, with every child started without ambient credentials. Used for the binary cache. A first report of what a machine can act as (`provable authority audit`). Minted credentials, the broker and the audit's events are planned. |
-| `provable-broker` | The credential broker daemon (separate small binary, own system user). | Planned |
-| `provable-judgement` | What decides from records: keys and the store of passes, whether a pass may be reused, targets, the gate, explain. | Keys, passes, explain; targets and the gate are in `provable-cli` (`provable gate`) |
-| `provable-build` | Catalogue entries built at a commit, pushed to a binary cache and read back; build records; locks. | First slice, in `provable-cli` (`provable build`): entries, revision check, local cache, read-back, lock |
-| `provable-promote` | `land`, `check`, `deploy`, `qualify`, `publish`; switching through a plugin. | Planned. A first, machine-local slice of `deploy` and `qualify` exists: `provable deploy want/run/qualify/status/wait` (see A target's channel, Deployed and Qualified) |
-| `provable-cli` | The one `provable` binary. | `check`, `run`, `shell-env`, `shell`, `shell-hook`, `build`, `gate`, `sample` |
-| `provable-events` | What a program provable runs depends on to say what changes while it runs: a typed value sent on the channel it is given. It holds nothing else of provable, and does nothing where no channel is given. | Sending, and the type of a test's result, which its sender and its reader share. |
-| `provable-event-tools` | The programs that send for what cannot send its own: `provable-nextest-events`, a test runner's results; `provable-event`, a script's words. A package of their own. | Both. |
+The crates are cut by what the model lets each kind do, so that a rule of the model is a
+fact about which crate depends on which, and the compiler holds it.
+
+Four crates are the four things provable does, one for each kind:
+
+| Crate | Holds | May | May not |
+|---|---|---|---|
+| `provable-judgement` | What decides from records: keys, the store of passes, whether a pass may be reused, what is due, targets, the gate, the judgement of claims, explain, the chain behind an admission, where a change stands. | Read records. | Start a process, open a connection, hold a credential, or write anything but a record. |
+| `provable-computation` | What runs a check or a build against its declared inputs: evaluation, the shell a check runs in, confinement, the run itself, its pass. | Start a confined process and write its records. | Hold a credential, or read what the step did not declare. |
+| `provable-observation` | What reads a named resource: where a channel stands, what a cache holds, what a machine runs, a deployment's verify, a check on a schedule, the observer of a step's processes, a sample. | Read one resource, with a credential that only reads, and write a measurement. | Change a resource. |
+| `provable-effect` | What changes a named resource: a channel's move, a branch landed, a take's commit, a deployment's change, passes and builds shared to a cache, a removal, a service restarted, a command as root. | Change the one resource it names, with the authority it names, and write an act. | Act without a judgement: each of its entry points takes the judgement that allows it. |
+
+Under them, what they are built from:
+
+| Crate | Holds |
+|---|---|
+| `provable-records` | Create-only record stores (a local directory; S3, GCS and Azure Blob through the same interface), and what every record shares: its schema, its kind, what it is about and what it rests on. It depends on nothing else of provable. |
+| `provable-steps` | The step: its three kinds, its record and state, the graph steps run in, and a transaction, which composes an effect with the observation that confirms it. A sequence declared as a plain Rust function over typed steps is the replacement for shell scripts. |
+| `provable-supervise` | Children as process groups (cgroup v2 on Linux, kqueue on macOS); a whole tree stopped and proven gone; every process journalled into its step. The only crate that starts a process. |
+| `provable-trust` | The authority catalogue, `acquire`, routes and the audit. The only crate that holds or hands on a credential. |
+| `provable-broker` | The credential broker daemon: a separate small binary, with its own system user. |
+| `provable-events` | What a program provable runs depends on to say what changes while it runs: a typed value sent on the channel it is given. It holds nothing else of provable, and does nothing where no channel is given. |
+| `provable-event-tools` | The programs that send for what cannot send its own: `provable-nextest-events`, a test runner's results; `provable-event`, a script's words. A package of their own. |
+
+And over them, `provable-cli`: the one `provable` binary. It reads a command and its
+configuration and calls the four; it decides nothing, runs nothing and changes nothing of
+its own.
+
+**What the graph holds.**
+
+- *Deciding runs nothing* (rule 3): `provable-judgement` depends on `provable-records` and
+  on nothing that starts a process, opens a connection or holds a credential.
+- *A computation has only what it declares*: `provable-computation` does not depend on
+  `provable-trust`, so no credential can reach a check through it.
+- *The world enters through observations and leaves through effects* (rule 5): only
+  `provable-observation` and `provable-effect` depend on `provable-trust`, and only
+  `provable-effect` has a function that changes a resource.
+- *An act names its judgement*: that function takes the judgement, as a value only
+  `provable-judgement` makes.
+
+A check of provable's own reads the workspace's dependencies and refuses an edge this
+section does not allow, and refuses in `provable-judgement` the standard library's own
+ways to start a process or open a connection.
 
 Later, designed for now so they need no record changes:
-- `provable-graph`: steps as a dependency graph with a parallelism bound. Until it has a
-  user of its own, a sequence is the graph.
 - `provable-custody`: holders, leases and settlement; removing a worktree settles what it
   held. Also the resource classes and budgets of Resources and cleanup. Not built
   (`provable gc`, the store's collection, is: Resources and cleanup).
@@ -2320,7 +2348,7 @@ events. The record of what happened is not changed by the act of looking at it.
 
 ## Builds
 
-The plan for `provable-build`. Built (see [docs/reference.md](reference.md)): `provable
+How a build is made, kept and judged. Built (see [docs/reference.md](reference.md)): `provable
 build` (declared entries, the revision check, a local binary cache with read-back, the lock
 per commit and system) and `provable gate` (targets, judged at a commit from passes and the
 cache, with an admission record and the lock). A build records which machine built each
@@ -2426,8 +2454,7 @@ finds a missing path as a failed fetch.
 What provable writes is a record of the run (the entries, their output paths, the cache,
 the read-back) and, at a commit, the lock: `provable.lock.v1`, one per commit, listing each
 declared entry's store paths and the stamps. Locks are held from garbage collection (see
-Resources and cleanup) and become per deployment when `provable-promote` declares
-deployments.
+Resources and cleanup) and become per deployment when deployments are declared.
 
 ### Caches and keys
 
@@ -2970,7 +2997,7 @@ is the advance, and the Nix store holds what is offered.
   and provable binds what it is given.
 - **Deployed.** Following moves the configuration; a deployment converges the places it
   runs (an application folder, a set of phones) to what the configuration wants. This is
-  the first, machine-local slice of Deploy (`provable-promote`, Planned): one machine, its
+  the first, machine-local slice of a deploy: one machine, its
   home configuration as the lock, and the consumer's command as the switch. The consumer
   declares, with the followed channel, the store path it wants, the channel's record (so
   the admitted commit that offered it), and the deploy command; what a place is stays the
