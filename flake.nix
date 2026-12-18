@@ -114,7 +114,7 @@
             builder = "/bin/sh";
             args = [
               "-c"
-              "echo 'provable channel: ${offer.path}, the outputs of ${offer.check} admitted at ${channel.commit}, is no longer in the Nix store. Run provable check ${offer.check} at that commit and gate it again.' >&2; exit 1"
+              "echo 'provable channel: ${offer.path}, the outputs of ${offer.check} admitted at ${channel.commit}, is no longer in the Nix store. Run provable prove ${offer.check} at that commit and gate it again.' >&2; exit 1"
             ];
             outputHashMode = "recursive";
             outputHashAlgo = "sha256";
