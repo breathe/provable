@@ -16,8 +16,8 @@ use crate::check::{consumed_from_passes, member_spec, members_from_passes, named
 use crate::nix::{CacheOverride, Nix, Offered, at_commit};
 use crate::shared::{Place, Shared, Sharing, Signer, share};
 use provable_judgement::{
-    Admission, Found, Manifest, Requirement, Reuse, SharedFrom, WaitedFor, admits, explain, find_pass, judge_pass,
-    pass_name, since,
+    Admission, Found, Manifest, Missing, Requirement, SharedFrom, WaitedFor, admits, explain, find_pass, judge_missing,
+    judge_pass, pass_name, since,
 };
 use provable_records::{DirectoryStore, Name};
 use provable_steps::timestamp;
@@ -465,44 +465,20 @@ pub fn gate(nix: &dyn Nix, options: &GateOptions) -> Result<GateReport, String> 
                                     explain(&store, &key_inputs, &manifest)
                                         .map_err(|error| format!("earlier passes unreadable: {error}"))
                                 });
-                            // A check of another system is compared with nothing here: the
-                            // nearest pass this machine has is one of its own system, and
-                            // what differs from it says nothing of why none is shared.
-                            let explained = match explained {
-                                Ok(Reuse::Miss { changed, .. })
-                                    if *system != local_system && changed.contains(&"system") =>
-                                {
-                                    Ok(Reuse::FirstRun)
-                                }
-                                other => other,
-                            };
-                            requirement.why = Some(match explained {
-                                // A check of another system has its passes made on a machine of that
-                                // system: none here does not say it never passed anywhere.
-                                Ok(Reuse::FirstRun) if *system != local_system => match (place, &sharing) {
-                                    (Some(place), _) => format!(
-                                        "no pass here, and none shared in {}: a check of {system} passes on a machine of that system, which shares its passes when it gates",
-                                        place.url
-                                    ),
-                                    (None, Some(Err(why))) => format!(
-                                        "no pass here: a check of {system} passes on a machine of that system, and the passes machines share could not be read: {why}"
-                                    ),
-                                    _ => format!(
-                                        "no pass here: a check of {system} passes on a machine of that system, and this gate reads the passes in its own state folder only"
-                                    ),
+                            requirement = judge_missing(
+                                requirement,
+                                &Missing {
+                                    key: &key,
+                                    explained,
+                                    system,
+                                    local_system: &local_system,
+                                    shared_in: place.map(|place| place.url.as_str()),
+                                    unshared: match &sharing {
+                                        Some(Err(why)) => Some(why.as_str()),
+                                        _ => None,
+                                    },
                                 },
-                                Ok(Reuse::FirstRun) if place.is_some() => format!(
-                                    "no pass: it has never passed here, and none is shared in {}",
-                                    place.map(|place| place.url.as_str()).unwrap_or_default()
-                                ),
-                                Ok(Reuse::FirstRun) => "no pass: it has never passed".into(),
-                                Ok(reuse) => {
-                                    let summary = reuse.summary();
-                                    let since = summary.strip_prefix("ran: ").unwrap_or(&summary);
-                                    format!("no pass as it is at this commit; since its last pass, {since}")
-                                }
-                                Err(error) => format!("no pass under its key {key}; {error}"),
-                            });
+                            );
                         }
                         Err(error) => requirement.why = Some(format!("{UNREADABLE_PASS}{error}")),
                     }

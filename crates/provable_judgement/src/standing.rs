@@ -6,7 +6,7 @@
 //! decides. A caller finds the pass and those runs, here or where another machine shared
 //! them; what they come to is decided here, where nothing can run.
 
-use crate::{Key, Pass, Requirement, pass_name};
+use crate::{Key, Pass, Requirement, Reuse, pass_name};
 use std::collections::BTreeSet;
 
 /// What runs of a check again under a key come to.
@@ -60,6 +60,61 @@ pub struct Found<'a> {
     pub host: bool,
     /// Whether the target takes only passes made under provable's own confinement.
     pub require_confined: bool,
+}
+
+/// No pass was found for a required check, and what a judgement of that reads.
+pub struct Missing<'a> {
+    pub key: &'a Key,
+    /// How the check's key compares with its nearest earlier pass here, or why that could
+    /// not be worked out.
+    pub explained: Result<Reuse, String>,
+    /// The system the check is required of, and the system of this machine.
+    pub system: &'a str,
+    pub local_system: &'a str,
+    /// Where shared passes are read, by its URL, when they are.
+    pub shared_in: Option<&'a str>,
+    /// Why the passes machines share could not be read, when the target pins keys for them
+    /// and they could not.
+    pub unshared: Option<&'a str>,
+}
+
+/// Why a requirement with no pass is not met.
+pub fn judge_missing(unmet: Requirement, missing: &Missing) -> Requirement {
+    let mut requirement = unmet;
+    let (system, elsewhere) = (missing.system, missing.system != missing.local_system);
+    // A check of another system is compared with nothing here: the nearest pass this
+    // machine has is one of its own system, and what differs from it says nothing of why
+    // none is shared.
+    let explained = match &missing.explained {
+        Ok(Reuse::Miss { changed, .. }) if elsewhere && changed.contains(&"system") => Ok(Reuse::FirstRun),
+        other => other.clone(),
+    };
+    requirement.why = Some(match explained {
+        // A check of another system has its passes made on a machine of that system: none
+        // here does not say it never passed anywhere.
+        Ok(Reuse::FirstRun) if elsewhere => match (missing.shared_in, missing.unshared) {
+            (Some(shared_in), _) => format!(
+                "no pass here, and none shared in {shared_in}: a check of {system} passes on a machine of that system, which shares its passes when it gates"
+            ),
+            (None, Some(why)) => format!(
+                "no pass here: a check of {system} passes on a machine of that system, and the passes machines share could not be read: {why}"
+            ),
+            _ => format!(
+                "no pass here: a check of {system} passes on a machine of that system, and this gate reads the passes in its own state folder only"
+            ),
+        },
+        Ok(Reuse::FirstRun) => match missing.shared_in {
+            Some(shared_in) => format!("no pass: it has never passed here, and none is shared in {shared_in}"),
+            None => "no pass: it has never passed".into(),
+        },
+        Ok(reuse) => {
+            let summary = reuse.summary();
+            let since = summary.strip_prefix("ran: ").unwrap_or(&summary);
+            format!("no pass as it is at this commit; since its last pass, {since}")
+        }
+        Err(error) => format!("no pass under its key {}; {error}", missing.key),
+    });
+    requirement
 }
 
 /// The requirement a found pass comes to: met, standing on the pass, or not met and why.

@@ -688,3 +688,44 @@ fn a_found_pass_is_met_unless_what_was_seen_since_or_how_it_was_made_says_otherw
             .ends_with("made on another machine: shared in file:///cache, signed by mldsa65 ABCDEFGHIJKL…")
     );
 }
+
+/// Why a requirement with no pass is not met depends on whose system the check is: of this
+/// machine's, it never passed; of another's, none here says nothing of whether it passed
+/// there, and the answer says where its passes would come from.
+#[test]
+fn a_missing_pass_is_explained_by_whose_system_the_check_is_of() {
+    let key = inputs("unit", &["/nix/store/aaa-tool/bin/t"], "/nix/store/bbb-src")
+        .key(STORE)
+        .unwrap();
+    let why = |system: &str, shared_in: Option<&str>, unshared: Option<&str>, explained: Result<Reuse, String>| {
+        let missing = Missing {
+            key: &key,
+            explained,
+            system,
+            local_system: "here",
+            shared_in,
+            unshared,
+        };
+        let judged = judge_missing(Requirement::default(), &missing);
+        assert!(!judged.met);
+        judged.why.unwrap()
+    };
+    assert_eq!(
+        why("here", None, None, Ok(Reuse::FirstRun)),
+        "no pass: it has never passed"
+    );
+    assert_eq!(
+        why("here", Some("file:///c"), None, Ok(Reuse::FirstRun)),
+        "no pass: it has never passed here, and none is shared in file:///c"
+    );
+    assert!(
+        why("there", Some("file:///c"), None, Ok(Reuse::FirstRun))
+            .starts_with("no pass here, and none shared in file:///c")
+    );
+    assert!(why("there", None, Some("refused"), Ok(Reuse::FirstRun)).ends_with("could not be read: refused"));
+    assert!(why("there", None, None, Ok(Reuse::FirstRun)).ends_with("reads the passes in its own state folder only"));
+    assert_eq!(
+        why("here", None, None, Err("earlier passes unreadable: x".into())),
+        format!("no pass under its key {key}; earlier passes unreadable: x")
+    );
+}
