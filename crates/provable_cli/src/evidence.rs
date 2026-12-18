@@ -19,8 +19,7 @@
 
 use crate::channel;
 use crate::check::{observations, summed};
-use crate::gate::Admission;
-use provable_judgement::Pass;
+use provable_judgement::{Admission, Pass};
 use provable_records::{DirectoryStore, Name, Schema, Store};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -257,7 +256,7 @@ struct Admitted {
     #[serde(default)]
     channel_keys: Option<Vec<String>>,
     #[serde(default)]
-    shared: Option<crate::gate::SharedFrom>,
+    shared: Option<provable_judgement::SharedFrom>,
 }
 
 /// The admissions before this one that are read as a chain: v4 does not say where shared

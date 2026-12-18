@@ -3153,7 +3153,7 @@ fn the_gate_admits_a_commit_on_evidence_alone() {
             .iter()
             .all(|r| r["met"] == true);
         assert_eq!(recorded["admitted"], met, "{recorded:#}");
-        assert_eq!(crate::gate::admits(&report.admission.requirements), met);
+        assert_eq!(provable_judgement::admits(&report.admission.requirements), met);
         met
     };
     assert!(decided(&second) && !decided(&first));

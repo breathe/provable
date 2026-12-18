@@ -356,3 +356,181 @@ fn a_miss_names_the_fields_that_moved_and_the_files_that_changed_from_records_al
     let gone = inputs("gone", &[&program], new_src.to_str().unwrap());
     assert!(explain(&records, &gone, &new_manifest).is_err());
 }
+
+/// The crates of provable a crate may depend on (docs/design.md, Crates): a rule of the
+/// model is a fact about this table. A crate the table does not name is refused, so a new
+/// one is given its place in the design first.
+const MAY_DEPEND_ON: &[(&str, &[&str])] = &[
+    ("provable-records", &[]),
+    ("provable-events", &[]),
+    ("provable-event-tools", &["provable-events"]),
+    ("provable-supervise", &[]),
+    ("provable-trust", &[]),
+    ("provable-steps", &["provable-records", "provable-supervise"]),
+    // Deciding runs nothing: records, and nothing that starts a process, opens a
+    // connection or holds a credential.
+    ("provable-judgement", &["provable-records"]),
+    // A computation has only what it declares: no `provable-trust`.
+    (
+        "provable-computation",
+        &[
+            "provable-records",
+            "provable-events",
+            "provable-steps",
+            "provable-supervise",
+            "provable-judgement",
+        ],
+    ),
+    (
+        "provable-observation",
+        &[
+            "provable-records",
+            "provable-events",
+            "provable-steps",
+            "provable-supervise",
+            "provable-judgement",
+            "provable-trust",
+        ],
+    ),
+    (
+        "provable-effect",
+        &[
+            "provable-records",
+            "provable-events",
+            "provable-steps",
+            "provable-supervise",
+            "provable-judgement",
+            "provable-trust",
+        ],
+    ),
+    (
+        "provable-cli",
+        &[
+            "provable-records",
+            "provable-events",
+            "provable-steps",
+            "provable-supervise",
+            "provable-judgement",
+            "provable-trust",
+            "provable-computation",
+            "provable-observation",
+            "provable-effect",
+        ],
+    ),
+];
+
+/// A manifest's package name and the crates of provable under `[dependencies]`: what it is
+/// built from, not what its tests use.
+fn package_and_dependencies(manifest: &str) -> (String, Vec<String>) {
+    let (mut section, mut package, mut dependencies) = (String::new(), String::new(), vec![]);
+    for line in manifest.lines().map(str::trim) {
+        if let Some(header) = line.strip_prefix('[') {
+            section = header.trim_end_matches(']').to_string();
+        } else if section == "package" && line.starts_with("name") {
+            package = line.split('"').nth(1).unwrap_or_default().to_string();
+        } else if section == "dependencies" && line.starts_with("provable-") {
+            let name = line.split(|c: char| c == '.' || c == '=' || c.is_whitespace()).next();
+            dependencies.push(name.unwrap_or_default().to_string());
+        }
+    }
+    (package, dependencies)
+}
+
+/// Each crate's manifest, as it was when this test was built: a test under `provable check`
+/// reads no source tree, so what it judges is compiled in.
+const MANIFESTS: &[(&str, &str)] = &[
+    ("crates/provable_cli", include_str!("../../provable_cli/Cargo.toml")),
+    (
+        "crates/provable_event_tools",
+        include_str!("../../provable_event_tools/Cargo.toml"),
+    ),
+    (
+        "crates/provable_events",
+        include_str!("../../provable_events/Cargo.toml"),
+    ),
+    ("crates/provable_judgement", include_str!("../Cargo.toml")),
+    (
+        "crates/provable_records",
+        include_str!("../../provable_records/Cargo.toml"),
+    ),
+    ("crates/provable_steps", include_str!("../../provable_steps/Cargo.toml")),
+    (
+        "crates/provable_supervise",
+        include_str!("../../provable_supervise/Cargo.toml"),
+    ),
+    ("crates/provable_trust", include_str!("../../provable_trust/Cargo.toml")),
+];
+
+#[test]
+fn each_crate_depends_only_on_what_the_design_lets_its_kind() {
+    // Every member of the workspace is judged: one added and not listed above fails here.
+    let workspace = include_str!("../../../Cargo.toml");
+    let members: Vec<&str> = workspace
+        .lines()
+        .map(str::trim)
+        .filter_map(|line| line.strip_prefix("\"crates/")?.strip_suffix("\","))
+        .collect();
+    assert!(members.len() >= 8, "{members:?}");
+    for member in &members {
+        assert!(
+            MANIFESTS
+                .iter()
+                .any(|(folder, _)| folder.strip_prefix("crates/") == Some(member)),
+            "crates/{member} is a member of the workspace this test does not read"
+        );
+    }
+
+    for (_, text) in MANIFESTS {
+        let (package, dependencies) = package_and_dependencies(text);
+        let allowed = MAY_DEPEND_ON
+            .iter()
+            .find(|(name, _)| *name == package)
+            .unwrap_or_else(|| panic!("{package} is not a crate docs/design.md, Crates, names"))
+            .1;
+        for dependency in &dependencies {
+            assert!(
+                allowed.contains(&dependency.as_str()),
+                "{package} depends on {dependency}, which docs/design.md, Crates, does not let it"
+            );
+        }
+    }
+
+    // The table's own reading of a manifest, on one that has what it must not count.
+    let (package, dependencies) = package_and_dependencies(
+        "[package]\nname = \"provable-x\"\n[dependencies]\nprovable-records.workspace = true\nserde = \"1\"\n\
+         provable-trust = { path = \"../t\" }\n[dev-dependencies]\nprovable-supervise.workspace = true\n",
+    );
+    assert_eq!(package, "provable-x");
+    assert_eq!(dependencies, ["provable-records", "provable-trust"]);
+}
+
+/// Deciding runs nothing: no source of this crate names the standard library's ways to
+/// start a process or open a connection. Its tests are not its source.
+#[test]
+fn nothing_here_starts_a_process_or_opens_a_connection() {
+    let sources = [
+        ("lib.rs", include_str!("lib.rs")),
+        ("admission.rs", include_str!("admission.rs")),
+        ("explain.rs", include_str!("explain.rs")),
+        ("manifest.rs", include_str!("manifest.rs")),
+    ];
+    // Every module the crate declares is read: one added and not listed above fails here.
+    let declared = sources[0].1.lines().filter(|line| line.starts_with("mod ")).count();
+    assert_eq!(
+        declared,
+        sources.len(),
+        "lib.rs declares {declared} modules, with its tests"
+    );
+    for (name, text) in sources {
+        for forbidden in [
+            "std::process",
+            "process::Command",
+            "std::net",
+            "TcpStream",
+            "UdpSocket",
+            "UnixStream",
+        ] {
+            assert!(!text.contains(forbidden), "{name} names {forbidden}");
+        }
+    }
+}

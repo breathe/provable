@@ -18,9 +18,11 @@
 //! its item or the runner, and, for the inputs, what it consumes and its item, the files that
 //! changed, from the manifests alone.
 
+mod admission;
 mod explain;
 mod manifest;
 
+pub use admission::{Admission, Requirement, SharedFrom, WaitedFor, admits};
 pub use explain::{ConsumedChange, FILE_LIMIT, FileChanges, ItemChange, Reuse, compare, explain};
 pub use manifest::{Entry, Manifest, read_manifest, record_manifest};
 

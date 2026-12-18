@@ -15,11 +15,12 @@ use crate::check::run_id;
 use crate::check::{consumed_from_passes, member_spec, members_from_passes, named, order};
 use crate::nix::{CacheOverride, Nix, Offered, at_commit};
 use crate::shared::{Place, Shared, Sharing, Signer, share, short};
-use provable_judgement::{Manifest, Reuse, explain, find_pass, pass_name};
-use provable_records::{DirectoryStore, Name, Schema};
+use provable_judgement::{
+    Admission, Manifest, Requirement, Reuse, SharedFrom, WaitedFor, admits, explain, find_pass, pass_name,
+};
+use provable_records::{DirectoryStore, Name};
 use provable_steps::timestamp;
 use provable_trust::algorithms::{Surface, migration};
-use serde::Serialize;
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -49,84 +50,8 @@ pub struct GateOptions {
     pub hints: Vec<String>,
 }
 
-/// One thing a target requires, and whether the commit meets it.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
-pub struct Requirement {
-    /// `check`, `build`, `channel` (an offer of the target's channel), or `lock`: that the
-    /// commit's lock for a system contradicts none already written.
-    pub kind: &'static str,
-    pub system: String,
-    pub name: String,
-    pub met: bool,
-    /// What it stands on: a pass, or the binary cache holding the outputs, signed.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub evidence: Option<String>,
-    /// Why it is not met.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub why: Option<String>,
-    /// For a check met by a pass: the key the pass is under, so the record names the pass
-    /// and whoever reads it later can read the pass too (see `evidence`).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub pass: Option<String>,
-    /// And the pinned key that signed that pass, when it was taken from another machine.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub signed_by: Option<String>,
-    /// Whether the check is a host check, whose pass says nothing of how it was confined.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub host: bool,
-}
-
-/// The gate's answer for one target and commit.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct Admission {
-    pub target: String,
-    pub commit: String,
-    /// The flake reference evaluated.
-    pub evaluated: String,
-    pub run: String,
-    pub at: String,
-    pub admitted: bool,
-    pub requirements: Vec<Requirement>,
-    /// Whether the target takes only passes made under provable's own confinement.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub require_confined: bool,
-    /// The keys the target pins for its channel, when it has one: what a move of the channel
-    /// to this commit must be signed by.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub channel_keys: Option<Vec<String>>,
-    /// Where the passes other machines shared were looked for, and the keys one had to be
-    /// signed by, when the target pins any: with these, whoever reads the admission later
-    /// can read such a pass itself and check its signature (see `evidence`).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub shared: Option<SharedFrom>,
-    /// What this gate waited for from machines of other systems before it answered: how
-    /// long the answer took is part of the answer, and was only printed.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub waited: Vec<WaitedFor>,
-}
-
-/// One wait, as an admission records it: see [`Waited`].
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, serde::Deserialize)]
-pub struct WaitedFor {
-    pub system: String,
-    /// `passes` or `builds`.
-    pub what: String,
-    pub seconds: u64,
-    /// The commit of the wanted ref that asked, or why nothing was asked.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub asked: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub not_asked: Option<String>,
-    /// When a machine of that system said it took the request, if one did.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub taken: Option<String>,
-    /// Whether what was waited for was there when the wait ended.
-    pub met: bool,
-    /// What the machine asked said was unmet there, when the wait ended on that.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub said: Option<String>,
-}
-
+/// A wait as an admission records it (the record and the decision are
+/// `provable_judgement`'s; finding what a requirement stands on is this module's).
 impl From<&Waited> for WaitedFor {
     fn from(waited: &Waited) -> WaitedFor {
         WaitedFor {
@@ -140,31 +65,6 @@ impl From<&Waited> for WaitedFor {
             said: waited.said.clone(),
         }
     }
-}
-
-/// Where shared passes are, and whose are taken, as an admission records it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, serde::Deserialize)]
-pub struct SharedFrom {
-    /// The binary cache they are kept beside the builds of, by its URL.
-    pub url: String,
-    /// The target's `passKeys`.
-    pub keys: Vec<String>,
-    /// The authority the cache was read as, by name, when it asks for one: a machine that
-    /// reads the passes later has it by its own routes.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub read_authority: Option<String>,
-}
-
-/// The gate's decision: a commit is admitted when every requirement is met. It reads
-/// nothing, so anyone holding an admission record can make it again from the record's own
-/// requirements. `proofs/admission.lean` states the same decision (`admits`) and proves
-/// what follows from it; a change here is a change there.
-pub fn admits(requirements: &[Requirement]) -> bool {
-    requirements.iter().all(|requirement| requirement.met)
-}
-
-impl Schema for Admission {
-    const SCHEMA: &'static str = "provable.admission.v7";
 }
 
 #[derive(Debug)]

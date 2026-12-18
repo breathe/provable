@@ -11,7 +11,7 @@ does not contradict one already written. The evidence answers each: whether a pa
 recorded under the key, whether the binary cache holds the path signed by a pinned key,
 whether another lock is there for the same commit. The gate's code finds the evidence
 (it evaluates the flake and reads records and the cache) and then judges; this file is
-about the judging, which in the code is `gate::admits` over the requirements an
+about the judging, which in the code is `provable_judgement::admits` over the requirements an
 admission record lists.
 
 What is not here: that the code finds the evidence truly (that the key it computes is the
