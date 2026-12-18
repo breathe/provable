@@ -24,6 +24,13 @@ outside what they declare:
 | **Observation** (a verify, a read of a channel, a check on a schedule) | It reads a named **resource** and changes nothing | A **measurement**: of what, when, the value | Time passes, or an effect touches its resource |
 | **Effect** (a channel's move, a commit of a lock, a switch of a machine) | It changes one resource | An **act**: what it did, from, to, when, by whom, on which judgement | It is never reused |
 
+What a person declares is a **check** or a **build**, not a kind. A check is a step a
+target can require: something that can fail a change. A build is a step whose outputs
+others use. The kind follows from what each declares. A check that declares nothing of the
+world is a computation, as a build is. One that declares a network, or runs on a schedule,
+is an observation. One on a device is a transaction (below). So a person says what a check
+runs and what it touches, and provable works out what its evidence is worth.
+
 A **resource** is a named thing in the world that has state: a machine, a service, a
 channel, a repository's branch, a cache. An effect is one action applied to one resource:
 switching five machines is five effects, each with its own holder, outcome and act.

@@ -513,6 +513,7 @@ fn nothing_here_starts_a_process_or_opens_a_connection() {
         ("admission.rs", include_str!("admission.rs")),
         ("explain.rs", include_str!("explain.rs")),
         ("manifest.rs", include_str!("manifest.rs")),
+        ("standing.rs", include_str!("standing.rs")),
     ];
     // Every module the crate declares is read: one added and not listed above fails here.
     let declared = sources[0].1.lines().filter(|line| line.starts_with("mod ")).count();
@@ -533,4 +534,157 @@ fn nothing_here_starts_a_process_or_opens_a_connection() {
             assert!(!text.contains(forbidden), "{name} names {forbidden}");
         }
     }
+}
+
+/// The newest run under a key decides, whatever came before it: over every sequence of up
+/// to six runs, the pass is refused exactly when the last run failed, and the counts are
+/// the sequence's own.
+#[test]
+fn the_newest_run_under_a_key_decides_over_every_short_history() {
+    for length in 0..=6u32 {
+        for history in 0..(1u32 << length) {
+            let agreed: Vec<bool> = (0..length).map(|at| history & (1 << at) != 0).collect();
+            let runs = agreed
+                .iter()
+                .enumerate()
+                .map(|(at, agreed)| (format!("run{at}"), *agreed));
+            let seen = since(runs);
+            assert_eq!(seen.runs, agreed.len());
+            assert_eq!(seen.failed, agreed.iter().filter(|agreed| !**agreed).count());
+            let last_failed = agreed.last().is_some_and(|agreed| !agreed);
+            assert_eq!(seen.newest_failed.is_some(), last_failed, "{agreed:?}");
+            if last_failed {
+                assert_eq!(seen.newest_failed, Some(format!("run{}", agreed.len() - 1)));
+            }
+        }
+    }
+}
+
+/// What a found pass comes to, case by case: the same pass is refused when what another
+/// machine saw of it cannot be read, when its newest run failed, and when the target takes
+/// only confined passes and it was not; it is met otherwise, and says a failure it has
+/// since passed as a debt.
+#[test]
+fn a_found_pass_is_met_unless_what_was_seen_since_or_how_it_was_made_says_otherwise() {
+    let found_pass = pass(
+        inputs("unit", &["/nix/store/aaa-tool/bin/t"], "/nix/store/bbb-src"),
+        STORE,
+        "t",
+    );
+    let key = found_pass.key.clone();
+    let unmet = || Requirement {
+        kind: "check",
+        system: "s".into(),
+        name: "unit".into(),
+        ..Default::default()
+    };
+    let none = Since::default();
+    let here: std::collections::BTreeSet<String> = ["r1".to_string(), "r2".to_string()].into();
+    fn of<'a>(
+        key: &'a Key,
+        pass: &'a Pass,
+        since: &'a Since,
+        here: &'a std::collections::BTreeSet<String>,
+    ) -> Found<'a> {
+        Found {
+            check: "unit",
+            key,
+            pass,
+            since,
+            here,
+            unseen: None,
+            signed_by: None,
+            shared_in: None,
+            host: false,
+            require_confined: false,
+        }
+    }
+    let found = |seen| of(&key, &found_pass, seen, &here);
+    // Met, standing on the pass by its name and run.
+    let met = judge_pass(unmet(), &found(&none));
+    assert!(met.met && met.why.is_none());
+    assert_eq!(met.pass, Some(key.to_string()));
+    assert_eq!(met.evidence, Some(format!("{} (run r)", pass_name(&key))));
+
+    // Its newest run failed: refused, naming the run, here or on another machine.
+    let failed_here = since([("r1".to_string(), true), ("r2".to_string(), false)].into_iter());
+    let refused = judge_pass(unmet(), &found(&failed_here));
+    assert!(!refused.met && refused.pass.is_none());
+    let why = refused.why.unwrap();
+    assert!(why.starts_with("its newest run under this key failed (run r2), after it passed in run r: 1 of 2 runs"));
+    let failed_elsewhere = since([("r9".to_string(), false)].into_iter());
+    let refused = judge_pass(
+        unmet(),
+        &Found {
+            shared_in: Some("file:///cache"),
+            ..found(&failed_elsewhere)
+        },
+    );
+    assert!(
+        refused
+            .why
+            .unwrap()
+            .contains("(run r9, on another machine, which shared it in file:///cache)")
+    );
+
+    // It failed and has passed since: met, and the debt is said.
+    let debt = since(
+        [
+            ("r1".to_string(), false),
+            ("r2".to_string(), true),
+            ("r9".to_string(), true),
+        ]
+        .into_iter(),
+    );
+    let met = judge_pass(unmet(), &found(&debt));
+    assert!(met.met);
+    assert!(
+        met.evidence
+            .unwrap()
+            .ends_with("; of 3 runs under this key since (1 seen on another machine), 1 failed and the newest passed")
+    );
+
+    // What another machine saw cannot be read: refused before anything else is weighed.
+    let refused = judge_pass(
+        unmet(),
+        &Found {
+            unseen: Some("no such object"),
+            ..found(&none)
+        },
+    );
+    assert!(!refused.met);
+    assert!(refused.why.unwrap().ends_with("cannot be read: no such object"));
+
+    // A target that takes only confined passes refuses this one, which says nothing of how
+    // it was confined, and takes a host check's, of which that is not asked.
+    let confined = |host| {
+        judge_pass(
+            unmet(),
+            &Found {
+                require_confined: true,
+                host,
+                ..found(&none)
+            },
+        )
+    };
+    assert!(!confined(false).met);
+    assert!(confined(false).why.unwrap().contains("nothing confined the check"));
+    assert!(confined(true).met && confined(true).host);
+
+    // Taken from another machine: the evidence says where, and by which key.
+    let taken = judge_pass(
+        unmet(),
+        &Found {
+            signed_by: Some("ABCDEFGHIJKLMNOP".into()),
+            shared_in: Some("file:///cache"),
+            ..found(&none)
+        },
+    );
+    assert_eq!(taken.signed_by.as_deref(), Some("ABCDEFGHIJKLMNOP"));
+    assert!(
+        taken
+            .evidence
+            .unwrap()
+            .ends_with("made on another machine: shared in file:///cache, signed by mldsa65 ABCDEFGHIJKL…")
+    );
 }

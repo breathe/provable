@@ -281,15 +281,17 @@ pub fn observations(store: &dyn Store, key: &str) -> Vec<(Name, Recheck)> {
 /// What runs of a pass again come to, given in the order they began.
 pub fn summed(rechecks: impl Iterator<Item = Recheck>) -> Observed {
     let mut seen = Observed::default();
+    let mut runs = vec![];
     for recheck in rechecks {
-        seen.runs += 1;
-        seen.failed += usize::from(!recheck.agreed);
-        seen.newest_failed = (!recheck.agreed).then_some(recheck.run);
+        runs.push((recheck.run, recheck.agreed));
         if let Some(observed) = recheck.observed {
             seen.watched += 1;
             seen.newest_watched = Some(observed);
         }
     }
+    // What the runs come to, and that the newest decides, is the judgement crate's.
+    let since = provable_judgement::since(runs.into_iter());
+    (seen.runs, seen.failed, seen.newest_failed) = (since.runs, since.failed, since.newest_failed);
     seen
 }
 

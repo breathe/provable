@@ -165,11 +165,7 @@ impl Place {
     }
 }
 
-/// The start of a public key, to say which one.
-pub fn short(public: &str) -> String {
-    let start: String = public.chars().take(12).collect();
-    format!("{start}…")
-}
+pub use provable_judgement::short;
 
 /// A gate's records: its own folder, then what is shared (see the module).
 pub struct Shared<'a> {

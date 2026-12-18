@@ -14,9 +14,10 @@ use crate::channel::{Channel, Offer, Publication, Published, Source, publish, so
 use crate::check::run_id;
 use crate::check::{consumed_from_passes, member_spec, members_from_passes, named, order};
 use crate::nix::{CacheOverride, Nix, Offered, at_commit};
-use crate::shared::{Place, Shared, Sharing, Signer, share, short};
+use crate::shared::{Place, Shared, Sharing, Signer, share};
 use provable_judgement::{
-    Admission, Manifest, Requirement, Reuse, SharedFrom, WaitedFor, admits, explain, find_pass, pass_name,
+    Admission, Found, Manifest, Requirement, Reuse, SharedFrom, WaitedFor, admits, explain, find_pass, judge_pass,
+    pass_name, since,
 };
 use provable_records::{DirectoryStore, Name};
 use provable_steps::timestamp;
@@ -430,90 +431,29 @@ pub fn gate(nix: &dyn Nix, options: &GateOptions) -> Result<GateReport, String> 
                             Err(why) => unseen = Some(why),
                         }
                     }
-                    let elsewhere = runs.len() - here.len();
-                    let seen = crate::check::summed(runs.into_values());
+                    let seen = since(runs.into_values().map(|recheck| (recheck.run, recheck.agreed)));
                     match found {
-                        // What another machine saw of a pass taken from it is there and
-                        // cannot be read: not passed over, since it may say the pass failed.
-                        Ok(Some(_)) if unseen.is_some() => {
-                            requirement.why = Some(format!(
-                                "its pass was made on another machine, and what was seen of it since cannot be read: {}",
-                                unseen.unwrap_or_default()
-                            ));
-                        }
-                        // The newest run under the key decides. A pass whose latest run
-                        // failed is no evidence that the check passes: a fresh run would
-                        // say the same, so refusing costs one run of that check and no more.
-                        Ok(Some(pass)) if seen.newest_failed.is_some() => {
-                            let failed = seen.newest_failed.clone().unwrap_or_default();
-                            let whose = match here.contains(&failed) {
-                                true => String::new(),
-                                false => format!(
-                                    ", on another machine, which shared it in {}",
-                                    place.map(|place| place.url.as_str()).unwrap_or_default()
-                                ),
-                            };
-                            requirement.why = Some(format!(
-                                "its newest run under this key failed (run {failed}{whose}), after it passed in run {}: {} of {} \
-                                 runs since its pass failed; run provable check {} again, and fix what makes it differ",
-                                pass.run, seen.failed, seen.runs, spec.name
-                            ));
-                        }
-                        // A target may take only passes made under provable's own
-                        // confinement: a pass says how its run was confined, and one made
-                        // inside another sandbox, or where nothing confines, is true of its
-                        // key and was held to less.
-                        Ok(Some(pass))
-                            if target.require_confined
-                                && !spec.host
-                                && pass.confined.as_deref() != Some("provable") =>
-                        {
-                            requirement.why = Some(format!(
-                                "its pass (run {}) was made where {}, and this target takes only passes made under \
-                                 provable's own confinement (requireConfined); run provable check {} where provable \
-                                 confines it",
-                                pass.run,
-                                match pass.confined.as_deref() {
-                                    Some("inherited") =>
-                                        "a sandbox around provable confined the check, not provable's own",
-                                    _ => "nothing confined the check",
-                                },
-                                spec.name
-                            ));
-                        }
+                        // What the pass and the runs since come to is the judgement crate's
+                        // to say; finding them was this function's.
                         Ok(Some(pass)) => {
-                            requirement.met = true;
-                            requirement.pass = Some(key.to_string());
-                            requirement.signed_by = records.taken(&pass_name(&key));
-                            requirement.host = spec.host;
-                            if item.is_none() {
+                            requirement = judge_pass(
+                                requirement,
+                                &Found {
+                                    check: &spec.name,
+                                    key: &key,
+                                    pass: &pass,
+                                    since: &seen,
+                                    here: &here,
+                                    unseen: unseen.as_deref(),
+                                    signed_by: records.taken(&pass_name(&key)),
+                                    shared_in: place.map(|place| place.url.as_str()),
+                                    host: spec.host,
+                                    require_confined: target.require_confined,
+                                },
+                            );
+                            if requirement.met && item.is_none() {
                                 let named = (pass_name(&key).to_string(), pass.outputs.clone());
                                 passed.insert((system.clone(), spec.name.clone()), named);
-                            }
-                            requirement.evidence = Some(match (records.taken(&pass_name(&key)), place) {
-                                (Some(signer), Some(place)) => format!(
-                                    "{} (run {}), made on another machine: shared in {}, signed by mldsa65 {}",
-                                    pass_name(&key),
-                                    pass.run,
-                                    place.url,
-                                    short(&signer)
-                                ),
-                                _ => format!("{} (run {})", pass_name(&key), pass.run),
-                            });
-                            // A debt, said and not a refusal: it has failed under this key,
-                            // and passed since.
-                            if seen.failed > 0
-                                && let Some(evidence) = &mut requirement.evidence
-                            {
-                                evidence.push_str(&format!(
-                                    "; of {} runs under this key since{}, {} failed and the newest passed",
-                                    seen.runs,
-                                    match elsewhere {
-                                        0 => String::new(),
-                                        elsewhere => format!(" ({elsewhere} seen on another machine)"),
-                                    },
-                                    seen.failed
-                                ));
                             }
                         }
                         Ok(None) => {
