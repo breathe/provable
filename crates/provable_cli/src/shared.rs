@@ -19,11 +19,11 @@
 //! from its own.
 
 use crate::objects::Objects;
+use provable_judgement::Pass;
 use provable_records::{Created, Error, Name, Schema, Store};
 use provable_trust::Acquired;
 use provable_trust::algorithms::COSIGN;
 use provable_trust::hardware::{Helper, base64};
-use provable_verdict::Pass;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 use std::cell::RefCell;

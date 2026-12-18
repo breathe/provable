@@ -15,10 +15,10 @@ use crate::check::run_id;
 use crate::check::{consumed_from_passes, member_spec, members_from_passes, named, order};
 use crate::nix::{CacheOverride, Nix, Offered, at_commit};
 use crate::shared::{Place, Shared, Sharing, Signer, share, short};
+use provable_judgement::{Manifest, Reuse, explain, find_pass, pass_name};
 use provable_records::{DirectoryStore, Name, Schema};
 use provable_steps::timestamp;
 use provable_trust::algorithms::{Surface, migration};
-use provable_verdict::{Manifest, Reuse, explain, find_pass, pass_name};
 use serde::Serialize;
 use std::collections::BTreeMap;
 use std::fs;
@@ -445,7 +445,7 @@ pub fn gate(nix: &dyn Nix, options: &GateOptions) -> Result<GateReport, String> 
     let records = Shared::new(&store, place);
     // The pass of each required check that is no family, with its outputs: what the
     // channel may offer.
-    type Passed = BTreeMap<(String, String), (String, Option<provable_verdict::Outputs>)>;
+    type Passed = BTreeMap<(String, String), (String, Option<provable_judgement::Outputs>)>;
     // Judged again while a wait for another system's passes lasts: what is shared is read
     // anew each time.
     let judge_checks = || -> Result<(Vec<Requirement>, Passed), String> {

@@ -20,8 +20,8 @@
 use crate::channel;
 use crate::check::{observations, summed};
 use crate::gate::Admission;
+use provable_judgement::Pass;
 use provable_records::{DirectoryStore, Name, Schema, Store};
-use provable_verdict::Pass;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 

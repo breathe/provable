@@ -1,5 +1,5 @@
 [package]
-name = "provable-verdict"
+name = "provable-judgement"
 description = "Check keys, stored passes and why a key missed"
 version.workspace = true
 edition.workspace = true

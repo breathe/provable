@@ -445,7 +445,7 @@ impl Nix for FakeNix {
     fn nar_hash(&self, path: &str) -> Result<String, String> {
         // Stands for the content: the manifest's digest.
         use sha2::Digest as _;
-        let manifest = provable_verdict::Manifest::of(Path::new(path)).map_err(|e| e.to_string())?;
+        let manifest = provable_judgement::Manifest::of(Path::new(path)).map_err(|e| e.to_string())?;
         let digest: String = sha2::Sha256::digest(serde_json::to_vec(&manifest).unwrap())
             .iter()
             .map(|b| format!("{b:02x}"))
@@ -469,7 +469,7 @@ impl Nix for FakeNix {
     fn add_to_store(&self, name: &str, folder: &Path) -> Result<String, String> {
         // As Nix does: the path is named by the content, so the same bytes give the same one.
         use sha2::Digest as _;
-        let manifest = provable_verdict::Manifest::of(folder).map_err(|e| e.to_string())?;
+        let manifest = provable_judgement::Manifest::of(folder).map_err(|e| e.to_string())?;
         let digest: String = sha2::Sha256::digest(serde_json::to_vec(&manifest).unwrap())
             .iter()
             .take(8)
@@ -715,7 +715,8 @@ fn a_pass_is_reused_a_failure_runs_again_and_a_changed_input_is_named() {
         Path::new(stored_pass["provable"].as_str().unwrap()).is_file(),
         "{stored_pass}"
     );
-    let manifest = provable_verdict::read_manifest(&records, stored_pass["inputs_manifest"].as_str().unwrap()).unwrap();
+    let manifest =
+        provable_judgement::read_manifest(&records, stored_pass["inputs_manifest"].as_str().unwrap()).unwrap();
     assert_eq!(manifest.entries.keys().collect::<Vec<_>>(), [".", "a.txt"]);
 
     // Again: the pass is reused without running or realising; the failure runs again.
@@ -17658,7 +17659,7 @@ fn a_step_says_which_marked_data_was_in_what_its_command_left() {
     assert_eq!(made.scanned, ["log", "events", "outputs"]);
     let places: Vec<(&str, usize)> = made.seen.iter().map(|seen| (seen.within.as_str(), seen.line)).collect();
     assert_eq!(places, [("outputs/config.txt", 2)], "{made:?}");
-    let passes: Vec<provable_verdict::Pass> = fs::read_dir(state.path().join("verdicts"))
+    let passes: Vec<provable_judgement::Pass> = fs::read_dir(state.path().join("verdicts"))
         .unwrap()
         .map(|entry| provable_records::decode(&fs::read(entry.unwrap().path()).unwrap()).unwrap())
         .collect();
@@ -21620,7 +21621,7 @@ fn keys_say_how_often_a_pass_run_again_ended_otherwise() {
 #[test]
 fn a_key_moved_by_files_the_last_pass_never_read_predicts_the_same_end() {
     use crate::reads::{Predicted, Seen, keep, kept, of_step, predicted, tally};
-    use provable_verdict::{FileChanges, Reuse};
+    use provable_judgement::{FileChanges, Reuse};
     let store = tempfile::tempdir().unwrap();
     let state = tempfile::tempdir().unwrap();
 

@@ -127,7 +127,7 @@ and what holds it where it stops.
 | `provable-supervise` | Children as process groups (cgroup v2 on Linux, kqueue on macOS); a whole tree stopped and proven gone; every process journalled into its step. | Process groups: timeout, interrupt, strays; macOS follows processes out of the group (best effort) |
 | `provable-trust` | Authority catalogue, `acquire`, routes, audit. | A first slice: an authority had by name through a machine's route (a key file only its owner reads), delivered to one child, with every child started without ambient credentials. Used for the binary cache. A first report of what a machine can act as (`provable authority audit`). Minted credentials, the broker and the audit's events are planned. |
 | `provable-broker` | The credential broker daemon (separate small binary, own system user). | Planned |
-| `provable-verdict` | Keys, the verdict store, targets, the gate, explain. | Keys, passes, explain; targets and the gate are in `provable-cli` (`provable gate`) |
+| `provable-judgement` | What decides from records: keys and the store of passes, whether a pass may be reused, targets, the gate, explain. | Keys, passes, explain; targets and the gate are in `provable-cli` (`provable gate`) |
 | `provable-build` | Catalogue entries built at a commit, pushed to a binary cache and read back; build records; locks. | First slice, in `provable-cli` (`provable build`): entries, revision check, local cache, read-back, lock |
 | `provable-promote` | `land`, `check`, `deploy`, `qualify`, `publish`; switching through a plugin. | Planned. A first, machine-local slice of `deploy` and `qualify` exists: `provable deploy want/run/qualify/status/wait` (see A target's channel, Deployed and Qualified) |
 | `provable-cli` | The one `provable` binary. | `check`, `run`, `shell-env`, `shell`, `shell-hook`, `build`, `gate`, `sample` |
@@ -1919,7 +1919,7 @@ provable.checks.${system}.model = {
 
 - An asset that changes at its source fails the fetch on its hash; it never passes against
   content the commit did not name.
-- A new version is a commit that changes the hash, so the gate's verdict on a commit covers
+- A new version is a commit that changes the hash, so the gate's judgement of a commit covers
   its assets. A command could refresh the pins as `nix flake update` refreshes
   `flake.lock`: read the asset, write its hash, leave the commit to the person.
 - An asset declared as a package (`packages.<system>.dataset`, or a derivation that cleans
@@ -2343,7 +2343,7 @@ uncommitted work is the same build once exactly that content is committed, found
 cache and not rebuilt.
 
 The commit matters only at a gate. To admit commit C, the gate evaluates the flake at C
-(`git+file:…?rev=C`) and looks up what that evaluation names: verdicts by their keys,
+(`git+file:…?rev=C`) and looks up what that evaluation names: passes by their keys,
 builds by their output paths. Whatever was made earlier from identical content counts,
 from an uncommitted tree or not. Anything missing refuses, named; the gate builds and runs
 nothing. The lock comes from that same evaluation.
@@ -2376,10 +2376,10 @@ provable at lock time ──►  a stamp per deployment: commit, lock, link to i
                            lock record: commit → stamps → store paths
 ```
 
-### The cache is the verdict store
+### The cache holds a build's evidence
 
-A build needs no verdict of provable's own: an output path is its key, and the binary cache
-is where its verdict lives. When the cache holds every output path an evaluation names,
+A build needs no pass of provable's own: an output path is its key, and the binary cache
+is where its evidence lives. When the cache holds every output path an evaluation names,
 the build is done in one evaluation and one batched query, with nothing built.
 
 The cache itself answers, each time. Nix keeps a memory on each machine of which paths a
@@ -3121,7 +3121,7 @@ Crane's tests leave out the real-Nix tests: a build has no Nix daemon.
   fingerprints differ and it rebuilds anyway.
 - *(b) The whole check as a derivation* (`cargoNextest`): pure where Nix's sandbox is
   strict (Linux; this macOS machine runs `sandbox = relaxed`), with no network. The pass is
-  then the output path, so Nix's store and binary cache are the verdict store, and the key
+  then the output path, so Nix's store and binary cache hold its evidence, and the key
   is in effect the derivation. Explain would compare derivations, not input trees. There
   is no kept target folder, so every change rebuilds all workspace crates (12.2 s here
   against under 1 s), and tests that need the Nix daemon, the network or a writable home
@@ -3140,7 +3140,7 @@ anything for it now:
   explain names derivations, it names `cargoArtifacts` too.
 - Keep the key provable's own, so that (b) can arrive as a check whose runner is
   `nix build` of a derivation, with the derivation path as a key field and the output
-  path as evidence, rather than as a second kind of verdict.
+  path as evidence, rather than as a second kind of pass.
 - Revisit when building dependencies dominates a cold check. For provable it is a few
   seconds, while for a larger workspace shared prebuilt dependencies could be worth crane's
   cost.
@@ -3154,7 +3154,7 @@ it is itself recorded.
 
 | Class | Examples | Rule |
 |---|---|---|
-| Evidence | step records, verdicts | Kept. A verdict that a lock or a pin depends on is never removed. Optional pruning by age. |
+| Evidence | step records, passes | Kept. A pass that a lock or a pin depends on is never removed. Optional pruning by age. |
 | Logs | `logs/*.log` | Kept for N days or within a size budget. |
 | A take's checkout and the channel it read | `<state>/take/<input>.checkout`, `<state>/take/<input>.git` | `provable take`'s: one checkout for each input, made for a take and removed when it ends, however it ends; the next take removes one that a killed take left. The repository holds the input's channel commits only, which are small. The checkout's checks use build folders of their own in the cache, which the cache's budget bounds as it does any checkout's. |
 | An observer's events | `runs/<run>/observed.jsonl` | The run's, for the run: each step records its part, and the file is removed when the run ends if it is over 1 MiB. |
@@ -3317,8 +3317,8 @@ model slower. Each has a rule.
   then avoided: `output.store` shows what a step fetched or copied each time. Not built:
   the paths a check fetches again after every garbage collection, held by a root the check
   owns, with a bound and a row under Resources and cleanup.
-- **A verdict waits only for what its gate needs.**
-  - *The fast path* gives the verdict: predicted reuse plus the checks the change
+- **A judgement waits only for what its gate needs.**
+  - *The fast path* gives the judgement: predicted reuse plus the checks the change
     affects. Each result is said as it ends (built: events, `sample`). Of the checks that
     may run next, the one that failed in its newest run goes first, then the one with the
     longest chain of recorded work after it (what waits on it starts sooner), then the
@@ -3328,7 +3328,7 @@ model slower. Each has a rule.
     `--then-recheck`), and an observed recheck (not built). The process observer is not
     on it: it watches the step's own command and costs the fast path its share, which is
     recorded.
-  - Evidence keeps arriving after a verdict. A contradiction is taken by the next run and
+  - Evidence keeps arriving after a judgement. A contradiction is taken by the next run and
     the next gate (built, for rechecks). A gate already admits on passes alone, so this
     weakens nothing that is guaranteed today. What it does not do yet is reach back: a
     commit already admitted, and possibly taken and deployed, is not marked when a pass it

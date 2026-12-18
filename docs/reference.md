@@ -42,7 +42,7 @@ recorded run ran counts as taking none. A check that declares
 | Option | Default | Meaning |
 |---|---|---|
 | `--flake DIR` | `.` | The flake whose `provable.checks.<system>` to run. |
-| `--state DIR` | `<flake>/.provable` | Where verdicts, step records and logs are kept. |
+| `--state DIR` | `<flake>/.provable` | Where passes, step records and logs are kept. |
 | `--cache DIR` | `$XDG_CACHE_HOME/provable`, else `$HOME/.cache/provable` | Where checks that declare `cache` keep their slots, and where garbage-collection roots are kept (`roots/`, outside the budget). |
 | `--cache-budget SIZE` | the smaller of `20G` and a quarter of the free space on the cache's volume | The most the slots and the outputs checks hold in the Nix store may take together. When it is passed, the least recently used outputs of other checks are deleted first (`output.outputs.evicted`), but for those of another checkout in which a run is going on (its run lock is held), which that run reads; then the least recently used slots; bytes, or a number with `K`, `M`, `G` or `T` (powers of 1024). |
 | `--cache-slot-limit SIZE` | `8G` | The most one slot may hold; a slot over it is emptied before its next run. A size as for `--cache-budget`. |

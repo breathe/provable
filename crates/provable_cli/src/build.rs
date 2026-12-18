@@ -1,7 +1,7 @@
 //! `provable build`: the flake's declared build entries, built from content alone, pushed to
 //! its binary cache and read back, with a lock when the snapshot is exactly a commit.
 //!
-//! An entry's output paths are its key and the binary cache is where its verdict lives: an
+//! An entry's output paths are its key and the binary cache is where its evidence lives: an
 //! entry whose outputs the cache already holds, signed, is `Reused` with nothing built.
 //! Otherwise it is built, pushed with the signing key and read back once. An entry that
 //! reads the flake's revision or time (its derivation differs when the same source is given
@@ -311,7 +311,7 @@ fn one(
     }
     let outputs: Vec<String> = entry.outputs.values().cloned().collect();
 
-    // Present and signed: the cache's answer is the verdict, and nothing is built.
+    // Present and signed: the cache's answer is the evidence, and nothing is built.
     let missing = match nix.cache_missing(&cache.url, &outputs, cache.reads.as_ref()) {
         Ok(missing) => missing,
         Err(error) => {

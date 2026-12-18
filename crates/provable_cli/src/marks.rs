@@ -50,7 +50,7 @@ impl Schema for Marker {
 
 /// What a step record says of the scan (`output.marks`), and the pass made from the step
 /// with it: defined with the pass, which carries it between machines.
-pub use provable_verdict::{Scanned, Seen};
+pub use provable_judgement::{Scanned, Seen};
 
 /// The most markers one step's record lists: a file full of them says so and no more.
 pub const SEEN_LIMIT: usize = 100;

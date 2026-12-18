@@ -10,10 +10,13 @@ as the design says.
 - design.md still says what is and is not built in the body of many sections (about
   seventy remarks), and its Crates table has a status column. Each is moved here, or
   dropped, as its section is reworked.
-- The model's words are not yet the words everywhere. The text below it, the reference and
-  the code still say *verdict* for a pass (and a crate is named for it), *follow* for a
-  machine's take, *observation* for a measurement in places, and *measure* for a metric
-  (the `measure` event and the `Measure:` line of a commit among them).
+- The model's words are not yet the words everywhere. *Verdict* remains where it is a name
+  that is read back: the folder passes are kept in (`verdicts/<key>.json`, in a state
+  folder and beside the builds a machine shares), the cause `verdicts_unreadable`, and the
+  `verdicts` of a judgement of claims, with the text that describes them. The text and the
+  code still say *follow* for a machine's take, *observation* for a measurement in places,
+  and *measure* for a metric (the `measure` event and the `Measure:` line of a commit among
+  them).
 - The names a person types and declares are not yet the model's either: a machine's take
   and deploy are declared as `provable.follow.<name>`, the observation that proves a
   deployment is `provable deploy qualify`, and a step's record says `change` and `read`.
@@ -24,7 +27,7 @@ as the design says.
 | Section | What is not built |
 |---|---|
 | The model | A step's record says its kind as `build`, `test`, `change` or `read`, not as computation, observation or effect, and names no resource. An observation leaves no measurement record of its own kind, and nothing ends a measurement when an effect touches its resource. Rule 5 is held by nothing: a check that declares a network reads the world as a computation. No record is a transaction's: a take records how it ended and a deployment what it qualified, each in its own form. A deploy whose verify fails is not undone, and the design does not yet say when one should be. |
-| Crates | `provable-broker`, `provable-graph`, `provable-custody` and `provable-control` do not exist. Targets, the gate, builds and deployments are in `provable-cli`, not in `provable-verdict`, `provable-build` and `provable-promote`. |
+| Crates | `provable-broker`, `provable-graph`, `provable-custody` and `provable-control` do not exist. Targets, the gate, builds and deployments are in `provable-cli`, not in `provable-judgement`, `provable-build` and `provable-promote`. |
 | Trust: Chains, roots and domains | All of it. |
 | Trust (`provable-trust`) | Minted credentials, the broker and the audit's events. Built: an authority had by name through a machine's route, delivered to one child. |
 | A check started by the machine, not by provable | Built on macOS only. |

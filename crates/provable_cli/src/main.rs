@@ -110,7 +110,7 @@ enum ServiceRequest {
 }
 
 /// Whether only what needs attention is said: what did not pass, what is not met, and the
-/// verdict. Set once, from the command line.
+/// judgement. Set once, from the command line.
 static BRIEF: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 fn brief() -> bool {

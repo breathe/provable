@@ -24,7 +24,7 @@
 //! observed run read, replaced by the next. It is a list of paths of the check's inputs,
 //! so it is bounded by them.
 
-use provable_verdict::{Entry, Manifest, Reuse};
+use provable_judgement::{Entry, Manifest, Reuse};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io::Read as _;

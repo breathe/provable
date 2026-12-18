@@ -493,7 +493,7 @@ pub struct Updated {
 /// the same places. A file already the same is left alone. Records nothing: the next
 /// `provable check` judges the tree. This is the one command that writes into a source tree.
 pub fn update(nix: &dyn Nix, options: &RunOptions, only: &[String]) -> Result<Vec<Updated>, String> {
-    use provable_verdict::{Entry, Manifest};
+    use provable_judgement::{Entry, Manifest};
     let system = nix.system()?;
     let specs = nix.checks(&options.flake, &system)?;
     let generating = |name: &str| crate::check::named(&specs, name).is_some_and(|(spec, _)| spec.generates.is_some());

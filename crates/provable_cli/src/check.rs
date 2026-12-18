@@ -30,13 +30,13 @@ use crate::nix::{Nix, Spec};
 use crate::roots::{self, OutputsError, Released, check_root, expire, hold_outputs, mark_used, outputs_root};
 use crate::scratch;
 use crate::shell::{ShellEnv, ShellError};
-use provable_records::{DirectoryStore, Name, Schema, Store};
-use provable_steps::{ActsAs, Cause, Kind, Process, State, StepRecord, timestamp};
-use provable_supervise::{Limits, Reason, Supervision};
-use provable_verdict::{
+use provable_judgement::{
     Consumed, Item, KeyInputs, Manifest, Outputs, Pass, Remade, Reuse, Source, compare, explain, find_pass, pass_name,
     read_manifest, record_manifest, record_pass, record_remade,
 };
+use provable_records::{DirectoryStore, Name, Schema, Store};
+use provable_steps::{ActsAs, Cause, Kind, Process, State, StepRecord, timestamp};
+use provable_supervise::{Limits, Reason, Supervision};
 use serde::Serialize;
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
@@ -57,7 +57,7 @@ pub const RUNNER: u32 = 5;
 
 pub struct Options {
     pub flake: PathBuf,
-    /// Where verdicts and runs are kept; `<flake>/.provable` by default.
+    /// Where passes and runs are kept; `<flake>/.provable` by default.
     pub state: PathBuf,
     /// Only these checks; all when empty.
     pub only: Vec<String>,
@@ -104,7 +104,7 @@ pub struct Phase {
 
 /// What the Nix store gained while a step ran, phase by phase: an observation, read from
 /// the store's own numbering of what it registered, and no part of the step's key or its
-/// verdict. Nix fetched or built those paths for whoever asked while the phase ran: the
+/// pass. Nix fetched or built those paths for whoever asked while the phase ran: the
 /// step, or anything else on the machine then, which this cannot tell apart. A path the
 /// store had kept is not among them, so after a garbage collection the same step shows
 /// what that cost it.
@@ -322,7 +322,7 @@ fn observed_reads(
             manifest
                 .entries
                 .into_iter()
-                .filter(|(_, entry)| matches!(entry, provable_verdict::Entry::File { .. }))
+                .filter(|(_, entry)| matches!(entry, provable_judgement::Entry::File { .. }))
                 .map(|(path, _)| path)
                 .collect()
         });
@@ -2300,7 +2300,7 @@ fn differing_lines(committed: &Path, made: &Path) -> Option<Vec<String>> {
 /// is `committed`). Otherwise why not: it generated nothing, or something that is not a
 /// file, or files that differ, each named with its differing lines.
 fn generated(name: &str, folder: &Path, inputs: &Path, committed: &Manifest) -> Result<Vec<String>, Refused> {
-    use provable_verdict::Entry;
+    use provable_judgement::Entry;
     let made = Manifest::of(folder).map_err(|error| Refused {
         code: "generated_unreadable",
         summary: format!("{name} passed but what it generated could not be read: {error}"),
