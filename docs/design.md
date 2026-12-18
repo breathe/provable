@@ -29,20 +29,18 @@ channel, a repository's branch, a cache. An effect is one action applied to one 
 switching five machines is five effects, each with its own holder, outcome and act.
 
 The step kinds name what is done, and the record kinds what is left. Every record is one
-of four kinds (One evidence model, below). A key is a **prediction**:
-that its fields decide the outcome. What a step saw is a **measurement**, a pass among
-them: this check, under this key, passed, then, on that machine. What differs between a
-pass and a measurement of a resource is what the theory predicts of doing it again: the key
-predicts the same outcome every time, so a pass is reused until running it again says
-otherwise, and of a resource nothing is predicted, so its measurement is of that moment. A
-**judgement** is a decision read from records, which runs nothing. An **act** is what an
-effect leaves, and names the judgement that allowed it.
+of four kinds (One evidence model, below):
 
-A **transaction** is what must hold together around an effect: the effect, the observation
-that confirms it, and how it ended, which is one of kept, undone, or uncertain. An effect
-alone promises nothing of the kind: it can end half done. A take is a transaction (the
-lock's move is kept if the repository's gate admits it, and otherwise the repository stays
-where it was), and so is a deploy (the switch, then the verify).
+| Record | What it says | Example |
+|---|---|---|
+| **Prediction** | What decides an outcome, said before anything runs | A key: that its fields decide whether the check passes |
+| **Measurement** | What a step saw: of what, when, by whom | A pass; a verify's result; where a channel stood |
+| **Judgement** | A decision read from records, running nothing | An admission |
+| **Act** | What an effect did, and the judgement that allowed it | A channel's move; a machine switched |
+
+A pass is a measurement the theory predicts will repeat: the key says the same inputs give
+the same outcome, so the pass is reused until running it again says otherwise. Of a
+resource nothing is predicted, so a measurement of it is of that moment.
 
 A step is **due** when the recorded evidence does not cover the present: no pass under the
 current key, no measurement fresh enough, a resource not at what it should be. Nothing
@@ -54,9 +52,28 @@ and admits the commit, or says what is missing. An admitted commit is published 
 target's **channel**, a signed pointer that only moves forward; moving it is an effect.
 
 Whatever depends on a channel **takes** it: it observes the channel and commits the move
-of its lock, which is a change there and goes through the same model. A machine
-**deploys** an admitted commit: an effect, the switch, then an observation, the verify.
-Each is a transaction.
+of its lock, which is a change there and goes through the same model. A **deploy** brings
+a resource to an admitted commit: an effect, then the observation that verifies it. What
+the effect is belongs to the deployment and not to provable: a machine switched to a
+configuration, a plan of infrastructure applied, a service restarted. Where the effect
+depends on what the world holds now, as a plan does, the same kinds come before it: an
+observation of the resource, a computation of what would change, and a judgement that
+allows it.
+
+A take and a deploy are each a **transaction**: an effect, the observation that confirms
+it, and how it ended, which is one of kept, undone, or uncertain. An effect alone promises
+nothing of the kind, since it can end half done. A take's move of the lock is kept if the
+repository's gate admits it, and otherwise the repository stays where it was.
+
+**What the shape is for.** Feedback that is fast, and a failure that explains itself.
+Fast, because only what is due runs, and a key says what a change can reach. Explained,
+because each record carries the one thing that answers the question asked of it. A check
+ran again: its key names the field that moved and the files behind it. Something that was
+true is not now: a measurement says of what and when, and an act since then says who
+changed it. A change was admitted, or was not: the judgement lists every requirement and
+the record that met it. Something changed the world: its act names the judgement that
+allowed it. How long it takes to go from "it failed" to "I can say why", from records
+alone, is the metric the design is held to (Practice).
 
 **The rules.**
 
@@ -71,8 +88,8 @@ Each is a transaction.
 **One example.** A library X, an application Y, a machine M. Someone commits to X: two of
 its nine checks are due, and `provable check` runs those two. `provable admit main` finds
 nine passes and moves X's channel. Y takes X: it observes the channel, its lock moves, its
-own due checks run, and its channel moves. M deploys Y: it switches, and its verify reads
-M and passes. `provable show change` says where that one commit of X stands at each point,
+own due checks run, and its channel moves. M deploys Y: it switches to Y's configuration,
+and its verify reads M and passes. `provable show change` says where that one commit of X stands at each point,
 and what holds it where it stops.
 
 ## Further terms
