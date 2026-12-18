@@ -96,10 +96,12 @@ away holds back only itself. So a machine picks up a new commit after its config
 builds, not seconds after the channel moved, and machines may stand at different commits
 for a while.
 
-`provable converge` drives a change to everything that takes or deploys it and says where
-each stands: it asks whoever is to act to look, ends at once on what cannot move (a machine
-out of reach, a failed check, an approval only a person can give), and says what is left
-for a person to do.
+Converged is the state where every repository has taken the newest admitted commit of what
+it takes and every deployment runs it. `provable converge` is one turn of the loop that
+gets there: it says what stands between here and converged, gives for each thing held
+what is needed to fix it (where, which check, what the take brought, whose it is to act),
+and asks whoever is to act to look. An agent told to bring everything up to date runs it,
+commits the fixes, and runs it again.
 
 A pass is not signed where it is made: it is a file in the state folder of the machine
 that ran the check, and that machine's gate reads it as its own. It is signed when it

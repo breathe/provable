@@ -209,6 +209,14 @@ kind (A check on a device), the resources it may change and as whom. A step goes
 executor that can run it, and a target requires a step of a capability, not of a named
 machine.
 
+**What cannot run is known at once, not by waiting.** Before anything waits on a step,
+whoever asks reads what each executor says it can run and when it last said so. A step no
+executor can run (a system no machine is, a device none holds, a resource none may change)
+is held then, naming what is missing. An executor that could run it and has said nothing
+for longer than it promises to is out of reach: the step is held for that, naming the
+executor and when it was last heard from. A wait is only ever for work an executor has
+said it took.
+
 The cases, in this shape:
 
 | Executor | Runs | Reached by |
@@ -252,27 +260,38 @@ or reinstalled, runs what its own target's channel names, as one that deployed i
 
 ## Converging
 
-A person wants to know that a change is everywhere it should be, and to have it driven
-there. `provable converge [COMMIT]` does both, for the change and everything that takes or
-deploys it, as far as the repositories and machines it is told of reach.
+**Converged** is a state, not an action: every repository that takes a channel has taken
+its newest admitted commit, through every repository that takes from those in turn, and
+every deployment runs the newest admitted commit of what it deploys. A person wants to
+know that this is so, up to a commit or up to the newest, and to have someone drive
+toward it when it is not.
 
-- **It reads first.** For each repository that takes the change and each deployment that
-  runs it: done, waiting on something it names, or held, with the cause (The model, rule
-  4).
-- **It pushes on what waits and can move.** It asks whoever is to act to look now: a taker
-  to take, a builder to build, a deployment to deploy. It does none of their work itself,
-  and what it asked is a request like any other (Executors).
-- **It fails fast on what cannot move.** A machine that does not answer, a device out of
-  reach, a step no executor says it can run, a check that failed, an approval only a
-  person can give: each ends the wait for what depends on it at once, named, with what
-  would let it move and whether that is a person's to do. Nothing that cannot come is
-  waited for.
-- **It ends when there is nothing left to do.** Its exit says which: every consumer is at
-  the commit or a later one; or something is held or out of reach, and the rest is as far
-  as it can go; or its time ran out with work still in hand.
-- **It says the same as a document**, so that a program, or an agent told to see a change
-  through, can run it again until it ends well, and tell a person exactly what is theirs to
-  do when it does not.
+The one who drives is a person or an agent, and the work is ordinary changes. Where a
+take is held because the taking repository's checks fail with the new commit, the fix is a
+commit: in the repository that published, or in the one that takes. That commit is
+proved, admitted and taken as any other, and what counts as converged moves forward with
+it. So converging is a loop: read where everything stands, fix what is held, read again.
+provable's part is to make each turn of the loop short and its answer complete.
+
+`provable converge [COMMIT]` is one turn of it, for a commit or, with none, the newest
+admitted one of this repository:
+
+- **It says what stands between here and converged.** For each repository that takes the
+  change and each deployment that runs it, in the order they depend on one another: done,
+  waiting on something it names, or held, with the cause (The model, rule 4). A later
+  commit that carries the change counts as done.
+- **What is held comes with what is needed to fix it**: the repository and commit where it
+  is held, the check that failed and its record, what the take brought (the commits
+  between and what each claims), and whose it is to act, an agent with that repository or
+  a person and nobody else (an approval, a machine to turn on).
+- **It asks whoever is to act to look now**: a taker to take, a builder to build, a
+  deployment to deploy. It does none of their work, and what it asks is a request like
+  any other. What cannot run is not waited for (Executors).
+- **Its exit says which of three**: converged; held, with work for someone; or still
+  moving when its time ran out.
+- **It says the same as a document**, so that an agent told to bring everything up to
+  date runs it, makes the commits that what is held asks for, and runs it again until it
+  says converged or says what only a person can do.
 
 Who takes and deploys what is read from what each repository and machine declares, not
 written again for this command.
