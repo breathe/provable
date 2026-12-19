@@ -9341,6 +9341,13 @@ fn the_gate_asks_for_and_waits_for_another_systems_builds() {
     assert_ne!(wanted(), asked);
     let parent = run_in(&remote, "git", &["rev-parse", &format!("{}^", wanted())]);
     assert_eq!(parent.trim(), ids[1]);
+    // The same gate looks again, the build still not there: the request it made stands,
+    // and it makes no other.
+    let standing = wanted();
+    let report = gated(&ids[1], &[&public], 60);
+    assert!(!report.admission.admitted);
+    assert_eq!(report.waited[0].asked.clone().unwrap(), standing);
+    assert_eq!(wanted(), standing);
 
     // A target that pins no key asks no one: nothing would tell a builder who asked. It
     // still waits, for a machine told another way, and says no request was made.
@@ -20528,11 +20535,14 @@ fn a_target_that_judges_a_branch_is_admitted_at_each_commit_that_lands_there() {
         ("main".to_owned(), Default::default()),
     ]
     .into();
+    // The time of each look is the test's to say.
+    let clock = std::cell::Cell::new(1_000i64);
     let options = |branch: &str| Options {
         flake: work.clone(),
         state: state.clone(),
         remote: "origin".into(),
         branch: branch.into(),
+        now: clock.get(),
     };
     // What each admission is scripted to come to, and each one asked for: the target, and
     // the commit the checkout it was given is at.
@@ -20570,7 +20580,40 @@ fn a_target_that_judges_a_branch_is_admitted_at_each_commit_that_lands_there() {
     assert!(!state.join("landed/checkout").exists());
     assert_eq!(git(&work, &["worktree", "list"]).lines().count(), 1);
 
-    // The next look, the branch where it was: only what may end otherwise is asked again.
+    // A look half a minute later: what was asked is left a minute, so nothing is asked and
+    // nothing evaluated; a look a second short of the minute waits that second.
+    comes.borrow_mut().insert("mac", judged(Ended::Refused, true));
+    let evaluated = nix.evaluated_at.borrow().len();
+    for (at, left) in [(1_030, 30), (1_059, 1)] {
+        clock.set(at);
+        assert_eq!(
+            look(&nix, &options("main"), &mut admit).unwrap(),
+            Looked::Waiting {
+                commit: first.clone(),
+                seconds: left
+            }
+        );
+    }
+    assert!(took(&asked).is_empty());
+    assert_eq!(nix.evaluated_at.borrow().len(), evaluated);
+    // At the minute it is asked again, and still lacks its part: the next pause is twice as
+    // long, and each after it, up to a quarter of an hour.
+    clock.set(1_060);
+    look(&nix, &options("main"), &mut admit).unwrap();
+    assert_eq!(took(&asked), [("mac".to_owned(), first.clone())]);
+    clock.set(1_060 + 119);
+    assert!(matches!(
+        look(&nix, &options("main"), &mut admit).unwrap(),
+        Looked::Waiting { seconds: 1, .. }
+    ));
+    assert_eq!(
+        [1, 2, 3, 4, 5, 6, 60].map(crate::landed::pause),
+        [60, 120, 240, 480, 900, 900, 900]
+    );
+
+    // The next look once that pause is over, the branch where it was: only what may end
+    // otherwise is asked again.
+    clock.set(1_060 + 120);
     comes.borrow_mut().insert("mac", judged(Ended::Admitted, false));
     let Looked::Admitted { targets, .. } = look(&nix, &options("main"), &mut admit).unwrap() else {
         panic!()
@@ -20602,6 +20645,7 @@ fn a_target_that_judges_a_branch_is_admitted_at_each_commit_that_lands_there() {
         [("box".to_owned(), second.clone()), ("mac".to_owned(), second.clone())]
     );
     comes.borrow_mut().insert("mac", judged(Ended::Admitted, false));
+    clock.set(clock.get() + 60);
     look(&nix, &options("main"), &mut admit).unwrap();
     assert_eq!(took(&asked), [("mac".to_owned(), second.clone())]);
     // The checkout a person works in is still where they left it.

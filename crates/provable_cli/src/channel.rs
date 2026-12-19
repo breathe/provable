@@ -1064,6 +1064,18 @@ pub fn want(flake: &Path, target: &str, commit: &str, to: &Publication) -> Resul
         target: target.to_owned(),
         commit: commit.to_owned(),
     };
+    // Asked already: the ref here moves only once a request was pushed, so one that names
+    // this commit, signed by a pinned key, is the request standing where the channel is
+    // published. A gate that asks again for the same commit (one that waited in vain and
+    // looks again) signs nothing and pushes nothing.
+    let pinned: Vec<String> = to.keys.iter().filter(|key| !cosigns(key)).cloned().collect();
+    if let Ok(at) = git(flake, &["rev-parse", "--verify", "--quiet", &reference], None)
+        && let Ok(standing) = git(flake, &["show", &format!("{at}:wanted.json")], None)
+        && provable_records::decode::<Wanted>(standing.as_bytes()).is_ok_and(|standing| standing == wanted)
+        && signed_by(flake, &at, &pinned)?
+    {
+        return Ok(at);
+    }
     let record = provable_records::encode(&wanted).map_err(|e| e.to_string())?;
     let blob = git(flake, &["hash-object", "-w", "--stdin"], Some(&record))?;
     let tree = git(

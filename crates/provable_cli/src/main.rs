@@ -1780,6 +1780,9 @@ fn parse_as(mut args: impl Iterator<Item = String>, shown: bool) -> Result<Reque
                     state: state.clone(),
                     remote: take_remote,
                     branch: take_branch,
+                    now: std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map_or(0, |since| since.as_secs() as i64),
                 },
                 AdmitOptions {
                     state,
@@ -3954,6 +3957,14 @@ fn main() -> ExitCode {
                     if !brief() {
                         println!(
                             "provable admit --due: {branch} names {commit}, which every target that judges it has judged"
+                        );
+                    }
+                    ExitCode::SUCCESS
+                }
+                Ok(Looked::Waiting { commit, seconds }) => {
+                    if !brief() {
+                        println!(
+                            "provable admit --due: {branch} names {commit}; what is not admitted there yet is asked again in {seconds}s"
                         );
                     }
                     ExitCode::SUCCESS

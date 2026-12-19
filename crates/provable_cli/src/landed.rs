@@ -14,7 +14,8 @@
 //! admission would come out the same if asked again: admitted, or refused for something
 //! only another commit changes. It is not when what it lacked may still come with no new
 //! commit: a machine of another system that had not built yet, a channel that could not
-//! be pushed, an interrupt.
+//! be pushed, an interrupt. Such a target is asked again, and not at every look: after a
+//! minute, then after twice as long each time, to a quarter of an hour ([`pause`]).
 
 use crate::admit::Ended;
 use crate::nix::Nix;
@@ -29,6 +30,16 @@ pub struct Options {
     /// The Git remote that has the branch, by name or URL.
     pub remote: String,
     pub branch: String,
+    /// The time of the look, in seconds since 1970: the machine's clock, or what a test
+    /// means to show.
+    pub now: i64,
+}
+
+/// How long a target that was asked and is not settled is left before it is asked again,
+/// after `tries` askings: a minute, then twice as long each time, to a quarter of an hour.
+/// Each asking evaluates the flake, and what it waits for is another machine's build.
+pub fn pause(tries: u32) -> i64 {
+    (60i64 << tries.saturating_sub(1).min(4)).min(900)
 }
 
 /// How one target's admission ended, and whether asking again could end otherwise with no
@@ -46,6 +57,9 @@ pub enum Looked {
     Settled { commit: String },
     /// No target of the flake at that commit says this branch.
     NoTarget { commit: String },
+    /// Every target not settled was asked too lately to be asked again: the seconds until
+    /// the first is.
+    Waiting { commit: String, seconds: i64 },
     /// Each target that was due, in the order of their names, and how it ended.
     Admitted {
         commit: String,
@@ -60,6 +74,9 @@ struct Kept {
     settled: Vec<String>,
     /// Whether every target that says the branch is among them.
     all: bool,
+    /// Each target asked there and not settled: how often, and when last.
+    #[serde(default)]
+    asked: std::collections::BTreeMap<String, (u32, i64)>,
 }
 
 fn git(dir: &Path, arguments: &[&str]) -> Result<String, String> {
@@ -111,6 +128,14 @@ pub fn look(
     if kept.all {
         return Ok(Looked::Settled { commit });
     }
+    // Every target here was settled or asked at the first look of the commit, so when each
+    // one asked was asked too lately, there is nothing to do yet.
+    let due_in = |(tries, at): &(u32, i64)| at + pause(*tries) - options.now;
+    if let Some(seconds) = kept.asked.values().map(due_in).min()
+        && seconds > 0
+    {
+        return Ok(Looked::Waiting { commit, seconds });
+    }
 
     // A checkout of this command's at that commit: the one a person works in may be
     // anywhere, and is not written to.
@@ -140,14 +165,23 @@ pub fn look(
             .map(|(name, _)| name)
             .collect();
         let mut settled: Vec<String> = kept.settled.into_iter().filter(|name| says.contains(name)).collect();
+        let mut asked = kept.asked;
+        asked.retain(|name, _| says.contains(name));
         let mut targets = vec![];
         for name in &says {
-            if settled.contains(name) {
+            if settled.contains(name) || asked.get(name).is_some_and(|before| due_in(before) > 0) {
                 continue;
             }
             let judged = admit(&checkout, name);
-            if judged.as_ref().is_ok_and(|judged| !judged.again) {
-                settled.push(name.clone());
+            match judged.as_ref().is_ok_and(|judged| !judged.again) {
+                true => {
+                    settled.push(name.clone());
+                    asked.remove(name);
+                }
+                false => {
+                    let tries = asked.get(name).map_or(0, |(tries, _)| *tries);
+                    asked.insert(name.clone(), (tries + 1, options.now));
+                }
             }
             targets.push((name.clone(), judged));
         }
@@ -155,6 +189,7 @@ pub fn look(
             all: says.iter().all(|name| settled.contains(name)),
             commit: commit.clone(),
             settled,
+            asked,
         };
         let json = serde_json::to_vec_pretty(&now).map_err(|e| e.to_string())?;
         fs::write(&file, json).map_err(|e| format!("{}: {e}", file.display()))?;
