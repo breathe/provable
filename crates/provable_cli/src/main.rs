@@ -28,12 +28,12 @@
 //! provable authority with NAME [--routes FILE] -- COMMAND ...
 //! provable authority audit [--routes FILE] [--flake DIR] [--state DIR] [--check]
 //! provable authority jwk NAME [--routes FILE]
-//! provable job hint send HOST:PORT ...
-//! provable job hint drain
+//! provable machine hint send HOST:PORT ...
+//! provable machine hint drain
 //! provable mark new|plant|list|scan [--marks DIR] [--planted WORDS] [FILE ...]
-//! provable job service restart launchd LABEL --plist FILE [--installed FILE] [--domain DOMAIN] [--running] [--settle SECONDS] [--if-running] [--program PATH] [--within SECONDS] [-- COMMAND ...]
-//! provable job service remove launchd LABEL [--installed FILE] [--domain DOMAIN] [--within SECONDS]
-//! provable job service stop launchd LABEL [--domain DOMAIN] [--program PATH] [--within SECONDS] [--holding]
+//! provable machine service restart launchd LABEL --plist FILE [--installed FILE] [--domain DOMAIN] [--running] [--settle SECONDS] [--if-running] [--program PATH] [--within SECONDS] [-- COMMAND ...]
+//! provable machine service remove launchd LABEL [--installed FILE] [--domain DOMAIN] [--within SECONDS]
+//! provable machine service stop launchd LABEL [--domain DOMAIN] [--program PATH] [--within SECONDS] [--holding]
 //! ```
 //!
 //! `check` exits 0 when every check Succeeded or was Reused, 1 when any did not, 2 when the
@@ -80,7 +80,7 @@ const HINTS_VARIABLE: &str = "PROVABLE_HINTS";
 const NOT_NOW: u8 = 75;
 use std::process::ExitCode;
 
-/// `provable service …`.
+/// `provable machine service …`.
 enum ServiceRequest {
     Restart {
         label: String,
@@ -121,10 +121,13 @@ fn brief() -> bool {
 /// typed only after `show`.
 const SHOWN: &[&str] = &["taken", "costs", "keys", "signal", "evidence"];
 
-/// The word a machine's upkeep commands are under: `provable job gc`. No person types them
+/// The word a machine's upkeep commands are under: `provable machine gc`. No person types them
 /// in ordinary use, and under one word the commands a person does type are the ones left
 /// at the top.
-const JOB: &str = "job";
+const JOB: &str = "machine";
+
+/// The word [`JOB`] was before, still read until every repository that types it has moved.
+const JOB_BEFORE: &str = "job";
 
 /// The commands under [`JOB`]. Each is also still read by its bare name, as it was spelt
 /// before there was the word: a job written for an older provable keeps running.
@@ -132,7 +135,7 @@ const JOBS: &[&str] = &["gc", "hint", "service"];
 
 /// What was typed, with [`JOB`] taken from its front when a job's command follows it.
 fn without_job(mut typed: Vec<String>) -> Result<Vec<String>, String> {
-    if typed.first().map(String::as_str) != Some(JOB) {
+    if !matches!(typed.first().map(String::as_str), Some(JOB | JOB_BEFORE)) {
         return Ok(typed);
     }
     match typed.get(1).map(String::as_str) {
@@ -142,7 +145,7 @@ fn without_job(mut typed: Vec<String>) -> Result<Vec<String>, String> {
         }
         Some("-h" | "--help") | None => Err(USAGE.into()),
         Some(other) => Err(format!(
-            "provable job: {other:?} is not one of {}\n{USAGE}",
+            "provable machine: {other:?} is not one of {}\n{USAGE}",
             JOBS.join(", ")
         )),
     }
@@ -162,7 +165,7 @@ fn usage_for(typed: &[String]) -> String {
         return USAGE.to_owned();
     }
     // The command asked about: the word after `--help`, or the one typed; and for a job's
-    // command, the word after `job`. A job's command typed by its bare name is found too.
+    // command, the word after `machine`. A job's command typed by its bare name is found too.
     let command = match (asks, word(0), word(1)) {
         (true, _, about) => about,
         (false, Some(JOB), which) => which.filter(|which| JOBS.contains(which)).or(Some(JOB)),
@@ -191,7 +194,7 @@ fn usage_for(typed: &[String]) -> String {
         false => format!("usage:\n{}\nprovable --help all lists every command", own.join("\n")),
         true => {
             format!(
-                "{person}what a machine's jobs run: provable job --help\n\
+                "{person}what a machine's jobs run: provable machine --help\n\
                  every command and its options: provable --help all, or provable COMMAND --help for one"
             )
         }
@@ -224,7 +227,7 @@ every command and its options; most are run by the jobs a machine keeps, and sel
        provable show keys [--state DIR] [--runs N] [--json]
        provable show change [--flake DIR] [--state DIR] [--cache DIR] [--target TARGET] [--machine HOST ...] [--taker REPOSITORY ...] [--signed-by KEY ...] [--wait SECONDS] [--json] [COMMIT]
        provable show board [--flake DIR] [--state DIR] [--cache DIR] [--target TARGET] [--changes N] [--machine HOST ...] [--taker REPOSITORY ...] [--signed-by KEY ...] [--json]
-       provable job gc [--cache DIR]
+       provable machine gc [--cache DIR]
        provable root serve --config FILE --state DIR [--socket PATH]
        provable root ask [--socket PATH] [--as WHO] -- COMMAND ...
        provable root pending|declared|show ID|status ID|submit [--socket PATH]
@@ -250,15 +253,15 @@ every command and its options; most are run by the jobs a machine keeps, and sel
        provable authority jwk NAME [--routes FILE]
        provable authority sync --machine NAME [--keys-only] [--flake DIR] [--routes FILE]
        provable authority endorse NAME --by AUTHORITY [--flake DIR] [--routes FILE]
-       provable job hint send HOST:PORT ...
-       provable job hint drain
+       provable machine hint send HOST:PORT ...
+       provable machine hint drain
        provable mark new [--marks DIR] [--planted WORDS]
        provable mark plant [--marks DIR] [--planted WORDS] FILE
        provable mark list [--marks DIR]
        provable mark scan [--marks DIR] FILE ...
-       provable job service restart launchd LABEL --plist FILE [--installed FILE] [--domain DOMAIN] [--running] [--settle SECONDS] [--if-running] [--program PATH] [--within SECONDS] [-- COMMAND ...]
-       provable job service remove launchd LABEL [--installed FILE] [--domain DOMAIN] [--within SECONDS]
-       provable job service stop launchd LABEL [--domain DOMAIN] [--program PATH] [--within SECONDS] [--holding]
+       provable machine service restart launchd LABEL --plist FILE [--installed FILE] [--domain DOMAIN] [--running] [--settle SECONDS] [--if-running] [--program PATH] [--within SECONDS] [-- COMMAND ...]
+       provable machine service remove launchd LABEL [--installed FILE] [--domain DOMAIN] [--within SECONDS]
+       provable machine service stop launchd LABEL [--domain DOMAIN] [--program PATH] [--within SECONDS] [--holding]
        provable --help [all|COMMAND]";
 
 enum Request {
@@ -1045,7 +1048,7 @@ fn parse_as(mut args: impl Iterator<Item = String>, shown: bool) -> Result<Reque
         Some(c) if c == "deploy" => return parse_deploy(args),
         Some(c) if c == "authority" => return parse_authority(args),
         Some(c) if c == "service" => {
-            let wrong = |what: &str| format!("provable service: {what}\n{USAGE}");
+            let wrong = |what: &str| format!("provable machine service: {what}\n{USAGE}");
             let action = args.next().unwrap_or_default();
             let manager = args.next().unwrap_or_default();
             let name = args
@@ -1165,7 +1168,7 @@ fn parse_as(mut args: impl Iterator<Item = String>, shown: bool) -> Result<Reque
         }
         Some(c) if c == "root" => return parse_root(args.collect()).map(Request::Root),
         Some(c) if c == "gc" => {
-            let wrong = |what: &str| format!("provable gc: {what}\n{USAGE}");
+            let wrong = |what: &str| format!("provable machine gc: {what}\n{USAGE}");
             let mut cache = None;
             let mut args = args;
             while let Some(arg) = args.next() {
@@ -1302,7 +1305,7 @@ fn parse_as(mut args: impl Iterator<Item = String>, shown: bool) -> Result<Reque
             }));
         }
         Some(c) if c == "hint" => {
-            let wrong = || format!("provable job hint send HOST:PORT ..., or provable job hint drain\n{USAGE}");
+            let wrong = || format!("provable machine hint send HOST:PORT ..., or provable machine hint drain\n{USAGE}");
             return match args.next().as_deref() {
                 Some("send") => {
                     let to: Vec<String> = args.collect();
@@ -2226,7 +2229,7 @@ fn run_root(asked: RootAsked) -> ExitCode {
     }
 }
 
-/// Say what a look at the store came to (`provable gc`, and `provable prove --due` after its
+/// Say what a look at the store came to (`provable machine gc`, and `provable prove --due` after its
 /// checks), as `command`; and its exit code: 0 when it collected or nothing was due,
 /// [`NOT_NOW`] when runs held the store, 1 when it failed.
 fn say_collection(looked: Result<provable_cli::collect::Looked, String>, command: &str) -> u8 {
@@ -2901,10 +2904,10 @@ fn main() -> ExitCode {
                 | ServiceRequest::Remove { label, .. }
                 | ServiceRequest::Stop { label, .. } => label.clone(),
             };
-            let _turn = match provable_cli::service::turn(&name, holding, "provable service") {
+            let _turn = match provable_cli::service::turn(&name, holding, "provable machine service") {
                 Ok(turn) => turn,
                 Err(why) => {
-                    eprintln!("provable service: {why}");
+                    eprintln!("provable machine service: {why}");
                     return ExitCode::from(2);
                 }
             };
@@ -2993,11 +2996,15 @@ fn main() -> ExitCode {
             };
             match outcome {
                 Ok(said) => {
-                    println!("provable service: {said}");
+                    println!("provable machine service: {said}");
                     ExitCode::SUCCESS
                 }
                 Err(failed) => {
-                    eprintln!("provable service: it failed to {}: {}", failed.stage.said(), failed.why);
+                    eprintln!(
+                        "provable machine service: it failed to {}: {}",
+                        failed.stage.said(),
+                        failed.why
+                    );
                     ExitCode::from(1)
                 }
             }
@@ -3096,8 +3103,8 @@ fn main() -> ExitCode {
         Request::HintDrain => {
             match provable_cli::hint::drain_standard_input() {
                 0 => {}
-                1 => println!("provable hint: told to look"),
-                hints => println!("provable hint: told to look, {hints} times"),
+                1 => println!("provable machine hint: told to look"),
+                hints => println!("provable machine hint: told to look, {hints} times"),
             }
             ExitCode::SUCCESS
         }

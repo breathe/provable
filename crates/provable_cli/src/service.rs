@@ -613,10 +613,10 @@ pub fn locked(label: &str, purpose: &str, on_wait: &mut dyn FnMut(Option<&Holder
             on_wait(holder.as_ref());
             match &holder {
                 Some(h) => eprintln!(
-                    "provable service: {label}'s turn is held by process {} ({}, since {}); waiting for it",
+                    "provable machine service: {label}'s turn is held by process {} ({}, since {}); waiting for it",
                     h.pid, h.purpose, h.since
                 ),
-                None => eprintln!("provable service: another restart of {label} is under way; waiting for it"),
+                None => eprintln!("provable machine service: another restart of {label} is under way; waiting for it"),
             }
             lock.lock().map_err(|error| format!("{}: {error}", path.display()))?;
         }

@@ -9,7 +9,7 @@
 #
 # What the follow module uses (`provable.namedAgents`) in place of home-manager's own
 # agents where those would be shown as "sh". The agents are installed by the activation
-# below and loaded by `provable service`, which waits for a job to be gone before it loads
+# below and loaded by `provable machine service`, which waits for a job to be gone before it loads
 # it again and confirms that it is loaded: only what changed is loaded again, since each
 # load is a notice to the person, and what is no longer declared is unloaded and removed.
 { pkgs, lib }:
@@ -18,7 +18,7 @@
   agents,
   home,
   # The provable command, which restarts an agent in stages that are each confirmed
-  # (`provable service`).
+  # (`provable machine service`).
   provable,
 }:
 let
@@ -69,7 +69,7 @@ in
       while read -r name; do
         [ -n "$name" ] || continue
         if [ ! -e "$declared/entries/$name" ]; then
-          "$service" job service remove launchd "provable.$name" --installed "$loaded/provable.$name.plist" >&2 || true
+          "$service" machine service remove launchd "provable.$name" --installed "$loaded/provable.$name.plist" >&2 || true
           rm -f "$folder/agents/$name"
         fi
       done < "$folder/installed"
@@ -93,7 +93,7 @@ in
         && /bin/launchctl print "$domain/provable.$name" > /dev/null 2>&1; then
         continue
       fi
-      "$service" job service restart launchd "provable.$name" --plist "$plist" \
+      "$service" machine service restart launchd "provable.$name" --plist "$plist" \
         --installed "$loaded/provable.$name.plist" --if-running >&2 \
         || echo "provable: the agent provable.$name is not as declared; see the line above" >&2
     done

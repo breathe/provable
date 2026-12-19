@@ -174,7 +174,7 @@ ways to start a process or open a connection.
 Later, designed for now so they need no record changes:
 - `provable-custody`: holders, leases and settlement; removing a worktree settles what it
   held. Also the resource classes and budgets of Resources and cleanup. Not built
-  (`provable gc`, the store's collection, is: Resources and cleanup).
+  (`provable machine gc`, the store's collection, is: Resources and cleanup).
 - `provable-control`: the control plane. A durable store of requests, runs, claims and
   leases with admission, follow-ons and settlement, and a controller that runs admitted
   work as supervised steps. The store mirrors the file records; commands still run with no
@@ -894,7 +894,7 @@ against the same cases; a change to one is a change to the other.
 | [admission.lean](../proofs/admission.lean) | A commit is admitted when every requirement is met (`gate::admits`, over the requirements an admission record lists, a lock that contradicts another among them). A check is met by a pass under its key whose newest run since, if any, did not fail. | An admitted commit meets each requirement. A refusal names a requirement that is not met. Passes and builds that are only added never turn an admission into a refusal; the two records that can are a lock written against the commit and a run of a required check that failed after its pass. With reuse and honest records: each check an admitted commit requires would pass if run now. |
 | [channel.lean](../proofs/channel.lean) | A good offer is taken when what is named is an ancestor of it; otherwise what is named stays. Good is "admitted" for the gate that moves a channel and "signed by a pinned key" for a follower. | Whatever is offered, in any order, by whoever can write the ref: what is named never goes back, and was offered good. A follower that starts with nothing follows only admitted commits, if the pinned key signs only those. |
 | [hold.lean](../proofs/hold.lean) | A token releases a hold when it is live, not revoked, for this deployment, within its kind's limit, signed by a pinned key, and of this id and path (an approval) or of the scope the command judged the plan within, confirmed (a blessing) (`hold::judged`, then the signature). | A release is by a pinned key. A deployment that pins none is never released. An approval is of one id and path. A blessing needs the command's word and a confirmation. A revocation voids everything issued up to its second. Nothing releases past its kind's limit, whatever expiry was signed. |
-| [service.lean](../proofs/service.lean) | Who may change a running service: one holder at a time; whoever holds it stops it through its agent, works while nothing runs, and starts it through its agent. No code follows it yet but the restart itself (`provable service`): it is the protocol a deployment and a check that borrows a service are to follow. | A borrowed service always comes back as it was, however the check ended. A deployment replaces the copy only while nothing runs, and wherever it stops leaves the service stopped or running one whole version, the last that qualified when it is not healthy. At most one instance, as long as only the agent starts it; and what breaks when something else does. The registration stays at the place, and a copy elsewhere that asks the system about it takes it. |
+| [service.lean](../proofs/service.lean) | Who may change a running service: one holder at a time; whoever holds it stops it through its agent, works while nothing runs, and starts it through its agent. No code follows it yet but the restart itself (`provable machine service`): it is the protocol a deployment and a check that borrows a service are to follow. | A borrowed service always comes back as it was, however the check ended. A deployment replaces the copy only while nothing runs, and wherever it stops leaves the service stopped or running one whole version, the last that qualified when it is not healthy. At most one instance, as long as only the agent starts it; and what breaks when something else does. The registration stays at the place, and a copy elsewhere that asks the system about it takes it. |
 | [evidence.lean](../proofs/evidence.lean) | The records behind an admitted commit, read together afterwards: a chain is complete when the admission is of this target and commit and admitted it, every requirement is met, each pass read here is under the key the admission names, did not fail the last time it ran again and was confined as the target asks, each pass not read here was taken signed by a pinned key, and the channel's move named the commit signed by a pinned key (`evidence::complete`, over the chain `provable show evidence` gathers). | A complete chain is of one commit. Every pass it read holds under the named key and did not last fail. Where the target asks, each was made under provable's own confinement. What this machine did not read was signed. The channel names the commit the chain is of. One pass whose newest run failed breaks the chain, whatever else it holds. |
 
 Facts the system makes reach these statements in one place so far. `provable show evidence
@@ -2866,7 +2866,7 @@ job is still ending, a `bootstrap` straight after fails with an input/output err
 the agent is left unloaded with nothing to say so. One of the two was provable's own
 module, which loads the follower.
 
-`provable service` is those steps written once (see the reference). Each stage waits for
+`provable machine service` is those steps written once (see the reference). Each stage waits for
 what it did to be true, and one that does not get there in its time is a failure that
 names the stage. A project that deploys a service calls it and writes no ordering of its
 own; provable's module for its own agents does.
@@ -3334,7 +3334,7 @@ it is itself recorded.
 | A builder's checkout | `~/.local/state/provable-build/<name>.checkout` | One for each repository a machine builds for, made for a build and removed when it ends; the build's records beside it are evidence, and what it built is the binary cache's and Nix's to keep. |
 | Scratch | a check's scratch folder | Removed on a pass, with its run's folder. On a failure, kept until that check's next step, or 7 days when it never runs again: one per check. `provable run` keeps one per check the same way. |
 | Caches | a check's kept target folder and source tree (see Kept trees and caches), a Cargo registry | An explicit cache: slots unused for 7 days removed, a slot over its limit emptied, and the whole held to a budget relative to free space. Never part of a key, so it cannot change a result. |
-| Nix store | shells, inputs, runners, locks | provable holds GC roots, with an expiry, only for what it needs (each loaded development shell, each check's shell, current locks), and collects the store itself: a collection is a step of provable's, due once a root was let go since the last one, and run when no run of provable's holds the store (`provable gc`, below). |
+| Nix store | shells, inputs, runners, locks | provable holds GC roots, with an expiry, only for what it needs (each loaded development shell, each check's shell, current locks), and collects the store itself: a collection is a step of provable's, due once a root was let go since the last one, and run when no run of provable's holds the store (`provable machine gc`, below). |
 | Collections | `<cache>/collections/`: one record per collection, and `collected.jsonl` | One small record for each collection; the log of the paths they deleted has its older half cut past 1 MiB. |
 | Outputs | what a check's command left in its outputs folder | One set per check: the latest. The ones before are deleted from the store at once, and the latest after 7 days unused. They are the one kind of store path provable deletes, since only provable added them. They count toward the cache budget with the slots, and go before a slot does; but never those of another checkout while a run is going on in it, which holds them to read them (time_to_explain.md, case 39). |
 | Deployments | `~/.local/state/provable-deploy/<name>/`: state files, `records/`, `qualifications/`, `runs/` and `samples/`, and the agent's log | An attempt's run (its log, events and step record) is kept for the newest 20 attempts of each step that succeeded and the newest 10 that did not, each log cut to its newest half past 1 MiB; an older run is removed, with its samples, when an attempt ends. State files are replaced in place, one each. A record is written only when a deployment's outcome changes (and for `--force`), or when its verify command's answer changes, never per retry or per interval, so they stay small and few; kept. The agent's log is cut to its newest half when it passes 1 MiB. A deployment that fetches its path holds it by one root (`fetched`), which moves to each path it fetches: the one before is the garbage collector's to take. Removing the deployment from the configuration leaves its folder; deleting it loses only history, and lets go what it held. |
@@ -3401,7 +3401,7 @@ in the release log (a root folder that expires included). So whether a collectio
 is a judgement over records: due when none has run with this cache folder, or when the
 log has a release newer than the newest collection covered. Not a timer of its own: each
 `provable prove --due` look (the machine's one clock, `provable.due`) collects after its checks
-when one is due, and `provable gc` collects when asked. Not a free-space trigger either: a
+when one is due, and `provable machine gc` collects when asked. Not a free-space trigger either: a
 collection at a moment nobody chose is one nobody can explain, and a store that fills
 between collections wants a tighter rule for what is kept, in the flake.
 
@@ -3583,7 +3583,7 @@ are; what can be inferred (that a gate follows what it requires) is not written 
 that moved, an input that moved, or a time that passed. The keys say which steps it can
 affect: a step whose key is the same is reused, which is the theory of software applied to
 the whole pipeline and not to checks alone. What runs is the steps whose keys moved and the
-steps that follow them. The triggers that exist (`provable hint`, a follower's timer,
+steps that follow them. The triggers that exist (`provable machine hint`, a follower's timer,
 `--then-recheck`) become one: a change arrives, the steps it reaches are scheduled.
 
 **One scheduler decides what starts.** It is a function from the declared steps, what has

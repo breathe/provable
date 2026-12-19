@@ -40,10 +40,10 @@ pkgs.writeShellScriptBin "provable-follow" ''
     # the first descriptor after the standard ones. Started any other way (the interval, a
     # watched folder, by hand) there is none, or none is waiting.
     if [[ -n "''${LISTEN_FDS:-}" ]]; then
-      ${lib.escapeShellArg "${hinted}/bin/provable"} job hint drain <&3 || true
+      ${lib.escapeShellArg "${hinted}/bin/provable"} machine hint drain <&3 || true
       exec 3<&-
     else
-      ${lib.escapeShellArg "${hinted}/bin/provable"} job hint drain || true
+      ${lib.escapeShellArg "${hinted}/bin/provable"} machine hint drain || true
     fi
     exec < /dev/null
   ''}

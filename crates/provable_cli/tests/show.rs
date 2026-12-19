@@ -61,7 +61,7 @@ fn show_is_each_report_under_one_name() {
             error.contains("provable show taken|costs|keys|signal|evidence"),
             "{error}"
         );
-        assert!(!error.contains("provable job gc"), "{error}");
+        assert!(!error.contains("provable machine gc"), "{error}");
     }
     // Asked for help, it says what a person types, and how to see every command.
     let (_, help) = said(&run(&["--help"]));
@@ -69,7 +69,7 @@ fn show_is_each_report_under_one_name() {
         help.starts_with("usage, what a person types:") && help.contains("provable --help all"),
         "{help}"
     );
-    assert!(!help.contains("provable job gc"), "{help}");
+    assert!(!help.contains("provable machine gc"), "{help}");
     // How takes ended is a view, and taking is a command of its own: neither is a job's.
     let (_, error) = said(&run(&["show", "taken"]));
     assert!(error.contains("provable show taken: it needs a flake input"), "{error}");
@@ -103,7 +103,7 @@ fn show_is_each_report_under_one_name() {
         assert_eq!(refused.status.code(), Some(2), "{refused:?}");
         let (_, error) = said(&refused);
         assert!(
-            error.contains("provable job: ") && error.contains("is not one of"),
+            error.contains("provable machine: ") && error.contains("is not one of"),
             "{error}"
         );
     }
@@ -115,7 +115,7 @@ fn show_is_each_report_under_one_name() {
     assert!(said(&old).1.contains("unknown command \"check\""), "{old:?}");
     let (_, all) = said(&run(&["--help", "all"]));
     assert!(
-        all.contains("provable prove --builds") && all.contains("provable job hint drain"),
+        all.contains("provable prove --builds") && all.contains("provable machine hint drain"),
         "{all}"
     );
 }

@@ -4,7 +4,7 @@
 //! cache's budget are evicted, a root unused for its time to live expires), each written to
 //! the roots folder's release log. So a collection is due when something was let go since
 //! the last one, or when none has run here: a judgement over records, made again the same
-//! from them. `provable prove --due` looks at each run, and `provable gc` collects when asked.
+//! from them. `provable prove --due` looks at each run, and `provable machine gc` collects when asked.
 //!
 //! A collection holds the store alone (`roots::collecting`), which every run of provable's
 //! holds shared from what Nix makes until provable roots it, so it never deletes what a run
@@ -34,7 +34,7 @@ pub struct Collection {
     pub seconds: f64,
     pub pid: u32,
     pub command: String,
-    /// Why it ran: `asked` (`provable gc`), `released` (roots were let go since the last
+    /// Why it ran: `asked` (`provable machine gc`), `released` (roots were let go since the last
     /// one) or `first` (none had run here).
     pub why: String,
     /// The releases since the last collection, as the release log has them.

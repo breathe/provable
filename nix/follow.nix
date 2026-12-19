@@ -404,7 +404,7 @@ in
                         inherit (service) label health;
                         stop = [
                           provable
-                          "job"
+                          "machine"
                           "service"
                           "stop"
                           "launchd"
@@ -414,7 +414,7 @@ in
                         ++ place;
                         start = [
                           provable
-                          "job"
+                          "machine"
                           "service"
                           "restart"
                           "launchd"
@@ -441,7 +441,7 @@ in
                     run install -m 444 ${declared} "$services/${name}.json"
                     installed="$HOME/Library/LaunchAgents/${service.label}.plist"
                     if [ -e "$installed" ] && ! cmp -s ${plist} "$installed"; then
-                      run ${provable} job service restart launchd ${lib.escapeShellArg service.label} --plist ${plist} \
+                      run ${provable} machine service restart launchd ${lib.escapeShellArg service.label} --plist ${plist} \
                         ${lib.optionalString service.running "--running --settle ${toString service.settle}"} \
                         ${lib.escapeShellArgs place} >&2 \
                         || echo "provable: the service ${name} is not as declared; see the line above" >&2

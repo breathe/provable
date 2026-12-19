@@ -2149,14 +2149,16 @@ fn the_front_pages_name_the_commands_and_the_confinement_the_code_has() {
     let main = include_str!("main.rs");
     let usage = &main[main.find("const USAGE").unwrap()..];
     let usage = &usage[..usage.find("\";").unwrap()];
-    // A command a machine's jobs run is named by the word after `job`, and `job` is one too.
+    // A machine's upkeep command is named by the word after `machine`, which is one too.
     let commands: BTreeSet<&str> = usage
         .lines()
         .filter_map(|line| line.split_once("provable ").map(|(_, rest)| rest))
         .flat_map(|rest| {
             let mut words = rest.split_whitespace();
             let first = words.next();
-            first.into_iter().chain(words.next().filter(|_| first == Some("job")))
+            first
+                .into_iter()
+                .chain(words.next().filter(|_| first == Some("machine")))
         })
         .filter(|word| !word.starts_with('-'))
         .collect();
@@ -5625,7 +5627,7 @@ fn a_collection_is_due_once_roots_are_let_go_and_never_runs_while_a_run_holds_th
     assert!(!stray.exists() && kept.exists());
     assert!(matches!(due(cache.path()), Due::Not { .. }));
 
-    // Asked for (`provable gc`), it collects though nothing is due.
+    // Asked for (`provable machine gc`), it collects though nothing is due.
     let Looked::Collected(asked) = look(&nix, cache.path(), true).unwrap() else {
         panic!("asked, it collects")
     };
@@ -18439,7 +18441,7 @@ fn a_check_borrows_a_service_and_it_is_given_back_whatever_happens() {
     };
     assert!(
         ended,
-        "provable service stop --holding waited for the turn its caller holds"
+        "provable machine service stop --holding waited for the turn its caller holds"
     );
     drop(held);
 

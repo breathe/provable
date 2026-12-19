@@ -22,9 +22,9 @@ Built today, on macOS and Linux:
   what a binary cache holds, running nothing; passes are shared between machines, signed;
   `show evidence` reads the chain behind an admitted commit.
 - **Builds** (`provable prove --builds`): built, pushed to a binary cache, read back and locked.
-- **One word for a machine's upkeep** (`provable job`): the commands a machine's jobs run
+- **One word for a machine's upkeep** (`provable machine`): the commands a machine's jobs run
   and a person seldom types (`gc`, `hint`,
-  `service`) are `provable job gc` and so on; `provable --help` says the rest.
+  `service`) are `provable machine gc` and so on; `provable --help` says the rest.
 - **Channels and deployment** (`provable deploy`, `take`, `hint`, `service`): an admitted
   commit is published for machines to follow, a deployment is run until it is proven,
   and a repository takes what an input's gate admitted through its own gate; `show taken`
@@ -50,7 +50,7 @@ Built today, on macOS and Linux:
 - **Root on a machine, approved in person** (`provable root`): a command runs as root
   only once its owner approved it by name, or a declared scope of commands for a while,
   with a key that asks for their touch; each request and run recorded.
-- **The store's garbage collection** (`provable gc`): a step of provable's, due once a
+- **The store's garbage collection** (`provable machine gc`): a step of provable's, due once a
   root it held was let go and never run during a run, each collection recorded, and any
   other collector on the machine named by `status`.
 

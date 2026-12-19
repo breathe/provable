@@ -20,8 +20,9 @@ as the design says.
 - The commands do not yet follow the stages as how_it_works.md says. Nothing shows what
   is due (`show due`). `provable
   deploy NAME`, `deploy verify` and `deploy undo` are `deploy want` then `deploy run`,
-  `deploy qualify` and `deploy back`. The upkeep commands are under the word `job`, which
-  is to go.
+  `deploy qualify` and `deploy back`. A machine's upkeep commands (`provable machine gc`, `hint`, `service`) are still read
+  under the word `job` and by their bare names, until every repository that types them so
+  has moved.
 - The names a person types and declares are not yet the model's either: a machine's take
   and deploy are declared as `provable.follow.<name>`, the observation that proves a
   deployment is `provable deploy qualify`, and a step's record says `change` and `read`.
@@ -35,7 +36,7 @@ as the design says.
 | The model | A step's record says its kind as `build`, `test`, `change` or `read`, not as computation, observation or effect, and names no resource. An observation leaves no measurement record of its own kind, and nothing ends a measurement when an effect touches its resource. Rule 5 is held by nothing, and a check's kind is not worked out from what it declares: one that declares a network, or runs on a schedule, leaves a pass as a computation does. No record is a transaction's: a take records how it ended and a deployment what it qualified, each in its own form. A deploy whose verify fails is not undone by itself: `provable deploy back` goes back to the last commit that qualified when someone asks, and the design does not yet say when a deploy should do so unasked. |
 | Crates | `provable-computation`, `provable-observation`, `provable-effect`, `provable-broker`, `provable-custody` and `provable-control` do not exist. `provable-judgement` holds keys, passes, reuse, explain, the admission record with its decision, and whether a found pass still stands given the runs since; everything else the four are to hold is in `provable-cli`, where one function may judge, observe and change: the gate there evaluates, waits, reads the cache, judges, publishes and shares in one function. Of its judging, locks, the channel's offers, authorities and claims are still decided there. An effect takes no judgement as a value, `provable-records` knows no kinds, and `provable-steps` knows no transaction and no graph. |
 | A configuration several machines share | None of it. A machine follows a channel with no gate (below); a configuration repository has no taker, no evaluation at a take and no target for each machine, and every machine moves the lock file. |
-| Converging | None of it, and the word `converge` is proposed, not agreed. What exists: `provable show change --machine … --taker … --wait` reads where a change stands and waits, `provable deploy wait` waits for one deployment, and a hint tells a machine to look. Nothing reads every consumer in the order they depend on one another, says for what is held what is needed to fix it, or asks every consumer at once to look. |
+| Converging | None of it. What exists: `provable show change --machine … --taker … --wait` reads where a change stands and waits, `provable deploy wait` waits for one deployment, and a hint tells a machine to look. Nothing reads every consumer in the order they depend on one another, says for what is held what is needed to fix it, or asks every consumer at once to look. |
 | Executors | A draft, not yet agreed. Only the builder has this shape, and only for what a target requires of a system: a request cannot name one step. Root has a protocol of its own (`provable root ask`, `approve`, a socket, and SSH to reach it from elsewhere), and a machine's status is asked over SSH and its answer is not signed. No executor says what it can run or when it was last heard from: a step goes to a machine by its system and nothing else, and one that is away is found by a wait running out. |
 | Trust: Chains, roots and domains | All of it. |
 | Trust (`provable-trust`) | Minted credentials, the broker and the audit's events. Built: an authority had by name through a machine's route, delivered to one child. |

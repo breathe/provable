@@ -161,7 +161,7 @@ pub struct RootPending {
     pub approve: String,
 }
 
-/// provable's garbage collection of the store, as its records say (`provable gc`).
+/// provable's garbage collection of the store, as its records say (`provable machine gc`).
 #[derive(Debug, Clone, Serialize)]
 pub struct Collection {
     /// When the newest ended, how many paths it deleted, and whether it failed.
