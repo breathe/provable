@@ -1816,17 +1816,27 @@ fn a_cached_check_keeps_its_tree_and_folder_and_the_budget_evicts_old_slots() {
         [("unit".into(), State::Reused)]
     );
 
-    // A second holder waits for the first.
+    // A second holder waits for the first: it has the slot only after the first let it go.
     let held = Slot::open(&options.cache, "unit", None, &here).unwrap();
     let (config, checkout) = (options.cache.clone(), here.clone());
-    let waited = std::thread::spawn(move || {
-        let started = std::time::Instant::now();
-        drop(Slot::open(&config, "unit", None, &checkout).unwrap());
-        started.elapsed()
-    });
+    let released = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let second = {
+        let released = released.clone();
+        std::thread::spawn(move || {
+            let slot = Slot::open(&config, "unit", None, &checkout).unwrap();
+            let after = released.load(std::sync::atomic::Ordering::SeqCst);
+            drop(slot);
+            after
+        })
+    };
+    // Long enough that a second holder that did not wait would have the slot by now.
     std::thread::sleep(std::time::Duration::from_millis(300));
+    released.store(true, std::sync::atomic::Ordering::SeqCst);
     drop(held);
-    assert!(waited.join().unwrap() >= std::time::Duration::from_millis(250));
+    assert!(
+        second.join().unwrap(),
+        "the second holder had the slot while the first held it"
+    );
 
     // Over budget: another check's run evicts the older slot, not a busy one, not its own.
     let busy = Slot::open(&options.cache, "busy", None, &here).unwrap();
@@ -18282,9 +18292,23 @@ fn a_check_borrows_a_service_and_it_is_given_back_whatever_happens() {
 
     // Another holds the service's turn (a deployment, say): the check waits for it, and its
     // log says so while it waits, naming who holds it, before the step's start (case 29).
+    // The turn is let go once the check has said that it waits, in a run that was not there
+    // before: the order is the test's, however slow the machine is.
     let turn = crate::service::locked(&name, "deployment in the test", &mut |_| {}).unwrap();
+    let runs = state.path().join("runs");
+    let listed = move || -> Vec<PathBuf> {
+        fs::read_dir(&runs)
+            .map(|runs| runs.flatten().map(|run| run.path()).collect())
+            .unwrap_or_default()
+    };
+    let before = listed();
     let giver = std::thread::spawn(move || {
-        std::thread::sleep(std::time::Duration::from_millis(500));
+        let waits = |run: &PathBuf| {
+            fs::read_to_string(crate::events::file(run, "unit")).is_ok_and(|events| events.contains("\"wait\""))
+        };
+        while !listed().iter().any(|run| !before.contains(run) && waits(run)) {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
         drop(turn);
     });
     let record = ran(borrowing(&passes, &name, "stopped"));
