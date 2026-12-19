@@ -113,6 +113,11 @@ pub struct Deployment {
     /// machine can evaluate that configuration without having the path.
     #[serde(default)]
     pub from: Option<String>,
+    /// The authority that store is read as, by the name the machine's routes have it under
+    /// (`routes`): a cache that asks for credentials is read with these and no others. With
+    /// none, it is asked with whatever the caller's environment holds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_authority: Option<String>,
     /// The version of the state folder's files (`STATE`). A folder a newer provable wrote is
     /// refused, never misread.
     #[serde(default = "first_state")]
@@ -471,7 +476,47 @@ pub struct RunOptions {
 /// Converge: call the command with the wanted path, unless it is deployed and nothing is pending.
 /// One run of a deployment at a time (`lock`); deployments and followers do not wait for each other.
 pub fn run(root: &Path, name: &str, options: &RunOptions) -> Result<Ran, String> {
-    run_fetching(root, name, options, &held_here)
+    // How the store a wanted path is fetched from is read is the deployment's to say.
+    let wanted = read_wanted(&folder(root, name)?)?;
+    let authority = wanted.as_ref().and_then(|wanted| wanted.from_authority.clone());
+    let routes = wanted.and_then(|wanted| wanted.routes);
+    run_fetching(root, name, options, &|from, path, folder| {
+        held_here(from, path, folder, authority.as_deref(), routes.as_deref())
+    })
+}
+
+/// The command that copies `whole` from the Nix store `from` into this machine's: Nix
+/// itself, or, read as an authority, Nix as this program gives that authority to one
+/// command (`provable authority with`), which unseals it for the copy and no longer.
+pub fn fetch_command(
+    provable: &str,
+    from: &str,
+    whole: &str,
+    authority: Option<&str>,
+    routes: Option<&str>,
+) -> Vec<String> {
+    let copy = [
+        "nix",
+        "--extra-experimental-features",
+        "nix-command",
+        "copy",
+        "--from",
+        from,
+        whole,
+    ];
+    let mut command: Vec<String> = match authority {
+        None => vec![],
+        Some(authority) => {
+            let mut with = vec![provable.to_owned(), "authority".into(), "with".into(), authority.into()];
+            if let Some(routes) = routes {
+                with.extend(["--routes".to_owned(), routes.to_owned()]);
+            }
+            with.push("--".into());
+            with
+        }
+    };
+    command.extend(copy.map(str::to_owned));
+    command
 }
 
 /// What brings a wanted path into this machine's store and holds it there: the store it
@@ -488,7 +533,13 @@ fn store_path(path: &str) -> Option<String> {
 /// `<folder>/fetched` is a root of the garbage collector's for it, one for the deployment,
 /// which moves with what is wanted, so what was held before is let go. Nix checks what it
 /// fetches against the keys the machine trusts.
-pub(crate) fn held_here(from: &str, path: &str, folder: &Path) -> Result<(), String> {
+pub(crate) fn held_here(
+    from: &str,
+    path: &str,
+    folder: &Path,
+    authority: Option<&str>,
+    routes: Option<&str>,
+) -> Result<(), String> {
     let whole = store_path(path).ok_or_else(|| format!("{path} is not a path in the Nix store"))?;
     // The store, held shared from the copy, which leaves the path unrooted, until it is
     // held: no collection runs between.
@@ -512,18 +563,16 @@ pub(crate) fn held_here(from: &str, path: &str, folder: &Path) -> Result<(), Str
         }
     };
     if !Path::new(&whole).exists() {
-        nix(
-            "nix",
-            &[
-                "--extra-experimental-features",
-                "nix-command",
-                "copy",
-                "--from",
-                from,
-                &whole,
-            ],
-        )
-        .map_err(|why| format!("{whole} is not in this machine's store and could not be fetched from {from}: {why}"))?;
+        let provable = std::env::current_exe()
+            .map_err(|e| format!("provable's own executable cannot be named: {e}"))?
+            .display()
+            .to_string();
+        let command = fetch_command(&provable, from, &whole, authority, routes);
+        let arguments: Vec<&str> = command[1..].iter().map(String::as_str).collect();
+        nix(&command[0], &arguments).map_err(|why| {
+            let read = authority.map_or(String::new(), |authority| format!(" as the authority {authority}"));
+            format!("{whole} is not in this machine's store and could not be fetched from {from}{read}: {why}")
+        })?;
     }
     // Not `held`: that is what a command holds for an approval.
     let held = folder.join("fetched");

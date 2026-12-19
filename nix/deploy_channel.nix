@@ -63,10 +63,17 @@ let
     "--approve-authority"
     deployment.approveAuthority
   ]
-  ++ lib.optionals (deployment.approveAuthority != null && routes != null) [
-    "--routes"
-    routes
-  ];
+  ++ lib.optionals (deployment.cacheAuthority != null) [
+    "--cache-authority"
+    deployment.cacheAuthority
+  ]
+  ++
+    lib.optionals
+      ((deployment.approveAuthority != null || deployment.cacheAuthority != null) && routes != null)
+      [
+        "--routes"
+        routes
+      ];
 in
 pkgs.writeShellScriptBin "provable-deploy-${name}" ''
   # A service manager starts it with a bare PATH: asking the channel calls Git, which

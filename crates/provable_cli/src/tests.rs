@@ -9685,6 +9685,7 @@ fn what_a_deployment_qualifies_is_published_signed() {
         approve_authority: None,
         service: None,
         from: None,
+        from_authority: None,
         state: STATE,
     };
     let by_hand = RunOptions {
@@ -9895,6 +9896,7 @@ fn back_locks_the_input_to_the_last_commit_that_qualified() {
         approve_authority: None,
         service: None,
         from: None,
+        from_authority: None,
         state: STATE,
     };
     let by_hand = RunOptions {
@@ -12744,11 +12746,12 @@ fn real_nix_a_nixos_machine_deploys_what_a_channel_names_with_no_lock_to_move() 
         networking.hostName = "box";
         provable.package = pkgs.hello;
         provable.user = "me";
+        provable.routes = "/etc/routes.json";
         provable.deploy.system = {{
           url = "https://git.example/me/configuration";
           target = "box";
           signedBy = [ "ssh-ed25519 AAAA" "mldsa65 BBBB" ];
-          binaryCache = "https://cache.example/nix";
+          binaryCache = "https://cache.example/nix"; cacheAuthority = "cache-read";
           command = "/bin/switch-to";
           verify = "/bin/runs";
           verifyInterval = 7200;
@@ -12809,6 +12812,7 @@ in {{
          --system x86_64-linux --command /bin/switch-to",
         "--signed-by 'ssh-ed25519 AAAA' --signed-by 'mldsa65 BBBB'",
         "--from https://cache.example/nix",
+        "--cache-authority cache-read --routes /etc/routes.json",
         "--verify /bin/runs",
     ] {
         assert!(program.contains(told), "{told}: {program}");
@@ -13910,6 +13914,7 @@ fn the_agent_waits_between_attempts_but_not_for_a_new_want() {
         approve_authority: None,
         service: None,
         from: None,
+        from_authority: None,
         state: STATE,
     };
     let agent = RunOptions {
@@ -14025,6 +14030,7 @@ fn a_deployed_path_is_qualified_by_its_verify_command() {
         approve_authority: None,
         service: None,
         from: None,
+        from_authority: None,
         state: STATE,
     };
     let by_hand = RunOptions {
@@ -14201,6 +14207,7 @@ fn a_deployment_converges_records_changes_and_waits_for_a_commit() {
         approve_authority: None,
         service: None,
         from: None,
+        from_authority: None,
         state: crate::deploy::STATE,
     };
     let by_hand = RunOptions {
@@ -16262,6 +16269,7 @@ fn a_held_deployment_waits_for_an_approval_a_pinned_key_signed() {
         approve_authority: Some("approver".into()),
         service: None,
         from: None,
+        from_authority: None,
         state: crate::deploy::STATE,
     };
     let wanted = wanting("/nix/store/one", &pinned, &routes);
@@ -16569,6 +16577,7 @@ fn the_holds_decision_is_a_function_of_the_records() {
         approve_authority: None,
         service: None,
         from: None,
+        from_authority: None,
         state: crate::deploy::STATE,
     };
     let held = Held {
@@ -18831,6 +18840,7 @@ fn a_deployment_replaces_a_service_while_it_is_stopped_and_goes_back_when_it_is_
         approve_authority: None,
         service: Some(service.into()),
         from: None,
+        from_authority: None,
         state: STATE,
     };
     let by_hand = RunOptions {
@@ -19711,6 +19721,7 @@ fn a_deployment_fetches_its_path_from_where_it_is_said_to_be() {
         approve_authority: None,
         service: None,
         from: from.map(str::to_owned),
+        from_authority: None,
         state: STATE,
     };
     // What fetching was asked, in order with what the command did; and whether it works.
@@ -19788,10 +19799,55 @@ fn a_deployment_fetches_its_path_from_where_it_is_said_to_be() {
         .expect("PROVABLE_TEST_NIXPKGS names a nixpkgs source; the development shell sets it");
     let folder = home.path().join("held-here");
     fs::create_dir(&folder).unwrap();
-    crate::deploy::held_here("http://cache.example", &format!("{nixpkgs}/lib/default.nix"), &folder).unwrap();
+    crate::deploy::held_here(
+        "http://cache.example",
+        &format!("{nixpkgs}/lib/default.nix"),
+        &folder,
+        None,
+        None,
+    )
+    .unwrap();
     assert_eq!(fs::read_link(folder.join("fetched")).unwrap(), PathBuf::from(&nixpkgs));
-    let refused = crate::deploy::held_here("http://cache.example", "/tmp/not-in-the-store", &folder).unwrap_err();
+    let refused =
+        crate::deploy::held_here("http://cache.example", "/tmp/not-in-the-store", &folder, None, None).unwrap_err();
     assert!(refused.contains("is not a path in the Nix store"), "{refused}");
+    // A cache that asks for credentials is read as the authority the deployment names: the
+    // copy is then Nix as this program gives that authority to one command.
+    let copy = [
+        "nix",
+        "--extra-experimental-features",
+        "nix-command",
+        "copy",
+        "--from",
+        "s3://cache",
+        "/nix/store/x",
+    ];
+    assert_eq!(
+        crate::deploy::fetch_command("/bin/provable", "s3://cache", "/nix/store/x", None, Some("/routes")),
+        copy
+    );
+    assert_eq!(
+        crate::deploy::fetch_command(
+            "/bin/provable",
+            "s3://cache",
+            "/nix/store/x",
+            Some("cache-read"),
+            Some("/routes")
+        ),
+        [
+            &[
+                "/bin/provable",
+                "authority",
+                "with",
+                "cache-read",
+                "--routes",
+                "/routes",
+                "--"
+            ][..],
+            &copy[..]
+        ]
+        .concat()
+    );
     // The root is the garbage collector's: let it go with the test.
     fs::remove_file(folder.join("fetched")).unwrap();
 }
@@ -20536,6 +20592,7 @@ fn a_deployments_commands_are_told_the_commit_that_wants_the_path() {
         approve_authority: None,
         service: None,
         from: None,
+        from_authority: None,
         state: STATE,
     };
     want(&root, &wanted).unwrap();
@@ -22542,6 +22599,7 @@ fn a_pass_that_wrote_to_standard_error_is_a_notice_until_a_run_writes_none() {
             approve_authority: None,
             service: None,
             from: None,
+            from_authority: None,
             state: STATE,
         },
     )
@@ -23156,6 +23214,7 @@ fn status_says_a_target_runs_once_its_deployment_has_put_it_in_place() {
                 approve_authority: None,
                 service: None,
                 from: None,
+                from_authority: None,
                 state: crate::deploy::STATE,
             },
         )

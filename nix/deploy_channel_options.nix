@@ -49,6 +49,11 @@ lib.mkOption {
             default = null;
             description = "The binary cache the offer's path is fetched from when it is not in this machine's store, as this machine reaches it (a Nix store URL). `null`: the address the channel's record gives, and with none there the path is expected to be here.";
           };
+          cacheAuthority = lib.mkOption {
+            type = lib.types.nullOr lib.types.str;
+            default = null;
+            description = "The name of the authority that binary cache is read as, as the machine's routes file (`provable.routes`) has it: a sealed secret, one a vault keeps, or a file. `null`: the cache is asked with no credentials of provable's giving.";
+          };
           interval = lib.mkOption {
             type = lib.types.ints.positive;
             default = 30;
