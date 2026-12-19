@@ -7486,10 +7486,26 @@ fn one_run_at_a_time_makes_or_reads_outputs_in_a_checkout() {
     assert_eq!(states(&report), [("plain".into(), State::Succeeded)], "{report:#?}");
     assert!(!locks.exists());
 
-    // Another run holds the checkout's lock for a while: this one waits for it, then runs.
+    // Another run holds the checkout's lock until this one has begun (it writes that it
+    // began just before it asks for the lock), and for a while more: so this one waits for
+    // it, however slow the machine is, then runs.
     let (held, waited) = crate::roots::run_lock(cache.path(), &flake, "earlier").unwrap();
     assert_eq!(waited, None);
+    let runs = state.path().join("runs");
+    let begun = move || {
+        fs::read_dir(&runs)
+            .map(|runs| {
+                runs.flatten()
+                    .filter(|run| run.path().join("run.json").exists())
+                    .count()
+            })
+            .unwrap_or(0)
+    };
+    let before = begun();
     let holder = std::thread::spawn(move || {
+        while begun() == before {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
         std::thread::sleep(std::time::Duration::from_millis(300));
         drop(held);
     });
