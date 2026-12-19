@@ -3926,8 +3926,11 @@ fn main() -> ExitCode {
                     interrupted: options.interrupted.clone(),
                     jobs: options.jobs,
                 };
-                // Whether what the gate found wanting is all another system's to make: a
-                // machine of that system may yet make it, with no new commit.
+                // Whether what the gate found wanting is all another system's to make, and
+                // was waited for and did not come: a machine of that system may yet make it,
+                // with no new commit. What no machine could make (a build that reads the
+                // flake's revision), or one answered that it could not, is not waited for,
+                // and asking again would end the same.
                 let mut elsewhere = false;
                 let mut said = |step: Step| match step {
                     Step::Checked(report) => print(report, "prove", "checks"),
@@ -3936,7 +3939,14 @@ fn main() -> ExitCode {
                     }
                     Step::Gated(report) => {
                         let unmet: Vec<_> = report.admission.requirements.iter().filter(|r| !r.met).collect();
-                        elsewhere = !unmet.is_empty() && unmet.iter().all(|r| r.system != system);
+                        let may_come = |on: &str| {
+                            report
+                                .waited
+                                .iter()
+                                .any(|wait| wait.system == on && !wait.held && wait.said.is_none())
+                        };
+                        elsewhere =
+                            !unmet.is_empty() && unmet.iter().all(|r| r.system != system && may_come(&r.system));
                         let _ = say_gated(report, &state);
                     }
                 };

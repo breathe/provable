@@ -501,9 +501,11 @@ this repository's records. No commit is made and no lock file moves.
 What it found is kept in `<state>/landed/<branch>.json`, replaced at each look: the commit
 and the targets settled there. A target is settled when asking again would end the same:
 admitted, or not admitted for what only another commit changes (a check failed, a build
-failed, the gate refused it for this system's part). It is not settled, and is asked again
+failed, the gate refused it for this system's part, or for another system's part that no
+machine could make or that one answered it could not). It is not settled, and is asked again
 at the next look, when what it lacked may still come: everything the gate found wanting was
-another system's to make, its channel could not be published or the commit landed, it was
+another system's to make, was waited for and did not come; its channel could not be
+published or the commit landed; it was
 interrupted, or it could not be judged at all. It is asked again no sooner than a minute
 after it was asked, then twice as long after each asking, up to a quarter of an hour, since
 each asking evaluates the flake; the request for another system's build is made once and
