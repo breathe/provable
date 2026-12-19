@@ -179,13 +179,16 @@ pub struct BinaryCache {
 }
 
 /// `url`, a binary cache's, as one that what is pushed to is written to uncompressed: Nix's
-/// own setting for such a store. A URL that already says how it compresses is left as it is.
+/// own setting for such a store. A URL that says how it compresses says so for everything
+/// else pushed there: what the flake says does not compress is still pushed as it is.
 pub fn uncompressed(url: &str) -> String {
-    if url.contains("compression=") {
-        return url.to_owned();
-    }
-    let separator = if url.contains('?') { '&' } else { '?' };
-    format!("{url}{separator}compression=none")
+    let (address, settings) = url.split_once('?').unwrap_or((url, ""));
+    let mut kept: Vec<&str> = settings
+        .split('&')
+        .filter(|setting| !setting.is_empty() && !setting.starts_with("compression="))
+        .collect();
+    kept.push("compression=none");
+    format!("{address}?{}", kept.join("&"))
 }
 
 /// The size of one part of a file pushed in parts: 64 MiB. An object store takes a file in

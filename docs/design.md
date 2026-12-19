@@ -2600,7 +2600,8 @@ processor, and a build entry of a model's weights (ten gigabytes that shrink by 
 nothing) spent most of an hour there, to be undone again at every fetch. A flake names
 such entries (`provable.binaryCache.uncompressed`) and they are pushed as they are. It is
 said by the flake and not found out: whether something compresses is known to whoever
-declares it, and trying is the cost.
+declares it, and trying is the cost. How everything else is compressed is the cache's
+address to say, which is a machine's; that never compresses what the flake said does not.
 
 A large file goes to an object store in parts. Such a store refuses a file over 5 GiB sent
 as one request, and Nix sends each file as one unless told otherwise, so a model's weights

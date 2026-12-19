@@ -2507,15 +2507,20 @@ fn an_entry_that_does_not_compress_is_pushed_as_it_is() {
     // Read back from the cache as it is named: how it was written is the push's alone.
     assert_eq!(built.report.outcomes[1].record.output["read_back"], "verified");
 
-    // A cache whose address has settings of its own takes one more; one that already says
-    // how it compresses is left to say it.
+    // A cache whose address has settings of its own takes one more. One that says how it
+    // compresses says so for everything else: what the flake says does not compress is
+    // still pushed as it is, and the address's other settings stay.
     assert_eq!(
         uncompressed("s3://bucket?region=here"),
         "s3://bucket?region=here&compression=none"
     );
     assert_eq!(
         uncompressed("file:///cache?compression=zstd"),
-        "file:///cache?compression=zstd"
+        "file:///cache?compression=none"
+    );
+    assert_eq!(
+        uncompressed("s3://bucket?compression=zstd&region=here&profile=me"),
+        "s3://bucket?region=here&profile=me&compression=none"
     );
 }
 
