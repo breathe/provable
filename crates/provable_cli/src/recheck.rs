@@ -160,6 +160,22 @@ pub fn run(
     said: &mut dyn FnMut(&crate::check::Report),
 ) -> Result<Rechecked, String> {
     let until = Instant::now() + budget;
+    run_while(
+        nix,
+        options,
+        &|| until.saturating_duration_since(Instant::now()).as_secs_f64(),
+        said,
+    )
+}
+
+/// [`run`], with the seconds it has left given by `left` each time it is asked: the
+/// machine's clock for a recheck, and whatever a test means to show.
+pub(crate) fn run_while(
+    nix: &dyn Nix,
+    options: &Options,
+    left: &(dyn Fn() -> f64 + Sync),
+    said: &mut dyn FnMut(&crate::check::Report),
+) -> Result<Rechecked, String> {
     let flake = options.flake.canonicalize().unwrap_or_else(|_| options.flake.clone());
     let path = lock_file(&options.cache.root, &flake);
     if let Some(folder) = path.parent() {
@@ -205,7 +221,7 @@ pub fn run(
                 jobs: 1,
                 select: Default::default(),
             },
-            Some(Within { until, overrun }),
+            Some(Within { left, overrun }),
         )?;
         said(&report);
         if let Some((now, _)) = report.rechecked {
@@ -216,7 +232,7 @@ pub fn run(
         done.runs.push(report.run.clone());
         Ok(report)
     };
-    let over = || Instant::now() >= until || options.interrupted.load(Ordering::SeqCst);
+    let over = || left() <= 0.0 || options.interrupted.load(Ordering::SeqCst);
     // The checks that would not end in the time left, in the order they were reached.
     let mut longer: Vec<String> = vec![];
     for group in order(&names, &seen(&options.state)) {

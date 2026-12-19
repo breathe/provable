@@ -612,10 +612,12 @@ pub fn check(nix: &dyn Nix, options: &Options) -> Result<Report, String> {
 }
 
 /// The time a recheck behind another run has.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct Within {
-    /// When it stops starting checks.
-    pub until: Instant,
+#[derive(Clone, Copy)]
+pub(crate) struct Within<'a> {
+    /// The seconds left before it stops starting checks, asked whenever one would start.
+    /// A recheck gives the time on the machine's clock; a test gives the time it means, so
+    /// that what it shows does not depend on how busy the machine is.
+    pub left: &'a (dyn Fn() -> f64 + Sync),
     /// Whether a check may start that is not expected to end by then: one such check, the
     /// last thing a recheck does, so that a check longer than any recheck's time is still
     /// tried, and never ahead of the ones that fit.
@@ -1455,7 +1457,7 @@ fn one(
     // Behind another run nothing runs for the first time, and nothing starts late: what such
     // a run is for is trying passes, in the time it was given.
     if let Some(within) = until {
-        let left = within.until.saturating_duration_since(Instant::now()).as_secs_f64();
+        let left = (within.left)();
         let expected = earlier_step.as_deref().and_then(|step| took(store, step));
         let why = match (&earlier_run, expected) {
             (None, _) => Some(("has no pass to try again".to_owned(), json!({}))),

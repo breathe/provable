@@ -17091,7 +17091,6 @@ fn find_pass_of(state: &Path, name: &str) -> Option<PathBuf> {
 /// started that may run past the time, so that it is tried at all.
 #[test]
 fn a_recheck_starts_what_fits_its_time_before_what_does_not() {
-    use crate::recheck::run;
     let store = tempfile::tempdir().unwrap();
     let state = tempfile::tempdir().unwrap();
     let cache = tempfile::tempdir().unwrap();
@@ -17099,10 +17098,7 @@ fn a_recheck_starts_what_fits_its_time_before_what_does_not() {
     fs::create_dir(&src).unwrap();
     fs::write(src.join("a.txt"), "one").unwrap();
     let quick = acts(store.path(), "quick", &[]);
-    // The time is the machine's own, so the test leaves room: the quick check has several
-    // seconds to be tried in, where it takes a fraction of one on an idle machine and took
-    // more than one on a busy one.
-    let slow = acts(store.path(), "slow", &["sleep 5.2"]);
+    let slow = acts(store.path(), "slow", &["sleep 1.5"]);
     // `a_slow` is declared first, and so reached first: both are quick, in the order checks
     // run in.
     let nix = FakeNix::new(
@@ -17122,9 +17118,24 @@ fn a_recheck_starts_what_fits_its_time_before_what_does_not() {
         jobs: 1,
         select: Default::default(),
     };
-    assert!(check(&nix, &options).unwrap().all_passed());
+    let passed = check(&nix, &options).unwrap();
+    assert!(passed.all_passed());
+    // The time left is the test's, and does not pass: between how long the quick check took
+    // when it passed and how long the slow one did, as their records say. So the quick one
+    // fits and the slow one does not, however busy the machine was or is.
+    let took = |name: &str| -> f64 {
+        let outcome = passed.outcomes.iter().find(|outcome| outcome.name == name).unwrap();
+        let phases = outcome.record.output["phases"].as_array().unwrap();
+        phases.iter().filter_map(|phase| phase["seconds"].as_f64()).sum()
+    };
+    let (quick_took, slow_took) = (took("b_quick"), took("a_slow"));
+    assert!(
+        quick_took < slow_took,
+        "the slow check sleeps: {quick_took} {slow_took}"
+    );
+    let left = (quick_took + slow_took) / 2.0;
     let mut reports = vec![];
-    let done = run(&nix, &options, std::time::Duration::from_secs(5), &mut |report| {
+    let done = crate::recheck::run_while(&nix, &options, &|| left, &mut |report| {
         let said: Vec<(String, State, String)> = report
             .outcomes
             .iter()
@@ -17148,7 +17159,7 @@ fn a_recheck_starts_what_fits_its_time_before_what_does_not() {
         (reports[0][1].0.as_str(), reports[0][1].1),
         ("b_quick", State::Succeeded)
     );
-    // Then, with time left, the slow one alone, though it ends after the time.
+    // Then, with time left, the slow one alone, though it is not expected to end in it.
     assert_eq!(reports[1].len(), 1, "{reports:#?}");
     assert_eq!(
         (reports[1][0].0.as_str(), reports[1][0].1),
