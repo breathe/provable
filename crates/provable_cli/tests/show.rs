@@ -127,6 +127,13 @@ fn show_is_each_report_under_one_name() {
         assert_eq!(refused.status.code(), Some(2), "{refused:?}");
         assert!(said(&refused).1.contains(says), "{refused:?}");
     }
+    // A deployment is verified and undone: the words those had are no commands.
+    for (old, now) in [("qualify", "verify"), ("back", "undo")] {
+        let refused = run(&["deploy", old, "app"]);
+        assert_eq!(refused.status.code(), Some(2), "{refused:?}");
+        let says = format!("unknown provable deploy command {old:?}: it is provable deploy {now}");
+        assert!(said(&refused).1.contains(&says), "{refused:?}");
+    }
     let (_, error) = said(&run(&["take"]));
     assert!(error.contains("provable take "), "{error}");
     // The word `prove` had before it is no command.

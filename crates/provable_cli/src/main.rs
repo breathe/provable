@@ -20,10 +20,10 @@
 //! provable deploy bless NAME --scope SCOPE [--for SECONDS] [--authority NAME] [--routes FILE]
 //! provable deploy confirm NAME --id ID [--by WHO]
 //! provable deploy revoke NAME [--by WHO]
-//! provable deploy qualify NAME [--agent]
+//! provable deploy verify NAME [--agent]
 //! provable deploy status NAME
 //! provable deploy wait NAME [--commit COMMIT] [--qualified] [--timeout SECONDS]
-//! provable deploy back NAME --flake DIR --input INPUT --channel-repository DIR [--branch BRANCH] [--remote REMOTE]
+//! provable deploy undo NAME --flake DIR --input INPUT --channel-repository DIR [--branch BRANCH] [--remote REMOTE]
 //! provable authority seal|make-key [--helper PROGRAM] [--algorithm NAME [--presence]] --out FILE
 //! provable authority with NAME [--routes FILE] -- COMMAND ...
 //! provable authority audit [--routes FILE] [--flake DIR] [--state DIR] [--check]
@@ -50,9 +50,9 @@
 //! runs could not be read. `deploy run` exits 0 when the wanted path is
 //! deployed (or nothing is wanted), 1 when not yet, held or failed (with `--agent`, always 0);
 //! `deploy approve`, `bless`, `confirm` and `revoke` exit 0 when their record was written;
-//! `deploy qualify` exits 0 when the verify command says the deployed path qualifies, 1 when
+//! `deploy verify` exits 0 when the verify command says the deployed path qualifies, 1 when
 //! not (with `--agent`, always 0); `deploy status` and `deploy wait` exit 0 when deployed (with
-//! `--qualified`: and qualified), 1 when not; `deploy back` exits 0 when it went back; `authority seal` and `make-key` exit 0 when the file was made, 2 when not; `authority with` exits with its command's status, or 2 when the authority is not had; every `deploy` exits 2 when it could not be done.
+//! `--qualified`: and qualified), 1 when not; `deploy undo` exits 0 when it went back; `authority seal` and `make-key` exit 0 when the file was made, 2 when not; `authority with` exits with its command's status, or 2 when the authority is not had; every `deploy` exits 2 when it could not be done.
 
 use provable_cli::admit::{AdmitOptions, Ended, Step, admit};
 use provable_cli::build::{BuildOptions, LockOutcome, build};
@@ -253,10 +253,10 @@ every command and its options; most are run by the jobs a machine keeps, and sel
        provable deploy bless NAME --scope SCOPE [--for SECONDS] [--authority NAME] [--routes FILE]
        provable deploy confirm NAME --id ID [--by WHO]
        provable deploy revoke NAME [--by WHO]
-       provable deploy qualify NAME [--agent]
+       provable deploy verify NAME [--agent]
        provable deploy status NAME
        provable deploy wait NAME [--commit COMMIT] [--qualified] [--timeout SECONDS]
-       provable deploy back NAME --flake DIR --input INPUT --channel-repository DIR [--branch BRANCH] [--remote REMOTE]
+       provable deploy undo NAME --flake DIR --input INPUT --channel-repository DIR [--branch BRANCH] [--remote REMOTE]
        provable authority seal|make-key [--helper PROGRAM] [--algorithm NAME [--presence]] --out FILE
        provable authority with NAME [--routes FILE] -- COMMAND ...
        provable authority audit [--routes FILE] [--flake DIR] [--state DIR] [--check]
@@ -776,8 +776,18 @@ fn authority_audit(routes: Option<PathBuf>, flake: &std::path::Path, state: Opti
 /// `provable deploy …`: its own words and options.
 fn parse_deploy(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
     let sub = args.next().ok_or(format!(
-        "provable deploy needs want, run, qualify, status, wait, back, approve, bless, confirm or revoke\n{USAGE}"
+        "provable deploy needs want, run, verify, status, wait, undo, approve, bless, confirm or revoke\n{USAGE}"
     ))?;
+    // The words these two had are no commands.
+    if let Some(now) = match sub.as_str() {
+        "qualify" => Some("verify"),
+        "back" => Some("undo"),
+        _ => None,
+    } {
+        return Err(format!(
+            "unknown provable deploy command {sub:?}: it is provable deploy {now}\n{USAGE}"
+        ));
+    }
     let name = args
         .next()
         .filter(|n| !n.starts_with('-'))
@@ -811,12 +821,12 @@ fn parse_deploy(mut args: impl Iterator<Item = String>) -> Result<Request, Strin
             | ("confirm", "--id" | "--by")
             | ("revoke", "--by")
             | ("wait", "--commit" | "--timeout")
-            | ("back", "--flake" | "--branch" | "--input" | "--channel-repository" | "--remote") => {
+            | ("undo", "--flake" | "--branch" | "--input" | "--channel-repository" | "--remote") => {
                 let v = args.next().ok_or(format!("{arg} needs a value"))?;
                 value.insert(arg.trim_start_matches('-').to_owned(), v);
             }
             ("run", "--force") => force = true,
-            ("run" | "qualify", "--agent") => agent = true,
+            ("run" | "verify", "--agent") => agent = true,
             ("wait", "--qualified") => qualified = true,
             (_, "-h" | "--help") => return Err(USAGE.into()),
             (_, other) => return Err(format!("provable deploy {sub}: unexpected {other:?}\n{USAGE}")),
@@ -857,7 +867,7 @@ fn parse_deploy(mut args: impl Iterator<Item = String>) -> Result<Request, Strin
             name,
         }),
         "run" => DeployRequest::Run(name, DeployRunOptions { agent, force }),
-        "qualify" => DeployRequest::Qualify(name, agent),
+        "verify" => DeployRequest::Qualify(name, agent),
         "status" => DeployRequest::Status(name),
         "approve" | "bless" => {
             let blessing = sub == "bless";
@@ -885,8 +895,8 @@ fn parse_deploy(mut args: impl Iterator<Item = String>) -> Result<Request, Strin
             name,
         },
         "revoke" => DeployRequest::Revoke(name, value.remove("by")),
-        "back" => {
-            let mut need = |key: &str| value.remove(key).ok_or(format!("provable deploy back needs --{key}"));
+        "undo" => {
+            let mut need = |key: &str| value.remove(key).ok_or(format!("provable deploy undo needs --{key}"));
             DeployRequest::Back(
                 name,
                 BackOptions {

@@ -3180,7 +3180,7 @@ is the advance, and the Nix store holds what is offered.
   what it proved. A failure is recorded and reported, and nothing is undone by itself:
   the build that failed stays where it can be looked at, and what was not proven is not
   published, so nothing that follows the deployment receives it. Going back is one
-  deliberate act (`provable deploy back`): the consumer's lock is moved, in one commit, to
+  deliberate act (`provable deploy undo`): the consumer's lock is moved, in one commit, to
   the last commit the deployment qualified, with the entry the lock held for it then.
   Followers on every machine see in the configuration's history that the lock was moved
   back and hold there; the next commit the channel names is followed as usual, so fixing
@@ -3442,7 +3442,7 @@ sooner, and rightly, what a change did.
 | Prediction | What the theory says a change can affect, stated before anything runs | a check's key and its fields; what a check declares of its confinement (`network`, `host`); a lock's store paths | A function of the change, the system, and the outputs it consumes. A consumed output was made by running its producer, so a consumer's key repeats only as far as its producer's build does (`outputs_agreed`), and a host check's key stands for tools the machine holds. |
 | Measurement | What was seen when something ran: by whom, over what span, and what it cannot tell apart | a step record, its `started`, `ended` and phases; a pass (it passed, once, under its key); rechecks; events and samples; what confined the step (`output.confined`, `output.network`, `output.reads`); `output.observed`, `output.marks`, `output.store`; a pass or recheck another machine shared, as far as a gate reads it | From repeatable (a step whose key covers everything it asked) to the world's (networks, clocks, what else ran on the machine). Each says which, or its limits do. |
 | Judgement | A decision read from other records, running nothing | admissions; explain; `evidence`; `taken`; whether a pass is still taken after its rechecks | Fully, over the records it reads. It can be made again from them, and `evidence --lean` states one as a term Lean checks. |
-| Act | What an effect did to a resource in the world, recorded with the judgement that allowed it | a channel's move; a take (its lock change and push); a deployment; a removal by a budget. `deploy qualify` is the measurement that confirms one. | Not repeatable: it happened once. What makes it evidence is the judgement it names and the measurement that it took hold. |
+| Act | What an effect did to a resource in the world, recorded with the judgement that allowed it | a channel's move; a take (its lock change and push); a deployment; a removal by a budget. `deploy verify` is the measurement that confirms one. | Not repeatable: it happened once. What makes it evidence is the judgement it names and the measurement that it took hold. |
 
 The evidence levels of the task model (Verified, Vouched, Declared, below) are a second
 axis: how far a prediction's inputs are vouched for. `check(sample(step(task)))` under

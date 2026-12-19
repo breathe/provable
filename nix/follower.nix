@@ -417,7 +417,7 @@ pkgs.writeShellScriptBin "provable-follow-${name}" ''
       locked=$(lock rev)
       if [[ "$locked" == "$new" ]]; then break; fi
       # A commit the lock named before and was moved back from is held back from: someone
-      # went back on purpose (`provable deploy back`, or by hand), and the configuration's
+      # went back on purpose (`provable deploy undo`, or by hand), and the configuration's
       # history says so on every machine. The next commit the channel names is followed.
       if was_locked "$new"; then
         say "$input was moved back from $new in this configuration's history; holding until the channel moves on"

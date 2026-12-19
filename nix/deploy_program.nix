@@ -1,9 +1,9 @@
-# `provable-deploy-<name> [run|qualify|status|wait|back|approve|bless|confirm|revoke] [OPTION …]`:
+# `provable-deploy-<name> [run|verify|status|wait|undo|approve|bless|confirm|revoke] [OPTION …]`:
 # provable deploy for one deployment of a followed channel, as the home-manager and NixOS
 # modules both install it.
 #
-# `back` goes back to the last commit the deployment qualified: it locks the channel's input
-# to it in the configuration's flake (`provable deploy back`, which knows the flake, the
+# `undo` goes back to the last commit the deployment qualified: it locks the channel's input
+# to it in the configuration's flake (`provable deploy undo`, which knows the flake, the
 # input and where the channel's commits are from here), then runs the follower, which
 # switches to that and holds there until the channel names another commit.
 { pkgs, lib }:
@@ -21,8 +21,8 @@ pkgs.writeShellScriptBin "provable-deploy-${name}" ''
   # launchd starts it with a bare PATH: a deployment that fetches its path calls Nix.
   export PATH="$PATH:/nix/var/nix/profiles/default/bin"
   case "''${1:-}" in
-    run | qualify | status | wait | approve | bless | confirm | revoke) sub=$1; shift ;;
-    back)
+    run | verify | status | wait | approve | bless | confirm | revoke) sub=$1; shift ;;
+    undo)
       ${
         if follow.own or false then
           ''
@@ -33,7 +33,7 @@ pkgs.writeShellScriptBin "provable-deploy-${name}" ''
           ''
             shift
             state="$HOME/.local/state/provable-follow"
-            ${package}/bin/provable deploy back ${lib.escapeShellArg name} \
+            ${package}/bin/provable deploy undo ${lib.escapeShellArg name} \
               --flake ${lib.escapeShellArg flake.path} --branch ${lib.escapeShellArg flake.branch} \
               --input ${lib.escapeShellArg follow.input} \
               --channel-repository ${

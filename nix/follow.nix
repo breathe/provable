@@ -47,14 +47,14 @@
 # `provable-deploy-<name> run --agent` until the command exits 0, again every `retryInterval`
 # seconds while it does not. The profile gets that one-line program per deployment, not
 # provable itself (which the consumer may install too); it runs `provable.package` (which
-# provable's flake sets) as `provable deploy <run|qualify|status|wait|back> <name> …`, for an operator or a
+# provable's flake sets) as `provable deploy <run|verify|status|wait|undo> <name> …`, for an operator or a
 # script as much as for the agent.
 #
 # A deployment may also say how it is proven (the design's Qualify): `deploy.verify`, a command
 # called with the path as `command` is, that looks at each place and exits 0 when all run it,
 # 75 when it cannot tell now, anything else when one does not. It runs after each deployment,
 # then every `verifyInterval` seconds, since a place can change after it was proven, and when
-# asked (`provable-deploy-<name> qualify`). Its answer is recorded; nothing is undone on a
+# asked (`provable-deploy-<name> verify`). Its answer is recorded; nothing is undone on a
 # failure.
 {
   config,
@@ -86,7 +86,7 @@ let
     // own.shaped cfg.flake cfg.deployments;
   deployState = name: "${home}/.local/state/provable-deploy/${name}";
   deployLog = name: "${home}/Library/Logs/provable-deploy-${name}.log";
-  # `provable-deploy-<name> [run|qualify|status|wait] [OPTION …]`: provable deploy for this one deployment.
+  # `provable-deploy-<name> [run|verify|status|wait] [OPTION …]`: provable deploy for this one deployment.
   deployProgram =
     name: follow:
     import ./deploy_program.nix { inherit pkgs lib; } {

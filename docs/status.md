@@ -18,12 +18,11 @@ as the design says.
   and *measure* for a metric (the `measure` event and the `Measure:` line of a commit among
   them).
 - The commands do not yet follow the stages as how_it_works.md says. Nothing shows what
-  is due (`show due`). `provable
-  deploy NAME`, `deploy verify` and `deploy undo` are `deploy want` then `deploy run`,
-  `deploy qualify` and `deploy back`.
+  is due (`show due`). `provable deploy NAME` is `deploy want` then `deploy run`.
 - The names a person types and declares are not yet the model's either: a machine's take
-  and deploy are declared as `provable.follow.<name>`, the observation that proves a
-  deployment is `provable deploy qualify`, and a step's record says `change` and `read`.
+  and deploy are declared as `provable.follow.<name>`, what a deployment's verify proved
+  is recorded and waited for as *qualified* (`refs/provable/qualified/`, `--qualified`),
+  and a step's record says `change` and `read`.
   The goal is the model's names and no others: each is renamed, every repository that uses
   it is moved to the new name, and the old name is then removed, not kept beside it.
 
@@ -31,7 +30,7 @@ as the design says.
 
 | Section | What is not built |
 |---|---|
-| The model | A step's record says its kind as `build`, `test`, `change` or `read`, not as computation, observation or effect, and names no resource. An observation leaves no measurement record of its own kind, and nothing ends a measurement when an effect touches its resource. Rule 5 is held by nothing, and a check's kind is not worked out from what it declares: one that declares a network, or runs on a schedule, leaves a pass as a computation does. No record is a transaction's: a take records how it ended and a deployment what it qualified, each in its own form. A deploy whose verify fails is not undone by itself: `provable deploy back` goes back to the last commit that qualified when someone asks, and the design does not yet say when a deploy should do so unasked. |
+| The model | A step's record says its kind as `build`, `test`, `change` or `read`, not as computation, observation or effect, and names no resource. An observation leaves no measurement record of its own kind, and nothing ends a measurement when an effect touches its resource. Rule 5 is held by nothing, and a check's kind is not worked out from what it declares: one that declares a network, or runs on a schedule, leaves a pass as a computation does. No record is a transaction's: a take records how it ended and a deployment what it qualified, each in its own form. A deploy whose verify fails is not undone by itself: `provable deploy undo` goes back to the last commit that qualified when someone asks, and the design does not yet say when a deploy should do so unasked. |
 | Crates | `provable-computation`, `provable-observation`, `provable-effect`, `provable-broker`, `provable-custody` and `provable-control` do not exist. `provable-judgement` holds keys, passes, reuse, explain, the admission record with its decision, and what each of a target's requirements comes to from the facts found (a pass given the runs since, a build held, a channel's offer, a lock, authorities, claims); everything else the four are to hold is in `provable-cli`, where one function may judge, observe and change: the gate there evaluates, waits, reads the cache, finds the facts, publishes and shares in one function. How each claim of a commit bears out is still judged there (`claims`), from Git and the state folder as it reads them. An effect takes no judgement as a value, `provable-records` knows no kinds, and `provable-steps` knows no transaction and no graph. |
 | A configuration several machines share | None of it. A machine follows a channel with no gate (below); a configuration repository has no taker, no evaluation at a take and no target for each machine, and every machine moves the lock file. |
 | Converging | None of it. What exists: `provable show change --machine … --taker … --wait` reads where a change stands and waits, `provable deploy wait` waits for one deployment, and a hint tells a machine to look. Nothing reads every consumer in the order they depend on one another, says for what is held what is needed to fix it, or asks every consumer at once to look. |
