@@ -17099,7 +17099,10 @@ fn a_recheck_starts_what_fits_its_time_before_what_does_not() {
     fs::create_dir(&src).unwrap();
     fs::write(src.join("a.txt"), "one").unwrap();
     let quick = acts(store.path(), "quick", &[]);
-    let slow = acts(store.path(), "slow", &["sleep 1.5"]);
+    // The time is the machine's own, so the test leaves room: the quick check has several
+    // seconds to be tried in, where it takes a fraction of one on an idle machine and took
+    // more than one on a busy one.
+    let slow = acts(store.path(), "slow", &["sleep 5.2"]);
     // `a_slow` is declared first, and so reached first: both are quick, in the order checks
     // run in.
     let nix = FakeNix::new(
@@ -17121,7 +17124,7 @@ fn a_recheck_starts_what_fits_its_time_before_what_does_not() {
     };
     assert!(check(&nix, &options).unwrap().all_passed());
     let mut reports = vec![];
-    let done = run(&nix, &options, std::time::Duration::from_secs(1), &mut |report| {
+    let done = run(&nix, &options, std::time::Duration::from_secs(5), &mut |report| {
         let said: Vec<(String, State, String)> = report
             .outcomes
             .iter()
@@ -17138,7 +17141,7 @@ fn a_recheck_starts_what_fits_its_time_before_what_does_not() {
     let (name, state_of, why) = &reports[0][0];
     assert_eq!((name.as_str(), *state_of), ("a_slow", State::NotStarted));
     assert!(
-        why.contains("was not tried again yet: it took 2s when it passed"),
+        why.contains("was not tried again yet: it took ") && why.contains("s when it passed"),
         "{why}"
     );
     assert_eq!(
