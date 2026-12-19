@@ -93,11 +93,11 @@ fn show_is_each_report_under_one_name() {
         "{old:?}"
     );
     for typed in [
-        &["job", "taken"][..],
-        &["job", "take"][..],
-        &["job", "prove"][..],
-        &["job", "gate"][..],
-        &["job", "build"][..],
+        &["machine", "taken"][..],
+        &["machine", "take"][..],
+        &["machine", "prove"][..],
+        &["machine", "gate"][..],
+        &["machine", "build"][..],
     ] {
         let refused = run(typed);
         assert_eq!(refused.status.code(), Some(2), "{refused:?}");
@@ -106,6 +106,26 @@ fn show_is_each_report_under_one_name() {
             error.contains("provable machine: ") && error.contains("is not one of"),
             "{error}"
         );
+    }
+    // A machine's upkeep is typed after `machine` only: not bare, and not after `job`.
+    for (typed, says) in [
+        (&["gc"][..], "unknown command \"gc\": it is provable machine gc"),
+        (
+            &["hint", "drain"][..],
+            "unknown command \"hint\": it is provable machine hint",
+        ),
+        (
+            &["service"][..],
+            "unknown command \"service\": it is provable machine service",
+        ),
+        (
+            &["job", "gc"][..],
+            "unknown command \"job\": a machine's upkeep is provable machine",
+        ),
+    ] {
+        let refused = run(typed);
+        assert_eq!(refused.status.code(), Some(2), "{refused:?}");
+        assert!(said(&refused).1.contains(says), "{refused:?}");
     }
     let (_, error) = said(&run(&["take"]));
     assert!(error.contains("provable take "), "{error}");

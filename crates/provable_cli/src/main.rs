@@ -126,17 +126,27 @@ const SHOWN: &[&str] = &["taken", "costs", "keys", "signal", "evidence"];
 /// at the top.
 const JOB: &str = "machine";
 
-/// The word [`JOB`] was before, still read until every repository that types it has moved.
-const JOB_BEFORE: &str = "job";
-
-/// The commands under [`JOB`]. Each is also still read by its bare name, as it was spelt
-/// before there was the word: a job written for an older provable keeps running.
+/// The commands under [`JOB`], read only after it.
 const JOBS: &[&str] = &["gc", "hint", "service"];
 
-/// What was typed, with [`JOB`] taken from its front when a job's command follows it.
+/// What was typed, with [`JOB`] taken from its front when one of its commands follows it.
+/// One typed by its bare name, or after the word `job` that came before, is refused with
+/// the words that are read.
 fn without_job(mut typed: Vec<String>) -> Result<Vec<String>, String> {
-    if !matches!(typed.first().map(String::as_str), Some(JOB | JOB_BEFORE)) {
-        return Ok(typed);
+    match typed.first().map(String::as_str) {
+        Some(JOB) => {}
+        Some(bare) if JOBS.contains(&bare) => {
+            return Err(format!(
+                "unknown command {bare:?}: it is provable machine {bare}\n{USAGE}"
+            ));
+        }
+        Some("job") => {
+            return Err(format!(
+                "unknown command \"job\": a machine's upkeep is provable machine {}\n{USAGE}",
+                JOBS.join("|")
+            ));
+        }
+        _ => return Ok(typed),
     }
     match typed.get(1).map(String::as_str) {
         Some(command) if JOBS.contains(&command) => {

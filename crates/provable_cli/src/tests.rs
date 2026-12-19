@@ -18422,7 +18422,16 @@ fn a_check_borrows_a_service_and_it_is_given_back_whatever_happens() {
         .find(|provable| provable.is_file())
         .expect("the provable command is built beside this test program");
     let mut stopping = std::process::Command::new(&provable)
-        .args(["service", "stop", "launchd", &name, "--holding", "--within", "1"])
+        .args([
+            "machine",
+            "service",
+            "stop",
+            "launchd",
+            &name,
+            "--holding",
+            "--within",
+            "1",
+        ])
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .spawn()
