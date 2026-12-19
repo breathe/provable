@@ -579,14 +579,7 @@ impl Target {
 
 /// `provable.targets.<name>.claims`: what a commit's claims must come to, as the gate that
 /// publishes judges them (`crate::claims`), for it to be admitted.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ClaimsRequired {
-    /// No claim's verdict is `not_borne_out`: what was observed contradicts none.
-    Uncontradicted,
-    /// Every claim's verdict is `borne_out`.
-    BorneOut,
-}
+pub use provable_judgement::ClaimsRequired;
 
 /// `provable.targets.<name>.land`.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]

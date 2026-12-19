@@ -22,8 +22,13 @@ mod admission;
 mod explain;
 mod manifest;
 mod standing;
+mod target;
 
 pub use standing::{Found, Missing, Since, judge_build, judge_missing, judge_pass, short, since};
+pub use target::{
+    Bearing, BuildOffer, CheckOffer, ClaimsRequired, HeldBuild, LockedAuthority, Verifies, endorsed, judge_authorities,
+    judge_build_offer, judge_check_offer, judge_claims, judge_lock,
+};
 
 pub use admission::{Admission, Requirement, SharedFrom, WaitedFor, admits};
 pub use explain::{ConsumedChange, FILE_LIMIT, FileChanges, ItemChange, Reuse, compare, explain};

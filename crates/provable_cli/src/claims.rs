@@ -263,17 +263,7 @@ impl provable_records::Schema for Judgement {
     const BEFORE: &'static [&'static str] = &["provable.claims.v1", "provable.claims.v2"];
 }
 
-/// Whether what was observed bears a claim out.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Bearing {
-    /// Observed, as the claim said.
-    BorneOut,
-    /// Observed, and not as the claim said: recorded and said, failing nothing.
-    NotBorneOut,
-    /// What would test it was not observed: said, with what is missing.
-    Unobserved,
-}
+pub use provable_judgement::Bearing;
 
 /// The verdict on one kind a commit claims.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

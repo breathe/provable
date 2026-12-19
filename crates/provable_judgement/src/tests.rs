@@ -514,6 +514,7 @@ fn nothing_here_starts_a_process_or_opens_a_connection() {
         ("explain.rs", include_str!("explain.rs")),
         ("manifest.rs", include_str!("manifest.rs")),
         ("standing.rs", include_str!("standing.rs")),
+        ("target.rs", include_str!("target.rs")),
     ];
     // Every module the crate declares is read: one added and not listed above fails here.
     let declared = sources[0].1.lines().filter(|line| line.starts_with("mod ")).count();
@@ -755,4 +756,228 @@ fn a_required_build_is_met_only_by_what_the_cache_holds() {
         undeclared.why.as_deref(),
         Some("no build entry \"app\" is declared for s at c0ffee")
     );
+}
+
+fn offer() -> Requirement {
+    Requirement {
+        kind: "channel",
+        system: "s".into(),
+        name: "app".into(),
+        ..Default::default()
+    }
+}
+
+/// A channel offers a check's outputs only when every fact holds: over every combination of
+/// them, the offer is met exactly when the target requires the check, its pass names
+/// outputs, they are in the store and they were hashed; and what is not met says why.
+#[test]
+fn a_check_s_outputs_are_offered_only_when_every_fact_holds() {
+    let hashes = [
+        None,
+        Some(Ok("sha256-x".to_string())),
+        Some(Err("no such path".to_string())),
+    ];
+    let passes = [
+        None,
+        Some(("verdicts/k.json", None)),
+        Some(("verdicts/k.json", Some("/store/out"))),
+    ];
+    for required in [false, true] {
+        for pass in passes {
+            for in_store in [false, true] {
+                for hashed in &hashes {
+                    let judged = judge_check_offer(
+                        offer(),
+                        &CheckOffer {
+                            check: "build",
+                            system: "s",
+                            required,
+                            pass,
+                            in_store,
+                            hashed: hashed.as_ref(),
+                        },
+                    );
+                    let all =
+                        required && matches!(pass, Some((_, Some(_)))) && in_store && matches!(hashed, Some(Ok(_)));
+                    assert_eq!(judged.met, all, "{judged:?}");
+                    assert_eq!(judged.why.is_none(), all, "{judged:?}");
+                    assert_eq!(judged.evidence.is_some(), all, "{judged:?}");
+                    assert_eq!((judged.kind, judged.name.as_str()), ("channel", "app"));
+                }
+            }
+        }
+    }
+    let met = judge_check_offer(
+        offer(),
+        &CheckOffer {
+            check: "build",
+            system: "s",
+            required: true,
+            pass: Some(("verdicts/k.json", Some("/store/out"))),
+            in_store: true,
+            hashed: Some(&Ok("sha256-x".into())),
+        },
+    );
+    assert_eq!(met.evidence.as_deref(), Some("/store/out (verdicts/k.json)"));
+}
+
+/// A channel offers a build entry the target requires and a cache holds, with an output
+/// named `out`; for this machine's system the output must be here, and another system's is
+/// offered on the cache's word.
+#[test]
+fn a_build_is_offered_from_the_cache_and_must_be_here_only_for_this_system() {
+    let judge = |required: bool, held: Option<Result<HeldBuild, &str>>| {
+        judge_build_offer(
+            offer(),
+            &BuildOffer {
+                build: "app",
+                system: "s",
+                commit: "c0ffee",
+                required,
+                held,
+            },
+        )
+    };
+    let held = |out: Option<&'static str>, local: bool, in_store: bool| HeldBuild {
+        out,
+        cache: "file:///c",
+        local,
+        in_store,
+    };
+    for local in [false, true] {
+        for in_store in [false, true] {
+            let judged = judge(true, Some(Ok(held(Some("/store/app"), local, in_store))));
+            assert_eq!(judged.met, !local || in_store, "{judged:?}");
+        }
+    }
+    let here = judge(true, Some(Ok(held(Some("/store/app"), true, true))));
+    assert_eq!(here.evidence.as_deref(), Some("/store/app (file:///c holds it)"));
+    let away = judge(true, Some(Ok(held(Some("/store/app"), true, false))));
+    assert!(away.why.unwrap().contains("nix copy --from file:///c /store/app"));
+    assert!(
+        judge(true, Some(Ok(held(None, true, true))))
+            .why
+            .unwrap()
+            .ends_with("has no output named out")
+    );
+    assert_eq!(
+        judge(true, Some(Err("the cache lacks it"))).why.as_deref(),
+        Some("app, which it offers, is not held: the cache lacks it")
+    );
+    assert!(
+        judge(true, None)
+            .why
+            .unwrap()
+            .starts_with("no build entry \"app\" is declared for s at c0ffee")
+    );
+    // Not required: refused whatever is held.
+    assert!(!judge(false, Some(Ok(held(Some("/store/app"), true, true)))).met);
+}
+
+/// A lock is met by the record that holds it, and not met by a contradiction, which it says.
+#[test]
+fn a_lock_is_met_by_its_record_and_refused_by_a_contradiction() {
+    let written = judge_lock("s", Ok("locks/c/s.json"));
+    assert!(written.met && written.why.is_none());
+    assert_eq!(written.evidence.as_deref(), Some("locks/c/s.json"));
+    let conflict = judge_lock("s", Err("another lock names other outputs"));
+    assert!(!conflict.met && conflict.evidence.is_none());
+    assert_eq!(conflict.why.as_deref(), Some("another lock names other outputs"));
+    assert_eq!(
+        (conflict.kind, conflict.system.as_str(), conflict.name.as_str()),
+        ("lock", "s", "lock")
+    );
+}
+
+/// A commit's lock stands on its parent's when each entry new or replaced is endorsed by a
+/// key the parent trusted, with a signature that verifies; a parent that trusts none lets
+/// any lock stand; and an entry the parent has the same needs nothing.
+#[test]
+fn a_new_authority_needs_an_endorsement_the_parent_trusted_and_that_verifies() {
+    let entry = |as_parent: bool, endorsement: Option<(&'static str, &'static str)>| LockedAuthority {
+        name: "signer",
+        as_parent,
+        statement: b"statement".to_vec(),
+        endorsement,
+    };
+    let good = |public: &str, statement: &[u8], signature: &str| {
+        Ok(public == "root-public" && statement == b"statement" && signature == "good")
+    };
+    let trusted = [("root", "root-public")];
+    let judge = |entries: &[LockedAuthority], endorsers: &[(&str, &str)]| endorsed(entries, endorsers, &good);
+    // The first lock: nothing is trusted yet, so nothing is asked.
+    assert_eq!(judge(&[entry(false, None)], &[]), Ok(None));
+    // Unchanged since the parent: nothing is asked, endorsed or not.
+    assert_eq!(judge(&[entry(true, None)], &trusted), Ok(None));
+    assert_eq!(judge(&[entry(false, Some(("root", "good")))], &trusted), Ok(None));
+    assert_eq!(
+        judge(&[entry(false, None)], &trusted),
+        Ok(Some("signer is new or replaced, and nothing endorsed it".into()))
+    );
+    assert_eq!(
+        judge(&[entry(false, Some(("other", "good")))], &trusted),
+        Ok(Some(
+            "signer is endorsed by other, which the parent's lock does not trust to endorse".into()
+        ))
+    );
+    assert_eq!(
+        judge(&[entry(false, Some(("root", "bad")))], &trusted),
+        Ok(Some("signer's endorsement by root does not verify".into()))
+    );
+    // One bad entry among good ones refuses the lock.
+    assert!(
+        judge(&[entry(true, None), entry(false, Some(("root", "bad")))], &trusted)
+            .unwrap()
+            .is_some()
+    );
+    // What could not be told is an error, and the requirement says it.
+    let cannot = |_: &str, _: &[u8], _: &str| Err("no verifier".to_string());
+    let failed = endorsed(&[entry(false, Some(("root", "good")))], &trusted, &cannot);
+    assert_eq!(failed, Err("no verifier".into()));
+    let unmet = judge_authorities("authorities.lock", failed);
+    assert!(!unmet.met);
+    assert_eq!(unmet.why.as_deref(), Some("no verifier"));
+    assert!(judge_authorities("authorities.lock", Ok(None)).met);
+}
+
+/// What a target requires of claims, over every set of up to three claims' bearings:
+/// `uncontradicted` is met exactly when none is not borne out, `borne_out` exactly when
+/// every one is borne out, and what is not met names the first claim that falls short.
+#[test]
+fn claims_are_met_by_their_bearings_as_the_target_requires() {
+    let bearings = [Bearing::BorneOut, Bearing::NotBorneOut, Bearing::Unobserved];
+    let mut sets: Vec<Vec<Bearing>> = vec![vec![]];
+    for length in 1..=3 {
+        for index in 0..3usize.pow(length) {
+            sets.push((0..length).map(|at| bearings[index / 3usize.pow(at) % 3]).collect());
+        }
+    }
+    for set in sets {
+        let names: Vec<String> = (0..set.len()).map(|at| format!("claim{at}")).collect();
+        let claims: Vec<(&str, &str, Bearing)> = set
+            .iter()
+            .enumerate()
+            .map(|(at, bearing)| (names[at].as_str(), "said", *bearing))
+            .collect();
+        let uncontradicted = judge_claims(ClaimsRequired::Uncontradicted, Ok(&claims));
+        let first = set.iter().position(|bearing| *bearing == Bearing::NotBorneOut);
+        assert_eq!(uncontradicted.met, first.is_none(), "{set:?}");
+        assert_eq!(
+            uncontradicted.why,
+            first.map(|at| format!("claim{at}: said")),
+            "{set:?}"
+        );
+        let borne_out = judge_claims(ClaimsRequired::BorneOut, Ok(&claims));
+        let first = set.iter().position(|bearing| *bearing != Bearing::BorneOut);
+        assert_eq!(borne_out.met, first.is_none(), "{set:?}");
+        assert_eq!(borne_out.why, first.map(|at| format!("claim{at}: said")), "{set:?}");
+        assert_eq!((borne_out.kind, borne_out.name.as_str()), ("claims", "borne_out"));
+    }
+    let unjudged = judge_claims(ClaimsRequired::Uncontradicted, Err("no parent"));
+    assert!(!unjudged.met);
+    assert_eq!(
+        unjudged.why.as_deref(),
+        Some("the claims could not be judged: no parent")
+    );
+    assert_eq!(unjudged.name, "uncontradicted");
 }

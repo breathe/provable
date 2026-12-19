@@ -279,32 +279,27 @@ fn short(public: &str) -> String {
 /// parent has none, or none it trusts) stands as committed: the one step a person takes by
 /// hand. None when it may; why not, otherwise. Removing an entry needs nothing.
 pub fn judge(parent: &Lock, commit: &Lock) -> Result<Option<String>, String> {
-    let endorsers = parent.endorsers();
-    if endorsers.is_empty() {
-        return Ok(None);
-    }
-    for (name, locked) in &commit.authorities {
-        if parent.authorities.get(name).is_some_and(|before| before.same(locked)) {
-            continue;
-        }
-        let Some(endorsement) = &locked.endorsement else {
-            return Ok(Some(format!("{name} is new or replaced, and nothing endorsed it")));
-        };
-        let Some(endorser) = endorsers.get(endorsement.by.as_str()) else {
-            return Ok(Some(format!(
-                "{name} is endorsed by {}, which the parent's lock does not trust to endorse",
-                endorsement.by
-            )));
-        };
-        let public = endorser.public.split_whitespace().last().unwrap_or_default();
-        if !crate::shared::verifies(public, &locked.statement(name), &endorsement.signature)? {
-            return Ok(Some(format!(
-                "{name}'s endorsement by {} does not verify",
-                endorsement.by
-            )));
-        }
-    }
-    Ok(None)
+    // The locks are read here; what they come to is judged where nothing can run, given
+    // the one thing that needs a key's arithmetic: whether a signature verifies.
+    let endorsers: Vec<(&str, &str)> = parent
+        .endorsers()
+        .into_iter()
+        .map(|(name, locked)| (name, locked.public.split_whitespace().last().unwrap_or_default()))
+        .collect();
+    let authorities: Vec<provable_judgement::LockedAuthority> = commit
+        .authorities
+        .iter()
+        .map(|(name, locked)| provable_judgement::LockedAuthority {
+            name,
+            as_parent: parent.authorities.get(name).is_some_and(|before| before.same(locked)),
+            statement: locked.statement(name),
+            endorsement: locked
+                .endorsement
+                .as_ref()
+                .map(|endorsement| (endorsement.by.as_str(), endorsement.signature.as_str())),
+        })
+        .collect();
+    provable_judgement::endorsed(&authorities, &endorsers, &crate::shared::verifies)
 }
 
 /// The keys held on this machine (each the lock names and this machine's `routes` have)

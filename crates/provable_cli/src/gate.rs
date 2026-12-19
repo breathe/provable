@@ -16,7 +16,8 @@ use crate::check::{consumed_from_passes, member_spec, members_from_passes, named
 use crate::nix::{CacheOverride, Nix, Offered, at_commit};
 use crate::shared::{Place, Shared, Sharing, Signer, share};
 use provable_judgement::{
-    Admission, Found, Manifest, Missing, Requirement, SharedFrom, WaitedFor, admits, explain, find_pass, judge_build,
+    Admission, BuildOffer, CheckOffer, Found, HeldBuild, Manifest, Missing, Requirement, SharedFrom, WaitedFor, admits,
+    explain, find_pass, judge_authorities, judge_build, judge_build_offer, judge_check_offer, judge_claims, judge_lock,
     judge_missing, judge_pass, pass_name, since,
 };
 use provable_records::{DirectoryStore, Name};
@@ -816,83 +817,90 @@ pub fn gate(nix: &dyn Nix, options: &GateOptions) -> Result<GateReport, String> 
     };
     for (system, offers) in &target.channel {
         for (name, offered) in offers {
-            let offer = match offered {
-                Offered::Check(check) => {
-                    let required = target.checks.get(system).is_some_and(|names| names.contains(check));
-                    match passed.get(&(system.clone(), check.clone())) {
-                        _ if !required => Err(format!(
-                            "it offers the outputs of {check}, which the target does not require on {system}"
-                        )),
-                        None => Err(format!("{check}, whose outputs it offers, has no pass at this commit")),
-                        Some((_, None)) => Err(format!("{check}, whose outputs it offers, declares no outputs")),
-                        Some((pass, Some(outputs))) if !Path::new(&outputs.path).exists() => Err(format!(
-                            "{}, the outputs of {check} that {pass} names, is no longer in the store; run provable prove {check}",
-                            outputs.path
-                        )),
-                        Some((pass, Some(outputs))) => nix
-                            .nar_hash(&outputs.path)
-                            .map_err(|error| format!("{} could not be hashed: {error}", outputs.path))
-                            .map(|nar_hash| {
-                                let evidence = format!("{} ({pass})", outputs.path);
-                                let offer = Offer::Check {
-                                    check: check.clone(),
-                                    path: outputs.path.clone(),
-                                    nar_hash,
-                                    pass: pass.clone(),
-                                };
-                                (evidence, offer)
-                            }),
-                    }
-                }
-                Offered::Build { build } => {
-                    let required = target.builds.get(system).is_some_and(|names| names.contains(build));
-                    match built.get(&(system.clone(), build.clone())) {
-                        _ if !required => Err(format!(
-                            "it offers the build entry {build}, which the target does not require on {system}"
-                        )),
-                        None => Err(format!("no build entry {build:?} is declared for {system} at {commit}")),
-                        Some(Err(why)) => Err(format!("{build}, which it offers, is not held: {why}")),
-                        Some(Ok((entry, cache, read_from))) => match entry.outputs.get("out") {
-                            None => Err(format!("{build}, which it offers, has no output named out")),
-                            // The channel's flake names the path and fetches nothing. For this
-                            // machine's system it must be here; another system's is fetched
-                            // from the cache by a machine of that system.
-                            Some(path) if *system == local && !Path::new(path).exists() => Err(format!(
-                                "{path}, the output of {build}, is in {cache} but not in this machine's store; \
-                                 copy it here (nix copy --from {cache} {path})"
-                            )),
-                            Some(path) => {
-                                let evidence = format!("{path} ({cache} holds it)");
-                                let offer = Offer::Build {
-                                    build: build.clone(),
-                                    path: path.clone(),
-                                    drv: entry.drv.clone(),
-                                    binary_cache: read_from.clone(),
-                                };
-                                Ok((evidence, offer))
-                            }
-                        },
-                    }
-                }
-            };
-            let mut requirement = Requirement {
+            let unmet = Requirement {
                 kind: "channel",
                 system: system.clone(),
                 name: name.clone(),
                 ..Default::default()
             };
-            match offer {
-                Err(why) => requirement.why = Some(why),
-                Ok((evidence, offer)) => {
-                    requirement.met = true;
-                    requirement.evidence = Some(evidence);
-                    channel
-                        .systems
-                        .entry(system.clone())
-                        .or_default()
-                        .offers
-                        .insert(name.clone(), offer);
+            // The facts are found here (what is in the store, its hash); whether they make
+            // an offer is judged from them, and the offer is made only of one that is met.
+            let (requirement, offer) = match offered {
+                Offered::Check(check) => {
+                    let pass = passed.get(&(system.clone(), check.clone()));
+                    let outputs = pass.and_then(|(_, outputs)| outputs.as_ref());
+                    let in_store = outputs.is_some_and(|outputs| Path::new(&outputs.path).exists());
+                    let hashed = outputs.filter(|_| in_store).map(|outputs| nix.nar_hash(&outputs.path));
+                    let requirement = judge_check_offer(
+                        unmet,
+                        &CheckOffer {
+                            check,
+                            system,
+                            required: target.checks.get(system).is_some_and(|names| names.contains(check)),
+                            pass: pass.map(|(pass, outputs)| {
+                                (pass.as_str(), outputs.as_ref().map(|outputs| outputs.path.as_str()))
+                            }),
+                            in_store,
+                            hashed: hashed.as_ref(),
+                        },
+                    );
+                    let offer = match (pass, outputs, hashed) {
+                        (Some((pass, _)), Some(outputs), Some(Ok(nar_hash))) => Some(Offer::Check {
+                            check: check.clone(),
+                            path: outputs.path.clone(),
+                            nar_hash,
+                            pass: pass.clone(),
+                        }),
+                        _ => None,
+                    };
+                    (requirement, offer)
                 }
+                Offered::Build { build } => {
+                    let held = built.get(&(system.clone(), build.clone()));
+                    let requirement = judge_build_offer(
+                        unmet,
+                        &BuildOffer {
+                            build,
+                            system,
+                            commit: &commit,
+                            required: target.builds.get(system).is_some_and(|names| names.contains(build)),
+                            held: held.map(|held| match held {
+                                Err(why) => Err(why.as_str()),
+                                Ok((entry, cache, _)) => {
+                                    let out = entry.outputs.get("out").map(String::as_str);
+                                    Ok(HeldBuild {
+                                        out,
+                                        cache: cache.as_str(),
+                                        // The channel's flake names the path and fetches
+                                        // nothing. For this machine's system it must be
+                                        // here; another system's is fetched from the cache
+                                        // by a machine of that system.
+                                        local: *system == local,
+                                        in_store: out.is_some_and(|path| Path::new(path).exists()),
+                                    })
+                                }
+                            }),
+                        },
+                    );
+                    let offer = match held {
+                        Some(Ok((entry, _, read_from))) => entry.outputs.get("out").map(|path| Offer::Build {
+                            build: build.clone(),
+                            path: path.clone(),
+                            drv: entry.drv.clone(),
+                            binary_cache: read_from.clone(),
+                        }),
+                        _ => None,
+                    };
+                    (requirement, offer)
+                }
+            };
+            if let (true, Some(offer)) = (requirement.met, offer) {
+                channel
+                    .systems
+                    .entry(system.clone())
+                    .or_default()
+                    .offers
+                    .insert(name.clone(), offer);
             }
             requirements.push(requirement);
         }
@@ -903,20 +911,15 @@ pub fn gate(nix: &dyn Nix, options: &GateOptions) -> Result<GateReport, String> 
     // A lock is a requirement like the others, so the decision is of the requirements alone:
     // a lock that could not be written because some build is not held is said by that build.
     for (system, lock) in &locks {
-        let (met, evidence, why) = match lock {
-            LockOutcome::Written(name) | LockOutcome::Confirmed(name) => (true, Some(name.to_string()), None),
-            LockOutcome::Conflict(why) => (false, None, Some(why.clone())),
+        let written = match lock {
+            LockOutcome::Written(name) | LockOutcome::Confirmed(name) => Ok(name.to_string()),
+            LockOutcome::Conflict(why) => Err(why.clone()),
             LockOutcome::Incomplete | LockOutcome::NotACommit { .. } => continue,
         };
-        requirements.push(Requirement {
-            kind: "lock",
-            system: system.clone(),
-            name: "lock".into(),
-            met,
-            evidence,
-            why,
-            ..Default::default()
-        });
+        requirements.push(judge_lock(
+            system,
+            written.as_ref().map(String::as_str).map_err(String::as_str),
+        ));
     }
     // The commit's declared authorities, where the target requires that its lock stand on
     // its parent's: no key new or replaced that a key already trusted did not endorse.
@@ -946,18 +949,7 @@ pub fn gate(nix: &dyn Nix, options: &GateOptions) -> Result<GateReport, String> 
             };
             crate::authorities::judge(&at_parent, &at_commit)
         });
-        let why = match judged {
-            Ok(why) => why,
-            Err(error) => Some(error),
-        };
-        requirements.push(Requirement {
-            kind: "authorities",
-            system: String::new(),
-            name: crate::authorities::LOCK.into(),
-            met: why.is_none(),
-            why,
-            ..Default::default()
-        });
+        requirements.push(judge_authorities(crate::authorities::LOCK, judged));
     }
     let record = Name::new(format!("admissions/{}/{commit}/{run}.json", options.target)).map_err(|e| e.to_string())?;
     let admission_of = |requirements: Vec<Requirement>| Admission {
@@ -994,31 +986,17 @@ pub fn gate(nix: &dyn Nix, options: &GateOptions) -> Result<GateReport, String> 
     let mut judged = None;
     if let (Some(required), true, true) = (target.claims, admits(&requirements), options.publish) {
         let judgement = judge(&requirements);
-        let unmet = match &judgement {
-            Ok(judgement) => judgement
+        let claims = judgement.as_ref().map(|judgement| {
+            judgement
                 .verdicts
                 .iter()
-                .find(|verdict| match required {
-                    crate::nix::ClaimsRequired::Uncontradicted => {
-                        verdict.bearing == crate::claims::Bearing::NotBorneOut
-                    }
-                    crate::nix::ClaimsRequired::BorneOut => verdict.bearing != crate::claims::Bearing::BorneOut,
-                })
-                .map(|verdict| format!("{}: {}", verdict.kind, verdict.said)),
-            Err(why) => Some(format!("the claims could not be judged: {why}")),
-        };
-        let word = match required {
-            crate::nix::ClaimsRequired::Uncontradicted => "uncontradicted",
-            crate::nix::ClaimsRequired::BorneOut => "borne_out",
-        };
-        requirements.push(Requirement {
-            kind: "claims",
-            system: String::new(),
-            name: word.into(),
-            met: unmet.is_none(),
-            why: unmet,
-            ..Default::default()
+                .map(|verdict| (verdict.kind.as_str(), verdict.said.as_str(), verdict.bearing))
+                .collect::<Vec<_>>()
         });
+        requirements.push(judge_claims(
+            required,
+            claims.as_ref().map(Vec::as_slice).map_err(|why| why.as_str()),
+        ));
         judged = Some(judgement);
     }
     let admission = admission_of(requirements);
