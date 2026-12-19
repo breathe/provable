@@ -29,6 +29,7 @@ pub mod marks;
 pub mod nix;
 pub mod objects;
 pub mod observe;
+pub mod offered;
 pub mod reads;
 pub mod recheck;
 pub mod red;

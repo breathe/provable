@@ -8915,6 +8915,67 @@ fn a_channel_is_co_signed_by_a_post_quantum_key_the_hardware_holds() {
     );
     assert_eq!(cosignature(repo.path(), &at).unwrap().moves, 2);
 
+    // A deployment that reads what it wants from this channel, pinning both keys, accepts
+    // the move: the admitted commit and the offer's path, as the record names them.
+    let reads = |keys: &[&String]| crate::offered::From {
+        url: repo.path().display().to_string(),
+        target: "main".into(),
+        offer: "tool".into(),
+        system: "test-system".into(),
+        signed_by: keys.iter().map(|key| key.to_string()).collect(),
+    };
+    let both_pinned = tempfile::tempdir().unwrap();
+    let offered = crate::offered::read(both_pinned.path(), &reads(&[&public, &cosigner]))
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (offered.commit.as_str(), offered.at.as_str(), offered.path.as_str()),
+        (
+            second.as_str(),
+            at.as_str(),
+            store.path().join("tool-out").to_str().unwrap()
+        )
+    );
+    // Whoever can write the ref, and has broken or taken the first key, offers the first
+    // move's record again, with the co-signature it had, on a commit after the newest. The
+    // co-signature is a real one and the commit comes after the one accepted; the count of
+    // moves it was signed with does not, and it is not accepted.
+    let co_pinned = tempfile::tempdir().unwrap();
+    crate::offered::read(co_pinned.path(), &reads(&[&cosigner]))
+        .unwrap()
+        .unwrap();
+    let channel_ref = crate::channel::reference("main");
+    let again = run_in(
+        repo.path(),
+        "git",
+        &[
+            "-c",
+            "user.name=test",
+            "-c",
+            "user.email=test@example.invalid",
+            "commit-tree",
+            &format!("{at}~1^{{tree}}"),
+            "-p",
+            &at,
+            "-m",
+            "an earlier record again",
+        ],
+    );
+    let again = again.trim();
+    run_in(repo.path(), "git", &["update-ref", &channel_ref, again]);
+    let refused = crate::offered::read(co_pinned.path(), &reads(&[&cosigner])).unwrap_err();
+    assert!(
+        refused.contains("co-signed as move 1") && refused.contains("move 2 was accepted already"),
+        "{refused}"
+    );
+    // With the first key pinned too, it is refused sooner: nobody's key signed the commit.
+    let refused = crate::offered::read(both_pinned.path(), &reads(&[&public, &cosigner])).unwrap_err();
+    assert!(refused.contains("is not signed by a key named for it"), "{refused}");
+    // A co-signing key that did not co-sign it is no co-signature.
+    let refused = crate::offered::read(co_pinned.path(), &reads(&[&other_cosigner])).unwrap_err();
+    assert!(refused.contains("is not co-signed"), "{refused}");
+    run_in(repo.path(), "git", &["update-ref", &channel_ref, &at]);
+
     // A co-signer whose key the target does not pin does not co-sign.
     let third = commits_more(repo.path(), "three");
     let unpinned = gated(&third, &[&public], Some("channel-pq"));
@@ -12646,6 +12707,130 @@ fn real_nix_a_follower_fetches_a_build_offer_or_says_why_it_cannot() {
     assert!(!said.contains(&format!("from {from}")), "{said}");
 }
 
+/// Real Nix: a NixOS machine that follows no channel and deploys what its own target's
+/// channel names (`provable.deploy`). The machine's one follower asks the channel each time
+/// it looks and switches to nothing itself; the deployment has the units any deployment
+/// has, and its program tells `provable deploy want` the channel, the offer and the keys.
+#[test]
+fn real_nix_a_nixos_machine_deploys_what_a_channel_names_with_no_lock_to_move() {
+    let nixpkgs = std::env::var("PROVABLE_TEST_NIXPKGS")
+        .expect("PROVABLE_TEST_NIXPKGS names a nixpkgs source; the development shell sets it");
+    let helpers = Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("Cargo and nextest set it when a test runs"))
+        .join("../../nix")
+        .canonicalize()
+        .unwrap();
+    let here = tempfile::tempdir().unwrap();
+    let evaluate = |more: &str| {
+        let expression = format!(
+            r#"let
+  evaluated = import ({nixpkgs} + "/nixos/lib/eval-config.nix") {{
+    system = "x86_64-linux";
+    modules = [
+      {helpers}/nixos.nix
+      ({{ pkgs, ... }}: {{
+        networking.hostName = "box";
+        provable.package = pkgs.hello;
+        provable.user = "me";
+        provable.deploy.system = {{
+          url = "https://git.example/me/configuration";
+          target = "box";
+          signedBy = [ "ssh-ed25519 AAAA" "mldsa65 BBBB" ];
+          binaryCache = "https://cache.example/nix";
+          command = "/bin/switch-to";
+          verify = "/bin/runs";
+          verifyInterval = 7200;
+          interval = 45;
+        }};
+        {more}
+      }})
+    ];
+  }};
+  config = evaluated.config;
+  lib = evaluated.pkgs.lib;
+  package = name: builtins.head (builtins.filter (p: p.name == name) config.environment.systemPackages);
+in {{
+  failed = map (a: a.message) (builtins.filter (a: !a.assertion && lib.hasPrefix "provable" a.message) config.assertions);
+  all = (package "provable-follow").text;
+  program = (package "provable-deploy-system").text;
+  start = config.systemd.user.services.provable-deploy-system.serviceConfig.ExecStart;
+  path = config.systemd.user.paths.provable-deploy-system.pathConfig;
+  timer = config.systemd.user.timers.provable-deploy-system.timerConfig;
+  looks = config.systemd.user.timers.provable-follow.timerConfig.OnUnitActiveSec;
+  sudo = builtins.filter (rule: rule.users == [ "me" ]) config.security.sudo.extraRules;
+}}"#,
+            helpers = helpers.display()
+        );
+        let json = run_in(
+            here.path(),
+            "nix",
+            &[
+                "--extra-experimental-features",
+                "nix-command flakes",
+                "eval",
+                "--impure",
+                "--json",
+                "--expr",
+                &expression,
+            ],
+        );
+        serde_json::from_str::<serde_json::Value>(&json).unwrap()
+    };
+    let declared = evaluate("");
+    let bin = "/run/current-system/sw/bin";
+    assert_eq!(declared["failed"], serde_json::json!([]));
+
+    // The follower asks the channel, and has no switch of its own to make.
+    let all = declared["all"].as_str().unwrap();
+    assert!(
+        all.contains(&format!("{bin}/provable-deploy-system want || true")),
+        "{all}"
+    );
+    assert!(!all.contains("--switch"), "{all}");
+    assert_eq!(declared["looks"], 45);
+
+    // What `want` is told: the channel and what of it, the keys, and where this machine
+    // fetches from; nothing of a commit or a path, which the channel says.
+    let program = declared["program"].as_str().unwrap();
+    for told in [
+        "deploy want system --channel https://git.example/me/configuration --target box --offer system \
+         --system x86_64-linux --command /bin/switch-to",
+        "--signed-by 'ssh-ed25519 AAAA' --signed-by 'mldsa65 BBBB'",
+        "--from https://cache.example/nix",
+        "--verify /bin/runs",
+    ] {
+        assert!(program.contains(told), "{told}: {program}");
+    }
+    assert!(
+        !program.contains("--commit") && !program.contains("--path"),
+        "{program}"
+    );
+
+    // Its units are a deployment's: started while it is pending, and to verify.
+    assert_eq!(declared["start"], format!("{bin}/provable-deploy-system run --agent"));
+    assert_eq!(
+        declared["path"]["PathExists"],
+        "%h/.local/state/provable-deploy/system/pending"
+    );
+    assert_eq!(declared["timer"]["OnUnitActiveSec"], 7200);
+    // The user may still run the one command as root, which the deployment's command calls.
+    assert_eq!(
+        declared["sudo"][0]["commands"][0]["command"],
+        format!("{bin}/provable-switch")
+    );
+
+    // A deployment has one name on a machine, however it is told what it wants.
+    let clash = evaluate(
+        r#"provable.flake.path = "/home/me/configuration";
+        provable.deployments.system = { path = "/nix/store/x"; commit = "abc"; command = "/bin/apply"; };"#,
+    );
+    assert!(
+        clash["failed"][0]
+            .as_str()
+            .is_some_and(|why| why.contains("system is declared both as provable.deploy and as another deployment")),
+        "{clash}"
+    );
+}
+
 /// Real Nix: the NixOS module evaluates in a NixOS configuration, for a Linux machine. The
 /// one user who follows gets units of their own for each channel and deployment, started
 /// through the current system, and may run exactly one command as root.
@@ -13474,6 +13659,10 @@ fn real_nix_the_follow_module_evaluates_in_home_manager() {
       provable.due.store = {{ flake = "/Users/me/store"; interval = 20; }};
       # And is told to look, on an address of its own.
       provable.hint.listen = "127.0.0.1:7411";
+      # And deploys what a channel names, with no input that names the channel.
+      provable.deploy.home = {{
+        url = "https://git.example/me/configuration"; target = "mac"; command = "/bin/activate";
+      }};
     }} ];
   }};
   agent = home.config.launchd.agents.provable-follow;
@@ -13498,6 +13687,9 @@ in {{
   deployWait = deployAgent.waitForNixStore;
   deployArguments = deployAgent.config.ProgramArguments;
   stackArguments = home.config.launchd.agents.provable-deploy-stack.config.ProgramArguments;
+  homeAgent = home.config.launchd.agents.provable-deploy-home.config;
+  homeProgram = builtins.readFile "${{pkgs.lib.findFirst (package: package.name == "provable-deploy-home") null
+    home.config.home.packages}}/bin/provable-deploy-home";
   wants = home.config.home.activation.provableDeploy.data;
   services = home.config.home.activation.provableServices.data;
   stackProgram = builtins.readFile "${{pkgs.lib.findFirst (package: package.name == "provable-deploy-stack") null
@@ -13539,8 +13731,31 @@ in {{
             "provable-taken",
             "provable-due-store",
             "provable-deploy-app",
-            "provable-deploy-stack"
+            "provable-deploy-stack",
+            "provable-deploy-home"
         ])
+    );
+    // A deployment that asks a channel what it wants: the one follower asks for it, its
+    // agent runs while it is pending as any deployment's does, and its program says the
+    // channel, the offer (its name) and this machine's system, with a log of its own.
+    assert!(
+        home["follower"]
+            .as_str()
+            .unwrap()
+            .contains("/Users/me/.nix-profile/bin/provable-deploy-home want || true"),
+        "{home}"
+    );
+    assert_eq!(
+        home["homeAgent"]["KeepAlive"]["PathState"],
+        serde_json::json!({ "/Users/me/.local/state/provable-deploy/home/pending": true })
+    );
+    let asks = home["homeProgram"].as_str().unwrap();
+    assert!(
+        asks.contains(&format!(
+            "deploy want home --channel https://git.example/me/configuration --target mac --offer home --system \
+             {system} --command /bin/activate"
+        )) && asks.contains("--log /Users/me/Library/Logs/provable-deploy-home.log"),
+        "{asks}"
     );
     // The checks that run of themselves are run in their checkout by `provable prove --due`, by the
     // one follower, last, which looks at the smallest interval any of them names.

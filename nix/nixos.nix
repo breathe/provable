@@ -41,6 +41,15 @@ let
   deployments =
     lib.filterAttrs (_: follow: follow.deploy != null) cfg.follow
     // own.shaped cfg.flake cfg.deployments;
+  # Each deployment that asks a channel what it wants (`provable.deploy`), in the shape the
+  # units are made from: no switch tells it anything.
+  asking = lib.mapAttrs (_: deployment: { deploy = deployment; }) cfg.deploy;
+  askingProgram =
+    name: deployment:
+    import ./deploy_channel.nix { inherit pkgs lib; } {
+      inherit name deployment;
+      inherit (cfg) package routes;
+    };
   watched =
     follow:
     if follow.qualifiedBy == null then
@@ -96,6 +105,7 @@ let
     builders = lib.mapAttrsToList (name: _: "${current}/provable-build-${name}") cfg.build;
     takers = lib.mapAttrsToList (name: _: "${current}/provable-take-${name}") cfg.take;
     dues = lib.mapAttrsToList (name: _: "${current}/provable-due-${name}") cfg.due;
+    deploys = lib.mapAttrsToList (name: _: "${current}/provable-deploy-${name}") cfg.deploy;
     programs = lib.mapAttrsToList (name: _: {
       inherit name;
       program = "${current}/provable-follow-${name}";
@@ -244,6 +254,7 @@ in
     };
     follow = import ./follow_options.nix { inherit lib; };
     deployments = own.option;
+    deploy = import ./deploy_channel_options.nix { inherit lib; };
     hint.listen = lib.mkOption {
       type = lib.types.nullOr lib.types.str;
       default = null;
@@ -258,11 +269,17 @@ in
   config =
     lib.mkIf
       (
-        cfg.follow != { } || cfg.build != { } || cfg.take != { } || cfg.due != { } || cfg.deployments != { }
+        cfg.follow != { }
+        || cfg.build != { }
+        || cfg.take != { }
+        || cfg.due != { }
+        || cfg.deployments != { }
+        || cfg.deploy != { }
       )
       {
         assertions = [
           (own.clash cfg.follow cfg.deployments)
+          (own.clashAsking deployments cfg.deploy)
         ]
         # A declared service is a launch agent: not built for systemd units.
         ++ lib.mapAttrsToList (name: follow: {
@@ -278,7 +295,8 @@ in
         ++ lib.mapAttrsToList buildProgram cfg.build
         ++ lib.mapAttrsToList takeProgram cfg.take
         ++ lib.mapAttrsToList dueProgram cfg.due
-        ++ lib.mapAttrsToList deployProgram deployments;
+        ++ lib.mapAttrsToList deployProgram deployments
+        ++ lib.mapAttrsToList askingProgram cfg.deploy;
 
         # The whole of what the user may do as root for this: switch to a built system.
         security.sudo.extraRules = [
@@ -337,7 +355,7 @@ in
               };
             }
           )
-        ) deployments
+        ) (deployments // asking)
 
         // lib.optionalAttrs (deployments != { }) {
           provable-deploy-want = unit // {
@@ -367,7 +385,7 @@ in
               wantedBy = [ "default.target" ];
               pathConfig.PathExists = "%h/.local/state/provable-deploy/${name}/pending";
             }
-          ) deployments;
+          ) (deployments // asking);
 
         # Told to look, the follower's own unit runs now: the user's service manager owns the
         # socket, listens while nothing of provable's runs, and starts the unit of the socket's
@@ -395,6 +413,7 @@ in
                 ++ lib.mapAttrsToList (_: build: build.interval) cfg.build
                 ++ lib.mapAttrsToList (_: take: take.interval) cfg.take
                 ++ lib.mapAttrsToList (_: due: due.interval) cfg.due
+                ++ lib.mapAttrsToList (_: deployment: deployment.interval) cfg.deploy
               );
             };
           };
@@ -411,7 +430,7 @@ in
               OnUnitActiveSec = follow.deploy.verifyInterval;
             };
           }
-        ) deployments;
+        ) (deployments // asking);
 
         # The watched folder exists before the first publish, so there is something to watch.
         systemd.user.tmpfiles.users.${cfg.user}.rules = lib.mapAttrsToList (

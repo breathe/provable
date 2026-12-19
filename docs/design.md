@@ -251,6 +251,13 @@ in three levels, each asking only what whoever does it can give.
 - **Each machine has a target, and deploys that target's channel.** A machine that is
   away holds back its own channel and nobody else's: the others' move when their builds
   are there. Which commit a machine is to run is its target's channel, and nothing else.
+- **A machine asks its channel, and no lock file names it.** A configuration cannot name
+  the system it is built into, so no input of the machine's configuration names the
+  machine's channel. The machine's deployment asks the channel where it is published, each
+  time it looks: the record names the admitted commit and the store path of the machine's
+  build, the machine fetches that path, and its command switches to it. The machine
+  evaluates nothing and builds nothing to do so, and believes the channel as anything that
+  takes one does: by the signatures pinned for it, and forward only.
 - **A deploy is never part of a take.** A change that fails on one machine is undone on
   that machine. Were deploying part of taking, one machine's failure would undo the rest.
 

@@ -58,6 +58,16 @@
         qualifiedRemote = null;
       };
     }) deployments;
+  # Nor both one a switch tells and one that asks a channel (`provable.deploy`).
+  clashAsking =
+    told: asking:
+    let
+      both = lib.attrNames (lib.filterAttrs (name: _: told ? ${name}) asking);
+    in
+    {
+      assertion = both == [ ];
+      message = "provable: ${lib.concatStringsSep ", " both} is declared both as provable.deploy and as another deployment (provable.deployments, or provable.follow with a deploy); a deployment has one name on a machine.";
+    };
   # Why a name cannot be both.
   clash =
     follow: deployments:

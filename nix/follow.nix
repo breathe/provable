@@ -84,6 +84,16 @@ let
   deployments =
     lib.filterAttrs (_: follow: follow.deploy != null) cfg.follow
     // own.shaped cfg.flake cfg.deployments;
+  # Each deployment that asks a channel what it wants (`provable.deploy`), in the shape the
+  # agents are made from: no switch tells it anything.
+  asking = lib.mapAttrs (_: deployment: { deploy = deployment; }) cfg.deploy;
+  askingProgram =
+    name: deployment:
+    import ./deploy_channel.nix { inherit pkgs lib; } {
+      inherit name deployment;
+      inherit (cfg) package routes;
+      log = deployLog name;
+    };
   deployState = name: "${home}/.local/state/provable-deploy/${name}";
   deployLog = name: "${home}/Library/Logs/provable-deploy-${name}.log";
   # `provable-deploy-<name> [run|verify|status|wait] [OPTION …]`: provable deploy for this one deployment.
@@ -180,6 +190,9 @@ let
     ) cfg.build;
     takers = lib.mapAttrsToList (name: _: "${home}/.nix-profile/bin/provable-take-${name}") cfg.take;
     dues = lib.mapAttrsToList (name: _: "${home}/.nix-profile/bin/provable-due-${name}") cfg.due;
+    deploys = lib.mapAttrsToList (
+      name: _: "${home}/.nix-profile/bin/provable-deploy-${name}"
+    ) cfg.deploy;
     programs = lib.mapAttrsToList (name: _: {
       inherit name;
       program = "${home}/.nix-profile/bin/provable-follow-${name}";
@@ -240,6 +253,7 @@ in
     };
     follow = import ./follow_options.nix { inherit lib; };
     deployments = own.option;
+    deploy = import ./deploy_channel_options.nix { inherit lib; };
     namedAgents = lib.mkOption {
       type = lib.types.bool;
       default = false;
@@ -265,10 +279,18 @@ in
   config =
     lib.mkIf
       (
-        cfg.follow != { } || cfg.build != { } || cfg.take != { } || cfg.due != { } || cfg.deployments != { }
+        cfg.follow != { }
+        || cfg.build != { }
+        || cfg.take != { }
+        || cfg.due != { }
+        || cfg.deployments != { }
+        || cfg.deploy != { }
       )
       {
-        assertions = [ (own.clash cfg.follow cfg.deployments) ];
+        assertions = [
+          (own.clash cfg.follow cfg.deployments)
+          (own.clashAsking deployments cfg.deploy)
+        ];
         home.packages = [
           all
         ]
@@ -277,7 +299,8 @@ in
         ++ lib.mapAttrsToList takeProgram cfg.take
         ++ lib.optional (cfg.take != { }) takenProgram
         ++ lib.mapAttrsToList dueProgram cfg.due
-        ++ lib.mapAttrsToList deployProgram deployments;
+        ++ lib.mapAttrsToList deployProgram deployments
+        ++ lib.mapAttrsToList askingProgram cfg.deploy;
 
         # The agents run the programs through the profile, so their property lists do not change
         # when the program does: a switch the agent itself runs then does not reload, and so
@@ -310,6 +333,7 @@ in
                 ++ lib.mapAttrsToList (_: build: build.interval) cfg.build
                 ++ lib.mapAttrsToList (_: take: take.interval) cfg.take
                 ++ lib.mapAttrsToList (_: due: due.interval) cfg.due
+                ++ lib.mapAttrsToList (_: deployment: deployment.interval) cfg.deploy
               );
               RunAtLoad = true;
               # The follower works behind whoever is at the machine: a channel that moves
@@ -366,7 +390,7 @@ in
               StandardErrorPath = deployLog name;
             };
           }
-        ) deployments;
+        ) (deployments // asking);
 
         # Where home-manager would start them through `/bin/sh` and the configuration asks for
         # their own names (`provable.namedAgents`), provable installs them itself.

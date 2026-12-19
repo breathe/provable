@@ -18,6 +18,8 @@
   takers ? [ ],
   # Each program that runs a repository's checks that are due (`due.nix`).
   dues ? [ ],
+  # Each program of a deployment that asks a channel what it wants (`deploy_channel.nix`).
+  deploys ? [ ],
   # The provable command, when this follower may be started by a hint: by a connection to
   # a socket the service manager owns and hands it (`provable.hint.listen`).
   hinted ? null,
@@ -55,19 +57,27 @@ pkgs.writeShellScriptBin "provable-follow" ''
   ${lib.concatMapStrings (program: ''
     ${lib.escapeShellArg program.program} --together "$together" || true
   '') programs}
-  # What any of them came to a switch for is switched to now, once.
-  if [[ -d "$together/next" ]]; then
-    if ! ${lib.escapeShellArg (builtins.head programs).program} --switch "$together"; then
-      for next in "$together"/next/*; do
-        echo "the switch failed; see the follower's log" > "$state/$(basename "$next").refused"
-      done
-      exit 1
+  # With no channel followed there is nothing to switch to.
+  ${lib.optionalString (programs != [ ]) ''
+    # What any of them came to a switch for is switched to now, once.
+    if [[ -d "$together/next" ]]; then
+      if ! ${lib.escapeShellArg (builtins.head programs).program} --switch "$together"; then
+        for next in "$together"/next/*; do
+          echo "the switch failed; see the follower's log" > "$state/$(basename "$next").refused"
+        done
+        exit 1
+      fi
     fi
-  fi
-  # Then what is asked of this machine is built: after the followers and without their
-  # lock, so that a long build holds no follower back. The machine's one follower is one
-  # run at a time, so builds are too.
+  ''}
+  # The rest runs after the followers and without their lock, so that nothing long holds a
+  # follower back. The machine's one follower is one run at a time, so each of these is too.
   exec 9>&-
+  # Each deployment that asks a channel what it wants does: one question of the channel,
+  # and what it then wants is put into place by the deployment's own agent.
+  ${lib.concatMapStrings (deploy: ''
+    ${lib.escapeShellArg deploy} want || true
+  '') deploys}
+  # Then what is asked of this machine is built.
   ${lib.concatMapStrings (builder: ''
     ${lib.escapeShellArg builder} || true
   '') builders}

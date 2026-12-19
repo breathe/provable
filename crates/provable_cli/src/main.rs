@@ -15,6 +15,7 @@
 //! provable show evidence [--flake DIR] [--state DIR] [--rev COMMIT] [--shared] [--lean FILE] [--json] TARGET
 //! provable show signal [--flake DIR] [--state DIR] [--runs N] [--json]
 //! provable deploy want NAME [--repository DIR] --target TARGET --commit COMMIT --path PATH --command PROGRAM [--verify PROGRAM] [--qualified-authority NAME] [--routes FILE] [--qualified-remote REMOTE] [--approved-by KEY ...] [--approve-authority NAME] [--service NAME] [--from STORE] [--log FILE] [--timeout SECONDS] [--retry-interval SECONDS]
+//! provable deploy want NAME --channel URL --target TARGET --offer OFFER --system SYSTEM [--signed-by KEY ...] --command PROGRAM [the rest as above, but --commit and --path]
 //! provable deploy run NAME [--force] [--agent]
 //! provable deploy approve NAME --id ID [--for SECONDS] [--authority NAME] [--routes FILE]
 //! provable deploy bless NAME --scope SCOPE [--for SECONDS] [--authority NAME] [--routes FILE]
@@ -248,6 +249,7 @@ every command and its options; most are run by the jobs a machine keeps, and sel
        provable sample --report [--flake DIR] [--state DIR] [--deployment NAME] [--run RUN] CHECK
        provable show signal [--flake DIR] [--state DIR] [--runs N] [--json]
        provable deploy want NAME [--repository DIR] --target TARGET --commit COMMIT --path PATH --command PROGRAM [--verify PROGRAM] [--qualified-authority NAME] [--routes FILE] [--qualified-remote REMOTE] [--approved-by KEY ...] [--approve-authority NAME] [--service NAME] [--from STORE] [--log FILE] [--timeout SECONDS] [--retry-interval SECONDS]
+       provable deploy want NAME --channel URL --target TARGET --offer OFFER --system SYSTEM [--signed-by KEY ...] --command PROGRAM [the rest as above, but --commit and --path]
        provable deploy run NAME [--force] [--agent]
        provable deploy approve NAME --id ID [--for SECONDS] [--authority NAME] [--routes FILE]
        provable deploy bless NAME --scope SCOPE [--for SECONDS] [--authority NAME] [--routes FILE]
@@ -449,6 +451,8 @@ struct ServiceAsked {
 #[allow(clippy::large_enum_variant)]
 enum DeployRequest {
     Want(Deployment),
+    /// As `Want`, with the commit and the path read from a channel when it is asked.
+    WantOffered(Deployment, provable_cli::offered::From, Option<String>),
     Run(String, DeployRunOptions),
     Qualify(String, bool),
     Status(String),
@@ -795,12 +799,17 @@ fn parse_deploy(mut args: impl Iterator<Item = String>) -> Result<Request, Strin
     let mut value = std::collections::BTreeMap::<String, String>::new();
     let (mut force, mut agent, mut qualified) = (false, false, false);
     let mut approved_by = vec![];
+    let mut signed_by = vec![];
     while let Some(arg) = args.next() {
         match (sub.as_str(), arg.as_str()) {
             ("want", "--approved-by") => approved_by.push(args.next().ok_or("--approved-by needs a key")?),
+            ("want", "--signed-by") => signed_by.push(args.next().ok_or("--signed-by needs a key")?),
             (
                 "want",
                 "--repository"
+                | "--channel"
+                | "--offer"
+                | "--system"
                 | "--target"
                 | "--commit"
                 | "--path"
@@ -832,40 +841,87 @@ fn parse_deploy(mut args: impl Iterator<Item = String>) -> Result<Request, Strin
             (_, other) => return Err(format!("provable deploy {sub}: unexpected {other:?}\n{USAGE}")),
         }
     }
+    // What is wanted is told (`--commit` and `--path`) or read from a channel (`--channel`,
+    // with the offer and the system): one or the other.
+    let from = match value.remove("channel") {
+        None if !signed_by.is_empty() || value.contains_key("offer") || value.contains_key("system") => {
+            return Err(format!(
+                "provable deploy want: --signed-by, --offer and --system are for a channel (--channel)\n{USAGE}"
+            ));
+        }
+        None => None,
+        Some(_) if value.contains_key("commit") || value.contains_key("path") => {
+            return Err(format!(
+                "provable deploy want: --channel says what is wanted, so it takes no --commit and no --path\n{USAGE}"
+            ));
+        }
+        Some(url) => {
+            let mut need = |key: &str| {
+                value
+                    .remove(key)
+                    .ok_or(format!("provable deploy want --channel needs --{key}"))
+            };
+            Some(provable_cli::offered::From {
+                url,
+                offer: need("offer")?,
+                system: need("system")?,
+                target: value
+                    .get("target")
+                    .cloned()
+                    .ok_or("provable deploy want needs --target")?,
+                signed_by,
+            })
+        }
+    };
     let mut take = |key: &str| value.remove(key).ok_or(format!("provable deploy want needs --{key}"));
+    let told = |key: &str, value: Result<String, String>| match &from {
+        Some(_) => Ok(String::new()),
+        None => value.map_err(|_| format!("provable deploy want needs --{key}, or --channel")),
+    };
     let request = match sub.as_str() {
-        "want" => DeployRequest::Want(Deployment {
-            repository: take("repository").ok(),
-            target: take("target")?,
-            commit: take("commit")?,
-            path: take("path")?,
-            command: take("command")?,
-            verify: value.remove("verify"),
-            qualified_authority: value.remove("qualified-authority"),
-            routes: value.remove("routes"),
-            qualified_remote: value.remove("qualified-remote"),
-            approved_by,
-            approve_authority: value.remove("approve-authority"),
-            service: value.remove("service"),
-            from: value.remove("from"),
-            retry_interval: match value.remove("retry-interval") {
-                Some(t) => Some(
-                    t.parse()
-                        .map_err(|_| format!("--retry-interval {t:?} is not a number of seconds"))?,
-                ),
-                None => None,
-            },
-            state: deploy::STATE,
-            log: value.remove("log"),
-            timeout: match value.remove("timeout") {
-                Some(t) => Some(
-                    t.parse()
-                        .map_err(|_| format!("--timeout {t:?} is not a number of seconds"))?,
-                ),
-                None => None,
-            },
-            name,
-        }),
+        "want" => {
+            let wanted = Deployment {
+                repository: take("repository").ok(),
+                target: take("target")?,
+                commit: told("commit", take("commit"))?,
+                path: told("path", take("path"))?,
+                command: take("command")?,
+                verify: value.remove("verify"),
+                qualified_authority: value.remove("qualified-authority"),
+                routes: value.remove("routes"),
+                qualified_remote: value.remove("qualified-remote"),
+                approved_by,
+                approve_authority: value.remove("approve-authority"),
+                service: value.remove("service"),
+                from: value.remove("from"),
+                retry_interval: match value.remove("retry-interval") {
+                    Some(t) => Some(
+                        t.parse()
+                            .map_err(|_| format!("--retry-interval {t:?} is not a number of seconds"))?,
+                    ),
+                    None => None,
+                },
+                state: deploy::STATE,
+                log: value.remove("log"),
+                timeout: match value.remove("timeout") {
+                    Some(t) => Some(
+                        t.parse()
+                            .map_err(|_| format!("--timeout {t:?} is not a number of seconds"))?,
+                    ),
+                    None => None,
+                },
+                name,
+            };
+            match from {
+                // Where the path is fetched from is this machine's to say (`--from`); with
+                // nothing said, the channel's record is asked.
+                Some(from) => {
+                    let store = wanted.from.clone();
+                    DeployRequest::WantOffered(wanted, from, store)
+                }
+                None => DeployRequest::Want(wanted),
+            }
+        }
         "run" => DeployRequest::Run(name, DeployRunOptions { agent, force }),
         "verify" => DeployRequest::Qualify(name, agent),
         "status" => DeployRequest::Status(name),
@@ -4138,7 +4194,44 @@ fn deploy_main(request: DeployRequest) -> ExitCode {
         ExitCode::from(2)
     };
     let now = || provable_steps::timestamp(std::time::SystemTime::now());
+    // What a channel offers is read first, and is then wanted as if it had been told.
+    let request = match request {
+        DeployRequest::WantOffered(mut wanted, from, store) => {
+            let read = deploy::folder_of(&root, &wanted.name).and_then(|dir| provable_cli::offered::read(&dir, &from));
+            let said = match &read {
+                Ok(_) => None,
+                Err(why) => Some(why.as_str()),
+            };
+            if let Err(message) = deploy::refused(&root, &wanted.name, said) {
+                return fail(message);
+            }
+            match read {
+                Err(why) => {
+                    eprintln!("{} provable deploy {}: {why}", now(), wanted.name);
+                    return ExitCode::from(1);
+                }
+                Ok(None) => {
+                    println!(
+                        "{} provable deploy {}: no {} in {} yet",
+                        now(),
+                        wanted.name,
+                        provable_cli::channel::reference(&from.target),
+                        from.url
+                    );
+                    return ExitCode::SUCCESS;
+                }
+                Ok(Some(offered)) => {
+                    wanted.commit = offered.commit;
+                    wanted.path = offered.path;
+                    wanted.from = store.or(offered.binary_cache);
+                    DeployRequest::Want(wanted)
+                }
+            }
+        }
+        told => told,
+    };
     match request {
+        DeployRequest::WantOffered(..) => unreachable!("read above"),
         DeployRequest::Want(wanted) => match deploy::want(&root, &wanted) {
             Ok(true) => {
                 println!(

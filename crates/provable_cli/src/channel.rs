@@ -618,42 +618,58 @@ pub fn named(flake: &Path, target: &str, commit: &str, keys: &[String]) -> Resul
     let signed = !pinned.is_empty() && signed_by(flake, at, &pinned)?;
     // The second signature, where a pinned key asks for one: by a pinned key, over this
     // commit's record and flake.
-    let cosigned = if keys.iter().any(|key| cosigns(key)) {
-        match cosignature(flake, at) {
-            Some(held)
-                if keys
-                    .iter()
-                    .any(|key| bare(key) == format!("{} {}", held.algorithm, held.public)) =>
-            {
-                // Byte for byte: the signature is over what the files hash to.
-                let held_at = |file: &str| -> Result<Vec<u8>, String> {
-                    let output = Command::new("git")
-                        .arg("-C")
-                        .arg(flake)
-                        .args(["show", &format!("{at}:{file}")])
-                        .output()
-                        .map_err(|e| format!("git show {at}:{file}: {e}"))?;
-                    match output.status.success() {
-                        true => Ok(output.stdout),
-                        false => Err(format!(
-                            "git show {at}:{file}: {}",
-                            String::from_utf8_lossy(&output.stderr).trim()
-                        )),
-                    }
-                };
-                let message = cosigned(target, held.moves, &held_at("channel.json")?, &held_at("flake.nix")?);
-                crate::shared::verifies(&held.public, &message, &held.signature)?
-            }
-            _ => false,
-        }
-    } else {
-        true
-    };
+    let cosigned = !keys.iter().any(|key| cosigns(key)) || cosigned_by(flake, target, at, keys)?;
     Ok(Some(Named {
         names: commit.to_owned(),
         at: at.to_owned(),
         signed: signed && cosigned,
     }))
+}
+
+/// Whether the channel's commit `at` holds a co-signature by one of the co-signing keys
+/// among `keys`, over that commit's own record and flake.
+fn cosigned_by(flake: &Path, target: &str, at: &str, keys: &[String]) -> Result<bool, String> {
+    let Some(held) = cosignature(flake, at) else {
+        return Ok(false);
+    };
+    if !keys
+        .iter()
+        .any(|key| cosigns(key) && bare(key) == format!("{} {}", held.algorithm, held.public))
+    {
+        return Ok(false);
+    }
+    // Byte for byte: the signature is over what the files hash to.
+    let held_at = |file: &str| -> Result<Vec<u8>, String> {
+        let output = Command::new("git")
+            .arg("-C")
+            .arg(flake)
+            .args(["show", &format!("{at}:{file}")])
+            .output()
+            .map_err(|e| format!("git show {at}:{file}: {e}"))?;
+        match output.status.success() {
+            true => Ok(output.stdout),
+            false => Err(format!(
+                "git show {at}:{file}: {}",
+                String::from_utf8_lossy(&output.stderr).trim()
+            )),
+        }
+    };
+    let message = cosigned(target, held.moves, &held_at("channel.json")?, &held_at("flake.nix")?);
+    crate::shared::verifies(&held.public, &message, &held.signature)
+}
+
+/// Why the channel's commit `at` is not signed as `keys` pin it, or `None` when it is: by
+/// one of the SSH keys among them when there are any, and co-signed by one of the
+/// co-signing keys among them when there are any. With no key, any commit is.
+pub fn not_signed(repository: &Path, target: &str, at: &str, keys: &[String]) -> Result<Option<String>, String> {
+    let pinned: Vec<String> = keys.iter().filter(|key| !cosigns(key)).cloned().collect();
+    if !pinned.is_empty() && !signed_by(repository, at, &pinned)? {
+        return Ok(Some("is not signed by a key named for it".into()));
+    }
+    if keys.iter().any(|key| cosigns(key)) && !cosigned_by(repository, target, at, keys)? {
+        return Ok(Some("is not co-signed by a co-signing key named for it".into()));
+    }
+    Ok(None)
 }
 
 /// The commit `revision` names in the repository holding `flake`.

@@ -306,6 +306,28 @@ pub fn attempts(root: &Path, name: &str, waiting: bool) -> Result<PathBuf, Strin
     }
 }
 
+/// Say why what the deployment's channel names was not accepted (`provable deploy want
+/// --channel`), for `status` and `wait`, or, with no reason, that it was.
+pub fn refused(root: &Path, name: &str, why: Option<&str>) -> Result<(), String> {
+    let dir = folder(root, name)?;
+    let file = dir.join("refused");
+    match why {
+        Some(why) => {
+            fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+            fs::write(&file, format!("{why}\n")).map_err(|e| format!("{}: {e}", file.display()))
+        }
+        None => match fs::remove_file(&file) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("{}: {e}", file.display())),
+            _ => Ok(()),
+        },
+    }
+}
+
+/// The folder of the deployment `name` under `root`, for the `provable` command.
+pub fn folder_of(root: &Path, name: &str) -> Result<PathBuf, String> {
+    folder(root, name)
+}
+
 fn folder(root: &Path, name: &str) -> Result<PathBuf, String> {
     if name.is_empty()
         || !name
@@ -1559,6 +1581,10 @@ pub struct Status {
     /// a deployment waiting for it says so here rather than nothing.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub turn: Option<crate::service::Turn>,
+    /// Why what the deployment's channel names now was not accepted, when it reads what it
+    /// wants from one and would not: what is wanted is then what was accepted before.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub refused: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -1599,6 +1625,9 @@ pub fn status(root: &Path, name: &str) -> Result<Status, String> {
     });
     Ok(Status {
         turn,
+        refused: fs::read_to_string(dir.join("refused"))
+            .ok()
+            .map(|why| why.trim().to_owned()),
         name: name.to_owned(),
         attempts: read_json(&dir.join("attempts.json"))?,
         qualification,
@@ -1708,6 +1737,11 @@ pub fn wait(root: &Path, name: &str, options: &WaitOptions) -> Result<Result<Sta
                 name,
                 &held.held,
                 &held.authorization.not,
+            ))));
+        }
+        if !commit_reached && let Some(reason) = &now.refused {
+            return Ok(Err(NotDeployed::NotFollowing(format!(
+                "what the channel names is not accepted: {reason}"
             ))));
         }
         if !commit_reached && let Ok(reason) = fs::read_to_string(&refused) {
