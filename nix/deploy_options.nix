@@ -1,6 +1,5 @@
-# What every deployment declares, whether of what a followed channel offers
-# (`provable.follow.<name>.deploy`) or of the configuration's own content
-# (`provable.deployments.<name>`).
+# What every deployment declares, whether of what a channel offers (`provable.deploy.<name>`)
+# or of the configuration's own content (`provable.deployments.<name>`).
 { lib }:
 {
   command = lib.mkOption {

@@ -1,9 +1,9 @@
-# The one program a following user may run as root on a NixOS machine: switch to a system
-# that is already built. It is given a store path and nothing else; it reads no checkout and
-# evaluates nothing, so root runs only what Nix built.
+# The one program the machine's user (`provable.user`) may run as root on a NixOS machine:
+# switch to a system that is already built. It is given a store path and nothing else; it
+# reads no checkout and evaluates nothing, so root runs only what Nix built.
 #
-# Whoever may run it may make the machine any system they can build, which is what following
-# a configuration means; the rule that allows it names this program alone.
+# Whoever may run it may make the machine any system they can build, which is what deploying
+# a system unattended means; the rule that allows it names this program alone.
 { pkgs }:
 pkgs.writeShellScriptBin "provable-switch" ''
   set -euo pipefail

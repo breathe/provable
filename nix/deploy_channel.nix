@@ -3,9 +3,9 @@
 # published (`provable.deploy.<name>`), as the home-manager and NixOS modules both install
 # it.
 #
-# `want` asks the channel and records what it offers as what is wanted: the machine's one
-# follower runs it each time it looks (`follow_all.nix`), and the deployment's own agent
-# puts what is then pending into place.
+# `want` asks the channel and records what it offers as what is wanted: it is run each time
+# the machine looks (`follow_all.nix`), and the deployment's own agent puts what is then
+# pending into place.
 { pkgs, lib }:
 {
   name,

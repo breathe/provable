@@ -7,7 +7,7 @@
 # file named after itself, kept outside the store so that it is there before the store is,
 # which waits for the store and then runs the agent's program.
 #
-# What the follow module uses (`provable.namedAgents`) in place of home-manager's own
+# What the home-manager module uses (`provable.namedAgents`) in place of home-manager's own
 # agents where those would be shown as "sh". The agents are installed by the activation
 # below and loaded by `provable machine service`, which waits for a job to be gone before it loads
 # it again and confirms that it is loaded: only what changed is loaded again, since each

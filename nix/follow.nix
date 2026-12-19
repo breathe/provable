@@ -1,61 +1,37 @@
-# A home-manager module: follow provable channels. When a repository's gate admits a newer
-# commit, the flake holding this home configuration has its input moved to it, the lock file
-# committed, and the committed configuration activated.
+# A home-manager module: what a machine does of provable's, as its user, on macOS.
+# `nixos.nix` is the same for a NixOS machine.
 #
 #   imports = [ provable.homeManagerModules.follow ];
-#   provable.flake = { path = "/path/to/this/flake"; homeConfiguration = "me@host"; };
-#   provable.follow.app.repository = "/path/to/the/app";
-#
-# with the flake input `app.url = "git+file:///path/to/the/app?ref=refs/provable/channel/main"`,
-# whose `packages.<system>.<offer>` is what the configuration installs. provable publishes the
-# ref on admission, forward only, so the input names the newest admitted commit and the lock
-# file records what is deployed: each move is one lock commit.
-#
-# The input may fetch the ref from anywhere the publisher's gate pushes it
-# (`provable.targets.<name>.channelRemote`), for example
-# `git+https://host/owner/app?ref=refs/provable/channel/main`: the gate pushes before it moves
-# the repository's own ref, so a follower woken by that ref finds the same commit there.
-#
-# One launchd agent for the machine (`provable-follow`, `follow_all.nix`) watches each
-# followed repository's `refs/provable/channel` folder: Git rewrites a ref by renaming a lock
-# file and may pack it away, and a folder watch sees both. It also runs every `interval`
-# seconds, when it asks the source of each channel that has no `repository` here and the
-# configuration's remote; a run that finds nothing new does nothing. It runs each channel's
-# program up to the switch and switches once. The follower
-# never switches from the working tree: it commits only the lock file, only when the lock
-# file and the index are clean and the checkout is on `provable.flake.branch`, then builds
-# that commit. Going back is pinning the input to an earlier commit of the channel.
-#
-# One follower runs at a time on a machine (a lock in `~/.local/state/provable-follow`), so
-# channels that move together are followed one after the other. macOS only: `nixos.nix` is the same for a
-# NixOS machine.
-#
-# Following moves the configuration; putting what it offers into place is a deployment
-# (`provable deploy`, the first, machine-local slice of the design's Deploy).
-# `provable.follow.<name>.deploy` declares one: the store path the configuration wants (from
-# the input's `packages`), the input's `channel` record (which commit offered it), and a
-# command that puts it into place everywhere it runs (its places):
-#
-#   provable.follow.app.deploy = {
-#     path = "${app.packages.${system}.app}";
-#     channel = app.channel;
+#   provable.deploy.app = {
+#     url = "https://host/owner/app";
+#     signedBy = [ "ssh-ed25519 AAAA…" ];
 #     command = lib.getExe install;   # `install <path>`: exit 0 deployed, 75 not yet, else failed
 #   };
 #
-# Each switch records what is wanted (`provable deploy want`); when the path or the command
-# changed the deployment is pending, and the agent `provable-deploy-<name>` runs
-# `provable-deploy-<name> run --agent` until the command exits 0, again every `retryInterval`
-# seconds while it does not. The profile gets that one-line program per deployment, not
-# provable itself (which the consumer may install too); it runs `provable.package` (which
-# provable's flake sets) as `provable deploy <run|verify|status|wait|undo> <name> …`, for an operator or a
-# script as much as for the agent.
+# One launchd agent for the machine (`provable-follow`, `follow_all.nix`) looks every
+# `interval` seconds, and at once when the machine is told to (`provable.hint.listen`). Each
+# look asks the channel of each deployment (`provable.deploy`), builds what a gate elsewhere
+# asked this machine for (`provable.build`), takes the newest admitted commit of each input
+# a repository here takes (`provable.take`), and runs what is due (`provable.due`). A look
+# that finds nothing new does nothing.
 #
-# A deployment may also say how it is proven (the design's Qualify): `deploy.verify`, a command
-# called with the path as `command` is, that looks at each place and exits 0 when all run it,
-# 75 when it cannot tell now, anything else when one does not. It runs after each deployment,
-# then every `verifyInterval` seconds, since a place can change after it was proven, and when
-# asked (`provable-deploy-<name> verify`). Its answer is recorded; nothing is undone on a
-# failure.
+# A deployment puts a store path into place with a command that does so everywhere it runs
+# (its places). One that asks a channel (`provable.deploy.<name>`) is told its path by the
+# channel, each time the machine looks; one of the configuration's own content
+# (`provable.deployments.<name>`) is told by each switch (`provable deploy want`). When the
+# path or the command changed the deployment is pending, and the agent
+# `provable-deploy-<name>` runs `provable-deploy-<name> run --agent` until the command exits
+# 0, again every `retryInterval` seconds while it does not. The profile gets that one-line
+# program per deployment, not provable itself (which the configuration may install too); it
+# runs `provable.package` (which provable's flake sets) as
+# `provable deploy <run|verify|status|wait> <name> …`, for an operator or a script as much
+# as for the agent.
+#
+# A deployment may also say how it is verified: `verify`, a command called with the path as
+# `command` is, that looks at each place and exits 0 when all run it, 75 when it cannot tell
+# now, anything else when one does not. It runs after each deployment, then every
+# `verifyInterval` seconds, since a place can change after it was verified, and when asked
+# (`provable-deploy-<name> verify`). Its answer is recorded; nothing is undone on a failure.
 {
   config,
   lib,
@@ -65,25 +41,13 @@
 }:
 let
   cfg = config.provable;
-  # A deployment's path as `deploy want` is told it: see offered_path.nix.
-  offered = import ./offered_path.nix { inherit lib; } pkgs.stdenv.hostPlatform.system;
   # Whether this home-manager can start an agent through a launcher named after it, where
   # older ones always start it through `/bin/sh`.
   named = (options.launchd.agents.type.getSubOptions [ ]) ? waitForNixStore;
-  follower = import ./follower.nix { inherit pkgs lib; };
   home = config.home.homeDirectory;
-  # The folder of the repository whose change starts the follower: where the ref it follows is.
-  watched =
-    follow:
-    if follow.qualifiedBy == null then
-      "${follow.repository}/.git/refs/provable/channel"
-    else
-      "${follow.repository}/.git/refs/provable/qualified/${follow.target}";
   own = import ./deployment_options.nix { inherit lib; };
-  # Every deployment: of what a followed channel offers, and of the configuration's own content.
-  deployments =
-    lib.filterAttrs (_: follow: follow.deploy != null) cfg.follow
-    // own.shaped cfg.flake cfg.deployments;
+  # Every deployment of the configuration's own content, which a switch tells what it wants.
+  deployments = own.shaped cfg.flake cfg.deployments;
   # Each deployment that asks a channel what it wants (`provable.deploy`), in the shape the
   # agents are made from: no switch tells it anything.
   asking = lib.mapAttrs (_: deployment: { deploy = deployment; }) cfg.deploy;
@@ -98,11 +62,10 @@ let
   deployLog = name: "${home}/Library/Logs/provable-deploy-${name}.log";
   # `provable-deploy-<name> [run|verify|status|wait] [OPTION …]`: provable deploy for this one deployment.
   deployProgram =
-    name: follow:
+    name: _:
     import ./deploy_program.nix { inherit pkgs lib; } {
-      inherit name follow;
-      inherit (cfg) package flake;
-      follower = "${home}/.nix-profile/bin/provable-follow-${name}";
+      inherit name;
+      inherit (cfg) package;
     };
   # Each repository this machine builds for when asked (`builder.nix`).
   buildProgram =
@@ -188,7 +151,7 @@ let
       host = lib.removeSuffix "]" (lib.removePrefix "[" (lib.concatStringsSep ":" (lib.init parts)));
       port = lib.last parts;
     };
-  # The machine's one follower, over each channel's program in the profile.
+  # The machine's one program that looks, over each part's program in the profile.
   all = import ./follow_all.nix { inherit pkgs lib; } {
     hinted = if cfg.hint.listen != null then cfg.package else null;
     builders = lib.mapAttrsToList (
@@ -199,30 +162,7 @@ let
     deploys = lib.mapAttrsToList (
       name: _: "${home}/.nix-profile/bin/provable-deploy-${name}"
     ) cfg.deploy;
-    programs = lib.mapAttrsToList (name: _: {
-      inherit name;
-      program = "${home}/.nix-profile/bin/provable-follow-${name}";
-    }) cfg.follow;
   };
-  program =
-    name: follow:
-    follower {
-      inherit name;
-      log = "~/Library/Logs/provable-follow.log";
-      flake = cfg.flake.path;
-      inherit (cfg.flake) branch homeConfiguration remote;
-      inherit (cfg) routes;
-      provable = cfg.package;
-      inherit (follow)
-        repository
-        target
-        input
-        signedBy
-        qualifiedBy
-        cacheAuthority
-        binaryCache
-        ;
-    };
 in
 {
   options.provable = {
@@ -234,30 +174,15 @@ in
     flake = {
       path = lib.mkOption {
         type = lib.types.str;
-        description = "The checkout of the flake holding this home configuration, where lock commits go.";
-      };
-      branch = lib.mkOption {
-        type = lib.types.str;
-        default = "main";
-        description = "Follow only while that checkout is on this branch.";
-      };
-      remote = lib.mkOption {
-        type = lib.types.nullOr lib.types.str;
-        default = null;
-        description = "A Git remote of that checkout, by name or URL, shared by every machine that follows into this configuration. The follower brings the branch up to it (forward only) before a move, pushes its lock moves to it, and switches when another machine's move arrives; it then also runs every `interval` seconds. `null`: lock moves stay in this checkout.";
-      };
-      homeConfiguration = lib.mkOption {
-        type = lib.types.str;
-        description = "The name under homeConfigurations to activate.";
+        description = "The checkout of the flake holding this home configuration: the repository its own deployments (`provable.deployments`) are recorded as being of.";
       };
     };
 
     routes = lib.mkOption {
       type = lib.types.nullOr lib.types.str;
       default = null;
-      description = "The machine's routes file (`provable.routes.v1`): how it has each authority. A background service has no login shell to name it, so the followers are told here.";
+      description = "The machine's routes file (`provable.routes.v1`): how it has each authority. A background service has no login shell to name it, so the programs this module installs are told here.";
     };
-    follow = import ./follow_options.nix { inherit lib; };
     deployments = own.option;
     deploy = import ./deploy_channel_options.nix { inherit lib; };
     namedAgents = lib.mkOption {
@@ -275,7 +200,7 @@ in
       type = lib.types.nullOr lib.types.str;
       default = null;
       example = "100.64.0.7:7411";
-      description = "Where this machine listens to be told to look (`HOST:PORT`, an address of its own that only machines it trusts to make it look can reach, such as a private network's): a gate elsewhere that asks for a build or moves a channel says so (`provable admit --hint`), and the machine's one follower runs at once and not at its next interval. A hint carries nothing and decides nothing. `null`: the interval alone.";
+      description = "Where this machine listens to be told to look (`HOST:PORT`, an address of its own that only machines it trusts to make it look can reach, such as a private network's): a gate elsewhere that asks for a build or moves a channel says so (`provable admit --hint`), and the machine looks at once and not at its next interval. A hint carries nothing and decides nothing. `null`: the interval alone.";
     };
     build = import ./build_options.nix { inherit lib; };
     take = import ./take_options.nix { inherit lib; };
@@ -285,22 +210,15 @@ in
   config =
     lib.mkIf
       (
-        cfg.follow != { }
-        || cfg.build != { }
-        || cfg.take != { }
-        || cfg.due != { }
-        || cfg.deployments != { }
-        || cfg.deploy != { }
+        cfg.build != { } || cfg.take != { } || cfg.due != { } || cfg.deployments != { } || cfg.deploy != { }
       )
       {
         assertions = [
-          (own.clash cfg.follow cfg.deployments)
-          (own.clashAsking deployments cfg.deploy)
+          (own.clash deployments cfg.deploy)
         ];
         home.packages = [
           all
         ]
-        ++ lib.mapAttrsToList program cfg.follow
         ++ lib.mapAttrsToList buildProgram cfg.build
         ++ lib.mapAttrsToList takeProgram cfg.take
         ++ lib.optional (cfg.take != { }) takenProgram
@@ -315,38 +233,30 @@ in
         # macOS names a background item by the file its agent starts. home-manager starts an
         # agent through `/bin/sh` by default, waiting for the Nix store, and every such agent
         # is then shown as "sh". Where home-manager can, the agent starts through its launcher,
-        # a store file named after the agent, and is shown as `provable-follow-<name>`. Started
-        # at login before the store is there, the agent then fails once; nothing is lost, since
-        # it runs again when the channel next moves. The launcher's path changes only with what
-        # builds it (a newer nixpkgs). A switch the agent runs may still change its own property
-        # list (a channel added or removed changes what it watches), and what loads agents then
-        # stops this one: the follower runs its switch in a process group of its own, which
-        # that does not reach, so the switch is finished and the agent started again
-        # (`follower.nix`).
+        # a store file named after the agent, and is shown under its own name. Started at login
+        # before the store is there, the agent then fails once; nothing is lost, since it runs
+        # again at its interval. The launcher's path changes only with what builds it (a newer
+        # nixpkgs).
         provable.agents = {
-          # One follower for the machine: started when any followed repository's ref folder
-          # changes, at login, and every `interval` seconds (the smallest any channel names).
+          # One program that looks, for the machine: started at login and every `interval`
+          # seconds (the smallest anything it does names).
           provable-follow = {
             enable = true;
             ${if named then "waitForNixStore" else null} = false;
             config = {
               ProgramArguments = [ "${home}/.nix-profile/bin/provable-follow" ];
-              WatchPaths = lib.unique (
-                map watched (lib.filter (follow: follow.repository != null) (lib.attrValues cfg.follow))
-              );
               StartInterval = lib.foldl' lib.min 86400 (
-                lib.mapAttrsToList (_: follow: follow.interval) cfg.follow
-                ++ lib.mapAttrsToList (_: build: build.interval) cfg.build
+                lib.mapAttrsToList (_: build: build.interval) cfg.build
                 ++ lib.mapAttrsToList (_: take: take.interval) cfg.take
                 ++ lib.mapAttrsToList (_: due: due.interval) cfg.due
                 ++ lib.mapAttrsToList (_: deployment: deployment.interval) cfg.deploy
               );
               RunAtLoad = true;
-              # The follower works behind whoever is at the machine: a channel that moves
-              # makes every repository that follows it take the move and run its checks, and
-              # none of that is to be felt by work a person started. Background is the
-              # system's own word for it; the two below say the same of the processor and
-              # the disk to anything that asks them and not the type.
+              # It works behind whoever is at the machine: a channel that moves makes every
+              # repository that takes it run its checks, and none of that is to be felt by
+              # work a person started. Background is the system's own word for it; the two
+              # below say the same of the processor and the disk to anything that asks them
+              # and not the type.
               ProcessType = "Background";
               LowPriorityIO = true;
               Nice = 10;
@@ -378,7 +288,7 @@ in
         # command the agent also runs every `verifyInterval`
         # seconds, when a run finds the path deployed and only verifies it.
         // lib.mapAttrs' (
-          name: follow:
+          name: deployment:
           lib.nameValuePair "provable-deploy-${name}" {
             enable = true;
             ${if named then "waitForNixStore" else null} = false;
@@ -390,7 +300,8 @@ in
               ];
               RunAtLoad = true;
               KeepAlive.PathState."${deployState name}/pending" = true;
-              ${if follow.deploy.verify != null then "StartInterval" else null} = follow.deploy.verifyInterval;
+              ${if deployment.deploy.verify != null then "StartInterval" else null} =
+                deployment.deploy.verifyInterval;
               ProcessType = "Background";
               StandardOutPath = deployLog name;
               StandardErrorPath = deployLog name;
@@ -416,9 +327,9 @@ in
             (
               lib.concatStrings (
                 lib.mapAttrsToList (
-                  name: follow:
+                  name: deployment:
                   let
-                    service = follow.deploy.service;
+                    service = deployment.deploy.service;
                     provable = "${cfg.package}/bin/provable";
                     plist = pkgs.writeText "${service.label}.plist" (
                       lib.generators.toPlist { escape = true; } (service.agent // { Label = service.label; })
@@ -477,7 +388,7 @@ in
                         || echo "provable: the service ${name} is not as declared; see the line above" >&2
                     fi
                   ''
-                ) (lib.filterAttrs (_: follow: follow.deploy.service != null) (deployments // asking))
+                ) (lib.filterAttrs (_: deployment: deployment.deploy.service != null) (deployments // asking))
               )
             );
 
@@ -488,7 +399,7 @@ in
           lib.hm.dag.entryBetween [ "setupLaunchAgents" ] [ "writeBoundary" ]
             (
               lib.concatStrings (
-                lib.mapAttrsToList (name: follow: ''
+                lib.mapAttrsToList (name: deployment: ''
                   run ${
                     lib.escapeShellArgs (
                       [
@@ -497,72 +408,47 @@ in
                         "want"
                         name
                         "--target"
-                        follow.target
+                        deployment.target
                         "--path"
-                        (offered follow.binaryCache follow.deploy).path
+                        deployment.deploy.path
                         "--command"
-                        follow.deploy.command
+                        deployment.deploy.command
                         "--log"
                         (deployLog name)
                         "--timeout"
-                        (toString follow.deploy.timeout)
+                        (toString deployment.deploy.timeout)
                         "--retry-interval"
-                        (toString follow.deploy.retryInterval)
+                        (toString deployment.deploy.retryInterval)
                       ]
-                      ++ (offered follow.binaryCache follow.deploy).from
-                      ++ lib.optionals (follow.repository != null) [
+                      ++ [
                         "--repository"
-                        follow.repository
+                        deployment.repository
                       ]
-
-                      ++ lib.optionals (follow.deploy.verify != null) [
+                      ++ lib.optionals (deployment.deploy.verify != null) [
                         "--verify"
-                        follow.deploy.verify
+                        deployment.deploy.verify
                       ]
-                      ++ lib.optionals (follow.deploy.qualifiedAuthority != null) [
-                        "--qualified-authority"
-                        follow.deploy.qualifiedAuthority
-                      ]
-                      ++
-                        lib.optionals
-                          (
-                            (follow.deploy.qualifiedAuthority != null || follow.deploy.approveAuthority != null)
-                            && cfg.routes != null
-                          )
-                          [
-                            "--routes"
-                            cfg.routes
-                          ]
-                      ++ lib.optionals (follow.deploy.qualifiedRemote != null) [
-                        "--qualified-remote"
-                        follow.deploy.qualifiedRemote
+                      ++ lib.optionals (deployment.deploy.approveAuthority != null && cfg.routes != null) [
+                        "--routes"
+                        cfg.routes
                       ]
                       ++ lib.concatMap (key: [
                         "--approved-by"
                         key
-                      ]) follow.deploy.approvedBy
-                      ++ lib.optionals (follow.deploy.approveAuthority != null) [
+                      ]) deployment.deploy.approvedBy
+                      ++ lib.optionals (deployment.deploy.approveAuthority != null) [
                         "--approve-authority"
-                        follow.deploy.approveAuthority
+                        deployment.deploy.approveAuthority
                       ]
                       # The service it replaces is declared to the machine under its name.
-                      ++ lib.optionals (follow.deploy.service != null) [
+                      ++ lib.optionals (deployment.deploy.service != null) [
                         "--service"
                         name
                       ]
                     )
-                  } --commit ${own.wantedBy follow}
+                  } --commit ${own.wantedBy deployment}
                 '') deployments
               )
             );
-
-        # The watched folder exists before the first publish, so launchd has something to watch.
-        home.activation.provableFollowWatchPaths = lib.hm.dag.entryBefore [ "setupLaunchAgents" ] (
-          lib.concatStrings (
-            lib.mapAttrsToList (_: follow: ''
-              run mkdir -p ${lib.escapeShellArg (watched follow)}
-            '') (lib.filterAttrs (_: follow: follow.repository != null) cfg.follow)
-          )
-        );
       };
 }

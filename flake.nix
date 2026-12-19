@@ -163,7 +163,8 @@
       };
       templates.default = self.templates.cargo;
 
-      # A home-manager module that follows provable channels: see nix/follow.nix.
+      # A home-manager module for what a machine does of provable's (deploy, build, take,
+      # what is due): see nix/follow.nix.
       # Its deployments run this flake's provable command (`provable.package`).
       homeManagerModules.follow =
         { lib, pkgs, ... }:
@@ -342,8 +343,8 @@
           "provable"
           "tpm-key"
         ];
-        # The channel of admitted commits offers that command: a machine follows provable as
-        # it follows anything provable gates.
+        # The channel of admitted commits offers that command: a machine deploys provable as
+        # it deploys anything provable gates.
         channel.aarch64-darwin.provable = {
           build = "provable";
         };
@@ -359,13 +360,13 @@
           build = "tpm-key";
         };
         # The channel is pushed to where the repository is published, and each of its commits
-        # is signed by a key the gating machine's hardware holds: a follower names this
+        # is signed by a key the gating machine's hardware holds: whoever takes it names this
         # public key (`signedBy`) and takes nothing another key signed.
         channelRemote = "origin";
-        # The channel gives this flake's own outputs too, from the admitted commit: the follow
+        # The channel gives this flake's own outputs too, from the admitted commit: the
         # modules, `lib`, and the packages it has no build to offer for. Everything this flake
         # reads is what they are made of, so a commit that changes none of it (a document, an
-        # agent's instructions) moves no follower's lock.
+        # agent's instructions) gives whoever takes it nothing new.
         channelSource.code = lib.fileset.toSource {
           root = ./.;
           fileset = lib.fileset.unions [
@@ -386,7 +387,7 @@
         # And co-signed by a post-quantum key the same hardware holds (ML-DSA-65), over the
         # record, the generated flake and the count of the channel's moves: the commit's own
         # signature is of an algorithm a quantum computer breaks, and this one is not. A
-        # follower that names both keys requires both.
+        # taker that names both keys requires both.
         channelCosigner = "provable-channel-pq";
         channelKeys = [
           "ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBOYT7AVBWVlgO/7MUmGjg5Pgk7legTAQPoj7EXoaIJv8D4aAApEvX22RL72UZyhCcL42E6pDXymDjkRtWONNYq0="
@@ -509,7 +510,7 @@
               pkgs.fish
               pkgs.zsh
               # A post-quantum signature is checked with it (ML-DSA, from OpenSSL 3.5), as a
-              # follower checks one; the tests' stand-in for a hardware key signs with it.
+              # channel's co-signature is; the tests' stand-in for a hardware key signs with it.
               pkgs.openssl
               # What a vault keeps is asked for over HTTP with it; the test's server answers.
               pkgs.curl
@@ -518,7 +519,7 @@
             ];
             # provable's tests build a fixture flake's shell from the same nixpkgs.
             PROVABLE_TEST_NIXPKGS = "${nixpkgs}";
-            # And evaluate the follow module in this home-manager.
+            # And evaluate the home-manager module in this home-manager.
             PROVABLE_TEST_HOME_MANAGER = "${home-manager}";
           }
           # On Linux a check is confined in namespaces made by bubblewrap, whose place provable

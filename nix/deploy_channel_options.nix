@@ -2,10 +2,8 @@
 # `provable.deploy`: the option the home-manager module (`follow.nix`) and the NixOS module
 # (`nixos.nix`) both declare.
 #
-# A followed channel's deployment (`provable.follow.<name>.deploy`) is told what it wants by
-# the configuration: the channel is an input, the lock file names its commit, and a switch
-# says the path. One of these asks the channel itself, each time the machine looks: no input
-# names it and no lock file moves. That is what a machine's own configuration needs, since
+# Each asks the channel itself, each time the machine looks: no input names it and no lock
+# file moves. That is what a machine's own configuration needs, since
 # the configuration cannot name the system it is built into: the repository's target for
 # the machine requires that system's build and offers it, and the machine deploys what
 # that target's channel names.
@@ -57,7 +55,7 @@ lib.mkOption {
           interval = lib.mkOption {
             type = lib.types.ints.positive;
             default = 30;
-            description = "Seconds between looks at the channel: the machine's one follower runs at the smallest interval anything it does names.";
+            description = "Seconds between looks at the channel: the machine looks at the smallest interval anything it does names.";
           };
         }
         // import ./deploy_options.nix { inherit lib; };

@@ -13,14 +13,17 @@ as the design says.
 - The model's words are not yet the words everywhere. *Verdict* remains where it is a name
   that is read back: the folder passes are kept in (`verdicts/<key>.json`, in a state
   folder and beside the builds a machine shares), the cause `verdicts_unreadable`, and the
-  `verdicts` of a judgement of claims, with the text that describes them. The text and the
-  code still say *follow* for a machine's take, *observation* for a measurement in places,
+  `verdicts` of a judgement of claims, with the text that describes them. `provable
+  status` and `show change` still read what a follower left on a machine
+  (`machine.following`, `followed_by`), which nothing writes any more. The text and the
+  code still say *observation* for a measurement in places,
   and *measure* for a metric (the `measure` event and the `Measure:` line of a commit among
   them).
 - The commands do not yet follow the stages as how_it_works.md says. Nothing shows what
   is due (`show due`). `provable deploy NAME` is `deploy want` then `deploy run`.
-- The names a person types and declares are not yet the model's either: a machine's take
-  and deploy are declared as `provable.follow.<name>`, what a deployment's verify proved
+- The names a person types and declares are not yet the model's either: the modules and
+  the program a machine looks with are named for following (`homeManagerModules.follow`,
+  `nixosModules.follow`, `provable-follow`), what a deployment's verify proved
   is recorded and waited for as *qualified* (`refs/provable/qualified/`, `--qualified`),
   and a step's record says `change` and `read`.
   The goal is the model's names and no others: each is renamed, every repository that uses
@@ -32,7 +35,7 @@ as the design says.
 |---|---|
 | The model | A step's record says its kind as `build`, `test`, `change` or `read`, not as computation, observation or effect, and names no resource. An observation leaves no measurement record of its own kind, and nothing ends a measurement when an effect touches its resource. Rule 5 is held by nothing, and a check's kind is not worked out from what it declares: one that declares a network, or runs on a schedule, leaves a pass as a computation does. No record is a transaction's: a take records how it ended and a deployment what it qualified, each in its own form. A deploy whose verify fails is not undone by itself: `provable deploy undo` goes back to the last commit that qualified when someone asks, and the design does not yet say when a deploy should do so unasked. |
 | Crates | `provable-computation`, `provable-observation`, `provable-effect`, `provable-broker`, `provable-custody` and `provable-control` do not exist. `provable-judgement` holds keys, passes, reuse, explain, the admission record with its decision, and what each of a target's requirements comes to from the facts found (a pass given the runs since, a build held, a channel's offer, a lock, authorities, claims); everything else the four are to hold is in `provable-cli`, where one function may judge, observe and change: the gate there evaluates, waits, reads the cache, finds the facts, publishes and shares in one function. How each claim of a commit bears out is still judged there (`claims`), from Git and the state folder as it reads them. An effect takes no judgement as a value, `provable-records` knows no kinds, and `provable-steps` knows no transaction and no graph. |
-| A configuration several machines share | Built: a machine's deployment asks a channel what it wants and deploys that, with no lock file moved (`provable.deploy.<name>`). Not built for such a deployment: going back to an earlier commit of the channel (`deploy undo`), and a `deploy wait --commit` that is met by a later commit than the one named. Built too: a target that judges a branch is admitted at each commit that lands there (`on.branch`, `provable admit --due`). Not built: a rule that bounds what a configuration's builds leave in a binary cache (Resources and cleanup says a build entry's output stays there). The modules still offer following a channel with no gate beside these (below). |
+| A configuration several machines share | Built: a machine's deployment asks a channel what it wants and deploys that, with no lock file moved (`provable.deploy.<name>`), and a target that judges a branch is admitted at each commit that lands there (`on.branch`, `provable admit --due`). Not built: going back to the last path a deployment verified (`deploy undo`); a `deploy wait --commit` that is met by a later commit than the one named, for a deployment that asks a channel; a deployment declared in the modules that publishes what it verified, or asks what another deployment verified; and a rule that bounds what a configuration's builds leave in a binary cache (Resources and cleanup says a build entry's output stays there). |
 | Converging | None of it. What exists: `provable show change --machine … --taker … --wait` reads where a change stands and waits, `provable deploy wait` waits for one deployment, and a hint tells a machine to look. Nothing reads every consumer in the order they depend on one another, says for what is held what is needed to fix it, or asks every consumer at once to look. |
 | Executors | A draft, not yet agreed. Only the builder has this shape, and only for what a target requires of a system: a request cannot name one step. Root has a protocol of its own (`provable root ask`, `approve`, a socket, and SSH to reach it from elsewhere), and a machine's status is asked over SSH and its answer is not signed. No executor says what it can run or when it was last heard from: a step goes to a machine by its system and nothing else, and one that is away is found by a wait running out. |
 | Trust: Chains, roots and domains | All of it. |
@@ -41,7 +44,7 @@ as the design says.
 | A check on a device | None of it. A test on a device today is a host check that holds a named lock (`exclusive`): it leaves a pass, reused by its key like any other, that names no device; a machine declares no devices and a target requires a check of a system only. |
 | Marked data | Built: markers, the scan of a step, and the evidence line. The rest is not. |
 | An observer of what a step's processes do | One observer exists, on macOS. Reads outside a check's key are seen and not refused. |
-| A repository takes what an input's gate admitted | Built for an input that publishes a channel, and for no other. |
+| A repository takes what an input's gate admitted | Built for an input that publishes a channel, and for no other. A take is made for every move of the channel: one that gives the repository nothing new (A target's channel, What a move changes) is not left out. |
 | Checks keyed by what they consume | Built: outputs, consuming and families. The rest is not. |
 | Root on a machine, approved by its owner's presence | Built in part; the section says which. |
 | Resources and cleanup | `.provable/` grows without bound, a scratch folder counts toward no budget, and there is no free-space floor. |
@@ -55,12 +58,6 @@ as the design says.
 
 What [how_it_works.md](how_it_works.md) describes and the code does not do:
 
-- A machine *follows* a channel: a follower moves its configuration's lock file through no
-  gate, builds the configuration and switches, seconds after the channel moves. The design
-  is that the configuration is taken for as any repository is, through its own checks and
-  gate, and the machine then deploys its own target's channel (design.md, A configuration
-  several machines share). The second half exists as `provable.deploy.<name>`; the modules
-  still offer `provable.follow.<name>` beside it, which is to go.
 - A board that stays current as records change, or covers several repositories.
 - Who takes what is written twice: in each taking repository's lock file, and in the
   machine's file that lists who takes what and the key each signs by. Gathering it from the

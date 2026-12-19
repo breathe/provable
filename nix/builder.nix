@@ -9,7 +9,7 @@
 # configuration names, it checks the commit out by itself (no checkout anyone pushed to)
 # and runs `provable prove --builds` there, with this machine's routes, then the checks the target
 # requires of this machine's system, whose passes it shares. Nothing reaches into this
-# machine: it asks, as a follower does, and what it builds is only what a signer of the
+# machine: it asks, as a deployment asks its channel, and what it builds is only what a signer of the
 # channel asked for.
 #
 # The newest request is the only one: commits asked for and replaced before this machine
@@ -17,7 +17,7 @@
 # finished is in the store for the next. A request whose build failed is not tried again
 # until another is made.
 #
-# Run by the machine's one follower (`follow_all.nix`) after the followers, under its lock.
+# Run each time the machine looks (`follow_all.nix`).
 { pkgs, lib }:
 {
   # Names the program (`provable-build-<name>`) and its state.

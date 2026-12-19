@@ -2,15 +2,15 @@
 A channel only moves forward.
 
 A channel names one commit at a time. The gate moves it to a commit it admitted, and only
-to one the commit it names is an ancestor of. A follower takes what the channel names
-only when a pinned key signed it and, again, only when what it follows now is an ancestor
-of it. This file states one rule for both and proves what it gives: whatever is offered,
-in whatever order, by whoever can write the ref, what is followed never goes back and was
+to one the commit it names is an ancestor of. A consumer (a take, or a deployment) takes
+what the channel names only when a pinned key signed it and, again, only when what it has
+now is an ancestor of it. This file states one rule for both and proves what it gives: whatever is offered,
+in whatever order, by whoever can write the ref, what is taken never goes back and was
 always good.
 
 The model. `reaches a b` says a is b or an ancestor of b; it is assumed to be what Git's
 ancestry is, reflexive and transitive. An offer is a commit and whether it is good: for
-the gate, that the commit is admitted; for a follower, that a pinned key signed it. The
+the gate, that the commit is admitted; for a consumer, that a pinned key signed it. The
 offers are any list at all: the proof assumes nothing about who made them.
 
 What is not here: that the code asks Git the right question, that a signature check is
@@ -28,7 +28,7 @@ structure Ancestry (Commit : Type) where
   onward : ∀ a b c, reaches a b = true → reaches b c = true → reaches a c = true
 
 /-- What is offered: a commit, and whether it is good (admitted, for the gate that moves
-the channel; signed by a pinned key, for a follower). -/
+the channel; signed by a pinned key, for a consumer). -/
 structure Offer (Commit : Type) where
   commit : Commit
   good : Bool
@@ -97,14 +97,14 @@ theorem what_is_named_was_good (ancestry : Ancestry Commit) (offers : List (Offe
       · exact .inr ⟨offer, by simp, good, by simpa [Ancestry.after, took] using stays⟩
     · exact .inr ⟨other, by simp [among], good, by simpa [Ancestry.after] using ends⟩
 
-/-- A follower that starts with nothing follows only what a pinned key signed. When that
+/-- A consumer that starts with nothing takes only what a pinned key signed. When that
 key signs only admitted commits, which is what the gate does with it and what keeping the
-key is for, a follower follows only admitted commits, whoever writes the ref it reads. -/
-theorem a_follower_follows_only_what_was_admitted (ancestry : Ancestry Commit)
+key is for, a consumer takes only admitted commits, whoever writes the ref it reads. -/
+theorem a_consumer_takes_only_what_was_admitted (ancestry : Ancestry Commit)
     (admitted : Commit → Prop) (offers : List (Offer Commit))
     (signs_only_admitted : ∀ offer, offer ∈ offers → offer.good = true → admitted offer.commit)
-    (followed : Commit) (ends : ancestry.after none offers = some followed) :
-    admitted followed := by
+    (taken : Commit) (ends : ancestry.after none offers = some taken) :
+    admitted taken := by
   rcases what_is_named_was_good ancestry offers none with stays | ⟨offer, among, good, named⟩
   · rw [stays] at ends; cases ends
   · rw [named] at ends

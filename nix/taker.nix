@@ -2,10 +2,9 @@
 # inputs: `provable take`, with what a background service has no login shell to say (this
 # machine's routes file and binary cache, and where Git and Nix are).
 #
-# Run by the machine's one follower (`follow_all.nix`) after the followers and the
-# builders, without their lock: a take runs a repository's checks and its gate, which may
-# take minutes, and holds no follower back. One take of an input at a time in a
-# repository's state folder; `provable take` holds that lock itself.
+# Run each time the machine looks (`follow_all.nix`), after the builders: a take runs a
+# repository's checks and its gate, which may take minutes. One take of an input at a
+# time in a repository's state folder; `provable take` holds that lock itself.
 { pkgs, lib }:
 {
   # Names the program (`provable-take-<name>`).

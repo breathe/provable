@@ -25,7 +25,6 @@
 //! provable deploy verify NAME [--agent]
 //! provable deploy status NAME
 //! provable deploy wait NAME [--commit COMMIT] [--qualified] [--timeout SECONDS]
-//! provable deploy undo NAME --flake DIR --input INPUT --channel-repository DIR [--branch BRANCH] [--remote REMOTE]
 //! provable authority seal|make-key [--helper PROGRAM] [--algorithm NAME [--presence]] --out FILE
 //! provable authority with NAME [--routes FILE] -- COMMAND ...
 //! provable authority audit [--routes FILE] [--flake DIR] [--state DIR] [--check]
@@ -54,14 +53,14 @@
 //! `deploy approve`, `bless`, `confirm` and `revoke` exit 0 when their record was written;
 //! `deploy verify` exits 0 when the verify command says the deployed path qualifies, 1 when
 //! not (with `--agent`, always 0); `deploy status` and `deploy wait` exit 0 when deployed (with
-//! `--qualified`: and qualified), 1 when not; `deploy undo` exits 0 when it went back; `authority seal` and `make-key` exit 0 when the file was made, 2 when not; `authority with` exits with its command's status, or 2 when the authority is not had; every `deploy` exits 2 when it could not be done.
+//! `--qualified`: and qualified), 1 when not; `authority seal` and `make-key` exit 0 when the file was made, 2 when not; `authority with` exits with its command's status, or 2 when the authority is not had; every `deploy` exits 2 when it could not be done.
 
 use provable_cli::admit::{AdmitOptions, Ended, Step, admit};
 use provable_cli::build::{BuildOptions, LockOutcome, build};
 use provable_cli::cache::{CacheConfig, DEFAULT_SLOT_LIMIT};
 use provable_cli::channel::Published;
 use provable_cli::check::{Options, Report};
-use provable_cli::deploy::{self, BackOptions, Deployment, Ran, RunOptions as DeployRunOptions, WaitOptions};
+use provable_cli::deploy::{self, Deployment, Ran, RunOptions as DeployRunOptions, WaitOptions};
 use provable_cli::gate::{GateOptions, gate};
 use provable_cli::hook::{self, Format};
 use provable_cli::nix::{CacheOverride, Nix, NixCli};
@@ -260,7 +259,6 @@ every command and its options; most are run by the jobs a machine keeps, and sel
        provable deploy verify NAME [--agent]
        provable deploy status NAME
        provable deploy wait NAME [--commit COMMIT] [--qualified] [--timeout SECONDS]
-       provable deploy undo NAME --flake DIR --input INPUT --channel-repository DIR [--branch BRANCH] [--remote REMOTE]
        provable authority seal|make-key [--helper PROGRAM] [--algorithm NAME [--presence]] --out FILE
        provable authority with NAME [--routes FILE] -- COMMAND ...
        provable authority audit [--routes FILE] [--flake DIR] [--state DIR] [--check]
@@ -461,7 +459,6 @@ enum DeployRequest {
     Qualify(String, bool),
     Status(String),
     Wait(String, WaitOptions),
-    Back(String, BackOptions),
     /// An approval of the held id, or a blessing of a scope: the id or scope, for how long,
     /// and what signs it.
     Authorize {
@@ -784,12 +781,11 @@ fn authority_audit(routes: Option<PathBuf>, flake: &std::path::Path, state: Opti
 /// `provable deploy …`: its own words and options.
 fn parse_deploy(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
     let sub = args.next().ok_or(format!(
-        "provable deploy needs want, run, verify, status, wait, undo, approve, bless, confirm or revoke\n{USAGE}"
+        "provable deploy needs want, run, verify, status, wait, approve, bless, confirm or revoke\n{USAGE}"
     ))?;
-    // The words these two had are no commands.
+    // The word this had is no command.
     if let Some(now) = match sub.as_str() {
         "qualify" => Some("verify"),
-        "back" => Some("undo"),
         _ => None,
     } {
         return Err(format!(
@@ -834,8 +830,7 @@ fn parse_deploy(mut args: impl Iterator<Item = String>) -> Result<Request, Strin
             | ("bless", "--scope" | "--for" | "--authority" | "--routes")
             | ("confirm", "--id" | "--by")
             | ("revoke", "--by")
-            | ("wait", "--commit" | "--timeout")
-            | ("undo", "--flake" | "--branch" | "--input" | "--channel-repository" | "--remote") => {
+            | ("wait", "--commit" | "--timeout") => {
                 let v = args.next().ok_or(format!("{arg} needs a value"))?;
                 value.insert(arg.trim_start_matches('-').to_owned(), v);
             }
@@ -957,19 +952,6 @@ fn parse_deploy(mut args: impl Iterator<Item = String>) -> Result<Request, Strin
             name,
         },
         "revoke" => DeployRequest::Revoke(name, value.remove("by")),
-        "undo" => {
-            let mut need = |key: &str| value.remove(key).ok_or(format!("provable deploy undo needs --{key}"));
-            DeployRequest::Back(
-                name,
-                BackOptions {
-                    flake: PathBuf::from(need("flake")?),
-                    input: need("input")?,
-                    channel_repository: PathBuf::from(need("channel-repository")?),
-                    branch: value.remove("branch").unwrap_or_else(|| "main".into()),
-                    remote: value.remove("remote"),
-                },
-            )
-        }
         "wait" => DeployRequest::Wait(
             name,
             WaitOptions {
@@ -4474,22 +4456,6 @@ fn deploy_main(request: DeployRequest) -> ExitCode {
             Ok(true) => ExitCode::SUCCESS,
             Ok(false) if agent => ExitCode::SUCCESS,
             Ok(false) => ExitCode::from(1),
-            Err(message) => fail(message),
-        },
-        DeployRequest::Back(name, options) => match deploy::back(&root, &name, &options) {
-            Ok(went) => {
-                println!(
-                    "{} provable deploy {name}: {} held at {} (the channel's {}), the last commit that qualified; {} did not. Lock commit {}{}",
-                    now(),
-                    options.input,
-                    went.to,
-                    went.locked,
-                    went.from,
-                    went.commit,
-                    went.pushed.map(|r| format!(", pushed to {r}")).unwrap_or_default()
-                );
-                ExitCode::SUCCESS
-            }
             Err(message) => fail(message),
         },
         DeployRequest::Authorize {

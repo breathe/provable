@@ -1,8 +1,7 @@
 # Deployments of the configuration's own content, as `provable.deployments`: the option the
-# home-manager module (`follow.nix`) and the NixOS module (`nixos.nix`) both declare, and
-# each one in the shape a followed channel's deployment has, which the modules read.
+# home-manager module (`follow.nix`) and the NixOS module (`nixos.nix`) both declare.
 #
-# A followed channel's deployment puts into place what another repository's gate admitted.
+# A deployment that asks a channel (`provable.deploy`) puts into place what a gate admitted.
 # One of these puts into place something the configuration itself holds (a folder of it,
 # a package it builds), wanted by the configuration's own commit: no channel is underneath
 # and no gate has judged it. What decides whether it acts is its command, which may hold
@@ -22,7 +21,7 @@
           commit = lib.mkOption {
             type = lib.types.nullOr lib.types.str;
             default = null;
-            description = "The configuration's own commit, which wants the path. `null`: the commit whose switch records the want, as whatever switches is told it (`PROVABLE_DEPLOY_COMMIT`: by the deployment whose command switches to this configuration, or by the follower), and `unknown` for a switch made by hand. A configuration that names its own commit here (`self.rev`) is a different build at every commit, which a target that requires its build refuses.";
+            description = "The configuration's own commit, which wants the path. `null`: the commit whose switch records the want, as whatever switches is told it (`PROVABLE_DEPLOY_COMMIT`: by the deployment whose command switches to this configuration), and `unknown` for a switch made by hand. A configuration that names its own commit here (`self.rev`) is a different build at every commit, which a target that requires its build refuses.";
           };
           target = lib.mkOption {
             type = lib.types.str;
@@ -34,14 +33,13 @@
       }
     );
   };
-  # Each as `provable.follow.<name>` with a `deploy`: its repository is the configuration's
-  # checkout, and it publishes nothing it proved, having no channel to publish under.
+  # Each in the shape the modules make its agent and its want from: its repository is the
+  # configuration's checkout.
   shaped =
     flake: deployments:
     lib.mapAttrs (_: deployment: {
-      inherit (deployment) target;
+      inherit (deployment) target commit;
       repository = flake.path;
-      own = true;
       deploy = {
         inherit (deployment)
           path
@@ -54,39 +52,25 @@
           approveAuthority
           service
           ;
-        channel.commit = deployment.commit;
-        qualifiedAuthority = null;
-        qualifiedRemote = null;
       };
     }) deployments;
   # The commit a switch says wants a deployment's path, as a word of the shell: the one the
   # configuration names, or, with none, the one whatever switches was told.
   wantedBy =
-    follow:
-    if follow.deploy.channel.commit == null then
+    deployment:
+    if deployment.commit == null then
       ''"''${PROVABLE_DEPLOY_COMMIT:-unknown}"''
     else
-      lib.escapeShellArg follow.deploy.channel.commit;
-  # Nor both one a switch tells and one that asks a channel (`provable.deploy`).
-  clashAsking =
+      lib.escapeShellArg deployment.commit;
+  # A deployment has one name on a machine: not both one a switch tells and one that asks
+  # a channel (`provable.deploy`).
+  clash =
     told: asking:
     let
       both = lib.attrNames (lib.filterAttrs (name: _: told ? ${name}) asking);
     in
     {
       assertion = both == [ ];
-      message = "provable: ${lib.concatStringsSep ", " both} is declared both as provable.deploy and as another deployment (provable.deployments, or provable.follow with a deploy); a deployment has one name on a machine.";
-    };
-  # Why a name cannot be both.
-  clash =
-    follow: deployments:
-    let
-      both = lib.attrNames (
-        lib.filterAttrs (name: followed: followed.deploy != null && deployments ? ${name}) follow
-      );
-    in
-    {
-      assertion = both == [ ];
-      message = "provable: ${lib.concatStringsSep ", " both} is declared both as provable.deployments and as provable.follow with a deploy; a deployment has one name on a machine.";
+      message = "provable: ${lib.concatStringsSep ", " both} is declared both as provable.deploy and as provable.deployments; a deployment has one name on a machine.";
     };
 }

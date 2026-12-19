@@ -301,7 +301,7 @@ commit and runs and builds nothing.
 | `--taking` | off | Judge nothing: say only that this machine has taken the request for its system's part of the commit and is working on it, as a signed note where its passes are shared (`provable/working/`, below), once for a commit. A machine that builds when asked says it first (`provable.build` does). The gate that waits reads it, says on standard error when it sees it, and says at the end which silence it met: no machine took the request, or one took it and had not answered. It does nothing for a target that names no one to sign shared passes. Exit 0 when it was said or there was nothing to say, 2 when it could not be said. |
 | `--no-channel` | off | Judge, record and share passes as ever, and never move the target's channel: for a machine that makes its system's part of the evidence for a gate elsewhere. Such a gate never waits for another system's part and never asks for it, whatever `--wait` or the target's `wait` says: the gate that publishes is the one that waits, and two that waited for each other's passes would each share its own only when the other had given up. Where the target names who signs shared passes, it also answers for its system (`provable/answers/`, below): what the commit does not meet there, or that nothing is unmet. |
 | `--brief` | off | As for `check`. |
-| `--hint HOST:PORT` | `PROVABLE_HINTS` | A machine to tell to look, when this gate asks for a build (`--wait`) or moves the channel: it connects to that address, where the machine listens (the modules' `provable.hint.listen`), and the machine's follower runs at once, not at its next interval. Repeatable; given, these stand in place of the variable's. A hint that cannot be delivered is printed and changes nothing: the machine looks by itself on its interval. |
+| `--hint HOST:PORT` | `PROVABLE_HINTS` | A machine to tell to look, when this gate asks for a build (`--wait`) or moves the channel: it connects to that address, where the machine listens (the modules' `provable.hint.listen`), and the machine looks at once, not at its next interval. Repeatable; given, these stand in place of the variable's. A hint that cannot be delivered is printed and changes nothing: the machine looks by itself on its interval. |
 | `--wait SECONDS` | `0` | How long to wait for what a machine of another system must make: a required build the binary cache lacks, or a required check of that system with no pass, this machine's or shared (where the target pins `passKeys`). The gate first asks for it where the target's channel is published (`channelRemote`): it pushes, forced, a commit to `refs/provable/wanted/<TARGET>` that holds `wanted.json` (`provable.wanted.v1`: the target and the commit), has the commit to build as its parent, and is signed as the channel's commits are; a machine that builds for that repository (`provable.build`, below) answers it. It then looks every 5 seconds for the passes under the keys its own evaluation names, and at the cache for the output paths it names, and judges when they are there or the time is up, which is one length for both. It also looks for that machine's answer: one that says a check is not met there ends the wait for its system at once, and the requirement says what that machine said. A pass that is shared and cannot be read here (a signature that does not verify, or one this machine could not check) also ends the wait for its system, once three looks running found the same: it is there, and waiting reads the same thing. A target with no `channelRemote`, or that pins no SSH key in `channelKeys`, asks no one, and the gate still waits. The record's `build` requirement says that it waited, how long and for which system; a check's says where its pass was made; the gate says on standard error when a wait begins, and prints a `waited:` line with its verdict. `0`, or not given: as the target's `wait` says, and without one, judge at once. |
 | `--cache DIR` | as for `prove` | Where the roots that hold a channel's offers are. |
 | `PROVABLE_HINTS` | Unset or empty: the machine's file says (`hints` of `provable/machine.json`, below). The machines `admit` tells to look when `--hint` is not given: `HOST:PORT`, several separated by commas. Which machines follow or build for what this one gates, and where they listen, is this machine's knowledge of its network, so no flake attribute names it. Unset or empty: none. |
@@ -1166,10 +1166,10 @@ long, by name, and a step that did not pass names the tests that failed and the 
 never finished, in its cause (`details.tests`: `failed`, `unfinished`) and in a gate's
 answer to another machine.
 
-### `provable deploy want|run|verify|status|wait|undo|approve|bless|confirm|revoke NAME …`
+### `provable deploy want|run|verify|status|wait|approve|bless|confirm|revoke NAME …`
 
-A machine's deployments of what followed channels offer: the first, machine-local slice of
-the design's Deploy. `homeManagerModules.follow` declares them and runs `want` and `run`
+A machine's deployments: the first, machine-local slice of
+the design's Deploy. The modules (`homeManagerModules.follow`, `nixosModules.follow`) declare them and run `want` and `run`
 (see Deployments, below); `status`, `wait` and `run` are also for an operator or a script, so
 whatever depends on a deployment can confirm it first. A deployment's state is under
 `~/.local/state/provable-deploy/<NAME>/` (from `HOME`), where `want` is its one writer of what
@@ -1216,8 +1216,7 @@ otherwise it holds for the new one. Holding for the very id it was given is fail
 | `provable deploy revoke NAME [--by WHO]` | Voids every approval and blessing of the deployment signed so far (to the second). Not signed, since it only takes authority away. |
 | `provable deploy verify NAME [--agent]` | Calls the verify command with the wanted path, when one is declared and that path is deployed; otherwise it says why not. It calls it every time, since a place can change after it was proven, and writes a record only when the answer for the path changes (see Files). Never while the deploy command runs. `--agent`: print only when a record is written, and exit 0. |
 | `provable deploy status NAME` | One JSON line: `name`, `wanted` (what `want` recorded), `deployed` (`path`, `commit`, `record`), `pending`, `attempts` (the current run of identical outcomes: `path`, `command`, `commit`, `outcome`, `exit`, `attempts`, `first_attempt`, `last_attempt`, `record`), `done`: the wanted path is deployed and nothing is pending, `qualification` (what the verify command last said: `path`, `commit`, `command`, `outcome`, `exit`, `attempts`, `first_attempt`, `last_attempt`, `record`), `qualified`: `done`, and that last answer was for the wanted path and was `qualified`, and `held`, when the command holds for what is wanted now: `id`, `summary`, `scope`, `within_scope`, `path`, `command`, `commit`, `since`, `record`, `by` (what authorizes it: `kind`, `token`, `key`, `expires`, `confirmation`, `confirmed_by`; none when nothing does) and `not` (why each unexpired, unrevoked approval or blessing does not, or why none can). A held deployment is not `done`. And `turn`, when the deployment replaces a service whose turn another holds now: `label`, `holder` (`pid`, `purpose`, `since`, as the lock file says) or `error`. |
-| `provable deploy wait NAME [--commit COMMIT] [--qualified] [--timeout SECONDS]` | Returns once the wanted path is deployed; with `--qualified`, once it is also qualified, ending early when the verify command failed for it or none is declared, and waiting on while it cannot tell. With `--commit`, once what is wanted comes from that commit or a later one (Git, in the channel's repository) and is deployed; for a deployment with no repository on the machine, once what is wanted comes from exactly that commit: after `gate`, it covers the follower, the switch and the deployment without a race. A commit the follower found to give this machine nothing new (`~/.local/state/provable-follow/<NAME>.same`) is reached when it is that commit or a later one, as if it were wanted. It ends early when the command failed for the wanted path, when the command holds and nothing authorizes what it holds (saying the id, the summary and the command that approves it), or, with `--commit`, when the follower says why it would not follow (`~/.local/state/provable-follow/<NAME>.refused`). `--timeout` defaults to 900 seconds. |
-| `provable deploy undo NAME --flake DIR --input INPUT --channel-repository DIR [--branch BRANCH] [--remote REMOTE]` | Goes back to the last commit this deployment's verify command qualified, other than the one wanted now. In the flake at `--flake` (on `--branch`, default `main`, with the lock file and the index clean), it gives the input `--input` the lock entry it had for the channel commit that offered that commit, taken from the earlier versions of `flake.lock` in the checkout's history (the last 200), and commits the lock file alone, saying which commit did not qualify. The channel's commits are read from `--channel-repository` (the publisher's repository, or a follower's own `<name>.git`). With `--remote` the branch is first brought up to the remote's, forward only, and the commit pushed when it is the one commit the remote lacks. Nothing is fetched or evaluated, and no place is touched: the switch that follows deploys the earlier path as any wanted path, and followers hold there until the channel names another commit. It is refused when no other commit has qualified. |
+| `provable deploy wait NAME [--commit COMMIT] [--qualified] [--timeout SECONDS]` | Returns once the wanted path is deployed; with `--qualified`, once it is also qualified, ending early when the verify command failed for it or none is declared, and waiting on while it cannot tell. With `--commit`, once what is wanted comes from that commit or a later one (Git, in the channel's repository) and is deployed; for a deployment with no repository on the machine, once what is wanted comes from exactly that commit. It ends early when the command failed for the wanted path, when the command holds and nothing authorizes what it holds (saying the id, the summary and the command that approves it), or, with `--commit`, when what the deployment's channel names is not accepted (`refused`). `--timeout` defaults to 900 seconds. |
 
 Exit status: `run` 0 when deployed (or nothing is wanted), 1 when not yet, held or failed, and with
 `--agent` always 0; `approve`, `bless`, `confirm` and `revoke` 0 when their record was written; `qualify` 0 when it qualifies, 1 when not (or nothing was verified), and
@@ -1245,7 +1244,7 @@ nowhere but into the box. Exit status: 0 when the file was made, 2 when not.
 `with` runs `COMMAND` as the authority `NAME`, as the machine's routes have it (`--routes`,
 or what `PROVABLE_AUTHORITIES` holds or names): the command gets it as its only credentials
 for an S3-compatible store, as provable's own calls to a binary cache do, and a sealed
-secret is there for as long as the command runs. The follower fetches offered builds this
+secret is there for as long as the command runs. A deployment that asks a channel fetches its path this
 way (`cacheAuthority`). Exit status: the command's, or 2 when the authority is not had.
 
 `audit` reports what this machine can act as, beside what the flake asks for and what its
@@ -1340,7 +1339,7 @@ markers and look for them by hand.
 
 Being told to look. `send` connects to each address, prints what
 became of each hint, and exits 0 when all were delivered, 1 otherwise. `drain` is for a
-machine whose service manager owns the socket and starts the follower on a connection
+machine whose service manager owns the socket and starts the machine's look on a connection
 (the modules' `provable.hint.listen`): it takes every hint waiting on the listening socket
 it was started with as its standard input, closes each, says how many when there were
 any, and exits 0; a standard input that is no listening socket has none. A hint is the
@@ -1448,7 +1447,7 @@ A check's command gets these and nothing else; with no shell there is no `PATH`.
 |---|---|
 | `PROVABLE_DEPLOY_REPORT` | A file the command may write one JSON value to, describing each place (for example `{"phone-1": "installed 42"}`); `provable deploy run` keeps it in the record as `places` and removes the file. A command that exits 77 names there what it holds, under `held` (see `provable deploy`). |
 | `PROVABLE_DEPLOY_APPROVED` | Set only when the deployment is held and something authorizes what it holds: the held `id`. The command acts only if what it would do now has that id. Removed from the environment otherwise, so one the caller set does not reach the command. |
-| `PROVABLE_DEPLOY_COMMIT` | The commit that wants the path the command is given, for a deploy command and a verify command alike. A command that switches a machine to a configuration passes it on: the switch records what that configuration's own deployments want (`provable.deployments.<name>` with no `commit`) as wanted by this commit, so the configuration does not hold its own commit and is the same build at every commit that changes nothing in it. The follower sets it too, for the switch it makes. |
+| `PROVABLE_DEPLOY_COMMIT` | The commit that wants the path the command is given, for a deploy command and a verify command alike. A command that switches a machine to a configuration passes it on: the switch records what that configuration's own deployments want (`provable.deployments.<name>` with no `commit`) as wanted by this commit, so the configuration does not hold its own commit and is the same build at every commit that changes nothing in it. |
 | `PROVABLE_QUALIFY_REPORT` | The same for a verify command: what each place runs (for example `{"phone-1": "runs 42"}`), kept in the qualify record as `places`. |
 
 The command otherwise inherits `provable deploy run`'s environment: the launchd agent's, or the
@@ -1521,9 +1520,9 @@ not starting with `.`:
 | `provable.targets.<name>.channel.<system>` | no | What the target's channel offers on that system: an attribute set of an offer's name and what it is. `"<check>"` is the outputs of a check, for example `{ app = "release"; }`: the check is one the target requires there, and declares `outputs`. `{ build = "<entry>"; }` is the output `out` of a build entry, for example `{ tool = { build = "tool"; }; }`: the entry is one the target requires there. See `provable admit --only-judge`. |
 | `provable.targets.<name>.channelRemote` | no | A Git remote of the gating checkout, by name (`"origin"`) or URL, that the channel's ref is pushed to before it moves. Consumers may then fetch the channel from there (`git+https://host/owner/repository?ref=refs/provable/channel/<name>`). Only the ref and the channel's own commits are pushed, no branch; the offers' store paths are not, so the channel still installs only where they are. |
 | `provable.targets.<name>.channelKeys` | no | SSH public keys (`ssh-ed25519 AAAA…`, a comment after it is ignored). With any, the gate signs the channel's commit with one of them (the key of its `channelAuthority`) or does not publish it, so a channel is never moved unsigned by a machine that has no key for it. A consumer pins the same keys (`provable.follow.<name>.signedBy`). |
-| `provable.targets.<name>.channelAuthority` | no | The name of the authority that signs the channel's commits; the machine's routes (`PROVABLE_AUTHORITIES`) say how it has it. A `hardware` route signs with a key the machine's hardware holds, through the routes' `helper`: Git makes the commit, the helper signs it, and provable writes the signed commit as Git would (an SSH signature by an `ecdsa-sha2-nistp256` key, which `git verify-commit` and a follower's `signedBy` accept as any other). A `file` route signs with the SSH secret key in its file, without a passphrase, as Git signs a commit with one, and so does a `sealed` one, unsealed for the one publication: how a key of an algorithm no hardware holds as an SSH key (`ssh-mldsa44-ed25519`) signs a channel. What verifies it, a follower's Git, needs an OpenSSH that knows the key's type. There is no other way to give a channel its key: a key signs by name, so every signature has an authority, a route and a line in the audit. |
-| `provable.targets.<name>.channelCosigner` | no | The name of the authority that co-signs the channel: a post-quantum key the machine's hardware holds (`provable authority make-key --algorithm mldsa65`, a `hardware` route), whose public key (`mldsa65 <base64>`) is one of `channelKeys`. The gate then adds `channel.sig` to the channel's commit: the ML-DSA-65 signature, by that key, of the target's name, the count of the channel's moves, and the SHA-256 of `channel.json` and of `flake.nix`. With such a key in `channelKeys` and no co-signer this machine has, the channel is not published. A follower that names the key (`signedBy`) requires that signature as well as the commit's own. |
-| `provable.targets.<name>.channelSource` | no | With it, the channel also gives, or with no offer (`channel`) gives only, the admitted commit's own flake outputs (its modules, its library, the packages the channel does not offer), read from the commit's source: `{ }`, or `{ code = <store path>; }`. The gate then names in the channel's record where the source is fetched from (the `channelRemote`, by its URL, or without one the repository on this machine), the hash of its archive, the name of every output, the derivation of each package, and what stands for the outputs other than packages: `code`, a store path holding everything they are made of (for example `lib.fileset.toSource` of the flake's own files and its Nix helpers), or without it the whole source, which is different at every commit. The commit is pushed to `refs/provable/source/<name>` of the remote before the channel names it, so its source is there whether or not its branch was pushed: with `channelSource`, the remote receives the repository's history up to that commit. A follower leaves its lock where it is when a move gives its system the same offers, packages and code (see the follower, below), so `code` must name every file those outputs read: one left out is a change a follower does not see until something else moves. |
+| `provable.targets.<name>.channelAuthority` | no | The name of the authority that signs the channel's commits; the machine's routes (`PROVABLE_AUTHORITIES`) say how it has it. A `hardware` route signs with a key the machine's hardware holds, through the routes' `helper`: Git makes the commit, the helper signs it, and provable writes the signed commit as Git would (an SSH signature by an `ecdsa-sha2-nistp256` key, which `git verify-commit` and a `signedBy` accept as any other). A `file` route signs with the SSH secret key in its file, without a passphrase, as Git signs a commit with one, and so does a `sealed` one, unsealed for the one publication: how a key of an algorithm no hardware holds as an SSH key (`ssh-mldsa44-ed25519`) signs a channel. What verifies it, the Git of whoever takes the channel, needs an OpenSSH that knows the key's type. There is no other way to give a channel its key: a key signs by name, so every signature has an authority, a route and a line in the audit. |
+| `provable.targets.<name>.channelCosigner` | no | The name of the authority that co-signs the channel: a post-quantum key the machine's hardware holds (`provable authority make-key --algorithm mldsa65`, a `hardware` route), whose public key (`mldsa65 <base64>`) is one of `channelKeys`. The gate then adds `channel.sig` to the channel's commit: the ML-DSA-65 signature, by that key, of the target's name, the count of the channel's moves, and the SHA-256 of `channel.json` and of `flake.nix`. With such a key in `channelKeys` and no co-signer this machine has, the channel is not published. Whoever takes the channel and names the key (`signedBy`) requires that signature as well as the commit's own. |
+| `provable.targets.<name>.channelSource` | no | With it, the channel also gives, or with no offer (`channel`) gives only, the admitted commit's own flake outputs (its modules, its library, the packages the channel does not offer), read from the commit's source: `{ }`, or `{ code = <store path>; }`. The gate then names in the channel's record where the source is fetched from (the `channelRemote`, by its URL, or without one the repository on this machine), the hash of its archive, the name of every output, the derivation of each package, and what stands for the outputs other than packages: `code`, a store path holding everything they are made of (for example `lib.fileset.toSource` of the flake's own files and its Nix helpers), or without it the whole source, which is different at every commit. The commit is pushed to `refs/provable/source/<name>` of the remote before the channel names it, so its source is there whether or not its branch was pushed: with `channelSource`, the remote receives the repository's history up to that commit. The record says what each commit gives a system (its offers, packages and `code`), so `code` must name every file those outputs read. |
 | `provable.targets.<name>.wait` | no | Seconds a gate of this target waits for what a machine of another system must make, when its command line gives no `--wait`. |
 | `provable.targets.<name>.recheckAfter` | no | `true`: `admit` starts a recheck behind itself once the gate has answered, as `--then-recheck` does. |
 | `provable.targets.<name>.land` | no | Where an admitted commit lands: `{ remote = "origin"; branch = "main"; }`, a Git remote of the gating checkout by name or URL and a branch of it. Once the channel names the commit (or at once, for a target with no channel), the gate pushes the commit to that branch, never forced; a gate with `--no-channel` lands nothing. |
@@ -1575,7 +1574,7 @@ not starting with `.`:
 | `<state>/parent/state/` | `due` | The state folder of the runs `provable prove --due` makes on a parent's code for a claim's readings: runs, passes and records as any state folder holds, kept apart from the branch's, and read by the claims for their readings. Small records; it grows by one run per such look, at most six for each parent and check. `<state>/parent/checkout` is the parent's checkout for the run, a Git worktree added for it and removed after. |
 | `<state>/red/<commit>/state/` | `admit` | The state folder of red's runs of the commit: runs, passes and records as any state folder holds (`runs/`, `verdicts/`), kept apart from the branch's. Small records; it grows by one run per red run. |
 | `<state>/red/checkout` | `admit` | The checkout red runs in: a Git worktree of the commit it makes, added for the run and removed after it, at one place so that a check's cache slot, which is named by its checkout, is the same for every red run of the repository. |
-| `provable/machine.json` in the user's configuration folder (`XDG_CONFIG_HOME`, else `~/.config`) | read by `build`, `admit`, `deploy`, `show` | What a machine knows of itself, for when no variable says (`provable.machine.v1`): `binary_cache`, as `PROVABLE_BINARY_CACHE` holds it; `authorities`, as `PROVABLE_AUTHORITIES` does (the routes, or the file they are in); `hints`, a list of `host:port`; and `takers`, the repositories that follow others as this machine knows them, each `{ "of", "repository", "signed_by" }`: `of` is the repository followed, as a checkout of it on this machine or an address one of its Git remotes has (compared without a trailing `/` or `.git`); `repository` is the one that takes, a folder or an address Git fetches; `signed_by` lists the SSH public keys one of which signs what it says of its takes (none: the key first seen). `show change` and `show board` ask those that follow the repository they are run in. Which repositories follow which is known where they are kept, and a repository followed may be public where its followers are not, so the machine's file says and no flake attribute does. Each is optional. A variable that is set and not empty is taken over the file's word. provable does not write it: a machine's configuration does. |
+| `provable/machine.json` in the user's configuration folder (`XDG_CONFIG_HOME`, else `~/.config`) | read by `build`, `admit`, `deploy`, `show` | What a machine knows of itself, for when no variable says (`provable.machine.v1`): `binary_cache`, as `PROVABLE_BINARY_CACHE` holds it; `authorities`, as `PROVABLE_AUTHORITIES` does (the routes, or the file they are in); `hints`, a list of `host:port`; and `takers`, the repositories that follow others as this machine knows them, each `{ "of", "repository", "signed_by" }`: `of` is the repository followed, as a checkout of it on this machine or an address one of its Git remotes has (compared without a trailing `/` or `.git`); `repository` is the one that takes, a folder or an address Git fetches; `signed_by` lists the SSH public keys one of which signs what it says of its takes (none: the key first seen). `show change` and `show board` ask those that follow the repository they are run in. Which repositories follow which is known where they are kept, and a repository that is taken may be public where those that take it are not, so the machine's file says and no flake attribute does. Each is optional. A variable that is set and not empty is taken over the file's word. provable does not write it: a machine's configuration does. |
 | `provable/passes/<key>.json` in the binary cache's folder or object store | `admit` | A pass as it is shared between machines (`provable.shared_pass.v1`), when the target names `passKeys`: the key, the pass record byte for byte as the machine that made it keeps it (`record`), and that machine's signature (`algorithm`: `mldsa65`, `public`, `signature`, in base64), which is the ML-DSA-65 signature of three lines: `provable-pass-v1`, the key, and the SHA-256 of the record. Written once, by a gate with `passAuthority`; one that is there is left as it is. |
 | `provable/rechecks/<key>/<run>.json` in the binary cache's folder or object store | `admit` | One run of a pass again as the machine that ran it saw it end (`provable.shared_recheck.v1`): the pass's `key`, the `run`, the recheck record byte for byte (`record`), and that machine's signature (`algorithm`, `public`, `signature`), the ML-DSA-65 signature of four lines: `provable-recheck-v1`, the key, the run, and the SHA-256 of the record. A gate with `passAuthority` shares each run of its own passes that it has not shared; `provable show evidence --shared` lists and reads them, and so does a gate, for each pass it takes from another machine: those runs and its own decide together, the newest of them all, so a pass whose newest run failed where it was made is not taken (the requirement's `why` names the run and says it was on another machine), and one that is there and cannot be read (not signed by a pinned key, changed, or of another pass) leaves the requirement unmet, saying why. |
 | `<state>/shared/rechecks/<key>/<run>.json` | `admit` | That this machine shared that run, and in which cache (`provable.shared_mark.v1`: `url`), so a gate asks the cache only about runs that are new. |
@@ -1681,8 +1680,8 @@ A use on a record names the domain and the chain, root first: `home: home-root >
 
 provable's flake provides `templates.cargo` (also `templates.default`), a new Cargo project
 checked and gated from its first commit (`nix flake init -t <provable>#cargo`), `lib`,
-helpers for declaring checks in any flake (`nix/lib.nix`), `homeManagerModules.follow`, which follows a channel with a home configuration on macOS, and
-`nixosModules.follow`, which follows one with a NixOS system (both below).
+helpers for declaring checks in any flake (`nix/lib.nix`), `homeManagerModules.follow`, for what a machine does of provable's on macOS, and
+`nixosModules.follow`, the same for a NixOS system (both below).
 A project takes provable as a flake input and uses `provable.lib`.
 
 | Helper | Gives |
@@ -1697,107 +1696,34 @@ A project takes provable as a flake input and uses `provable.lib`.
 
 ### `homeManagerModules.follow`
 
-A home-manager module (`nix/follow.nix`) that follows provable channels on macOS: when a
-repository's gate publishes a newer commit, the flake holding the home configuration has
-its input moved to it, its lock file committed, and the committed configuration activated.
-A followed channel may also declare a deployment: what the configuration wants from the
-channel, and a command that puts it into place everywhere it runs (its places), run until it succeeds.
+A home-manager module (`nix/follow.nix`) for what a machine does of provable's, as its
+user, on macOS: it deploys what channels name and what its own configuration holds
+(Deployments, below), builds what a gate elsewhere asks it for, takes the newest admitted
+commit of each input a repository here takes, and runs what is due. It moves no lock file
+of the configuration it is part of, and builds no configuration.
 
 | Option | Default | Meaning |
 |---|---|---|
-| `provable.flake.path` | | The checkout of the flake holding the home configuration, where lock commits go. |
-| `provable.flake.branch` | `main` | The checkout is moved only while it is on this branch. |
-| `provable.flake.remote` | `null` | A Git remote of the checkout, by name or URL, shared by every machine that follows into this configuration. The follower brings the branch up to it before a move, pushes its lock moves to it, and switches when another machine's move arrives (see the program, below); every follower then also runs each `interval` seconds. `null`: lock moves stay in this checkout. |
-| `provable.routes` | `null` | The machine's routes file (The routes file): a background service has no login shell to name it in `PROVABLE_AUTHORITIES`, so the followers are told here. |
-| `provable.hint.listen` | `null` | Where this machine listens to be told to look (`HOST:PORT`): the machine's service manager owns the socket (launchd's `Sockets` on the follower's own agent, with `inetdCompatibility`; a systemd user socket unit `provable-follow.socket`, bound with `FreeBind`, which each run of the follower's unit starts as it ends, since systemd starts no socket while its unit runs; one whose address changed listens at the new one once it is started again, at the next login) and starts the machine's one follower (which also runs its builders) on a connection, at once. No process of provable's waits: the follower takes the hints that are waiting as it starts (`provable machine hint drain`), and one that comes while it runs starts it once more. launchd binds when the agent is loaded, so an address that is not there at login gets no hints until the agent is loaded again: give a Mac one that always is (`127.0.0.1`, with whatever the machine uses to make that port reachable). `null`: the interval alone. |
+| `provable.package` | provable's flake's `provable` | The provable command the switch and the agents run. |
+| `provable.flake.path` | | The checkout of the flake holding the home configuration: the repository its own deployments (`provable.deployments`) are recorded as being of. Needed only with one. |
+| `provable.routes` | `null` | The machine's routes file (The routes file): a background service has no login shell to name it in `PROVABLE_AUTHORITIES`, so the programs the module installs are told here. |
+| `provable.hint.listen` | `null` | Where this machine listens to be told to look (`HOST:PORT`): the machine's service manager owns the socket (launchd's `Sockets` on the looking agent itself, with `inetdCompatibility`; a systemd user socket unit `provable-follow.socket`, bound with `FreeBind`, which each run of the unit starts as it ends, since systemd starts no socket while its unit runs; one whose address changed listens at the new one once it is started again, at the next login) and starts the machine's look on a connection, at once. No process of provable's waits: the program takes the hints that are waiting as it starts (`provable machine hint drain`), and one that comes while it runs starts it once more. launchd binds when the agent is loaded, so an address that is not there at login gets no hints until the agent is loaded again: give a Mac one that always is (`127.0.0.1`, with whatever the machine uses to make that port reachable). `null`: the interval alone. |
 | `provable.namedAgents` | `false` | Whether provable installs its background agents itself where this home-manager would start them through `/bin/sh`, so that macOS shows each under its own name and not as "sh" (below). With a home-manager that names agents itself it changes nothing. |
-| `provable.flake.homeConfiguration` | | The name under `homeConfigurations` to activate. |
-| `provable.follow.<name>.repository` | `null` | The repository on this machine whose gate publishes the channel: its main checkout, not a worktree. A move of its channel starts the follower at once. `null`: the channel is published elsewhere, and the follower asks the input's source instead. A deployment without one cannot publish what it qualifies, and its `wait --commit` knows only the commit itself. |
-| `provable.follow.<name>.interval` | `30` | Seconds between runs of the machine's follower; the smallest any channel names is used. A run that finds nothing new asks each remote what one ref names and does nothing. |
-| `provable.follow.<name>.binaryCache` | `null` | The binary cache offered builds are fetched from, as this machine reaches it (a Nix store URL). With it, the follower fetches every offered build from there and does not read the address in the channel's record. A deployment whose path is a build the channel offers is fetched from there too. `null`: the address the record gives, which it gives only when the publisher's flake declares one for those who follow (`provable.binaryCache.substituter`); with neither, a build this machine has not got cannot be fetched, and the follower says so. |
-| `provable.follow.<name>.cacheAuthority` | `null` | The name of the authority that reads that cache, as the machine's routes file (`provable.routes`) has it: a sealed secret, one a vault keeps, or a file. The follower runs the one `nix copy` that fetches an offered build through `provable authority with`, and uses nothing else the user has for an object store. `null`: the cache is asked with no credentials. |
-| `provable.follow.<name>.signedBy` | `[ ]` | SSH public keys, one of which must have signed the channel's commit for it to be followed (`git verify-commit` with only these as allowed signers). A co-signing key among them (`mldsa65 <base64>`) is not one of those: with any, the channel's commit must also hold a co-signature (`channel.sig`) by one of them that verifies (OpenSSL's ML-DSA, over what the gate signed) and whose count of moves is past the last one followed (`~/.local/state/provable-follow/<name>.moves`), so with both kinds named both signatures are required. Empty: any commit the ref names is followed. |
-| `provable.follow.<name>.qualifiedBy` | `null` | A deployment's name: follow `refs/provable/qualified/<target>/<deployment>` (which the input then names) rather than the target's channel, so only what that deployment proved arrives here. `signedBy` is then that deployment's key. |
-| `provable.follow.<name>.target` | `main` | The target whose channel to follow. |
-| `provable.follow.<name>.input` | `<name>` | The flake input that names the channel: `git+file://<repository>?ref=refs/provable/channel/<target>`, or the same ref wherever the gate pushes it (`channelRemote`), for example `git+https://host/owner/repository?ref=…`. A private remote needs credentials for the follower's question and Nix's fetch: an SSH key with a `git+ssh://` input, or for `git+https://` a Git credential helper or Nix's `access-tokens`. |
-| `provable.follow.<name>.deploy` | `null` | A deployment of what the channel offers (see Deployments, below). |
 
-For each followed channel it adds the program `provable-follow-<name>` to the profile, and
-for the machine one program, `provable-follow` (`nix/follow_all.nix`), with one launchd
-agent of that name. The agent runs when any followed repository's ref folder changes, when
-it loads, and every `interval` seconds (the smallest any channel names). `provable-follow`
-runs every channel's program up to its switch (`provable-follow-<name> --together DIR`, a
-folder they share for the run, in which the configuration's remote is asked once), then
-switches once if any came to a switch (`--switch DIR`): channels that move together, or a
-configuration that moved under all of them, cost one build and one switch. A channel that
-will not follow says so in its own refusal file and does not hold the others back. Run by
-itself, a channel's program follows that channel and switches. The program
-(`nix/follower.nix`):
-
-1. reads the channel's commit, from the repository's ref or, without a `repository`, by
-   asking the source the lock file names for the input (`git ls-remote`); with none, or
-   with the one it last switched to, it stops. Without a `repository` it fetches the
-   commit into `~/.local/state/provable-follow/<name>.git` to read it. With `signedBy`, it
-   stops, saying so, unless the commit is signed by one of those keys, and in any case
-   unless the commit comes after the one it last followed, when it has that one to compare:
-   a channel is followed forward only (removing the state file of step 4 accepts a channel
-   that was started again). Each build entry
-   the commit's record offers for this machine's system that is not in the store is then
-   copied from the binary cache the record names (`nix copy --from`); when that fails it
-   stops, saying so: the machine's Nix must trust a key that signed the path there
-   (`trusted-public-keys` in the machine's Nix configuration, which only its administrator
-   sets) and be able to reach the cache;
-   When the channel's record has a `source` and the commit the committed lock file names gives this
-   machine's system the same (the same offers, the same derivation for each package, the
-   same `code`, output names and source address), the move has nothing for this machine:
-   the follower says so, leaves the lock file, fetches and switches nothing, records the
-   channel's commit as followed (step 4) and writes the admitted commit that the lock
-   thereby stands for to `~/.local/state/provable-follow/<name>.same` (removed by the next
-   move that is followed);
-2. when the lock file names another commit: stops unless the checkout is on its branch
-   with the lock file and the index clean, then runs `nix flake update --refresh <input>`
-   and commits `flake.lock` alone. A commit that an earlier version of `flake.lock` in the
-   checkout's history (the last 100) named for the input, and that the lock was moved back
-   from, is not moved to again: someone went back on purpose, and the follower holds,
-   saying so, until the channel names another commit. When the input then does not name the channel's commit
-   (the repository's channel is not pushed to where the input fetches from), it restores
-   the lock file and stops, saying so;
-3. builds `homeConfigurations.<name>.activationPackage` of the checkout's committed HEAD,
-   never the working tree, and runs its `activate`, in a process group of its own. A
-   switch can change the follower's own agent (a channel added, an interval changed), and
-   what loads agents then stops every process of the agent's group: the activation is not
-   among them, so it finishes, starts the agent again and records the switch (step 4)
-   itself. It holds `~/.local/state/provable-follow/switching` while it runs, and a
-   follower waits for that before it looks at anything, so the agent started again finds
-   the switch recorded and nothing left to do;
-4. writes the channel's commit to `~/.local/state/provable-follow/<name>` (and, without a
-   `repository`, keeps it as `refs/provable/followed` of `<name>.git`).
-
-With `provable.flake.remote`, several machines follow into one configuration:
-
-- before step 1 the follower fetches the branch from the remote and, when the checkout is
-  on that branch and behind it, moves it forward (`git merge --ff-only`): nothing a person
-  committed is rewritten, and it stops, saying so, when the move would touch work in the
-  checkout. A remote that cannot be reached is said and done without;
-- a lock move it commits (step 2) is pushed, when it is the one commit the remote lacks:
-  commits a person made in the checkout and did not push are left for them, and the lock
-  move then stays local too. A push the remote refuses (another machine moved first) is
-  undone, the remote's branch taken, and the lock moved again on top if it still needs
-  moving, up to three times;
-- it also switches when the remote's branch is the checkout's HEAD and is not the commit
-  last switched to on this machine (`~/.local/state/provable-follow/switched.configuration`):
-  a move another machine or a person pushed is switched to as its own is, though no
-  channel moved.
-
-It holds the lock `~/.local/state/provable-follow/lock` from before step 1 to its end, so
-one follower runs at a time on a machine; `provable-follow` holds it for the programs it
-runs. It logs to `~/Library/Logs/provable-follow.log`. For a NixOS machine, see
-`nixosModules.follow`, below.
+The machine looks with one program, `provable-follow` (`nix/follow_all.nix`), and one
+launchd agent of that name, which runs when it loads, every `interval` seconds (the
+smallest anything the machine does names), and at once when the machine is told to look.
+Each look, in order: asks the channel of each deployment that has one
+(`provable-deploy-<name> want`), builds what is asked of the machine
+(`provable-build-<name>`), takes (`provable-take-<name>`), and runs what is due
+(`provable-due-<name>`). A part that fails says so in its own records and does not hold
+the others back, and a look that finds nothing new does nothing. It logs to
+`~/Library/Logs/provable-follow.log`. For a NixOS machine, see `nixosModules.follow`, below.
 
 macOS names a background item by the file its agent starts. Where home-manager has the
 agent option `waitForNixStore`, the module turns it off, so the agent starts through
 home-manager's launcher and is shown under its own name; started at login before the Nix
-store is there, that agent fails once and runs again when the channel next moves. With an
+store is there, that agent fails once and runs again at its next interval. With an
 older home-manager an agent starts through `/bin/sh` and is shown as "sh", which tells a
 person nothing. `provable.namedAgents = true` has provable install its agents itself there
 (`nix/named_agents.nix`): each is `provable.<name>` in `~/Library/LaunchAgents` and starts
@@ -1810,75 +1736,15 @@ and brings to what is declared only those that changed, through `provable machin
 
 #### Deployments
 
-Following moves the configuration; a deployment puts what it wants into place, wherever it
-runs (its places: an application copied to its folder, an app installed on each of some
-phones). `provable.follow.<name>.deploy` declares one:
+A deployment puts a store path into place, wherever it runs (its places: an application
+copied to its folder, an app installed on each of some phones, a machine switched to a
+system). What it wants comes from a channel or from the configuration itself.
 
-| Option | Default | Meaning |
-|---|---|---|
-| `provable.follow.<name>.deploy.path` | | The store path the configuration wants deployed: what the channel offers, or a path inside it. For a build the channel offers, say it as text, `<input>.packages.<system>.<offer>.offered` (or `"${….offered}/bin/…"`): the module then tells the deployment which binary cache holds it (`deploy want --from`, from the channel's record), and the deployment fetches and holds it where it is deployed. Said as the package itself (`"${<input>.packages.<system>.<offer>}"`), the path must be in the store of every machine that evaluates the configuration, or in a store that machine fetches from, and a machine of another system fails to evaluate it ("is required, but there is no substituter that can build it"). A check's outputs can be said either way. |
-| `provable.follow.<name>.deploy.channel` | | The input's `channel` record (`<input>.channel`): `commit` is the admitted commit that offered the path. |
-| `provable.follow.<name>.deploy.command` | | The deploy command: an executable called with the path (see `provable deploy`). |
-| `provable.follow.<name>.deploy.timeout` | `3600` | Seconds the command may run before its processes are stopped and the attempt is failed. |
-| `provable.follow.<name>.deploy.retryInterval` | `60` | Seconds the agent leaves between attempts at the same path and command while the deploy command does not succeed. A switch that wants another path or command is attempted at once. |
-| `provable.follow.<name>.deploy.verify` | none | The verify command: an executable called with the path once it is deployed, to prove it (see `provable deploy`). |
-| `provable.follow.<name>.deploy.verifyInterval` | `3600` | Seconds between runs of the verify command once the path is deployed. |
-| `provable.follow.<name>.deploy.qualifiedAuthority` | `null` | The name of the authority whose key signs what the deployment proved, as the machine's routes file (`provable.routes`) has it: a key the hardware holds, a sealed SSH key, or one in a file. With one, each path `verify` proves is published, signed with it, on `refs/provable/qualified/<target>/<name>` of the repository. |
-| `provable.follow.<name>.deploy.qualifiedRemote` | `null` | A Git remote of the repository, by name or URL, that ref is pushed to. |
-| `provable.follow.<name>.deploy.approvedBy` | `[ ]` | The public keys that may approve what the deploy command holds, each `mldsa65 <base64>` (see `provable deploy`). With none, nothing can authorize a hold. provable checks an approval's signature itself. |
-| `provable.follow.<name>.deploy.approveAuthority` | `null` | The name of the authority whose key signs an approval or a blessing made on this machine, as the machine's routes file (`provable.routes`) has it: an `mldsa65` key the hardware holds, one of `approvedBy`. |
-| `provable.follow.<name>.deploy.service` | `null` | The long-lived program the deployment replaces, when it is one (home-manager on macOS; the NixOS module refuses it). provable then does the replacing: before `command` it stops the program through its launch agent, after it starts it and asks its health, and it puts back the path deployed before when the program does not come back healthy. The module declares the service to the machine under the deployment's name (`<state>/provable-service/<name>.json`), which is what a check borrows (`borrows`), and loads its property list again when that changed and the service was deployed before. |
-| `provable.follow.<name>.deploy.service.label` | | The launch agent's label, which is also what the service's turn is named for. |
-| `provable.follow.<name>.deploy.service.agent` | | The launch agent's configuration, as launchd reads it (`ProgramArguments`, `KeepAlive`, `AssociatedBundleIdentifiers` and the rest); `Label` is `label`. The agent is the only thing that starts the program. |
-| `provable.follow.<name>.deploy.service.program` | `null` | The program the agent runs, by its place. With it, a stop also ends a copy of it that something else opened, and a start is not confirmed while one runs beside the agent's. A copy is a process of that program started with no arguments, as opening the application starts it: the same program run with arguments (a command of its own, from a terminal) is left alone. |
-| `provable.follow.<name>.deploy.service.mayStop` | `[ ]` | A command that says whether the service may be stopped now: status 0 when it may, 75 when not now (it is doing something a stop would cut short), anything else when that could not be told. Asked while the service still runs, before every stop for a deployment or for a check that borrows it stopped. Not now leaves the service untouched: the deployment is not yet, and is tried again after `retryInterval`; the check does not start (`service_not_ready`). Empty: it may always be stopped. |
-| `provable.follow.<name>.deploy.service.running` | `true` | Whether the program stays running once started; `false` for one started when something asks. |
-| `provable.follow.<name>.deploy.service.settle` | `2` | Seconds after it starts that the program must still be running as the process it started as. |
-| `provable.follow.<name>.deploy.service.health` | `[ ]` | A command that says whether the service is healthy: status 0 when it is. Asked after every deployment, and before and after every check that borrows the service. Empty: not asked. |
-| `provable.follow.<name>.deploy.service.healthDelay` | `0` | Seconds after a start before health is first asked. |
-| `provable.follow.<name>.deploy.service.healthWithin` | `0` | For how many seconds health is asked again, once a second, before the service is not healthy. |
-| `provable.package` | provable's flake's `provable` | The provable command the switch and the agents run. |
-
-Each switch runs `provable deploy want <name>` for each deployment (activation entry
-`provableDeploy`, before `setupLaunchAgents`), with the path, the channel's commit, the
-repository, the target, the command and the log. For each deployment the module adds
-the program `provable-deploy-<name>` to the profile, which runs `provable.package` as
-`provable deploy <run|verify|status|wait|approve|bless|confirm|revoke> <name> …` (`run` when no word is given; `provable-deploy-<name> undo` is `provable deploy undo` with this configuration's flake, input and channel repository, followed by the follower), with
-`/nix/var/nix/profiles/default/bin` after the `PATH` it is given (launchd's has no Nix,
-which a deployment that fetches its path calls), and a
-launchd agent of the same name, named as above, which runs `provable-deploy-<name> run
---agent` at login and, while the deployment is pending (`pending` exists), again every
-`retryInterval` seconds. launchd starts the agent whenever `pending` exists
-(`KeepAlive.PathState`), and the pause is `run --agent`'s own, so that a new want and each
-verify start without it. With a verify command
-it also runs every `verifyInterval` seconds (`StartInterval`), when it finds the path
-deployed and only verifies it. provable itself is not added to the
-profile, so a `provable` the consumer installs does not collide with it. It logs to
-`~/Library/Logs/provable-deploy-<name>.log`, which `run` keeps under 1 MiB.
-
-A deployment may instead be of the configuration's own content: something its flake holds
-or builds, wanted by the configuration's own commit, with no channel underneath and no
-gate's judgement of it. `provable.deployments.<name>` declares one, in both modules. It
-has the same program, agent, state folder and records as a followed channel's, and what
-decides whether it acts is its command, which may hold until what it would do is approved.
-
-| Option | Default | Meaning |
-|---|---|---|
-| `provable.deployments.<name>.path` | | The store path to deploy: a folder of the flake (`"${./stacks/dns}"`) or a package it builds. |
-| `provable.deployments.<name>.commit` | `null` | The configuration's own commit, which wants the path. `null`: the commit the switch was told it switches to (`PROVABLE_DEPLOY_COMMIT`, which a deployment's command and the follower are given), and `unknown` for a switch made by hand. A configuration that names its own commit here (`self.rev`) is a different build at every commit, which a target that requires its build refuses. |
-| `provable.deployments.<name>.target` | `"main"` | What the deployment's records and approvals name as its target. |
-| `provable.deployments.<name>.command`, `timeout`, `retryInterval`, `verify`, `verifyInterval`, `approvedBy`, `approveAuthority`, `service` | as above | As for `provable.follow.<name>.deploy`. |
-
-Its repository is the configuration's checkout (`provable.flake.path`), so `provable deploy
-wait --commit` asks there which commit came first. It publishes nothing it proved, and
-`provable-deploy-<name> undo` is refused: there is no channel to go back on, and going back
-is reverting the configuration's commit. A name is declared one way or the other, not both.
-
-A deployment may also ask a channel what it wants, with no flake input that names the
-channel and no lock file to move: `provable.deploy.<name>`, in both modules. This is how a
-machine deploys its own configuration, which cannot name the system it is built into: the
-configuration's repository has a target for the machine that requires the machine's build
-and offers it, and the machine deploys what that target's channel names.
+`provable.deploy.<name>`, in both modules, asks a channel what it wants, with no flake
+input that names the channel and no lock file to move. This is also how a machine deploys
+its own configuration, which cannot name the system it is built into: the configuration's
+repository has a target for it that requires its build and offers it, and each machine of
+that configuration deploys what that target's channel names.
 
 | Option | Default | Meaning |
 |---|---|---|
@@ -1888,14 +1754,62 @@ and offers it, and the machine deploys what that target's channel names.
 | `provable.deploy.<name>.signedBy` | `[ ]` | The keys the channel's commit must carry the signatures of: SSH public keys, one of which must have signed it, and co-signing keys (`mldsa65 …`), one of which must have co-signed it. Empty: any commit the ref names is deployed. |
 | `provable.deploy.<name>.binaryCache` | `null` | The binary cache the offer's path is fetched from when it is not in this machine's store, as this machine reaches it. `null`: the address the channel's record gives; with none there, the path is expected to be here. |
 | `provable.deploy.<name>.cacheAuthority` | `null` | The name of the authority that binary cache is read as, as the machine's routes file (`provable.routes`) has it. `null`: the cache is asked with no credentials of provable's giving. |
-| `provable.deploy.<name>.interval` | `30` | Seconds between looks at the channel; the machine's one follower runs at the smallest interval anything it does names. |
-| `provable.deploy.<name>.command`, `timeout`, `retryInterval`, `verify`, `verifyInterval`, `approvedBy`, `approveAuthority`, `service` | as above | As for `provable.follow.<name>.deploy`, a `service` included: the switch declares it to the machine as it does any deployment's. |
+| `provable.deploy.<name>.interval` | `30` | Seconds between looks at the channel; the machine looks at the smallest interval anything it does names. |
+| `provable.deploy.<name>.command` | | The deploy command: an executable called with the path (see `provable deploy`). |
+| `provable.deploy.<name>.timeout` | `3600` | Seconds the command may run before its processes are stopped and the attempt is failed. |
+| `provable.deploy.<name>.retryInterval` | `60` | Seconds the agent leaves between attempts at the same path and command while the deploy command does not succeed. Another path or command is attempted at once. |
+| `provable.deploy.<name>.verify` | none | The verify command: an executable called with the path once it is deployed, to prove it (see `provable deploy`). |
+| `provable.deploy.<name>.verifyInterval` | `3600` | Seconds between runs of the verify command once the path is deployed. |
+| `provable.deploy.<name>.approvedBy` | `[ ]` | The public keys that may approve what the deploy command holds, each `mldsa65 <base64>` (see `provable deploy`). With none, nothing can authorize a hold. provable checks an approval's signature itself. |
+| `provable.deploy.<name>.approveAuthority` | `null` | The name of the authority whose key signs an approval or a blessing made on this machine, as the machine's routes file (`provable.routes`) has it: an `mldsa65` key the hardware holds, one of `approvedBy`. |
+| `provable.deploy.<name>.service` | `null` | The long-lived program the deployment replaces, when it is one (home-manager on macOS; the NixOS module refuses it). provable then does the replacing: before `command` it stops the program through its launch agent, after it starts it and asks its health, and it puts back the path deployed before when the program does not come back healthy. The module declares the service to the machine under the deployment's name (`<state>/provable-service/<name>.json`), which is what a check borrows (`borrows`), and loads its property list again when that changed and the service was deployed before. |
+| `provable.deploy.<name>.service.label` | | The launch agent's label, which is also what the service's turn is named for. |
+| `provable.deploy.<name>.service.agent` | | The launch agent's configuration, as launchd reads it (`ProgramArguments`, `KeepAlive`, `AssociatedBundleIdentifiers` and the rest); `Label` is `label`. The agent is the only thing that starts the program. |
+| `provable.deploy.<name>.service.program` | `null` | The program the agent runs, by its place. With it, a stop also ends a copy of it that something else opened, and a start is not confirmed while one runs beside the agent's. A copy is a process of that program started with no arguments, as opening the application starts it: the same program run with arguments (a command of its own, from a terminal) is left alone. |
+| `provable.deploy.<name>.service.mayStop` | `[ ]` | A command that says whether the service may be stopped now: status 0 when it may, 75 when not now (it is doing something a stop would cut short), anything else when that could not be told. Asked while the service still runs, before every stop for a deployment or for a check that borrows it stopped. Not now leaves the service untouched: the deployment is not yet, and is tried again after `retryInterval`; the check does not start (`service_not_ready`). Empty: it may always be stopped. |
+| `provable.deploy.<name>.service.running` | `true` | Whether the program stays running once started; `false` for one started when something asks. |
+| `provable.deploy.<name>.service.settle` | `2` | Seconds after it starts that the program must still be running as the process it started as. |
+| `provable.deploy.<name>.service.health` | `[ ]` | A command that says whether the service is healthy: status 0 when it is. Asked after every deployment, and before and after every check that borrows the service. Empty: not asked. |
+| `provable.deploy.<name>.service.healthDelay` | `0` | Seconds after a start before health is first asked. |
+| `provable.deploy.<name>.service.healthWithin` | `0` | For how many seconds health is asked again, once a second, before the service is not healthy. |
 
-The machine's one follower runs `provable-deploy-<name> want` each time it looks, after the
-followed channels and before the builds: `provable deploy want <name> --channel …`, which
-asks the channel and records what it offers. The program, agent or units, state folder and
-records are otherwise a followed channel's. `provable-deploy-<name> undo` is refused: going
-back to an earlier commit of the channel is not built for one.
+Each time the machine looks it runs `provable-deploy-<name> want`: `provable deploy want
+<name> --channel …`, which asks the channel and records what it offers.
+`provable-deploy-<name> undo` is refused: going back to an earlier commit of the channel is
+not built.
+
+`provable.deployments.<name>`, in both modules, is a deployment of the configuration's own
+content: something its flake holds or builds, wanted by the configuration's own commit,
+with no channel underneath and no gate's judgement of it. What decides whether it acts is
+its command, which may hold until what it would do is approved.
+
+| Option | Default | Meaning |
+|---|---|---|
+| `provable.deployments.<name>.path` | | The store path to deploy: a folder of the flake (`"${./stacks/dns}"`) or a package it builds. |
+| `provable.deployments.<name>.commit` | `null` | The configuration's own commit, which wants the path. `null`: the commit the switch was told it switches to (`PROVABLE_DEPLOY_COMMIT`, which a deployment's command is given), and `unknown` for a switch made by hand. A configuration that names its own commit here (`self.rev`) is a different build at every commit, which a target that requires its build refuses. |
+| `provable.deployments.<name>.target` | `"main"` | What the deployment's records and approvals name as its target. |
+| `provable.deployments.<name>.command`, `timeout`, `retryInterval`, `verify`, `verifyInterval`, `approvedBy`, `approveAuthority`, `service` | as above | As for `provable.deploy.<name>`. |
+
+Each switch runs `provable deploy want <name>` for each of these (activation entry
+`provableDeploy`, before `setupLaunchAgents`), with the path, the commit, the target, the
+command and the log. Its repository is the configuration's checkout (`provable.flake.path`),
+so `provable deploy wait --commit` asks there which commit came first.
+`provable-deploy-<name> undo` is refused: there is no channel to go back on, and going back
+is reverting the configuration's commit. A name is declared one way or the other, not both.
+
+For each deployment of either kind the module adds the program `provable-deploy-<name>` to
+the profile, which runs `provable.package` as
+`provable deploy <run|verify|status|wait|approve|bless|confirm|revoke> <name> …` (`run` when
+no word is given), with `/nix/var/nix/profiles/default/bin` after the `PATH` it is given
+(launchd's has no Nix, which a deployment that fetches its path calls), and a launchd agent
+of the same name, named as above, which runs `provable-deploy-<name> run --agent` at login
+and, while the deployment is pending (`pending` exists), again every `retryInterval`
+seconds. launchd starts the agent whenever `pending` exists (`KeepAlive.PathState`), and the
+pause is `run --agent`'s own, so that a new want and each verify start without it. With a
+verify command it also runs every `verifyInterval` seconds (`StartInterval`), when it finds
+the path deployed and only verifies it. provable itself is not added to the profile, so a
+`provable` the configuration installs does not collide with it. It logs to
+`~/Library/Logs/provable-deploy-<name>.log`, which `run` keeps under 1 MiB.
 
 There is no public binary cache for provable yet: a consumer builds `provable.package` with
 provable's toolchain on first use and on each update of its provable input.
@@ -1921,11 +1835,6 @@ provable's toolchain on first use and on each update of its provable input.
 | `report.json` | either command | `PROVABLE_DEPLOY_REPORT` or `PROVABLE_QUALIFY_REPORT` while the command runs; removed after. |
 | `lock` | `run`, `qualify` | Held while either command runs. |
 
-The follower writes `~/.local/state/provable-follow/<name>.refused` with its reason when it
-will not follow (the checkout on another branch, uncommitted lock changes) or fails (a build
-or an activation that fails: "following failed (exit N)", naming its log), and removes it
-once it follows; `provable deploy wait --commit` reads it.
-
 #### Building what a gate asks for
 
 `provable.build.<name>` (both modules) makes the machine build for a repository whose gate
@@ -1938,10 +1847,10 @@ gate requires and cannot make.
 | `provable.build.<name>.target` | `main` | The target whose requests are built: `refs/provable/wanted/<target>`. |
 | `provable.build.<name>.signedBy` | | SSH public keys, one of which must have signed a request: the target's channel keys. A request no named key signed is refused; a list with no SSH key is an evaluation error. |
 | `provable.build.<name>.binaryCache` | `null` | This machine's binary cache for these builds (`PROVABLE_BINARY_CACHE`), over the one the repository's flake declares. |
-| `provable.build.<name>.interval` | `30` | Seconds between looks; the machine's one follower runs at the smallest interval any channel or build names. |
+| `provable.build.<name>.interval` | `30` | Seconds between looks; the machine looks at the smallest interval anything it does names. |
 
-It adds the program `provable-build-<name>` (`nix/builder.nix`), which the machine's one
-follower runs after the followers, without their lock. The program asks the repository
+It adds the program `provable-build-<name>` (`nix/builder.nix`), which is run each time
+the machine looks. The program asks the repository
 what `refs/provable/wanted/<target>` names and stops when that is a request it has
 answered. Otherwise it fetches the request into `~/.local/state/provable-build/<name>.git`,
 refuses one not signed by a named key or whose record does not name its parent, checks
@@ -1954,7 +1863,7 @@ or a check failed or the request was refused, in `<name>.failed` with the reason
 a failed request is not tried again until another is made. Only the newest request is
 ever built.
 
-`provable.take.<name>` (the home-manager module) keeps a repository on this machine at the
+`provable.take.<name>` (both modules) keeps a repository on this machine at the
 newest commit of a flake input that the input's gate admitted (`provable take`).
 
 | Option | Default | Meaning |
@@ -1968,12 +1877,12 @@ newest commit of a flake input that the input's gate admitted (`provable take`).
 | `provable.take.<name>.signedBy` | `[ ]` | SSH public keys, one of which must have signed the input's channel commit. |
 | `provable.take.<name>.binaryCache` | `null` | This machine's binary cache for the repository's gate (`PROVABLE_BINARY_CACHE`). `null`: the flake's. |
 | `provable.take.<name>.wait` | `900` | Seconds the repository's gate waits for what a machine of another system must make. |
-| `provable.take.<name>.interval` | `300` | Seconds between looks; the machine's one follower runs at the smallest interval any channel, build or take names. |
+| `provable.take.<name>.interval` | `300` | Seconds between looks; the machine looks at the smallest interval anything it does names. |
 
-It adds the program `provable-take-<name>` (`nix/taker.nix`), which the machine's one
-follower runs after the followers and the builders, without their lock: `provable.package`
+It adds the program `provable-take-<name>` (`nix/taker.nix`), which is run each time the
+machine looks, after the builders: `provable.package`
 as `provable take`, with `provable.routes` as `PROVABLE_AUTHORITIES`. What it says goes to
-the follower's log; what became of each take is in the repository's records.
+the look's log; what became of each take is in the repository's records.
 
 With any take it also adds `provable-taken [INPUT]`: `provable show taken INPUT` over the
 checkouts (`flake`) of the takes of that input. `INPUT` may be left out when every take
@@ -1987,14 +1896,14 @@ checkout and how often to look.
 | Option | Default | Meaning |
 |---|---|---|
 | `provable.due.<name>.flake` | | A checkout of the repository on this machine. Its state folder holds the records that say when each check last ran. |
-| `provable.due.<name>.interval` | `3600` | Seconds between looks; the machine's one follower runs at the smallest interval any channel, build, take or due names. A check runs no sooner than its `every`, and up to this much later. |
+| `provable.due.<name>.interval` | `3600` | Seconds between looks; the machine looks at the smallest interval anything it does names. A check runs no sooner than its `every`, and up to this much later. |
 | `provable.due.<name>.branch` | `null` | A branch of `remote`: each target of the repository that judges it (`provable.targets.<name>.on.branch`) is admitted here at each commit that lands on it. `null`: no target is admitted of itself here. |
 | `provable.due.<name>.remote` | `"origin"` | The Git remote of the checkout that has that branch, by name or URL. |
 | `provable.due.<name>.binaryCache` | `null` | This machine's binary cache for those admissions (`PROVABLE_BINARY_CACHE`). `null`: the flake's. |
 | `provable.due.<name>.wait` | `900` | Seconds such an admission waits for what a machine of another system must make. One that waited in vain is asked again at the next look. |
 
-It adds the program `provable-due-<name>` (`nix/due.nix`), which the machine's one follower
-runs last, without its lock: `provable.package` as `provable prove --due --brief --flake <checkout>`,
+It adds the program `provable-due-<name>` (`nix/due.nix`), which is run each time the machine
+looks, last: `provable.package` as `provable prove --due --brief --flake <checkout>`,
 then, with a `branch`, as `provable admit --due --brief --flake <checkout> --remote <remote>
 --branch <branch> --wait <wait>`; with `provable.routes` as `PROVABLE_AUTHORITIES`.
 
@@ -2018,22 +1927,15 @@ records in `/var/lib/provable-root`, mode 0700), and gives its socket,
 
 ### `nixosModules.follow`
 
-A NixOS module (`nix/nixos.nix`) that follows provable channels with the machine's own
-configuration: when a followed channel moves, the flake holding the machine's configuration
-has its input moved to it, the lock file committed, and the committed system built and
-switched to. It takes `provable.follow.<name>` exactly as the home-manager module does
-(above), deployments included, and `provable.take.<name>`, `provable.build.<name>`,
-`provable.due.<name>` and `provable.deploy.<name>` as it does, each run by the machine's one
-follower; and these in
-place of `provable.flake.homeConfiguration`:
+A NixOS module (`nix/nixos.nix`): what the home-manager module does, for a NixOS machine
+and its own configuration. It takes `provable.deploy.<name>`, `provable.deployments.<name>`,
+`provable.build.<name>`, `provable.take.<name>`, `provable.due.<name>`, `provable.routes`
+and `provable.hint.listen` as that module does (above), and these:
 
 | Option | Default | Meaning |
 |---|---|---|
-| `provable.user` | | The user who follows: owns the flake's checkout, runs the follower and the deployments, and may run `provable-switch` as root. |
-| `provable.flake.path` | | The checkout of the flake holding this machine's configuration, where lock commits go. |
-| `provable.flake.branch` | `main` | The checkout is moved only while it is on this branch. |
-| `provable.flake.remote` | `null` | As for the home-manager module: the one remote every machine that follows into this configuration pulls from and pushes to. |
-| `provable.flake.nixosConfiguration` | the machine's host name | The name under `nixosConfigurations` to switch to. |
+| `provable.user` | | The machine's user for all of this: runs each look and the deployments, and may run `provable-switch` as root. |
+| `provable.flake.path` | | The checkout of the flake holding this machine's configuration: the repository its own deployments (`provable.deployments`) are recorded as being of. Needed only with one. |
 
 Everything runs as `provable.user`, in systemd user units that only that user's manager
 starts (`ConditionUser`), each starting its program through `/run/current-system/sw/bin` so
@@ -2041,14 +1943,13 @@ that a switch does not change the unit it runs under:
 
 | Unit | Starts | When |
 |---|---|---|
-| `provable-follow.service` | `provable-follow`, the machine's one follower over every channel (as above) | a few seconds after the user's manager starts and every `interval` seconds (`.timer`); when a followed repository's ref folder changes (`.path`) |
+| `provable-follow.service` | `provable-follow`, the machine's look (as above) | a few seconds after the user's manager starts and every `interval` seconds (`.timer`); on a hint (`.socket`) |
 | `provable-deploy-<name>.service` | `provable-deploy-<name> run --agent` | a few seconds after the user's manager starts (`.timer`); while `~/.local/state/provable-deploy/<name>/pending` exists (`.path`); every `verifyInterval` seconds with a `verify` command (the timer) |
-| `provable-deploy-want.service` | `provable-deploy-want`: `provable deploy want` for each deployment | at login; the follower also runs it after each switch |
+| `provable-deploy-want.service` | `provable-deploy-want`: `provable deploy want` for each of `provable.deployments` | at login; a deployment's command that switches the machine runs it after the switch |
 
-The follower differs from the home-manager one in its last step only: it builds
-`nixosConfigurations.<name>.config.system.build.toplevel` of the checkout's committed HEAD,
-as the user, and runs `sudo provable-switch <built system>`. Its output is in the user's
-journal (`journalctl --user --unit provable-follow`).
+A machine deploys its own system with a deployment that asks its configuration's channel
+(`provable.deploy.<name>`), whose command hands the path it is given to `provable-switch`.
+The look's output is in the user's journal (`journalctl --user --unit provable-follow`).
 
 `provable-switch SYSTEM` (`nix/switch.nix`) is the one command the module lets the user run
 as root, without a password (a `sudo` rule naming that program alone). It takes the store
@@ -2057,17 +1958,8 @@ path of a built NixOS system, exactly as Nix names it (no link, nothing after it
 it in a unit of the system's own (`systemd-run`, as `nixos-rebuild` does), since a switch
 restarts and waits on the managers of the users logged in and must not be a child of one.
 A system that is already the running one is not switched to again. For the same reason no
-follower or deployment is part of the user's `default.target`, which a switch waits for:
-they are started by their timers and path units only. It reads no checkout and evaluates nothing. Whoever may run it can make the machine any
-system they can build: that is what following a configuration unattended means, and no
-narrower rule does it. Exit status: 2 when it refuses its argument, else the switch's.
-
-Run on one NixOS machine: a channel pushed to a remote moved, and the follower committed
-the lock, built the system as the user, switched through `provable-switch` and recorded
-the deployment's new want, which then qualified. The module's evaluation and the programs'
-refusals are what the tests here hold.
-
-Without `provable.flake.remote` each follower commits lock moves into the checkout on its
-own machine and pushes nothing, so one configuration repository that serves two following
-machines has two checkouts whose branches move apart. With it they share the remote's
-branch (see the program, above).
+look or deployment is part of the user's `default.target`, which a switch waits for:
+they are started by their timers, path units and socket only. It reads no checkout and
+evaluates nothing. Whoever may run it can make the machine any system they can build: that
+is what deploying a system unattended means, and no narrower rule does it. Exit status: 2
+when it refuses its argument, else the switch's.

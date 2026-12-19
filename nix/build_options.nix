@@ -28,7 +28,7 @@ lib.mkOption {
         interval = lib.mkOption {
           type = lib.types.int;
           default = 30;
-          description = "Seconds between looks at what is asked for: the machine's one follower runs at the smallest interval any channel or build names.";
+          description = "Seconds between looks at what is asked for: the machine looks at the smallest interval anything it does names.";
         };
       };
     }

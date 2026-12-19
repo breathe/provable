@@ -8992,242 +8992,6 @@ fn a_channel_is_co_signed_by_a_post_quantum_key_the_hardware_holds() {
     );
 }
 
-/// Real Nix and Git: a follower whose configuration names a co-signing key follows only a
-/// channel commit that key co-signed. One that is not co-signed, one whose files were
-/// changed under the signature, and an earlier co-signed record offered again are each
-/// refused, saying which.
-#[test]
-fn real_nix_a_follower_requires_the_channels_co_signature() {
-    use crate::channel::{Channel, Offer, Publication, System, publish};
-    let nixpkgs = std::env::var("PROVABLE_TEST_NIXPKGS")
-        .expect("PROVABLE_TEST_NIXPKGS names a nixpkgs source; the development shell sets it");
-    let helpers = Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("Cargo and nextest set it when a test runs"))
-        .join("../../nix")
-        .canonicalize()
-        .unwrap();
-    let system = NixCli.system().unwrap();
-    let publisher = tempfile::tempdir().unwrap();
-    let consumer = tempfile::tempdir().unwrap();
-    let cache = tempfile::tempdir().unwrap();
-    let home = tempfile::tempdir().unwrap();
-    let keys = tempfile::tempdir().unwrap();
-    let publisher_dir = publisher.path().canonicalize().unwrap();
-    let consumer_dir = consumer.path().canonicalize().unwrap();
-    let ids = commits(&publisher_dir, &["one", "two", "three"]);
-    let helper = post_quantum_helper(keys.path());
-    let (handle, cosigner) = provable_trust::hardware::Helper {
-        program: helper.clone(),
-    }
-    .make_key_of("mldsa65")
-    .unwrap();
-    let kept = keys.path().join("cosigner.handle");
-    fs::write(&kept, handle).unwrap();
-
-    // Publish a commit of the publisher offering outputs that say `said`, co-signed or not.
-    let offer = |commit: &str, said: &str, cosign: bool| {
-        let made = tempfile::tempdir().unwrap();
-        fs::write(made.path().join("greeting"), format!("{said} {}", std::process::id())).unwrap();
-        let path = NixCli.add_to_store("release-outputs", made.path()).unwrap();
-        let channel = Channel {
-            target: "main".into(),
-            commit: commit.into(),
-            source: None,
-            systems: [(
-                system.clone(),
-                System {
-                    offers: [(
-                        "app".to_owned(),
-                        Offer::Check {
-                            check: "release".into(),
-                            nar_hash: NixCli.nar_hash(&path).unwrap(),
-                            path: path.clone(),
-                            pass: "verdicts/0.json".into(),
-                        },
-                    )]
-                    .into(),
-                },
-            )]
-            .into(),
-        };
-        let pinned = [cosigner.clone()];
-        let to = Publication {
-            cosign: cosign.then_some((helper.as_path(), kept.as_path())),
-            keys: if cosign { &pinned } else { &[] },
-            ..Default::default()
-        };
-        publish(&NixCli, &publisher_dir, cache.path(), &channel, "published", &to).unwrap();
-    };
-    offer(&ids[0], "first", true);
-
-    let nixpkgs_input = nixpkgs_input(&consumer_dir);
-    fs::write(
-        consumer_dir.join("flake.nix"),
-        format!(
-            r#"{{
-  inputs.nixpkgs.url = "{nixpkgs_input}";
-  inputs.app.url = "git+file://{publisher}?ref=refs/provable/channel/main";
-  outputs = {{ self, nixpkgs, app }}:
-    let pkgs = nixpkgs.legacyPackages.{system:?}; in {{
-      homeConfigurations.me.activationPackage = pkgs.writeTextFile {{
-        name = "generation";
-        destination = "/activate";
-        executable = true;
-        text = ''
-          #!/bin/sh
-          cat ${{app.packages.{system:?}.app}}/greeting > "$HOME/activated"
-        '';
-      }};
-    }};
-}}
-"#,
-            publisher = publisher_dir.display()
-        ),
-    )
-    .unwrap();
-    let git = |args: &[&str]| run_in(&consumer_dir, "git", args);
-    git(&["init", "-q", "-b", "main"]);
-    git(&["add", "-A"]);
-    run_in(
-        &consumer_dir,
-        "nix",
-        &["--extra-experimental-features", "nix-command flakes", "flake", "lock"],
-    );
-    git(&["add", "-A"]);
-    let identity = ["-c", "user.name=test", "-c", "user.email=test@example.invalid"];
-    git(&[&identity[..], &["commit", "-qm", "a consumer"]].concat());
-    let expression = format!(
-        r#"let pkgs = import {nixpkgs} {{ system = {system:?}; }}; in
-           import {helpers}/follower.nix {{ inherit pkgs; lib = pkgs.lib; }} {{
-             name = "app"; flake = "{consumer}"; homeConfiguration = "me"; repository = "{publisher}";
-             signedBy = [ "{cosigner} a comment" ];
-           }}"#,
-        helpers = helpers.display(),
-        consumer = consumer_dir.display(),
-        publisher = publisher_dir.display()
-    );
-    let program = run_in(
-        &consumer_dir,
-        "nix",
-        &[
-            "--extra-experimental-features",
-            "nix-command flakes",
-            "build",
-            "--impure",
-            "--no-link",
-            "--print-out-paths",
-            "--expr",
-            &expression,
-        ],
-    );
-    let program = Path::new(program.trim()).join("bin/provable-follow-app");
-    let follow = || {
-        let output = std::process::Command::new(&program)
-            .env("HOME", home.path())
-            .env("GIT_AUTHOR_NAME", "test")
-            .env("GIT_AUTHOR_EMAIL", "test@example.invalid")
-            .env("GIT_COMMITTER_NAME", "test")
-            .env("GIT_COMMITTER_EMAIL", "test@example.invalid")
-            .output()
-            .unwrap();
-        let said = format!(
-            "{}{}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        );
-        assert!(output.status.success(), "{said}");
-        said
-    };
-    let activated = || fs::read_to_string(home.path().join("activated")).unwrap_or_default();
-    let greeting = |said: &str| format!("{said} {}", std::process::id());
-    let publisher_git = |args: &[&str]| run_in(&publisher_dir, "git", args).trim().to_owned();
-    let tip = || publisher_git(&["rev-parse", "refs/provable/channel/main"]);
-    // A channel commit made by whoever can write the ref: the tree given, after the tip.
-    let forged = |tree: &str| {
-        let made = publisher_git(&[&identity[..], &["commit-tree", tree, "-p", &tip(), "-m", "forged"]].concat());
-        publisher_git(&["update-ref", "refs/provable/channel/main", &made]);
-    };
-
-    // Co-signed by the key the configuration names: followed.
-    let said = follow();
-    assert!(said.contains("switching to"), "{said}");
-    assert_eq!(activated(), greeting("first"));
-    let first_move = tip();
-
-    // A move that is not co-signed: refused, and nothing activated.
-    offer(&ids[1], "unsigned", false);
-    let said = follow();
-    assert!(said.contains("is not co-signed"), "{said}");
-    assert_eq!(activated(), greeting("first"));
-
-    // Co-signed again: followed. Its count of moves is past the one followed before.
-    offer(&ids[2], "third", true);
-    let said = follow();
-    // The log names the admitted commit too: the channel's own commit tells a reader nothing.
-    assert!(
-        said.contains("moving app to") && said.contains(&format!("(the admitted commit {})", ids[2])),
-        "{said}"
-    );
-    assert_eq!(activated(), greeting("third"));
-    let third_move = tip();
-
-    // The first record offered again, signature and all, after the tip: its co-signature
-    // verifies, and its count says it is an earlier move.
-    forged(&publisher_git(&["rev-parse", &format!("{first_move}^{{tree}}")]));
-    let said = follow();
-    assert!(
-        said.contains("co-signed as move 1") && said.contains("was followed already"),
-        "{said}"
-    );
-    assert_eq!(activated(), greeting("third"));
-
-    // The newest record with another flake beside it, under the same signature: it no
-    // longer verifies.
-    let listed = publisher_git(&["ls-tree", &third_move]);
-    let other = {
-        let mut child = std::process::Command::new("git")
-            .arg("-C")
-            .arg(&publisher_dir)
-            .args(["hash-object", "-w", "--stdin"])
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::piped())
-            .spawn()
-            .unwrap();
-        use std::io::Write as _;
-        child
-            .stdin
-            .take()
-            .unwrap()
-            .write_all(b"{ outputs = { self }: { }; }\n")
-            .unwrap();
-        String::from_utf8(child.wait_with_output().unwrap().stdout)
-            .unwrap()
-            .trim()
-            .to_owned()
-    };
-    let changed: String = listed
-        .lines()
-        .map(|line| {
-            if line.ends_with("\tflake.nix") {
-                format!("100644 blob {other}\tflake.nix\n")
-            } else {
-                format!("{line}\n")
-            }
-        })
-        .collect();
-    fs::write(keys.path().join("tree"), changed).unwrap();
-    let tree = run_in(
-        &publisher_dir,
-        "sh",
-        &["-c", &format!("git mktree < {}", keys.path().join("tree").display())],
-    );
-    forged(tree.trim());
-    let said = follow();
-    assert!(said.contains("co-signature does not verify"), "{said}");
-    assert_eq!(activated(), greeting("third"));
-    let refused = fs::read_to_string(home.path().join(".local/state/provable-follow/app.refused")).unwrap();
-    assert!(refused.contains("does not verify"), "{refused}");
-}
-
 /// A required build for a system this machine is not is made elsewhere. Told how long to
 /// wait, the gate asks for it where the channel is published (a signed request that names
 /// the commit and carries its source), waits for the output paths its evaluation names,
@@ -9794,173 +9558,6 @@ fn what_a_deployment_qualifies_is_published_signed() {
         .is_ok()
     };
     assert!(reached(&ids[1]) && !reached(&ids[0]));
-}
-
-/// Going back: a deployment whose wanted commit does not qualify has its input locked again
-/// to the channel's commit that offered the last one it did qualify, as one commit of the
-/// lock file taken from the checkout's own history. With nothing earlier qualified, or work
-/// of the caller's in the lock file, nothing is changed.
-#[test]
-fn back_locks_the_input_to_the_last_commit_that_qualified() {
-    use crate::channel::{Channel, Offer, System, publish};
-    use crate::deploy::{BackOptions, Deployment, Proof, Qualified, RunOptions, STATE, back, qualify, run, want};
-    let home = tempfile::tempdir().unwrap();
-    let store = tempfile::tempdir().unwrap();
-    let cache = tempfile::tempdir().unwrap();
-    let publisher = tempfile::tempdir().unwrap();
-    let consumer = tempfile::tempdir().unwrap();
-    let root = home.path().join(".local/state/provable-deploy");
-    let ids = commits(publisher.path(), &["one", "two"]);
-    let nix = FakeNix::new(store.path(), vec![]);
-    let identity = ["-c", "user.name=someone", "-c", "user.email=someone@example.invalid"];
-    let git = |dir: &Path, args: &[&str]| run_in(dir, "git", &[&identity[..], args].concat()).trim().to_owned();
-
-    // The channel offers a path at each commit; the consumer's lock names the channel's
-    // commit for each, one lock commit after the other, as a follower leaves them.
-    git(consumer.path(), &["init", "-q", "-b", "main"]);
-    // `back` commits as whoever the checkout says its user is.
-    git(consumer.path(), &["config", "user.name", "someone"]);
-    git(consumer.path(), &["config", "user.email", "someone@example.invalid"]);
-    let mut offered = vec![];
-    for (commit, name) in [(&ids[0], "app-1"), (&ids[1], "app-2")] {
-        let path = store.path().join(name);
-        fs::create_dir(&path).unwrap();
-        let path = path.display().to_string();
-        let offer = Offer::Check {
-            check: "release".into(),
-            path: path.clone(),
-            nar_hash: "sha256-x".into(),
-            pass: "verdicts/0.json".into(),
-        };
-        let channel = Channel {
-            target: "main".into(),
-            commit: commit.clone(),
-            source: None,
-            systems: [(
-                "test-system".to_owned(),
-                System {
-                    offers: [("app".to_owned(), offer)].into(),
-                },
-            )]
-            .into(),
-        };
-        publish(
-            &nix,
-            publisher.path(),
-            cache.path(),
-            &channel,
-            "admitted",
-            &Default::default(),
-        )
-        .unwrap();
-        let at = git(publisher.path(), &["rev-parse", "refs/provable/channel/main"]);
-        let lock = serde_json::json!({
-            "nodes": {
-                "app": { "locked": { "rev": at, "narHash": format!("sha256-{name}"), "type": "git" }, "original": { "type": "git" } },
-                "root": { "inputs": { "app": "app" } },
-            },
-            "root": "root",
-            "version": 7,
-        });
-        fs::write(consumer.path().join("flake.lock"), format!("{lock:#}\n")).unwrap();
-        git(consumer.path(), &["add", "flake.lock"]);
-        git(
-            consumer.path(),
-            &["commit", "-qm", &format!("Follow app's provable channel to {name}")],
-        );
-        offered.push((path, at));
-    }
-
-    let script = |name: &str, code: i32| {
-        let file = home.path().join(name);
-        fs::write(&file, format!("#!/bin/sh\nexit {code}\n")).unwrap();
-        fs::set_permissions(&file, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-        file.display().to_string()
-    };
-    let (pass, fail) = (script("pass", 0), script("fail", 1));
-    let wanting = |commit: &str, path: &str, verify: &str| Deployment {
-        name: "phones".into(),
-        repository: Some(publisher.path().display().to_string()),
-        target: "main".into(),
-        commit: commit.into(),
-        path: path.into(),
-        command: pass.clone(),
-        log: None,
-        timeout: None,
-        retry_interval: None,
-        verify: Some(verify.into()),
-        qualified_authority: None,
-        routes: None,
-        qualified_remote: None,
-        approved_by: vec![],
-        approve_authority: None,
-        service: None,
-        from: None,
-        from_authority: None,
-        state: STATE,
-    };
-    let by_hand = RunOptions {
-        agent: false,
-        force: false,
-    };
-    let proves = |wanted: Deployment| {
-        want(&root, &wanted).unwrap();
-        run(&root, "phones", &by_hand).unwrap();
-        match qualify(&root, "phones", false).unwrap() {
-            Qualified::Attempted { outcome, .. } => outcome,
-            other => panic!("{other:?}"),
-        }
-    };
-    let options = BackOptions {
-        flake: consumer.path().into(),
-        branch: "main".into(),
-        input: "app".into(),
-        channel_repository: publisher.path().into(),
-        remote: None,
-    };
-    let locked = || {
-        let lock: serde_json::Value =
-            serde_json::from_str(&fs::read_to_string(consumer.path().join("flake.lock")).unwrap()).unwrap();
-        lock["nodes"]["app"]["locked"].clone()
-    };
-
-    // Only the wanted commit has qualified: there is none to go back to.
-    assert_eq!(proves(wanting(&ids[0], &offered[0].0, &pass)), Proof::Qualified);
-    assert!(
-        back(&root, "phones", &options)
-            .unwrap_err()
-            .contains("none to go back to")
-    );
-
-    // The next commit is deployed and does not qualify: back locks the first again, with
-    // the entry the lock file held for it, in one commit that says why.
-    assert_eq!(proves(wanting(&ids[1], &offered[1].0, &fail)), Proof::Failed);
-    fs::write(consumer.path().join("flake.lock"), "{}\n").unwrap();
-    assert!(
-        back(&root, "phones", &options)
-            .unwrap_err()
-            .contains("uncommitted changes")
-    );
-    git(consumer.path(), &["checkout", "--", "flake.lock"]);
-    let went = back(&root, "phones", &options).unwrap();
-    assert_eq!(
-        (went.from.as_str(), went.to.as_str()),
-        (ids[1].as_str(), ids[0].as_str())
-    );
-    assert_eq!(went.locked, offered[0].1);
-    assert_eq!(
-        locked(),
-        serde_json::json!({ "rev": offered[0].1, "narHash": "sha256-app-1", "type": "git" })
-    );
-    assert_eq!(git(consumer.path(), &["rev-parse", "HEAD"]), went.commit);
-    assert_eq!(git(consumer.path(), &["status", "--porcelain"]), "");
-    let message = git(consumer.path(), &["log", "-1", "--format=%B"]);
-    assert!(
-        message.starts_with(&format!("Hold app at {}", &ids[0][..12])) && message.contains(&ids[1]),
-        "{message}"
-    );
-    assert_eq!(git(consumer.path(), &["log", "--format=%s"]).lines().count(), 3);
-    assert_eq!(went.pushed, None);
 }
 
 /// A channel's commit is signed by a key the machine's hardware holds: Git made the commit,
@@ -11105,296 +10702,6 @@ fn real_nix_a_channel_with_a_source_gives_the_commits_own_flake() {
     assert!(NixCli.delete(&prebuilt).unwrap());
 }
 
-/// Real Nix and Git: a channel that gives its source says what each move changes. When the
-/// commit the consumer's lock names gives this system the same offers, packages and code,
-/// the follower leaves the lock where it is, and says which admitted commit that stands
-/// for; a move that changes any of them is followed as ever.
-#[test]
-fn real_nix_a_follower_leaves_the_lock_when_a_move_gives_it_nothing_new() {
-    use crate::channel::{Channel, Offer, Source, System, publish, source_reference, source_url};
-    use crate::nix::at_commit;
-    let nixpkgs = std::env::var("PROVABLE_TEST_NIXPKGS")
-        .expect("PROVABLE_TEST_NIXPKGS names a nixpkgs source; the development shell sets it");
-    let helpers = Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("Cargo and nextest set it when a test runs"))
-        .join("../../nix")
-        .canonicalize()
-        .unwrap();
-    let system = NixCli.system().unwrap();
-    let publisher = tempfile::tempdir().unwrap();
-    let consumer = tempfile::tempdir().unwrap();
-    let cache = tempfile::tempdir().unwrap();
-    let home = tempfile::tempdir().unwrap();
-    let publisher_dir = publisher.path().canonicalize().unwrap();
-    let consumer_dir = consumer.path().canonicalize().unwrap();
-    let identity = ["-c", "user.name=test", "-c", "user.email=test@example.invalid"];
-
-    // The publisher: a flake with a package, and a file no output is made of.
-    fs::write(
-        publisher_dir.join("flake.nix"),
-        format!(
-            r#"{{
-  outputs = {{ self }}: {{
-    packages.{system:?}.tool = derivation {{
-      name = "tool"; system = {system:?}; builder = "/bin/sh"; args = [ "-c" "echo tool > $out" ];
-    }};
-  }};
-}}
-"#
-        ),
-    )
-    .unwrap();
-    let published_at = |notes: &str| {
-        fs::write(publisher_dir.join("NOTES"), notes).unwrap();
-        let git = |args: &[&str]| run_in(&publisher_dir, "git", args);
-        if !publisher_dir.join(".git").exists() {
-            git(&["init", "-q", "-b", "main"]);
-        }
-        git(&["add", "-A"]);
-        git(&[&identity[..], &["commit", "-qm", notes]].concat());
-        git(&["rev-parse", "HEAD"]).trim().to_owned()
-    };
-    let one = published_at("one");
-    let here = source_url(&publisher_dir, None).unwrap();
-    // Publish `commit`, offering outputs that say `said`, with `code` standing for the
-    // flake's outputs other than its packages (what `channelSource.code` names).
-    let offer = |commit: &str, said: &str, code: &str| {
-        let made = tempfile::tempdir().unwrap();
-        fs::write(made.path().join("greeting"), format!("{said} {}", std::process::id())).unwrap();
-        let path = NixCli.add_to_store("release-outputs", made.path()).unwrap();
-        let given = NixCli.outputs_at(&at_commit(&here, commit)).unwrap();
-        let channel = Channel {
-            target: "main".into(),
-            commit: commit.into(),
-            systems: [(
-                system.clone(),
-                System {
-                    offers: [(
-                        "app".to_owned(),
-                        Offer::Check {
-                            check: "release".into(),
-                            nar_hash: NixCli.nar_hash(&path).unwrap(),
-                            path: path.clone(),
-                            pass: "verdicts/0.json".into(),
-                        },
-                    )]
-                    .into(),
-                },
-            )]
-            .into(),
-            source: Some(Source {
-                url: here.clone(),
-                reference: source_reference("main"),
-                nar_hash: given.nar_hash,
-                code: code.to_owned(),
-                outputs: given.names,
-                packages: given.packages,
-            }),
-        };
-        publish(
-            &NixCli,
-            &publisher_dir,
-            cache.path(),
-            &channel,
-            "published",
-            &Default::default(),
-        )
-        .unwrap();
-        path
-    };
-    offer(&one, "first", "/nix/store/code-1");
-
-    let nixpkgs_input = nixpkgs_input(&consumer_dir);
-    fs::write(
-        consumer_dir.join("flake.nix"),
-        format!(
-            r#"{{
-  inputs.nixpkgs.url = "{nixpkgs_input}";
-  inputs.app.url = "git+file://{publisher}?ref=refs/provable/channel/main";
-  outputs = {{ self, nixpkgs, app }}:
-    let pkgs = nixpkgs.legacyPackages.{system:?}; in {{
-      homeConfigurations.me.activationPackage = pkgs.writeTextFile {{
-        name = "generation";
-        destination = "/activate";
-        executable = true;
-        text = ''
-          #!/bin/sh
-          # What loading agents does when a switch changes the follower's own agent: every
-          # process of the agent's group is stopped, in the middle of the activation.
-          if [ -e "$HOME/stop_group" ]; then
-            kill -TERM -- "-$(cat "$HOME/stop_group")"
-            rm "$HOME/stop_group"
-            sleep 1
-          fi
-          cat ${{app.packages.{system:?}.app}}/greeting > "$HOME/activated"
-          date +%s%N > "$HOME/activated_at"
-        '';
-      }};
-    }};
-}}
-"#,
-            publisher = publisher_dir.display()
-        ),
-    )
-    .unwrap();
-    let git = |args: &[&str]| run_in(&consumer_dir, "git", args);
-    git(&["init", "-q", "-b", "main"]);
-    git(&["add", "-A"]);
-    run_in(
-        &consumer_dir,
-        "nix",
-        &["--extra-experimental-features", "nix-command flakes", "flake", "lock"],
-    );
-    git(&["add", "-A"]);
-    git(&[&identity[..], &["commit", "-qm", "a consumer"]].concat());
-    let expression = format!(
-        r#"let pkgs = import {nixpkgs} {{ system = {system:?}; }}; in
-           import {helpers}/follower.nix {{ inherit pkgs; lib = pkgs.lib; }} {{
-             name = "app"; flake = "{consumer}"; homeConfiguration = "me"; repository = "{publisher}";
-           }}"#,
-        helpers = helpers.display(),
-        consumer = consumer_dir.display(),
-        publisher = publisher_dir.display()
-    );
-    let program = run_in(
-        &consumer_dir,
-        "nix",
-        &[
-            "--extra-experimental-features",
-            "nix-command flakes",
-            "build",
-            "--impure",
-            "--no-link",
-            "--print-out-paths",
-            "--expr",
-            &expression,
-        ],
-    );
-    let program = Path::new(program.trim()).join("bin/provable-follow-app");
-    let follow = || {
-        let output = std::process::Command::new(&program)
-            .env("HOME", home.path())
-            .env("GIT_AUTHOR_NAME", "test")
-            .env("GIT_AUTHOR_EMAIL", "test@example.invalid")
-            .env("GIT_COMMITTER_NAME", "test")
-            .env("GIT_COMMITTER_EMAIL", "test@example.invalid")
-            .output()
-            .unwrap();
-        let said = format!(
-            "{}{}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        );
-        assert!(output.status.success(), "{said}");
-        said
-    };
-    let state = home.path().join(".local/state/provable-follow");
-    let read = |file: &str| fs::read_to_string(state.join(file)).map(|text| text.trim().to_owned());
-    let activated_at = || fs::read_to_string(home.path().join("activated_at")).unwrap();
-    let lock_commits = || git(&["log", "--format=%s"]).lines().count();
-    let channel_commit = || {
-        run_in(&publisher_dir, "git", &["rev-parse", "refs/provable/channel/main"])
-            .trim()
-            .to_owned()
-    };
-
-    // The first switch, to what the lock already names.
-    let said = follow();
-    assert!(said.contains("switching to"), "{said}");
-    let first_switch = activated_at();
-    let first_channel = channel_commit();
-
-    // A commit that changes a file nothing is made of, admitted with the same offer: the
-    // channel moves, and gives this system what it gave. The lock stays, nothing is switched
-    // to, and the follower says which admitted commit this machine is thereby at.
-    let two = published_at("two");
-    offer(&two, "first", "/nix/store/code-1");
-    assert_ne!(channel_commit(), first_channel);
-    // It is the committed lock that is compared, as it is the committed configuration that
-    // is switched to: a lock file changed in the working tree does not enter into it.
-    let committed = fs::read_to_string(consumer_dir.join("flake.lock")).unwrap();
-    fs::write(
-        consumer_dir.join("flake.lock"),
-        committed.replace(&first_channel, &"0".repeat(40)),
-    )
-    .unwrap();
-    let said = follow();
-    fs::write(consumer_dir.join("flake.lock"), committed).unwrap();
-    assert!(said.contains("the lock stays") && !said.contains("moving"), "{said}");
-    assert_eq!(lock_commits(), 1);
-    assert_eq!(activated_at(), first_switch);
-    assert_eq!(read("app").unwrap(), channel_commit());
-    assert_eq!(read("app.same").unwrap(), two);
-    assert_eq!(git(&["status", "--porcelain"]), "");
-    // Nothing new after that: nothing said.
-    assert_eq!(follow(), "");
-
-    // A commit whose code differs, with the same offer and packages: followed, and the
-    // lock now names the channel's commit, so nothing stands for another.
-    let three = published_at("three");
-    offer(&three, "first", "/nix/store/code-2");
-    let said = follow();
-    assert!(
-        said.contains("moving app to") && said.contains("switching to"),
-        "{said}"
-    );
-    assert_eq!(lock_commits(), 2);
-    assert_ne!(activated_at(), first_switch);
-    assert!(read("app.same").is_err());
-
-    // And one whose offer differs.
-    let four = published_at("four");
-    offer(&four, "second", "/nix/store/code-2");
-    let said = follow();
-    assert!(said.contains("moving app to"), "{said}");
-    assert_eq!(
-        fs::read_to_string(home.path().join("activated")).unwrap(),
-        format!("second {}", std::process::id())
-    );
-    assert_eq!(lock_commits(), 3);
-
-    // A switch that stops the follower running it, as one that changes the follower's own
-    // agent does. The activation is in a process group of its own, so it is not stopped
-    // with the follower: it finishes and records the switch, and the follower started
-    // next finds nothing left to do.
-    let five = published_at("five");
-    offer(&five, "third", "/nix/store/code-2");
-    let mut stopped = {
-        use std::os::unix::process::CommandExt;
-        std::process::Command::new(&program)
-            .env("HOME", home.path())
-            .env("GIT_AUTHOR_NAME", "test")
-            .env("GIT_AUTHOR_EMAIL", "test@example.invalid")
-            .env("GIT_COMMITTER_NAME", "test")
-            .env("GIT_COMMITTER_EMAIL", "test@example.invalid")
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .process_group(0)
-            .spawn()
-            .unwrap()
-    };
-    fs::write(home.path().join("stop_group"), stopped.id().to_string()).unwrap();
-    let status = stopped.wait().unwrap();
-    assert!(!status.success(), "the follower was not stopped: {status:?}");
-    let began = std::time::Instant::now();
-    while read("app").ok() != Some(channel_commit()) {
-        assert!(
-            began.elapsed() < std::time::Duration::from_secs(60),
-            "the switch was not finished without its follower"
-        );
-        std::thread::sleep(std::time::Duration::from_millis(100));
-    }
-    assert_eq!(
-        fs::read_to_string(home.path().join("activated")).unwrap(),
-        format!("third {}", std::process::id())
-    );
-    assert_eq!(
-        read("switched.configuration").unwrap(),
-        git(&["rev-parse", "HEAD"]).trim()
-    );
-    assert_eq!(lock_commits(), 4);
-    assert_eq!(follow(), "");
-}
-
 /// One more empty commit on the current branch of `repo`, and its id.
 fn commits_more(repo: &Path, subject: &str) -> String {
     run_in(
@@ -11618,1112 +10925,8 @@ fn real_nix_a_channels_build_offer_is_the_store_path_by_name() {
     assert!(!gone.status.success() && said.contains(&path), "{said}");
 }
 
-/// Real Nix and Git: the follower program moves a consumer flake's input to the channel's
-/// newest commit, commits the lock file, and activates the committed configuration, which
-/// holds the admitted store path. It does nothing when there is nothing new, and leaves a
-/// consumer with uncommitted lock changes alone.
-#[test]
-fn real_nix_a_follower_moves_a_consumer_to_the_channels_commit() {
-    use crate::channel::{Channel, Offer, System, publish};
-    let nixpkgs = std::env::var("PROVABLE_TEST_NIXPKGS")
-        .expect("PROVABLE_TEST_NIXPKGS names a nixpkgs source; the development shell sets it");
-    let helpers = Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("Cargo and nextest set it when a test runs"))
-        .join("../../nix")
-        .canonicalize()
-        .unwrap();
-    let system = NixCli.system().unwrap();
-    let publisher = tempfile::tempdir().unwrap();
-    let consumer = tempfile::tempdir().unwrap();
-    let cache = tempfile::tempdir().unwrap();
-    let home = tempfile::tempdir().unwrap();
-    let publisher_dir = publisher.path().canonicalize().unwrap();
-    let consumer_dir = consumer.path().canonicalize().unwrap();
-    let ids = commits(&publisher_dir, &["one", "two"]);
-
-    // Publish a commit of the publisher with outputs that say `said`.
-    let mut stored = vec![];
-    let mut offer = |commit: &str, said: &str| {
-        let made = tempfile::tempdir().unwrap();
-        fs::write(made.path().join("greeting"), format!("{said} {}", std::process::id())).unwrap();
-        let path = NixCli.add_to_store("release-outputs", made.path()).unwrap();
-        let channel = Channel {
-            target: "main".into(),
-            commit: commit.into(),
-            source: None,
-            systems: [(
-                system.clone(),
-                System {
-                    offers: [(
-                        "app".to_owned(),
-                        Offer::Check {
-                            check: "release".into(),
-                            nar_hash: NixCli.nar_hash(&path).unwrap(),
-                            path: path.clone(),
-                            pass: "verdicts/0.json".into(),
-                        },
-                    )]
-                    .into(),
-                },
-            )]
-            .into(),
-        };
-        publish(
-            &NixCli,
-            &publisher_dir,
-            cache.path(),
-            &channel,
-            "published",
-            &Default::default(),
-        )
-        .unwrap();
-        stored.push(path);
-    };
-    offer(&ids[0], "first");
-
-    // The consumer: a flake whose input is the channel, and whose "home configuration"
-    // activates by writing what the offer holds to the home folder.
-    let nixpkgs_input = nixpkgs_input(&consumer_dir);
-    fs::write(
-        consumer_dir.join("flake.nix"),
-        format!(
-            r#"{{
-  inputs.nixpkgs.url = "{nixpkgs_input}";
-  inputs.app.url = "git+file://{publisher}?ref=refs/provable/channel/main";
-  outputs = {{ self, nixpkgs, app }}:
-    let pkgs = nixpkgs.legacyPackages.{system:?}; in {{
-      homeConfigurations.me.activationPackage = pkgs.writeTextFile {{
-        name = "generation";
-        destination = "/activate";
-        executable = true;
-        text = ''
-          #!/bin/sh
-          cat ${{app.packages.{system:?}.app}}/greeting > "$HOME/activated"
-        '';
-      }};
-    }};
-}}
-"#,
-            publisher = publisher_dir.display()
-        ),
-    )
-    .unwrap();
-    let git = |args: &[&str]| run_in(&consumer_dir, "git", args);
-    git(&["init", "-q", "-b", "main"]);
-    // Nix reads only what Git tracks.
-    git(&["add", "-A"]);
-    run_in(
-        &consumer_dir,
-        "nix",
-        &["--extra-experimental-features", "nix-command flakes", "flake", "lock"],
-    );
-    git(&["add", "-A"]);
-    let identity = ["-c", "user.name=test", "-c", "user.email=test@example.invalid"];
-    git(&[&identity[..], &["commit", "-qm", "a consumer"]].concat());
-
-    // The program, built as the home-manager module builds it.
-    let expression = format!(
-        r#"let pkgs = import {nixpkgs} {{ system = {system:?}; }}; in
-           import {helpers}/follower.nix {{ inherit pkgs; lib = pkgs.lib; }} {{
-             name = "app"; flake = "{consumer}"; homeConfiguration = "me"; repository = "{publisher}";
-           }}"#,
-        helpers = helpers.display(),
-        consumer = consumer_dir.display(),
-        publisher = publisher_dir.display()
-    );
-    let program = run_in(
-        &consumer_dir,
-        "nix",
-        &[
-            "--extra-experimental-features",
-            "nix-command flakes",
-            "build",
-            "--impure",
-            "--no-link",
-            "--print-out-paths",
-            "--expr",
-            &expression,
-        ],
-    );
-    let program = Path::new(program.trim()).join("bin/provable-follow-app");
-    let follow = || {
-        let output = std::process::Command::new(&program)
-            .env("HOME", home.path())
-            .env("GIT_AUTHOR_NAME", "test")
-            .env("GIT_AUTHOR_EMAIL", "test@example.invalid")
-            .env("GIT_COMMITTER_NAME", "test")
-            .env("GIT_COMMITTER_EMAIL", "test@example.invalid")
-            .output()
-            .unwrap();
-        let said = format!(
-            "{}{}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        );
-        assert!(output.status.success(), "{said}");
-        said
-    };
-    let activated = || fs::read_to_string(home.path().join("activated")).unwrap_or_default();
-    let log = || git(&["log", "--format=%s"]);
-    let channel_commit = || {
-        run_in(&publisher_dir, "git", &["rev-parse", "refs/provable/channel/main"])
-            .trim()
-            .to_owned()
-    };
-
-    // The lock already names the channel's commit: nothing to commit, but it has not been
-    // switched to here, so it activates.
-    let said = follow();
-    assert!(said.contains("switching to") && !said.contains("moving"), "{said}");
-    assert_eq!(activated(), format!("first {}", std::process::id()));
-    assert_eq!(log().lines().count(), 1);
-    assert_eq!(
-        fs::read_to_string(home.path().join(".local/state/provable-follow/app"))
-            .unwrap()
-            .trim(),
-        channel_commit()
-    );
-    // Nothing new: nothing said, nothing done.
-    assert_eq!(follow(), "");
-    // One follower at a time: while another holds the machine's lock, this one waits.
-    let lock = fs::File::create(home.path().join(".local/state/provable-follow/lock")).unwrap();
-    lock.lock().unwrap();
-    let held = std::time::Duration::from_millis(600);
-    let holder = std::thread::spawn(move || {
-        std::thread::sleep(held);
-        drop(lock);
-    });
-    let began = std::time::Instant::now();
-    assert_eq!(follow(), "");
-    assert!(
-        began.elapsed() >= held,
-        "the follower did not wait: {:?}",
-        began.elapsed()
-    );
-    holder.join().unwrap();
-
-    // The channel moves: one lock commit, and the new offer is activated.
-    offer(&ids[1], "second");
-    let said = follow();
-    assert!(said.contains("moving app to"), "{said}");
-    assert_eq!(activated(), format!("second {}", std::process::id()));
-    let subjects = log();
-    assert_eq!(subjects.lines().count(), 2, "{subjects}");
-    assert!(subjects.starts_with("Follow app's provable channel to "), "{subjects}");
-    assert_eq!(git(&["status", "--porcelain"]), "");
-
-    // A consumer whose lock file has changes of its own is left alone.
-    offer(&ids[1], "third");
-    fs::write(
-        consumer_dir.join("flake.lock"),
-        format!("{}\n", fs::read_to_string(consumer_dir.join("flake.lock")).unwrap()),
-    )
-    .unwrap();
-    let said = follow();
-    assert!(said.contains("uncommitted changes; not following"), "{said}");
-    // It says why where `provable deploy wait` looks.
-    let refused = fs::read_to_string(home.path().join(".local/state/provable-follow/app.refused")).unwrap();
-    assert!(refused.contains("uncommitted changes"), "{refused}");
-
-    // A follower that fails (here: a configuration the flake doesn't have) says so too.
-    git(&["checkout", "--", "flake.lock"]);
-    let broken = run_in(
-        &consumer_dir,
-        "nix",
-        &[
-            "--extra-experimental-features",
-            "nix-command flakes",
-            "build",
-            "--impure",
-            "--no-link",
-            "--print-out-paths",
-            "--expr",
-            &expression.replace("homeConfiguration = \"me\"", "homeConfiguration = \"nobody\""),
-        ],
-    );
-    let failed = std::process::Command::new(Path::new(broken.trim()).join("bin/provable-follow-app"))
-        .env("HOME", home.path())
-        .env("GIT_AUTHOR_NAME", "test")
-        .env("GIT_AUTHOR_EMAIL", "test@example.invalid")
-        .env("GIT_COMMITTER_NAME", "test")
-        .env("GIT_COMMITTER_EMAIL", "test@example.invalid")
-        .output()
-        .unwrap();
-    assert!(!failed.status.success());
-    let refused = fs::read_to_string(home.path().join(".local/state/provable-follow/app.refused")).unwrap();
-    assert!(refused.contains("following failed"), "{refused}");
-    assert_eq!(activated(), format!("second {}", std::process::id()));
-
-    // A follower with no repository on this machine asks the input's own source what the
-    // channel names, and follows that: here the third offer, which the lock names since
-    // the failed run above and nothing has switched to.
-    assert_eq!(git(&["status", "--porcelain"]), "");
-    let asking = run_in(
-        &consumer_dir,
-        "nix",
-        &[
-            "--extra-experimental-features",
-            "nix-command flakes",
-            "build",
-            "--impure",
-            "--no-link",
-            "--print-out-paths",
-            "--expr",
-            &expression.replace(&format!("repository = \"{}\";", publisher_dir.display()), ""),
-        ],
-    );
-    assert_ne!(
-        asking.trim(),
-        program.parent().unwrap().parent().unwrap().to_str().unwrap()
-    );
-    let asked = std::process::Command::new(Path::new(asking.trim()).join("bin/provable-follow-app"))
-        .env("HOME", home.path())
-        .env("GIT_AUTHOR_NAME", "test")
-        .env("GIT_AUTHOR_EMAIL", "test@example.invalid")
-        .env("GIT_COMMITTER_NAME", "test")
-        .env("GIT_COMMITTER_EMAIL", "test@example.invalid")
-        .output()
-        .unwrap();
-    let said = format!(
-        "{}{}",
-        String::from_utf8_lossy(&asked.stdout),
-        String::from_utf8_lossy(&asked.stderr)
-    );
-    assert!(asked.status.success() && said.contains("switching to"), "{said}");
-    assert_eq!(activated(), format!("third {}", std::process::id()));
-    assert_eq!(
-        fs::read_to_string(home.path().join(".local/state/provable-follow/app"))
-            .unwrap()
-            .trim(),
-        channel_commit()
-    );
-    assert!(!home.path().join(".local/state/provable-follow/app.refused").exists());
-
-    // A follower told who signs the channel follows only a commit with that signature:
-    // here with no repository, so it fetches the commit to look at it.
-    let keys = tempfile::tempdir().unwrap();
-    let (key, public) = ssh_key(keys.path(), "channel");
-    let requiring = run_in(
-        &consumer_dir,
-        "nix",
-        &[
-            "--extra-experimental-features",
-            "nix-command flakes",
-            "build",
-            "--impure",
-            "--no-link",
-            "--print-out-paths",
-            "--expr",
-            &expression.replace(
-                &format!("repository = \"{}\";", publisher_dir.display()),
-                &format!("signedBy = [ \"{public} someone@somewhere\" ];"),
-            ),
-        ],
-    );
-    let require = || {
-        let output = std::process::Command::new(Path::new(requiring.trim()).join("bin/provable-follow-app"))
-            .env("HOME", home.path())
-            .env("GIT_AUTHOR_NAME", "test")
-            .env("GIT_AUTHOR_EMAIL", "test@example.invalid")
-            .env("GIT_COMMITTER_NAME", "test")
-            .env("GIT_COMMITTER_EMAIL", "test@example.invalid")
-            .output()
-            .unwrap();
-        assert!(output.status.success(), "{output:?}");
-        format!(
-            "{}{}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        )
-    };
-    let refusal = home.path().join(".local/state/provable-follow/app.refused");
-    offer(&ids[1], "fourth");
-    let said = require();
-    assert!(said.contains("not signed by a key this configuration names"), "{said}");
-    assert!(fs::read_to_string(&refusal).unwrap().contains("signedBy"));
-    assert_eq!(activated(), format!("third {}", std::process::id()));
-    assert_eq!(git(&["status", "--porcelain"]), "");
-    // The same offer, published again with the key: followed.
-    let (_, named) = crate::channel::current(&publisher_dir, "main").unwrap().unwrap();
-    let signing = crate::channel::Publication {
-        key: Some(&key),
-        ..Default::default()
-    };
-    publish(&NixCli, &publisher_dir, cache.path(), &named, "signed", &signing).unwrap();
-    let said = require();
-    assert!(said.contains("moving app to"), "{said}");
-    assert_eq!(activated(), format!("fourth {}", std::process::id()));
-    assert!(!refusal.exists());
-
-    // A follower may build another attribute of the committed flake and hand the built path
-    // to a command of the machine's, then run one more: how a NixOS machine switches.
-    let switch = home.path().join("switch");
-    fs::write(
-        &switch,
-        "#!/bin/sh\n\"$1/activate\"\necho \"$1\" > \"$HOME/switched\"\n",
-    )
-    .unwrap();
-    let after = home.path().join("after");
-    fs::write(&after, "#!/bin/sh\ntouch \"$HOME/afterwards\"\n").unwrap();
-    for script in [&switch, &after] {
-        fs::set_permissions(script, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-    }
-    let handing = run_in(
-        &consumer_dir,
-        "nix",
-        &[
-            "--extra-experimental-features",
-            "nix-command flakes",
-            "build",
-            "--impure",
-            "--no-link",
-            "--print-out-paths",
-            "--expr",
-            &expression.replace(
-                "homeConfiguration = \"me\";",
-                &format!(
-                    r#"build = "homeConfigurations.me.activationPackage"; activate = [ "{}" ]; afterwards = "{}";"#,
-                    switch.display(),
-                    after.display()
-                ),
-            ),
-        ],
-    );
-    offer(&ids[1], "fifth");
-    let output = std::process::Command::new(Path::new(handing.trim()).join("bin/provable-follow-app"))
-        .env("HOME", home.path())
-        .env("GIT_AUTHOR_NAME", "test")
-        .env("GIT_AUTHOR_EMAIL", "test@example.invalid")
-        .env("GIT_COMMITTER_NAME", "test")
-        .env("GIT_COMMITTER_EMAIL", "test@example.invalid")
-        .output()
-        .unwrap();
-    assert!(output.status.success(), "{output:?}");
-    assert_eq!(activated(), format!("fifth {}", std::process::id()));
-    let switched = fs::read_to_string(home.path().join("switched")).unwrap();
-    assert!(
-        switched.starts_with("/nix/store/") && switched.trim().ends_with("-generation"),
-        "{switched}"
-    );
-    assert!(home.path().join("afterwards").exists());
-
-    // Forward only: a ref led back to an earlier commit of the channel, signed as it is, is
-    // not followed.
-    let followed = channel_commit();
-    let earlier = run_in(&publisher_dir, "git", &["rev-parse", "refs/provable/channel/main~1"]);
-    run_in(
-        &publisher_dir,
-        "git",
-        &["update-ref", "refs/provable/channel/main", earlier.trim()],
-    );
-    let said = follow();
-    assert!(said.contains("does not come after"), "{said}");
-    assert_eq!(activated(), format!("fifth {}", std::process::id()));
-    assert_eq!(
-        fs::read_to_string(home.path().join(".local/state/provable-follow/app"))
-            .unwrap()
-            .trim(),
-        followed
-    );
-
-    // Leave nothing in the store: the channel's roots go, then what they held.
-    fs::remove_dir_all(cache.path().join("roots")).unwrap();
-    for path in stored {
-        let _ = NixCli.delete(&path);
-    }
-}
-
-/// Real Nix and Git: two machines follow into one configuration through a remote both pull
-/// from and push to. A machine pushes its lock move; the other takes it, forward only, and
-/// switches without a commit of its own; a move a person pushed is switched to as well;
-/// when both move at once, the one refused takes the other's branch and does not commit
-/// twice; and commits a person has not pushed are never pushed for them.
-#[test]
-fn real_nix_two_machines_follow_into_one_configuration() {
-    use crate::channel::{Channel, Offer, System, publish};
-    let nixpkgs = std::env::var("PROVABLE_TEST_NIXPKGS")
-        .expect("PROVABLE_TEST_NIXPKGS names a nixpkgs source; the development shell sets it");
-    let helpers = Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("Cargo and nextest set it when a test runs"))
-        .join("../../nix")
-        .canonicalize()
-        .unwrap();
-    let system = NixCli.system().unwrap();
-    let all = tempfile::tempdir().unwrap();
-    let root = all.path().canonicalize().unwrap();
-    let cache = tempfile::tempdir().unwrap();
-    let publisher = root.join("publisher");
-    fs::create_dir(&publisher).unwrap();
-    let ids = commits(&publisher, &["one"]);
-    let mut stored = vec![];
-    // Each call moves the channel to an offer that says `said`.
-    let mut offer = |said: &str| {
-        let made = tempfile::tempdir().unwrap();
-        fs::write(made.path().join("greeting"), format!("{said} {}", std::process::id())).unwrap();
-        let path = NixCli.add_to_store("release-outputs", made.path()).unwrap();
-        let channel = Channel {
-            target: "main".into(),
-            commit: ids[0].clone(),
-            source: None,
-            systems: [(
-                system.clone(),
-                System {
-                    offers: [(
-                        "app".to_owned(),
-                        Offer::Check {
-                            check: "release".into(),
-                            nar_hash: NixCli.nar_hash(&path).unwrap(),
-                            path: path.clone(),
-                            pass: "verdicts/0.json".into(),
-                        },
-                    )]
-                    .into(),
-                },
-            )]
-            .into(),
-        };
-        publish(
-            &NixCli,
-            &publisher,
-            cache.path(),
-            &channel,
-            "published",
-            &Default::default(),
-        )
-        .unwrap();
-        stored.push(path);
-    };
-    offer("first");
-
-    // The configuration: one repository on a remote, a checkout of it on each machine.
-    run_in(
-        &root,
-        "git",
-        &["init", "-q", "--bare", "-b", "main", "configuration.git"],
-    );
-    let remote = root.join("configuration.git");
-    let (a, b) = (root.join("a"), root.join("b"));
-    fs::create_dir(&a).unwrap();
-    let nixpkgs_input = nixpkgs_input(&a);
-    fs::write(
-        a.join("flake.nix"),
-        format!(
-            r#"{{
-  inputs.nixpkgs.url = "{nixpkgs_input}";
-  inputs.app.url = "git+file://{publisher}?ref=refs/provable/channel/main";
-  outputs = {{ self, nixpkgs, app }}:
-    let pkgs = nixpkgs.legacyPackages.{system:?}; in {{
-      homeConfigurations.me.activationPackage = pkgs.writeTextFile {{
-        name = "generation";
-        destination = "/activate";
-        executable = true;
-        text = ''
-          #!/bin/sh
-          cat ${{app.packages.{system:?}.app}}/greeting > "$HOME/activated"
-        '';
-      }};
-    }};
-}}
-"#,
-            publisher = publisher.display()
-        ),
-    )
-    .unwrap();
-    let identity = ["-c", "user.name=someone", "-c", "user.email=someone@example.invalid"];
-    let git = |dir: &Path, args: &[&str]| run_in(dir, "git", &[&identity[..], args].concat()).trim().to_owned();
-    git(&a, &["init", "-q", "-b", "main"]);
-    git(&a, &["add", "-A"]);
-    run_in(
-        &a,
-        "nix",
-        &["--extra-experimental-features", "nix-command flakes", "flake", "lock"],
-    );
-    git(&a, &["add", "-A"]);
-    git(&a, &["commit", "-qm", "a configuration"]);
-    git(&a, &["remote", "add", "origin", remote.to_str().unwrap()]);
-    git(&a, &["push", "-q", "origin", "main"]);
-    git(&root, &["clone", "-q", remote.to_str().unwrap(), "b"]);
-
-    let program = |flake: &Path| {
-        let expression = format!(
-            r#"let pkgs = import {nixpkgs} {{ system = {system:?}; }}; in
-               import {helpers}/follower.nix {{ inherit pkgs; lib = pkgs.lib; }} {{
-                 name = "app"; flake = "{flake}"; homeConfiguration = "me"; repository = "{publisher}";
-                 remote = "origin";
-               }}"#,
-            helpers = helpers.display(),
-            flake = flake.display(),
-            publisher = publisher.display()
-        );
-        let built = run_in(
-            &root,
-            "nix",
-            &[
-                "--extra-experimental-features",
-                "nix-command flakes",
-                "build",
-                "--impure",
-                "--no-link",
-                "--print-out-paths",
-                "--expr",
-                &expression,
-            ],
-        );
-        Path::new(built.trim()).join("bin/provable-follow-app")
-    };
-    let (follow_a, follow_b) = (program(&a), program(&b));
-    let (home_a, home_b) = (root.join("home_a"), root.join("home_b"));
-    fs::create_dir(&home_a).unwrap();
-    fs::create_dir(&home_b).unwrap();
-    let follow = |program: &Path, home: &Path| {
-        let output = std::process::Command::new(program)
-            .env("HOME", home)
-            .env("GIT_AUTHOR_NAME", "follower")
-            .env("GIT_AUTHOR_EMAIL", "follower@example.invalid")
-            .env("GIT_COMMITTER_NAME", "follower")
-            .env("GIT_COMMITTER_EMAIL", "follower@example.invalid")
-            .output()
-            .unwrap();
-        let said = format!(
-            "{}{}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        );
-        assert!(output.status.success(), "{said}");
-        said
-    };
-    let activated = |home: &Path| fs::read_to_string(home.join("activated")).unwrap_or_default();
-    let says = |said: &str| format!("{said} {}", std::process::id());
-    let head = |dir: &Path| git(dir, &["rev-parse", "HEAD"]);
-    let on_remote = || git(&remote, &["rev-parse", "main"]);
-    let moves = |dir: &Path| {
-        git(dir, &["log", "--format=%s"])
-            .lines()
-            .filter(|subject| subject.starts_with("Follow app"))
-            .count()
-    };
-
-    // The channel moves; machine A follows, and its lock move reaches the remote.
-    follow(&follow_a, &home_a);
-    offer("second");
-    let said = follow(&follow_a, &home_a);
-    assert!(said.contains("moving app to"), "{said}");
-    assert_eq!(activated(&home_a), says("second"));
-    assert_eq!((moves(&a), on_remote()), (1, head(&a)));
-
-    // Machine B takes that move from the remote: no commit of its own, and it switches.
-    let said = follow(&follow_b, &home_b);
-    assert!(
-        said.contains("brought main up to origin's") && !said.contains("moving"),
-        "{said}"
-    );
-    assert_eq!(activated(&home_b), says("second"));
-    assert_eq!((head(&b), moves(&b)), (head(&a), 1));
-    assert_eq!(follow(&follow_b, &home_b), "");
-
-    // A person changes the configuration and pushes it: each machine switches to it,
-    // though no channel moved.
-    fs::write(a.join("note"), "by hand\n").unwrap();
-    git(&a, &["add", "note"]);
-    git(&a, &["commit", "-qm", "by hand"]);
-    git(&a, &["push", "-q", "origin", "main"]);
-    let said = follow(&follow_b, &home_b);
-    assert!(
-        said.contains("brought main up to") && said.contains("switching to"),
-        "{said}"
-    );
-    assert_eq!(head(&b), head(&a));
-    assert!(follow(&follow_a, &home_a).contains("switching to"));
-    assert_eq!(follow(&follow_a, &home_a), "");
-
-    // Both move at once: as A pushes its lock move, B has pushed its own first. A takes
-    // B's branch and finds the lock where it would put it: one move in the history, not two.
-    offer("third");
-    let hook = a.join(".git/hooks/pre-push");
-    fs::create_dir_all(hook.parent().unwrap()).unwrap();
-    fs::write(
-        &hook,
-        format!(
-            "#!/bin/sh\nif [ ! -e {mark} ]; then\n  touch {mark}\n  HOME={home} {program} > {log} 2>&1\nfi\n",
-            mark = root.join("raced").display(),
-            home = home_b.display(),
-            program = follow_b.display(),
-            log = root.join("b.log").display()
-        ),
-    )
-    .unwrap();
-    fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-    let said = follow(&follow_a, &home_a);
-    assert!(
-        said.contains("origin moved first; taking its main and moving again"),
-        "{said}"
-    );
-    assert!(
-        root.join("raced").exists(),
-        "{}",
-        fs::read_to_string(root.join("b.log")).unwrap_or_default()
-    );
-    assert_eq!((activated(&home_a), activated(&home_b)), (says("third"), says("third")));
-    assert_eq!((head(&a), head(&b)), (on_remote(), on_remote()));
-    assert_eq!((moves(&a), moves(&b)), (2, 2));
-    assert_eq!(git(&a, &["status", "--porcelain"]), "");
-    fs::remove_file(&hook).unwrap();
-
-    // Someone goes back: the lock is moved to what it named before, and pushed. Each machine
-    // switches to that and holds there, moving the lock forward again only when the channel
-    // names another commit.
-    let earlier = git(&a, &["show", "HEAD~1:flake.lock"]);
-    fs::write(a.join("flake.lock"), format!("{earlier}\n")).unwrap();
-    git(&a, &["commit", "-qam", "Hold app at the one before"]);
-    git(&a, &["push", "-q", "origin", "main"]);
-    for (program, home, checkout) in [(&follow_a, &home_a, &a), (&follow_b, &home_b, &b)] {
-        let said = follow(program, home);
-        assert!(
-            said.contains("was moved back from") && said.contains("holding"),
-            "{said}"
-        );
-        assert!(!said.contains("moving app to"), "{said}");
-        assert_eq!(activated(home), says("second"));
-        assert_eq!(moves(checkout), 2);
-        assert_eq!(follow(program, home), "");
-    }
-    assert_eq!((head(&a), head(&b)), (on_remote(), on_remote()));
-
-    // A commit a person made here and has not pushed is theirs to push: the lock move after
-    // it is made and switched to, and stays here.
-    fs::write(a.join("note"), "not pushed\n").unwrap();
-    git(&a, &["commit", "-qam", "not pushed"]);
-    let before = on_remote();
-    offer("fourth");
-    let said = follow(&follow_a, &home_a);
-    assert!(
-        said.contains("has commits origin has not; the lock move is not pushed"),
-        "{said}"
-    );
-    assert_eq!(activated(&home_a), says("fourth"));
-    assert_eq!(on_remote(), before);
-
-    // As the machine's one follower runs it: `--together` follows up to the switch and leaves
-    // what it would switch for; `--switch` then switches, and records it for the channel.
-    offer("fifth");
-    let shared = root.join("shared");
-    fs::create_dir(&shared).unwrap();
-    let with = |word: &str| {
-        let output = std::process::Command::new(&follow_a)
-            .args([word, shared.to_str().unwrap()])
-            .env("HOME", &home_a)
-            .env("GIT_AUTHOR_NAME", "follower")
-            .env("GIT_AUTHOR_EMAIL", "follower@example.invalid")
-            .env("GIT_COMMITTER_NAME", "follower")
-            .env("GIT_COMMITTER_EMAIL", "follower@example.invalid")
-            .output()
-            .unwrap();
-        assert!(output.status.success(), "{output:?}");
-        String::from_utf8_lossy(&output.stdout).into_owned()
-    };
-    let recorded = || fs::read_to_string(home_a.join(".local/state/provable-follow/app")).unwrap();
-    let before = recorded();
-    let said = with("--together");
-    assert!(
-        said.contains("moving app to") && !said.contains("switching to"),
-        "{said}"
-    );
-    assert_eq!(activated(&home_a), says("fourth"));
-    assert_eq!(recorded(), before);
-    let waiting = fs::read_to_string(shared.join("next/app")).unwrap();
-    assert!(shared.join("upstream").exists());
-    let said = with("--switch");
-    assert!(said.contains("switching to") && said.contains("done"), "{said}");
-    assert_eq!(activated(&home_a), says("fifth"));
-    assert_eq!(recorded(), waiting);
-
-    fs::remove_dir_all(cache.path().join("roots")).unwrap();
-    for path in stored {
-        let _ = NixCli.delete(&path);
-    }
-}
-
-/// Real Nix: the machine's one follower runs every channel's program up to the switch, under
-/// one lock, and then switches once if any of them came to one. A program that fails does
-/// not hold the others back; nothing to switch for is no switch; and a switch that fails is
-/// said for each channel that waited on it.
-#[test]
-fn real_nix_the_one_follower_switches_once_for_every_channel() {
-    let nixpkgs = std::env::var("PROVABLE_TEST_NIXPKGS")
-        .expect("PROVABLE_TEST_NIXPKGS names a nixpkgs source; the development shell sets it");
-    let helpers = Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("Cargo and nextest set it when a test runs"))
-        .join("../../nix")
-        .canonicalize()
-        .unwrap();
-    let system = NixCli.system().unwrap();
-    let here = tempfile::tempdir().unwrap();
-    let dir = here.path().canonicalize().unwrap();
-    let calls = dir.join("calls");
-    // A channel's program, stood in for: it says how it was called, and with `--together`
-    // leaves what `comes` says: a commit to switch for, nothing, or a failure.
-    let program = |name: &str, comes: &str| {
-        let file = dir.join(name);
-        let body = match comes {
-            "fails" => "exit 3".to_owned(),
-            "nothing" => "exit 0".to_owned(),
-            commit => format!("mkdir -p \"$2/next\"; echo {commit} > \"$2/next/{name}\""),
-        };
-        fs::write(
-            &file,
-            format!(
-                "#!/bin/sh\necho \"{name} $1\" >> {calls}\nif [ \"$1\" = --switch ]; then\n  ls \"$2/next\" | tr '\\n' ' ' >> {calls}; echo >> {calls}\n  exit \"$(cat {dir}/switch 2> /dev/null || echo 0)\"\nfi\n{body}\n",
-                calls = calls.display(),
-                dir = dir.display()
-            ),
-        )
-        .unwrap();
-        fs::set_permissions(&file, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-        format!("{{ name = \"{name}\"; program = \"{}\"; }}", file.display())
-    };
-    let built = |programs: &[String]| {
-        let expression = format!(
-            "let pkgs = import {nixpkgs} {{ system = {system:?}; }}; in
-             import {}/follow_all.nix {{ inherit pkgs; lib = pkgs.lib; }} {{ programs = [ {} ]; }}",
-            helpers.display(),
-            programs.join(" ")
-        );
-        let out = run_in(
-            &dir,
-            "nix",
-            &[
-                "--extra-experimental-features",
-                "nix-command flakes",
-                "build",
-                "--impure",
-                "--no-link",
-                "--print-out-paths",
-                "--expr",
-                &expression,
-            ],
-        );
-        Path::new(out.trim()).join("bin/provable-follow")
-    };
-    let home = dir.join("home");
-    fs::create_dir(&home).unwrap();
-    let run = |follower: &Path| {
-        let _ = fs::remove_file(&calls);
-        let status = std::process::Command::new(follower)
-            .env("HOME", &home)
-            .status()
-            .unwrap();
-        (status.success(), fs::read_to_string(&calls).unwrap_or_default())
-    };
-
-    // Three channels: one fails, two come to a switch. Each is run, then one switch, by the
-    // first channel's program, for both that wait on it.
-    let all = built(&[program("app", "c1"), program("broken", "fails"), program("tool", "c2")]);
-    let (ok, called) = run(&all);
-    assert!(ok);
-    assert_eq!(
-        called,
-        "app --together\nbroken --together\ntool --together\napp --switch\napp tool \n"
-    );
-    // The folder they shared is gone, and the machine's lock is there.
-    assert!(home.join(".local/state/provable-follow/lock").exists());
-
-    // Nothing to switch for: no switch.
-    let quiet = built(&[program("app", "nothing"), program("tool", "nothing")]);
-    assert_eq!(run(&quiet), (true, "app --together\ntool --together\n".to_owned()));
-
-    // A switch that fails is said for each channel that waited on it.
-    fs::write(dir.join("switch"), "1").unwrap();
-    let failing = built(&[program("app", "c1"), program("tool", "c2")]);
-    let (ok, _) = run(&failing);
-    assert!(!ok);
-    for name in ["app", "tool"] {
-        let refused = fs::read_to_string(home.join(format!(".local/state/provable-follow/{name}.refused"))).unwrap();
-        assert!(refused.contains("the switch failed"), "{refused}");
-    }
-}
-
-/// Real Nix: a follower fetches a build entry its channel offers from the binary cache the
-/// record names when the path is not in the store. Here the cache's key is not one this
-/// machine's Nix trusts, as on a machine not set up for it: the follower says so and moves
-/// nothing. (That a trusted key lets the copy through is Nix's own, and needs a machine set
-/// up for it.)
-#[test]
-fn real_nix_a_follower_fetches_a_build_offer_or_says_why_it_cannot() {
-    use crate::channel::{Channel, Offer, System, publish};
-    let nixpkgs = std::env::var("PROVABLE_TEST_NIXPKGS")
-        .expect("PROVABLE_TEST_NIXPKGS names a nixpkgs source; the development shell sets it");
-    let helpers = Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("Cargo and nextest set it when a test runs"))
-        .join("../../nix")
-        .canonicalize()
-        .unwrap();
-    let system = NixCli.system().unwrap();
-    let publisher = tempfile::tempdir().unwrap();
-    let consumer = tempfile::tempdir().unwrap();
-    let cache = tempfile::tempdir().unwrap();
-    let binary_cache = tempfile::tempdir().unwrap();
-    let home = tempfile::tempdir().unwrap();
-    let publisher_dir = publisher.path().canonicalize().unwrap();
-    let consumer_dir = consumer.path().canonicalize().unwrap();
-    let ids = commits(&publisher_dir, &["one"]);
-    let nix = |dir: &Path, args: &[&str]| {
-        let mut all = vec!["--extra-experimental-features", "nix-command flakes"];
-        all.extend(args);
-        run_in(dir, "nix", &all)
-    };
-
-    // A built path, as a build entry's output is: pushed to a cache with a key of its own.
-    let secret = nix(&publisher_dir, &["key", "generate-secret", "--key-name", "test-1"]);
-    let key = binary_cache.path().join("signing.key");
-    fs::write(&key, secret).unwrap();
-    let made = format!(
-        r#"derivation {{ name = "tool"; system = "{system}"; builder = "/bin/sh";
-             args = [ "-c" "echo {:?}-{} > $out" ]; }}"#,
-        std::time::SystemTime::now(),
-        std::process::id()
-    );
-    let path = nix(
-        &publisher_dir,
-        &["build", "--impure", "--no-link", "--print-out-paths", "--expr", &made],
-    );
-    let path = path.trim().to_owned();
-    let held = binary_cache.path().join("cache");
-    let to = format!("file://{}?secret-key={}", held.display(), key.display());
-    nix(&publisher_dir, &["copy", "--to", &to, &path]);
-    let from = format!("file://{}", held.display());
-
-    let channel = Channel {
-        target: "main".into(),
-        commit: ids[0].clone(),
-        source: None,
-        systems: [(
-            system.clone(),
-            System {
-                offers: [(
-                    "tool".to_owned(),
-                    Offer::Build {
-                        build: "tool".into(),
-                        path: path.clone(),
-                        drv: "/nix/store/00000000000000000000000000000000-tool.drv".into(),
-                        binary_cache: from.clone(),
-                    },
-                )]
-                .into(),
-            },
-        )]
-        .into(),
-    };
-    publish(
-        &NixCli,
-        &publisher_dir,
-        cache.path(),
-        &channel,
-        "published",
-        &Default::default(),
-    )
-    .unwrap();
-
-    // An offer says its path as text too (`offered`), which asks nothing of whoever
-    // evaluates: a machine that does not have the path, and fetches from no store that
-    // does, can still say what it wants deployed. The path as Nix knows it (`outPath`) is
-    // refused there, which is why a configuration says the text.
-    let absent = "/nix/store/00000000000000000000000000000000-elsewhere";
-    let elsewhere = Channel {
-        target: "elsewhere".into(),
-        // Of a system this machine is not: the gate does not hold another system's paths.
-        systems: [(
-            "other-system".to_owned(),
-            System {
-                offers: [(
-                    "tool".to_owned(),
-                    Offer::Build {
-                        build: "tool".into(),
-                        path: absent.into(),
-                        drv: "/nix/store/00000000000000000000000000000000-elsewhere.drv".into(),
-                        binary_cache: from.clone(),
-                    },
-                )]
-                .into(),
-            },
-        )]
-        .into(),
-        ..channel.clone()
-    };
-    publish(
-        &NixCli,
-        &publisher_dir,
-        cache.path(),
-        &elsewhere,
-        "published",
-        &Default::default(),
-    )
-    .unwrap();
-    let offer = format!(
-        "git+file://{}?ref=refs/provable/channel/elsewhere#packages.other-system.tool",
-        publisher_dir.display()
-    );
-    assert_eq!(
-        nix(&publisher_dir, &["eval", "--raw", &format!("{offer}.offered")]),
-        absent
-    );
-    let refused = std::process::Command::new("nix")
-        .args(["--extra-experimental-features", "nix-command flakes", "eval", "--raw"])
-        .arg(format!("{offer}.outPath"))
-        .current_dir(&publisher_dir)
-        .output()
-        .unwrap();
-    assert!(
-        !refused.status.success() && String::from_utf8_lossy(&refused.stderr).contains("is required"),
-        "{refused:?}"
-    );
-
-    // A consumer whose input is the channel; it is never switched to here.
-    fs::write(
-        consumer_dir.join("flake.nix"),
-        format!(
-            r#"{{
-  inputs.app.url = "git+file://{}?ref=refs/provable/channel/main";
-  outputs = {{ self, app }}: {{ }};
-}}
-"#,
-            publisher_dir.display()
-        ),
-    )
-    .unwrap();
-    let git = |args: &[&str]| run_in(&consumer_dir, "git", args);
-    git(&["init", "-q", "-b", "main"]);
-    git(&["add", "-A"]);
-    nix(&consumer_dir, &["flake", "lock"]);
-    git(&["add", "-A"]);
-    let identity = ["-c", "user.name=test", "-c", "user.email=test@example.invalid"];
-    git(&[&identity[..], &["commit", "-qm", "a consumer"]].concat());
-    // A cache that asks for no credentials first; then one read as a named authority.
-    let expression = format!(
-        r#"let pkgs = import {nixpkgs} {{ system = {system:?}; }}; in
-           import {helpers}/follower.nix {{ inherit pkgs; lib = pkgs.lib; }} {{
-             name = "app"; flake = "{consumer}"; homeConfiguration = "me"; repository = "{publisher}";
-             # how the cache is read
-           }}"#,
-        helpers = helpers.display(),
-        consumer = consumer_dir.display(),
-        publisher = publisher_dir.display()
-    );
-    let program = nix(
-        &consumer_dir,
-        &[
-            "build",
-            "--impure",
-            "--no-link",
-            "--print-out-paths",
-            "--expr",
-            &expression,
-        ],
-    );
-
-    // The path is gone from this store, as on a machine that never built it.
-    fs::remove_dir_all(cache.path().join("roots")).unwrap();
-    assert!(NixCli.delete(&path).unwrap());
-    let follow = || {
-        std::process::Command::new(Path::new(program.trim()).join("bin/provable-follow-app"))
-            .env("HOME", home.path())
-            .output()
-            .unwrap()
-    };
-    let output = follow();
-    let said = format!(
-        "{}{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
-    assert!(output.status.success(), "{said}");
-    assert!(said.contains(&format!("fetching tool ({path}) from {from}")), "{said}");
-    assert!(said.contains("lacks a signature by a trusted key"), "{said}");
-    let refused = fs::read_to_string(home.path().join(".local/state/provable-follow/app.refused")).unwrap();
-    assert!(
-        refused.contains("could not be copied from") && refused.contains("trusted-public-keys"),
-        "{refused}"
-    );
-    assert!(!Path::new(&path).exists());
-    assert!(!home.path().join(".local/state/provable-follow/app").exists());
-
-    // With the cache's read authority named, the follower has provable run that one copy as
-    // it: a sealed secret is then served as a file is. (provable is stood in for: it says
-    // how it was called and runs the command.)
-    let stand_in = home.path().join("provable/bin");
-    fs::create_dir_all(&stand_in).unwrap();
-    let called = home.path().join("called");
-    fs::write(
-        stand_in.join("provable"),
-        format!(
-            "#!/bin/sh\necho \"$1 $2 $3 $4 $5 $6 $7\" > {}\nshift 6\nexec \"$@\"\n",
-            called.display()
-        ),
-    )
-    .unwrap();
-    fs::set_permissions(
-        stand_in.join("provable"),
-        std::os::unix::fs::PermissionsExt::from_mode(0o755),
-    )
-    .unwrap();
-    let by_authority = nix(
-        &consumer_dir,
-        &[
-            "build",
-            "--impure",
-            "--no-link",
-            "--print-out-paths",
-            "--expr",
-            &expression.replace(
-                "# how the cache is read",
-                &format!(
-                    "cacheAuthority = \"cache-read\"; routes = \"/machine/routes.json\"; provable = \"{}\";",
-                    stand_in.parent().unwrap().display()
-                ),
-            ),
-        ],
-    );
-    let output = std::process::Command::new(Path::new(by_authority.trim()).join("bin/provable-follow-app"))
-        .env("HOME", home.path())
-        .output()
-        .unwrap();
-    assert!(output.status.success(), "{output:?}");
-    assert_eq!(
-        fs::read_to_string(&called).unwrap().trim(),
-        "authority with cache-read --routes /machine/routes.json -- nix"
-    );
-    let refused = fs::read_to_string(home.path().join(".local/state/provable-follow/app.refused")).unwrap();
-    assert!(refused.contains("as the authority cache-read"), "{refused}");
-
-    // A machine that says where it fetches builds from fetches from there, whatever
-    // address the channel's record gives: the record's is the publisher's own.
-    let declared = nix(
-        &consumer_dir,
-        &[
-            "build",
-            "--impure",
-            "--no-link",
-            "--print-out-paths",
-            "--expr",
-            &expression.replace(
-                "# how the cache is read",
-                "binaryCache = \"file:///this/machines/cache\";",
-            ),
-        ],
-    );
-    let output = std::process::Command::new(Path::new(declared.trim()).join("bin/provable-follow-app"))
-        .env("HOME", home.path())
-        .output()
-        .unwrap();
-    let said = format!(
-        "{}{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
-    assert!(
-        said.contains(&format!("fetching tool ({path}) from file:///this/machines/cache")),
-        "{said}"
-    );
-    assert!(!said.contains(&format!("from {from}")), "{said}");
-}
-
-/// Real Nix: a NixOS machine that follows no channel and deploys what its own target's
-/// channel names (`provable.deploy`). The machine's one follower asks the channel each time
+/// Real Nix: a NixOS machine that deploys what its own target's
+/// channel names (`provable.deploy`). The machine asks the channel each time
 /// it looks and switches to nothing itself; the deployment has the units any deployment
 /// has, and its program tells `provable deploy want` the channel, the offer and the keys.
 #[test]
@@ -12795,7 +10998,7 @@ in {{
     let bin = "/run/current-system/sw/bin";
     assert_eq!(declared["failed"], serde_json::json!([]));
 
-    // The follower asks the channel, and has no switch of its own to make.
+    // Each look asks the channel, and switches to nothing itself.
     let all = declared["all"].as_str().unwrap();
     assert!(
         all.contains(&format!("{bin}/provable-deploy-system want || true")),
@@ -12843,16 +11046,16 @@ in {{
     assert!(
         clash["failed"][0]
             .as_str()
-            .is_some_and(|why| why.contains("system is declared both as provable.deploy and as another deployment")),
+            .is_some_and(|why| why.contains("system is declared both as provable.deploy and as provable.deployments")),
         "{clash}"
     );
 }
 
 /// Real Nix: the NixOS module evaluates in a NixOS configuration, for a Linux machine. The
-/// one user who follows gets units of their own for each channel and deployment, started
-/// through the current system, and may run exactly one command as root.
+/// machine's one user gets a unit that looks and one for each deployment, started through
+/// the current system, and may run exactly one command as root.
 #[test]
-fn real_nix_the_nixos_module_follows_as_one_user_with_one_root_command() {
+fn real_nix_the_nixos_module_runs_as_one_user_with_one_root_command() {
     let nixpkgs = std::env::var("PROVABLE_TEST_NIXPKGS")
         .expect("PROVABLE_TEST_NIXPKGS names a nixpkgs source; the development shell sets it");
     let helpers = Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("Cargo and nextest set it when a test runs"))
@@ -12871,15 +11074,16 @@ fn real_nix_the_nixos_module_follows_as_one_user_with_one_root_command() {
         provable.package = pkgs.hello;
         provable.user = "me";
         provable.flake.path = "/home/me/configuration";
-        provable.follow.app = {{
-          repository = "/home/me/app";
+        provable.deploy.app = {{
+          url = "https://host/owner/app";
           signedBy = [ "ssh-ed25519 AAAA" ];
-          deploy = {{
-            path = "/nix/store/x-app"; channel = {{ commit = "c0ffee"; }}; command = "/bin/install-app";
-            verify = "/bin/verify-app"; verifyInterval = 7200;
-          }};
+          command = "/bin/install-app";
+          verify = "/bin/verify-app"; verifyInterval = 7200;
         }};
-        provable.follow.far = {{ interval = 600; }};
+        provable.deployments.stack = {{
+          path = "/nix/store/x-stack"; commit = "c0ffee"; command = "/bin/apply-stack";
+          verify = "/bin/verify-stack";
+        }};
         provable.due.store = {{ flake = "/home/me/store"; }};
         provable.take.tool = {{ flake = "/home/me/tool"; signedBy = [ "ssh-ed25519 AAAA" ]; }};
         provable.hint.listen = "100.64.0.7:7411";
@@ -12912,8 +11116,7 @@ in {{
   sudo = builtins.filter (rule: rule.users == [ "me" ]) config.security.sudo.extraRules;
   inherit programs;
   want = (package "provable-deploy-want").text;
-  follow = (package "provable-follow-app").text;
-  tmpfiles = config.systemd.user.tmpfiles.users.me.rules;
+  asking = (package "provable-deploy-app").text;
 }}"#,
         helpers = helpers.display()
     );
@@ -12933,26 +11136,26 @@ in {{
     let declared: serde_json::Value = serde_json::from_str(&json).unwrap();
     let bin = "/run/current-system/sw/bin";
 
-    // Told to look, the follower's own unit starts: the socket of its name is the user's
-    // service manager's, bound whether or not the address is there yet, and no unit of
-    // provable's runs to listen. The follower takes what waits on the descriptor it is
-    // handed, before it looks.
+    // Told to look, the looking unit starts: the socket of its name is the user's service
+    // manager's, bound whether or not the address is there yet, and no unit of provable's
+    // runs to listen. The program takes what waits on the descriptor it is handed, before
+    // it looks.
     assert_eq!(
         declared["sockets"],
         serde_json::json!({ "provable-follow": {
             "listenStreams": ["100.64.0.7:7411"], "wantedBy": ["default.target"], "free": true, "condition": "me",
         } })
     );
-    assert!(declared["services"].get("provable-follow-hint").is_none());
-    // The socket cannot be started while its unit runs, which is when a switch the unit
-    // makes would start it: each run of the unit ends by starting it.
+    // The socket cannot be started while its unit runs: each run of the unit ends by
+    // starting it.
     assert_eq!(
         declared["services"]["provable-follow"]["after"],
         serde_json::json!([["provable-follow.socket"], ["provable-follow.socket"]])
     );
     let all = declared["all"].as_str().unwrap();
+    let asks = all.find(&format!("{bin}/provable-deploy-app want || true"));
     assert!(
-        all.contains("LISTEN_FDS") && all.contains("hint drain <&3") && all.find("hint drain") < all.find("flock 9"),
+        all.contains("LISTEN_FDS") && all.contains("hint drain <&3") && asks.is_some() && all.find("hint drain") < asks,
         "{all}"
     );
     // One command as root, and no other: the program that switches to a built system.
@@ -12972,30 +11175,24 @@ in {{
             "provable-switch",
             "provable-deploy-want",
             "provable-follow",
-            "provable-follow-app",
-            "provable-follow-far",
             "provable-take-tool",
             "provable-due-store",
+            "provable-deploy-stack",
             "provable-deploy-app"
         ])
     );
-    // A repository this machine keeps at an input's newest admitted commit is taken by the
-    // one follower too, after the followers and before the checks that are due.
-    let all = declared["all"].as_str().unwrap();
+    // Each look asks the channels first, then takes, then runs what is due, last. Only a
+    // deployment that asks a channel is asked: one of the configuration's own content is
+    // told what it wants by a switch.
     let (take, due) = (
         all.find(&format!("{bin}/provable-take-tool || true")),
         all.find(&format!("{bin}/provable-due-store || true")),
     );
-    assert!(take.is_some() && take < due, "{all}");
-    // The checks that run of themselves are run by the one follower, last.
+    assert!(asks < take && take < due, "{all}");
+    assert!(!all.contains("provable-deploy-stack"), "{all}");
     assert!(
-        declared["all"]
-            .as_str()
-            .unwrap()
-            .trim_end()
-            .ends_with(&format!("{bin}/provable-due-store || true")),
-        "{}",
-        declared["all"]
+        all.trim_end().ends_with(&format!("{bin}/provable-due-store || true")),
+        "{all}"
     );
 
     // Each unit is the one user's, and starts its program through the current system.
@@ -13003,26 +11200,29 @@ in {{
     for (name, start) in [
         ("provable-follow", format!("{bin}/provable-follow")),
         ("provable-deploy-app", format!("{bin}/provable-deploy-app run --agent")),
+        (
+            "provable-deploy-stack",
+            format!("{bin}/provable-deploy-stack run --agent"),
+        ),
         ("provable-deploy-want", format!("{bin}/provable-deploy-want")),
     ] {
         assert_eq!(services[name]["start"], start, "{name}");
         assert_eq!(services[name]["condition"], "me", "{name}");
     }
-    assert_eq!(services.as_object().unwrap().len(), 3, "{services:#}");
-    // A channel published on this machine is followed when its ref's folder changes; one
-    // published elsewhere is asked for on its interval.
-    assert_eq!(
-        declared["paths"]["provable-follow"]["path"],
-        serde_json::json!({ "PathChanged": ["/home/me/app/.git/refs/provable/channel"] })
+    assert_eq!(services.as_object().unwrap().len(), 4, "{services:#}");
+    // The machine looks once the user's manager has started and on the smallest interval
+    // anything it does names, by a timer, and watches no folder: no look or deployment is
+    // part of the user's default target, which a switch waits for.
+    assert!(
+        declared["paths"].get("provable-follow").is_none(),
+        "{:#}",
+        declared["paths"]
     );
-    // The one follower also runs once the user's manager has started and on the smallest
-    // interval any channel names, by a timer: no follower or deployment is part of the
-    // user's default target, which a switch waits for.
     assert_eq!(
         declared["timers"]["provable-follow"]["timer"],
         serde_json::json!({ "OnStartupSec": 5, "OnUnitActiveSec": 30 })
     );
-    for name in ["provable-follow", "provable-deploy-app"] {
+    for name in ["provable-follow", "provable-deploy-app", "provable-deploy-stack"] {
         assert_eq!(services[name]["wantedBy"], serde_json::json!([]), "{name}");
         assert_eq!(
             declared["timers"][name]["wantedBy"],
@@ -13030,10 +11230,6 @@ in {{
             "{name}"
         );
     }
-    assert_eq!(
-        declared["tmpfiles"],
-        serde_json::json!(["d /home/me/app/.git/refs/provable/channel - - - -"])
-    );
     // A deployment runs while it is pending, and its verify on its interval.
     assert_eq!(
         declared["paths"]["provable-deploy-app"]["path"],
@@ -13043,30 +11239,25 @@ in {{
         declared["timers"]["provable-deploy-app"]["timer"],
         serde_json::json!({ "OnStartupSec": 5, "OnUnitActiveSec": 7200 })
     );
+    // A switch tells a deployment of the configuration's own content what it wants, as of
+    // the configuration's checkout.
     let want = declared["want"].as_str().unwrap();
     assert!(
-        want.contains("deploy want app --target main --path /nix/store/x-app --command /bin/install-app")
+        want.contains("deploy want stack --target main --path /nix/store/x-stack --command /bin/apply-stack")
             && want.contains("--commit c0ffee")
-            && want.contains("--repository /home/me/app")
-            && want.contains("--verify /bin/verify-app"),
+            && want.contains("--repository /home/me/configuration")
+            && want.contains("--verify /bin/verify-stack")
+            && !want.contains("deploy want app"),
         "{want}"
     );
-
-    // The follower builds this machine's system from the committed flake as the user, and
-    // hands the built system to the root command; then records what the deployments want.
-    let follow = declared["follow"].as_str().unwrap();
+    // And one that asks a channel asks it where it is published, for this machine's system.
+    let asking = declared["asking"].as_str().unwrap();
     assert!(
-        follow.contains(r#"attribute='nixosConfigurations."box".config.system.build.toplevel'"#),
-        "{follow}"
+        asking.contains(
+            "deploy want app --channel https://host/owner/app --target main --offer app --system x86_64-linux"
+        ) && asking.contains("--signed-by 'ssh-ed25519 AAAA'"),
+        "{asking}"
     );
-    assert!(
-        follow.contains(&format!(
-            r#"/run/wrappers/bin/sudo {bin}/provable-switch "$generation""#
-        )),
-        "{follow}"
-    );
-    assert!(follow.contains(&format!("{bin}/provable-deploy-want")), "{follow}");
-    assert!(follow.contains("verify-commit"), "{follow}");
 }
 
 /// Real Nix: the root command switches to a built NixOS system and to nothing else. It
@@ -13319,11 +11510,11 @@ in {{
     assert_eq!((none["declared"].is_null(), none["service"].is_null()), (true, true));
 }
 
-/// Real Nix: the home-manager module gives each followed channel a program in the profile
-/// and a launchd agent that watches the repository's channel folder and runs that program
-/// through the profile. Home-manager's own options are stood in for.
+/// Real Nix: the home-manager module gives the machine one launchd agent that looks, and
+/// each deployment a program in the profile and an agent that runs it through the profile.
+/// Home-manager's own options are stood in for.
 #[test]
-fn real_nix_the_follow_module_declares_an_agent_for_each_channel() {
+fn real_nix_the_home_manager_module_declares_an_agent_for_each_deployment() {
     let nixpkgs = std::env::var("PROVABLE_TEST_NIXPKGS")
         .expect("PROVABLE_TEST_NIXPKGS names a nixpkgs source; the development shell sets it");
     let helpers = Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("Cargo and nextest set it when a test runs"))
@@ -13351,23 +11542,19 @@ fn real_nix_the_follow_module_declares_an_agent_for_each_channel() {
     specialArgs = {{ inherit pkgs lib; }};
     modules = [ home {helpers}/follow.nix {{
       home.homeDirectory = "/home/me";
-      provable.flake = {{ path = "/consumer"; homeConfiguration = "me@host"; }};
-      provable.follow.app.repository = "/publisher";
+      provable.flake.path = "/consumer";
       provable.package = pkgs.writeShellScriptBin "provable" "";
-      provable.follow.app.deploy = {{
-        path = "/nix/store/x-app"; channel = {{ commit = "c0ffee"; }}; command = "/bin/install-app"; retryInterval = 900;
+      provable.deployments.app = {{
+        path = "/nix/store/x-app"; commit = "c0ffee"; command = "/bin/install-app"; retryInterval = 900;
         verify = "/bin/verify-app"; verifyInterval = 7200;
-        qualifiedAuthority = "ring"; qualifiedRemote = "origin";
       }};
-      provable.follow.tool = {{ repository = "/other"; target = "release"; input = "tool-channel"; }};
-      provable.follow.far = {{ interval = 600; }};
-      provable.follow.ring = {{ repository = "/publisher"; qualifiedBy = "phones"; }};
+      provable.deploy.tool = {{ url = "/other"; target = "release"; command = "/bin/install-tool"; interval = 600; }};
+      provable.take.far = {{ flake = "/far"; }};
     }} ];
   }}).config;
 in {{
   agents = builtins.mapAttrs (_: agent: agent.config) config.launchd.agents;
   programs = map (package: package.name) config.home.packages;
-  activation = config.home.activation.provableFollowWatchPaths;
   deployActivation = config.home.activation.provableDeploy;
   none = (lib.evalModules {{
     specialArgs = {{ inherit pkgs lib; }};
@@ -13379,8 +11566,7 @@ in {{
       specialArgs = {{ inherit pkgs lib; }};
       modules = [ home {helpers}/follow.nix {{
         home.homeDirectory = "/home/me";
-        provable.flake = {{ path = "/consumer"; homeConfiguration = "me@host"; }};
-        provable.follow.app.repository = "/publisher";
+        provable.deploy.tool = {{ url = "/other"; command = "/bin/install-tool"; }};
         provable.package = pkgs.writeShellScriptBin "provable" "";
         provable.hint.listen = "127.0.0.1:7411";
         provable.namedAgents = true;
@@ -13407,39 +11593,30 @@ in {{
         ],
     );
     let declared: serde_json::Value = serde_json::from_str(&json).unwrap();
-    // One follower for the machine, over every channel: started when any repository's ref
-    // folder changes (the qualified ref's, for one that follows what a deployment proved),
-    // and on the smallest interval any channel names; a channel published elsewhere has no
-    // folder to watch.
+    // One agent that looks, for the machine: at login and on the smallest interval anything
+    // it does names. It watches no folder.
     let agent = &declared["agents"]["provable-follow"];
     assert_eq!(
         agent["ProgramArguments"],
         serde_json::json!(["/home/me/.nix-profile/bin/provable-follow"])
     );
-    assert_eq!(
-        agent["WatchPaths"],
-        serde_json::json!([
-            "/publisher/.git/refs/provable/channel",
-            "/publisher/.git/refs/provable/qualified/main",
-            "/other/.git/refs/provable/channel"
-        ])
-    );
+    assert!(agent.get("WatchPaths").is_none(), "{agent}");
     assert_eq!(agent["RunAtLoad"], true);
-    assert_eq!(agent["StartInterval"], 30);
-    assert!(declared["agents"].get("provable-follow-app").is_none());
+    assert_eq!(agent["StartInterval"], 300);
     assert_eq!(
         declared["programs"],
         serde_json::json!([
             "provable-follow",
-            "provable-follow-app",
-            "provable-follow-far",
-            "provable-follow-ring",
-            "provable-follow-tool",
-            "provable-deploy-app"
+            "provable-take-far",
+            "provable-taken",
+            "provable-deploy-app",
+            "provable-deploy-tool"
         ])
     );
-    // A channel with `deploy` gets a second agent: at login, and while pending, every
-    // `retryInterval` seconds. A channel without one gets none.
+    // Each deployment gets an agent of its own: at login, and while pending, every
+    // `retryInterval` seconds. A take gets none.
+    assert!(declared["agents"].get("provable-take-far").is_none());
+    assert!(declared["agents"].get("provable-deploy-tool").is_some());
     let deploy = &declared["agents"]["provable-deploy-app"];
     assert_eq!(
         deploy["ProgramArguments"],
@@ -13455,8 +11632,8 @@ in {{
     // With a verify command, also every `verifyInterval` seconds, to prove it again.
     assert_eq!(deploy["StartInterval"], 7200);
     assert_eq!(deploy["RunAtLoad"], true);
-    assert!(declared["agents"].get("provable-deploy-tool").is_none());
-    // A switch records what it wants and marks the deployment pending, when that changed.
+    // A switch records what a deployment of the configuration's own content wants and marks
+    // it pending, when that changed; one that asks a channel is told nothing by a switch.
     let switched = &declared["deployActivation"];
     assert_eq!(switched["before"], serde_json::json!(["setupLaunchAgents"]));
     let data = switched["data"].as_str().unwrap();
@@ -13467,19 +11644,12 @@ in {{
             && data.contains("--log /home/me/Library/Logs/provable-deploy-app.log")
             && data.contains("--timeout 3600")
             && data.contains("--retry-interval 900")
-            && data.contains("--verify /bin/verify-app --qualified-authority ring --qualified-remote origin"),
+            && data.contains("--repository /consumer")
+            && data.contains("--verify /bin/verify-app")
+            && !data.contains("deploy want tool"),
         "{data}"
     );
-    let activation = &declared["activation"];
-    assert_eq!(activation["before"], serde_json::json!(["setupLaunchAgents"]));
-    assert!(
-        activation["data"]
-            .as_str()
-            .unwrap()
-            .contains("run mkdir -p /publisher/.git/refs/provable/channel"),
-        "{activation}"
-    );
-    // Without a followed channel the module declares nothing.
+    // With nothing declared the module declares nothing.
     assert_eq!(declared["none"], serde_json::json!({}));
 
     // Asked to (`provable.namedAgents`), where this home-manager would start them through
@@ -13518,7 +11688,7 @@ in {{
                      agents = {{
                        provable-follow = {{
                          ProgramArguments = [ "/home/me/.nix-profile/bin/provable-follow" ];
-                         WatchPaths = [ "/publisher/.git/refs/provable/channel" ];
+                         StartInterval = 30;
                          RunAtLoad = true;
                        }};
                        provable-deploy-app = {{
@@ -13549,7 +11719,7 @@ in {{
     assert!(
         plist.contains("<string>provable.provable-follow</string>")
             && plist.contains("<string>/home/me/Library/Application Support/provable/agents/provable-follow</string>")
-            && plist.contains("WatchPaths"),
+            && plist.contains("StartInterval"),
         "{plist}"
     );
     let entry = fs::read_to_string(Path::new(installed).join("entries/provable-follow")).unwrap();
@@ -13561,7 +11731,7 @@ in {{
 
 /// A deployment's program is started by launchd with its bare `PATH` (`/usr/bin:/bin:…`),
 /// where Nix is not: a deployment that fetches its path calls `nix-store`, so the program
-/// finds Nix where the installer puts it, as the follower, builder, taker and due programs
+/// finds Nix where the installer puts it, as the builder, taker and due programs
 /// do. Real Nix builds the real program, with a provable that says what it was given.
 #[test]
 fn real_nix_a_deployments_program_finds_nix_under_launchds_path() {
@@ -13577,7 +11747,7 @@ fn real_nix_a_deployments_program_finds_nix_under_launchds_path() {
   pkgs = import {nixpkgs} {{ system = {system:?}; }};
   provable = pkgs.writeShellScriptBin "provable" ''echo "$PATH"'';
 in import {helpers}/deploy_program.nix {{ inherit pkgs; inherit (pkgs) lib; }} {{
-  name = "app"; package = provable; follow = {{ own = true; }}; flake = {{ }}; follower = "";
+  name = "app"; package = provable;
 }}"#,
         helpers = helpers.display()
     );
@@ -13612,10 +11782,10 @@ in import {helpers}/deploy_program.nix {{ inherit pkgs; inherit (pkgs) lib; }} {
 }
 
 /// Real Nix and real home-manager, the one provable's flake locks: a home configuration that imports
-/// the module evaluates whole, down to its activation package, with the follower in its
+/// the module evaluates whole, down to its activation package, with the program that looks in its
 /// packages and an agent that macOS shows under its own name, not as "sh".
 #[test]
-fn real_nix_the_follow_module_evaluates_in_home_manager() {
+fn real_nix_the_home_manager_module_evaluates_in_home_manager() {
     let nixpkgs = std::env::var("PROVABLE_TEST_NIXPKGS")
         .expect("PROVABLE_TEST_NIXPKGS names a nixpkgs source; the development shell sets it");
     let helpers = Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("Cargo and nextest set it when a test runs"))
@@ -13634,25 +11804,9 @@ fn real_nix_the_follow_module_evaluates_in_home_manager() {
       home.username = "me";
       home.homeDirectory = "/Users/me";
       home.stateVersion = "25.05";
-      provable.flake = {{ path = "/consumer"; homeConfiguration = "me@host"; }};
-      provable.follow.app.repository = "/publisher";
+      provable.flake.path = "/consumer";
       provable.package = pkgs.writeShellScriptBin "provable" "";
-      # What it deploys is a build the channel offers: a store path this machine does not
-      # have and a binary cache holds, said as text, as the channel's flake gives it
-      # (`<offer>.offered`).
-      provable.follow.app.deploy = {{
-        path = "/nix/store/00000000000000000000000000000000-app/bin";
-        channel = {{
-          commit = "c0ffee";
-          systems.{system:?}.offers.app = {{
-            of = "build"; build = "app"; drv = "/nix/store/11111111111111111111111111111111-app.drv";
-            path = "/nix/store/00000000000000000000000000000000-app";
-            binary_cache = "http://cache.example/nix-cache";
-          }};
-        }};
-        command = "/bin/install-app";
-      }};
-      # And deploys something of its own, which holds until a pinned key approves.
+      # It deploys something of its own, which holds until a pinned key approves.
       provable.deployments.stack = {{
         path = "/nix/store/x-stack"; command = "/bin/apply-stack";
         approvedBy = [ "mldsa65 AAAA" ]; approveAuthority = "approver";
@@ -13685,12 +11839,13 @@ fn real_nix_the_follow_module_evaluates_in_home_manager() {
     }} ];
   }};
   agent = home.config.launchd.agents.provable-follow;
-  deployAgent = home.config.launchd.agents.provable-deploy-app;
+  deployAgent = home.config.launchd.agents.provable-deploy-stack;
 in {{
   generation = home.activationPackage.drvPath;
   enabled = home.config.launchd.enable;
   inherit (agent) waitForNixStore;
-  inherit (agent.config) Label ProgramArguments WatchPaths;
+  inherit (agent.config) Label ProgramArguments;
+  watches = agent.config.WatchPaths or null;
   programs = builtins.filter (name: pkgs.lib.hasPrefix "provable" name)
     (map (package: package.name) home.config.home.packages);
   hint = {{ inherit (agent.config) Sockets inetdCompatibility; }};
@@ -13713,7 +11868,6 @@ in {{
   services = home.config.home.activation.provableServices.data;
   stackProgram = builtins.readFile "${{pkgs.lib.findFirst (package: package.name == "provable-deploy-stack") null
     home.config.home.packages}}/bin/provable-deploy-stack";
-  activation = home.config.home.activation.provableFollowWatchPaths.before;
 }}"#,
         helpers = helpers.display()
     );
@@ -13742,19 +11896,17 @@ in {{
         home["programs"],
         serde_json::json!([
             "provable-follow",
-            "provable-follow-app",
             "provable-build-tool",
             "provable-take-one",
             "provable-take-three",
             "provable-take-two",
             "provable-taken",
             "provable-due-store",
-            "provable-deploy-app",
             "provable-deploy-stack",
             "provable-deploy-home"
         ])
     );
-    // A deployment that asks a channel what it wants: the one follower asks for it, its
+    // A deployment that asks a channel what it wants: each look asks for it, its
     // agent runs while it is pending as any deployment's does, and its program says the
     // channel, the offer (its name) and this machine's system, with a log of its own.
     assert!(
@@ -13778,7 +11930,7 @@ in {{
         "{asks}"
     );
     // The checks that run of themselves are run in their checkout by `provable prove --due`, by the
-    // one follower, last, which looks at the smallest interval any of them names.
+    // program that looks, last, at the smallest interval any of them names.
     let due = home["due"].as_str().unwrap();
     assert!(due.contains("due --brief --flake /Users/me/store"), "{due}");
     // And, told a branch, admits there each target that judges it, at what it names now.
@@ -13802,8 +11954,8 @@ in {{
             && taken.contains("name an input: dep, other"),
         "{taken}"
     );
-    // Told to look, the one follower's own agent starts: the socket is launchd's, handed
-    // to the agent as its standard input, and no second agent waits on it. The follower
+    // Told to look, the same agent starts: the socket is launchd's, handed
+    // to the agent as its standard input, and no second agent waits on it. The program
     // takes the hints that are waiting before it looks.
     let socket = &home["hint"]["Sockets"]["hint"];
     assert_eq!(
@@ -13813,11 +11965,14 @@ in {{
     assert_eq!(home["hint"]["inetdCompatibility"]["Wait"], true);
     assert_eq!(home["agents"], serde_json::json!(["provable-follow"]));
     let follower = home["follower"].as_str().unwrap();
-    let (drains, locks) = (follower.find("hint drain").unwrap(), follower.find("flock 9").unwrap());
-    assert!(drains < locks && follower.contains("exec < /dev/null"), "{follower}");
+    let (drains, asks) = (
+        follower.find("hint drain").unwrap(),
+        follower.find("provable-deploy-home want").unwrap(),
+    );
+    assert!(drains < asks && follower.contains("exec < /dev/null"), "{follower}");
     assert_eq!(
         home["deployArguments"],
-        serde_json::json!(["/Users/me/.nix-profile/bin/provable-deploy-app", "run", "--agent"])
+        serde_json::json!(["/Users/me/.nix-profile/bin/provable-deploy-stack", "run", "--agent"])
     );
     assert_eq!(
         home["ProgramArguments"],
@@ -13830,17 +11985,6 @@ in {{
         serde_json::json!(["/Users/me/.nix-profile/bin/provable-deploy-stack", "run", "--agent"])
     );
     let wants = home["wants"].as_str().unwrap();
-    // A build the channel offers is said as text, with the cache it is fetched from: the
-    // configuration evaluated above on a machine whose store has no such path, where Nix
-    // would otherwise have refused it ("is required, but there is no substituter").
-    assert!(
-        wants.contains(
-            "deploy want app --target main --path \
-             /nix/store/00000000000000000000000000000000-app/bin --command /bin/install-app"
-        ) && wants.contains("--commit c0ffee")
-            && wants.contains("--from http://cache.example/nix-cache"),
-        "{wants}"
-    );
     assert!(
         wants.contains(
             "deploy want stack --target main --path /nix/store/x-stack --command /bin/apply-stack"
@@ -13850,7 +11994,7 @@ in {{
             && wants.contains("--commit \"${PROVABLE_DEPLOY_COMMIT:-unknown}\"")
             && wants.contains("--approved-by 'mldsa65 AAAA' --approve-authority approver")
             && wants.contains("--service stack")
-            && !wants.contains("--qualified-authority"),
+            && !wants.contains("deploy want home"),
         "{wants}"
     );
     // The service it replaces is declared to the machine, by the deployment's name; and its
@@ -13875,11 +12019,7 @@ in {{
             && stack.contains("approve | bless | confirm | revoke"),
         "{stack}"
     );
-    assert_eq!(
-        home["WatchPaths"],
-        serde_json::json!(["/publisher/.git/refs/provable/channel"])
-    );
-    assert_eq!(home["activation"], serde_json::json!(["setupLaunchAgents"]));
+    assert!(home["watches"].is_null(), "{home}");
     if cfg!(target_os = "macos") {
         assert_eq!(home["enabled"], true, "{home}");
         // Started through a launcher named after the agent, the deploy agent too.
@@ -14162,7 +12302,7 @@ fn a_deployed_path_is_qualified_by_its_verify_command() {
 /// The command's exit says deployed (0), not yet (75) or failed; a record is written only when
 /// the outcome changes; a newer commit offering the same path deploys nothing; `status` and
 /// `wait` judge what is deployed, `wait --commit` only from that commit on, ending early when
-/// the command failed or the follower would not follow.
+/// the command failed.
 #[test]
 fn a_deployment_converges_records_changes_and_waits_for_a_commit() {
     use crate::deploy::{
@@ -14268,20 +12408,8 @@ fn a_deployment_converges_records_changes_and_waits_for_a_commit() {
     assert_eq!((calls(), records()), (2, 1));
     assert_eq!(status(&root, "app").unwrap().attempts.unwrap().attempts, 2);
 
-    // Waiting for commit c, which the configuration doesn't want yet: a follower that refused ends
-    // the wait with its reason; otherwise it times out saying what it waited for.
-    let refused = home.path().join("state/provable-follow/app.refused");
-    fs::create_dir_all(refused.parent().unwrap()).unwrap();
-    fs::write(
-        &refused,
-        "flake.lock or the index has uncommitted changes; not following\n",
-    )
-    .unwrap();
-    let Err(NotDeployed::NotFollowing(why)) = wait(&root, "app", &waiting(Some(&ids[2]))).unwrap() else {
-        panic!()
-    };
-    assert!(why.contains("uncommitted changes"), "{why}");
-    fs::remove_file(&refused).unwrap();
+    // Waiting for commit c, which the configuration doesn't want yet: it times out saying
+    // what it waited for.
     let Err(NotDeployed::TimedOut(why)) = wait(&root, "app", &waiting(Some(&ids[2]))).unwrap() else {
         panic!()
     };
@@ -14340,14 +12468,6 @@ fn a_deployment_converges_records_changes_and_waits_for_a_commit() {
         panic!()
     };
     assert_eq!((calls(), records()), (5, 4));
-
-    // The follower found that commit c gives this machine nothing the commit its lock names
-    // does not, and left the lock: what is deployed stands for c, and `wait --commit c` is met.
-    let same = refused.with_file_name("app.same");
-    assert!(wait(&root, "app", &waiting(Some(&ids[2]))).unwrap().is_err());
-    fs::write(&same, format!("{}\n", ids[2])).unwrap();
-    assert!(wait(&root, "app", &waiting(Some(&ids[2]))).unwrap().is_ok());
-    fs::remove_file(&same).unwrap();
 
     // Commit c offers the same path: wanted, deployed, and `wait --commit c` met at once.
     assert!(!want(&root, &wanting("/nix/store/one", &ids[2])).unwrap());

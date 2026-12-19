@@ -484,14 +484,14 @@ stands and what the next step away from a failing algorithm is.
   (post-quantum, quantum-vulnerable, unknown) and what can replace it for each use, since a
   replacement is only one that what verifies can read: Git verifies a channel's commit, Nix
   a build. An algorithm the table does not know is not taken for a safe one. The table is
-  versioned with provable, so a machine that follows provable's channel gets a newer table
+  versioned with provable, so a machine that deploys provable from its channel gets a newer table
   with a newer provable and nothing has to be remembered.
 - **Steps that never break what verifies today.** A list of pinned keys is at one of three
   steps, told from the list itself: only vulnerable keys (pin a new one beside them);
   both (sign with the new one, and when every verifier pins it, drop the others); only
   new ones (done). Each step is a commit to a flake, judged by the gate as any change is.
 - **No key is the first thing to clear.** A channel whose target pins no key is published
-  unsigned: whoever can write its ref moves it, and a follower cannot tell. It has no
+  unsigned: whoever can write its ref moves it, and whoever takes it cannot tell. It has no
   algorithm to migrate from, so a table of algorithms alone would pass over it; the gate
   and the audit say it as they say a step, and the check fails for it.
 - **Said where trust is used, not only when asked.** `provable admit --only-judge` prints the next step
@@ -509,13 +509,13 @@ stands and what the next step away from a failing algorithm is.
   instead (`channelCosigner`): the channel's commit keeps its SSH signature by the
   hardware's classical key, and holds a second signature, by the hardware's post-quantum
   key, over the record, the generated flake and the count of the channel's moves. A
-  follower that names both keys requires both. So a channel stands on keys that cannot be
+  consumer that names both keys requires both. So a channel stands on keys that cannot be
   read and on one a quantum computer cannot forge, with no choice between them: whoever
   breaks the classical key can neither change what a channel offers nor, since the count
   only goes up, offer again an earlier record that was co-signed. A list that pins a
   co-signing key has nowhere further to migrate. The signature verifies with a general
   tool (OpenSSL's ML-DSA), which a test holds. In use: provable's own channel is signed
-  so by one Mac's Secure Enclave, and a Mac and a NixOS machine that follow it name both
+  so by one Mac's Secure Enclave, and a Mac and a NixOS machine that take it name both
   keys.
 - **What cannot yet.** A build's key: Nix signs and verifies a binary cache with Ed25519
   alone, so the table says to wait, and says why. A TPM 2.0 has no post-quantum
@@ -528,7 +528,7 @@ stands and what the next step away from a failing algorithm is.
 - **Refusal comes last, and all at once.** Today the table advises. Once every use has a
   replacement that is built and in use (a channel has; a build, sealing and what a
   credential is minted from have not), refusal is turned on: a provable that refuses, at
-  the gate and in a follower, every mechanism the table says is replaceable, so that from
+  the gate and wherever a channel is taken, every mechanism the table says is replaceable, so that from
   that version on only the replacements are used. Before it is turned on, the same table
   is run over a system as a check that passes only when nothing replaceable is still in
   use, so the switch finds nothing to break: `provable authority audit --check`, which
@@ -914,7 +914,7 @@ against the same cases; a change to one is a change to the other.
 | File | The decision, and the code's | What is proved |
 |---|---|---|
 | [admission.lean](../proofs/admission.lean) | A commit is admitted when every requirement is met (`gate::admits`, over the requirements an admission record lists, a lock that contradicts another among them). A check is met by a pass under its key whose newest run since, if any, did not fail. | An admitted commit meets each requirement. A refusal names a requirement that is not met. Passes and builds that are only added never turn an admission into a refusal; the two records that can are a lock written against the commit and a run of a required check that failed after its pass. With reuse and honest records: each check an admitted commit requires would pass if run now. |
-| [channel.lean](../proofs/channel.lean) | A good offer is taken when what is named is an ancestor of it; otherwise what is named stays. Good is "admitted" for the gate that moves a channel and "signed by a pinned key" for a follower. | Whatever is offered, in any order, by whoever can write the ref: what is named never goes back, and was offered good. A follower that starts with nothing follows only admitted commits, if the pinned key signs only those. |
+| [channel.lean](../proofs/channel.lean) | A good offer is taken when what is named is an ancestor of it; otherwise what is named stays. Good is "admitted" for the gate that moves a channel and "signed by a pinned key" for whoever takes the channel. | Whatever is offered, in any order, by whoever can write the ref: what is named never goes back, and was offered good. A consumer that starts with nothing takes only admitted commits, if the pinned key signs only those. |
 | [hold.lean](../proofs/hold.lean) | A token releases a hold when it is live, not revoked, for this deployment, within its kind's limit, signed by a pinned key, and of this id and path (an approval) or of the scope the command judged the plan within, confirmed (a blessing) (`hold::judged`, then the signature). | A release is by a pinned key. A deployment that pins none is never released. An approval is of one id and path. A blessing needs the command's word and a confirmation. A revocation voids everything issued up to its second. Nothing releases past its kind's limit, whatever expiry was signed. |
 | [service.lean](../proofs/service.lean) | Who may change a running service: one holder at a time; whoever holds it stops it through its agent, works while nothing runs, and starts it through its agent. No code follows it yet but the restart itself (`provable machine service`): it is the protocol a deployment and a check that borrows a service are to follow. | A borrowed service always comes back as it was, however the check ended. A deployment replaces the copy only while nothing runs, and wherever it stops leaves the service stopped or running one whole version, the last that qualified when it is not healthy. At most one instance, as long as only the agent starts it; and what breaks when something else does. The registration stays at the place, and a copy elsewhere that asks the system about it takes it. |
 | [evidence.lean](../proofs/evidence.lean) | The records behind an admitted commit, read together afterwards: a chain is complete when the admission is of this target and commit and admitted it, every requirement is met, each pass read here is under the key the admission names, did not fail the last time it ran again and was confined as the target asks, each pass not read here was taken signed by a pinned key, and the channel's move named the commit signed by a pinned key (`evidence::complete`, over the chain `provable show evidence` gathers). | A complete chain is of one commit. Every pass it read holds under the named key and did not last fail. Where the target asks, each was made under provable's own confinement. What this machine did not read was signed. The channel names the commit the chain is of. One pass whose newest run failed breaks the chain, whatever else it holds. |
@@ -1678,8 +1678,8 @@ taking repository's own gate:
 - **What it costs.** Checks are keyed by what they read. A repository that keeps provable
   out of what its checks run with reuses every pass, and a take is an evaluation and a
   gate. One that builds against the input runs what depends on it.
-- **Who runs it.** A machine that gates the repository, from its one follower
-  (`provable.take.<name>` in the home-manager module), after its followers and builders:
+- **Who runs it.** A machine that gates the repository, each time it looks
+  (`provable.take.<name>` in the modules), after its builders:
   on the interval, and at once when a gate elsewhere tells the machine to look.
 - **Where everyone is, read and not asked.** `provable show taken INPUT DIR ...` reads the
   takes of several repositories on one machine and says, for the newest commit any of
@@ -2415,7 +2415,7 @@ attempt), a record says when it started and when it ended, the newest records of
 part say what is normal, and a wait past that is woken with the comparison in words. A
 part with no such records is a part whose delay can be neither explained when it is long
 nor driven down when it is not. Parts that have none yet: a gate's wait for another
-machine (it has a length and no history read back), a follower's interval, and what a
+machine (it has a length and no history read back), the interval a machine looks at, and what a
 shell hook takes.
 
 Every sample is recorded create-only under `<state>/samples/<run>/<check>/`: when it was
@@ -2587,12 +2587,12 @@ Where builds are fetched from is said by whoever fetches. A channel's record nam
 offers by store path, and once named, for each build, the cache its gate had read it at.
 That address is one machine's own word for the cache: the spelling its credentials need,
 a host only its network reaches. Published, it put one setup's address in a public
-repository's refs, pointed a stranger who followed at a place they could not reach, and
+repository's refs, pointed a stranger who took the channel at a place they could not reach, and
 meant a cache could not move without every record already published naming a dead one. So
-the record names no cache, and a machine that follows says where it fetches from
-(`provable.follow.<name>.binaryCache`); a path is the same path whichever cache holds it,
+the record names no cache, and a machine that deploys says where it fetches from
+(`provable.deploy.<name>.binaryCache`); a path is the same path whichever cache holds it,
 and its signature is what is trusted, not where it came from. A publisher that has an
-address meant for those who follow, a public one say, declares it
+address meant for those who take the channel, a public one say, declares it
 (`provable.binaryCache.substituter`) and the record names that.
 
 What does not compress is not compressed. Nix compresses what it pushes, on one
@@ -2648,30 +2648,30 @@ general "may deploy".
 
 | Credential | Held by | What it says or allows | With it alone, an attacker can |
 |---|---|---|---|
-| Cache read access | each machine that follows or gates | fetch what the cache holds | read the builds; change nothing |
+| Cache read access | each machine that deploys, takes or gates | fetch what the cache holds | read the builds; change nothing |
 | Cache write access | each machine that builds | add paths to the cache | add paths; none is used, since no build key signed them and no channel names them |
 | Build key (a Nix signing key) | each machine that builds | "this machine built this path from this derivation" | sign a path of its choosing; it is installed only where a gate then admits it or a machine substitutes outside provable |
 | Pass key (an ML-DSA-65 key the hardware holds) | each machine whose checks a gate elsewhere relies on | "this machine saw this check pass under this key" | have a gate that pins it admit a commit whose checks did not pass; the builds it offers are still only ones a build key signed |
 | Approval key (an ML-DSA-65 key the hardware holds) | each person who may approve what a deployment holds | "act on exactly this", or "act on what is within these bounds, once confirmed", for a day or a week at most | have a deployment that pins it act on anything its command would do; nothing the command would not do, and nothing on a deployment that does not pin it. Made to ask for its holder's presence (`--presence`), it signs nothing without them: a process in their account cannot approve alone |
 | Root approval key (the same kind, made to ask for presence) | each person who may act as root on a machine | "run exactly this command as root on this machine, once, before then", or "let this asker run what this declared scope names, until then" | nothing without its holder's touch; with it, that one command, or that scope for at most the machine's limit, on a machine that pins it |
 | Channel key (an SSH key) | the machine that gates a target | "this target's gate admitted this commit, offering these paths" | move the channel to a record of its choosing, naming only paths a trusted build key signed; where consumers take the commit's own outputs from the channel (`channelSource`), also any source for them, whose modules they then evaluate and whose packages they build |
-| Qualified key (an SSH key) | a deployment | "this deployment proved this path of that admitted commit" | declare an admitted commit proven for those who follow that deployment |
-| Write access to the channel's Git remote | whoever may push there | carry the channel's commits and the source a record names | withhold a move or a source (a source is pinned by a hash in the signed record, so another cannot be put in its place), or offer an older signed commit to a machine that has not followed the channel before; a follower goes only forward from what it last followed, and follows nothing unsigned where `signedBy` is set |
+| Qualified key (an SSH key) | a deployment | "this deployment proved this path of that admitted commit" | declare an admitted commit proven for those who ask that deployment |
+| Write access to the channel's Git remote | whoever may push there | carry the channel's commits and the source a record names | withhold a move or a source (a source is pinned by a hash in the signed record, so another cannot be put in its place), or offer an older signed commit to a machine that has not taken the channel before; a consumer goes only forward from what it last took, and takes nothing unsigned where `signedBy` is set |
 
 So a consumer's two pins are the keys, not the places: the build keys its machine's Nix
-trusts, and the channel or qualified keys its follower requires. Cache and remote access
+trusts, and the channel or qualified keys its takes and deployments require. Cache and remote access
 decide who may read and carry, never what is installed.
 
 Access to a cache that asks for credentials is part of this model, not ambient: it is an
 authority (see Trust), named, one for each machine, with reading apart from writing, so a
-machine that only follows cannot add to the cache and a machine that leaves is removed
+machine that only deploys cannot add to the cache and a machine that leaves is removed
 alone. The flake names the authorities its cache needs (`readAuthority`, `writeAuthority`)
 and a machine says how it has each (`--authority NAME=FILE`): a key file only its owner can
 read, which is the one long-lived key the rules allow, a bootstrap key named in the
 catalogue. `provable-trust` hands that file to the one `nix` call that reads the cache or
 pushes to it, as its only credentials file, and starts every `nix` without what the
 caller's environment or home folder holds for an object store; a build's record names the
-authorities it used. A follower has the cache's read key the same way, by name (`cacheAuthority`). So
+authorities it used. A deployment has the cache's read key the same way, by name (`cacheAuthority`). So
 nothing reaches a cache as whoever happens to run provable. Not built: an authority that
 is minted for a short time rather than kept in a file, the broker, and the audit's events;
 a use is a line on the step's record, not yet an event of its own.
@@ -2711,8 +2711,8 @@ endorser's checkout).
 A machine that lets its owner's account act as root without asking (`NOPASSWD: ALL`)
 gives root to every process that account runs, an agent's among them. The aim: nothing
 becomes root on a machine but a command its owner approved, in person, by name, and the
-one narrow rule provable's own switch needs (`provable-switch`), which runs only what a
-followed channel offers.
+one narrow rule provable's own switch needs (`provable-switch`), which switches only to what a
+channel names.
 
 - **The key.** An ML-DSA-65 key the owner's hardware holds that asks for its holder at each
   signature (built: `provable authority make-key --algorithm mldsa65 --presence`; on the
@@ -2795,9 +2795,7 @@ matter to another machine, and it already reaches the cache and the hardware.
 - **No cloud library.** An object store is asked with a GET and a PUT that `curl` signs
   with the credentials of the authority the cache is read or written as, given on its
   standard input. A signature is checked by provable itself, in code that is part of it
-  (ML-DSA-65, FIPS 204): which program a session has on its `PATH` decides nothing. A
-  follower's script, which is no part of the provable command, checks a channel's second
-  signature with the `openssl` its package names.
+  (ML-DSA-65, FIPS 204): which program a session has on its `PATH` decides nothing.
 
 Shared passes are small records, one for each key a gate judged and one manifest for each
 set of outputs; nothing removes them, as nothing removes a pass from a state folder.
@@ -2819,7 +2817,7 @@ evaluation names. The machine that answers (`provable.build`) builds, runs the c
 the target requires of its system (`provable prove --target`), and judges the commit
 without moving any channel (`provable admit --only-judge --no-channel`), which shares the passes it
 read, signed as that machine. So a change is run on each kind of machine before any
-machine follows it, where before it was run on one kind and found wrong on the other
+machine deploys it, where before it was run on one kind and found wrong on the other
 (time-to-explain cases 20 and 23). One wait's length covers passes and builds together.
 
 The machine that was asked also answers. Its judging step says, signed and beside its
@@ -2887,7 +2885,7 @@ start, and know that it runs. Each place that did it wrote the steps in shell an
 wrong in its own way. Two did the same thing wrong: `launchctl bootout` returns while the
 job is still ending, a `bootstrap` straight after fails with an input/output error, and
 the agent is left unloaded with nothing to say so. One of the two was provable's own
-module, which loads the follower.
+module, which loads the agent that looks.
 
 `provable machine service` is those steps written once (see the reference). Each stage waits for
 what it did to be true, and one that does not get there in its time is a failure that
@@ -3003,8 +3001,8 @@ Two different things run work elsewhere, and provable keeps them apart.
   waits. It asks where the target's channel is published: a ref of its own,
   `refs/provable/wanted/<target>`, holding a commit signed as the channel's are, whose
   parent is the commit to build, so the request carries its source and says who made it.
-  A machine that builds (`provable.build.<name>` in the modules that follow) asks that
-  ref what it names, as a follower asks a channel, and builds the commit in a checkout of
+  A machine that builds (`provable.build.<name>` in the modules) asks that
+  ref what it names, as a deployment asks a channel, and builds the commit in a checkout of
   its own, as itself, with its own routes. Nothing reaches into the building machine and
   it holds no credential of the asking one; it builds only what a key it names asked
   for, so whoever can write the ref cannot make it build. The request is one commit, the
@@ -3018,18 +3016,17 @@ Two different things run work elsewhere, and provable keeps them apart.
   the other machine. provable gates itself so: its target requires the command for both
   kinds of machine, the Mac builds the Mac's, a NixOS machine builds its own in eight
   seconds when asked, each signs with its own key into one cache, and the machine that
-  follows compiles nothing. A gate on the second machine finds every build and offer met;
+  deploys compiles nothing. A gate on the second machine finds every build and offer met;
   the checks are the first system's to pass, and it takes their passes from those the
   first machine shared (Passes shared between machines, below). A builder that is told to look
-  (above, with followers) starts within a second of the request, where its interval
+  (below, A machine looks) starts within a second of the request, where its interval
   alone is 30 seconds by default. Not built: stopping a build under way when a newer
-  request arrives; a build's records brought back to the asking machine; and a builder
-  on a machine that follows nothing being started by anything but its interval.
+  request arrives; and a build's records brought back to the asking machine.
 
 ### A target's channel
 
-A target may offer what its checks or its builds made, for other things on the machine to
-follow: an application to install, a tool a session uses. The model is a channel of a package set
+A target may offer what its checks or its builds made, for others to take or deploy: an
+application to install, a tool a session uses. The model is a channel of a package set
 that advances only when its tests pass: `provable prove` is the tests, the gate's admission
 is the advance, and the Nix store holds what is offered.
 
@@ -3052,7 +3049,7 @@ is the advance, and the Nix store holds what is offered.
 - **Signed.** Write access to a ref is not authority to move a channel. A target may list
   the SSH public keys its channel is signed by (`channelKeys`); the gate then signs each
   channel commit with one of them, as Git signs a commit, or publishes nothing. A
-  consumer pins the keys it accepts (`signedBy`), and its follower follows only a commit
+  consumer pins the keys it accepts (`signedBy`), and takes or deploys only a commit
   with such a signature, wherever it read the ref. The key is a machine's: it is given to
   the gate, never named in the flake. This says "this target's gate admitted this
   commit"; that a machine built a path is the binary cache's own signature.
@@ -3067,11 +3064,12 @@ is the advance, and the Nix store holds what is offered.
   consumer: if the path is gone, the offer fails, naming the commit, rather than giving
   bytes no check saw. A build entry's output is addressed by its derivation, and Nix would
   make the same path again from the source; the channel still only names the path, so
-  that following it never evaluates or builds the source, and a path that is gone fails
+  that taking it never evaluates or builds the source, and a path that is gone fails
   with Nix naming it.
-- **Consumed declaratively.** A consumer names the ref as a flake input and uses
-  `packages.<system>.<offer>`; updating the input moves it to the newest admitted commit,
-  and its lock file is the record of what it ran when.
+- **Consumed declaratively.** A repository that builds on the project names the ref as a
+  flake input and uses `packages.<system>.<offer>`; a take moves the input to the newest
+  admitted commit, and its lock file is the record of what it was built from when. A
+  machine that only installs an offer asks the ref itself and names no input.
 - **Held.** The channel holds what it names now and what it named before its last move
   (see Resources and cleanup), so a check's rule of keeping only its latest outputs does
   not delete what the channel points at.
@@ -3091,7 +3089,7 @@ is the advance, and the Nix store holds what is offered.
   channel is, whether or not its branch was pushed. Nothing is fetched for an offer; the
   source is fetched when another output is used. A target may give its source and offer
   nothing: the channel is then the admitted commit under the channel's signature, every
-  package built by whoever follows it, which needs no binary cache and suits a project
+  package built by whoever takes it, which needs no binary cache and suits a project
   whose one machine both gates and installs. A target that names a channel's keys or
   remote and has neither an offer nor a source publishes nothing, and its gate says so:
   the first project to declare a channel that way got "admitted" and no channel, and
@@ -3107,70 +3105,60 @@ is the advance, and the Nix store holds what is offered.
   files evaluating one reads, so the flake says what they are made of
   (`channelSource.code`, a store path as a check's `inputs` is one); without that, `code`
   is the source's own hash, which differs at every commit, so every move is taken. A
-  follower compares what the commit its lock names gives its system with what the new one
+  take compares what the commit its lock names gives with what the new one
   does, and when the offers, the packages and `code` are the same it leaves the lock where
-  it is: nothing is fetched, committed or switched, and it writes down which admitted
-  commit the lock thereby stands for, so that waiting for a commit (`provable deploy wait
-  --commit`) is met by it. The declaration is not checked, and cannot be: a file the
-  outputs read that `code` leaves out is a change followers do not see until something
-  else moves. Not built: a narrower comparison (only the outputs a consumer names), and
-  skipping a move that changes a package the consumer does not use.
+  it is: nothing is fetched or committed. The declaration is not checked, and cannot be: a
+  file the outputs read that `code` leaves out is a change takers do not see until
+  something else moves. A narrower comparison (only the outputs a consumer names) would
+  skip a move that changes a package the consumer does not use.
   In use: one configuration of a Mac and a NixOS machine takes provable itself this way,
   from provable's own channel. The Mac's command is the offered path, with nothing built;
   the NixOS machine, which the channel has no build for, builds it from the admitted
-  source; and both take the follow modules from that source. Such a consumer reaches the
+  source; and both take the modules from that source. Such a consumer reaches the
   repository another way than the gate pushes to it, so it names the address once more
   (`sourceFrom`), beside its input. A configuration that builds an offered path into
   itself (a helper a file names) and must evaluate on machines of other systems names the
   offer's `fromSource`: the same output by the admitted source's derivation, which a
   machine evaluates without having the path.
 
-- **Followed.** provable's flake gives a home-manager module (`homeManagerModules.follow`)
-  for the consumer's side on macOS: an agent watches the repository's channel folder, and
-  on a move updates the consumer flake's input, commits its lock file, and activates the
-  committed configuration, never the working tree. It leaves a consumer alone whose
-  checkout is on another branch or whose lock file or index has changes of its own. A
-  machine has one follower for all its channels: each run asks every channel and the
-  configuration's remote, moves every lock that needs it, and switches once. One run at a
-  time, so channels that move several times while it works are taken once, at what they
-  name when it looks next. And it works behind whoever is at the machine: one move of a
-  channel many repositories follow sets all of them taking it and running their checks,
-  on the machine where a person is working, so the follower's service is declared to
-  yield the processor and the disk (a background agent at low priority on macOS; `Nice`
-  and idle input and output under systemd). It runs on
-  what is cheap to notice (a local ref's folder changing) and otherwise on a short
+- **A machine looks.** provable's flake gives a home-manager module
+  (`homeManagerModules.follow`) and a NixOS module for a machine's side. A machine has one
+  program that looks, for everything it does: each run asks the channel of each
+  deployment, builds what a gate elsewhere asked it for, takes what its repositories take,
+  and runs what is due. One run at a time, so a channel that moves several times while it
+  works is asked once, at what it names when the machine looks next. And it works behind
+  whoever is at the machine: one move of a channel many repositories take sets all of
+  them taking it and running their checks, on the machine where a person is working, so
+  the service is declared to yield the processor and the disk (a background agent at low
+  priority on macOS; `Nice` and idle input and output under systemd). It runs on a short
   interval, since asking a remote what a ref names costs a fraction of a second and
-  following a channel does not fetch the publisher's source: a channel's commits hold two
+  asking a channel does not fetch the publisher's source: a channel's commits hold two
   small files and descend only from each other, and the source a record may name is
-  fetched only by a consumer that uses more than the offers. A follower's switch may change
-  the follower's own agent, and loading an agent anew stops every process of its group: the
-  switch runs in a group of its own and records itself, so a follower stopped under it
-  loses nothing, where before the machine was left with no follower and nothing to say so. It may also be told to look: a machine that
-  listens for it (`provable.hint.listen`) runs its follower at once when a gate elsewhere
-  that moved a channel, or asked for a build, says so (`--hint`). A hint is a connection
-  and nothing else: it carries nothing and decides nothing, so it needs no credential,
-  one that is lost costs an interval, and the interval remains what correctness stands
-  on. Nothing of provable's waits for one. The socket belongs to the machine's service
-  manager (launchd, or the user's systemd), which listens while nothing runs and starts
-  the one follower on a connection, as it starts it on its interval: one background item
-  with two reasons to start, where there were two and one of them a process that only
-  waited. The follower is handed the listening socket and takes whatever hints wait on it
-  before it looks, so a burst is one run, and one that comes while it runs starts it once
-  more when it ends (measured on a Mac: three hints during a run were one more run, begun
-  as the first ended). Under systemd a socket cannot be started while the unit it starts is running,
-  and a switch the follower makes is where a new socket would be started: the first such
-  switch left a machine with no socket and nothing to retry it, so each run of the unit
-  ends by starting its socket. An address the machine does not have when the socket is made (a
-  private network still coming up at login) costs the hints and not the follower, whose
-  interval runs all the same; which address is reachable by whom is the machine's to say,
-  and provable binds what it is given.
-- **Deployed.** Following moves the configuration; a deployment converges the places it
-  runs (an application folder, a set of phones) to what the configuration wants. This is
-  the first, machine-local slice of a deploy: one machine, its
-  home configuration as the lock, and the consumer's command as the switch. The consumer
-  declares, with the followed channel, the store path it wants, the channel's record (so
-  the admitted commit that offered it), and the deploy command; what a place is stays the
-  consumer's. Each switch records what is wanted (`provable deploy want`), and an agent
+  fetched only by a consumer that uses more than the offers. It may also be told to look:
+  a machine that listens for it (`provable.hint.listen`) looks at once when a gate
+  elsewhere that moved a channel, or asked for a build, says so (`--hint`). A hint is a
+  connection and nothing else: it carries nothing and decides nothing, so it needs no
+  credential, one that is lost costs an interval, and the interval remains what
+  correctness stands on. Nothing of provable's waits for one. The socket belongs to the
+  machine's service manager (launchd, or the user's systemd), which listens while nothing
+  runs and starts the one program on a connection, as it starts it on its interval: one
+  background item with two reasons to start, where there were two and one of them a
+  process that only waited. The program is handed the listening socket and takes whatever
+  hints wait on it before it looks, so a burst is one run, and one that comes while it
+  runs starts it once more when it ends (measured on a Mac: three hints during a run were
+  one more run, begun as the first ended). Under systemd a socket cannot be started while
+  the unit it starts is running, and a switch made under that unit is where a new socket
+  would be started: the first such switch left a machine with no socket and nothing to
+  retry it, so each run of the unit ends by starting its socket. An address the machine
+  does not have when the socket is made (a private network still coming up at login)
+  costs the hints and not the looks, whose interval runs all the same; which address is
+  reachable by whom is the machine's to say, and provable binds what it is given.
+- **Deployed.** A deployment converges the places it runs (an application folder, a set of
+  phones, a machine's own system) to the store path it wants. This is the first,
+  machine-local slice of a deploy: one machine, and the consumer's command as the switch.
+  A deployment names the channel it asks, the keys it believes it by, and the deploy
+  command; what a place is stays the consumer's. Each look asks the channel and records
+  what it names as wanted (`provable deploy want`), and an agent
   runs the command until it answers deployed (0), retrying while it answers not yet (75)
   or failed (anything else). The command runs as a check's does, in its own process group
   with a time limit, so a hung install is stopped, recorded and tried again rather than
@@ -3178,12 +3166,13 @@ is the advance, and the Nix store holds what is offered.
   record (`provable.deploy.v2`), with the attempts so far and what the command reported
   about each place, so a run of retries is one record, not one each. `provable deploy wait
   --commit C` returns once what is wanted comes from C or a later commit and is deployed,
-  so `gate` followed by `wait` confirms the whole chain (follow, switch, deployment)
-  before whatever depends on it, and ends early with the reason when the command failed
-  or the follower would not follow. A deployment may also be of the configuration's own
-  content (`provable.deployments`): a folder of its flake or something it builds, wanted
-  by the configuration's own commit. No gate has judged that, so it suits what is decided
-  when it is about to act and not before: a command that holds (Held, below).
+  so `admit` followed by `wait` confirms the whole chain (the channel's move, the look,
+  the deployment) before whatever depends on it, and ends early with the reason when the
+  command failed or what the channel names is not accepted. A deployment may also be of
+  the configuration's own content (`provable.deployments`): a folder of its flake or
+  something it builds, wanted by the configuration's own commit and told by each switch.
+  No gate has judged that, so it suits what is decided when it is about to act and not
+  before: a command that holds (Held, below).
 - **Qualified.** A deployment's record says what the command reported when it ran; it does
   not look again. A deployment may declare a second command that does (`deploy.verify`),
   the first, machine-local slice of Qualify: called with the deployed path, it looks at
@@ -3197,17 +3186,15 @@ is the advance, and the Nix store holds what is offered.
   command can tell, so its answer is taken and what it reported is kept. A deployment
   given a key publishes each proof: a signed commit on a ref of its own
   (`refs/provable/qualified/<target>/<deployment>`) that holds the channel's record for the
-  proven commit, so it is followed exactly as a channel is. A consumer that follows it
-  (`qualifiedBy`), pinning that deployment's key, receives only what was proven there:
-  rings of consumers are deployments that follow one another, each admitting to the next
-  what it proved. A failure is recorded and reported, and nothing is undone by itself:
-  the build that failed stays where it can be looked at, and what was not proven is not
-  published, so nothing that follows the deployment receives it. Going back is one
-  deliberate act (`provable deploy undo`): the consumer's lock is moved, in one commit, to
-  the last commit the deployment qualified, with the entry the lock held for it then.
-  Followers on every machine see in the configuration's history that the lock was moved
-  back and hold there; the next commit the channel names is followed as usual, so fixing
-  forward needs nothing but the fix.
+  proven commit, so it is believed exactly as a channel is. A deployment that asks that
+  ref, pinning that deployment's key, receives only what was proven there: rings of
+  machines are deployments that ask one another, each admitting to the next what it
+  proved. A failure is recorded and reported, and nothing is undone by itself: the build
+  that failed stays where it can be looked at, and what was not proven is not published,
+  so nothing that asks the deployment receives it. Going back is one deliberate act
+  (`provable deploy undo`): the deployment wants again the last path it verified, and holds
+  there until the channel names another commit, so fixing forward needs nothing but the
+  fix.
 - **Held.** Some deployments should not act on their own: one whose command changes
   infrastructure, where what it would do is worth a person's look each time. Such a
   command says so. Instead of acting it answers held (77) and names, in its report,
@@ -3227,7 +3214,7 @@ is the advance, and the Nix store holds what is offered.
   still has the id, and otherwise holds for the new one, so what is approved is what is
   done or nothing is. The record of the run names what authorized it. provable reads
   neither the id nor the scope. What they mean is the command's, which is why the command
-  must come from somewhere trusted (a followed channel's offer, or the configuration
+  must come from somewhere trusted (a channel's offer, or the configuration
   itself). A hold is of what the command would do as the world was when it was asked: when
   only the world changes, the approved run answers held again with a new id, and a run by
   hand is how a stale hold is refreshed.
@@ -3246,37 +3233,32 @@ is the advance, and the Nix store holds what is offered.
 An offer is found through the channel's record, never by looking in the store: every
 store path has the same modification time, so "the newest outputs" cannot be told there.
 
-**Saying what is wanted does not need the thing.** A configuration that deploys what a
-channel offers has to name the path, and Nix makes naming a store path costly: a path
-written into a configuration with what Nix knows of it must be in the evaluating machine's
-store, or in a store that machine fetches from. So one machine could not evaluate another
-machine's configuration when that one deployed a build of another system, though it would
-never use it (time to explain, case 32). An offer therefore also gives its path as text
-(`offered`), which names it and asks nothing, and a deployment is told the store its path
-is fetched from (the binary cache in the channel's record). `provable deploy run` then
-brings the path into the machine's store where it is deployed, checked against the keys
-the machine trusts, and holds it by a root of its own, before the command is called; when
-the store does not answer, the deployment is not yet. The bytes are fetched once, by the
-machine that uses them, and evaluating a configuration needs no other system's binaries.
+**Saying what is wanted does not need the thing.** A deployment that asks a channel is told
+a store path as text, by the channel's record, with the binary cache that holds it: no
+configuration names the path, so no machine has to have it to evaluate one (a path written
+into a configuration with what Nix knows of it must be in the evaluating machine's store,
+or in a store that machine fetches from; time to explain, case 32). `provable deploy run`
+brings the path into the machine's store where it is deployed, checked against the keys the
+machine trusts, and holds it by a root of its own, before the command is called; when the
+store does not answer, the deployment is not yet. The bytes are fetched once, by the machine
+that uses them, and evaluating a configuration needs no other system's binaries. A
+configuration that does name an offer (a take's input, built into the configuration) names
+it as text too (`offered`), or by the admitted source's derivation (`fromSource`).
 
-Measured on one machine with an application whose check signs it: the gate published,
-the consumer's input locked the channel's commit, its package was the admitted store path
-and nothing was built; the agent followed a move within about a second.
+Measured on one machine with an application whose check signs it: the gate published, the
+deployment asked the channel within its interval, and what it deployed was the admitted
+store path, with nothing built.
 
 Other machines, so far: a channel can be seen from one (its ref pushed to a remote),
-required to be signed, and can offer a build entry for another system; a follower fetches
-an offered build entry from the binary cache the record names. Nix accepts a built path
-only when it is signed by a key the machine's own configuration trusts, so the machine's
-administrator names the builders' keys once; provable cannot, and says so when the copy is
-refused. Not built: a check's outputs are not pushed to a binary cache, so an offer of
-them installs only where the check ran. A NixOS machine follows with its own configuration (`nixosModules.follow`): the follower
-and the deployments run as one user in that user's systemd units, and that user may run one
-command as root, which switches to a system Nix already built. It has followed a real
-channel move on one machine. Several machines may follow into one configuration: with a
-remote named for the configuration's checkout, a follower takes the remote's branch
-forward before it moves a lock, pushes its lock move, redoes it on top when another
-machine pushed first, and switches when another's move arrives. It never rewrites or
-pushes what a person committed. Also not built: deployments across machines.
+required to be signed, and can offer a build entry for another system; a deployment fetches
+an offered build entry from the binary cache when its path is not in the store. Nix accepts
+a built path only when it is signed by a key the machine's own configuration trusts, so the
+machine's administrator names the builders' keys once; provable cannot, and says so when
+the copy is refused. Not built: a check's outputs are not pushed to a binary cache, so an
+offer of them installs only where the check ran. A NixOS machine has the same module
+(`nixosModules.follow`): its looks and deployments run as one user in that user's systemd
+units, and that user may run one command as root, which switches to a system Nix already
+built. Also not built: deployments across machines.
 
 ## Per-crate builds (crane): how provable leaves room
 
@@ -3365,7 +3347,7 @@ it is itself recorded.
 | What roots let go | `<cache>/roots/released.jsonl` | One line for each store path a root of provable's released, added under the file's lock; its older half is cut when it passes 1 MiB. |
 | What a check read | `<state>/reads/<check>.json` | One file for each check: the paths of its inputs its newest observed run read, replaced by the next. Bounded by the check's inputs. |
 | The machine's status | `<cache>/status.json`, `<cache>/status/repositories/` | One document, replaced whole at each publish; one small file for each repository a run happened in, removed at the next publish once that repository's `.provable` is gone. |
-| Followed channels | `~/.local/state/provable-follow/`: each channel's last followed commit and refusal, and, for one with `signedBy` and no repository here, `<name>.git` | One small file each, replaced in place. `<name>.git` holds only the channel's own commits (two small files each), fetched to check their signature. |
+| A deployment's channel | `~/.local/state/provable-deploy/<name>/channel.git` | Only the channel's own commits (two small files each), fetched to check their signatures and that a move comes after the last one accepted. |
 | Channel offers | the store paths a target's channel names: checks' outputs and build entries' outputs | Two sets per offer: what the channel names now and what it named before its last move. What it lets go is deleted from the store unless another root holds it (a consumer's own generation does, and the newest lock its build entries); a build entry's output stays in the binary cache. All of it goes when no gate has published to the channel for 30 days. |
 
 - **Budgets.** Enforced at the end of every run. Each removal is a step
@@ -3583,7 +3565,7 @@ every step fails in its first run.
 
 What provable does is still several programs with loops of their own: `prove` runs checks
 one after another, `build` its entries, `gate` judges, `admit` calls the three in turn, `take`
-calls `admit`, a follower moves a lock and activates, `deploy run` converges, `recheck` spends
+calls `admit`, a machine's look asks each channel, `deploy run` converges, `recheck` spends
 a budget. Each decides on its own what comes next. The direction is one mechanism under all of
 them.
 
@@ -3599,7 +3581,7 @@ some steps, not a loop of its own.
 **The pipeline is declared in Nix, and its edges are inferred where they can be.** The
 flake already says most of it: `provable.checks` and `provable.builds` are steps; a check's
 `consumes`, `each` and `needs` are edges; a target's requirements make its gate follow the
-checks and builds it names, and its channel's move follow the gate; a follower's `take` and
+checks and builds it names, and its channel's move follow the gate; a machine's `take` and
 `deploy` follow an input's channel. What a flake states is checked as a check's attributes
 are; what can be inferred (that a gate follows what it requires) is not written twice.
 
@@ -3607,7 +3589,7 @@ are; what can be inferred (that a gate follows what it requires) is not written 
 that moved, an input that moved, or a time that passed. The keys say which steps it can
 affect: a step whose key is the same is reused, which is the theory of software applied to
 the whole pipeline and not to checks alone. What runs is the steps whose keys moved and the
-steps that follow them. The triggers that exist (`provable machine hint`, a follower's timer,
+steps that follow them. The triggers that exist (`provable machine hint`, a machine's interval,
 `--then-recheck`) become one: a change arrives, the steps it reaches are scheduled.
 
 **One scheduler decides what starts.** It is a function from the declared steps, what has
@@ -3638,7 +3620,7 @@ a recheck spending a fixed budget) asks for one at a time, and its records say s
    fail runs to its end (it cannot be stopped part-way yet).
 3. The gate and the channel's move as steps that follow what the target requires:
    `admit` becomes "run the target's steps".
-4. `take`, `deploy` and qualify as steps of a follower's pipeline, started by a channel's
+4. `take`, `deploy` and verify as steps of a machine's pipeline, started by a channel's
    move.
 5. One trigger: a change, the steps it reaches by their keys, and the schedule. Built, for
    time: a check declares when it runs of itself (`on.every`, seconds), and `provable prove --due`

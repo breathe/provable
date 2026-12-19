@@ -26,7 +26,8 @@ Built today, on macOS and Linux:
   and a person seldom types (`gc`, `hint`,
   `service`) are `provable machine gc` and so on; `provable --help` says the rest.
 - **Channels and deployment** (`provable deploy`, `take`, `hint`, `service`): an admitted
-  commit is published for machines to follow, a deployment is run until it is proven,
+  commit is published for repositories to take and machines to deploy, a deployment is
+  run until it is proven,
   and a repository takes what an input's gate admitted through its own gate; `show taken`
   says how each take ended.
 - **Looking at a run** (`provable sample`, `mark`, `status`): what a step is
@@ -35,7 +36,7 @@ Built today, on macOS and Linux:
   stands, as a document a program that shows it can rely on.
 - **What the records say** (`provable show`): `show change` says where one commit
   stands, stage by stage (proved, admitted, published, taken by the repositories that
-  follow, deployed to the machines that do), what each stage waits on and what holds it,
+  take it, deployed to the machines that do), what each stage waits on and what holds it,
   here and on each machine it is told to ask; `show board` writes the same for the newest
   changes as one page. The reports below are under the same name and no other:
   `show taken`, `show costs`, `show keys`, `show signal` and `show evidence`, each with its
