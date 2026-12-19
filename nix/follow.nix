@@ -477,7 +477,7 @@ in
                         || echo "provable: the service ${name} is not as declared; see the line above" >&2
                     fi
                   ''
-                ) (lib.filterAttrs (_: follow: follow.deploy.service != null) deployments)
+                ) (lib.filterAttrs (_: follow: follow.deploy.service != null) (deployments // asking))
               )
             );
 

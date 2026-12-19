@@ -291,7 +291,7 @@ in
         ++ lib.mapAttrsToList (name: follow: {
           assertion = follow.deploy.service == null;
           message = "provable: the deployment ${name} declares a service, which is a launch agent; a deployment's service is for the home-manager module on macOS";
-        }) deployments;
+        }) (deployments // asking);
         environment.systemPackages = [
           switch
           want

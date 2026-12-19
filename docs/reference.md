@@ -1889,7 +1889,7 @@ and offers it, and the machine deploys what that target's channel names.
 | `provable.deploy.<name>.binaryCache` | `null` | The binary cache the offer's path is fetched from when it is not in this machine's store, as this machine reaches it. `null`: the address the channel's record gives; with none there, the path is expected to be here. |
 | `provable.deploy.<name>.cacheAuthority` | `null` | The name of the authority that binary cache is read as, as the machine's routes file (`provable.routes`) has it. `null`: the cache is asked with no credentials of provable's giving. |
 | `provable.deploy.<name>.interval` | `30` | Seconds between looks at the channel; the machine's one follower runs at the smallest interval anything it does names. |
-| `provable.deploy.<name>.command`, `timeout`, `retryInterval`, `verify`, `verifyInterval`, `approvedBy`, `approveAuthority` | as above | As for `provable.follow.<name>.deploy`. A `service` is not declared for one. |
+| `provable.deploy.<name>.command`, `timeout`, `retryInterval`, `verify`, `verifyInterval`, `approvedBy`, `approveAuthority`, `service` | as above | As for `provable.follow.<name>.deploy`, a `service` included: the switch declares it to the machine as it does any deployment's. |
 
 The machine's one follower runs `provable-deploy-<name> want` each time it looks, after the
 followed channels and before the builds: `provable deploy want <name> --channel …`, which

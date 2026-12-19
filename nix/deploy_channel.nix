@@ -73,7 +73,12 @@ let
       [
         "--routes"
         routes
-      ];
+      ]
+  # The service it replaces is declared to the machine under its name, by the switch.
+  ++ lib.optionals (deployment.service != null) [
+    "--service"
+    name
+  ];
 in
 pkgs.writeShellScriptBin "provable-deploy-${name}" ''
   # A service manager starts it with a bare PATH: asking the channel calls Git, which

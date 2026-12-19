@@ -13679,6 +13679,8 @@ fn real_nix_the_follow_module_evaluates_in_home_manager() {
       # And deploys what a channel names, with no input that names the channel.
       provable.deploy.home = {{
         url = "https://git.example/me/configuration"; target = "mac"; command = "/bin/activate";
+        # It replaces a program that stays running, as any deployment may.
+        service = {{ label = "org.example.home"; agent = {{ ProgramArguments = [ "/bin/home" ]; }}; }};
       }};
     }} ];
   }};
@@ -13771,7 +13773,8 @@ in {{
         asks.contains(&format!(
             "deploy want home --channel https://git.example/me/configuration --target mac --offer home --system \
              {system} --command /bin/activate"
-        )) && asks.contains("--log /Users/me/Library/Logs/provable-deploy-home.log"),
+        )) && asks.contains("--log /Users/me/Library/Logs/provable-deploy-home.log")
+            && asks.contains("--service home"),
         "{asks}"
     );
     // The checks that run of themselves are run in their checkout by `provable prove --due`, by the
@@ -13856,6 +13859,8 @@ in {{
     let services = home["services"].as_str().unwrap();
     assert!(
         services.contains("provable-service-stack.json")
+            && services.contains("provable-service-home.json")
+            && services.contains("service restart launchd org.example.home --plist")
             && services.contains("/provable-service\"")
             && services.contains("service restart launchd org.example.stack --plist")
             && services.contains("--running --settle 2")

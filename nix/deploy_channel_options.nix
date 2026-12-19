@@ -60,9 +60,7 @@ lib.mkOption {
             description = "Seconds between looks at the channel: the machine's one follower runs at the smallest interval anything it does names.";
           };
         }
-        # A service is declared to the machine by a switch, which says its path; not built
-        # for a deployment that no switch tells.
-        // removeAttrs (import ./deploy_options.nix { inherit lib; }) [ "service" ];
+        // import ./deploy_options.nix { inherit lib; };
       }
     )
   );
