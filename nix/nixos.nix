@@ -61,7 +61,13 @@ let
     name: due:
     import ./due.nix { inherit pkgs lib; } {
       inherit name;
-      inherit (due) flake;
+      inherit (due)
+        flake
+        branch
+        remote
+        binaryCache
+        wait
+        ;
       inherit (cfg) routes;
       provable = cfg.package;
     };

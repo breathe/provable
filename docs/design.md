@@ -233,37 +233,52 @@ root.
 
 ## A configuration several machines share
 
-A repository that holds the configurations of several machines is taken for and deployed
-in three levels, each asking only what whoever does it can give.
+A repository may hold configurations that machines run: one for a single machine, or one
+that many machines of a kind share. What has a target and a channel is the configuration.
+A machine is what deploys a configuration's channel, and any number may deploy the same
+one. Such a repository is taken for and deployed in three levels, each asking only what
+whoever does it can give.
 
 | Level | What it requires | Who can do it | What moves |
 |---|---|---|---|
-| The take | Every machine's configuration evaluates with the input moved | One machine, the repository's taker: evaluation does not need the machine's system | A commit of the lock file on the branch |
-| A target for each machine | That machine's configuration builds | A machine of its system | That machine's channel |
-| The deploy | The change, then the verify | The machine itself | Nothing others read but its record |
+| The take | Every configuration evaluates with the input moved | One machine, the repository's taker: evaluation does not need a configuration's system | A commit of the lock file on the branch |
+| A target for each configuration | That configuration builds | One machine of its system, once for every machine that runs it | That configuration's channel |
+| The deploy | The change, then the verify | Each machine that runs the configuration | Nothing others read but its record |
 
 - **One machine takes.** The repository names its taker. No other machine moves its lock
   file, so no two race to commit the same move, and a take that is held is held in one
   place.
 - **The take asks for evaluation and no more.** A renamed option or a value of the wrong
-  type fails every machine's evaluation at once, cheaply, before the lock file moves. What
-  only a build shows is each machine's own target's to find.
-- **Each machine has a target, and deploys that target's channel.** A machine that is
-  away holds back its own channel and nobody else's: the others' move when their builds
-  are there. Which commit a machine is to run is its target's channel, and nothing else.
+  type fails every configuration's evaluation at once, cheaply, before the lock file
+  moves. What only a build shows is each configuration's own target's to find.
+- **Each configuration has a target, admitted of itself when the branch moves.** The
+  target requires the configuration's build and offers it. It says which branch it
+  judges (`on`), and a machine that runs what is due admits each commit that lands there:
+  no commit is made and no lock moves, so this is an admission and not a take. The build
+  is made once, by a machine of the configuration's system when the gate asks, and goes
+  to the binary cache; a configuration whose builder is away holds back its own channel
+  and nobody else's.
+- **A machine deploys its configuration's channel, and builds nothing.** Which commit a
+  machine is to run is that channel, and nothing else. A hundred machines of one kind
+  fetch the one build the channel names. What differs between two machines that share a
+  configuration is not in the build: it is the machine's own (its name, its keys), or the
+  two are two configurations.
 - **A machine asks its channel, and no lock file names it.** A configuration cannot name
-  the system it is built into, so no input of the machine's configuration names the
-  machine's channel. The machine's deployment asks the channel where it is published, each
-  time it looks: the record names the admitted commit and the store path of the machine's
-  build, the machine fetches that path, and its command switches to it. The machine
-  evaluates nothing and builds nothing to do so, and believes the channel as anything that
-  takes one does: by the signatures pinned for it, and forward only.
+  the system it is built into, so no input of a configuration names its own channel. The
+  machine's deployment asks the channel where it is published, each time it looks: the
+  record names the admitted commit and the store path of the build, the machine fetches
+  that path, and its command switches to it. The machine evaluates nothing to do so, and
+  believes the channel as anything that takes one does: by the signatures pinned for it,
+  and forward only.
+- **Machines of one configuration need not move together.** A deployment may deploy what
+  another deployment verified rather than all the gate admitted: one machine goes first,
+  and the rest take only what ran there and verified.
 - **A deploy is never part of a take.** A change that fails on one machine is undone on
   that machine. Were deploying part of taking, one machine's failure would undo the rest.
 
 So machines may stand at different commits of one configuration for a while, and that is
 said for each: where a change stands is told machine by machine. A machine built by hand,
-or reinstalled, runs what its own target's channel names, as one that deployed it does.
+or reinstalled, runs what its configuration's channel names, as one that deployed it does.
 
 ## Converging
 
@@ -3337,6 +3352,7 @@ it is itself recorded.
 | Evidence | step records, passes | Kept. A pass that a lock or a pin depends on is never removed. Optional pruning by age. |
 | Logs | `logs/*.log` | Kept for N days or within a size budget. |
 | A take's checkout and the channel it read | `<state>/take/<input>.checkout`, `<state>/take/<input>.git` | `provable take`'s: one checkout for each input, made for a take and removed when it ends, however it ends; the next take removes one that a killed take left. The repository holds the input's channel commits only, which are small. The checkout's checks use build folders of their own in the cache, which the cache's budget bounds as it does any checkout's. |
+| The checkout a branch's targets are admitted in | `<state>/landed/checkout` | `provable admit --due`'s: one, made for a look that has something to admit and removed when it ends, however it ends; the next look removes one that a killed look left. Its checks use build folders of their own in the cache, which the cache's budget bounds. |
 | An observer's events | `runs/<run>/observed.jsonl` | The run's, for the run: each step records its part, and the file is removed when the run ends if it is over 1 MiB. |
 | A builder's checkout | `~/.local/state/provable-build/<name>.checkout` | One for each repository a machine builds for, made for a build and removed when it ends; the build's records beside it are evidence, and what it built is the binary cache's and Nix's to keep. |
 | Scratch | a check's scratch folder | Removed on a pass, with its run's folder. On a failure, kept until that check's next step, or 7 days when it never runs again: one per check. `provable run` keeps one per check the same way. |

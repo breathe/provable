@@ -14,6 +14,7 @@
 //! provable admit [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--cache-budget SIZE] [--cache-slot-limit SIZE] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--wait SECONDS] [--hint HOST:PORT ...] [--jobs N] [--then-recheck] TARGET
 //! provable show evidence [--flake DIR] [--state DIR] [--rev COMMIT] [--shared] [--lean FILE] [--json] TARGET
 //! provable show signal [--flake DIR] [--state DIR] [--runs N] [--json]
+//! provable admit --due [--remote REMOTE] [--branch BRANCH] [the options of admit]
 //! provable deploy want NAME [--repository DIR] --target TARGET --commit COMMIT --path PATH --command PROGRAM [--verify PROGRAM] [--qualified-authority NAME] [--routes FILE] [--qualified-remote REMOTE] [--approved-by KEY ...] [--approve-authority NAME] [--service NAME] [--from STORE] [--log FILE] [--timeout SECONDS] [--retry-interval SECONDS]
 //! provable deploy want NAME --channel URL --target TARGET --offer OFFER --system SYSTEM [--signed-by KEY ...] --command PROGRAM [the rest as above, but --commit and --path]
 //! provable deploy run NAME [--force] [--agent]
@@ -248,6 +249,7 @@ every command and its options; most are run by the jobs a machine keeps, and sel
        provable sample [--flake DIR] [--state DIR] [--deployment NAME] [--run RUN] [--kind KIND] [--after N] [--lines N] [--wait SECONDS] CHECK
        provable sample --report [--flake DIR] [--state DIR] [--deployment NAME] [--run RUN] CHECK
        provable show signal [--flake DIR] [--state DIR] [--runs N] [--json]
+       provable admit --due [--remote REMOTE] [--branch BRANCH] [the options of admit]
        provable deploy want NAME [--repository DIR] --target TARGET --commit COMMIT --path PATH --command PROGRAM [--verify PROGRAM] [--qualified-authority NAME] [--routes FILE] [--qualified-remote REMOTE] [--approved-by KEY ...] [--approve-authority NAME] [--service NAME] [--from STORE] [--log FILE] [--timeout SECONDS] [--retry-interval SECONDS]
        provable deploy want NAME --channel URL --target TARGET --offer OFFER --system SYSTEM [--signed-by KEY ...] --command PROGRAM [the rest as above, but --commit and --path]
        provable deploy run NAME [--force] [--agent]
@@ -327,6 +329,8 @@ enum Request {
     Check(Options, Option<String>, bool, Option<PathBuf>),
     /// Run the checks that run of themselves and are due, then collect the store if due.
     Due(Options),
+    /// Admit each target that judges a branch, at the commit the branch names now.
+    Landed(provable_cli::landed::Options, AdmitOptions),
     /// Root on a machine, approved by its owner's presence.
     Root(RootAsked),
     /// Collect the store now, unless a run of provable's holds it.
@@ -1449,6 +1453,8 @@ fn parse_as(mut args: impl Iterator<Item = String>, shown: bool) -> Result<Reque
     let mut jobs = provable_cli::check::default_jobs();
     let mut then_recheck = false;
     let mut observer: Option<PathBuf> = None;
+    // `admit --due`: the targets that judge a branch, at the commit it names.
+    let mut landed = false;
     let mut take_branch = "main".to_owned();
     let mut take_remote = "origin".to_owned();
     let mut take_channel = "main".to_owned();
@@ -1533,8 +1539,13 @@ fn parse_as(mut args: impl Iterator<Item = String>, shown: bool) -> Result<Reque
                 within.push(PathBuf::from(args.next().ok_or("--within needs a directory")?))
             }
             "--deferred" if command == "shell-env" => deferred = true,
-            "--branch" if command == "take" => take_branch = args.next().ok_or("--branch needs a branch")?,
-            "--remote" if command == "take" => take_remote = args.next().ok_or("--remote needs a Git remote")?,
+            "--due" if command == "admit" => landed = true,
+            "--branch" if command == "take" || command == "admit" => {
+                take_branch = args.next().ok_or("--branch needs a branch")?
+            }
+            "--remote" if command == "take" || command == "admit" => {
+                take_remote = args.next().ok_or("--remote needs a Git remote")?
+            }
             "--channel" if command == "take" => take_channel = args.next().ok_or("--channel needs a target")?,
             "--signed-by" if command == "take" => {
                 take_signed_by.push(args.next().ok_or("--signed-by needs an SSH public key")?)
@@ -1756,6 +1767,33 @@ fn parse_as(mut args: impl Iterator<Item = String>, shown: bool) -> Result<Reque
                 "provable take takes an input and the target the commit that moves it is admitted to\n{USAGE}"
             )),
         },
+        "admit" if landed => {
+            if !words.is_empty() {
+                return Err(format!(
+                    "provable admit --due takes no target: the flake says which judge the branch\n{USAGE}"
+                ));
+            }
+            let state = state.unwrap_or_else(|| flake.join(".provable"));
+            Ok(Request::Landed(
+                provable_cli::landed::Options {
+                    flake: flake.clone(),
+                    state: state.clone(),
+                    remote: take_remote,
+                    branch: take_branch,
+                },
+                AdmitOptions {
+                    state,
+                    flake,
+                    target: String::new(),
+                    cache,
+                    binary_cache,
+                    wait,
+                    hints,
+                    interrupted: Default::default(),
+                    jobs,
+                },
+            ))
+        }
         "admit" => match <[String; 1]>::try_from(words) {
             Ok([target]) => Ok(Request::Admit(
                 AdmitOptions {
@@ -3856,6 +3894,92 @@ fn main() -> ExitCode {
                 }
                 Err(message) => {
                     eprintln!("provable take: {message}");
+                    ExitCode::from(2)
+                }
+            }
+        }
+        Request::Landed(looking, mut options) => {
+            warn_if_stale(&NixCli);
+            options.interrupted = match provable_supervise::interrupt_flag() {
+                Ok(flag) => flag,
+                Err(error) => {
+                    eprintln!("provable admit --due: interrupts cannot be caught: {error}");
+                    return ExitCode::from(2);
+                }
+            };
+            let system = NixCli.system().unwrap_or_default();
+            let state = options.state.clone();
+            // Each target is admitted as `provable admit` admits one, in the checkout made
+            // for the look, with this repository's records.
+            let mut admit_there = |checkout: &std::path::Path, target: &str| {
+                let there = AdmitOptions {
+                    flake: checkout.into(),
+                    target: target.to_owned(),
+                    state: options.state.clone(),
+                    cache: options.cache.clone(),
+                    binary_cache: options.binary_cache.clone(),
+                    wait: options.wait,
+                    hints: options.hints.clone(),
+                    interrupted: options.interrupted.clone(),
+                    jobs: options.jobs,
+                };
+                // Whether what the gate found wanting is all another system's to make: a
+                // machine of that system may yet make it, with no new commit.
+                let mut elsewhere = false;
+                let mut said = |step: Step| match step {
+                    Step::Checked(report) => print(report, "prove", "checks"),
+                    Step::Built(built) => {
+                        let _ = say_built(built, &state);
+                    }
+                    Step::Gated(report) => {
+                        let unmet: Vec<_> = report.admission.requirements.iter().filter(|r| !r.met).collect();
+                        elsewhere = !unmet.is_empty() && unmet.iter().all(|r| r.system != system);
+                        let _ = say_gated(report, &state);
+                    }
+                };
+                let ended = admit(&NixCli, &there, &mut said)?;
+                let again = match ended {
+                    Ended::Admitted | Ended::Builds | Ended::Checks { interrupted: false } => false,
+                    Ended::NotPublished | Ended::Checks { interrupted: true } => true,
+                    Ended::Refused => elsewhere,
+                };
+                Ok(provable_cli::landed::Judged { ended, again })
+            };
+            use provable_cli::landed::Looked;
+            let looked = provable_cli::landed::look(&NixCli, &looking, &mut admit_there);
+            provable_cli::check::publish_status(&options.cache.root, &options.state);
+            let branch = format!("{} of {}", looking.branch, looking.remote);
+            match looked {
+                Ok(Looked::Settled { commit }) => {
+                    if !brief() {
+                        println!(
+                            "provable admit --due: {branch} names {commit}, which every target that judges it has judged"
+                        );
+                    }
+                    ExitCode::SUCCESS
+                }
+                Ok(Looked::NoTarget { commit }) => {
+                    if !brief() {
+                        println!("provable admit --due: no target of {commit} judges {branch} (on.branch)");
+                    }
+                    ExitCode::SUCCESS
+                }
+                Ok(Looked::Admitted { commit, targets }) => {
+                    let mut all = true;
+                    for (target, judged) in &targets {
+                        let came = match judged {
+                            Ok(judged) if judged.ended == Ended::Admitted => "admitted".to_owned(),
+                            Ok(judged) if judged.again => "not admitted yet; asked again at the next look".to_owned(),
+                            Ok(_) => "not admitted; its record says why".to_owned(),
+                            Err(why) => format!("could not be judged: {why}"),
+                        };
+                        all = all && matches!(judged, Ok(judged) if judged.ended == Ended::Admitted);
+                        println!("provable admit --due: {target} at {commit} ({branch}): {came}");
+                    }
+                    if all { ExitCode::SUCCESS } else { ExitCode::from(1) }
+                }
+                Err(message) => {
+                    eprintln!("provable admit --due: {message}");
                     ExitCode::from(2)
                 }
             }

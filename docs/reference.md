@@ -487,6 +487,29 @@ commit. What the target requires on another system is not made here; the gate sa
 missing. Exit status: 0 admitted, 1 when a check, a build or the gate did not let it be, 2
 when it could not be tried, 130 when it was interrupted.
 
+### `provable admit --due [--flake DIR] [--state DIR] [--remote REMOTE] [--branch BRANCH] [the options of admit]`
+
+Admits each target that judges a branch (`provable.targets.<name>.on.branch`), at the
+commit the branch names now, with nobody asking: what a configuration's target needs, which
+is to say of each commit that lands whether the configuration builds. It asks `REMOTE`
+(default `origin`) what `BRANCH` (default `main`) names, makes a checkout of its own at that
+commit (`<state>/landed/checkout`, removed when the look ends; the checkout `--flake` names
+is asked for its remote and objects and never written to), reads the targets the flake
+declares there, and admits each that says the branch, as `provable admit TARGET` does, with
+this repository's records. No commit is made and no lock file moves.
+
+What it found is kept in `<state>/landed/<branch>.json`, replaced at each look: the commit
+and the targets settled there. A target is settled when asking again would end the same:
+admitted, or not admitted for what only another commit changes (a check failed, a build
+failed, the gate refused it for this system's part). It is not settled, and is asked again
+at the next look, when what it lacked may still come: everything the gate found wanting was
+another system's to make, its channel could not be published or the commit landed, it was
+interrupted, or it could not be judged at all. A look that finds the same commit with every
+such target settled does nothing, not even an evaluation.
+
+Exit status: 0 when every target asked was admitted or nothing was due, 1 when one was not,
+2 when the look could not be made.
+
 ### `provable take [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--branch BRANCH] [--remote REMOTE] [--channel TARGET] [--signed-by KEY ...] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--wait SECONDS] [--hint HOST:PORT ...] [--jobs N] INPUT TARGET`
 
 Takes the newest commit of the flake input `INPUT` that the input's own gate admitted,
@@ -1498,6 +1521,7 @@ not starting with `.`:
 | `provable.targets.<name>.wait` | no | Seconds a gate of this target waits for what a machine of another system must make, when its command line gives no `--wait`. |
 | `provable.targets.<name>.recheckAfter` | no | `true`: `admit` starts a recheck behind itself once the gate has answered, as `--then-recheck` does. |
 | `provable.targets.<name>.land` | no | Where an admitted commit lands: `{ remote = "origin"; branch = "main"; }`, a Git remote of the gating checkout by name or URL and a branch of it. Once the channel names the commit (or at once, for a target with no channel), the gate pushes the commit to that branch, never forced; a gate with `--no-channel` lands nothing. |
+| `provable.targets.<name>.on.branch` | no | A branch the target judges of itself: a machine told that branch (`provable.due.<name>.branch`, `provable admit --due`) admits the target at each commit that lands on it, with nobody asking. For a configuration's target, which requires the configuration's build and offers it. Which remote has the branch is the machine's to say. |
 | `provable.targets.<name>.requireConfined` | no | `true`: for a check of this target the gate takes only a pass made under provable's own confinement (the pass's `confined` is `provable`), a host check's aside. A pass made inside a sandbox around provable, or where nothing confines, is then not met, and the gate says where it was made. |
 | `provable.targets.<name>.authorities` | no | `true`: the commit's `authorities.lock` (Files) must stand on its parent's: each key new in it, or replaced, carries an endorsement (`provable authority endorse`) that verifies, by a key the parent's lock has as one that asks for its holder (`mldsa65`, `presence`). A requirement of kind `authorities` (`name` the file, `why` the first key that fails it); unmet, the commit is refused. A lock whose parent's trusts no key to endorse (none yet, the first) stands as committed: that commit is the step a person takes by hand. Removing a key needs nothing. Read from the commit and its parent with Git; a lock that cannot be read fails it. |
 | `provable.targets.<name>.claims` | no | What the commit's claims (its `Change:` trailers, judged as `provable.claims.v3` says) must come to for the gate to admit it: `"uncontradicted"`, no claim's verdict is `not_borne_out`; `"borne_out"`, every claim's is `borne_out`. The gate that publishes judges them before it decides, from the admission as it would be written, and adds a requirement of kind `claims` (`name` the value, and `why`, the first claim that fails it and what was said of it); unmet, the commit is refused like any other. A gate that only answers for its system (`--no-channel`) leaves them to the gate that publishes. When the commit claims a `fix` and names its test, `admit` runs red before that gate decides: it gates once without publishing, runs red, and gates again with red's finding and publishes. The first gate does not wait for another system's passes and may not admit; red runs when it admitted and left the fix's red unobserved, or when it did not admit and every check of this system is met. Any other value is refused when the targets are read. |
@@ -1521,6 +1545,8 @@ not starting with `.`:
 |---|---|---|
 | `<state>/verdicts/<key>.json` | `prove` | A pass, created once under its key (`provable.pass.v11`; a `provable.pass.v10` pass, which says nothing of marked data, is still read and reused): its key's fields (`provable.key.v9`), how the run that made it was confined (`confined`, `network`, as the step's `output.confined` and `output.network`), what the run left was scanned for marked data and what was in it (`marks`, as the step's `output.marks`), its run and step record, its inputs' manifest, its outputs if it declares any (their store path and their manifest), the commit it ran from and whether the tree differed from it, and the provable executable that ran it. |
 | `<state>/samples/<run>/<check>/<at>-<pid>-<n>.json` | `sample` | One read of a step (`provable.sample.v6`; earlier versions are still read by `--report`): the `run` and `check`, when it read (`at`), the `selector` (`kind`, `after`, `lines`, `wait`), how far it read (`log_bytes`, `log_events`), the places of the events it returned (`returned`), the step's state from its record if it had ended (`step_state`), why it returned (`woke`: `now`, `reused`, `event`, `end`, `gone`, `silence` or `time`), `waited_ms`, for a wait how much of it went before any run had the step (`run_awaited_ms`), what a wait compared the step's silence with (`policy`), and, when it woke on silence, `wake` (`reason`, `observed_ms`, `threshold_ms`, `from`, and for a test that ran too long, `test`). `--report` reads them. It holds positions and counts, not what was returned: the log is the source, so a sample can be replayed from it and judged against it. |
+| `<state>/landed/<branch>.json` | `admit --due` | The commit of the branch last looked at, the targets that judge the branch and are settled there, and whether that is all of them. Replaced at each look. A `/` in the branch's name is written `%2F`. |
+| `<state>/landed/checkout/`, `<state>/landed/lock` | `admit --due` | The checkout a look admits in, at the branch's commit, removed when the look ends (the next look removes one a killed look left); and the lock one look at a time holds. |
 | `<state>/takes/<input>/<at>-<commit>.json` | `take` | One take of an input's admitted commit, as it ended (`provable.take.v5`; `v4`, which has no `differed`, `v3`, which has no `span`, and `v1` and `v2`, whose endings had other names, are still read): the `input`, the `commit` its gate admitted, the `channel_commit` that says so, the commit the lock named before (`from`), the `branch` and the commit it was at (`branch_at`), `at`, how it ended `said` in words, what the take brings (`span`: the source commits `from` and `to`, the `commits` between, oldest first, each with its `commit`, `subject` and the `claims` of its trailers, `changes`, `rules`, `tests`, `measures` and `unknown`, each left out when empty, and how many `more` there are than the newest 100), or why it could not be read (`span_unread`), the repository's checks that ended otherwise with the take than at `branch_at` (`differed`: each `check`, its state `before`, in the newest run here at `branch_at` with nothing changed in the tree, `run_before`, and `after`, in the take's run; passed or reused on one side and not on the other; a check with no run at `branch_at` is not said), which `said` names beside the claims of the span that might explain them (a `refactor`'s, that nothing ends otherwise, as contradicted), and how it `ended`, with what there was by then and no more. Before a commit was made: `lock_not_moved` (the input's source does not name the admitted commit), `companion_failed` (the repository's own command for what moves with the input did not succeed), `error` (the take could not be carried out). With the commit `made`, the files it changes (`moved`) and the `run` of the checks when any ran: `checks_failed` (with the checks that `failed`), `builds_failed`, `gate_refused` (the gate judged the commit and did not admit it), `channel_not_published` (it admitted the commit and could not publish its channel or land it), `admitted_not_pushed`, `admitted`, `interrupted`. The first two and `checks_failed`, `builds_failed` and `gate_refused` hold the commit; the others do not. The names before `v3` are read as `lock` → `lock_not_moved`, `also` → `companion_failed`, `checks` → `checks_failed`, `builds` → `builds_failed`, `refused` → `gate_refused`, `not_pushed` → `admitted_not_pushed`. |
 | `<state>/take/<input>.git`, `<state>/take/<input>.checkout`, `<state>/take/<input>.lock` | `take` | The input's channel commits as they were read; the checkout a take is made in, removed when it ends; and the lock that keeps takes of an input to one at a time. |
 | `<state>/taken_by/<target>/<commit>/<at>-<consumer>.json` | `take`, in another repository | A take of a commit this repository's gate admitted for `target`, as the consumer that took it told it (`provable.taken_by.v1`): the `consumer`'s checkout, the `input`'s name there, its `take` record's name, `target`, `commit`, `at`, how it `ended`, whether that `contradicts` the admission (its checks, builds or gate refused it), the checks that `failed`, and what it `said`. `<consumer>` is a digest of the consumer's checkout. Create-only, one for each take that says something of the commit; `provable status` reads each consumer's newest. |
@@ -1955,10 +1981,15 @@ checkout and how often to look.
 |---|---|---|
 | `provable.due.<name>.flake` | | A checkout of the repository on this machine. Its state folder holds the records that say when each check last ran. |
 | `provable.due.<name>.interval` | `3600` | Seconds between looks; the machine's one follower runs at the smallest interval any channel, build, take or due names. A check runs no sooner than its `every`, and up to this much later. |
+| `provable.due.<name>.branch` | `null` | A branch of `remote`: each target of the repository that judges it (`provable.targets.<name>.on.branch`) is admitted here at each commit that lands on it. `null`: no target is admitted of itself here. |
+| `provable.due.<name>.remote` | `"origin"` | The Git remote of the checkout that has that branch, by name or URL. |
+| `provable.due.<name>.binaryCache` | `null` | This machine's binary cache for those admissions (`PROVABLE_BINARY_CACHE`). `null`: the flake's. |
+| `provable.due.<name>.wait` | `900` | Seconds such an admission waits for what a machine of another system must make. One that waited in vain is asked again at the next look. |
 
 It adds the program `provable-due-<name>` (`nix/due.nix`), which the machine's one follower
 runs last, without its lock: `provable.package` as `provable prove --due --brief --flake <checkout>`,
-with `provable.routes` as `PROVABLE_AUTHORITIES`.
+then, with a `branch`, as `provable admit --due --brief --flake <checkout> --remote <remote>
+--branch <branch> --wait <wait>`; with `provable.routes` as `PROVABLE_AUTHORITIES`.
 
 ### `nixosModules.root`
 

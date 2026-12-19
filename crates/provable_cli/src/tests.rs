@@ -2108,6 +2108,7 @@ fn the_reference_names_every_option_variable_and_attribute() {
             "provable.targets.<name>.wait",
             "provable.targets.<name>.recheckAfter",
             "provable.targets.<name>.land",
+            "provable.targets.<name>.on.branch",
             "provable.targets.<name>.requireConfined",
             "provable.targets.<name>.authorities",
             "provable.targets.<name>.claims",
@@ -13656,7 +13657,7 @@ fn real_nix_the_follow_module_evaluates_in_home_manager() {
       provable.take.two = {{ flake = "/Users/me/two"; input = "dep"; }};
       provable.take.three = {{ flake = "/Users/me/three"; input = "other"; }};
       # And runs a repository's checks that run of themselves, when they are due.
-      provable.due.store = {{ flake = "/Users/me/store"; interval = 20; }};
+      provable.due.store = {{ flake = "/Users/me/store"; interval = 20; branch = "main"; }};
       # And is told to look, on an address of its own.
       provable.hint.listen = "127.0.0.1:7411";
       # And deploys what a channel names, with no input that names the channel.
@@ -13761,6 +13762,11 @@ in {{
     // one follower, last, which looks at the smallest interval any of them names.
     let due = home["due"].as_str().unwrap();
     assert!(due.contains("due --brief --flake /Users/me/store"), "{due}");
+    // And, told a branch, admits there each target that judges it, at what it names now.
+    assert!(
+        due.contains("admit --due --brief --flake /Users/me/store") && due.contains("--remote origin --branch main"),
+        "{due}"
+    );
     let follower = home["follower"].as_str().unwrap();
     assert!(
         follower.trim_end().ends_with("provable-due-store || true"),
@@ -20477,6 +20483,137 @@ fn a_take_names_the_checks_that_ended_otherwise_beside_the_claims() {
         "ended otherwise than before the take: e2e (Failed then, Succeeded now); \
          no commit it brings claims a change that might explain that"
     );
+}
+
+/// `provable admit --due`: a target that says a branch is admitted, with nobody asking, at
+/// each commit that lands there, in a checkout of the look's own. A target whose admission
+/// may yet end otherwise with no new commit (another system's part was not made yet) is
+/// asked again at the next look, and one that is settled is not; when all are, a look does
+/// nothing, not even an evaluation, until the branch moves. Git is real here; admitting
+/// is `admit`'s part and is scripted.
+#[test]
+fn a_target_that_judges_a_branch_is_admitted_at_each_commit_that_lands_there() {
+    use crate::admit::Ended;
+    use crate::landed::{Judged, Looked, Options, look};
+    let all = tempfile::tempdir().unwrap();
+    let all_path = all.path().canonicalize().unwrap();
+    let git = |dir: &Path, args: &[&str]| {
+        let mut with = vec!["-c", "user.name=test", "-c", "user.email=test@example.invalid"];
+        with.extend(args);
+        run_in(dir, "git", &with).trim().to_owned()
+    };
+    // Where the branch is, and a checkout of it that a person works in.
+    let upstream = all_path.join("upstream");
+    fs::create_dir(&upstream).unwrap();
+    git(&upstream, &["init", "-q", "-b", "main"]);
+    let lands = |text: &str| {
+        git(&upstream, &["commit", "-q", "--allow-empty", "-m", text]);
+        git(&upstream, &["rev-parse", "HEAD"])
+    };
+    let first = lands("one");
+    let work = all_path.join("work");
+    git(&all_path, &["clone", "-q", upstream.to_str().unwrap(), "work"]);
+    let state = all_path.join("state");
+
+    // Two configurations' targets judge main, one judges another branch, one judges none.
+    let nix = FakeNix::new(&all_path.join("store"), vec![]);
+    let on = |branch: &str| crate::nix::Target {
+        on: Some(crate::nix::OnBranch { branch: branch.into() }),
+        ..Default::default()
+    };
+    *nix.targets.borrow_mut() = [
+        ("box".to_owned(), on("main")),
+        ("mac".to_owned(), on("main")),
+        ("release".to_owned(), on("release")),
+        ("main".to_owned(), Default::default()),
+    ]
+    .into();
+    let options = |branch: &str| Options {
+        flake: work.clone(),
+        state: state.clone(),
+        remote: "origin".into(),
+        branch: branch.into(),
+    };
+    // What each admission is scripted to come to, and each one asked for: the target, and
+    // the commit the checkout it was given is at.
+    let comes = RefCell::new(std::collections::BTreeMap::<&str, Judged>::new());
+    let asked = RefCell::new(vec![]);
+    let mut admit = |checkout: &Path, target: &str| {
+        asked
+            .borrow_mut()
+            .push((target.to_owned(), git(checkout, &["rev-parse", "HEAD"])));
+        comes.borrow().get(target).cloned().ok_or("not scripted".to_owned())
+    };
+    let judged = |ended, again| Judged { ended, again };
+    let took = |asked: &RefCell<Vec<(String, String)>>| std::mem::take(&mut *asked.borrow_mut());
+
+    // The first look: both are asked, at the commit the branch names. The Mac's part was
+    // not made yet, which a machine of that system may still do.
+    comes.borrow_mut().insert("box", judged(Ended::Admitted, false));
+    comes.borrow_mut().insert("mac", judged(Ended::Refused, true));
+    let Looked::Admitted { commit, targets } = look(&nix, &options("main"), &mut admit).unwrap() else {
+        panic!()
+    };
+    assert_eq!(commit, first);
+    assert_eq!(
+        targets,
+        [
+            ("box".to_owned(), Ok(judged(Ended::Admitted, false))),
+            ("mac".to_owned(), Ok(judged(Ended::Refused, true)))
+        ]
+    );
+    assert_eq!(
+        took(&asked),
+        [("box".to_owned(), first.clone()), ("mac".to_owned(), first.clone())]
+    );
+    // The look's checkout is gone, and the one a person works in was not touched.
+    assert!(!state.join("landed/checkout").exists());
+    assert_eq!(git(&work, &["worktree", "list"]).lines().count(), 1);
+
+    // The next look, the branch where it was: only what may end otherwise is asked again.
+    comes.borrow_mut().insert("mac", judged(Ended::Admitted, false));
+    let Looked::Admitted { targets, .. } = look(&nix, &options("main"), &mut admit).unwrap() else {
+        panic!()
+    };
+    assert_eq!(targets, [("mac".to_owned(), Ok(judged(Ended::Admitted, false)))]);
+    assert_eq!(took(&asked), [("mac".to_owned(), first.clone())]);
+
+    // Every target settled: a look asks nothing and evaluates nothing.
+    let evaluated = nix.evaluated_at.borrow().len();
+    assert_eq!(
+        look(&nix, &options("main"), &mut admit).unwrap(),
+        Looked::Settled { commit: first.clone() }
+    );
+    assert!(took(&asked).is_empty());
+    assert_eq!(nix.evaluated_at.borrow().len(), evaluated);
+
+    // A commit lands: both are asked at it. One refused for what only another commit
+    // changes is settled as it is, and not asked again; one that could not be judged is.
+    let second = lands("two");
+    comes.borrow_mut().insert("box", judged(Ended::Refused, false));
+    comes.borrow_mut().remove("mac");
+    let Looked::Admitted { commit, targets } = look(&nix, &options("main"), &mut admit).unwrap() else {
+        panic!()
+    };
+    assert_eq!(commit, second);
+    assert_eq!(targets[1], ("mac".to_owned(), Err("not scripted".to_owned())));
+    assert_eq!(
+        took(&asked),
+        [("box".to_owned(), second.clone()), ("mac".to_owned(), second.clone())]
+    );
+    comes.borrow_mut().insert("mac", judged(Ended::Admitted, false));
+    look(&nix, &options("main"), &mut admit).unwrap();
+    assert_eq!(took(&asked), [("mac".to_owned(), second.clone())]);
+    // The checkout a person works in is still where they left it.
+    assert_eq!(git(&work, &["rev-parse", "HEAD"]), first);
+
+    // A branch no target says: nothing is asked.
+    git(&upstream, &["branch", "quiet"]);
+    assert_eq!(
+        look(&nix, &options("quiet"), &mut admit).unwrap(),
+        Looked::NoTarget { commit: second }
+    );
+    assert!(took(&asked).is_empty());
 }
 
 /// `provable take`: a repository takes the commit of an input that the input's gate

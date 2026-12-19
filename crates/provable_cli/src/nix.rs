@@ -539,6 +539,9 @@ pub struct Target {
     /// Where an admitted commit lands: the branch of a remote it is pushed to.
     #[serde(default)]
     pub land: Option<Land>,
+    /// When the target is admitted of itself, with nobody asking (`provable admit --due`).
+    #[serde(default)]
+    pub on: Option<OnBranch>,
     /// Whether only passes made under provable's own confinement are taken for the target's
     /// checks, a host check's aside.
     #[serde(default, rename = "requireConfined")]
@@ -586,6 +589,13 @@ pub use provable_judgement::ClaimsRequired;
 pub struct Land {
     /// A Git remote of the gating checkout, by name or URL.
     pub remote: String,
+    pub branch: String,
+}
+
+/// `provable.targets.<name>.on`: the target judges each commit that lands on a branch.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct OnBranch {
+    /// The branch, as a machine that runs what is due finds it on the remote it is told.
     pub branch: String,
 }
 
