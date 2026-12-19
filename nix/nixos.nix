@@ -153,62 +153,62 @@ let
   want = pkgs.writeShellScriptBin "provable-deploy-want" (
     lib.concatStrings (
       lib.mapAttrsToList (name: follow: ''
-        ${lib.escapeShellArgs (
-          [
-            "${cfg.package}/bin/provable"
-            "deploy"
-            "want"
-            name
-            "--target"
-            follow.target
-            "--commit"
-            follow.deploy.channel.commit
-            "--path"
-            (offered follow.binaryCache follow.deploy).path
-            "--command"
-            follow.deploy.command
-            "--timeout"
-            (toString follow.deploy.timeout)
-            "--retry-interval"
-            (toString follow.deploy.retryInterval)
-          ]
-          ++ (offered follow.binaryCache follow.deploy).from
-          ++ lib.optionals (follow.repository != null) [
-            "--repository"
-            follow.repository
-          ]
+        ${
+          lib.escapeShellArgs (
+            [
+              "${cfg.package}/bin/provable"
+              "deploy"
+              "want"
+              name
+              "--target"
+              follow.target
+              "--path"
+              (offered follow.binaryCache follow.deploy).path
+              "--command"
+              follow.deploy.command
+              "--timeout"
+              (toString follow.deploy.timeout)
+              "--retry-interval"
+              (toString follow.deploy.retryInterval)
+            ]
+            ++ (offered follow.binaryCache follow.deploy).from
+            ++ lib.optionals (follow.repository != null) [
+              "--repository"
+              follow.repository
+            ]
 
-          ++ lib.optionals (follow.deploy.verify != null) [
-            "--verify"
-            follow.deploy.verify
-          ]
-          ++ lib.optionals (follow.deploy.qualifiedAuthority != null) [
-            "--qualified-authority"
-            follow.deploy.qualifiedAuthority
-          ]
-          ++
-            lib.optionals
-              (
-                (follow.deploy.qualifiedAuthority != null || follow.deploy.approveAuthority != null)
-                && cfg.routes != null
-              )
-              [
-                "--routes"
-                cfg.routes
-              ]
-          ++ lib.optionals (follow.deploy.qualifiedRemote != null) [
-            "--qualified-remote"
-            follow.deploy.qualifiedRemote
-          ]
-          ++ lib.concatMap (key: [
-            "--approved-by"
-            key
-          ]) follow.deploy.approvedBy
-          ++ lib.optionals (follow.deploy.approveAuthority != null) [
-            "--approve-authority"
-            follow.deploy.approveAuthority
-          ]
-        )}
+            ++ lib.optionals (follow.deploy.verify != null) [
+              "--verify"
+              follow.deploy.verify
+            ]
+            ++ lib.optionals (follow.deploy.qualifiedAuthority != null) [
+              "--qualified-authority"
+              follow.deploy.qualifiedAuthority
+            ]
+            ++
+              lib.optionals
+                (
+                  (follow.deploy.qualifiedAuthority != null || follow.deploy.approveAuthority != null)
+                  && cfg.routes != null
+                )
+                [
+                  "--routes"
+                  cfg.routes
+                ]
+            ++ lib.optionals (follow.deploy.qualifiedRemote != null) [
+              "--qualified-remote"
+              follow.deploy.qualifiedRemote
+            ]
+            ++ lib.concatMap (key: [
+              "--approved-by"
+              key
+            ]) follow.deploy.approvedBy
+            ++ lib.optionals (follow.deploy.approveAuthority != null) [
+              "--approve-authority"
+              follow.deploy.approveAuthority
+            ]
+          )
+        } --commit ${own.wantedBy follow}
       '') deployments
     )
   );

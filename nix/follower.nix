@@ -143,6 +143,9 @@ pkgs.writeShellScriptBin "provable-follow-${name}" ''
     finish() {
       local generation=$1 commit=$2 followed
       shift 2
+      # The switch is told the commit it switches to: a configuration's own deployments
+      # are wanted by it, and the configuration does not hold its own commit.
+      export PROVABLE_DEPLOY_COMMIT=$commit
       # Without the locks' descriptors: whatever the activation leaves running must not hold them.
       ${
         if activate == null then

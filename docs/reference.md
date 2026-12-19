@@ -1446,6 +1446,7 @@ A check's command gets these and nothing else; with no shell there is no `PATH`.
 |---|---|
 | `PROVABLE_DEPLOY_REPORT` | A file the command may write one JSON value to, describing each place (for example `{"phone-1": "installed 42"}`); `provable deploy run` keeps it in the record as `places` and removes the file. A command that exits 77 names there what it holds, under `held` (see `provable deploy`). |
 | `PROVABLE_DEPLOY_APPROVED` | Set only when the deployment is held and something authorizes what it holds: the held `id`. The command acts only if what it would do now has that id. Removed from the environment otherwise, so one the caller set does not reach the command. |
+| `PROVABLE_DEPLOY_COMMIT` | The commit that wants the path the command is given, for a deploy command and a verify command alike. A command that switches a machine to a configuration passes it on: the switch records what that configuration's own deployments want (`provable.deployments.<name>` with no `commit`) as wanted by this commit, so the configuration does not hold its own commit and is the same build at every commit that changes nothing in it. The follower sets it too, for the switch it makes. |
 | `PROVABLE_QUALIFY_REPORT` | The same for a verify command: what each place runs (for example `{"phone-1": "runs 42"}`), kept in the qualify record as `places`. |
 
 The command otherwise inherits `provable deploy run`'s environment: the launchd agent's, or the
@@ -1862,7 +1863,7 @@ decides whether it acts is its command, which may hold until what it would do is
 | Option | Default | Meaning |
 |---|---|---|
 | `provable.deployments.<name>.path` | | The store path to deploy: a folder of the flake (`"${./stacks/dns}"`) or a package it builds. |
-| `provable.deployments.<name>.commit` | | The configuration's own commit, which wants the path: the flake's `self.rev`, which it has whenever it is built from a commit, as a follower builds it. |
+| `provable.deployments.<name>.commit` | `null` | The configuration's own commit, which wants the path. `null`: the commit the switch was told it switches to (`PROVABLE_DEPLOY_COMMIT`, which a deployment's command and the follower are given), and `unknown` for a switch made by hand. A configuration that names its own commit here (`self.rev`) is a different build at every commit, which a target that requires its build refuses. |
 | `provable.deployments.<name>.target` | `"main"` | What the deployment's records and approvals name as its target. |
 | `provable.deployments.<name>.command`, `timeout`, `retryInterval`, `verify`, `verifyInterval`, `approvedBy`, `approveAuthority`, `service` | as above | As for `provable.follow.<name>.deploy`. |
 

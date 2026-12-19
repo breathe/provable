@@ -20,8 +20,9 @@
             description = "The store path to deploy: something of this configuration's flake, such as `\"\${./stacks/dns}\"` or a package it builds.";
           };
           commit = lib.mkOption {
-            type = lib.types.str;
-            description = "The configuration's own commit, which wants the path: the flake's `self.rev`, which it has whenever it is built from a commit, as a follower builds it.";
+            type = lib.types.nullOr lib.types.str;
+            default = null;
+            description = "The configuration's own commit, which wants the path. `null`: the commit whose switch records the want, as whatever switches is told it (`PROVABLE_DEPLOY_COMMIT`: by the deployment whose command switches to this configuration, or by the follower), and `unknown` for a switch made by hand. A configuration that names its own commit here (`self.rev`) is a different build at every commit, which a target that requires its build refuses.";
           };
           target = lib.mkOption {
             type = lib.types.str;
@@ -58,6 +59,14 @@
         qualifiedRemote = null;
       };
     }) deployments;
+  # The commit a switch says wants a deployment's path, as a word of the shell: the one the
+  # configuration names, or, with none, the one whatever switches was told.
+  wantedBy =
+    follow:
+    if follow.deploy.channel.commit == null then
+      ''"''${PROVABLE_DEPLOY_COMMIT:-unknown}"''
+    else
+      lib.escapeShellArg follow.deploy.channel.commit;
   # Nor both one a switch tells and one that asks a channel (`provable.deploy`).
   clashAsking =
     told: asking:

@@ -40,6 +40,8 @@ use std::time::{Duration, Instant, SystemTime};
 pub const NOT_YET: i32 = 75;
 /// The variable naming the file a deploy command may write its per-place report to.
 pub const REPORT_VARIABLE: &str = "PROVABLE_DEPLOY_REPORT";
+/// The variable holding the commit that wants the path a deploy or verify command is given.
+pub const COMMIT_VARIABLE: &str = "PROVABLE_DEPLOY_COMMIT";
 /// A log over this size is cut to its newest half when the agent next runs.
 pub const LOG_LIMIT: u64 = 1 << 20;
 /// How much of a command's output a record keeps: its last lines, each and all bounded in
@@ -996,6 +998,10 @@ fn call(
             program
                 .arg(&wanted.path)
                 .env(report_variable, &report)
+                // The commit whose path it is called with: a command that switches to a
+                // configuration tells that configuration's own deployments which commit
+                // wants them, so the configuration need not hold its own commit.
+                .env(COMMIT_VARIABLE, &wanted.commit)
                 .env_remove(crate::hold::APPROVED_VARIABLE)
                 .env_remove(provable_events::VARIABLE)
                 .stdin(std::process::Stdio::null())

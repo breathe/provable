@@ -13036,9 +13036,9 @@ in {{
     );
     let want = declared["want"].as_str().unwrap();
     assert!(
-        want.contains(
-            "deploy want app --target main --commit c0ffee --path /nix/store/x-app --command /bin/install-app"
-        ) && want.contains("--repository /home/me/app")
+        want.contains("deploy want app --target main --path /nix/store/x-app --command /bin/install-app")
+            && want.contains("--commit c0ffee")
+            && want.contains("--repository /home/me/app")
             && want.contains("--verify /bin/verify-app"),
         "{want}"
     );
@@ -13645,7 +13645,7 @@ fn real_nix_the_follow_module_evaluates_in_home_manager() {
       }};
       # And deploys something of its own, which holds until a pinned key approves.
       provable.deployments.stack = {{
-        path = "/nix/store/x-stack"; commit = "abc123"; command = "/bin/apply-stack";
+        path = "/nix/store/x-stack"; command = "/bin/apply-stack";
         approvedBy = [ "mldsa65 AAAA" ]; approveAuthority = "approver";
         # It replaces a program that stays running, which provable then stops and starts.
         service = {{
@@ -13823,15 +13823,19 @@ in {{
     // would otherwise have refused it ("is required, but there is no substituter").
     assert!(
         wants.contains(
-            "deploy want app --target main --commit c0ffee --path \
+            "deploy want app --target main --path \
              /nix/store/00000000000000000000000000000000-app/bin --command /bin/install-app"
-        ) && wants.contains("--from http://cache.example/nix-cache"),
+        ) && wants.contains("--commit c0ffee")
+            && wants.contains("--from http://cache.example/nix-cache"),
         "{wants}"
     );
     assert!(
         wants.contains(
-            "deploy want stack --target main --commit abc123 --path /nix/store/x-stack --command /bin/apply-stack"
+            "deploy want stack --target main --path /nix/store/x-stack --command /bin/apply-stack"
         ) && wants.contains("--repository /consumer")
+            // It names no commit of its own, which would make every commit a different
+            // build: the switch says the commit it was told it switches to.
+            && wants.contains("--commit \"${PROVABLE_DEPLOY_COMMIT:-unknown}\"")
             && wants.contains("--approved-by 'mldsa65 AAAA' --approve-authority approver")
             && wants.contains("--service stack")
             && !wants.contains("--qualified-authority"),
@@ -20489,6 +20493,62 @@ fn a_take_names_the_checks_that_ended_otherwise_beside_the_claims() {
         differed_said(&found[..1], None).unwrap(),
         "ended otherwise than before the take: e2e (Failed then, Succeeded now); \
          no commit it brings claims a change that might explain that"
+    );
+}
+
+/// A deployment's command, and its verify command, are told the commit that wants the path
+/// they are given (`PROVABLE_DEPLOY_COMMIT`): a command that switches to a configuration
+/// says it to that configuration's own deployments, so the configuration holds no commit.
+#[test]
+fn a_deployments_commands_are_told_the_commit_that_wants_the_path() {
+    use crate::deploy::{Deployment, Ran, RunOptions, STATE, qualify, run, want};
+    let home = tempfile::tempdir().unwrap();
+    let root = home.path().join("state/provable-deploy");
+    let work = tempfile::tempdir().unwrap();
+    let log = work.path().join("log");
+    let told = |name: &str| {
+        acts(
+            work.path(),
+            name,
+            &[&format!("append {} {name} $1 $PROVABLE_DEPLOY_COMMIT", log.display())],
+        )
+    };
+    let wanted = Deployment {
+        name: "configuration".into(),
+        repository: None,
+        target: "box".into(),
+        commit: "c0ffee".into(),
+        path: "/nix/store/x-system".into(),
+        command: told("switch"),
+        log: None,
+        timeout: None,
+        retry_interval: None,
+        verify: Some(told("verify")),
+        qualified_authority: None,
+        routes: None,
+        qualified_remote: None,
+        approved_by: vec![],
+        approve_authority: None,
+        service: None,
+        from: None,
+        state: STATE,
+    };
+    want(&root, &wanted).unwrap();
+    let by_hand = RunOptions {
+        agent: false,
+        force: false,
+    };
+    assert!(matches!(
+        run(&root, "configuration", &by_hand).unwrap(),
+        Ran::Attempted {
+            outcome: crate::deploy::Outcome::Deployed,
+            ..
+        }
+    ));
+    qualify(&root, "configuration", false).unwrap();
+    assert_eq!(
+        fs::read_to_string(&log).unwrap(),
+        "switch /nix/store/x-system c0ffee\nverify /nix/store/x-system c0ffee\n"
     );
 }
 

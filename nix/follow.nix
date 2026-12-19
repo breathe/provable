@@ -498,8 +498,6 @@ in
                         name
                         "--target"
                         follow.target
-                        "--commit"
-                        follow.deploy.channel.commit
                         "--path"
                         (offered follow.binaryCache follow.deploy).path
                         "--command"
@@ -553,7 +551,7 @@ in
                         name
                       ]
                     )
-                  }
+                  } --commit ${own.wantedBy follow}
                 '') deployments
               )
             );
