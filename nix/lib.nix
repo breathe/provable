@@ -214,6 +214,12 @@ rec {
       # And `{ filter; gpu = true; }`, for tests that use the machine's graphics processor:
       # that family's check then declares `gpu`, and the others stay without one.
       apart ? { },
+      # Whether the checks' builds are incremental. Off, a test binary is of its source
+      # alone: built incrementally, a binary also depends on what was built before it in the
+      # slot, so a comment reworded, or an edit undone, gives a new binary, and every test
+      # in it runs again. Off costs a crate edited the whole crate's compile (9.5 s in place
+      # of 2 s for provable's largest); a person's own builds in `shell` are untouched.
+      incremental ? false,
     }:
     let
       vendor = pkgs.rustPlatform.importCargoLock (
@@ -237,6 +243,12 @@ rec {
       ];
       vendored = replaced ++ [ "--workspace" ];
       limited = lib.optionalAttrs (timeout != null) { inherit timeout; };
+      # The fixed paths a slot's folders are written as, in what the checks build and in
+      # what `compile` says of it, so that two slots of the same source make the same.
+      placed = {
+        source = "/provable/source";
+        target = "/provable/target";
+      };
       # Before a command that builds in the kept target folder. A build script may copy a
       # file out of a vendored crate, which is read-only, into its output folder, where
       # the copy stays read-only; when the vendored crates' path changes (any change of
@@ -274,7 +286,38 @@ rec {
               args[$i]="$CARGO_TARGET_DIR/provable-cargo-sources.toml"
             fi
           done
+          # Nor of where it was built: the slot's folders, which differ for each checkout and
+          # shell, are written in the binary as fixed paths (rustc's last matching remap
+          # wins, so the target folder, which may be inside the workspace, comes last). The
+          # flags join the shell's own: added to RUSTFLAGS where the shell sets it, which
+          # Cargo then reads in place of any configuration's; else to `build.rustflags`.
+          remaps=()
+          for from in "$PWD" "$(${pkgs.coreutils}/bin/pwd -P)"; do
+            remaps+=("--remap-path-prefix=$from=${placed.source}")
+          done
+          for from in "$CARGO_TARGET_DIR" "$(${pkgs.coreutils}/bin/realpath "$CARGO_TARGET_DIR")"; do
+            remaps+=("--remap-path-prefix=$from=${placed.target}")
+          done
+          if [ -n "''${CARGO_ENCODED_RUSTFLAGS:-}''${RUSTFLAGS:-}" ]; then
+            if [ -z "''${CARGO_ENCODED_RUSTFLAGS:-}" ]; then
+              read -ra given <<< "$RUSTFLAGS"
+              CARGO_ENCODED_RUSTFLAGS=$(IFS=$'\x1f'; echo "''${given[*]}")
+            fi
+            CARGO_ENCODED_RUSTFLAGS+=$(printf '\x1f%s' "''${remaps[@]}")
+            export CARGO_ENCODED_RUSTFLAGS
+            unset RUSTFLAGS
+          else
+            {
+              printf '[build]\nrustflags = ['
+              printf "'%s', " "''${remaps[@]}"
+              printf ']\n'
+            } >> "$CARGO_TARGET_DIR/provable-cargo-sources.toml"
+          fi
         fi
+        # Debug information names the object files it came from, in the slot, so a check's
+        # binaries have none; a panic still says where it was, at the remapped path.
+        export CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0
+        ${lib.optionalString (!incremental) "export CARGO_INCREMENTAL=0"}
         export CARGO_NET_OFFLINE=true
         exec "''${args[@]}"
       '';
@@ -326,6 +369,18 @@ rec {
           ${jq} --arg id "$id" '."rust-binaries" |= with_entries(select(.key == $id))' \
             "$TMPDIR/binaries.json" > "$item/binaries.json"
           ${core}/cp "$TMPDIR/cargo.json" "$item/cargo.json"
+          # Said at the fixed paths, as the binary is: nextest is told where each really is
+          # when it runs (`--target-dir-remap`, `--workspace-remap`).
+          for said in "$item/binaries.json" "$item/cargo.json"; do
+            text=$(<"$said")
+            for from in "$target" "$(${core}/realpath "$target")"; do
+              text=''${text//"$from"/"${placed.target}"}
+            done
+            for from in "$PWD" "$(${core}/pwd -P)"; do
+              text=''${text//"$from"/"${placed.source}"}
+            done
+            printf '%s\n' "$text" > "$said"
+          done
         done
       '';
       # Runs the one binary in TEST from the working directory, a copy of `data`: nextest

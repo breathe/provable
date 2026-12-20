@@ -2276,6 +2276,32 @@ same. So the cutoff falls along the crate graph, derived from the build rather t
 declared: an edit reruns the binaries whose crates depend on what changed, and an edit to
 data reruns only the binaries that declare it.
 
+**A binary is of its source alone** (built). Two things beside the source changed a test
+binary, and every test in it ran again for nothing:
+- *What the slot built before.* Built incrementally, the same source gave other bytes
+  after a different history: on `provable-cli`'s test binary a doc comment reworded, the
+  edit undone, and a function added then removed each gave a new binary, the last two of
+  the very source committed. Built whole, all four gave one. So `lib.cargo`'s building
+  checks build with `CARGO_INCREMENTAL=0` unless a flake says `incremental = true`. The
+  cost is the edited crate's whole compile: a one-line edit to `provable-cli` rebuilt its
+  tests in 9.5 s in place of 1.9 s. A person's own builds in the shell stay incremental.
+- *Where the slot is.* A slot is a folder of its own for each checkout and shell, and its
+  path was in the binary (133 strings naming the target folder in `provable-cli`'s) and in
+  what `compile` says of it (`binaries.json`, `cargo.json`), all of which key a test. The
+  checks give rustc `--remap-path-prefix` for the working tree and the target folder, to
+  `/provable/source` and `/provable/target`, joined to the shell's own flags (added to
+  `RUSTFLAGS` where the shell sets it, else to `build.rustflags`); build without debug
+  information, which on macOS names each object file in the slot; and `compile` writes the
+  two descriptions at the same fixed paths, nextest being told where each really is when
+  it runs. Two slots of one source then make the same binary, byte for byte, and its tests
+  have the same keys: what a store of passes shared by checkouts needs.
+
+What still changes a binary changes it as it should, at a cost said here:
+- An edit that moves lines of compiled code changes the binary, since a panic says its
+  line: the binary does change, and the cutoff is the crate graph as above.
+- A check's binary has no debug information, so a backtrace names functions but not lines;
+  a panic's message still names its file and line.
+
 **Probed** (nextest on macOS, a two-crate workspace and provable itself):
 - The archive file is not stable: the same binaries archived two seconds apart gave
   different bytes (the archive holds times). So the key is each binary's bytes, never the

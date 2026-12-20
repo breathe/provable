@@ -4359,6 +4359,140 @@ fn a_binary_cache_given_for_a_run_stands_over_the_flakes() {
     assert!(nix.pushed.borrow().contains(&"/nix/store/fresh".to_owned()));
 }
 
+/// Real Nix: a Cargo workspace's test binary is of its source alone, not of how it was built
+/// before or where. A comment reworded since the last build compiles the same binary, so its
+/// tests are not run again; and a second checkout of the same source, built in a slot of its
+/// own, makes the same binary and so gives its tests the same keys.
+#[test]
+fn real_nix_a_cargo_test_binary_is_of_its_source_alone() {
+    let helpers = Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("Cargo and nextest set it when a test runs"))
+        .join("../../nix")
+        .canonicalize()
+        .unwrap();
+    let crates = helpers.join("../crates").canonicalize().unwrap();
+    let system = NixCli.system().unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    let lib_rs = |said: &str| {
+        format!(
+            "/// {said}\npub fn answer() -> u32 {{\n    positive(42)\n}}\n\n\
+             include!(concat!(env!(\"OUT_DIR\"), \"/made.rs\"));\n\n\
+             #[test]\nfn it_answers() {{\n    assert_eq!(answer(), 42);\n}}\n"
+        )
+    };
+    // A project at `dir`: the crate, and the data its tests read apart from it, so that a
+    // change to the crate alone keys its tests by the binary only. Part of the crate is
+    // written by its build script into the target folder, in the slot, and rustc is given
+    // that file by its whole path: its panic's location is in the binary.
+    let project = |dir: &Path| {
+        let krate = dir.join("crate");
+        fs::create_dir_all(krate.join("src")).unwrap();
+        let manifest = "[package]\nname = \"sample\"\nversion = \"0.1.0\"\nedition = \"2021\"\n";
+        fs::write(krate.join("Cargo.toml"), manifest).unwrap();
+        fs::write(
+            krate.join("build.rs"),
+            "fn main() {\n    let out = std::env::var(\"OUT_DIR\").unwrap();\n    std::fs::write(\n        \
+             format!(\"{out}/made.rs\"),\n        \
+             \"pub fn positive(n: u32) -> u32 { assert!(n > 0, \\\"not positive\\\"); n }\\n\",\n    )\n    \
+             .unwrap();\n}\n",
+        )
+        .unwrap();
+        fs::write(
+            krate.join("Cargo.lock"),
+            "version = 4\n\n[[package]]\nname = \"sample\"\nversion = \"0.1.0\"\n",
+        )
+        .unwrap();
+        fs::write(krate.join("src/lib.rs"), lib_rs("The answer.")).unwrap();
+        fs::create_dir(dir.join("data")).unwrap();
+        fs::write(dir.join("data/Cargo.toml"), manifest).unwrap();
+        fs::write(
+            dir.join("flake.nix"),
+            format!(
+                r#"{{
+  inputs.nixpkgs.url = "{nixpkgs_input}";
+  inputs.provable = {{ url = "path:{helpers}"; flake = false; }};
+  inputs.crates = {{ url = "path:{crates}"; flake = false; }};
+  outputs = {{ self, nixpkgs, provable, crates }}:
+    let
+      pkgs = nixpkgs.legacyPackages.{system:?};
+      plib = import "${{provable}}/lib.nix" {{ lib = nixpkgs.lib; crates = "${{crates}}"; }};
+      shell = pkgs.mkShell {{
+        packages = [ pkgs.cargo pkgs.rustc pkgs.rustfmt pkgs.clippy pkgs.cargo-nextest ];
+      }};
+    in {{
+      provable.checks.{system:?} = plib.cargo {{
+        inherit pkgs shell;
+        src = ./crate;
+        data = ./data;
+      }};
+    }};
+}}
+"#,
+                nixpkgs_input = nixpkgs_input(dir),
+                helpers = helpers.display(),
+                crates = crates.display()
+            ),
+        )
+        .unwrap();
+        run_in(dir, "nix", &["flake", "lock"]);
+    };
+    let (one, two) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (state_one, state_two) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let options = |flake: &Path, state: &Path| Options {
+        flake: flake.into(),
+        state: state.into(),
+        only: vec!["compile".into(), "tests".into()],
+        cache: CacheConfig {
+            root: cache.path().into(),
+            budget: None,
+            slot_limit: crate::cache::DEFAULT_SLOT_LIMIT,
+        },
+        interrupted: Default::default(),
+        recheck: false,
+        jobs: 1,
+        select: Default::default(),
+        of: Default::default(),
+    };
+    let step = |report: &crate::check::Report, name: &str| {
+        report
+            .outcomes
+            .iter()
+            .find(|o| o.name == name)
+            .unwrap_or_else(|| panic!("no {name}: {report:#?}"))
+            .record
+            .clone()
+    };
+    project(one.path());
+    let first = check(&NixCli, &options(one.path(), state_one.path())).unwrap();
+    assert!(first.all_passed(), "{first:#?}");
+    let tests = step(&first, "tests.sample");
+    assert_eq!(tests.state, State::Succeeded);
+
+    // The comment reworded: compiled again, in the same slot, to the same binary.
+    fs::write(one.path().join("crate/src/lib.rs"), lib_rs("The answer, said again.")).unwrap();
+    let reworded = check(&NixCli, &options(one.path(), state_one.path())).unwrap();
+    assert_eq!(step(&reworded, "compile").state, State::Succeeded, "{reworded:#?}");
+    let again = step(&reworded, "tests.sample");
+    assert_eq!(again.state, State::Reused, "{reworded:#?}");
+    assert_eq!(again.key, tests.key);
+
+    // Another checkout of the first source, in a slot of its own: the same keys.
+    project(two.path());
+    let elsewhere = check(&NixCli, &options(two.path(), state_two.path())).unwrap();
+    assert!(elsewhere.all_passed(), "{elsewhere:#?}");
+    let slots = fs::read_dir(cache.path())
+        .unwrap()
+        .filter(|e| {
+            e.as_ref()
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .starts_with("workspace-")
+        })
+        .count();
+    assert_eq!(slots, 2);
+    assert_eq!(step(&elsewhere, "tests.sample").key, tests.key, "{elsewhere:#?}");
+}
+
 /// Real Nix, provable used by another project: a tiny Rust crate's flake takes provable's
 /// Nix helpers as an input and declares its checks with `lib.cargo`; provable compiles and
 /// tests it, the tests finding what the compile built. `lib.check` refuses a misspelt
