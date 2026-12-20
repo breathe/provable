@@ -1268,9 +1268,9 @@ replaced itself with it saw all, and a job launchd started saw all. So the cause
 ancestry, not the environment or the process group, which were each tried alone.
 
 - **Started as launchd starts a job.** A check declared `detached` (a host check) has its
-  command started as a job of the user's launchd, through the system's `/bin/sh`, in the
+  command started as a job of the user's launchd, the command itself, in the
   check's folder and environment, writing to the step's log, with its exit status left
-  for provable. provable waits for it, and removes the job when its time is up or the run
+  in launchd for provable. provable waits for it, and removes the job when its time is up or the run
   is interrupted, which ends what it runs. A deployment's verify declared detached
   (`verifyDetached`) is started the same way, with the path, as a verify always is. What
   it runs must be the system's own too: a verify that was a shell from the Nix store,

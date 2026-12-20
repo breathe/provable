@@ -20206,7 +20206,7 @@ fn a_detached_verify_is_started_by_the_service_manager() {
     let verify = script(
         "verify",
         "#!/bin/sh\necho \"verifying $1 for $PROVABLE_DEPLOY_COMMIT\"\n\
-         echo parent=$(ps -o ppid= -p $PPID | tr -d ' ')\nexit 3\n",
+         echo parent=$PPID; echo in=$(pwd); echo caller=${NEXTEST_RUN_ID:-none}\nexit 3\n",
     );
     want(
         &root,
@@ -20261,6 +20261,12 @@ fn a_detached_verify_is_started_by_the_service_manager() {
         // Given the path and the commit, as a verify is, and started by launchd, not provable.
         assert!(output.contains("verifying /nix/store/one for c0ffee"), "{output}");
         assert!(output.contains("parent=1"), "{output}");
+        // In the deployment's folder, with none of the caller's environment.
+        assert!(
+            output.contains("in=/") && output.contains("/state/provable-deploy/app\n"),
+            "{output}"
+        );
+        assert!(output.contains("caller=none"), "{output}");
         let jobs = std::process::Command::new("/bin/launchctl")
             .arg("list")
             .output()
@@ -20294,11 +20300,7 @@ fn a_detached_host_check_is_started_by_the_service_manager() {
     let nix = FakeNix::new(
         store.path(),
         vec![
-            detached(
-                "seen",
-                "cat a.txt; echo; echo parent=$(ps -o ppid= -p $PPID | tr -d ' '); exit 3",
-                None,
-            ),
+            detached("seen", "cat a.txt; echo; echo parent=$PPID; exit 3", None),
             detached("slow", "sleep 30", Some(1)),
         ],
     );

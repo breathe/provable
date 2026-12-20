@@ -1091,17 +1091,19 @@ fn call(
             let supervised = match detached {
                 false => provable_supervise::run(program, limits, &std::sync::atomic::AtomicBool::new(false)),
                 true => {
-                    // The job is given what the command would have been: this process's
-                    // environment with the command's own variables, and its folder.
-                    let mut environment: std::collections::BTreeMap<String, String> = std::env::vars().collect();
-                    for (name, value) in program.get_envs() {
-                        let name = name.to_string_lossy().into_owned();
-                        match value {
-                            Some(value) => environment.insert(name, value.to_string_lossy().into_owned()),
-                            None => environment.remove(&name),
-                        };
-                    }
-                    let directory = std::env::current_dir().unwrap_or_else(|_| dir.clone());
+                    // The job's environment is the verify's own variables and what launchd
+                    // gives every job of the user's, never the caller's: it does not differ
+                    // with who asked.
+                    let environment: std::collections::BTreeMap<String, String> = program
+                        .get_envs()
+                        .filter_map(|(name, value)| {
+                            Some((
+                                name.to_string_lossy().into_owned(),
+                                value?.to_string_lossy().into_owned(),
+                            ))
+                        })
+                        .collect();
+                    let directory = dir.clone();
                     let job = crate::detached::Job {
                         label: format!("provable.deploy.{}.{}", wanted.name, attempt.run),
                         program: command,

@@ -1,14 +1,14 @@
-//! A host check whose command the machine's service manager starts (`detached`), apart
-//! from provable's own processes.
+//! A command the machine's service manager starts (`detached`), apart from provable's own
+//! processes: a host check's, or a deployment's verify.
 //!
 //! Why: on macOS a process below one that is not the system's own (provable, or any program
 //! from the Nix store) is shown less of the machine than the same process started by the
 //! system: `netstat` lists no other process's sockets while such a process is a live
-//! ancestor of it, and lists them all when launchd started it. A check that observes the
-//! machine is then given the machine's view by being started as launchd starts a job: a job
-//! of the user's, run by the system's `/bin/sh`, which runs the command in the check's
-//! folder with the check's environment, writes to the step's log, and leaves the command's
-//! exit status in a file provable waits for. Stopping it (its time is up, or the run is
+//! ancestor of it, and lists them all when launchd started it. A command that observes the
+//! machine is then given the machine's view by being started as launchd starts a job: the
+//! job is the command itself, with nothing between, and launchd sets its folder, its
+//! standard input (`/dev/null`), its log and its environment, and keeps its exit status,
+//! which provable reads from launchd. Stopping it (its time is up, or the run is
 //! interrupted) is removing the job, which ends its processes. A job's processes are not
 //! provable's descendants, so the run's observer does not see them, and the step says so.
 
@@ -24,8 +24,6 @@ use std::time::{Duration, Instant};
 
 /// Where launchd is told about jobs.
 const LAUNCHCTL: &str = "/bin/launchctl";
-/// The system's own shell, which starts the command inside the job.
-const SHELL: &str = "/bin/sh";
 
 /// What a job is asked to run, as launchd takes it.
 pub struct Job<'a> {
@@ -33,15 +31,12 @@ pub struct Job<'a> {
     pub program: &'a str,
     pub arguments: &'a [String],
     pub directory: &'a Path,
+    /// The whole of the job's environment: launchd adds only what it gives every job of
+    /// the user's.
     pub environment: &'a BTreeMap<String, String>,
     pub log: &'a Path,
-    /// A folder of the step's own, for the job's definition and its status.
+    /// A folder of the step's own, for the job's definition.
     pub scratch: &'a Path,
-}
-
-/// `text` in single quotes, for `/bin/sh`.
-fn quoted(text: &str) -> String {
-    format!("'{}'", text.replace('\'', r"'\''"))
 }
 
 /// `text` for a property list.
@@ -52,28 +47,19 @@ fn escaped(text: &str) -> String {
         .replace('"', "&quot;")
 }
 
-/// The job's definition: the system's shell, which goes to the folder, runs the command and
-/// writes its status, and the environment, the log and the label it runs under.
-pub fn property_list(job: &Job, status: &Path) -> String {
-    let script = format!(
-        "cd {} || exit 127; \"$@\" < /dev/null; echo $? > {}",
-        quoted(&job.directory.display().to_string()),
-        quoted(&status.display().to_string())
-    );
-    let mut arguments = vec![
-        SHELL.to_owned(),
-        "-c".to_owned(),
-        script,
-        "provable-detached".to_owned(),
-        job.program.to_owned(),
-    ];
-    arguments.extend(job.arguments.iter().cloned());
+/// The job's definition: the command and its arguments as the program launchd starts, its
+/// folder, its standard input, its log and its environment. It is started when loaded, and
+/// not again: with no `KeepAlive`, launchd keeps it loaded once it ends, with its exit
+/// status, until it is removed.
+pub fn property_list(job: &Job) -> String {
     let strings = |items: &[String]| {
         items
             .iter()
             .map(|item| format!("    <string>{}</string>\n", escaped(item)))
             .collect::<String>()
     };
+    let mut arguments = vec![job.program.to_owned()];
+    arguments.extend(job.arguments.iter().cloned());
     let environment: String = job
         .environment
         .iter()
@@ -92,26 +78,57 @@ pub fn property_list(job: &Job, status: &Path) -> String {
          <plist version=\"1.0\">\n<dict>\n\
          \x20 <key>Label</key>\n  <string>{}</string>\n\
          \x20 <key>ProgramArguments</key>\n  <array>\n{}  </array>\n\
+         \x20 <key>WorkingDirectory</key>\n  <string>{}</string>\n\
          \x20 <key>EnvironmentVariables</key>\n  <dict>\n{}  </dict>\n\
+         \x20 <key>StandardInPath</key>\n  <string>/dev/null</string>\n\
          \x20 <key>StandardOutPath</key>\n  <string>{log}</string>\n\
          \x20 <key>StandardErrorPath</key>\n  <string>{log}</string>\n\
          \x20 <key>RunAtLoad</key>\n  <true/>\n\
-         \x20 <key>LaunchOnlyOnce</key>\n  <true/>\n\
          </dict>\n</plist>\n",
         escaped(&job.label),
         strings(&arguments),
+        escaped(&job.directory.display().to_string()),
         environment,
     )
 }
 
+/// How a job that ran has ended, as `launchctl print` says it: `Some(status)` once it has
+/// run and is no longer running, `None` while it has not started or still runs.
+pub fn ended(printed: &str) -> Option<ExitStatus> {
+    let field = |name: &str| {
+        printed.lines().find_map(|line| {
+            let line = line.trim();
+            line.strip_prefix(name)
+                .and_then(|rest| rest.trim_start().strip_prefix('='))
+                .map(str::trim)
+        })
+    };
+    let ran = field("runs").and_then(|runs| runs.parse::<u64>().ok()).unwrap_or(0) > 0;
+    if !ran || field("state") != Some("not running") {
+        return None;
+    }
+    // A signal is said "Terminated: 15"; an exit code "3", or "78: EX_CONFIG" where
+    // launchd could not start the command.
+    let signal = field("last terminating signal")
+        .and_then(|text| text.rsplit(':').next())
+        .and_then(|n| n.trim().parse::<i32>().ok());
+    if let Some(signal) = signal {
+        return Some(ExitStatus::from_raw(signal & 0x7f));
+    }
+    field("last exit code")
+        .and_then(|text| text.split(':').next())
+        .and_then(|n| n.trim().parse::<i32>().ok())
+        .map(|code| ExitStatus::from_raw((code & 0xff) << 8))
+}
+
 /// Ask launchd, as `launchctl` does: its output when it succeeds, or why not.
-fn launchctl(arguments: &[&str]) -> Result<(), String> {
+fn launchctl(arguments: &[&str]) -> Result<String, String> {
     let output = Command::new(LAUNCHCTL)
         .args(arguments)
         .output()
         .map_err(|e| format!("{LAUNCHCTL}: {e}"))?;
     if output.status.success() {
-        Ok(())
+        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
     } else {
         Err(format!(
             "launchctl {}: {}",
@@ -126,14 +143,12 @@ fn launchctl(arguments: &[&str]) -> Result<(), String> {
 pub fn run(job: &Job, limits: Limits, interrupted: &AtomicBool) -> io::Result<Supervision> {
     if !cfg!(target_os = "macos") {
         return Err(io::Error::other(
-            "a detached check is started by launchd, which only macOS has",
+            "a detached command is started by launchd, which only macOS has",
         ));
     }
     fs::create_dir_all(job.scratch)?;
-    let status_path = job.scratch.join("status");
-    let _ = fs::remove_file(&status_path);
     let definition = job.scratch.join(format!("{}.plist", job.label));
-    fs::write(&definition, property_list(job, &status_path))?;
+    fs::write(&definition, property_list(job))?;
     let user = rustix::process::getuid().as_raw();
     // The user's graphical session where there is one, which is where a person's own agents
     // run; else the user's own domain, for a session without one.
@@ -152,30 +167,25 @@ pub fn run(job: &Job, limits: Limits, interrupted: &AtomicBool) -> io::Result<Su
         })?;
     let target = format!("{domain}/{}", job.label);
     let started = Instant::now();
-    let reason = loop {
-        if let Ok(text) = fs::read_to_string(&status_path)
-            && !text.trim().is_empty()
-        {
-            break Reason::Exited;
+    let (reason, status) = loop {
+        if let Some(status) = launchctl(&["print", &target]).ok().as_deref().and_then(ended) {
+            break (Reason::Exited, Some(status));
         }
         if interrupted.load(Ordering::SeqCst) {
-            break Reason::Interrupted;
+            break (Reason::Interrupted, None);
         }
         if limits.timeout.is_some_and(|timeout| started.elapsed() >= timeout) {
-            break Reason::TimedOut;
+            break (Reason::TimedOut, None);
         }
         std::thread::sleep(Duration::from_millis(100));
     };
     // Removing the job ends what of it still runs; one that ended is only forgotten.
     let removed = launchctl(&["bootout", &target]);
-    let code = fs::read_to_string(&status_path)
-        .ok()
-        .and_then(|text| text.trim().parse::<i32>().ok());
     Ok(Supervision {
         group: 0,
         containment: Containment::ServiceManager,
         reason,
-        status: code.map(|code| ExitStatus::from_raw((code & 0xff) << 8)),
+        status,
         strays: false,
         outside: vec![],
         signals: if reason == Reason::Exited {
@@ -191,33 +201,74 @@ pub fn run(job: &Job, limits: Limits, interrupted: &AtomicBool) -> io::Result<Su
 mod tests {
     use super::*;
 
-    /// The job's definition says what to run, where and with what, in a property list
-    /// launchd reads, whatever the words hold.
+    /// The job's definition is the command itself, with its folder, input, log and
+    /// environment, in a property list launchd reads, whatever the words hold.
     #[test]
-    fn a_jobs_definition_quotes_what_it_runs() {
+    fn a_jobs_definition_is_the_command_itself() {
         let environment: BTreeMap<String, String> = [
             ("HOME".to_owned(), "/Users/me".to_owned()),
             ("A".to_owned(), "x & <y>".to_owned()),
         ]
         .into();
-        let arguments = vec!["-c".to_owned(), "echo 'it's' \"$HOME\"".to_owned()];
+        let arguments = vec!["--notify".to_owned(), "it's \"so\"".to_owned()];
         let job = Job {
             label: "provable.check.run.audit".into(),
-            program: "/bin/sh",
+            program: "/usr/sbin/audit",
             arguments: &arguments,
-            directory: Path::new("/tmp/it's here"),
+            directory: Path::new("/tmp/it's <here>"),
             environment: &environment,
             log: Path::new("/tmp/log"),
             scratch: Path::new("/tmp/scratch"),
         };
-        let list = property_list(&job, Path::new("/tmp/scratch/status"));
+        let list = property_list(&job);
         assert!(list.contains("<string>provable.check.run.audit</string>"), "{list}");
-        assert!(list.contains("<string>x &amp; &lt;y&gt;</string>"), "{list}");
-        assert!(list.contains("cd '/tmp/it'\\''s here' || exit 127"), "{list}");
         assert!(
-            list.contains("<string>echo 'it's' &quot;$HOME&quot;</string>"),
+            list.contains(
+                "<array>\n    <string>/usr/sbin/audit</string>\n    <string>--notify</string>\n    \
+                 <string>it's &quot;so&quot;</string>\n  </array>"
+            ),
             "{list}"
         );
-        assert!(list.contains("echo $? &gt; '/tmp/scratch/status'"), "{list}");
+        assert!(
+            list.contains("<key>WorkingDirectory</key>\n  <string>/tmp/it's &lt;here&gt;</string>"),
+            "{list}"
+        );
+        assert!(list.contains("<string>x &amp; &lt;y&gt;</string>"), "{list}");
+        assert!(
+            list.contains("<key>StandardInPath</key>\n  <string>/dev/null</string>"),
+            "{list}"
+        );
+        assert!(!list.contains("/bin/sh") && !list.contains("LaunchOnlyOnce"), "{list}");
+    }
+
+    /// What launchd says of a job is read as how it ended: not yet while it has not run or
+    /// still runs, its exit code once it has, and the signal that ended it when one did.
+    #[test]
+    fn how_a_job_ended_is_read_from_launchd() {
+        let printed = |state: &str, runs: u32, last: &str| {
+            format!(
+                "gui/501/provable.check.x = {{\n\tactive count = 0\n\tstate = {state}\n\n\tprogram = /bin/x\n\
+                 \truns = {runs}\n\t{last}\n\tspawn type = daemon (3)\n\tjetsam properties = {{\n\t\tstate = active\n\t}}\n}}\n"
+            )
+        };
+        assert_eq!(
+            ended(&printed("not running", 0, "last exit code = (never exited)")),
+            None
+        );
+        assert_eq!(ended(&printed("running", 1, "last exit code = (never exited)")), None);
+        assert_eq!(
+            ended(&printed("not running", 1, "last exit code = 3")).and_then(|s| s.code()),
+            Some(3)
+        );
+        assert_eq!(
+            ended(&printed("not running", 1, "last exit code = 0")).and_then(|s| s.code()),
+            Some(0)
+        );
+        assert_eq!(
+            ended(&printed("not running", 1, "last exit code = 78: EX_CONFIG")).and_then(|s| s.code()),
+            Some(78)
+        );
+        let killed = ended(&printed("not running", 1, "last terminating signal = Terminated: 15")).unwrap();
+        assert_eq!((killed.code(), killed.signal()), (None, Some(15)));
     }
 }
