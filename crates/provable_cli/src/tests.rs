@@ -21001,13 +21001,36 @@ fn an_exclusive_check_runs_alone_on_the_machine_and_says_what_it_waited_for() {
 
     // A heavy step runs; a quiet one waits for it, holding the gate; a second heavy one,
     // held at the gate, names the quiet one it waits for first, then what that waits for.
+    // The first holds the machine until the test lets it go, so each comes in its turn
+    // however slowly the machine starts them: each is started once the one before is seen.
     let three = tempfile::tempdir().unwrap();
+    let release = store.path().join("release");
+    let holds = acts(store.path(), "holds", &[&format!("await {}", release.display())]);
+    let holding = FakeNix::new(
+        store.path(),
+        vec![Spec {
+            always: true,
+            ..spec("heavy", &holds, &src)
+        }],
+    );
+    let seen = |what: &dyn Fn() -> bool| {
+        let began = std::time::Instant::now();
+        while !what() {
+            assert!(began.elapsed().as_secs() < 30, "never seen");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    };
+    let notes = |name: &str| crate::roots::notes_in(&cache.path().join("machine").join(name));
     let (_, _, later) = std::thread::scope(|scope| {
-        let first = scope.spawn(|| check(&busy, &options(one.path())).unwrap());
-        std::thread::sleep(std::time::Duration::from_millis(300));
+        let first = scope.spawn(|| check(&holding, &options(one.path())).unwrap());
+        seen(&|| !notes("held").is_empty());
         let measured = scope.spawn(|| check(&quiet, &options(two.path())).unwrap());
-        std::thread::sleep(std::time::Duration::from_millis(300));
+        seen(&|| !notes("waiting").is_empty());
         let later = scope.spawn(|| check(&busy, &options(three.path())).unwrap());
+        // Begun, it is at the gate in a moment: only its first step lies between.
+        seen(&|| fs::read_dir(three.path().join("runs")).is_ok_and(|mut runs| runs.next().is_some()));
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        fs::write(&release, "").unwrap();
         (first.join().unwrap(), measured.join().unwrap(), later.join().unwrap())
     });
     let waited_for = &later.outcomes[0].record.output["machine"]["waited_for"];
