@@ -1,18 +1,18 @@
 # The program a machine looks with, `provable-look`: it asks the channel of each deployment,
-# and builds what a gate elsewhere asked this machine for.
+# and proves what a gate elsewhere asked this machine for.
 #
 # The machine's service manager runs it on an interval, and at once when the machine is
 # told to look (`provable.hint.listen`), one run at a time. Its parts are what someone waits
-# for. The machine's longer jobs (a take, a run of what is due) are started apart, each on
-# its own interval, so this never waits for one of them; a build asks for its turn among
-# them and goes first (`turn.nix`). A part that fails says so in its own records and does
+# for. A turn of each gate the machine has is started apart, on its own interval, so this
+# never waits for one; proving for a gate elsewhere asks for its turn among them and goes
+# first (`turn.nix`). A part that fails says so in its own records and does
 # not hold the others back.
 { pkgs, lib }:
 {
   # Each program of a deployment that asks a channel what it wants (`deploy_channel.nix`).
   deploys ? [ ],
-  # Each program that builds what a gate elsewhere asked for (`builder.nix`).
-  builders ? [ ],
+  # Each program that proves what a gate elsewhere asked for (`prove.nix`).
+  provers ? [ ],
   # The provable command, when this program may be started by a hint: by a connection to
   # a socket the service manager owns and hands it (`provable.hint.listen`).
   hinted ? null,
@@ -46,10 +46,10 @@ pkgs.writeShellScriptBin "provable-look" ''
       ${lib.escapeShellArg deploy} want || true
     '') deploys}
   ''}
-  ${lib.optionalString (builders != [ ]) ''
-    # What is asked of this machine is built.
-    ${lib.concatMapStrings (builder: ''
-      ${lib.escapeShellArg builder} || true
-    '') builders}
+  ${lib.optionalString (provers != [ ]) ''
+    # What a gate elsewhere asked of this machine is proved.
+    ${lib.concatMapStrings (prover: ''
+      ${lib.escapeShellArg prover} || true
+    '') provers}
   ''}
 ''

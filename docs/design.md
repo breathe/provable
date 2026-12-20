@@ -249,6 +249,74 @@ needs, which is a person's approval given in their presence (Root on a machine, 
 its owner's presence), and that its executor is the only thing on the machine that holds
 root.
 
+## What a machine is for
+
+A repository's flake says what its steps are and what starts each: a target's
+requirements, an input that names a channel, a branch a target judges (`on.branch`), a
+check that runs of itself (`on.every`). A machine's configuration says none of that
+again. It says which of three things the machine is for, and what is due on it follows
+from the repositories' own declarations.
+
+- **It gates a repository** (`provable.gate.<name>`): the repository's checkout is here,
+  and so are the keys that sign its channels. Everything the repository starts of itself
+  is answered here: each input whose channel moved is taken, each check whose time has
+  come is run, and each target that judges a branch is admitted at what the branch names
+  now. The declaration holds what the repository cannot be trusted to say of itself: where
+  the checkout is, and for each input the keys its channel must be signed by. Which inputs
+  there are, which checks run of themselves and which targets judge which branch are read
+  from the repository.
+- **It proves for a repository gated elsewhere** (`provable.prove.<name>`): an executor
+  for its own system, which answers that gate's signed requests (Executors). A check that
+  runs of itself is of a system too, and what it observes is the machine it runs on (the
+  ports a machine has open, say): so a machine that proves for a repository also runs,
+  when they are due, the repository's checks that run of themselves for its system, in a
+  checkout it is given. It admits nothing there.
+- **It deploys a target** (`provable.deploy.<name>`): the change and its verify, when the
+  target's channel moves.
+
+**One machine gates a repository.** Its lock file and its channels are moved in one place,
+so no two machines race to commit the same take, and a take or an admission that is held
+is held where someone can find it. That is the rule a configuration several machines
+share already follows (below); it is every repository's.
+
+**One job for each repository gated.** What a repository starts of itself all happens in
+its one checkout, so it is one job, which does in turn whatever is due there: the takes,
+then the checks, then the admissions. Three takes and a run of scheduled checks in one
+checkout are not four jobs that must be kept from each other. The job asks for its turn
+among the machine's jobs as a build does (Executors).
+
+**The words are the same on every surface.** A machine gates, proves for, and deploys,
+and each is an option, a job and a command of that name:
+
+| The machine | Declares | Its job | Which runs |
+|---|---|---|---|
+| gates a repository | `provable.gate.<name>` | `provable-gate-<name>` | `provable gate` |
+| proves for a repository | `provable.prove.<name>` | `provable-prove-<name>` | `provable prove`, of the builds and checks the gate that asked requires of this system |
+| deploys a target | `provable.deploy.<name>` | `provable-deploy-<name>` | `provable deploy` |
+
+`provable gate` is one turn of a repository's gate, for a person in a checkout as much as
+for a job: it takes each input whose channel moved, proves what has come due, and admits
+each target whose branch moved, reading which of those there are from the repository's
+flake. It is made of the stages' own verbs (`take`, `prove`, `admit`) and adds none: a
+gate is what performs them for a repository, and `admit` remains the verb for the stage.
+Judging alone, which this word once named as a command, is `admit --only-judge`.
+
+**How a machine notices is mechanism.** It looks on an interval and at once when told to
+(A machine looks, below). Which interval is the declaration's only word about time, and
+it says nothing of what is due: a check's `every` and a branch's move do. `prove --due`
+and `admit --due` are how the job asks for what has come due, and no declaration is named
+for them.
+
+**Nothing that starts of itself is left without an owner in silence.** A repository with a
+target that judges a branch, or a check that runs of itself, or an input that names a
+channel, has work that only its gate does. Where a machine has run a repository's checks
+and no machine it knows of gates it, `provable status` says so; and the machine that
+gates one says when its job last ran to its end, so one that has stopped is seen as
+stopped and not as a branch with nothing new.
+
+What a machine declares is also what it can run, as an executor says it (Executors): the
+repositories it gates, the systems it proves for, the targets it deploys.
+
 ## A configuration several machines share
 
 A repository may hold configurations that machines run: one for a single machine, or one
@@ -263,15 +331,15 @@ whoever does it can give.
 | A target for each configuration | That configuration builds | One machine of its system, once for every machine that runs it | That configuration's channel |
 | The deploy | The change, then the verify | Each machine that runs the configuration | Nothing others read but its record |
 
-- **One machine takes.** The repository names its taker. No other machine moves its lock
-  file, so no two race to commit the same move, and a take that is held is held in one
-  place.
+- **One machine gates it**, as any repository (What a machine is for). No other machine
+  moves its lock file, so no two race to commit the same move, and a take that is held is
+  held in one place.
 - **The take asks for evaluation and no more.** A renamed option or a value of the wrong
   type fails every configuration's evaluation at once, cheaply, before the lock file
   moves. What only a build shows is each configuration's own target's to find.
 - **Each configuration has a target, admitted of itself when the branch moves.** The
   target requires the configuration's build and offers it. It says which branch it
-  judges (`on`), and a machine that runs what is due admits each commit that lands there:
+  judges (`on`), and the machine that gates the repository admits each commit that lands there:
   no commit is made and no lock moves, so this is an admission and not a take. The build
   is made once, by a machine of the configuration's system when the gate asks, and goes
   to the binary cache; a configuration whose builder is away holds back its own channel
@@ -1697,7 +1765,7 @@ taking repository's own gate:
   out of what its checks run with reuses every pass, and a take is an evaluation and a
   gate. One that builds against the input runs what depends on it.
 - **Who runs it.** A machine that gates the repository, each time it looks
-  (`provable.take.<name>` in the modules), after its builders:
+  (`provable.gate.<name>` in the modules):
   on the interval, and at once when a gate elsewhere tells the machine to look.
 - **Where everyone is, read and not asked.** `provable show taken INPUT DIR ...` reads the
   takes of several repositories on one machine and says, for the newest commit any of
@@ -2830,7 +2898,7 @@ A machine is asked to run another system's checks as it is asked for a build. A 
 may require a check of a system the gating machine is not; a gate told to wait
 (`--wait`) that finds no pass for one, its own or shared, makes the same signed request
 as for a build and looks again every few seconds for a pass under the key its own
-evaluation names. The machine that answers (`provable.build`) builds, runs the checks
+evaluation names. The machine that answers (`provable.prove`) builds, runs the checks
 the target requires of its system (`provable prove --target`), and judges the commit
 without moving any channel (`provable admit --only-judge --no-channel`), which shares the passes it
 read, signed as that machine. So a change is run on each kind of machine before any
@@ -3018,7 +3086,7 @@ Two different things run work elsewhere, and provable keeps them apart.
   waits. It asks where the target's channel is published: a ref of its own,
   `refs/provable/wanted/<target>`, holding a commit signed as the channel's are, whose
   parent is the commit to build, so the request carries its source and says who made it.
-  A machine that builds (`provable.build.<name>` in the modules) asks that
+  A machine that proves for it (`provable.prove.<name>` in the modules) asks that
   ref what it names, as a deployment asks a channel, and builds the commit in a checkout of
   its own, as itself, with its own routes. Nothing reaches into the building machine and
   it holds no credential of the asking one; it builds only what a key it names asked
@@ -3140,16 +3208,16 @@ is the advance, and the Nix store holds what is offered.
 - **A machine looks.** provable's flake gives a home-manager module
   (`homeManagerModules.machine`) and a NixOS module for a machine's side. A machine keeps
   a few jobs, each started by its service manager on an interval of its own. Its **look**
-  asks the channel of each deployment and builds what a gate elsewhere asked it for. Each
-  input a repository takes is a job, and so is each repository's run of what is due. They
-  are separate so that none waits for another to end: a take runs a repository's checks,
-  which may be many minutes, and a gate on another machine that asked this one for a
-  build should not wait for that, nor should a deployment whose channel moved (measured
-  when one program did all of it in turn: a target that waited for a build asked of a
-  machine during its takes was admitted 17 minutes after it was asked). And they are one
-  schedule (Executors): a build, a take and a run of what is due each ask for a turn
-  before their work, the machine runs so many at a time, a build goes first, and two jobs
-  in one checkout never run at once. A job whose turn it is not says why and asks again
+  asks the channel of each deployment and proves what a gate elsewhere asked it for. Each
+  repository it gates is a job, whose turn does whatever that repository has due (What a
+  machine is for). They are separate so that none waits for another to end: a take runs
+  a repository's checks, which may be many minutes, and a gate on another machine that
+  asked this one for a build should not wait for that, nor should a deployment whose
+  channel moved (measured when one program did all of it in turn: a target that waited
+  for a build asked of a machine during its takes was admitted 17 minutes after it was
+  asked). And they are one schedule (Executors): proving for a gate elsewhere and a turn
+  of a gate here each ask for a turn before their work, the machine runs so many at a
+  time, and what a gate elsewhere waits for goes first. A job whose turn it is not says why and asks again
   at its next interval, so nothing waits in a process. One run of each at a time, so a
   channel that moves several times while a job works is asked once, at what it names at
   the next run. And they work behind
@@ -3364,7 +3432,7 @@ it is itself recorded.
 | A take's checkout and the channel it read | `<state>/take/<input>.checkout`, `<state>/take/<input>.git` | `provable take`'s: one checkout for each input, made for a take and removed when it ends, however it ends; the next take removes one that a killed take left. The repository holds the input's channel commits only, which are small. The checkout's checks use build folders of their own in the cache, which the cache's budget bounds as it does any checkout's. |
 | The checkout a branch's targets are admitted in | `<state>/landed/checkout` | `provable admit --due`'s: one, made for a look that has something to admit and removed when it ends, however it ends; the next look removes one that a killed look left. Its checks use build folders of their own in the cache, which the cache's budget bounds. |
 | An observer's events | `runs/<run>/observed.jsonl` | The run's, for the run: each step records its part, and the file is removed when the run ends if it is over 1 MiB. |
-| A builder's checkout | `~/.local/state/provable-build/<name>.checkout` | One for each repository a machine builds for, made for a build and removed when it ends; the build's records beside it are evidence, and what it built is the binary cache's and Nix's to keep. |
+| A builder's checkout | `~/.local/state/provable-prove/<name>.checkout` | One for each repository a machine builds for, made for a build and removed when it ends; the build's records beside it are evidence, and what it built is the binary cache's and Nix's to keep. |
 | Scratch | a check's scratch folder | Removed on a pass, with its run's folder. On a failure, kept until that check's next step, or 7 days when it never runs again: one per check. `provable run` keeps one per check the same way. |
 | Caches | a check's kept target folder and source tree (see Kept trees and caches), a Cargo registry | An explicit cache: slots unused for 7 days removed, a slot over its limit emptied, and the whole held to a budget relative to free space. Never part of a key, so it cannot change a result. |
 | Nix store | shells, inputs, runners, locks | provable holds GC roots, with an expiry, only for what it needs (each loaded development shell, each check's shell, current locks), and collects the store itself: a collection is a step of provable's, due once a root was let go since the last one, and run when no run of provable's holds the store (`provable machine gc`, below). |
@@ -3433,7 +3501,7 @@ what no root holds, and provable lets go of its roots by the rules above, each r
 in the release log (a root folder that expires included). So whether a collection is due
 is a judgement over records: due when none has run with this cache folder, or when the
 log has a release newer than the newest collection covered. Not a timer of its own: each
-`provable prove --due` look (the machine's one clock, `provable.due`) collects after its checks
+`provable prove --due` look (a turn of the gate, `provable.gate`) collects after its checks
 when one is due, and `provable machine gc` collects when asked. Not a free-space trigger either: a
 collection at a moment nobody chose is one nobody can explain, and a store that fills
 between collections wants a tighter rule for what is kept, in the flake.
@@ -3655,7 +3723,7 @@ a recheck spending a fixed budget) asks for one at a time, and its records say s
    judgement over the step records, made again the same from them; what runs leaves the
    records any check does, so a periodic job whose effect is worth knowing (a garbage
    collection, with what `output.store` saw it do) is evidence like any other. The machine
-   says only where the checkout is and how often to look (`provable.due`); its timer, a
+   says only where the checkout is and how often to look (`provable.gate`); its timer, a
    systemd timer or a launchd interval, stays the clock. A check may also say it runs
    only when named (`on.named`): a measurement that costs too much to run but when someone
    asks for its answer is left out of a run of every check, is never due, and is reused as

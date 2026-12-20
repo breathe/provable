@@ -11,13 +11,12 @@
 # The machine's jobs are launchd agents, each started every `interval` seconds of its own.
 # `provable-look` (`look.nix`) also runs at once when the machine is told to look
 # (`provable.hint.listen`): it asks the channel of each deployment (`provable.deploy`) and
-# builds what a gate elsewhere asked this machine for (`provable.build`). Each input a
-# repository here takes is a job (`provable.take`, `provable-take-<name>`), which runs that
-# repository's gate, and so is each repository's run of what is due (`provable.due`,
-# `provable-due-<name>`). They are one schedule: a build, a take and a run of what is due
-# each ask for a turn before their work (`turn.nix`), at most `provable.capacity` run at a
-# time, a build goes before the others, since a gate elsewhere waits for it, and a job that
-# finds nothing new does nothing.
+# proves what a gate elsewhere asked this machine for (`provable.prove`). Each repository
+# the machine gates is a job (`provable.gate`, `provable-gate-<name>`): a turn of its gate
+# takes its inputs, runs its checks that are due and admits what its branch brings. They
+# are one schedule: proving for a gate elsewhere and a turn of a gate here each ask for a
+# turn before their work (`turn.nix`), at most `provable.capacity` run at a time, what a
+# gate elsewhere waits for goes first, and a job that finds nothing new does nothing.
 #
 # A deployment puts a store path into place with a command that does so everywhere it runs
 # (its places). One that asks a channel (`provable.deploy.<name>`) is told its path by the
@@ -71,48 +70,31 @@ let
       inherit name;
       inherit (cfg) package;
     };
-  # Each repository this machine builds for when asked (`builder.nix`).
-  buildProgram =
-    name: build:
-    import ./builder.nix { inherit pkgs lib; } {
+  # Each repository this machine proves for when asked (`prove.nix`).
+  proveProgram =
+    name: prove:
+    import ./prove.nix { inherit pkgs lib; } {
       inherit name;
-      inherit (build)
+      inherit (prove)
         url
         target
         signedBy
         binaryCache
+        path
+        interval
         ;
       inherit (cfg) routes capacity;
-      inherit (build) interval;
       provable = cfg.package;
     };
-  # Each repository this machine keeps at the newest admitted commit of an input (`taker.nix`).
-  takeProgram =
-    name: take:
-    import ./taker.nix { inherit pkgs lib; } {
+  # Each repository this machine gates (`gate.nix`).
+  gateProgram =
+    name: gate:
+    import ./gate.nix { inherit pkgs lib; } {
       inherit name;
-      inherit (take)
-        flake
-        input
+      inherit (gate)
+        path
+        inputs
         target
-        channel
-        branch
-        remote
-        signedBy
-        binaryCache
-        wait
-        interval
-        ;
-      inherit (cfg) routes capacity;
-      provable = cfg.package;
-    };
-  # Each repository whose checks that run of themselves this machine runs when due (`due.nix`).
-  dueProgram =
-    name: due:
-    import ./due.nix { inherit pkgs lib; } {
-      inherit name;
-      inherit (due)
-        flake
         branch
         remote
         binaryCache
@@ -122,10 +104,12 @@ let
       inherit (cfg) routes capacity;
       provable = cfg.package;
     };
-  # Where the repositories this machine keeps at an input are with it: `provable show taken`
-  # over the checkouts `take` names, so the list is declared once. With one input among
+  # Where the repositories this machine gates are with an input: `provable show taken` over
+  # the checkouts of those that take it, so the list is declared once. With one input among
   # them it needs no argument.
-  takenInputs = lib.unique (lib.mapAttrsToList (_: take: take.input) cfg.take);
+  takenInputs = lib.unique (
+    lib.concatLists (lib.mapAttrsToList (_: gate: lib.attrNames gate.inputs) cfg.gate)
+  );
   takenProgram = pkgs.writeShellScriptBin "provable-taken" ''
     set -euo pipefail
     input="''${1:-${lib.optionalString (lib.length takenInputs == 1) (lib.head takenInputs)}}"
@@ -134,7 +118,7 @@ let
       ${lib.escapeShellArg input})
         exec ${lib.escapeShellArg "${cfg.package}/bin/provable"} show taken ${lib.escapeShellArg input} ${
           lib.escapeShellArgs (
-            lib.mapAttrsToList (_: take: take.flake) (lib.filterAttrs (_: take: take.input == input) cfg.take)
+            lib.mapAttrsToList (_: gate: gate.path) (lib.filterAttrs (_: gate: gate.inputs ? ${input}) cfg.gate)
           )
         } ;;
     '') takenInputs}
@@ -159,16 +143,14 @@ let
       port = lib.last parts;
     };
   # The machine's look, over each part's program in the profile (`look.nix`), when it
-  # deploys from a channel or builds for a gate elsewhere.
-  looks = cfg.deploy != { } || cfg.build != { };
+  # deploys from a channel or proves for a gate elsewhere.
+  looks = cfg.deploy != { } || cfg.prove != { };
   look = import ./look.nix { inherit pkgs lib; } {
     hinted = if cfg.hint.listen != null then cfg.package else null;
     deploys = lib.mapAttrsToList (
       name: _: "${home}/.nix-profile/bin/provable-deploy-${name}"
     ) cfg.deploy;
-    builders = lib.mapAttrsToList (
-      name: _: "${home}/.nix-profile/bin/provable-build-${name}"
-    ) cfg.build;
+    provers = lib.mapAttrsToList (name: _: "${home}/.nix-profile/bin/provable-prove-${name}") cfg.prove;
   };
   # One of the machine's jobs as a launchd agent: started at login and every `interval` seconds.
   #
@@ -216,7 +198,7 @@ in
     namedAgents = lib.mkOption {
       type = lib.types.bool;
       default = false;
-      description = "Whether provable installs its background agents itself where this home-manager would start them through `/bin/sh`, so that macOS shows each under its own name (`provable-look`, `provable-take-<name>`, `provable-due-<name>`, `provable-deploy-<name>`) and not as \"sh\". They are then `provable.<name>` in `~/Library/LaunchAgents`, and no `launchd.agents.provable-*` is declared. With a home-manager that can name an agent itself it changes nothing.";
+      description = "Whether provable installs its background agents itself where this home-manager would start them through `/bin/sh`, so that macOS shows each under its own name (`provable-look`, `provable-gate-<name>`, `provable-deploy-<name>`) and not as \"sh\". They are then `provable.<name>` in `~/Library/LaunchAgents`, and no `launchd.agents.provable-*` is declared. With a home-manager that can name an agent itself it changes nothing.";
     };
     agents = lib.mkOption {
       type = lib.types.attrsOf lib.types.attrs;
@@ -227,7 +209,7 @@ in
     capacity = lib.mkOption {
       type = lib.types.ints.positive;
       default = 2;
-      description = "How many of the machine's jobs (a build for a gate elsewhere, a take, a run of what is due) run at a time. Each runs a repository's checks, so more at once is more of the machine taken from whoever is at it. A build goes before the others whatever the count.";
+      description = "How many of the machine's jobs that run a repository's checks (proving for a gate elsewhere, a turn of a gate here) run at a time: more at once is more of the machine taken from whoever is at it. What a gate elsewhere waits for goes before the others whatever the count.";
     };
     hint.listen = lib.mkOption {
       type = lib.types.nullOr lib.types.str;
@@ -235,26 +217,21 @@ in
       example = "100.64.0.7:7411";
       description = "Where this machine listens to be told to look (`HOST:PORT`, an address of its own that only machines it trusts to make it look can reach, such as a private network's): a gate elsewhere that asks for a build or moves a channel says so (`provable admit --hint`), and the machine looks at once and not at its next interval. A hint carries nothing and decides nothing. `null`: the interval alone.";
     };
-    build = import ./build_options.nix { inherit lib; };
-    take = import ./take_options.nix { inherit lib; };
-    due = import ./due_options.nix { inherit lib; };
+    gate = import ./gate_options.nix { inherit lib; };
+    prove = import ./prove_options.nix { inherit lib; };
   };
 
   config =
-    lib.mkIf
-      (
-        cfg.build != { } || cfg.take != { } || cfg.due != { } || cfg.deployments != { } || cfg.deploy != { }
-      )
+    lib.mkIf (cfg.gate != { } || cfg.prove != { } || cfg.deployments != { } || cfg.deploy != { })
       {
         assertions = [
           (own.clash deployments cfg.deploy)
         ];
         home.packages =
           lib.optional looks look
-          ++ lib.mapAttrsToList buildProgram cfg.build
-          ++ lib.mapAttrsToList takeProgram cfg.take
-          ++ lib.optional (cfg.take != { }) takenProgram
-          ++ lib.mapAttrsToList dueProgram cfg.due
+          ++ lib.mapAttrsToList proveProgram cfg.prove
+          ++ lib.mapAttrsToList gateProgram cfg.gate
+          ++ lib.optional (takenInputs != [ ]) takenProgram
           ++ lib.mapAttrsToList deployProgram deployments
           ++ lib.mapAttrsToList askingProgram cfg.deploy;
 
@@ -276,7 +253,7 @@ in
                 agent = looking "provable-look" (
                   smallest (
                     lib.mapAttrsToList (_: deployment: deployment.interval) cfg.deploy
-                    ++ lib.mapAttrsToList (_: build: build.interval) cfg.build
+                    ++ lib.mapAttrsToList (_: prove: prove.interval) cfg.prove
                   )
                 );
               in
@@ -302,14 +279,11 @@ in
                   };
               };
           }
-          # Each take and each run of what is due is a job of its own, at its own interval.
+          # Each repository gated is a job of its own, at its own interval.
           // lib.mapAttrs' (
-            name: take:
-            lib.nameValuePair "provable-take-${name}" (looking "provable-take-${name}" take.interval)
-          ) cfg.take
-          // lib.mapAttrs' (
-            name: due: lib.nameValuePair "provable-due-${name}" (looking "provable-due-${name}" due.interval)
-          ) cfg.due
+            name: gate:
+            lib.nameValuePair "provable-gate-${name}" (looking "provable-gate-${name}" gate.interval)
+          ) cfg.gate
 
           # Each deployment's agent runs its program at login and whenever the pending mark exists.
           # The program itself waits `retryInterval` seconds between attempts at the same path and

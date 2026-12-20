@@ -74,13 +74,13 @@ fn show_is_each_report_under_one_name() {
     let (_, error) = said(&run(&["show", "taken"]));
     assert!(error.contains("provable show taken: it needs a flake input"), "{error}");
     assert!(error.contains("provable show taken [--json] INPUT"), "{error}");
-    // Judging alone is `admit --only-judge`: the word it had is no command and no job's.
+    // Judging alone is `admit --only-judge`. The word it had is a turn of the repository's
+    // gate now, which takes no target: one given is refused with what the command reads,
+    // and nothing is judged.
     let old = run(&["gate", "main"]);
     assert_eq!(old.status.code(), Some(2), "{old:?}");
     assert!(
-        said(&old)
-            .1
-            .contains("unknown command \"gate\": it is provable admit --only-judge TARGET"),
+        said(&old).1.starts_with("provable gate: unexpected \"main\""),
         "{old:?}"
     );
     // A build is proved: the word it had is no command and no job's.

@@ -11,17 +11,17 @@
 #   };
 #
 # Everything runs as `provable.user`, in that user's systemd units: the look asks the
-# channels and builds what is asked of the machine (`look.nix`), and each take and each run
-# of what is due is a job of its own, none
+# channels and proves what is asked of the machine (`look.nix`), and each repository the
+# machine gates is a job of its own (`gate.nix`), none
 # of which needs root. Switching does. The user is allowed, without a password, exactly one
 # command as root: `provable-switch <built system>` (`switch.nix`), which is given a store
 # path and switches to it. That user can therefore make the machine any system they can
 # build; nothing narrower deploys a system unattended, and the rule names no other command.
 #
 # Each job runs every `interval` seconds of its own (a timer), and the look at once when the
-# machine is told to (`provable.hint.listen`, a socket). A build, a take and a run of what
-# is due each ask for a turn before their work (`turn.nix`): at most `provable.capacity`
-# run at a time, and a build goes first.
+# machine is told to (`provable.hint.listen`, a socket). Proving for a gate
+# elsewhere and a turn of a gate here each ask for a turn before their work (`turn.nix`):
+# at most `provable.capacity` run at a time, and what a gate elsewhere waits for goes first.
 # Deployments are as in `home_manager.nix`: `provable deploy
 # want` after each switch and at login for the configuration's own, an agent while one is
 # pending, and `verify` on its interval.
@@ -48,51 +48,33 @@ let
       inherit name deployment;
       inherit (cfg) package routes;
     };
-  # Each repository whose checks that run of themselves this machine runs when due (`due.nix`).
-  dueProgram =
-    name: due:
-    import ./due.nix { inherit pkgs lib; } {
+  # Each repository this machine proves for when asked (`prove.nix`).
+  proveProgram =
+    name: prove:
+    import ./prove.nix { inherit pkgs lib; } {
       inherit name;
-      inherit (due)
-        flake
-        branch
-        remote
+      inherit (prove)
+        url
+        target
+        signedBy
         binaryCache
-        wait
+        path
         interval
         ;
       inherit (cfg) routes capacity;
       provable = cfg.package;
     };
-  # Each repository this machine builds for when asked (`builder.nix`).
-  buildProgram =
-    name: build:
-    import ./builder.nix { inherit pkgs lib; } {
+  # Each repository this machine gates (`gate.nix`), as the home-manager module has them.
+  gateProgram =
+    name: gate:
+    import ./gate.nix { inherit pkgs lib; } {
       inherit name;
-      inherit (build)
-        url
+      inherit (gate)
+        path
+        inputs
         target
-        signedBy
-        binaryCache
-        ;
-      inherit (cfg) routes capacity;
-      inherit (build) interval;
-      provable = cfg.package;
-    };
-  # Each repository this machine keeps at the newest admitted commit of an input
-  # (`taker.nix`), as the home-manager module has them.
-  takeProgram =
-    name: take:
-    import ./taker.nix { inherit pkgs lib; } {
-      inherit name;
-      inherit (take)
-        flake
-        input
-        target
-        channel
         branch
         remote
-        signedBy
         binaryCache
         wait
         interval
@@ -101,31 +83,23 @@ let
       provable = cfg.package;
     };
   # The machine's look, over each part's program in the current system (`look.nix`), when
-  # it deploys from a channel or builds for a gate elsewhere.
-  looks = cfg.deploy != { } || cfg.build != { };
+  # it deploys from a channel or proves for a gate elsewhere.
+  looks = cfg.deploy != { } || cfg.prove != { };
   look = import ./look.nix { inherit pkgs lib; } {
     hinted = if cfg.hint.listen != null then cfg.package else null;
     deploys = lib.mapAttrsToList (name: _: "${current}/provable-deploy-${name}") cfg.deploy;
-    builders = lib.mapAttrsToList (name: _: "${current}/provable-build-${name}") cfg.build;
+    provers = lib.mapAttrsToList (name: _: "${current}/provable-prove-${name}") cfg.prove;
   };
   smallest = lib.foldl' lib.min 86400;
-  # Each take and each run of what is due, as a job of its own: its program's name, what it
-  # is, and its interval.
-  jobs =
-    lib.mapAttrs' (
-      name: take:
-      lib.nameValuePair "provable-take-${name}" {
-        description = "Take ${take.input} into ${take.flake}";
-        inherit (take) interval;
-      }
-    ) cfg.take
-    // lib.mapAttrs' (
-      name: due:
-      lib.nameValuePair "provable-due-${name}" {
-        description = "Run what is due in ${due.flake}";
-        inherit (due) interval;
-      }
-    ) cfg.due;
+  # Each repository gated, as a job of its own: its program's name, what it is, and its
+  # interval.
+  jobs = lib.mapAttrs' (
+    name: gate:
+    lib.nameValuePair "provable-gate-${name}" {
+      description = "A turn of the gate of ${gate.path}";
+      inherit (gate) interval;
+    }
+  ) cfg.gate;
   deployProgram =
     name: _:
     import ./deploy_program.nix { inherit pkgs lib; } {
@@ -214,7 +188,7 @@ in
     capacity = lib.mkOption {
       type = lib.types.ints.positive;
       default = 2;
-      description = "How many of the machine's jobs (a build for a gate elsewhere, a take, a run of what is due) run at a time. Each runs a repository's checks, so more at once is more of the machine taken from whoever is at it. A build goes before the others whatever the count.";
+      description = "How many of the machine's jobs that run a repository's checks (proving for a gate elsewhere, a turn of a gate here) run at a time: more at once is more of the machine taken from whoever is at it. What a gate elsewhere waits for goes before the others whatever the count.";
     };
     hint.listen = lib.mkOption {
       type = lib.types.nullOr lib.types.str;
@@ -222,16 +196,12 @@ in
       example = "100.64.0.7:7411";
       description = "Where this machine listens to be told to look (`HOST:PORT`, an address of its own that only machines it trusts to make it look can reach, such as a private network's): a gate elsewhere that asks for a build or moves a channel says so (`provable admit --hint`), and the machine looks at once and not at its next interval. A hint carries nothing and decides nothing. `null`: the interval alone.";
     };
-    build = import ./build_options.nix { inherit lib; };
-    due = import ./due_options.nix { inherit lib; };
-    take = import ./take_options.nix { inherit lib; };
+    gate = import ./gate_options.nix { inherit lib; };
+    prove = import ./prove_options.nix { inherit lib; };
   };
 
   config =
-    lib.mkIf
-      (
-        cfg.build != { } || cfg.take != { } || cfg.due != { } || cfg.deployments != { } || cfg.deploy != { }
-      )
+    lib.mkIf (cfg.gate != { } || cfg.prove != { } || cfg.deployments != { } || cfg.deploy != { })
       {
         assertions = [
           (own.clash deployments cfg.deploy)
@@ -246,9 +216,8 @@ in
           want
         ]
         ++ lib.optional looks look
-        ++ lib.mapAttrsToList buildProgram cfg.build
-        ++ lib.mapAttrsToList takeProgram cfg.take
-        ++ lib.mapAttrsToList dueProgram cfg.due
+        ++ lib.mapAttrsToList proveProgram cfg.prove
+        ++ lib.mapAttrsToList gateProgram cfg.gate
         ++ lib.mapAttrsToList deployProgram deployments
         ++ lib.mapAttrsToList askingProgram cfg.deploy;
 
@@ -369,7 +338,7 @@ in
                 OnStartupSec = 5;
                 OnUnitActiveSec = smallest (
                   lib.mapAttrsToList (_: deployment: deployment.interval) cfg.deploy
-                  ++ lib.mapAttrsToList (_: build: build.interval) cfg.build
+                  ++ lib.mapAttrsToList (_: prove: prove.interval) cfg.prove
                 );
               };
             };

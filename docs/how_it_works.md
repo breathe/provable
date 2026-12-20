@@ -40,14 +40,44 @@ through the same stages in turn.
 | Proved | Do the checks pass with this change? | Each check whose key moved runs, confined, on a machine of each system the target asks. A check whose key did not move keeps its pass. | Computations | A pass for each check, under the key of everything the check could read, in the state folder of the machine that ran it. | The repository's `flake.nix`: each check, with its command, inputs and shell (`provable.checks.<system>.<name>`). |
 | Admitted | May this commit go in? | The gate reads the passes, the builds in the binary cache and the commit's claims, and decides. It runs nothing. | A judgement | An admission: every requirement, met or why not, and what the gate waited for. | The repository's `flake.nix`: a target, with the checks and builds it requires of each system, what it asks of claims, and whose passes it takes (`provable.targets.<name>`). |
 | Published | Where do others find what was admitted? | The target's channel moves forward to the commit, signed. | An effect, on the channel | A commit on `refs/provable/channel/<target>`. | The same target: what the channel offers and which authority signs it (`provable.targets.<name>.channel`, `channelAuthority`); the builds and the cache they go to (`provable.builds`, `provable.binaryCache`). |
-| Taken | Does it work for what depends on it? | Whatever takes the channel moves its lock file to the commit and puts that through its own checks and its own gate. It keeps the move, or stays where it was and says why. | A transaction: an observation of the channel, an effect on the taking repository, its gate's judgement | A commit in the taking repository, and how the take ended on its `refs/provable/taken/<input>`. | The taking repository's `flake.nix`: an input that names the channel. And the configuration of the machine that takes: which input, and whose signature it requires. |
+| Taken | Does it work for what depends on it? | Whatever takes the channel moves its lock file to the commit and puts that through its own checks and its own gate. It keeps the move, or stays where it was and says why. | A transaction: an observation of the channel, an effect on the taking repository, its gate's judgement | A commit in the taking repository, and how the take ended on its `refs/provable/taken/<input>`. | The taking repository's `flake.nix`: an input that names the channel. And the configuration of the machine that gates the taking repository: whose signature it requires on that channel. |
 | Deployed | Is it running, and well? | A deployment brings what it looks after to the admitted commit, and its verify proves it there. | A transaction: an effect on the resource, then an observation of it | What the deployment did, and what it qualified. | The machine's configuration: what it deploys, whose signature it requires, the command that makes the change and the one that verifies it. |
 
 `provable show change` reads all five for one commit and says where it stands.
 
-So what is particular to a repository is in two places, both Nix: its own `flake.nix` says
-what proves a change and what admits and publishes it, and the configuration of each
-machine says what that machine takes and deploys. provable itself holds none of it.
+So what is particular to a repository is in two places, both Nix. Its own `flake.nix` says
+what its steps are and what starts each. The configuration of each machine says what that
+machine is for. provable itself holds none of it.
+
+### What starts a step, and which machine answers
+
+Nothing runs because a clock ticked or a loop came round. A step runs because something
+changed that its evidence does not cover, and each kind of change is declared once, in the
+repository it belongs to:
+
+| What changed | What becomes due | Declared in the repository as |
+|---|---|---|
+| Someone asks for a commit to be admitted | Its checks and builds, then its gate | A target's requirements |
+| A channel the repository takes moved | A take of that input | An input that names the channel |
+| A branch a target judges moved | That target's gate, at the new commit | The target's `on.branch` |
+| Time passed | A check that runs of itself | The check's `on.every` |
+| A gate elsewhere cannot prove a system | That system's checks and builds | A target's requirement of that system |
+| A target's channel moved | A deploy | Nothing: who deploys is not the repository's to say |
+
+A machine's configuration does not repeat any of that. It says which of three things the
+machine is for, and what is due there follows:
+
+| The machine | So it answers | It needs |
+|---|---|---|
+| **Gates** a repository | Everything that repository starts of itself: taking each of its inputs, its checks that run on a schedule, admitting what lands on a branch a target judges | The repository's checkout, the keys that sign its channel, and the keys it requires each input's channel to carry |
+| **Proves for** a repository gated elsewhere | That repository's checks and builds for this machine's system, when its gate asks; and its checks that run on a schedule for this machine's system, which only this machine can observe | The key the request must carry, and a checkout for the checks that run on a schedule |
+| **Deploys** a target | The change and its verify, when the target's channel moves | The keys the channel must carry, and the two commands |
+
+One machine gates a repository, so nothing races to move its lock file or its channel. A
+repository that no machine gates has nothing that starts of itself, and `provable status`
+says so rather than leaving its branch unjudged in silence. How a machine notices a change
+(it looks on an interval, and at once when told to) is mechanism, and is the same for all
+three.
 
 ### How repositories chain
 
@@ -89,10 +119,11 @@ flowchart LR
   stages again, for the repository it arrives in, and each is held where it fails without
   disturbing what came before it.
 
-A configuration several machines share names one machine that takes for it, and the take
-asks only that every machine's configuration evaluates. Each machine then has its own
-target, which requires its build, and deploys that target's channel: a machine that is
-away holds back only itself. So a machine picks up a new commit after its configuration
+A configuration several machines share is gated by one machine, like any repository. Its
+takes ask only that every machine's configuration evaluates. Each machine then has its own
+target, which judges the branch and requires that machine's build, made by a machine that
+proves for the repository; and each machine deploys its own target's channel. A machine
+that is away holds back only itself. So a machine picks up a new commit after its configuration
 builds, not seconds after the channel moved, and machines may stand at different commits
 for a while.
 
@@ -144,6 +175,7 @@ decides from its own records.
 | `provable admit TARGET` | Judge a commit and publish it, proving first what is due; or say what it waits on. |
 | `provable take INPUT` | Move this repository's lock file to what an input's channel admitted, through its own gate. |
 | `provable deploy NAME` | Bring what a deployment looks after to the admitted commit and verify it; `verify` and `undo` are its two halves by name. |
+| `provable gate` | One turn of this repository's gate: take each input whose channel moved, prove what has come due, admit each target whose branch moved. What a machine that gates the repository runs. |
 | `provable status` | Where each repository and this machine stand. |
 | `provable show change [COMMIT]` | Where one change stands, stage by stage, and what holds it. |
 | `provable show board > board.html` | The same for the newest changes, as one page: a row a change, a column a stage. |
@@ -154,8 +186,9 @@ Setting a machine or a project up uses `provable authority` (keys the hardware h
 `provable root` (a command run as root on a machine, approved in person).
 
 The commands follow the stages: one verb for each, and `show` for reading. The jobs a
-machine keeps (one that takes, a deployment, a builder, which provable's Nix modules
-generate) run these same commands, with options a person seldom gives. A machine runs its
+machine keeps follow what it is for (one for each repository it gates, one for each it
+proves for, one for each deployment, which provable's Nix modules generate), and each runs
+the command of its name: `provable gate`, `provable prove`, `provable deploy`. A machine runs its
 jobs in one schedule: each holds what it must hold alone, those that share nothing run at
 once within a count of how much heavy work the machine does at a time, and what another
 machine was told is taken goes before what nobody waits for. What is left is a

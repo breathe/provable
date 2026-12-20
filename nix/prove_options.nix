@@ -1,4 +1,4 @@
-# The repositories a machine builds for when asked, as `provable.build`: the option the
+# The repositories a machine proves for when asked, as `provable.prove`: the option the
 # home-manager module (`home_manager.nix`) and the NixOS module (`nixos.nix`) both declare.
 { lib }:
 lib.mkOption {
@@ -20,6 +20,11 @@ lib.mkOption {
           type = lib.types.listOf lib.types.str;
           description = "SSH public keys, one of which must have signed a request for it to be built: the target's channel keys. A request no named key signed is refused, whoever can write the ref.";
         };
+        path = lib.mkOption {
+          type = lib.types.nullOr lib.types.str;
+          default = null;
+          description = "A checkout of the repository on this machine, when the repository has checks that run of themselves (`on.every`) for this machine's system: they are run here when due (`provable prove --due`), as what this machine observes of itself, and its state folder (`.provable`) holds the records that say when each last ran. The machine admits nothing there: the repository is gated elsewhere. `null`: nothing of the repository runs of itself here.";
+        };
         binaryCache = lib.mkOption {
           type = lib.types.nullOr lib.types.str;
           default = null;
@@ -28,7 +33,7 @@ lib.mkOption {
         interval = lib.mkOption {
           type = lib.types.int;
           default = 30;
-          description = "Seconds between looks at what is asked for: the machine looks at the smallest interval a deployment or a build names.";
+          description = "Seconds between looks at what is asked for: the machine looks at the smallest interval a deployment or a repository it proves for names.";
         };
       };
     }

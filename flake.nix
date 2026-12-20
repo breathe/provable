@@ -163,8 +163,8 @@
       };
       templates.default = self.templates.cargo;
 
-      # A home-manager module for what a machine does of provable's (deploy, build, take,
-      # what is due): see nix/home_manager.nix.
+      # A home-manager module for what a machine does of provable's (it gates, proves for
+      # and deploys): see nix/home_manager.nix.
       # Its deployments run this flake's provable command (`provable.package`).
       homeManagerModules.machine =
         { lib, pkgs, ... }:

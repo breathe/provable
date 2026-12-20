@@ -31,6 +31,7 @@
 //! provable authority jwk NAME [--routes FILE]
 //! provable machine hint send HOST:PORT ...
 //! provable machine hint drain
+//! provable gate [--flake DIR] [--remote REMOTE] [--branch BRANCH] [--target TARGET] [--wait SECONDS] [--input INPUT [--channel TARGET] [--signed-by KEY ...]] ...
 //! provable machine turn NAME [--asked] [--holds NAME ...] [--capacity COUNT] [--interval SECONDS] [--turns DIR] -- COMMAND ...
 //! provable mark new|plant|list|scan [--marks DIR] [--planted WORDS] [FILE ...]
 //! provable machine service restart launchd LABEL --plist FILE [--installed FILE] [--domain DOMAIN] [--running] [--settle SECONDS] [--if-running] [--program PATH] [--within SECONDS] [-- COMMAND ...]
@@ -217,6 +218,7 @@ const USAGE: &str = "usage, what a person types:
        provable prove [CHECK ...]            prove here what a change made due
        provable admit TARGET                 take a commit through every stage, or say what it waits on
        provable take INPUT TARGET            move the lock file to what an input's channel admitted, through this gate
+       provable gate                         one turn of this repository's gate: take, prove what is due, admit what its branch brings
        provable status [DIR ...]            where each repository and this machine stand
        provable show change [COMMIT]         where one change stands, stage by stage, and what holds it
        provable show taken|costs|keys|signal|evidence ...   what the records say, one view at a time
@@ -233,6 +235,7 @@ every command and its options; most are run by the jobs a machine keeps, and sel
        provable prove --builds [--flake DIR] [--state DIR] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [ENTRY ...]
        provable admit --only-judge [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--rev COMMIT] [--no-channel] [--taking] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--wait SECONDS] [--hint HOST:PORT ...] TARGET
        provable take [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--branch BRANCH] [--remote REMOTE] [--channel TARGET] [--signed-by KEY ...] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--wait SECONDS] [--hint HOST:PORT ...] [--jobs N] INPUT TARGET
+       provable gate [--flake DIR] [--remote REMOTE] [--branch BRANCH] [--target TARGET] [--wait SECONDS] [--input INPUT [--channel TARGET] [--signed-by KEY ...]] ...
        provable show taken [--json] INPUT [DIR ...]
        provable status [--json] [--cache DIR] [DIR ...]
        provable show costs [--state DIR] [--runs N] [--json]
@@ -369,7 +372,7 @@ enum Request {
     Build(BuildOptions),
     /// Take the newest admitted commit of an input through this repository's own target.
     Take(provable_cli::take::TakeOptions, AdmitOptions),
-    Gate(GateOptions),
+    Judge(GateOptions),
     /// Say only that this machine has taken a request for its part of a commit.
     Taking(GateOptions),
     /// The records behind a commit, read together; and a file to write the chain to as a
@@ -435,6 +438,7 @@ enum Request {
     /// Take the hints waiting on the socket this was started with.
     HintDrain,
     Turn(provable_cli::turn::Asked, Vec<String>),
+    Gate(GateTurn),
     /// Marked data: make a marker, plant one in a file, list them, or scan files for any.
     Mark {
         /// `new`, `plant`, `list` or `scan`.
@@ -1000,9 +1004,9 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Request, String> {
         // something to judge. Told to only judge, it runs and builds nothing: the gate.
         Some("admit") if has(&words, "--only-judge") => {
             words.retain(|word| word != "--only-judge");
-            words[0] = "gate".into();
+            words[0] = "judge".into();
         }
-        Some(word @ ("due" | "recheck" | "gate" | "build")) => {
+        Some(word @ ("due" | "recheck" | "judge" | "build")) => {
             let typed = match word {
                 "due" => "prove --due",
                 "recheck" => "prove --recheck --budget SECONDS",
@@ -1011,9 +1015,63 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Request, String> {
             };
             return Err(format!("unknown command {word:?}: it is provable {typed}\n{USAGE}"));
         }
+        Some("gate") => return parse_gate(words.into_iter().skip(1)),
         _ => {}
     }
     parse_as(words.into_iter(), false)
+}
+
+/// One turn of a repository's gate (`provable gate`): the takes, what is due, and the
+/// admissions of what its branch brings, each by its own command.
+struct GateTurn {
+    flake: PathBuf,
+    remote: String,
+    branch: String,
+    target: String,
+    wait: Option<String>,
+    /// Each input taken: its name, the target of its channel, and the keys that channel
+    /// must be signed by.
+    inputs: Vec<(String, String, Vec<String>)>,
+}
+
+fn parse_gate(mut args: impl Iterator<Item = String>) -> Result<Request, String> {
+    let wrong = |what: &str| format!("provable gate: {what}\n{USAGE}");
+    let mut turn = GateTurn {
+        flake: PathBuf::from("."),
+        remote: "origin".into(),
+        branch: "main".into(),
+        target: "main".into(),
+        wait: None,
+        inputs: vec![],
+    };
+    while let Some(arg) = args.next() {
+        let mut value = |flag: &str| args.next().ok_or_else(|| wrong(&format!("{flag} needs a value")));
+        // What follows an input says of that input.
+        let no_input = |flag: &str| wrong(&format!("{flag} says of an input, and follows --input"));
+        match arg.as_str() {
+            "--flake" => turn.flake = PathBuf::from(value("--flake")?),
+            "--remote" => turn.remote = value("--remote")?,
+            "--branch" => turn.branch = value("--branch")?,
+            "--target" => turn.target = value("--target")?,
+            "--wait" => turn.wait = Some(value("--wait")?),
+            "--input" => turn.inputs.push((value("--input")?, "main".into(), vec![])),
+            "--channel" => {
+                let channel = value("--channel")?;
+                turn.inputs.last_mut().ok_or_else(|| no_input("--channel"))?.1 = channel;
+            }
+            "--signed-by" => {
+                let key = value("--signed-by")?;
+                turn.inputs
+                    .last_mut()
+                    .ok_or_else(|| no_input("--signed-by"))?
+                    .2
+                    .push(key);
+            }
+            "-h" | "--help" => return Err(USAGE.into()),
+            other => return Err(wrong(&format!("unexpected {other:?}"))),
+        }
+    }
+    Ok(Request::Gate(turn))
 }
 
 /// `shown` says the words came after `show`: a view is read only there.
@@ -1030,7 +1088,7 @@ fn parse_as(mut args: impl Iterator<Item = String>, shown: bool) -> Result<Reque
                     | "due"
                     | "recheck"
                     | "build"
-                    | "gate"
+                    | "judge"
                     | "admit"
                     | "take"
                     | "evidence"
@@ -1521,32 +1579,32 @@ fn parse_as(mut args: impl Iterator<Item = String>, shown: bool) -> Result<Reque
             "--state"
                 if matches!(
                     command.as_str(),
-                    "prove" | "due" | "recheck" | "build" | "gate" | "admit" | "take" | "evidence" | "run" | "update"
+                    "prove" | "due" | "recheck" | "build" | "judge" | "admit" | "take" | "evidence" | "run" | "update"
                 ) =>
             {
                 state = Some(PathBuf::from(args.next().ok_or("--state needs a directory")?))
             }
-            "--binary-cache" if matches!(command.as_str(), "build" | "gate" | "admit" | "take") => {
+            "--binary-cache" if matches!(command.as_str(), "build" | "judge" | "admit" | "take") => {
                 binary_cache.url = Some(args.next().ok_or("--binary-cache needs a Nix store URL")?)
             }
-            "--public-key" if matches!(command.as_str(), "build" | "gate" | "admit" | "take") => binary_cache
+            "--public-key" if matches!(command.as_str(), "build" | "judge" | "admit" | "take") => binary_cache
                 .public_keys
                 .push(args.next().ok_or("--public-key needs a key, name:base64")?),
-            "--authority" if matches!(command.as_str(), "build" | "gate" | "admit" | "take") => {
+            "--authority" if matches!(command.as_str(), "build" | "judge" | "admit" | "take") => {
                 given_routes.push(args.next().ok_or("--authority needs NAME=FILE")?)
             }
-            "--no-channel" if command == "gate" => publish = false,
-            "--taking" if command == "gate" => taking = true,
-            "--rev" if command == "gate" || command == "evidence" => {
+            "--no-channel" if command == "judge" => publish = false,
+            "--taking" if command == "judge" => taking = true,
+            "--rev" if command == "judge" || command == "evidence" => {
                 rev = Some(args.next().ok_or("--rev needs a commit")?)
             }
             "--shared" if command == "evidence" => shared = true,
             "--json" if command == "evidence" => evidence_json = true,
             "--lean" if command == "evidence" => lean = Some(PathBuf::from(args.next().ok_or("--lean needs a file")?)),
-            "--hint" if matches!(command.as_str(), "gate" | "admit" | "take") => {
+            "--hint" if matches!(command.as_str(), "judge" | "admit" | "take") => {
                 hints.push(args.next().ok_or("--hint needs HOST:PORT")?)
             }
-            "--wait" if matches!(command.as_str(), "gate" | "admit" | "take") => {
+            "--wait" if matches!(command.as_str(), "judge" | "admit" | "take") => {
                 let seconds = args.next().ok_or("--wait needs a number of seconds")?;
                 wait = std::time::Duration::from_secs(
                     seconds
@@ -1560,7 +1618,7 @@ fn parse_as(mut args: impl Iterator<Item = String>, shown: bool) -> Result<Reque
                     "prove"
                         | "due"
                         | "recheck"
-                        | "gate"
+                        | "judge"
                         | "admit"
                         | "take"
                         | "run"
@@ -1600,7 +1658,7 @@ fn parse_as(mut args: impl Iterator<Item = String>, shown: bool) -> Result<Reque
             "--brief"
                 if matches!(
                     command.as_str(),
-                    "prove" | "due" | "recheck" | "gate" | "admit" | "take"
+                    "prove" | "due" | "recheck" | "judge" | "admit" | "take"
                 ) =>
             {
                 BRIEF.store(true, std::sync::atomic::Ordering::Relaxed)
@@ -1640,11 +1698,11 @@ fn parse_as(mut args: impl Iterator<Item = String>, shown: bool) -> Result<Reque
     }
     // A machine's binary cache, when no flag names one: a Nix store URL, which may carry the
     // signing key as `secret-key=FILE`.
-    if binary_cache.url.is_none() && matches!(command.as_str(), "build" | "gate" | "admit" | "take") {
+    if binary_cache.url.is_none() && matches!(command.as_str(), "build" | "judge" | "admit" | "take") {
         binary_cache.url = provable_cli::machine::told(BINARY_CACHE_VARIABLE);
     }
     // How this machine has each authority: the variable's routes, then the flags' over them.
-    if matches!(command.as_str(), "build" | "gate" | "admit" | "take") {
+    if matches!(command.as_str(), "build" | "judge" | "admit" | "take") {
         let named = provable_cli::machine::told(AUTHORITIES_VARIABLE).unwrap_or_default();
         // The variable holds the routes themselves, or names the file a machine wrote them in.
         binary_cache.routes = if named.starts_with('/') && !named.contains('=') {
@@ -1749,7 +1807,7 @@ fn parse_as(mut args: impl Iterator<Item = String>, shown: bool) -> Result<Reque
                 roots: Some(cache.root.clone()),
             }))
         }
-        "gate" => match <[String; 1]>::try_from(words) {
+        "judge" => match <[String; 1]>::try_from(words) {
             Ok([target]) => {
                 let options = GateOptions {
                     state: state.unwrap_or_else(|| flake.join(".provable")),
@@ -1765,7 +1823,7 @@ fn parse_as(mut args: impl Iterator<Item = String>, shown: bool) -> Result<Reque
                 };
                 Ok(match taking {
                     true => Request::Taking(options),
-                    false => Request::Gate(options),
+                    false => Request::Judge(options),
                 })
             }
             Err(_) => Err(format!("provable admit --only-judge takes one target\n{USAGE}")),
@@ -3264,6 +3322,76 @@ fn main() -> ExitCode {
                 }
             }
         }
+        // One turn of the repository's gate, each part by its own command and in this
+        // order: a take may move the branch, which the admissions then judge. A part that
+        // could not be done does not stop the rest: each says what it found, and the turn
+        // ends as the worst of them did.
+        Request::Gate(turn) => {
+            let provable = match std::env::current_exe() {
+                Ok(provable) => provable,
+                Err(error) => {
+                    eprintln!("provable gate: where this program is could not be told: {error}");
+                    return ExitCode::from(2);
+                }
+            };
+            let flake = turn.flake.display().to_string();
+            let mut parts: Vec<Vec<String>> = vec![];
+            for (input, channel, keys) in &turn.inputs {
+                let mut part: Vec<String> = ["take", "--brief", "--flake", &flake]
+                    .iter()
+                    .map(|word| (*word).to_owned())
+                    .collect();
+                part.extend(["--branch".into(), turn.branch.clone()]);
+                part.extend(["--remote".into(), turn.remote.clone()]);
+                part.extend(["--channel".into(), channel.clone()]);
+                if let Some(wait) = &turn.wait {
+                    part.extend(["--wait".into(), wait.clone()]);
+                }
+                for key in keys {
+                    part.extend(["--signed-by".into(), key.clone()]);
+                }
+                part.extend([input.clone(), turn.target.clone()]);
+                parts.push(part);
+            }
+            parts.push(
+                ["prove", "--due", "--brief", "--flake", &flake]
+                    .iter()
+                    .map(|word| (*word).to_owned())
+                    .collect(),
+            );
+            let mut admit: Vec<String> = ["admit", "--due", "--brief", "--flake", &flake]
+                .iter()
+                .map(|word| (*word).to_owned())
+                .collect();
+            admit.extend(["--remote".into(), turn.remote.clone()]);
+            admit.extend(["--branch".into(), turn.branch.clone()]);
+            if let Some(wait) = &turn.wait {
+                admit.extend(["--wait".into(), wait.clone()]);
+            }
+            parts.push(admit);
+            let mut worst = 0u8;
+            for part in &parts {
+                // 0: done, or nothing to do. 1: held or not admitted, which its records
+                // say. Anything else: it could not be tried, which is said here.
+                let ended = match std::process::Command::new(&provable).args(part).status() {
+                    Ok(status) => status.code().map_or(2, |code| code.clamp(0, 255) as u8),
+                    Err(error) => {
+                        eprintln!("provable gate: {}: {error}", provable.display());
+                        2
+                    }
+                };
+                if ended > 1 {
+                    // A take is named by its input, which is the word before its target.
+                    let named = match part[0].as_str() {
+                        "take" => format!("take {}", part[part.len() - 2]),
+                        _ => part[..2].join(" "),
+                    };
+                    eprintln!("provable gate: provable {named} could not be done (exit {ended})");
+                }
+                worst = worst.max(ended.min(2));
+            }
+            ExitCode::from(worst)
+        }
         Request::Turn(asked, command) => match provable_cli::turn::turn(&asked) {
             Err(why) => {
                 eprintln!("provable machine turn: {why}");
@@ -3761,7 +3889,7 @@ fn main() -> ExitCode {
                 ExitCode::from(2)
             }
         },
-        Request::Gate(options) => match gate(&NixCli, &options) {
+        Request::Judge(options) => match gate(&NixCli, &options) {
             Ok(report) => say_gated(&report, &options.state),
             Err(message) => {
                 eprintln!("provable admit: {message}");

@@ -1,6 +1,6 @@
-# The program that builds what a gate elsewhere is waiting on: a machine that can build for
-# its system makes the builds another machine cannot, when asked, and pushes them to the
-# binary cache as itself.
+# The program that proves for a gate elsewhere: a machine of a system that gate is not
+# makes the builds and runs the checks the target requires of its system, when asked, and
+# shares them as itself.
 #
 # A gate that finds a required build of another system missing asks for it where its
 # channel is published: `refs/provable/wanted/<target>`, a commit signed as the channel's
@@ -20,7 +20,7 @@
 # Run each time the machine looks (`look.nix`).
 { pkgs, lib }:
 {
-  # Names the program (`provable-build-<name>`) and its state.
+  # Names the program (`provable-prove-<name>`) and its state.
   name,
   # The repository the requests are published in: where the target's channel is pushed.
   url,
@@ -31,14 +31,17 @@
   provable,
   routes ? null,
   binaryCache ? null,
+  # A checkout of the repository here, when it has checks that run of themselves for this
+  # machine's system: they are run when due.
+  path ? null,
   # How many jobs the machine runs at a time, and the seconds until this one is started again.
   capacity ? 2,
   interval ? 30,
 }:
 assert lib.assertMsg (
   lib.filter (key: !lib.hasPrefix "mldsa65 " key) signedBy != [ ]
-) "provable.build.${name}.signedBy names no SSH key: a request nobody signed is not built";
-pkgs.writeShellScriptBin "provable-build-${name}" ''
+) "provable.prove.${name}.signedBy names no SSH key: a request nobody signed is not built";
+pkgs.writeShellScriptBin "provable-prove-${name}" ''
   set -euo pipefail
   export PATH="${
     lib.makeBinPath [
@@ -54,9 +57,44 @@ pkgs.writeShellScriptBin "provable-build-${name}" ''
   }:$PATH:/nix/var/nix/profiles/default/bin"
   url=${lib.escapeShellArg url}
   ref=${lib.escapeShellArg "refs/provable/wanted/${target}"}
-  state="$HOME/.local/state/provable-build"
+  state="$HOME/.local/state/provable-prove"
   mkdir -p "$state"
-  say() { echo "$(date '+%F %T') provable-build-${name}: $*"; }
+  say() { echo "$(date '+%F %T') provable-prove-${name}: $*"; }
+  ${lib.optionalString (path != null) ''
+    # The repository's checks that run of themselves for this machine's system, when they
+    # are due: what this machine observes of itself, whoever gates the repository. It takes
+    # its turn among the machine's jobs as nobody waits for it, holding the checkout.
+    # 1: a check that was due did not pass, which its records say. 75: not its turn.
+    if [[ "''${1:-}" != --in-turn ]]; then
+      ${lib.optionalString (routes != null) "export PROVABLE_AUTHORITIES=${lib.escapeShellArg routes}"}
+      ${lib.optionalString (
+        binaryCache != null
+      ) "export PROVABLE_BINARY_CACHE=${lib.escapeShellArg binaryCache}"}
+      status=0
+      ${
+        lib.escapeShellArgs [
+          "${provable}/bin/provable"
+          "machine"
+          "turn"
+          "prove-${name}-due"
+          "--holds"
+          path
+          "--capacity"
+          (toString capacity)
+          "--interval"
+          (toString interval)
+          "--"
+          "${provable}/bin/provable"
+          "prove"
+          "--due"
+          "--brief"
+          "--flake"
+          path
+        ]
+      } || status=$?
+      if ((status > 1 && status != 75)); then say "what is due could not be run (exit $status)"; fi
+    fi
+  ''}
   # Why a request was not built, for whoever waits on it; gone once one is.
   refuse() {
     say "$1"
@@ -78,7 +116,7 @@ pkgs.writeShellScriptBin "provable-build-${name}" ''
   # nobody waits for: a gate elsewhere waits for this.
   ${import ./turn.nix { inherit lib; } {
     inherit provable capacity interval;
-    job = "build-${name}";
+    job = "prove-${name}";
     asked = true;
   }}
   # One build of a repository at a time on this machine.
@@ -94,7 +132,7 @@ pkgs.writeShellScriptBin "provable-build-${name}" ''
   fi
   # Only what a key this configuration names asked for is built, whoever can write the ref.
   signers=${
-    pkgs.writeText "provable-build-${name}-signers" (
+    pkgs.writeText "provable-prove-${name}-signers" (
       lib.concatMapStrings (key: "provable ${key}\n") (
         lib.filter (key: !lib.hasPrefix "mldsa65 " key) signedBy
       )

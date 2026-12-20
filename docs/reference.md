@@ -77,8 +77,8 @@ read from the step records (`runs/<run>/steps/`). A run in which it failed or di
 does not hold the schedule: what it was to do is not done, so it is due again at the next
 look.
 What is due runs as `provable prove CHECK ...` runs it, with its records. When nothing is
-due, it says when each such check next is. A machine runs it at an interval of its own
-(`provable.due`, the home-manager module). Exit status: as `prove`, but 0 when every check
+due, it says when each such check next is. A machine that gates the repository runs it at
+each turn of the gate (`provable gate`, `provable.gate`). Exit status: as `prove`, but 0 when every check
 that did not pass said it could not observe now (`notNow`), since it is due again at the
 next look, and 0 when nothing was due.
 
@@ -298,11 +298,11 @@ commit and runs and builds nothing.
 | `--flake DIR` | `.` | The flake, in a Git repository. |
 | `--state DIR` | `<flake>/.provable` | Where passes are read and admissions and locks written. |
 | `--rev COMMIT` | the repository's HEAD | The commit to judge. |
-| `--taking` | off | Judge nothing: say only that this machine has taken the request for its system's part of the commit and is working on it, as a signed note where its passes are shared (`provable/working/`, below), once for a commit. A machine that builds when asked says it first (`provable.build` does). The gate that waits reads it, says on standard error when it sees it, and says at the end which silence it met: no machine took the request, or one took it and had not answered. It does nothing for a target that names no one to sign shared passes. Exit 0 when it was said or there was nothing to say, 2 when it could not be said. |
+| `--taking` | off | Judge nothing: say only that this machine has taken the request for its system's part of the commit and is working on it, as a signed note where its passes are shared (`provable/working/`, below), once for a commit. A machine that proves for a gate elsewhere says it first (`provable.prove` does). The gate that waits reads it, says on standard error when it sees it, and says at the end which silence it met: no machine took the request, or one took it and had not answered. It does nothing for a target that names no one to sign shared passes. Exit 0 when it was said or there was nothing to say, 2 when it could not be said. |
 | `--no-channel` | off | Judge, record and share passes as ever, and never move the target's channel: for a machine that makes its system's part of the evidence for a gate elsewhere. Such a gate never waits for another system's part and never asks for it, whatever `--wait` or the target's `wait` says: the gate that publishes is the one that waits, and two that waited for each other's passes would each share its own only when the other had given up. Where the target names who signs shared passes, it also answers for its system (`provable/answers/`, below): what the commit does not meet there, or that nothing is unmet. |
 | `--brief` | off | As for `check`. |
 | `--hint HOST:PORT` | `PROVABLE_HINTS` | A machine to tell to look, when this gate asks for a build (`--wait`) or moves the channel: it connects to that address, where the machine listens (the modules' `provable.hint.listen`), and the machine looks at once, not at its next interval. Repeatable; given, these stand in place of the variable's. A hint that cannot be delivered is printed and changes nothing: the machine looks by itself on its interval. |
-| `--wait SECONDS` | `0` | How long to wait for what a machine of another system must make: a required build the binary cache lacks, or a required check of that system with no pass, this machine's or shared (where the target pins `passKeys`). The gate first asks for it where the target's channel is published (`channelRemote`): it pushes, forced, a commit to `refs/provable/wanted/<TARGET>` that holds `wanted.json` (`provable.wanted.v1`: the target and the commit), has the commit to build as its parent, and is signed as the channel's commits are; a machine that builds for that repository (`provable.build`, below) answers it. It then looks every 5 seconds for the passes under the keys its own evaluation names, and at the cache for the output paths it names, and judges when they are there or the time is up, which is one length for both. It also looks for that machine's answer: one that says a check is not met there ends the wait for its system at once, and the requirement says what that machine said. A pass that is shared and cannot be read here (a signature that does not verify, or one this machine could not check) also ends the wait for its system, once three looks running found the same: it is there, and waiting reads the same thing. A target with no `channelRemote`, or that pins no SSH key in `channelKeys`, asks no one, and the gate still waits. The record's `build` requirement says that it waited, how long and for which system; a check's says where its pass was made; the gate says on standard error when a wait begins, and prints a `waited:` line with its verdict. `0`, or not given: as the target's `wait` says, and without one, judge at once. |
+| `--wait SECONDS` | `0` | How long to wait for what a machine of another system must make: a required build the binary cache lacks, or a required check of that system with no pass, this machine's or shared (where the target pins `passKeys`). The gate first asks for it where the target's channel is published (`channelRemote`): it pushes, forced, a commit to `refs/provable/wanted/<TARGET>` that holds `wanted.json` (`provable.wanted.v1`: the target and the commit), has the commit to build as its parent, and is signed as the channel's commits are; a machine that proves for that repository (`provable.prove`, below) answers it. It then looks every 5 seconds for the passes under the keys its own evaluation names, and at the cache for the output paths it names, and judges when they are there or the time is up, which is one length for both. It also looks for that machine's answer: one that says a check is not met there ends the wait for its system at once, and the requirement says what that machine said. A pass that is shared and cannot be read here (a signature that does not verify, or one this machine could not check) also ends the wait for its system, once three looks running found the same: it is there, and waiting reads the same thing. A target with no `channelRemote`, or that pins no SSH key in `channelKeys`, asks no one, and the gate still waits. The record's `build` requirement says that it waited, how long and for which system; a check's says where its pass was made; the gate says on standard error when a wait begins, and prints a `waited:` line with its verdict. `0`, or not given: as the target's `wait` says, and without one, judge at once. |
 | `--cache DIR` | as for `prove` | Where the roots that hold a channel's offers are. |
 | `PROVABLE_HINTS` | Unset or empty: the machine's file says (`hints` of `provable/machine.json`, below). The machines `admit` tells to look when `--hint` is not given: `HOST:PORT`, several separated by commas. Which machines follow or build for what this one gates, and where they listen, is this machine's knowledge of its network, so no flake attribute names it. Unset or empty: none. |
 | `PROVABLE_AUTHORITIES` | Unset or empty: the machine's file says (`authorities`). How this machine has each authority, when `--authority` does not say: `NAME=FILE`, several separated by commas, or the absolute path of the machine's routes file (below). A machine's own, like its cache, so no flake attribute names it; no file is looked for that it does not name. Unset or empty: none. |
@@ -601,7 +601,7 @@ and nowhere else: by its bare name it is no command. Asked for another view, or 
 `provable --help` prints what a person types (`prove`, `admit`, `take`, `status`, `show`,
 `shell`)
 and how to see the rest. `provable --help all` lists every command with its options: most
-of those are run by the jobs a machine keeps (its look, a take, a deployment) and
+of those are run by the jobs a machine keeps (its look, a gate, a deployment) and
 by provable itself, and are seldom typed. `provable --help COMMAND`, `provable COMMAND
 --help` and a command given wrongly print that command's own lines, after what was wrong.
 Each exits 2.
@@ -1162,6 +1162,42 @@ long, by name, and a step that did not pass names the tests that failed and the 
 never finished, in its cause (`details.tests`: `failed`, `unfinished`) and in a gate's
 answer to another machine.
 
+### `provable gate [--flake DIR] [--remote REMOTE] [--branch BRANCH] [--target TARGET] [--wait SECONDS] [--input INPUT [--channel TARGET] [--signed-by KEY ...]] ...`
+
+One turn of a repository's gate: everything the repository starts of itself, done once, in
+this order.
+
+1. **Each input named is taken** (`provable take INPUT TARGET`, with the branch, the remote,
+   the input's channel and its keys): a channel that has not moved is one question of the
+   remote and nothing else.
+2. **What is due is proved** (`provable prove --due`): the checks that run of themselves
+   and whose time has come.
+3. **What the branch brings is admitted** (`provable admit --due`): each target of the
+   repository that judges the branch (`on.branch`), at the commit the branch names now. A
+   take in step 1 may have moved it.
+
+It is what the job of a machine that gates the repository runs (`provable.gate.<name>`,
+below), and what a person types in a checkout to do whatever the repository is waiting
+for. Each part is the command of its own name, started by this one, and says what it does
+as it does when typed. A part that cannot be done does not stop those after it: the turn
+says which (`provable gate: provable take INPUT could not be done (exit N)`) and goes on.
+
+Exit status: 0 when every part was done or had nothing to do; 1 when a take is held, a
+check that was due did not pass or a target was not admitted, which the repository's
+records explain; 2 when a part could not be tried at all, or the command was given
+wrongly.
+
+| Option | Default | Meaning |
+|---|---|---|
+| `--flake DIR` | `.` | The repository's checkout. |
+| `--remote REMOTE` | `origin` | The Git remote that has the branch. |
+| `--branch BRANCH` | `main` | The branch the gate is of: a take moves the lock on it, and the targets that judge it are admitted at what it names. |
+| `--target TARGET` | `main` | The repository's own target, which a commit that moves the lock is admitted to. |
+| `--wait SECONDS` | each command's own | How long a take's gate and an admission wait for what a machine of another system must make. |
+| `--input INPUT` | none | A flake input to take. Repeatable; `--channel` and `--signed-by` after it say of that input. With none, nothing is taken. |
+| `--channel TARGET` | `main` | The input's target, whose channel is asked. |
+| `--signed-by KEY` | none | A key the input's channel commit must be signed by. Repeatable. |
+
 ### `provable deploy want|run|verify|status|wait|approve|bless|confirm|revoke NAME …`
 
 A machine's deployments: the first, machine-local slice of
@@ -1550,7 +1586,7 @@ not starting with `.`:
 | `provable.targets.<name>.wait` | no | Seconds a gate of this target waits for what a machine of another system must make, when its command line gives no `--wait`. |
 | `provable.targets.<name>.recheckAfter` | no | `true`: `admit` starts a recheck behind itself once the gate has answered, as `--then-recheck` does. |
 | `provable.targets.<name>.land` | no | Where an admitted commit lands: `{ remote = "origin"; branch = "main"; }`, a Git remote of the gating checkout by name or URL and a branch of it. Once the channel names the commit (or at once, for a target with no channel), the gate pushes the commit to that branch, never forced; a gate with `--no-channel` lands nothing. |
-| `provable.targets.<name>.on.branch` | no | A branch the target judges of itself: a machine told that branch (`provable.due.<name>.branch`, `provable admit --due`) admits the target at each commit that lands on it, with nobody asking. For a configuration's target, which requires the configuration's build and offers it. Which remote has the branch is the machine's to say. |
+| `provable.targets.<name>.on.branch` | no | A branch the target judges of itself: the machine that gates the repository on that branch (`provable.gate.<name>.branch`, `provable gate`) admits the target at each commit that lands on it, with nobody asking. For a configuration's target, which requires the configuration's build and offers it. Which remote has the branch is the machine's to say. |
 | `provable.targets.<name>.requireConfined` | no | `true`: for a check of this target the gate takes only a pass made under provable's own confinement (the pass's `confined` is `provable`), a host check's aside. A pass made inside a sandbox around provable, or where nothing confines, is then not met, and the gate says where it was made. |
 | `provable.targets.<name>.authorities` | no | `true`: the commit's `authorities.lock` (Files) must stand on its parent's: each key new in it, or replaced, carries an endorsement (`provable authority endorse`) that verifies, by a key the parent's lock has as one that asks for its holder (`mldsa65`, `presence`). A requirement of kind `authorities` (`name` the file, `why` the first key that fails it); unmet, the commit is refused. A lock whose parent's trusts no key to endorse (none yet, the first) stands as committed: that commit is the step a person takes by hand. Removing a key needs nothing. Read from the commit and its parent with Git; a lock that cannot be read fails it. |
 | `provable.targets.<name>.claims` | no | What the commit's claims (its `Change:` trailers, judged as `provable.claims.v3` says) must come to for the gate to admit it: `"uncontradicted"`, no claim's verdict is `not_borne_out`; `"borne_out"`, every claim's is `borne_out`. The gate that publishes judges them before it decides, from the admission as it would be written, and adds a requirement of kind `claims` (`name` the value, and `why`, the first claim that fails it and what was said of it); unmet, the commit is refused like any other. A gate that only answers for its system (`--no-channel`) leaves them to the gate that publishes. When the commit claims a `fix` and names its test, `admit` runs red before that gate decides: it gates once without publishing, runs red, and gates again with red's finding and publishes. The first gate does not wait for another system's passes and may not admit; red runs when it admitted and left the fix's red unobserved, or when it did not admit and every check of this system is met. Any other value is refused when the targets are read. |
@@ -1563,7 +1599,7 @@ not starting with `.`:
 |---|---|---|
 | `provable.homes` | no | Upper-case variable names that are tool homes, for example `[ "CARGO_HOME" ]`. `provable shell-env` sets each to a folder of its own in the shell's root, so in a session the tool reads nothing from the caller's home through it (a stale `~/.cargo/bin`, a `~/.cargo/config.toml`). Not a variable provable or the shell sets: that is refused. A check needs none: its `HOME` is its scratch folder. |
 | `provable.underHome` | no | Variables that name a path under the home folder of whoever loads the shell: an attribute set from an upper-case variable name to a path from that folder, for example `{ TOOL_CONFIG = ".config/tool"; }`. `provable shell-env` sets each to that path under the caller's `HOME`, so a shell says where a tool's own configuration is without a hook (which is refused) and without writing anyone's home folder into the flake. The path is relative, with no `.` or `..`; the variable is not one provable or the shell sets, nor a tool home. Nothing is created there. A check has none: its `HOME` is its scratch folder. |
-| `provable.checkedBy` | no | The name of a build entry (`provable.builds.<system>.<name>`) that is a provable: the one this repository is checked with by a machine that checks it for a gate elsewhere (`provable.build`), built at the commit being checked. For a repository that builds provable itself, whose gate runs the commit's own command: a check's key is computed by the provable that runs it, and two machines that used different ones would not find each other's passes. Without it, such a machine checks with the provable it has. |
+| `provable.checkedBy` | no | The name of a build entry (`provable.builds.<system>.<name>`) that is a provable: the one this repository is checked with by a machine that proves for it (`provable.prove`), built at the commit being checked. For a repository that builds provable itself, whose gate runs the commit's own command: a check's key is computed by the provable that runs it, and two machines that used different ones would not find each other's passes. Without it, such a machine checks with the provable it has. |
 | `provable.requireConfined` | no | `true`: this flake's checks run only under provable's own confinement. Where provable cannot give it (inside a sandbox that forbids another: `inherited`; built without the means: `none`), a check that is not a host check does not run: it is `Failed` with `not_confined`, saying why and to run it outside that sandbox. A pass that is already there is still reused. The same name on a target (`provable.targets.<name>.requireConfined`) is what the gate takes as evidence. |
 | `provable.takes.<input>.also` | no | A command, as a list of words, that moves whatever else in the repository names the commit of the flake input `<input>`: another lock file that pins the same source. `provable take` runs it in the flake's development shell, in the checkout it made, after the lock file is moved and before the commit; a word's `{commit}` is the commit taken. What it changes goes in the same commit. When it fails, nothing is committed and the take ends `companion_failed`. |
 | `provable.recheckAfter` | no | `true`: every `provable prove` and `provable admit` of this flake starts a recheck behind itself once it has reported, as `--then-recheck` does, whatever the run came to (but an interrupt, and a `prove --recheck`, which is one). The flake is asked once the run has reported. The same name on a target (`provable.targets.<name>.recheckAfter`) asks it of an `admit` of that target only. |
@@ -1742,16 +1778,14 @@ logs to `~/Library/Logs/<its name>.log`:
 
 | Program | Each run | Interval |
 |---|---|---|
-| `provable-look` (`nix/look.nix`) | asks the channel of each deployment that has one (`provable-deploy-<name> want`), then builds what is asked of the machine (`provable-build-<name>`); also runs at once when the machine is told to look | the smallest a deployment or a build names |
-| `provable-take-<name>` | takes the input, through the repository's gate | `provable.take.<name>.interval` |
-| `provable-due-<name>` | runs what is due in the repository | `provable.due.<name>.interval` |
+| `provable-look` (`nix/look.nix`) | asks the channel of each deployment that has one (`provable-deploy-<name> want`), then proves what is asked of the machine (`provable-prove-<name>`); also runs at once when the machine is told to look | the smallest a deployment or a repository proved for names |
+| `provable-gate-<name>` | one turn of the repository's gate (`provable gate`): its takes, what is due, what its branch brings | `provable.gate.<name>.interval` |
 
-A build, a take and a run of what is due each run a repository's checks, so each asks for
-its turn before its work (`provable machine turn`, `nix/turn.nix`): at most
-`provable.capacity` of them run at a time, a build goes before the others, since a gate on
-another machine waits for it, and a take and a run of what is due in one repository never
-run at once. A build asks once it has seen that something is asked for; the others ask
-each time, and one that finds nothing new ends at once. A job whose turn it is not says
+Proving for a gate elsewhere and a turn of a gate here each run a repository's checks, so
+each asks for its turn before its work (`provable machine turn`, `nix/turn.nix`): at most
+`provable.capacity` of them run at a time, and what a gate on another machine waits for
+goes before the others. Proving asks once it has seen that something is asked for; a gate
+asks each time, and a turn that finds nothing new ends at once. A job whose turn it is not says
 why in its log and asks again at its next interval. A machine that declares nothing for a
 job has no program or agent for it. For a NixOS machine, see `nixosModules.machine`, below.
 
@@ -1763,7 +1797,7 @@ older home-manager an agent starts through `/bin/sh` and is shown as "sh", which
 person nothing. `provable.namedAgents = true` has provable install its agents itself there
 (`nix/named_agents.nix`): each is `provable.<name>` in `~/Library/LaunchAgents` and starts
 `~/Library/Application Support/provable/agents/<name>`, a small file named after the agent
-that waits for the Nix store and runs the agent's program, so macOS shows `provable-look`, `provable-take-<name>`, `provable-due-<name>`
+that waits for the Nix store and runs the agent's program, so macOS shows `provable-look`, `provable-gate-<name>`
 and `provable-deploy-<name>`. An activation step
 (`provableAgents`) unloads and removes those no longer declared, then installs the rest
 and brings to what is declared only those that changed, through `provable machine service` (`…/provable/installed` lists what it installed); no
@@ -1870,77 +1904,64 @@ provable's toolchain on first use and on each update of its provable input.
 | `report.json` | either command | `PROVABLE_DEPLOY_REPORT` or `PROVABLE_QUALIFY_REPORT` while the command runs; removed after. |
 | `lock` | `run`, `qualify` | Held while either command runs. |
 
-#### Building what a gate asks for
+#### Proving for a gate elsewhere
 
-`provable.build.<name>` (both modules) makes the machine build for a repository whose gate
+`provable.prove.<name>` (both modules) makes the machine prove for a repository whose gate
 asks (`provable admit --only-judge --wait`): the builds for this machine's system that another machine's
 gate requires and cannot make.
 
 | Option | Default | Meaning |
 |---|---|---|
-| `provable.build.<name>.url` | | The Git repository the requests are published in, as Git reaches it from this machine: where the target's channel is pushed. |
-| `provable.build.<name>.target` | `main` | The target whose requests are built: `refs/provable/wanted/<target>`. |
-| `provable.build.<name>.signedBy` | | SSH public keys, one of which must have signed a request: the target's channel keys. A request no named key signed is refused; a list with no SSH key is an evaluation error. |
-| `provable.build.<name>.binaryCache` | `null` | This machine's binary cache for these builds (`PROVABLE_BINARY_CACHE`), over the one the repository's flake declares. |
-| `provable.build.<name>.interval` | `30` | Seconds between looks; the machine looks at the smallest interval anything it does names. |
+| `provable.prove.<name>.url` | | The Git repository the requests are published in, as Git reaches it from this machine: where the target's channel is pushed. |
+| `provable.prove.<name>.target` | `main` | The target whose requests are built: `refs/provable/wanted/<target>`. |
+| `provable.prove.<name>.signedBy` | | SSH public keys, one of which must have signed a request: the target's channel keys. A request no named key signed is refused; a list with no SSH key is an evaluation error. |
+| `provable.prove.<name>.path` | `null` | A checkout of the repository on this machine, when the repository has checks that run of themselves (`on.every`) for this machine's system: each look runs them when due, in a turn of their own that nobody waits for (`provable machine turn prove-<name>-due --holds <path> … -- provable prove --due --brief --flake <path>`), before it asks what is wanted. The machine admits nothing there. `null`: nothing of the repository runs of itself here. |
+| `provable.prove.<name>.binaryCache` | `null` | This machine's binary cache for these builds (`PROVABLE_BINARY_CACHE`), over the one the repository's flake declares. |
+| `provable.prove.<name>.interval` | `30` | Seconds between looks; the machine looks at the smallest interval anything it does names. |
 
-It adds the program `provable-build-<name>` (`nix/builder.nix`), which is run each time
+It adds the program `provable-prove-<name>` (`nix/prove.nix`), which is run each time
 the machine looks. The program asks the repository
 what `refs/provable/wanted/<target>` names and stops when that is a request it has
-answered. Otherwise it fetches the request into `~/.local/state/provable-build/<name>.git`,
+answered. Otherwise it fetches the request into `~/.local/state/provable-prove/<name>.git`,
 refuses one not signed by a named key or whose record does not name its parent, checks
-that parent out into `~/.local/state/provable-build/<name>.checkout` (made for the build
+that parent out into `~/.local/state/provable-prove/<name>.checkout` (made for the build
 and removed after it), says that it took the request (`provable admit --only-judge --rev <commit> --taking
 <target>`, which the gate that asked reads while it waits), and runs `provable.package` there as `provable prove --builds --flake
-<checkout> --state ~/.local/state/provable-build/<name>.records`, with `provable.routes`
+<checkout> --state ~/.local/state/provable-prove/<name>.records`, with `provable.routes`
 as `PROVABLE_AUTHORITIES`. When that succeeds it runs `provable prove --target <target>` in the same checkout and state (with the provable the commit builds, where the repository's flake says so: `provable.checkedBy`), for the checks the target requires of this machine's system, and then `provable admit --only-judge --rev <commit> --no-channel <target>`, which shares the passes it read, signed by the target's `passAuthority` as this machine has it, and moves no channel; what that gate said is in `<name>.judged`, and that it did not admit the commit is no failure. The gate runs whether or not the build and the checks succeeded, since it also answers the gate that asked. One build of a repository runs at a time (`<name>.lock`): a run that finds another building leaves it to that one. It records the request in `<name>.built`, or, when the build
 or a check failed or the request was refused, in `<name>.failed` with the reason in `<name>.refused`:
 a failed request is not tried again until another is made. Only the newest request is
 ever built.
 
-`provable.take.<name>` (both modules) keeps a repository on this machine at the
-newest commit of a flake input that the input's gate admitted (`provable take`).
+#### Gating a repository
+
+`provable.gate.<name>` (both modules) says that this machine gates a repository: its
+checkout is here, and everything the repository starts of itself is done here, by one job.
+One machine gates a repository.
 
 | Option | Default | Meaning |
 |---|---|---|
-| `provable.take.<name>.flake` | | A checkout of the repository that takes, on this machine: asked for its remote and its objects, never written to. Its state folder holds the records. |
-| `provable.take.<name>.input` | `provable` | The flake input to move. |
-| `provable.take.<name>.target` | `main` | The repository's own target, which the commit that moves the lock is admitted to. |
-| `provable.take.<name>.channel` | `main` | The input's target, whose channel says what its gate admitted. |
-| `provable.take.<name>.branch` | `main` | The branch the lock is moved on. |
-| `provable.take.<name>.remote` | `origin` | The Git remote of the checkout that has the branch. |
-| `provable.take.<name>.signedBy` | `[ ]` | SSH public keys, one of which must have signed the input's channel commit. |
-| `provable.take.<name>.binaryCache` | `null` | This machine's binary cache for the repository's gate (`PROVABLE_BINARY_CACHE`). `null`: the flake's. |
-| `provable.take.<name>.wait` | `900` | Seconds the repository's gate waits for what a machine of another system must make. |
-| `provable.take.<name>.interval` | `300` | Seconds between looks; the machine looks at the smallest interval anything it does names. |
+| `provable.gate.<name>.path` | | The repository's checkout on this machine: asked for its remote and its objects, never written to. Its state folder holds the records. |
+| `provable.gate.<name>.inputs.<input>.signedBy` | `[ ]` | SSH public keys, one of which must have signed the channel commit of this flake input for it to be taken. The repository cannot say this of itself. `[ ]`: any commit the ref names is. |
+| `provable.gate.<name>.inputs.<input>.channel` | `main` | The input's target, whose channel says what its gate admitted. |
+| `provable.gate.<name>.target` | `main` | The repository's own target, which a commit that moves the lock is admitted to. |
+| `provable.gate.<name>.branch` | `main` | The branch the gate is of: a take moves the lock on it, and each target of the repository that judges it (`provable.targets.<name>.on.branch`) is admitted at each commit that lands on it. |
+| `provable.gate.<name>.remote` | `origin` | The Git remote of the checkout that has the branch. |
+| `provable.gate.<name>.binaryCache` | `null` | This machine's binary cache for the repository's gate (`PROVABLE_BINARY_CACHE`). `null`: the flake's. |
+| `provable.gate.<name>.wait` | `900` | Seconds the gate waits for what a machine of another system must make. An admission that waited in vain is asked again at a later turn. |
+| `provable.gate.<name>.interval` | `60` | Seconds between turns: how soon a channel that moved, a branch that moved or a check whose time has come is seen. A check runs no sooner than its `every`, and up to this much later. |
 
-It adds the program `provable-take-<name>` (`nix/taker.nix`), which is run each time the
-machine looks, after the builders: `provable.package`
-as `provable take`, with `provable.routes` as `PROVABLE_AUTHORITIES`. What it says goes to
-the look's log; what became of each take is in the repository's records.
+It adds the program `provable-gate-<name>` (`nix/gate.nix`) and a job of that name. Each
+run asks for its turn among the machine's jobs, holding the checkout
+(`provable machine turn gate-<name> --holds <path>`), and then runs `provable.package` as
+`provable gate --flake <path> --remote <remote> --branch <branch> --target <target> --wait
+<wait>` with `--input`, `--channel` and `--signed-by` for each input, and `provable.routes`
+as `PROVABLE_AUTHORITIES`. What it says goes to the job's log; what became of each take,
+check and admission is in the repository's records.
 
-With any take it also adds `provable-taken [INPUT]`: `provable show taken INPUT` over the
-checkouts (`flake`) of the takes of that input. `INPUT` may be left out when every take
-here is of one input.
-
-`provable.due.<name>` (the home-manager and the NixOS module) runs a repository's checks
-that run of themselves (`on.every`) when they are due. How often each is due, the
-repository's flake says; whether it is due now, its records say; the machine names only the
-checkout and how often to look.
-
-| Option | Default | Meaning |
-|---|---|---|
-| `provable.due.<name>.flake` | | A checkout of the repository on this machine. Its state folder holds the records that say when each check last ran. |
-| `provable.due.<name>.interval` | `3600` | Seconds between looks; the machine looks at the smallest interval anything it does names. A check runs no sooner than its `every`, and up to this much later. |
-| `provable.due.<name>.branch` | `null` | A branch of `remote`: each target of the repository that judges it (`provable.targets.<name>.on.branch`) is admitted here at each commit that lands on it. `null`: no target is admitted of itself here. |
-| `provable.due.<name>.remote` | `"origin"` | The Git remote of the checkout that has that branch, by name or URL. |
-| `provable.due.<name>.binaryCache` | `null` | This machine's binary cache for those admissions (`PROVABLE_BINARY_CACHE`). `null`: the flake's. |
-| `provable.due.<name>.wait` | `900` | Seconds such an admission waits for what a machine of another system must make. One that waited in vain is asked again at the next look. |
-
-It adds the program `provable-due-<name>` (`nix/due.nix`), which is run each time the machine
-looks, last: `provable.package` as `provable prove --due --brief --flake <checkout>`,
-then, with a `branch`, as `provable admit --due --brief --flake <checkout> --remote <remote>
---branch <branch> --wait <wait>`; with `provable.routes` as `PROVABLE_AUTHORITIES`.
+With any input it also adds `provable-taken [INPUT]`: `provable show taken INPUT` over the
+checkouts of the repositories gated here that take that input. `INPUT` may be left out
+when they all take one input.
 
 ### `nixosModules.root`
 
@@ -1964,7 +1985,7 @@ records in `/var/lib/provable-root`, mode 0700), and gives its socket,
 
 A NixOS module (`nix/nixos.nix`): what the home-manager module does, for a NixOS machine
 and its own configuration. It takes `provable.deploy.<name>`, `provable.deployments.<name>`,
-`provable.build.<name>`, `provable.take.<name>`, `provable.due.<name>`, `provable.routes`
+`provable.prove.<name>`, `provable.gate.<name>`, `provable.capacity`, `provable.routes`
 and `provable.hint.listen` as that module does (above), and these:
 
 | Option | Default | Meaning |
@@ -1979,14 +2000,14 @@ that a switch does not change the unit it runs under:
 | Unit | Starts | When |
 |---|---|---|
 | `provable-look.service` | `provable-look`, the machine's look (as above) | a few seconds after the user's manager starts and every `interval` seconds (`.timer`); on a hint (`.socket`) |
-| `provable-take-<name>.service`, `provable-due-<name>.service` | The take, or the run of what is due (as above) | a few seconds after the user's manager starts and every `interval` seconds of its own (`.timer`) |
+| `provable-gate-<name>.service` | `provable-gate-<name>`, a turn of the repository's gate (as above) | a few seconds after the user's manager starts and every `interval` seconds of its own (`.timer`) |
 | `provable-deploy-<name>.service` | `provable-deploy-<name> run --agent` | a few seconds after the user's manager starts (`.timer`); while `~/.local/state/provable-deploy/<name>/pending` exists (`.path`); every `verifyInterval` seconds with a `verify` command (the timer) |
 | `provable-deploy-want.service` | `provable-deploy-want`: `provable deploy want` for each of `provable.deployments` | at login; a deployment's command that switches the machine runs it after the switch |
 
 A machine deploys its own system with a deployment that asks its configuration's channel
 (`provable.deploy.<name>`), whose command hands the path it is given to `provable-switch`.
 The output of each is in the user's journal (`journalctl --user --unit provable-look`, or
-the unit of a take or of what is due).
+the unit of a gate).
 
 `provable-switch SYSTEM` (`nix/switch.nix`) is the one command the module lets the user run
 as root, without a password (a `sudo` rule naming that program alone). It takes the store

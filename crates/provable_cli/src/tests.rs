@@ -9205,7 +9205,7 @@ fn real_nix_a_builder_builds_what_a_signed_request_asks_for() {
     fs::write(
         stub.path().join("bin/provable"),
         format!(
-            "#!/bin/sh\nif [ \"$1 $2 $3 $4\" = \"machine turn build-app --asked\" ]; then while [ \"$1\" != -- ]; do shift; done; shift; exec \"$@\"; fi\nword=\nif [ \"$1\" = job ]; then word=\"job \"; shift; fi\ncommand=$1\nif [ \"$2\" = --only-judge ]; then word=\"$word$1 \"; shift; fi\nif [ \"$2\" = --builds ]; then word=\"$word$1 \"; command=$2; shift; fi\necho \"$word$1 $2 $(git -C \"$3\" rev-parse HEAD) $4 routes=$PROVABLE_AUTHORITIES cache=$PROVABLE_BINARY_CACHE\" >> {calls}\nshift 5\necho \"  $*\" >> {calls}\nexit \"$(cat {status}.$command 2>/dev/null || cat {status} 2>/dev/null || echo 0)\"\n",
+            "#!/bin/sh\nif [ \"$1 $2 $3 $4\" = \"machine turn prove-app --asked\" ]; then while [ \"$1\" != -- ]; do shift; done; shift; exec \"$@\"; fi\nword=\nif [ \"$1\" = job ]; then word=\"job \"; shift; fi\ncommand=$1\nif [ \"$2\" = --only-judge ]; then word=\"$word$1 \"; shift; fi\nif [ \"$2\" = --builds ]; then word=\"$word$1 \"; command=$2; shift; fi\necho \"$word$1 $2 $(git -C \"$3\" rev-parse HEAD) $4 routes=$PROVABLE_AUTHORITIES cache=$PROVABLE_BINARY_CACHE\" >> {calls}\nshift 5\necho \"  $*\" >> {calls}\nexit \"$(cat {status}.$command 2>/dev/null || cat {status} 2>/dev/null || echo 0)\"\n",
             calls = calls.display(),
             status = stub.path().join("status").display()
         ),
@@ -9218,7 +9218,7 @@ fn real_nix_a_builder_builds_what_a_signed_request_asks_for() {
     .unwrap();
     let expression = format!(
         r#"let pkgs = import {nixpkgs} {{ system = {system:?}; }}; in
-           import {helpers}/builder.nix {{ inherit pkgs; lib = pkgs.lib; }} {{
+           import {helpers}/prove.nix {{ inherit pkgs; lib = pkgs.lib; }} {{
              name = "app"; url = "{remote}"; signedBy = [ "{public} someone" ];
              provable = "{stub}"; routes = "/routes.json"; binaryCache = "file:///cache";
            }}"#,
@@ -9240,7 +9240,7 @@ fn real_nix_a_builder_builds_what_a_signed_request_asks_for() {
             &expression,
         ],
     );
-    let program = Path::new(program.trim()).join("bin/provable-build-app");
+    let program = Path::new(program.trim()).join("bin/provable-prove-app");
     let build = || {
         let output = std::process::Command::new(&program)
             .env("HOME", home.path())
@@ -9254,7 +9254,7 @@ fn real_nix_a_builder_builds_what_a_signed_request_asks_for() {
         assert!(output.status.success(), "{said}");
         said
     };
-    let state = home.path().join(".local/state/provable-build");
+    let state = home.path().join(".local/state/provable-prove");
     let read = |file: &str| fs::read_to_string(state.join(file)).map(|text| text.trim().to_owned());
     let called = || fs::read_to_string(&calls).unwrap_or_default();
 
@@ -11097,8 +11097,12 @@ fn real_nix_the_nixos_module_runs_as_one_user_with_one_root_command() {
           path = "/nix/store/x-stack"; commit = "c0ffee"; command = "/bin/apply-stack";
           verify = "/bin/verify-stack";
         }};
-        provable.due.store = {{ flake = "/home/me/store"; }};
-        provable.take.tool = {{ flake = "/home/me/tool"; signedBy = [ "ssh-ed25519 AAAA" ]; }};
+        provable.gate.tool = {{
+          path = "/home/me/tool";
+          inputs.dep.signedBy = [ "ssh-ed25519 AAAA" ];
+          inputs.other = {{ channel = "release"; }};
+          wait = 120;
+        }};
         provable.hint.listen = "100.64.0.7:7411";
       }})
     ];
@@ -11126,8 +11130,7 @@ in {{
     condition = socket.unitConfig.ConditionUser;
   }}) (named config.systemd.user.sockets);
   all = (package "provable-look").text;
-  take = (package "provable-take-tool").text;
-  due = (package "provable-due-store").text;
+  gate = (package "provable-gate-tool").text;
   sudo = builtins.filter (rule: rule.users == [ "me" ]) config.security.sudo.extraRules;
   inherit programs;
   want = (package "provable-deploy-want").text;
@@ -11190,45 +11193,45 @@ in {{
             "provable-switch",
             "provable-deploy-want",
             "provable-look",
-            "provable-take-tool",
-            "provable-due-store",
+            "provable-gate-tool",
             "provable-deploy-stack",
             "provable-deploy-app"
         ])
     );
-    // The look asks the channels and runs no take and nothing that is due: a gate elsewhere
-    // that waits for this machine does not wait behind a repository's checks. Only a
-    // deployment that asks a channel is asked: one of the configuration's own content is
-    // told what it wants by a switch.
+    // The look asks the channels and runs no turn of a gate: a gate elsewhere that waits
+    // for this machine does not wait behind a repository's checks. Only a deployment that
+    // asks a channel is asked: one of the configuration's own content is told what it wants
+    // by a switch.
     assert!(
-        !all.contains("provable-take-") && !all.contains("provable-due-") && !all.contains("provable-deploy-stack"),
+        !all.contains("provable-gate-") && !all.contains("provable-deploy-stack"),
         "{all}"
     );
-    // A take and a run of what is due are each a job of its own, which asks for its turn
-    // among the machine's jobs before its work and holds its repository's checkout: at most
-    // the machine's capacity run at a time, and it asks again at its own interval.
-    let (take, due) = (declared["take"].as_str().unwrap(), declared["due"].as_str().unwrap());
+    // A repository gated here is one job, which asks for its turn among the machine's jobs
+    // before its work and holds the repository's checkout: at most the machine's capacity
+    // run at a time, and it asks again at its own interval. Its turn is one command, whole
+    // on one line, told the checkout, the branch and each input with the keys its channel
+    // must carry.
+    let gate = declared["gate"].as_str().unwrap();
     assert!(
-        take.contains("machine turn take-tool")
-            && take.contains("--holds /home/me/tool")
-            && take.contains("--capacity 2 --interval 300 -- \"$0\" --in-turn")
-            && !take.contains("--asked"),
-        "{take}"
+        gate.contains(
+            "machine turn gate-tool --holds /home/me/tool --capacity 2 --interval 60 -- \"$0\" --in-turn || status=$?"
+        ) && !gate.contains("--asked"),
+        "{gate}"
     );
-    assert!(take.find("machine turn") < take.find("provable take --brief"), "{take}");
     assert!(
-        due.contains("machine turn due-store")
-            && due.contains("--holds /home/me/store")
-            && due.contains("--capacity 2 --interval 3600 -- \"$0\" --in-turn"),
-        "{due}"
+        gate.contains(
+            "provable gate --flake /home/me/tool --remote origin --branch main --target main --wait 120 \
+             --input dep --channel main --signed-by 'ssh-ed25519 AAAA' --input other --channel release || status=$?"
+        ),
+        "{gate}"
     );
+    assert!(gate.find("machine turn") < gate.find("provable gate --flake"), "{gate}");
 
     // Each unit is the one user's, and starts its program through the current system.
     let services = &declared["services"];
     for (name, start) in [
         ("provable-look", format!("{bin}/provable-look")),
-        ("provable-take-tool", format!("{bin}/provable-take-tool")),
-        ("provable-due-store", format!("{bin}/provable-due-store")),
+        ("provable-gate-tool", format!("{bin}/provable-gate-tool")),
         ("provable-deploy-app", format!("{bin}/provable-deploy-app run --agent")),
         (
             "provable-deploy-stack",
@@ -11239,7 +11242,7 @@ in {{
         assert_eq!(services[name]["start"], start, "{name}");
         assert_eq!(services[name]["condition"], "me", "{name}");
     }
-    assert_eq!(services.as_object().unwrap().len(), 6, "{services:#}");
+    assert_eq!(services.as_object().unwrap().len(), 5, "{services:#}");
     // Each job runs once the user's manager has started and on its own interval, by a
     // timer, and watches no folder: none of them, and no deployment, is part of the user's
     // default target, which a switch waits for.
@@ -11253,17 +11256,12 @@ in {{
         serde_json::json!({ "OnStartupSec": 5, "OnUnitActiveSec": 30 })
     );
     assert_eq!(
-        declared["timers"]["provable-take-tool"]["timer"],
-        serde_json::json!({ "OnStartupSec": 5, "OnUnitActiveSec": 300 })
-    );
-    assert_eq!(
-        declared["timers"]["provable-due-store"]["timer"],
-        serde_json::json!({ "OnStartupSec": 5, "OnUnitActiveSec": 3600 })
+        declared["timers"]["provable-gate-tool"]["timer"],
+        serde_json::json!({ "OnStartupSec": 5, "OnUnitActiveSec": 60 })
     );
     for name in [
         "provable-look",
-        "provable-take-tool",
-        "provable-due-store",
+        "provable-gate-tool",
         "provable-deploy-app",
         "provable-deploy-stack",
     ] {
@@ -11594,7 +11592,7 @@ fn real_nix_the_home_manager_module_declares_an_agent_for_each_deployment() {
         verify = "/bin/verify-app"; verifyInterval = 7200;
       }};
       provable.deploy.tool = {{ url = "/other"; target = "release"; command = "/bin/install-tool"; interval = 600; }};
-      provable.take.far = {{ flake = "/far"; }};
+      provable.gate.far = {{ path = "/far"; inputs.provable = {{ }}; }};
     }} ];
   }}).config;
 in {{
@@ -11638,10 +11636,10 @@ in {{
         ],
     );
     let declared: serde_json::Value = serde_json::from_str(&json).unwrap();
-    // One agent that looks, for the machine, and one for its take: each at login and on
+    // One agent that looks, for the machine, and one for the repository it gates: each at login and on
     // its own interval (the deployment's for the look), with a log of its own. Neither
     // watches a folder.
-    for (name, interval) in [("provable-look", 600), ("provable-take-far", 300)] {
+    for (name, interval) in [("provable-look", 600), ("provable-gate-far", 60)] {
         let agent = &declared["agents"][name];
         assert_eq!(
             agent["ProgramArguments"],
@@ -11660,7 +11658,7 @@ in {{
         declared["programs"],
         serde_json::json!([
             "provable-look",
-            "provable-take-far",
+            "provable-gate-far",
             "provable-taken",
             "provable-deploy-app",
             "provable-deploy-tool"
@@ -11872,15 +11870,17 @@ fn real_nix_the_home_manager_module_evaluates_in_home_manager() {
           healthDelay = 3; healthWithin = 20;
         }};
       }};
-      # And builds for one whose gate asks, when it does.
-      provable.build.tool = {{ url = "/srv/git/tool"; signedBy = [ "ssh-ed25519 AAAA someone" ]; }};
-      # And keeps two repositories at the newest admitted commit of an input, and a third
-      # at another's.
-      provable.take.one = {{ flake = "/Users/me/one"; input = "dep"; }};
-      provable.take.two = {{ flake = "/Users/me/two"; input = "dep"; }};
-      provable.take.three = {{ flake = "/Users/me/three"; input = "other"; }};
-      # And runs a repository's checks that run of themselves, when they are due.
-      provable.due.store = {{ flake = "/Users/me/store"; interval = 20; branch = "main"; }};
+      # And proves for one whose gate asks, when it does.
+      provable.prove.tool = {{
+        url = "/srv/git/tool"; signedBy = [ "ssh-ed25519 AAAA someone" ];
+        # And runs its checks that run of themselves for this machine, in a checkout here.
+        path = "/Users/me/tool";
+      }};
+      # And gates three repositories: two take one input, a third takes another and that
+      # one too, and the first is looked at more often.
+      provable.gate.one = {{ path = "/Users/me/one"; inputs.dep = {{ }}; interval = 20; }};
+      provable.gate.two = {{ path = "/Users/me/two"; inputs.dep = {{ }}; }};
+      provable.gate.three = {{ path = "/Users/me/three"; inputs.other = {{ }}; }};
       # And is told to look, on an address of its own.
       provable.hint.listen = "127.0.0.1:7411";
       # And deploys what a channel names, with no input that names the channel.
@@ -11906,15 +11906,13 @@ in {{
     (builtins.attrNames home.config.launchd.agents);
   look = builtins.readFile "${{pkgs.lib.findFirst (package: package.name == "provable-look") null
     home.config.home.packages}}/bin/provable-look";
-  take = builtins.readFile "${{pkgs.lib.findFirst (package: package.name == "provable-take-one") null
-    home.config.home.packages}}/bin/provable-take-one";
-  build = builtins.readFile "${{pkgs.lib.findFirst (package: package.name == "provable-build-tool") null
-    home.config.home.packages}}/bin/provable-build-tool";
-  dueAgent = home.config.launchd.agents.provable-due-store.config;
+  gate = builtins.readFile "${{pkgs.lib.findFirst (package: package.name == "provable-gate-one") null
+    home.config.home.packages}}/bin/provable-gate-one";
+  prove = builtins.readFile "${{pkgs.lib.findFirst (package: package.name == "provable-prove-tool") null
+    home.config.home.packages}}/bin/provable-prove-tool";
+  gateAgent = home.config.launchd.agents.provable-gate-one.config;
   taken = builtins.readFile "${{pkgs.lib.findFirst (package: package.name == "provable-taken") null
     home.config.home.packages}}/bin/provable-taken";
-  due = builtins.readFile "${{pkgs.lib.findFirst (package: package.name == "provable-due-store") null
-    home.config.home.packages}}/bin/provable-due-store";
   interval = agent.config.StartInterval;
   deployWait = deployAgent.waitForNixStore;
   deployArguments = deployAgent.config.ProgramArguments;
@@ -11954,12 +11952,11 @@ in {{
         home["programs"],
         serde_json::json!([
             "provable-look",
-            "provable-build-tool",
-            "provable-take-one",
-            "provable-take-three",
-            "provable-take-two",
+            "provable-prove-tool",
+            "provable-gate-one",
+            "provable-gate-three",
+            "provable-gate-two",
             "provable-taken",
-            "provable-due-store",
             "provable-deploy-stack",
             "provable-deploy-home"
         ])
@@ -11987,56 +11984,66 @@ in {{
             && asks.contains("--service home"),
         "{asks}"
     );
-    // The checks that run of themselves are run in their checkout by `provable prove --due`, by a
-    // job of its own at its own interval.
-    let due = home["due"].as_str().unwrap();
+    // A repository gated here is one job at its own interval, whose turn is one command,
+    // whole on one line: the checkout, the branch, and each input it takes.
+    let gate = home["gate"].as_str().unwrap();
     assert!(
-        due.contains("provable prove --due --brief --flake /Users/me/store || status=$?"),
-        "{due}"
+        gate.contains(
+            "provable gate --flake /Users/me/one --remote origin --branch main --target main --wait 900 \
+             --input dep --channel main || status=$?"
+        ),
+        "{gate}"
     );
-    // And, told a branch, admits there each target that judges it, at what it names now.
-    assert!(
-        due.contains("admit --due --brief --flake /Users/me/store") && due.contains("--remote origin --branch main"),
-        "{due}"
-    );
-    assert_eq!(home["dueAgent"]["StartInterval"], 20);
+    assert_eq!(home["gateAgent"]["StartInterval"], 20);
     assert_eq!(
-        home["dueAgent"]["ProgramArguments"],
-        serde_json::json!(["/Users/me/.nix-profile/bin/provable-due-store"])
+        home["gateAgent"]["ProgramArguments"],
+        serde_json::json!(["/Users/me/.nix-profile/bin/provable-gate-one"])
     );
-    // Each asks for its turn among the machine's jobs before its work, holding its
-    // checkout. A build does too, once it has seen that something is asked for, and says
-    // that another machine waits for it, so it goes first.
-    let (take, build) = (home["take"].as_str().unwrap(), home["build"].as_str().unwrap());
+    // It asks for its turn among the machine's jobs before its work, holding its checkout.
+    // Proving for a gate elsewhere does too, once it has seen that something is asked for,
+    // and says that another machine waits for it, so it goes first.
+    let prove = home["prove"].as_str().unwrap();
     assert!(
-        due.contains("machine turn due-store --holds /Users/me/store")
-            && due.contains("--capacity 2 --interval 20 -- \"$0\" --in-turn"),
+        gate.contains(
+            "machine turn gate-one --holds /Users/me/one --capacity 2 --interval 20 -- \"$0\" --in-turn || status=$?"
+        ) && !gate.contains("--asked"),
+        "{gate}"
+    );
+    assert!(
+        prove.contains("machine turn prove-tool --asked")
+            && prove.find("ls-remote") < prove.find("machine turn prove-tool --asked")
+            && prove.find("machine turn prove-tool --asked") < prove.find("prove --builds"),
+        "{prove}"
+    );
+    // With a checkout, it first runs the repository's checks that run of themselves here
+    // when they are due, in a turn nobody waits for, as one whole command; it admits
+    // nothing, since the repository is gated elsewhere.
+    let due = prove
+        .lines()
+        .find(|line| line.contains("machine turn prove-tool-due"))
+        .unwrap_or_else(|| panic!("{prove}"));
+    assert!(
+        due.contains("machine turn prove-tool-due --holds /Users/me/tool --capacity 2 --interval 30 -- ")
+            && due.ends_with("/bin/provable prove --due --brief --flake /Users/me/tool || status=$?")
+            && !due.contains("--asked"),
         "{due}"
     );
     assert!(
-        take.contains("machine turn take-one --holds /Users/me/one") && !take.contains("--asked"),
-        "{take}"
+        prove.find("machine turn prove-tool-due") < prove.find("ls-remote") && !prove.contains("admit --due"),
+        "{prove}"
     );
-    assert!(
-        build.contains("machine turn build-tool --asked")
-            && build.find("ls-remote") < build.find("machine turn build-tool")
-            && build.find("machine turn build-tool") < build.find("prove --builds"),
-        "{build}"
-    );
-    // The look builds what is asked and asks the channels, at their interval, and runs no
-    // take and nothing that is due: what a gate elsewhere waits for does not wait behind a
-    // repository's checks.
+    // The look proves what is asked and asks the channels, at their interval, and runs no
+    // turn of a gate: what a gate elsewhere waits for does not wait behind a repository's
+    // checks.
     let look = home["look"].as_str().unwrap();
     assert!(
-        look.contains("provable-build-tool || true")
-            && !look.contains("provable-take-")
-            && !look.contains("provable-due-"),
+        look.contains("provable-prove-tool || true") && !look.contains("provable-gate-"),
         "{look}"
     );
     assert_eq!(home["interval"], 30);
-    assert!(home["dueAgent"]["Sockets"].is_null(), "{home}");
-    // Where the repositories it keeps at an input are with it is asked of the checkouts
-    // `take` names, by input; with two inputs taken, one has to be named.
+    assert!(home["gateAgent"]["Sockets"].is_null(), "{home}");
+    // Where the repositories it gates are with an input is asked of the checkouts of those
+    // that take it, by input; with two inputs taken, one has to be named.
     let taken = home["taken"].as_str().unwrap();
     assert!(
         taken.contains("taken dep /Users/me/one /Users/me/two ;;")
@@ -12057,11 +12064,10 @@ in {{
     assert_eq!(
         home["agents"],
         serde_json::json!([
-            "provable-due-store",
-            "provable-look",
-            "provable-take-one",
-            "provable-take-three",
-            "provable-take-two"
+            "provable-gate-one",
+            "provable-gate-three",
+            "provable-gate-two",
+            "provable-look"
         ])
     );
 
