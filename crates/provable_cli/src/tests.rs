@@ -4382,12 +4382,36 @@ fn real_nix_a_cargo_test_binary_is_of_its_source_alone() {
     // A project at `dir`: the crate, and the data its tests read apart from it, so that a
     // change to the crate alone keys its tests by the binary only. Part of the crate is
     // written by its build script into the target folder, in the slot, and rustc is given
-    // that file by its whole path: its panic's location is in the binary.
+    // that file by its whole path: its panic's location is in the binary. Its configuration
+    // gives rustc flags for its target, which Cargo takes in place of `build.rustflags`.
+    // And a second crate takes its folder in as text when it compiles, which no remap
+    // reaches: its binary is of its checkout, and said to be.
     let project = |dir: &Path| {
         let krate = dir.join("crate");
         fs::create_dir_all(krate.join("src")).unwrap();
-        let manifest = "[package]\nname = \"sample\"\nversion = \"0.1.0\"\nedition = \"2021\"\n";
+        fs::create_dir_all(krate.join(".cargo")).unwrap();
+        fs::write(
+            krate.join(".cargo/config.toml"),
+            "[target.'cfg(all())']\nrustflags = [\"-C\", \"overflow-checks=on\"]\n",
+        )
+        .unwrap();
+        fs::create_dir_all(krate.join("anchored/src")).unwrap();
+        fs::write(
+            krate.join("anchored/Cargo.toml"),
+            "[package]\nname = \"anchored\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+        )
+        .unwrap();
+        fs::write(
+            krate.join("anchored/src/lib.rs"),
+            "#[test]\nfn it_knows_where_it_was_built() {\n    \
+             assert!(env!(\"CARGO_MANIFEST_DIR\").ends_with(\"anchored\"));\n}\n",
+        )
+        .unwrap();
+        let manifest = "[package]\nname = \"sample\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n\
+                        [workspace]\nmembers = [\"anchored\"]\n";
         fs::write(krate.join("Cargo.toml"), manifest).unwrap();
+        fs::create_dir_all(dir.join("data/anchored")).unwrap();
+        fs::copy(krate.join("anchored/Cargo.toml"), dir.join("data/anchored/Cargo.toml")).unwrap();
         fs::write(
             krate.join("build.rs"),
             "fn main() {\n    let out = std::env::var(\"OUT_DIR\").unwrap();\n    std::fs::write(\n        \
@@ -4398,11 +4422,11 @@ fn real_nix_a_cargo_test_binary_is_of_its_source_alone() {
         .unwrap();
         fs::write(
             krate.join("Cargo.lock"),
-            "version = 4\n\n[[package]]\nname = \"sample\"\nversion = \"0.1.0\"\n",
+            "version = 4\n\n[[package]]\nname = \"anchored\"\nversion = \"0.1.0\"\n\n\
+             [[package]]\nname = \"sample\"\nversion = \"0.1.0\"\n",
         )
         .unwrap();
         fs::write(krate.join("src/lib.rs"), lib_rs("The answer.")).unwrap();
-        fs::create_dir(dir.join("data")).unwrap();
         fs::write(dir.join("data/Cargo.toml"), manifest).unwrap();
         fs::write(
             dir.join("flake.nix"),
@@ -4491,6 +4515,24 @@ fn real_nix_a_cargo_test_binary_is_of_its_source_alone() {
         .count();
     assert_eq!(slots, 2);
     assert_eq!(step(&elsewhere, "tests.sample").key, tests.key, "{elsewhere:#?}");
+
+    // The crate that took its folder in as text: other keys in the other checkout, and its
+    // binary, and no other, said by `compile` to name its slot.
+    assert_ne!(
+        step(&elsewhere, "tests.anchored").key,
+        step(&first, "tests.anchored").key
+    );
+    let named: Vec<serde_json::Value> = fs::read_to_string(first.run_dir.join("events/compile.jsonl"))
+        .unwrap()
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .map(|sent| sent["event"].clone())
+        .filter(|event| event["kind"] == "names_slot")
+        .collect();
+    assert_eq!(named.len(), 1, "{named:?}");
+    assert_eq!(named[0]["binary"], "anchored", "{named:?}");
+    let log = fs::read_to_string(first.run_dir.join("logs/compile.log")).unwrap();
+    assert!(log.contains("test binary anchored names"), "{log}");
 }
 
 /// Real Nix, provable used by another project: a tiny Rust crate's flake takes provable's

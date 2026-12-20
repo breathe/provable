@@ -249,6 +249,14 @@ rec {
         source = "/provable/source";
         target = "/provable/target";
       };
+      # Cargo's rustc wrapper for the building checks: runs rustc (or the wrapper the shell
+      # named, first in `provable-rustc` in the target folder) with what Cargo gave it,
+      # then the remaps that file holds. It is in the store, so its path is no slot's.
+      remapped = pkgs.writeShellScript "provable-rustc" ''
+        set -euo pipefail
+        mapfile -t given < "$CARGO_TARGET_DIR/provable-rustc"
+        exec ''${given[0]:+"''${given[0]}"} "$@" "''${given[@]:1}"
+      '';
       # Before a command that builds in the kept target folder. A build script may copy a
       # file out of a vendored crate, which is read-only, into its output folder, where
       # the copy stays read-only; when the vendored crates' path changes (any change of
@@ -288,31 +296,19 @@ rec {
           done
           # Nor of where it was built: the slot's folders, which differ for each checkout and
           # shell, are written in the binary as fixed paths (rustc's last matching remap
-          # wins, so the target folder, which may be inside the workspace, comes last). The
-          # flags join the shell's own: added to RUSTFLAGS where the shell sets it, which
-          # Cargo then reads in place of any configuration's; else to `build.rustflags`.
-          remaps=()
-          for from in "$PWD" "$(${pkgs.coreutils}/bin/pwd -P)"; do
-            remaps+=("--remap-path-prefix=$from=${placed.source}")
-          done
-          for from in "$CARGO_TARGET_DIR" "$(${pkgs.coreutils}/bin/realpath "$CARGO_TARGET_DIR")"; do
-            remaps+=("--remap-path-prefix=$from=${placed.target}")
-          done
-          if [ -n "''${CARGO_ENCODED_RUSTFLAGS:-}''${RUSTFLAGS:-}" ]; then
-            if [ -z "''${CARGO_ENCODED_RUSTFLAGS:-}" ]; then
-              read -ra given <<< "$RUSTFLAGS"
-              CARGO_ENCODED_RUSTFLAGS=$(IFS=$'\x1f'; echo "''${given[*]}")
-            fi
-            CARGO_ENCODED_RUSTFLAGS+=$(printf '\x1f%s' "''${remaps[@]}")
-            export CARGO_ENCODED_RUSTFLAGS
-            unset RUSTFLAGS
-          else
-            {
-              printf '[build]\nrustflags = ['
-              printf "'%s', " "''${remaps[@]}"
-              printf ']\n'
-            } >> "$CARGO_TARGET_DIR/provable-cargo-sources.toml"
-          fi
+          # wins, so the target folder, which may be inside the workspace, comes last).
+          # Given to rustc itself, through `remapped`, after whatever flags Cargo gives it
+          # from wherever they come; a wrapper the shell names runs it in turn.
+          {
+            printf '%s\n' "''${RUSTC_WRAPPER:-}"
+            for from in "$PWD" "$(${pkgs.coreutils}/bin/pwd -P)"; do
+              printf '%s\n' "--remap-path-prefix=$from=${placed.source}"
+            done
+            for from in "$CARGO_TARGET_DIR" "$(${pkgs.coreutils}/bin/realpath "$CARGO_TARGET_DIR")"; do
+              printf '%s\n' "--remap-path-prefix=$from=${placed.target}"
+            done
+          } > "$CARGO_TARGET_DIR/provable-rustc"
+          export RUSTC_WRAPPER=${remapped}
         fi
         # Debug information names the object files it came from, in the slot, so a check's
         # binaries have none; a panic still says where it was, at the remapped path.
@@ -380,6 +376,20 @@ rec {
               text=''${text//"$from"/"${placed.source}"}
             done
             printf '%s\n' "$text" > "$said"
+          done
+          # And seen to be: a binary that still names a folder of the slot (a path taken in
+          # as text when it compiled, `env!("CARGO_MANIFEST_DIR")`) is of this checkout, and
+          # no other checkout's build of the same source has its key. Said, not refused.
+          for from in "$target" "$(${core}/realpath "$target")" "$PWD" "$(${core}/pwd -P)"; do
+            if ${pkgs.gnugrep}/bin/grep -aFq -- "$from" "$item/target/''${binary#"$target"/}"; then
+              echo "provable: test binary $name names $from, a folder of this checkout's slot:" \
+                "its tests are of this checkout, and another's build of the same source has" \
+                "other keys (read CARGO_MANIFEST_DIR at run time, not with env!)" >&2
+              ${lib.optionalString relayed ''
+                ${eventTools pkgs}/bin/provable-event names_slot "binary=$name" "path=$from" || true
+              ''}
+              break
+            fi
           done
         done
       '';

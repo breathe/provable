@@ -2289,12 +2289,24 @@ binary, and every test in it ran again for nothing:
   path was in the binary (133 strings naming the target folder in `provable-cli`'s) and in
   what `compile` says of it (`binaries.json`, `cargo.json`), all of which key a test. The
   checks give rustc `--remap-path-prefix` for the working tree and the target folder, to
-  `/provable/source` and `/provable/target`, joined to the shell's own flags (added to
-  `RUSTFLAGS` where the shell sets it, else to `build.rustflags`); build without debug
-  information, which on macOS names each object file in the slot; and `compile` writes the
-  two descriptions at the same fixed paths, nextest being told where each really is when
-  it runs. Two slots of one source then make the same binary, byte for byte, and its tests
-  have the same keys: what a store of passes shared by checkouts needs.
+  `/provable/source` and `/provable/target`, through a rustc wrapper of theirs
+  (`RUSTC_WRAPPER`) that adds them after whatever flags Cargo gives, from `RUSTFLAGS` or
+  any configuration (a flag added to `build.rustflags` instead was lost where a
+  configuration set `target.<triple>.rustflags`, which Cargo takes in its place), and runs
+  a wrapper the shell names in turn; build without debug information, which on macOS names
+  each object file in the slot; and `compile` writes the two descriptions at the same
+  fixed paths, nextest being told where each really is when it runs. Two slots of one
+  source then make the same binary, byte for byte, and its tests have the same keys: what
+  a store of passes shared by checkouts needs.
+- *A path taken in as text.* A crate may take a folder of the slot in as text when it
+  compiles (`env!("CARGO_MANIFEST_DIR")`), which no remap reaches, and changing it would
+  make such a test read from a folder that is not there. On Linux, the checks build where
+  bubblewrap shows the slot's folders at the fixed paths themselves, so no path of a slot
+  is in anything they build. On macOS, which cannot show a folder at another path,
+  `compile` looks for the slot's folders in each binary it lays out, and says of one that
+  names them, in its log and as an event (`names_slot`, with the binary and the path),
+  that its tests are of this checkout: another checkout's build of the same source gives
+  them other keys. Reading the folder at run time (`std::env::var`) takes the binary out.
 
 What still changes a binary changes it as it should, at a cost said here:
 - An edit that moves lines of compiled code changes the binary, since a panic says its
