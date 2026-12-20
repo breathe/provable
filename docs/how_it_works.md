@@ -122,6 +122,7 @@ sequenceDiagram
   D->>G: gate says what it still needs (refs/provable/wanted)
   D-->>O: hint, look now
   O->>G: fetches the commit that is wanted, and checks who asked
+  O->>B: a signed note that it took the request: running, or waiting and for what
   Note over O: check and build, for its own system
   O->>B: its passes and builds, signed by its key
   B->>D: gate reads the shared passes and checks each signature
@@ -154,7 +155,10 @@ Setting a machine or a project up uses `provable authority` (keys the hardware h
 
 The commands follow the stages: one verb for each, and `show` for reading. The jobs a
 machine keeps (one that takes, a deployment, a builder, which provable's Nix modules
-generate) run these same commands, with options a person seldom gives. What is left is a
+generate) run these same commands, with options a person seldom gives. A machine runs its
+jobs in one schedule: each holds what it must hold alone, those that share nothing run at
+once within a count of how much heavy work the machine does at a time, and what another
+machine was told is taken goes before what nobody waits for. What is left is a
 machine's upkeep, which is no stage: collecting the store, telling another machine to
 look, restarting a service safely. `provable --help` says the commands in the table, and
 `provable --help all` every command.
@@ -169,6 +173,12 @@ small message.
 | A Git remote | Commits, and the refs under `refs/provable/` (below). | `git push`, `git fetch` |
 | A binary cache | Built outputs, and beside them the passes, the runs of them again, and the answers a machine shares. All signed. | A folder or an object store |
 | A hint | "Look now." No content and no authority: the machine that gets it looks early. | One connection to a host and port |
+
+A machine that does work for another says three things, each a signed record written once:
+that it took the request, whether it is running it or what it waits for, and the answer.
+So whoever asked can tell a request nobody has seen from one that is queued, and never
+waits on a machine that has said nothing.
+
 | SSH | A request to run a command as root on another machine and its signed approval; and that machine's own status, when someone asks where a change stands there. | `ssh HOST provable …` |
 
 Which machine, which cache and which keys are never in the program: each is an argument,

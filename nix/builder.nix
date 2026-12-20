@@ -31,6 +31,9 @@
   provable,
   routes ? null,
   binaryCache ? null,
+  # How many jobs the machine runs at a time, and the seconds until this one is started again.
+  capacity ? 2,
+  interval ? 30,
 }:
 assert lib.assertMsg (
   lib.filter (key: !lib.hasPrefix "mldsa65 " key) signedBy != [ ]
@@ -54,10 +57,6 @@ pkgs.writeShellScriptBin "provable-build-${name}" ''
   state="$HOME/.local/state/provable-build"
   mkdir -p "$state"
   say() { echo "$(date '+%F %T') provable-build-${name}: $*"; }
-  # One build of a repository at a time on this machine: a run started by a hint while the
-  # interval's is building leaves it to that one.
-  exec 8> "$state/${name}.lock"
-  flock --nonblock 8 || exit 0
   # Why a request was not built, for whoever waits on it; gone once one is.
   refuse() {
     say "$1"
@@ -74,6 +73,18 @@ pkgs.writeShellScriptBin "provable-build-${name}" ''
   # Answered already, one way or the other.
   if [[ "$(cat "$state/${name}.built" 2> /dev/null || true)" == "$wanted" ]]; then exit 0; fi
   if [[ "$(cat "$state/${name}.failed" 2> /dev/null || true)" == "$wanted" ]]; then exit 0; fi
+
+  # There is something to build. It is built in the machine's one schedule, before what
+  # nobody waits for: a gate elsewhere waits for this.
+  ${import ./turn.nix { inherit lib; } {
+    inherit provable capacity interval;
+    job = "build-${name}";
+    asked = true;
+  }}
+  # One build of a repository at a time on this machine.
+  exec 8> "$state/${name}.lock"
+  flock --nonblock 8 || exit 0
+
 
   holding="$state/${name}.git"
   [[ -d "$holding" ]] || git init --quiet --bare "$holding"

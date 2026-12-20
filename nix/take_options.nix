@@ -54,7 +54,7 @@ lib.mkOption {
         interval = lib.mkOption {
           type = lib.types.int;
           default = 300;
-          description = "Seconds between looks at the input's channel: the machine's upkeep runs at the smallest interval a take or what is due names.";
+          description = "Seconds between looks at the input's channel: the take is a job of its own, started this often.";
         };
       };
     }

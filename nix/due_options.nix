@@ -34,7 +34,7 @@ lib.mkOption {
         interval = lib.mkOption {
           type = lib.types.int;
           default = 3600;
-          description = "Seconds between looks at what is due: the machine's upkeep runs at the smallest interval a take or what is due names. A check is run no sooner than its `every` and up to this much later.";
+          description = "Seconds between looks at what is due: it is a job of its own, started this often. A check is run no sooner than its `every` and up to this much later.";
         };
       };
     }

@@ -9198,13 +9198,15 @@ fn real_nix_a_builder_builds_what_a_signed_request_asks_for() {
     };
 
     // What stands for provable: it says what it was asked to do and from which commit, and
-    // ends as it is told to, for all it is asked or for one command.
+    // ends as it is told to, for all it is asked or for one command. Asked for a job's
+    // turn, it gives it: the command after `--` is run.
     fs::create_dir(stub.path().join("bin")).unwrap();
     let calls = stub.path().join("calls");
     fs::write(
         stub.path().join("bin/provable"),
         format!(
-            "#!/bin/sh\nword=\nif [ \"$1\" = job ]; then word=\"job \"; shift; fi\ncommand=$1\nif [ \"$2\" = --only-judge ]; then word=\"$word$1 \"; shift; fi\nif [ \"$2\" = --builds ]; then word=\"$word$1 \"; command=$2; shift; fi\necho \"$word$1 $2 $(git -C \"$3\" rev-parse HEAD) $4 routes=$PROVABLE_AUTHORITIES cache=$PROVABLE_BINARY_CACHE\" >> {calls}\nshift 5\necho \"  $*\" >> {calls}\nexit \"$(cat {status}.$command 2>/dev/null || cat {status} 2>/dev/null || echo 0)\"\n",
+            "#!/bin/sh\nif [ \"$1 $2 $3 $4\" = \"machine turn build-app --asked\" ]; then while [ \"$1\" != -- ]; do shift; done; shift; exec \"$@\"; fi\nword=\nif [ \"$1\" = job ]; then word=\"job \"; shift; fi\ncommand=$1\n
+if [ \"$2\" = --only-judge ]; then word=\"$word$1 \"; shift; fi\nif [ \"$2\" = --builds ]; then word=\"$word$1 \"; command=$2; shift; fi\necho \"$word$1 $2 $(git -C \"$3\" rev-parse HEAD) $4 routes=$PROVABLE_AUTHORITIES cache=$PROVABLE_BINARY_CACHE\" >> {calls}\nshift 5\necho \"  $*\" >> {calls}\nexit \"$(cat {status}.$command 2>/dev/null || cat {status} 2>/dev/null || echo 0)\"\n",
             calls = calls.display(),
             status = stub.path().join("status").display()
         ),
@@ -11125,7 +11127,8 @@ in {{
     condition = socket.unitConfig.ConditionUser;
   }}) (named config.systemd.user.sockets);
   all = (package "provable-look").text;
-  upkeep = (package "provable-upkeep").text;
+  take = (package "provable-take-tool").text;
+  due = (package "provable-due-store").text;
   sudo = builtins.filter (rule: rule.users == [ "me" ]) config.security.sudo.extraRules;
   inherit programs;
   want = (package "provable-deploy-want").text;
@@ -11188,7 +11191,6 @@ in {{
             "provable-switch",
             "provable-deploy-want",
             "provable-look",
-            "provable-upkeep",
             "provable-take-tool",
             "provable-due-store",
             "provable-deploy-stack",
@@ -11203,29 +11205,31 @@ in {{
         !all.contains("provable-take-") && !all.contains("provable-due-") && !all.contains("provable-deploy-stack"),
         "{all}"
     );
-    // The upkeep takes, then runs what is due, last; it asks no channel and takes no hint.
-    let upkeep = declared["upkeep"].as_str().unwrap();
-    let (take, due) = (
-        upkeep.find(&format!("{bin}/provable-take-tool || true")),
-        upkeep.find(&format!("{bin}/provable-due-store || true")),
-    );
-    assert!(take.is_some() && take < due, "{upkeep}");
+    // A take and a run of what is due are each a job of its own, which asks for its turn
+    // among the machine's jobs before its work and holds its repository's checkout: at most
+    // the machine's capacity run at a time, and it asks again at its own interval.
+    let (take, due) = (declared["take"].as_str().unwrap(), declared["due"].as_str().unwrap());
     assert!(
-        !upkeep.contains("want || true") && !upkeep.contains("hint drain"),
-        "{upkeep}"
+        take.contains("machine turn take-tool")
+            && take.contains("--holds /home/me/tool")
+            && take.contains("--capacity 2 --interval 300 -- \"$0\" --in-turn")
+            && !take.contains("--asked"),
+        "{take}"
     );
+    assert!(take.find("machine turn") < take.find("provable take --brief"), "{take}");
     assert!(
-        upkeep
-            .trim_end()
-            .ends_with(&format!("{bin}/provable-due-store || true")),
-        "{upkeep}"
+        due.contains("machine turn due-store")
+            && due.contains("--holds /home/me/store")
+            && due.contains("--capacity 2 --interval 3600 -- \"$0\" --in-turn"),
+        "{due}"
     );
 
     // Each unit is the one user's, and starts its program through the current system.
     let services = &declared["services"];
     for (name, start) in [
         ("provable-look", format!("{bin}/provable-look")),
-        ("provable-upkeep", format!("{bin}/provable-upkeep")),
+        ("provable-take-tool", format!("{bin}/provable-take-tool")),
+        ("provable-due-store", format!("{bin}/provable-due-store")),
         ("provable-deploy-app", format!("{bin}/provable-deploy-app run --agent")),
         (
             "provable-deploy-stack",
@@ -11236,10 +11240,10 @@ in {{
         assert_eq!(services[name]["start"], start, "{name}");
         assert_eq!(services[name]["condition"], "me", "{name}");
     }
-    assert_eq!(services.as_object().unwrap().len(), 5, "{services:#}");
-    // Each of the two runs once the user's manager has started and on the smallest interval
-    // its own parts name, by a timer, and watches no folder: neither, and no deployment, is
-    // part of the user's default target, which a switch waits for.
+    assert_eq!(services.as_object().unwrap().len(), 6, "{services:#}");
+    // Each job runs once the user's manager has started and on its own interval, by a
+    // timer, and watches no folder: none of them, and no deployment, is part of the user's
+    // default target, which a switch waits for.
     assert!(
         declared["paths"].get("provable-look").is_none(),
         "{:#}",
@@ -11250,12 +11254,17 @@ in {{
         serde_json::json!({ "OnStartupSec": 5, "OnUnitActiveSec": 30 })
     );
     assert_eq!(
-        declared["timers"]["provable-upkeep"]["timer"],
+        declared["timers"]["provable-take-tool"]["timer"],
         serde_json::json!({ "OnStartupSec": 5, "OnUnitActiveSec": 300 })
+    );
+    assert_eq!(
+        declared["timers"]["provable-due-store"]["timer"],
+        serde_json::json!({ "OnStartupSec": 5, "OnUnitActiveSec": 3600 })
     );
     for name in [
         "provable-look",
-        "provable-upkeep",
+        "provable-take-tool",
+        "provable-due-store",
         "provable-deploy-app",
         "provable-deploy-stack",
     ] {
@@ -11546,8 +11555,8 @@ in {{
     assert_eq!((none["declared"].is_null(), none["service"].is_null()), (true, true));
 }
 
-/// Real Nix: the home-manager module gives the machine a launchd agent that looks and one
-/// for its upkeep, and each deployment a program in the profile and an agent that runs it
+/// Real Nix: the home-manager module gives the machine a launchd agent that looks, one for
+/// each take, and each deployment a program in the profile and an agent that runs it
 /// through the profile.
 /// Home-manager's own options are stood in for.
 #[test]
@@ -11630,10 +11639,10 @@ in {{
         ],
     );
     let declared: serde_json::Value = serde_json::from_str(&json).unwrap();
-    // One agent that looks, for the machine, and one for its upkeep: each at login and on
-    // the smallest interval its own parts name (the deployment's for the look, the take's
-    // for the upkeep), with a log of its own. Neither watches a folder.
-    for (name, interval) in [("provable-look", 600), ("provable-upkeep", 300)] {
+    // One agent that looks, for the machine, and one for its take: each at login and on
+    // its own interval (the deployment's for the look), with a log of its own. Neither
+    // watches a folder.
+    for (name, interval) in [("provable-look", 600), ("provable-take-far", 300)] {
         let agent = &declared["agents"][name];
         assert_eq!(
             agent["ProgramArguments"],
@@ -11652,7 +11661,6 @@ in {{
         declared["programs"],
         serde_json::json!([
             "provable-look",
-            "provable-upkeep",
             "provable-take-far",
             "provable-taken",
             "provable-deploy-app",
@@ -11660,9 +11668,9 @@ in {{
         ])
     );
     // Each deployment gets an agent of its own: at login, and while pending, every
-    // `retryInterval` seconds. A take gets none.
-    assert!(declared["agents"].get("provable-take-far").is_none());
+    // `retryInterval` seconds.
     assert!(declared["agents"].get("provable-deploy-tool").is_some());
+
     let deploy = &declared["agents"]["provable-deploy-app"];
     assert_eq!(
         deploy["ProgramArguments"],
@@ -11899,9 +11907,11 @@ in {{
     (builtins.attrNames home.config.launchd.agents);
   look = builtins.readFile "${{pkgs.lib.findFirst (package: package.name == "provable-look") null
     home.config.home.packages}}/bin/provable-look";
-  upkeep = builtins.readFile "${{pkgs.lib.findFirst (package: package.name == "provable-upkeep") null
-    home.config.home.packages}}/bin/provable-upkeep";
-  upkeepAgent = home.config.launchd.agents.provable-upkeep.config;
+  take = builtins.readFile "${{pkgs.lib.findFirst (package: package.name == "provable-take-one") null
+    home.config.home.packages}}/bin/provable-take-one";
+  build = builtins.readFile "${{pkgs.lib.findFirst (package: package.name == "provable-build-tool") null
+    home.config.home.packages}}/bin/provable-build-tool";
+  dueAgent = home.config.launchd.agents.provable-due-store.config;
   taken = builtins.readFile "${{pkgs.lib.findFirst (package: package.name == "provable-taken") null
     home.config.home.packages}}/bin/provable-taken";
   due = builtins.readFile "${{pkgs.lib.findFirst (package: package.name == "provable-due-store") null
@@ -11945,7 +11955,6 @@ in {{
         home["programs"],
         serde_json::json!([
             "provable-look",
-            "provable-upkeep",
             "provable-build-tool",
             "provable-take-one",
             "provable-take-three",
@@ -11979,8 +11988,8 @@ in {{
             && asks.contains("--service home"),
         "{asks}"
     );
-    // The checks that run of themselves are run in their checkout by `provable prove --due`, by the
-    // machine's upkeep, after its takes, at the smallest interval any of them names.
+    // The checks that run of themselves are run in their checkout by `provable prove --due`, by a
+    // job of its own at its own interval.
     let due = home["due"].as_str().unwrap();
     assert!(due.contains("due --brief --flake /Users/me/store"), "{due}");
     // And, told a branch, admits there each target that judges it, at what it names now.
@@ -11988,20 +11997,33 @@ in {{
         due.contains("admit --due --brief --flake /Users/me/store") && due.contains("--remote origin --branch main"),
         "{due}"
     );
-    let upkeep = home["upkeep"].as_str().unwrap();
-    assert!(
-        upkeep.find("provable-take-one || true") < upkeep.find("provable-due-store || true")
-            && upkeep.trim_end().ends_with("provable-due-store || true"),
-        "{upkeep}"
-    );
-    assert_eq!(home["upkeepAgent"]["StartInterval"], 20);
+    assert_eq!(home["dueAgent"]["StartInterval"], 20);
     assert_eq!(
-        home["upkeepAgent"]["ProgramArguments"],
-        serde_json::json!(["/Users/me/.nix-profile/bin/provable-upkeep"])
+        home["dueAgent"]["ProgramArguments"],
+        serde_json::json!(["/Users/me/.nix-profile/bin/provable-due-store"])
+    );
+    // Each asks for its turn among the machine's jobs before its work, holding its
+    // checkout. A build does too, once it has seen that something is asked for, and says
+    // that another machine waits for it, so it goes first.
+    let (take, build) = (home["take"].as_str().unwrap(), home["build"].as_str().unwrap());
+    assert!(
+        due.contains("machine turn due-store --holds /Users/me/store")
+            && due.contains("--capacity 2 --interval 20 -- \"$0\" --in-turn"),
+        "{due}"
+    );
+    assert!(
+        take.contains("machine turn take-one --holds /Users/me/one") && !take.contains("--asked"),
+        "{take}"
+    );
+    assert!(
+        build.contains("machine turn build-tool --asked")
+            && build.find("ls-remote") < build.find("machine turn build-tool")
+            && build.find("machine turn build-tool") < build.find("prove --builds"),
+        "{build}"
     );
     // The look builds what is asked and asks the channels, at their interval, and runs no
     // take and nothing that is due: what a gate elsewhere waits for does not wait behind a
-    // repository's checks. The upkeep asks no channel, builds nothing and takes no hint.
+    // repository's checks.
     let look = home["look"].as_str().unwrap();
     assert!(
         look.contains("provable-build-tool || true")
@@ -12009,12 +12031,8 @@ in {{
             && !look.contains("provable-due-"),
         "{look}"
     );
-    assert!(
-        !upkeep.contains("provable-build-") && !upkeep.contains("want || true") && !upkeep.contains("hint drain"),
-        "{upkeep}"
-    );
     assert_eq!(home["interval"], 30);
-    assert!(home["upkeepAgent"]["Sockets"].is_null(), "{home}");
+    assert!(home["dueAgent"]["Sockets"].is_null(), "{home}");
     // Where the repositories it keeps at an input are with it is asked of the checkouts
     // `take` names, by input; with two inputs taken, one has to be named.
     let taken = home["taken"].as_str().unwrap();
@@ -12034,7 +12052,17 @@ in {{
         (&"127.0.0.1".into(), &"7411".into(), &"stream".into())
     );
     assert_eq!(home["hint"]["inetdCompatibility"]["Wait"], true);
-    assert_eq!(home["agents"], serde_json::json!(["provable-look", "provable-upkeep"]));
+    assert_eq!(
+        home["agents"],
+        serde_json::json!([
+            "provable-due-store",
+            "provable-look",
+            "provable-take-one",
+            "provable-take-three",
+            "provable-take-two"
+        ])
+    );
+
     let (drains, asks) = (
         look.find("hint drain").unwrap(),
         look.find("provable-deploy-home want").unwrap(),
@@ -21374,6 +21402,97 @@ fn status_finds_the_repository_of_a_deployment_that_asks_a_channel_by_what_it_ad
         "{:?}",
         seen.reasons
     );
+}
+
+/// A machine's jobs are separate processes that each ask for a turn, and the answers are
+/// one schedule: as many run as the machine's capacity, a job another machine waits for
+/// goes before one nobody waits for however long that has wanted, a place that comes free
+/// is kept for whoever is first, and no job runs beside itself or beside one that holds
+/// what it holds. A job that stopped asking stops being waited for, and one whose process
+/// ended without saying so is not running.
+#[test]
+fn a_machines_jobs_take_turns_and_what_another_machine_waits_for_goes_first() {
+    use crate::schedule::Wait;
+    use crate::turn::{Asked, turn, wanted};
+    let root = tempfile::tempdir().unwrap();
+    let asks = |name: &str, asked: bool, holds: &[&str], now: u64| {
+        turn(&Asked {
+            root: root.path().into(),
+            name: name.into(),
+            asked,
+            holds: holds.iter().map(|held| (*held).to_owned()).collect(),
+            capacity: 2,
+            interval: 30,
+            now,
+        })
+        .unwrap()
+    };
+    let ask = |name: &str, asked: bool, now: u64| asks(name, asked, &[], now);
+    let full = Wait::Capacity { running: 2 };
+
+    // Two takes run, which is all this machine runs at a time: a third waits, and so does
+    // a build another machine asked for. Each says why in its file.
+    let one = ask("take-one", false, 100).unwrap();
+    let two = ask("take-two", false, 100).unwrap();
+    assert_eq!(ask("take-three", false, 101).unwrap_err(), full);
+    assert_eq!(ask("build-app", true, 102).unwrap_err(), full);
+    let said: Vec<(String, bool, bool)> = {
+        let mut all = wanted(root.path(), 102);
+        all.sort_by(|a, b| a.0.name.cmp(&b.0.name));
+        all.into_iter()
+            .map(|(job, runs)| (job.name, runs, job.waits.is_some()))
+            .collect()
+    };
+    assert_eq!(
+        said,
+        [
+            ("build-app".to_owned(), false, true),
+            ("take-one".to_owned(), true, false),
+            ("take-three".to_owned(), false, true),
+            ("take-two".to_owned(), true, false),
+        ]
+    );
+    // A take ends. The place is the build's, though the third take wanted one first and
+    // asks first: it is kept until the build asks again.
+    one.end();
+    assert_eq!(ask("take-three", false, 103).unwrap_err(), full);
+    let build = ask("build-app", true, 104).unwrap();
+    // A job does not run beside itself.
+    assert_eq!(
+        ask("take-two", false, 105).unwrap_err(),
+        Wait::Resource {
+            resource: "take-two".into(),
+            held_by: "take-two".into()
+        }
+    );
+    // The build ends, and the take that waited has its turn.
+    build.end();
+    let three = ask("take-three", false, 106).unwrap();
+    two.end();
+
+    // Two jobs that hold one thing do not run at once, whatever the capacity.
+    assert_eq!(asks("take-four", false, &["/checkout"], 107).map(drop), Ok(()));
+    three.end();
+    let held = asks("due-four", false, &["/checkout"], 108);
+    assert!(
+        matches!(&held, Err(Wait::Resource { resource, held_by }) if resource == "/checkout" && held_by == "take-four"),
+        "{held:?}"
+    );
+    // That take's turn was dropped without its end being said, as when its process is
+    // stopped: it is not running, and it starts again when it next asks. Until then it
+    // still wants its turn and wanted it first, so the other goes after it.
+    assert!(asks("due-four", false, &["/checkout"], 109).is_err());
+    asks("take-four", false, &["/checkout"], 109).unwrap().end();
+    let due = asks("due-four", false, &["/checkout"], 109).unwrap();
+
+    // A build that wanted a turn and never asked again (its job was removed) is waited for
+    // only as long as two of its intervals.
+    let other = ask("take-five", false, 110).unwrap();
+    assert_eq!(ask("build-gone", true, 111).unwrap_err(), full);
+    due.end();
+    assert_eq!(ask("take-six", false, 112).unwrap_err(), full);
+    assert!(ask("take-six", false, 111 + 61).is_ok());
+    other.end();
 }
 
 #[test]

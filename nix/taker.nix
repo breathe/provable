@@ -2,9 +2,9 @@
 # inputs: `provable take`, with what a background service has no login shell to say (this
 # machine's routes file and binary cache, and where Git and Nix are).
 #
-# Run by the machine's upkeep (`look.nix`): a take runs a
-# repository's checks and its gate, which may take minutes. One take of an input at a
-# time in a repository's state folder; `provable take` holds that lock itself.
+# A job of its own, started by the machine's service manager on its interval: a take runs a
+# repository's checks and its gate, which may take minutes, so it asks for its turn among
+# the machine's jobs first (`turn.nix`) and holds the repository's checkout while it runs.
 { pkgs, lib }:
 {
   # Names the program (`provable-take-<name>`).
@@ -20,6 +20,9 @@
   routes ? null,
   binaryCache ? null,
   wait ? 900,
+  # How many jobs the machine runs at a time, and the seconds until this one is started again.
+  capacity ? 2,
+  interval ? 300,
 }:
 pkgs.writeShellScriptBin "provable-take-${name}" ''
   set -euo pipefail
@@ -36,7 +39,13 @@ pkgs.writeShellScriptBin "provable-take-${name}" ''
     binaryCache != null
   ) "export PROVABLE_BINARY_CACHE=${lib.escapeShellArg binaryCache}"}
   say() { echo "$(date '+%F %T') provable-take-${name}: $*"; }
+  ${import ./turn.nix { inherit lib; } {
+    inherit provable capacity interval;
+    job = "take-${name}";
+    holds = [ flake ];
+  }}
   status=0
+
   ${lib.escapeShellArg "${provable}/bin/provable"} take --brief \
     --flake ${lib.escapeShellArg flake} \
     --branch ${lib.escapeShellArg branch} --remote ${lib.escapeShellArg remote} \

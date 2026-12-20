@@ -25,7 +25,7 @@ pub struct Task {
 }
 
 /// Why a step that has not started could not start now.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, serde::Deserialize)]
 #[serde(tag = "for", rename_all = "snake_case")]
 pub enum Wait {
     /// A step it follows has not ended.

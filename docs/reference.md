@@ -16,7 +16,7 @@ lock.
 The commands follow the stages a change goes through: `prove`, `admit`, `take`, `deploy`,
 and `show` to read. What a machine's jobs run are these with options a person seldom gives
 (`prove --due`, `prove --recheck --budget`, `prove --builds`, `admit --only-judge`). What
-is left is a machine's upkeep, under the word `machine`: `gc`, `hint` and `service`.
+is left is a machine's upkeep, under the word `machine`: `gc`, `hint`, `service` and `turn`.
 `provable machine` with a word that is none of them exits 2.
 
 ### `provable prove [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--cache-budget SIZE] [--cache-slot-limit SIZE] [--recheck] [--then-recheck] [--observer PROGRAM] [--jobs N] [--target TARGET | CHECK ...]`
@@ -601,7 +601,7 @@ and nowhere else: by its bare name it is no command. Asked for another view, or 
 `provable --help` prints what a person types (`prove`, `admit`, `take`, `status`, `show`,
 `shell`)
 and how to see the rest. `provable --help all` lists every command with its options: most
-of those are run by the jobs a machine keeps (its look, its upkeep, a deployment) and
+of those are run by the jobs a machine keeps (its look, a take, a deployment) and
 by provable itself, and are seldom typed. `provable --help COMMAND`, `provable COMMAND
 --help` and a command given wrongly print that command's own lines, after what was wrong.
 Each exits 2.
@@ -1344,7 +1344,36 @@ reachable only by machines trusted to make this one look (a private network's ad
 What is then done is what the interval does: a ref is read, and only what a named key
 signed is acted on.
 
-### `provable machine service restart launchd LABEL --plist FILE [--installed FILE] [--domain DOMAIN] [--running] [--settle SECONDS] [--if-running] [--program PATH] [--within SECONDS] [-- COMMAND ...]`, `provable machine service remove launchd LABEL [--installed FILE] [--domain DOMAIN] [--within SECONDS]`, `provable machine service stop launchd LABEL [--domain DOMAIN] [--program PATH] [--within SECONDS] [--holding]`
+### `provable machine turn NAME [--asked] [--holds NAME ...] [--capacity COUNT] [--interval SECONDS] [--turns DIR] -- COMMAND ...`
+
+Runs `COMMAND` when it is the job `NAME`'s turn among the machine's jobs, and says why not
+when it is not. A machine's jobs (a build for a gate elsewhere, each take, each run of
+what is due) are separate programs, each started on its own interval by the machine's
+service manager, and each asks here before its work: the modules' programs do, and nobody
+types it. The answer is the one schedule's (`crate::schedule`), over every job that wants a
+turn, those running and the capacity:
+
+- at most `--capacity` jobs run at a time;
+- a job another machine waits for (`--asked`) goes before one nobody waits for, and among
+  each the one that has wanted a turn longest goes first;
+- a job that wants a turn counts toward the capacity of those after it, so a place that
+  comes free is kept for the first in that order;
+- two jobs that hold the same thing (`--holds`, and a job's own name) never run at once.
+
+Exit status: the command's own when it ran; 75 when it is not the job's turn, with the
+reason on standard error (the job asks again at its next interval, and nothing waits in a
+process); 2 when the folder could not be used or the command could not be started.
+
+| Option | Default | Meaning |
+|---|---|---|
+| `--asked` | off | The job does what another machine was told is taken: it goes before every job that is not. |
+| `--holds NAME` | none | Something the job holds alone while it runs, such as a checkout's folder. Repeatable. |
+| `--capacity COUNT` | `2` | How many jobs the machine runs at a time (the modules' `provable.capacity`). |
+| `--interval SECONDS` | `60` | How long until the job asks again. One that wanted a turn and has not asked for twice that long no longer wants one, and no place is kept for it. |
+| `--turns DIR` | `$XDG_STATE_HOME/provable-turns`, else `~/.local/state/provable-turns` | The machine's folder of turns (Files). |
+
+### `provable machine service restart launchd LABEL --plist FILE [--installed FILE]
+ [--domain DOMAIN] [--running] [--settle SECONDS] [--if-running] [--program PATH] [--within SECONDS] [-- COMMAND ...]`, `provable machine service remove launchd LABEL [--installed FILE] [--domain DOMAIN] [--within SECONDS]`, `provable machine service stop launchd LABEL [--domain DOMAIN] [--program PATH] [--within SECONDS] [--holding]`
 
 Brings a long-lived program to what is declared of it, in stages that are each confirmed,
 so that no project writes the stop, the swap and the start itself. A stage that does not
@@ -1603,6 +1632,7 @@ not starting with `.`:
 | `<cache>/roots/channel-<target>-<repository hash>/` | `admit` | Holds what a target's channel names now for this machine's system (`current-<system>-<offer>`) and named before its last move (`previous-…`), links Nix registers as roots, and `used`. Another system's offers are not in this store and are not held. When the channel moves, the offers it no longer holds are deleted from the store unless another root holds them. Removed, with its offers, when no gate has published to it for 30 days (`output.roots.expired`, with `offers`). |
 | `<cache>/locks/run-<flake hash>` | `prove` | The lock of one checkout, held to its end by a run whose checks make or read outputs, so that no other run deletes outputs it reads; a second such run waits. It names the run that held it last (`<run> <pid>`). |
 | `<state>/provable-service/<name>.json`, where `<state>` is `XDG_STATE_HOME` or `~/.local/state` | read by `prove` | A service as the machine declares it (`provable.service.v1`), written by whatever configures the machine: `name`; `label`, what its lock is named for; `stop` and `start`, each a command that does that and confirms it (for a launch agent, `provable machine service stop launchd … --holding` and `provable machine service restart launchd … --holding`); and optionally `health`, a command whose status 0 says it is healthy, `health_delay`, the seconds after a start before health is first asked, and `health_within`, for how many seconds it is asked again; and `may_stop`, a command asked while the service runs, before every stop for a deployment or a check: status 0 when it may be stopped now, 75 when not now, anything else when that could not be told (empty or absent: it always may). A check that borrows the service is given what this says. |
+| `<state>/provable-turns/<name>.json`, `<name>.lock` and `deciding`, where `<state>` is `XDG_STATE_HOME` or `~/.local/state` | `machine turn` | A job that wants a turn or has one (`provable.turn.v1`: `name`, `asked`, `holds`, `since` when it first wanted this turn, `until` when that lapses if it does not ask again, and `waits`, why it could not start when it last asked). Replaced as it changes and removed when the job ends: the machine's state, not a record. The lock file is held by the job's process while it runs, so a job whose process is gone is not running whatever its file says; `deciding` is held while one job decides. A handful of files of a few hundred bytes. |
 | `<state>/provable-service/<label>.lock` | `service`, `prove`, `deploy run` | The turn of one service: held by a restart, a stop or a removal for as long as it takes, by a deployment that replaces the service, and by a check for as long as it borrows the service. Whoever takes it writes who it is in the file, one JSON object: `pid`, `purpose` (`deployment <name>`, `check <name> in run <run>`, `provable machine service`) and `since`. One that has to wait reads it and says who holds the turn, on standard error and, for a check, as a `wait` event in its step's log. The file keeps the last holder after it lets go: whether the turn is held is the lock's, not the file's. |
 | `<cache>/locks/recheck-<flake hash>` | `recheck` | The lock a recheck of one checkout holds while it runs, naming its process: what a second recheck finds held, and what the next run in the checkout reads to stop the first. A process is signalled only while it holds the lock. |
 | `<state>/recheck.log` | `prove --then-recheck`, `admit --then-recheck` | What the recheck started behind the last such run said; written anew each time. |
@@ -1703,23 +1733,28 @@ of the configuration it is part of, and builds no configuration.
 | `provable.package` | provable's flake's `provable` | The provable command the switch and the agents run. |
 | `provable.flake.path` | | The checkout of the flake holding the home configuration: the repository its own deployments (`provable.deployments`) are recorded as being of. Needed only with one. |
 | `provable.routes` | `null` | The machine's routes file (The routes file): a background service has no login shell to name it in `PROVABLE_AUTHORITIES`, so the programs the module installs are told here. |
+| `provable.capacity` | `2` | How many of the machine's jobs that run a repository's checks (a build for a gate elsewhere, a take, a run of what is due) run at a time (`provable machine turn`). A build goes before the others whatever the count. |
 | `provable.hint.listen` | `null` | Where this machine listens to be told to look (`HOST:PORT`): the machine's service manager owns the socket (launchd's `Sockets` on the looking agent itself, with `inetdCompatibility`; a systemd user socket unit `provable-look.socket`, bound with `FreeBind`, which each run of the unit starts as it ends, since systemd starts no socket while its unit runs; one whose address changed listens at the new one once it is started again, at the next login) and starts the machine's look (`provable-look`) on a connection, at once. No process of provable's waits: the program takes the hints that are waiting as it starts (`provable machine hint drain`), and one that comes while it runs starts it once more. launchd binds when the agent is loaded, so an address that is not there at login gets no hints until the agent is loaded again: give a Mac one that always is (`127.0.0.1`, with whatever the machine uses to make that port reachable). `null`: the interval alone. |
 | `provable.namedAgents` | `false` | Whether provable installs its background agents itself where this home-manager would start them through `/bin/sh`, so that macOS shows each under its own name and not as "sh" (below). With a home-manager that names agents itself it changes nothing. |
 
-The machine has two programs (`nix/look.nix`), each with a launchd agent of its name that
-runs when it loads and every `interval` seconds (the smallest its own parts name), one run
-at a time:
+The machine's jobs are programs in the profile, each with a launchd agent of its name that
+runs when it loads and every `interval` seconds of its own, one run of each at a time, and
+logs to `~/Library/Logs/<its name>.log`:
 
-| Program | Each run, in order | Also runs | Log |
-|---|---|---|---|
-| `provable-look` | asks the channel of each deployment that has one (`provable-deploy-<name> want`), then builds what is asked of the machine (`provable-build-<name>`) | at once when the machine is told to look | `~/Library/Logs/provable-look.log` |
-| `provable-upkeep` | takes (`provable-take-<name>`), then runs what is due (`provable-due-<name>`) | | `~/Library/Logs/provable-upkeep.log` |
+| Program | Each run | Interval |
+|---|---|---|
+| `provable-look` (`nix/look.nix`) | asks the channel of each deployment that has one (`provable-deploy-<name> want`), then builds what is asked of the machine (`provable-build-<name>`); also runs at once when the machine is told to look | the smallest a deployment or a build names |
+| `provable-take-<name>` | takes the input, through the repository's gate | `provable.take.<name>.interval` |
+| `provable-due-<name>` | runs what is due in the repository | `provable.due.<name>.interval` |
 
-They are two so that what someone waits for (a build a gate elsewhere asked for, a channel
-that moved) does not wait behind a take, which runs a repository's checks. A machine that
-declares nothing for one of them has no program or agent for it. A part that fails says so
-in its own records and does not hold the others back, and a run that finds nothing new
-does nothing. For a NixOS machine, see `nixosModules.machine`, below.
+A build, a take and a run of what is due each run a repository's checks, so each asks for
+its turn before its work (`provable machine turn`, `nix/turn.nix`): at most
+`provable.capacity` of them run at a time, a build goes before the others, since a gate on
+another machine waits for it, and a take and a run of what is due in one repository never
+run at once. A build asks once it has seen that something is asked for; the others ask
+each time, and one that finds nothing new ends at once. A job whose turn it is not says
+why in its log and asks again at its next interval. A machine that declares nothing for a
+job has no program or agent for it. For a NixOS machine, see `nixosModules.machine`, below.
 
 macOS names a background item by the file its agent starts. Where home-manager has the
 agent option `waitForNixStore`, the module turns it off, so the agent starts through
@@ -1729,7 +1764,7 @@ older home-manager an agent starts through `/bin/sh` and is shown as "sh", which
 person nothing. `provable.namedAgents = true` has provable install its agents itself there
 (`nix/named_agents.nix`): each is `provable.<name>` in `~/Library/LaunchAgents` and starts
 `~/Library/Application Support/provable/agents/<name>`, a small file named after the agent
-that waits for the Nix store and runs the agent's program, so macOS shows `provable-look`, `provable-upkeep`
+that waits for the Nix store and runs the agent's program, so macOS shows `provable-look`, `provable-take-<name>`, `provable-due-<name>`
 and `provable-deploy-<name>`. An activation step
 (`provableAgents`) unloads and removes those no longer declared, then installs the rest
 and brings to what is declared only those that changed, through `provable machine service` (`…/provable/installed` lists what it installed); no
@@ -1945,14 +1980,15 @@ that a switch does not change the unit it runs under:
 | Unit | Starts | When |
 |---|---|---|
 | `provable-look.service` | `provable-look`, the machine's look (as above) | a few seconds after the user's manager starts and every `interval` seconds (`.timer`); on a hint (`.socket`) |
-| `provable-upkeep.service` | `provable-upkeep`, the machine's upkeep (as above) | a few seconds after the user's manager starts and every `interval` seconds (`.timer`) |
+| `provable-take-<name>.service`, `provable-due-<name>.service` | The take, or the run of what is due (as above) | a few seconds after the user's manager starts and every `interval` seconds of its own (`.timer`) |
 | `provable-deploy-<name>.service` | `provable-deploy-<name> run --agent` | a few seconds after the user's manager starts (`.timer`); while `~/.local/state/provable-deploy/<name>/pending` exists (`.path`); every `verifyInterval` seconds with a `verify` command (the timer) |
 | `provable-deploy-want.service` | `provable-deploy-want`: `provable deploy want` for each of `provable.deployments` | at login; a deployment's command that switches the machine runs it after the switch |
 
 A machine deploys its own system with a deployment that asks its configuration's channel
 (`provable.deploy.<name>`), whose command hands the path it is given to `provable-switch`.
 The output of each is in the user's journal (`journalctl --user --unit provable-look`, or
-`provable-upkeep`).
+the unit of a take or of what is due).
+
 
 
 `provable-switch SYSTEM` (`nix/switch.nix`) is the one command the module lets the user run

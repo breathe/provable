@@ -8,14 +8,16 @@
 #     command = lib.getExe install;   # `install <path>`: exit 0 deployed, 75 not yet, else failed
 #   };
 #
-# Two launchd agents for the machine (`look.nix`), each run every `interval` seconds, the
-# smallest its parts name. `provable-look` answers what someone waits for, and also runs at
-# once when the machine is told to look (`provable.hint.listen`): it asks the channel of each
-# deployment (`provable.deploy`) and builds what a gate elsewhere asked this machine for
-# (`provable.build`). `provable-upkeep` does the machine's own longer work: it takes the
-# newest admitted commit of each input a repository here takes (`provable.take`), which runs
-# that repository's gate, and runs what is due (`provable.due`). Neither waits for the
-# other, and a run that finds nothing new does nothing.
+# The machine's jobs are launchd agents, each started every `interval` seconds of its own.
+# `provable-look` (`look.nix`) also runs at once when the machine is told to look
+# (`provable.hint.listen`): it asks the channel of each deployment (`provable.deploy`) and
+# builds what a gate elsewhere asked this machine for (`provable.build`). Each input a
+# repository here takes is a job (`provable.take`, `provable-take-<name>`), which runs that
+# repository's gate, and so is each repository's run of what is due (`provable.due`,
+# `provable-due-<name>`). They are one schedule: a build, a take and a run of what is due
+# each ask for a turn before their work (`turn.nix`), at most `provable.capacity` run at a
+# time, a build goes before the others, since a gate elsewhere waits for it, and a job that
+# finds nothing new does nothing.
 #
 # A deployment puts a store path into place with a command that does so everywhere it runs
 # (its places). One that asks a channel (`provable.deploy.<name>`) is told its path by the
@@ -80,7 +82,8 @@ let
         signedBy
         binaryCache
         ;
-      inherit (cfg) routes;
+      inherit (cfg) routes capacity;
+      inherit (build) interval;
       provable = cfg.package;
     };
   # Each repository this machine keeps at the newest admitted commit of an input (`taker.nix`).
@@ -98,8 +101,9 @@ let
         signedBy
         binaryCache
         wait
+        interval
         ;
-      inherit (cfg) routes;
+      inherit (cfg) routes capacity;
       provable = cfg.package;
     };
   # Each repository whose checks that run of themselves this machine runs when due (`due.nix`).
@@ -113,8 +117,9 @@ let
         remote
         binaryCache
         wait
+        interval
         ;
-      inherit (cfg) routes;
+      inherit (cfg) routes capacity;
       provable = cfg.package;
     };
   # Where the repositories this machine keeps at an input are with it: `provable show taken`
@@ -153,13 +158,10 @@ let
       host = lib.removeSuffix "]" (lib.removePrefix "[" (lib.concatStringsSep ":" (lib.init parts)));
       port = lib.last parts;
     };
-  # The machine's two programs, over each part's program in the profile (`look.nix`): the
-  # look, when it deploys from a channel or builds for a gate elsewhere, and the upkeep,
-  # when a repository here takes an input or has checks that run of themselves.
+  # The machine's look, over each part's program in the profile (`look.nix`), when it
+  # deploys from a channel or builds for a gate elsewhere.
   looks = cfg.deploy != { } || cfg.build != { };
-  upkeeps = cfg.take != { } || cfg.due != { };
   look = import ./look.nix { inherit pkgs lib; } {
-    name = "provable-look";
     hinted = if cfg.hint.listen != null then cfg.package else null;
     deploys = lib.mapAttrsToList (
       name: _: "${home}/.nix-profile/bin/provable-deploy-${name}"
@@ -168,12 +170,7 @@ let
       name: _: "${home}/.nix-profile/bin/provable-build-${name}"
     ) cfg.build;
   };
-  upkeep = import ./look.nix { inherit pkgs lib; } {
-    name = "provable-upkeep";
-    takers = lib.mapAttrsToList (name: _: "${home}/.nix-profile/bin/provable-take-${name}") cfg.take;
-    dues = lib.mapAttrsToList (name: _: "${home}/.nix-profile/bin/provable-due-${name}") cfg.due;
-  };
-  # One of the two as a launchd agent: started at login and every `interval` seconds.
+  # One of the machine's jobs as a launchd agent: started at login and every `interval` seconds.
   #
   # It works behind whoever is at the machine: a channel that moves makes every repository
   # that takes it run its checks, and none of that is to be felt by work a person started.
@@ -219,13 +216,18 @@ in
     namedAgents = lib.mkOption {
       type = lib.types.bool;
       default = false;
-      description = "Whether provable installs its background agents itself where this home-manager would start them through `/bin/sh`, so that macOS shows each under its own name (`provable-look`, `provable-upkeep`, `provable-deploy-<name>`) and not as \"sh\". They are then `provable.<name>` in `~/Library/LaunchAgents`, and no `launchd.agents.provable-*` is declared. With a home-manager that can name an agent itself it changes nothing.";
+      description = "Whether provable installs its background agents itself where this home-manager would start them through `/bin/sh`, so that macOS shows each under its own name (`provable-look`, `provable-take-<name>`, `provable-due-<name>`, `provable-deploy-<name>`) and not as \"sh\". They are then `provable.<name>` in `~/Library/LaunchAgents`, and no `launchd.agents.provable-*` is declared. With a home-manager that can name an agent itself it changes nothing.";
     };
     agents = lib.mkOption {
       type = lib.types.attrsOf lib.types.attrs;
       default = { };
       internal = true;
       description = "The module's background agents, as `launchd.agents` takes them.";
+    };
+    capacity = lib.mkOption {
+      type = lib.types.ints.positive;
+      default = 2;
+      description = "How many of the machine's jobs (a build for a gate elsewhere, a take, a run of what is due) run at a time. Each runs a repository's checks, so more at once is more of the machine taken from whoever is at it. A build goes before the others whatever the count.";
     };
     hint.listen = lib.mkOption {
       type = lib.types.nullOr lib.types.str;
@@ -249,7 +251,6 @@ in
         ];
         home.packages =
           lib.optional looks look
-          ++ lib.optional upkeeps upkeep
           ++ lib.mapAttrsToList buildProgram cfg.build
           ++ lib.mapAttrsToList takeProgram cfg.take
           ++ lib.optional (cfg.take != { }) takenProgram
@@ -301,14 +302,14 @@ in
                   };
               };
           }
-          // lib.optionalAttrs upkeeps {
-            provable-upkeep = looking "provable-upkeep" (
-              smallest (
-                lib.mapAttrsToList (_: take: take.interval) cfg.take
-                ++ lib.mapAttrsToList (_: due: due.interval) cfg.due
-              )
-            );
-          }
+          # Each take and each run of what is due is a job of its own, at its own interval.
+          // lib.mapAttrs' (
+            name: take:
+            lib.nameValuePair "provable-take-${name}" (looking "provable-take-${name}" take.interval)
+          ) cfg.take
+          // lib.mapAttrs' (
+            name: due: lib.nameValuePair "provable-due-${name}" (looking "provable-due-${name}" due.interval)
+          ) cfg.due
 
           # Each deployment's agent runs its program at login and whenever the pending mark exists.
           # The program itself waits `retryInterval` seconds between attempts at the same path and

@@ -1,0 +1,207 @@
+//! `provable machine turn`: whether one of a machine's jobs may start now, as the machine's
+//! one schedule says (docs/design.md, Executors: What it took runs in the machine's one
+//! schedule).
+//!
+//! A machine keeps several jobs, each started by its service manager on an interval of its
+//! own: one that builds what a gate elsewhere asked for, one for each input a repository
+//! here takes, one for what is due. They are separate processes, so no one of them holds
+//! the schedule. Each asks here before its work, and the answer is [`crate::schedule::next`]
+//! over what the folder says: every job that wants a turn, those running, and the machine's
+//! capacity. A job that may not start is told why, leaves that it wants a turn, and asks
+//! again at its next interval; nothing waits in a process.
+//!
+//! The order is who waits: a job that does what another machine was told is taken (`asked`)
+//! goes before one nobody waits for, and among each the one that has wanted longest goes
+//! first. A job that wants a turn counts toward the capacity of those after it, so a place
+//! that comes free is kept for the first in that order and not taken by whichever asks next.
+//!
+//! The folder holds one small file for each job that wants a turn or has one
+//! (`<name>.json`, replaced as it changes and removed when the job ends) and a lock file
+//! for each (`<name>.lock`, held while the job runs, so a job whose process is gone is not
+//! running whatever its file says). They are the machine's state, not records.
+
+use crate::schedule::{Task, Wait, next};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
+use std::fs::{self, File};
+use std::path::{Path, PathBuf};
+
+pub const SCHEMA: &str = "provable.turn.v1";
+
+/// One job asking for its turn.
+#[derive(Debug, Clone)]
+pub struct Asked {
+    /// The machine's folder of turns ([`default_root`]).
+    pub root: PathBuf,
+    pub name: String,
+    /// It does what another machine was told is taken.
+    pub asked: bool,
+    /// What it holds alone while it runs, beside its own name.
+    pub holds: Vec<String>,
+    /// How many jobs the machine runs at a time.
+    pub capacity: usize,
+    /// Seconds until it asks again: a job that wants a turn and has not asked for twice
+    /// that long no longer wants one.
+    pub interval: u64,
+    /// Seconds since 1970.
+    pub now: u64,
+}
+
+/// What a job's file says.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Wanted {
+    pub schema: String,
+    pub name: String,
+    pub asked: bool,
+    pub holds: Vec<String>,
+    /// When it first wanted this turn, and until when that stands if it does not ask again.
+    pub since: u64,
+    pub until: u64,
+    /// Why it could not start when it last asked; none once it runs.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub waits: Option<Wait>,
+}
+
+/// A turn: held until dropped or [`Turn::end`], which removes the job's file.
+#[derive(Debug)]
+pub struct Turn {
+    _lock: File,
+    file: PathBuf,
+}
+
+impl Turn {
+    /// The job ended: it wants no turn until it asks again.
+    pub fn end(self) {
+        let _ = fs::remove_file(&self.file);
+    }
+}
+
+/// `~/.local/state/provable-turns`, or under `XDG_STATE_HOME`.
+pub fn default_root() -> Option<PathBuf> {
+    let base = match std::env::var_os("XDG_STATE_HOME") {
+        Some(dir) if !dir.is_empty() => PathBuf::from(dir),
+        _ => PathBuf::from(std::env::var_os("HOME").filter(|home| !home.is_empty())?)
+            .join(".local")
+            .join("state"),
+    };
+    Some(base.join("provable-turns"))
+}
+
+fn running(root: &Path, name: &str) -> bool {
+    match File::options().write(true).open(root.join(format!("{name}.lock"))) {
+        // Held by the job's own process: the lock is let go when that ends, however it ends.
+        Ok(lock) => lock.try_lock().is_err(),
+        Err(_) => false,
+    }
+}
+
+/// Every job the folder names that wants a turn or has one at `now`.
+pub fn wanted(root: &Path, now: u64) -> Vec<(Wanted, bool)> {
+    let Ok(entries) = fs::read_dir(root) else {
+        return vec![];
+    };
+    entries
+        .flatten()
+        .filter(|entry| entry.path().extension().is_some_and(|extension| extension == "json"))
+        .filter_map(|entry| {
+            let wanted: Wanted = serde_json::from_slice(&fs::read(entry.path()).ok()?).ok()?;
+            let runs = running(root, &wanted.name);
+            (runs || wanted.until >= now).then_some((wanted, runs))
+        })
+        .collect()
+}
+
+/// Ask for `asked`'s turn: the turn, or why it waits. Its file says which, either way.
+pub fn turn(asked: &Asked) -> Result<Result<Turn, Wait>, String> {
+    let failed = |what: &str, error: std::io::Error| format!("{}: {what}: {error}", asked.root.display());
+    fs::create_dir_all(&asked.root).map_err(|error| failed("could not be made", error))?;
+    // One job decides at a time, so two that ask at once do not both take the last place.
+    let deciding = File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(asked.root.join("deciding"))
+        .map_err(|error| failed("deciding", error))?;
+    deciding.lock().map_err(|error| failed("deciding", error))?;
+
+    let file = asked.root.join(format!("{}.json", asked.name));
+    let mut all = wanted(&asked.root, asked.now);
+    let before = all.iter().position(|(wanted, _)| wanted.name == asked.name);
+    let mut mine = Wanted {
+        schema: SCHEMA.into(),
+        name: asked.name.clone(),
+        asked: asked.asked,
+        holds: asked.holds.clone(),
+        since: before.map_or(asked.now, |at| all[at].0.since),
+        until: asked.now + 2 * asked.interval.max(1),
+        waits: None,
+    };
+    let write = |wanted: &Wanted| -> Result<(), String> {
+        let temporary = file.with_extension("json.new");
+        fs::write(&temporary, serde_json::to_vec(wanted).expect("plain data"))
+            .and_then(|()| fs::rename(&temporary, &file))
+            .map_err(|error| failed(&asked.name, error))
+    };
+    // It runs already (an earlier start of this job has not ended): no second one beside it.
+    if before.is_some_and(|at| all[at].1) {
+        return Ok(Err(Wait::Resource {
+            resource: asked.name.clone(),
+            held_by: asked.name.clone(),
+        }));
+    }
+    match before {
+        Some(at) => all[at].0 = mine.clone(),
+        None => all.push((mine.clone(), false)),
+    }
+    // Who waits decides the order: what another machine was told is taken, then what has
+    // wanted longest.
+    all.sort_by(|(a, _), (b, _)| (!a.asked, a.since, &a.name).cmp(&(!b.asked, b.since, &b.name)));
+    let tasks: Vec<Task> = all
+        .iter()
+        .map(|(wanted, _)| Task {
+            name: wanted.name.clone(),
+            follows: vec![],
+            holds: wanted.holds.clone(),
+            alone: false,
+        })
+        .collect();
+    let runs: Vec<usize> = (0..all.len()).filter(|at| all[*at].1).collect();
+    let (start, waits) = next(&tasks, &BTreeSet::new(), &runs, asked.capacity);
+    let me = all
+        .iter()
+        .position(|(wanted, _)| wanted.name == asked.name)
+        .expect("it was put there");
+    if !start.contains(&me) {
+        let wait = waits
+            .into_iter()
+            .find(|(at, _)| *at == me)
+            .map(|(_, wait)| wait)
+            .expect("a job that does not start waits");
+        mine.waits = Some(wait.clone());
+        write(&mine)?;
+        return Ok(Err(wait));
+    }
+    let lock = File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(asked.root.join(format!("{}.lock", asked.name)))
+        .map_err(|error| failed(&asked.name, error))?;
+    lock.try_lock()
+        .map_err(|error| format!("{}: its lock is held though it does not run: {error}", asked.name))?;
+    write(&mine)?;
+    Ok(Ok(Turn { _lock: lock, file }))
+}
+
+/// Why a job waits, in a line.
+pub fn said(wait: &Wait) -> String {
+    match wait {
+        Wait::Capacity { running } => {
+            format!("as many jobs run or go first as this machine runs at a time ({running})")
+        }
+        Wait::Resource { resource, held_by } if resource == held_by => format!("{held_by} is still running"),
+        Wait::Resource { resource, held_by } => format!("{held_by} holds {resource}"),
+        Wait::Step { step } => format!("{step} has not ended"),
+        Wait::Alone { beside } => format!("{beside} runs alone"),
+    }
+}

@@ -1,34 +1,23 @@
-# A program of a machine that runs each of its parts in turn, of which a machine has two.
+# The program a machine looks with, `provable-look`: it asks the channel of each deployment,
+# and builds what a gate elsewhere asked this machine for.
 #
-# `provable-look` answers what someone waits for: it asks the channel of each deployment, and
-# builds what a gate elsewhere asked this machine for. `provable-upkeep` does the machine's
-# own longer work: it takes each input a repository here takes, which runs that repository's
-# gate, and runs what is due.
-#
-# They are two so that neither waits for the other: a gate elsewhere that asks for a build
-# waits minutes at most for it, and a take runs a repository's checks for as long as they
-# take. The machine's service manager runs each on an interval, one run of each at a time,
-# so the parts of one are one at a time too; the look is also started at once when the
-# machine is told to look (`provable.hint.listen`). A part that fails says so in its own
-# records and does not hold the others back.
+# The machine's service manager runs it on an interval, and at once when the machine is
+# told to look (`provable.hint.listen`), one run at a time. Its parts are what someone waits
+# for. The machine's longer jobs (a take, a run of what is due) are started apart, each on
+# its own interval, so this never waits for one of them; a build asks for its turn among
+# them and goes first (`turn.nix`). A part that fails says so in its own records and does
+# not hold the others back.
 { pkgs, lib }:
 {
-  # `provable-look` or `provable-upkeep`.
-  name,
   # Each program of a deployment that asks a channel what it wants (`deploy_channel.nix`).
   deploys ? [ ],
   # Each program that builds what a gate elsewhere asked for (`builder.nix`).
   builders ? [ ],
-  # Each program that keeps a repository at the newest admitted commit of an input
-  # (`taker.nix`).
-  takers ? [ ],
-  # Each program that runs a repository's checks that are due (`due.nix`).
-  dues ? [ ],
   # The provable command, when this program may be started by a hint: by a connection to
   # a socket the service manager owns and hands it (`provable.hint.listen`).
   hinted ? null,
 }:
-pkgs.writeShellScriptBin name ''
+pkgs.writeShellScriptBin "provable-look" ''
   set -euo pipefail
   export PATH="${
     lib.makeBinPath [
@@ -62,19 +51,5 @@ pkgs.writeShellScriptBin name ''
     ${lib.concatMapStrings (builder: ''
       ${lib.escapeShellArg builder} || true
     '') builders}
-  ''}
-  ${lib.optionalString (takers != [ ]) ''
-    # Each repository that takes an input's newest admitted commit does: it runs the
-    # repository's checks and its gate.
-    ${lib.concatMapStrings (taker: ''
-      ${lib.escapeShellArg taker} || true
-    '') takers}
-  ''}
-  ${lib.optionalString (dues != [ ]) ''
-    # Each repository's checks that run of themselves and are due (`provable prove --due`):
-    # whether one is due is read from its records, so a run with nothing due runs nothing.
-    ${lib.concatMapStrings (due: ''
-      ${lib.escapeShellArg due} || true
-    '') dues}
   ''}
 ''

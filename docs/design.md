@@ -191,8 +191,16 @@ shape for all of them.
   step), and is signed by a key the executor pins. A request for an effect carries the
   judgement that allows it.
 - **Taking it** is said: the executor records that it took the request, so whoever asked
-  can tell work in hand from a request nobody has seen. It then runs the steps as its own,
-  supervised and recorded as any step is.
+  can tell work in hand from a request nobody has seen. Taking a request is accepting it:
+  the executor will run it, and says whether it has begun or what it waits for (a step, a
+  resource, or capacity: the reasons any step waits, Every action a step). So whoever
+  asked sees one of three things: nothing, which is a request nobody has seen; taken and
+  waiting, with the reason; or taken and running. No record is changed to say so. Each
+  change of state is a note of its own, signed as the answer is and written once, and the
+  newest is read, so a request that begins at once leaves one note before its answer and
+  one that waits leaves two. A note that says waiting also says for how long at most: an
+  executor that stops cannot say so, and a waiting note older than that is an executor
+  out of reach. It then runs the steps as its own, supervised and recorded as any step is.
 - **The answer** is records, signed by the executor's key, put where the asker reads them.
   The asker takes only records signed by a key it pins. An executor that could not do what
   was asked says that the same way, and the asker stops waiting.
@@ -204,7 +212,18 @@ acceptable is its signature, and what makes an answer evidence is its own (rule 
 new way of reaching a machine adds a transport and changes no step, and an executor that
 only ever asks outward needs no way in.
 
+**What it took runs in the machine's one schedule.** An executor has work of its own
+beside what it is asked for: a machine that builds for a gate elsewhere also takes for its
+repositories, deploys, and runs what is due. All of it is steps of one schedule on that
+machine, each holding what it must hold alone (a repository's checkout, what a deployment
+changes), and those that share nothing run at once, within a count of how much heavy work
+the machine does at a time. Within that count, work someone was told is taken goes before
+work nobody waits for: a gate on another machine is waiting, and a take or a check on a
+schedule is not. So nothing an executor took waits behind the machine's own work for
+longer than one step of it, and when it does wait, its note says for what.
+
 **An executor says what it can run**: the systems it is, the devices attached to it by
+
 kind (A check on a device), the resources it may change and as whom. A step goes to an
 executor that can run it, and a target requires a step of a capability, not of a named
 machine.
@@ -3119,24 +3138,25 @@ is the advance, and the Nix store holds what is offered.
   itself (a helper a file names) and must evaluate on machines of other systems names the
   offer's `fromSource`: the same output by the admitted source's derivation, which a
   machine evaluates without having the path.
-
 - **A machine looks.** provable's flake gives a home-manager module
-  (`homeManagerModules.machine`) and a NixOS module for a machine's side. A machine has
-  two programs, and what separates them is who waits. Its **look** answers what someone
-  waits for: each run asks the channel of each deployment, and builds what a gate
-  elsewhere asked it for. Its **upkeep** is the machine's own longer work: each run takes
-  what its repositories take, each through that repository's gate, and runs what is due.
-  They do not wait for each other. A take runs a repository's checks, which may be many
-  minutes, and a machine with several repositories that take one input runs them in
-  turn; a gate on another machine that asked this one for a build should not wait for
-  all of that, and neither should a deployment whose channel moved (measured before they
-  were two: a target that waited for a build asked of a machine during its takes was
-  admitted 17 minutes after it was asked). One run of each at a time, so a channel that moves several times
-
-  while one works is asked once, at what it names at the next run. And both work behind
+  (`homeManagerModules.machine`) and a NixOS module for a machine's side. A machine keeps
+  a few jobs, each started by its service manager on an interval of its own. Its **look**
+  asks the channel of each deployment and builds what a gate elsewhere asked it for. Each
+  input a repository takes is a job, and so is each repository's run of what is due. They
+  are separate so that none waits for another to end: a take runs a repository's checks,
+  which may be many minutes, and a gate on another machine that asked this one for a
+  build should not wait for that, nor should a deployment whose channel moved (measured
+  when one program did all of it in turn: a target that waited for a build asked of a
+  machine during its takes was admitted 17 minutes after it was asked). And they are one
+  schedule (Executors): a build, a take and a run of what is due each ask for a turn
+  before their work, the machine runs so many at a time, a build goes first, and two jobs
+  in one checkout never run at once. A job whose turn it is not says why and asks again
+  at its next interval, so nothing waits in a process. One run of each at a time, so a
+  channel that moves several times while a job works is asked once, at what it names at
+  the next run. And they work behind
   whoever is at the machine: one move of a channel many repositories take sets all of
   them taking it and running their checks, on the machine where a person is working, so
-  each service is declared to yield the processor and the disk (a background agent at low
+  each is declared to yield the processor and the disk (a background agent at low
   priority on macOS; `Nice` and idle input and output under systemd). Each runs on a short
   interval, since asking a remote what a ref names costs a fraction of a second and
   asking a channel does not fetch the publisher's source: a channel's commits hold two
@@ -3144,7 +3164,7 @@ is the advance, and the Nix store holds what is offered.
   fetched only by a consumer that uses more than the offers. It may also be told to look:
   a machine that listens for it (`provable.hint.listen`) looks at once when a gate
   elsewhere that moved a channel, or asked for a build, says so (`--hint`): its look
-  starts, and its upkeep finds the move at its own next run. A hint is a
+  starts, and a take finds the move at its own next run. A hint is a
   connection and nothing else: it carries nothing and decides nothing, so it needs no
   credential, one that is lost costs an interval, and the interval remains what
   correctness stands on. Nothing of provable's waits for one. The socket belongs to the
@@ -3264,7 +3284,7 @@ a built path only when it is signed by a key the machine's own configuration tru
 machine's administrator names the builders' keys once; provable cannot, and says so when
 the copy is refused. Not built: a check's outputs are not pushed to a binary cache, so an
 offer of them installs only where the check ran. A NixOS machine has the same module
-(`nixosModules.machine`): its look, upkeep and deployments run as one user in that user's systemd
+(`nixosModules.machine`): its look, its other jobs and its deployments run as one user in that user's systemd
 
 units, and that user may run one command as root, which switches to a system Nix already
 built. Also not built: deployments across machines.

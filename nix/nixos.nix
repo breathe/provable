@@ -11,15 +11,17 @@
 #   };
 #
 # Everything runs as `provable.user`, in that user's systemd units: the look asks the
-# channels and builds what is asked of the machine, and the upkeep takes what its
-# repositories take and runs what is due (`look.nix`), none
+# channels and builds what is asked of the machine (`look.nix`), and each take and each run
+# of what is due is a job of its own, none
 # of which needs root. Switching does. The user is allowed, without a password, exactly one
 # command as root: `provable-switch <built system>` (`switch.nix`), which is given a store
 # path and switches to it. That user can therefore make the machine any system they can
 # build; nothing narrower deploys a system unattended, and the rule names no other command.
 #
-# Each of the two runs every `interval` seconds, the smallest its parts name (a timer), and
-# the look at once when the machine is told to (`provable.hint.listen`, a socket).
+# Each job runs every `interval` seconds of its own (a timer), and the look at once when the
+# machine is told to (`provable.hint.listen`, a socket). A build, a take and a run of what
+# is due each ask for a turn before their work (`turn.nix`): at most `provable.capacity`
+# run at a time, and a build goes first.
 # Deployments are as in `home_manager.nix`: `provable deploy
 # want` after each switch and at login for the configuration's own, an agent while one is
 # pending, and `verify` on its interval.
@@ -57,8 +59,9 @@ let
         remote
         binaryCache
         wait
+        interval
         ;
-      inherit (cfg) routes;
+      inherit (cfg) routes capacity;
       provable = cfg.package;
     };
   # Each repository this machine builds for when asked (`builder.nix`).
@@ -72,7 +75,8 @@ let
         signedBy
         binaryCache
         ;
-      inherit (cfg) routes;
+      inherit (cfg) routes capacity;
+      inherit (build) interval;
       provable = cfg.package;
     };
   # Each repository this machine keeps at the newest admitted commit of an input
@@ -91,27 +95,37 @@ let
         signedBy
         binaryCache
         wait
+        interval
         ;
-      inherit (cfg) routes;
+      inherit (cfg) routes capacity;
       provable = cfg.package;
     };
-  # The machine's two programs, over each part's program in the current system (`look.nix`):
-  # the look, when it deploys from a channel or builds for a gate elsewhere, and the upkeep,
-  # when a repository here takes an input or has checks that run of themselves.
+  # The machine's look, over each part's program in the current system (`look.nix`), when
+  # it deploys from a channel or builds for a gate elsewhere.
   looks = cfg.deploy != { } || cfg.build != { };
-  upkeeps = cfg.take != { } || cfg.due != { };
   look = import ./look.nix { inherit pkgs lib; } {
-    name = "provable-look";
     hinted = if cfg.hint.listen != null then cfg.package else null;
     deploys = lib.mapAttrsToList (name: _: "${current}/provable-deploy-${name}") cfg.deploy;
     builders = lib.mapAttrsToList (name: _: "${current}/provable-build-${name}") cfg.build;
   };
-  upkeep = import ./look.nix { inherit pkgs lib; } {
-    name = "provable-upkeep";
-    takers = lib.mapAttrsToList (name: _: "${current}/provable-take-${name}") cfg.take;
-    dues = lib.mapAttrsToList (name: _: "${current}/provable-due-${name}") cfg.due;
-  };
   smallest = lib.foldl' lib.min 86400;
+  # Each take and each run of what is due, as a job of its own: its program's name, what it
+  # is, and its interval.
+  jobs =
+    lib.mapAttrs' (
+      name: take:
+      lib.nameValuePair "provable-take-${name}" {
+        description = "Take ${take.input} into ${take.flake}";
+        inherit (take) interval;
+      }
+    ) cfg.take
+    // lib.mapAttrs' (
+      name: due:
+      lib.nameValuePair "provable-due-${name}" {
+        description = "Run what is due in ${due.flake}";
+        inherit (due) interval;
+      }
+    ) cfg.due;
   deployProgram =
     name: _:
     import ./deploy_program.nix { inherit pkgs lib; } {
@@ -197,6 +211,11 @@ in
     };
     deployments = own.option;
     deploy = import ./deploy_channel_options.nix { inherit lib; };
+    capacity = lib.mkOption {
+      type = lib.types.ints.positive;
+      default = 2;
+      description = "How many of the machine's jobs (a build for a gate elsewhere, a take, a run of what is due) run at a time. Each runs a repository's checks, so more at once is more of the machine taken from whoever is at it. A build goes before the others whatever the count.";
+    };
     hint.listen = lib.mkOption {
       type = lib.types.nullOr lib.types.str;
       default = null;
@@ -227,7 +246,6 @@ in
           want
         ]
         ++ lib.optional looks look
-        ++ lib.optional upkeeps upkeep
         ++ lib.mapAttrsToList buildProgram cfg.build
         ++ lib.mapAttrsToList takeProgram cfg.take
         ++ lib.mapAttrsToList dueProgram cfg.due
@@ -274,19 +292,21 @@ in
               };
             };
           }
-          // lib.optionalAttrs upkeeps {
-            provable-upkeep = unit // {
-              description = "Take what this machine's repositories take, and run what is due";
+          // lib.mapAttrs (
+            name: job:
+            unit
+            // {
+              inherit (job) description;
               serviceConfig = {
                 Type = "oneshot";
-                ExecStart = "${current}/provable-upkeep";
+                ExecStart = "${current}/${name}";
                 # Behind whoever is at the machine, as the macOS agent is: the takes and
                 # checks a channel's move sets off yield the processor and the disk.
                 Nice = 10;
                 IOSchedulingClass = "idle";
               };
-            };
-          }
+            }
+          ) jobs
           // lib.mapAttrs' (
             name: _:
             lib.nameValuePair "provable-deploy-${name}" (
@@ -354,19 +374,14 @@ in
               };
             };
           }
-          // lib.optionalAttrs upkeeps {
-            provable-upkeep = {
-              unitConfig.ConditionUser = cfg.user;
-              wantedBy = [ "default.target" ];
-              timerConfig = {
-                OnStartupSec = 5;
-                OnUnitActiveSec = smallest (
-                  lib.mapAttrsToList (_: take: take.interval) cfg.take
-                  ++ lib.mapAttrsToList (_: due: due.interval) cfg.due
-                );
-              };
+          // lib.mapAttrs (_: job: {
+            unitConfig.ConditionUser = cfg.user;
+            wantedBy = [ "default.target" ];
+            timerConfig = {
+              OnStartupSec = 5;
+              OnUnitActiveSec = job.interval;
             };
-          }
+          }) jobs
 
           // lib.mapAttrs' (
             name: deployment:

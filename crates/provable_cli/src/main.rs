@@ -31,6 +31,7 @@
 //! provable authority jwk NAME [--routes FILE]
 //! provable machine hint send HOST:PORT ...
 //! provable machine hint drain
+//! provable machine turn NAME [--asked] [--holds NAME ...] [--capacity COUNT] [--interval SECONDS] [--turns DIR] -- COMMAND ...
 //! provable mark new|plant|list|scan [--marks DIR] [--planted WORDS] [FILE ...]
 //! provable machine service restart launchd LABEL --plist FILE [--installed FILE] [--domain DOMAIN] [--running] [--settle SECONDS] [--if-running] [--program PATH] [--within SECONDS] [-- COMMAND ...]
 //! provable machine service remove launchd LABEL [--installed FILE] [--domain DOMAIN] [--within SECONDS]
@@ -128,7 +129,7 @@ const SHOWN: &[&str] = &["taken", "costs", "keys", "signal", "evidence"];
 const JOB: &str = "machine";
 
 /// The commands under [`JOB`], read only after it.
-const JOBS: &[&str] = &["gc", "hint", "service"];
+const JOBS: &[&str] = &["gc", "hint", "service", "turn"];
 
 /// What was typed, with [`JOB`] taken from its front when one of its commands follows it.
 /// One typed by its bare name, or after the word `job` that came before, is refused with
@@ -267,6 +268,7 @@ every command and its options; most are run by the jobs a machine keeps, and sel
        provable authority endorse NAME --by AUTHORITY [--flake DIR] [--routes FILE]
        provable machine hint send HOST:PORT ...
        provable machine hint drain
+       provable machine turn NAME [--asked] [--holds NAME ...] [--capacity COUNT] [--interval SECONDS] [--turns DIR] -- COMMAND ...
        provable mark new [--marks DIR] [--planted WORDS]
        provable mark plant [--marks DIR] [--planted WORDS] FILE
        provable mark list [--marks DIR]
@@ -432,6 +434,7 @@ enum Request {
     HintSend(Vec<String>),
     /// Take the hints waiting on the socket this was started with.
     HintDrain,
+    Turn(provable_cli::turn::Asked, Vec<String>),
     /// Marked data: make a marker, plant one in a file, list them, or scan files for any.
     Mark {
         /// `new`, `plant`, `list` or `scan`.
@@ -1381,6 +1384,66 @@ fn parse_as(mut args: impl Iterator<Item = String>, shown: bool) -> Result<Reque
                 Some("drain") if args.next().is_none() => Ok(Request::HintDrain),
                 _ => Err(wrong()),
             };
+        }
+        Some(c) if c == "turn" => {
+            let wrong = |what: &str| format!("provable machine turn: {what}\n{USAGE}");
+            let (mut name, mut asked, mut holds, mut capacity, mut interval, mut root) =
+                (None, false, vec![], 2usize, 60u64, None);
+            let mut command: Vec<String> = vec![];
+            while let Some(arg) = args.next() {
+                let mut value = |flag: &str| args.next().ok_or_else(|| wrong(&format!("{flag} needs a value")));
+                match arg.as_str() {
+                    "--" => {
+                        command = args.by_ref().collect();
+                        break;
+                    }
+                    "--asked" => asked = true,
+                    "--holds" => holds.push(value("--holds")?),
+                    "--capacity" => {
+                        capacity = value("--capacity")?
+                            .parse()
+                            .ok()
+                            .filter(|count| *count > 0)
+                            .ok_or_else(|| wrong("--capacity is a count of at least 1"))?
+                    }
+                    "--interval" => {
+                        interval = value("--interval")?
+                            .parse()
+                            .map_err(|_| wrong("--interval is a number of seconds"))?
+                    }
+                    "--turns" => root = Some(PathBuf::from(value("--turns")?)),
+                    "-h" | "--help" => return Err(USAGE.into()),
+                    other if other.starts_with('-') => return Err(wrong(&format!("unexpected {other:?}"))),
+                    other if name.is_none() => name = Some(other.to_owned()),
+                    other => return Err(wrong(&format!("one job, not also {other:?}"))),
+                }
+            }
+            let name = name.ok_or_else(|| wrong("it needs the job's name"))?;
+            if name.contains(['/', '.']) || name.is_empty() {
+                return Err(wrong("a job's name has no / and no ."));
+            }
+            if command.is_empty() {
+                return Err(wrong("it needs the job's command after --"));
+            }
+            let root = root
+                .or_else(provable_cli::turn::default_root)
+                .ok_or_else(|| wrong("HOME is not set"))?;
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|since| since.as_secs())
+                .unwrap_or(0);
+            return Ok(Request::Turn(
+                provable_cli::turn::Asked {
+                    root,
+                    name,
+                    asked,
+                    holds,
+                    capacity,
+                    interval,
+                    now,
+                },
+                command,
+            ));
         }
         Some(c) if c == "mark" => {
             let wrong = |what: &str| format!("provable mark: {what}\n{USAGE}");
@@ -3201,6 +3264,32 @@ fn main() -> ExitCode {
                 }
             }
         }
+        Request::Turn(asked, command) => match provable_cli::turn::turn(&asked) {
+            Err(why) => {
+                eprintln!("provable machine turn: {why}");
+                ExitCode::from(2)
+            }
+            // Not its turn: said, and it asks again at its next interval.
+            Ok(Err(wait)) => {
+                eprintln!(
+                    "provable machine turn: {} waits: {}",
+                    asked.name,
+                    provable_cli::turn::said(&wait)
+                );
+                ExitCode::from(75)
+            }
+            Ok(Ok(turn)) => {
+                let status = std::process::Command::new(&command[0]).args(&command[1..]).status();
+                turn.end();
+                match status {
+                    Ok(status) => ExitCode::from(status.code().map_or(1, |code| code.clamp(0, 255) as u8)),
+                    Err(error) => {
+                        eprintln!("provable machine turn: {}: {error}", command[0]);
+                        ExitCode::from(2)
+                    }
+                }
+            }
+        },
         Request::HintDrain => {
             match provable_cli::hint::drain_standard_input() {
                 0 => {}
