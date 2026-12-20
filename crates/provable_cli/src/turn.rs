@@ -111,6 +111,38 @@ pub fn wanted(root: &Path, now: u64) -> Vec<(Wanted, bool)> {
         .collect()
 }
 
+/// Remove the files of every job under `root` that no longer wants a turn at `now` and does
+/// not run: its file, once it lapsed, and its lock. A job the machine no longer keeps then
+/// leaves nothing, and one that asks again makes both anew. Only called by whoever decides,
+/// under the folder's `deciding` lock, which is also when a job takes its own lock, so
+/// none is removed between a job's being given its turn and its holding it.
+fn forget(root: &Path, now: u64) {
+    let Ok(entries) = fs::read_dir(root) else {
+        return;
+    };
+    // A job that only ever waited has a file and no lock; one that ended has a lock alone.
+    let names: BTreeSet<String> = entries
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name().into_string().ok()?;
+            let stem = name.strip_suffix(".json").or_else(|| name.strip_suffix(".lock"))?;
+            Some(stem.to_owned())
+        })
+        .collect();
+    for name in names {
+        let file = root.join(format!("{name}.json"));
+        let wants = fs::read(&file)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Wanted>(&bytes).ok())
+            .is_some_and(|wanted| wanted.until >= now);
+        if wants || running(root, &name) {
+            continue;
+        }
+        let _ = fs::remove_file(&file);
+        let _ = fs::remove_file(root.join(format!("{name}.lock")));
+    }
+}
+
 /// Ask for `asked`'s turn: the turn, or why it waits. Its file says which, either way.
 pub fn turn(asked: &Asked) -> Result<Result<Turn, Wait>, String> {
     let failed = |what: &str, error: std::io::Error| format!("{}: {what}: {error}", asked.root.display());
@@ -123,6 +155,7 @@ pub fn turn(asked: &Asked) -> Result<Result<Turn, Wait>, String> {
         .open(asked.root.join("deciding"))
         .map_err(|error| failed("deciding", error))?;
     deciding.lock().map_err(|error| failed("deciding", error))?;
+    forget(&asked.root, asked.now);
 
     let file = asked.root.join(format!("{}.json", asked.name));
     let mut all = wanted(&asked.root, asked.now);

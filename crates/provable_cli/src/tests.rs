@@ -21591,8 +21591,28 @@ fn a_machines_jobs_take_turns_and_what_another_machine_waits_for_goes_first() {
     assert_eq!(ask("build-gone", true, 111).unwrap_err(), full);
     due.end();
     assert_eq!(ask("take-six", false, 112).unwrap_err(), full);
-    assert!(ask("take-six", false, 111 + 61).is_ok());
+    let six = ask("take-six", false, 111 + 61).unwrap();
     other.end();
+
+    // What a removed job left is gone once it lapsed: the build that only waited, and the
+    // takes that ended long ago. A job that runs keeps its files, and so does one that
+    // still waits; and one that asks again makes its files anew.
+    let left = || {
+        let mut names: Vec<String> = fs::read_dir(root.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .filter(|name| name != "deciding")
+            .collect();
+        names.sort();
+        names
+    };
+    assert_eq!(ask("take-seven", false, 111 + 62).map(drop), Ok(()));
+    assert_eq!(
+        left(),
+        ["take-seven.json", "take-seven.lock", "take-six.json", "take-six.lock"],
+        "the files of every job that neither runs nor wants a turn are gone"
+    );
+    six.end();
 }
 
 #[test]
