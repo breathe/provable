@@ -14,7 +14,8 @@
 }:
 pkgs.writeShellScriptBin "provable-gc" ''
   set -euo pipefail
-  export PATH="$PATH:/nix/var/nix/profiles/default/bin"
+  # What is asked of an object store is asked with curl.
+  export PATH="${lib.makeBinPath [ pkgs.curl ]}:$PATH:/nix/var/nix/profiles/default/bin"
   ${import ./turn.nix { inherit lib; } {
     inherit provable capacity interval;
     job = "gc";

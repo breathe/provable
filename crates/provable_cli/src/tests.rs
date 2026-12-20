@@ -12309,6 +12309,8 @@ in {{
     let gc = home["gc"].as_str().unwrap();
     assert!(
         gc.contains("machine turn gc --capacity 2 --interval 3600")
+            // The cache is asked with curl, which a background job has no login shell to find.
+            && gc.contains("-curl-")
             && gc.contains(
                 "machine gc --binary-cache 's3://cache?endpoint=http://cache.example' --cache-authority cache-collect"
             ),
