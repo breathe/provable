@@ -5550,6 +5550,84 @@ fn a_step_whose_input_vanished_says_whether_provable_released_it() {
     );
 }
 
+/// A check whose shell cannot be read says, when the store no longer has the shell's
+/// derivation, what let it go: a collection of provable's that deleted it, or that nothing
+/// of provable's did. A shell whose derivation is there says only that it could not be read.
+#[test]
+fn a_shell_whose_derivation_is_gone_says_what_let_it_go() {
+    let store = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    let src = store.path().join("src");
+    fs::create_dir(&src).unwrap();
+    let drv = store.path().join("abc-shell.drv");
+    let shell = ShellRef {
+        path: store.path().join("abc-shell").display().to_string(),
+        drv: drv.display().to_string(),
+    };
+    let nix = FakeNix::new(
+        store.path(),
+        vec![Spec {
+            shell: Some(shell),
+            ..spec("app", &acts(store.path(), "app", &["say hi"]), &src)
+        }],
+    );
+    let options = Options {
+        flake: PathBuf::from("."),
+        state: state.path().into(),
+        only: vec![],
+        cache: CacheConfig {
+            root: cache.path().into(),
+            budget: Some(1 << 30),
+            slot_limit: crate::cache::DEFAULT_SLOT_LIMIT,
+        },
+        interrupted: Default::default(),
+        recheck: false,
+        jobs: 1,
+        select: Default::default(),
+    };
+    let cause = || {
+        let report = check(&nix, &options).unwrap();
+        let record = &report.outcomes[0].record;
+        assert_eq!(record.state, State::Failed, "{record:?}");
+        record.cause.clone().unwrap()
+    };
+
+    // Gone, and nothing of provable's let it go.
+    let first = cause();
+    assert_eq!(first.code, "shell_unreadable");
+    assert!(
+        first.summary.ends_with("so something else deleted it"),
+        "{}",
+        first.summary
+    );
+    assert_eq!(first.details["gone"]["path"], drv.display().to_string());
+
+    // A collection of provable's deleted it: the step says when, and which process.
+    crate::roots::note(
+        &cache.path().join("collections/collected.jsonl"),
+        &serde_json::json!({ "at": "2026-12-20T08:23:54.467Z", "path": drv.display().to_string(), "pid": 17499 })
+            .to_string(),
+        1 << 20,
+    )
+    .unwrap();
+    let second = cause();
+    assert!(
+        second
+            .summary
+            .ends_with("and provable's garbage collection at 2026-12-20T08:23:54.467Z (process 17499) deleted it"),
+        "{}",
+        second.summary
+    );
+    assert_eq!(second.details["gone"]["collected"].as_array().unwrap().len(), 1);
+
+    // There, and still not readable: nothing is said of what let it go.
+    fs::write(&drv, "Derive(...)").unwrap();
+    let third = cause();
+    assert_eq!(third.summary, "the shell of app could not be read");
+    assert!(third.details.get("gone").is_none(), "{:?}", third.details);
+}
+
 /// A garbage collection is due when none has run here, or when a root was let go since the
 /// newest: a judgement over the records alone. It never runs while a run of provable's
 /// holds the store, and waits for none: it says which runs held it, and the next look

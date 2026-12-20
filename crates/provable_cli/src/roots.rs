@@ -185,20 +185,20 @@ pub(crate) fn release(nix: &dyn Nix, roots: &Path, path: &Path, why: &str) -> Re
         "error": error,
     });
     // What is said of a release is evidence, never a reason the release fails.
-    let _ = note(&roots.join(RELEASED), &line.to_string());
+    let _ = note(&roots.join(RELEASED), &line.to_string(), RELEASED_LIMIT);
     Released { path, deleted, error }
 }
 
 /// Add `line` to `file` under its lock, first cutting its older half when it is over
-/// [`RELEASED_LIMIT`]: the release log, and the collections' log.
-pub(crate) fn note(file: &Path, line: &str) -> io::Result<()> {
+/// `limit` bytes: the release log ([`RELEASED_LIMIT`]), and the collections' log.
+pub(crate) fn note(file: &Path, line: &str, limit: u64) -> io::Result<()> {
     use std::io::{Seek, Write};
     if let Some(folder) = file.parent() {
         fs::create_dir_all(folder)?;
     }
     let mut notes = fs::File::options().create(true).append(true).read(true).open(file)?;
     notes.lock()?;
-    if notes.metadata()?.len() > RELEASED_LIMIT {
+    if notes.metadata()?.len() > limit {
         let text = fs::read_to_string(file)?;
         let half = text.len() / 2;
         let kept = text[half..].split_once('\n').map_or("", |(_, rest)| rest).to_owned();
@@ -276,7 +276,7 @@ pub fn expire(nix: &dyn Nix, cache: &Path, now: SystemTime) -> io::Result<Vec<Ex
                 "root": root.display().to_string(),
                 "why": "expired",
             });
-            let _ = note(&dir.join(RELEASED), &line.to_string());
+            let _ = note(&dir.join(RELEASED), &line.to_string(), RELEASED_LIMIT);
             expired.push(Expired {
                 root: root.display().to_string(),
                 last_used,

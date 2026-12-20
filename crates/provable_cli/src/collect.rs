@@ -10,7 +10,7 @@
 //! holds shared from what Nix makes until provable roots it, so it never deletes what a run
 //! has made and not yet held. It waits for no run: one going on makes it not now, and the
 //! next look tries again. Each collection writes a record (`<cache>/collections/`), and the
-//! paths it deleted go to a log beside them (`collected.jsonl`, cut past 1 MiB), so a path
+//! paths it deleted go to a log beside them (`collected.jsonl`, its older half cut past 32 MiB), so a path
 //! that vanished can be said to have been collected, when and why.
 
 use crate::nix::Nix;
@@ -24,6 +24,10 @@ pub const SCHEMA: &str = "provable.collection.v1";
 const FOLDER: &str = "collections";
 /// The log, in that folder, of every path a collection deleted.
 const COLLECTED: &str = "collected.jsonl";
+/// The most [`COLLECTED`] holds: past it, its older half is cut. One collection can delete
+/// thousands of paths (some 900 KiB of lines), so this keeps a few dozen such collections,
+/// enough to say what took a path that vanished in the last weeks.
+const COLLECTED_LIMIT: u64 = 32 << 20;
 
 /// One collection, as it ended: `<cache>/collections/<started>-<pid>-<number>.json`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -186,7 +190,7 @@ pub fn look(nix: &dyn Nix, cache: &Path, asked: bool) -> Result<Looked, String> 
     // The paths first, so a record never names a collection whose paths are not said.
     for path in &garbage.deleted {
         let line = serde_json::json!({ "at": started, "pid": collection.pid, "path": path });
-        crate::roots::note(&folder(cache).join(COLLECTED), &line.to_string()).map_err(io)?;
+        crate::roots::note(&folder(cache).join(COLLECTED), &line.to_string(), COLLECTED_LIMIT).map_err(io)?;
     }
     // Numbered within the process: two of one process can begin in one millisecond, and a
     // record is written create-only.

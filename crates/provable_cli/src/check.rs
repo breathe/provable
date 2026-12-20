@@ -2641,7 +2641,11 @@ fn vanished(store: &str, cache: &Path, from: &str, error: &std::io::Error) -> Op
         return None;
     }
     let name = Path::new(from).strip_prefix(store).ok()?.components().next()?;
-    let path = Path::new(store).join(name);
+    gone(cache, &Path::new(store).join(name))
+}
+
+/// When the store no longer has `path`: what let it go, as [`vanished`] says it.
+fn gone(cache: &Path, path: &Path) -> Option<(String, serde_json::Value)> {
     if path.exists() {
         return None;
     }
@@ -2857,11 +2861,19 @@ pub fn prepare(
                         ),
                         json!({ "error": error, "shell": shell.path, "root": root.display().to_string() }),
                     ),
-                    roots::DevEnvError::Unreadable(error) => refused(
-                        "shell_unreadable",
-                        format!("the shell of {name} could not be read"),
-                        json!({ "error": error, "shell": shell.path }),
-                    ),
+                    // A shell whose derivation the store no longer has says what let it go.
+                    roots::DevEnvError::Unreadable(error) => match gone(&cache.root, Path::new(&shell.drv)) {
+                        Some((said, gone)) => refused(
+                            "shell_unreadable",
+                            format!("the shell of {name} could not be read{said}"),
+                            json!({ "error": error, "shell": shell.path, "gone": gone }),
+                        ),
+                        None => refused(
+                            "shell_unreadable",
+                            format!("the shell of {name} could not be read"),
+                            json!({ "error": error, "shell": shell.path }),
+                        ),
+                    },
                 })?;
             match ShellEnv::from_dev_env(&json) {
                 Ok(env) => Some(env),
