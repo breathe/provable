@@ -855,6 +855,15 @@ keys changed.
   locks are the checkout's, as before, and not the subject's: a new snapshot of the same
   checkout keeps its warm build folders, and a kept tree rewrites only the files that
   differ, so a compiler sees unchanged files unchanged.
+- **What it cost, measured on provable's own repository** (57 checks, all reused): a warm
+  proof took about 3.6 seconds before and after, clean or with a document changed; the
+  metadata Nix was asked of the checkout went from three or four reads a proof to none, and
+  a judgement alone from six to one; the source of a snapshot of a working tree is the
+  store path Nix had made of the same changed tree read as a folder, so no key moved and no
+  pass made before was lost; and the snapshot of a tree is the same commit whether it is
+  taken from the working tree or the index, so a staged proof and a working-tree proof of
+  one tree share every pass. Landing this change was itself a working-tree proof, a commit,
+  and an admission that reused all 57 passes.
 - **Two runs that need one key run it once.** A run that waited for a cache slot or a lock
   looks for a pass under its key again before running: one that another run made meanwhile
   is reused. Passes made in one checkout are not yet found from another of the same
