@@ -332,6 +332,40 @@ mod platform {
 /// Where Linux keeps the devices a graphics processor is rendered with.
 const DRI: &str = "/dev/dri";
 
+/// The variable by which macOS gives a program's per-user folders a name of their own: its
+/// cache folder (`DARWIN_USER_CACHE_DIR`) is then `<the user's>/<suffix>`. Read by a
+/// program that is not the system's own; the system's ignore it.
+pub const USER_DIR_SUFFIX: &str = "DIRHELPER_USER_DIR_SUFFIX";
+
+/// The folders, in a program's per-user cache folder, where Metal keeps the shaders it
+/// compiled.
+pub const SHADER_CACHES: &[&str] = &["com.apple.metal", "com.apple.metalfe"];
+
+/// A check's own shader cache, for one that declares a graphics processor (docs/design.md,
+/// A graphics processor's shader cache): the suffix its per-user folders are given, and the
+/// folder that names, under the user's cache folder, for the check's root folder `root`.
+/// Metal writes the shaders it compiled there, so a later run of the check does not compile
+/// them again, and nothing of it reaches the user's own programs, whose cache is beside it.
+/// None on a system without one, or where the user's cache folder cannot be had.
+pub fn shader_cache(root: &Path) -> Option<(String, PathBuf)> {
+    if !cfg!(target_os = "macos") {
+        return None;
+    }
+    // The system's own `getconf`, which ignores the suffix: the user's folder itself.
+    let output = std::process::Command::new("/usr/bin/getconf")
+        .arg("DARWIN_USER_CACHE_DIR")
+        .env_remove(USER_DIR_SUFFIX)
+        .output()
+        .ok()
+        .filter(|output| output.status.success())?;
+    let base = PathBuf::from(String::from_utf8_lossy(&output.stdout).trim())
+        .canonicalize()
+        .ok()?;
+    let suffix = format!("provable-{}", crate::roots::digest(&root.display().to_string()));
+    let folder = base.join(&suffix);
+    Some((suffix, folder))
+}
+
 /// Where Linux says what each render device is.
 pub const RENDER_NODES: &str = "/sys/class/drm";
 

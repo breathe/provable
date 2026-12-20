@@ -40,6 +40,7 @@ as the design says.
 | Trust (`provable-trust`) | Minted credentials, the broker and the audit's events. Built: an authority had by name through a machine's route, delivered to one child. |
 | Trust: Algorithms do not last | A sealed box is sealed to a classical hardware key (an agreement over P-256 on a Mac), so a copy of one, in a backup say, is open to a quantum computer. The keys co-sign with ML-DSA-65, where CNSA 2.0 names ML-DSA-87. Refusal is not built, nor an algorithm's standing recorded on each admission. |
 | A check started by the machine, not by provable | Built on macOS only. |
+| A graphics processor's shader cache | Built on macOS only. On Linux a driver's shader cache is under the check's home in its scratch folder, so a check compiles its shaders on every run. Not yet measured on a real GPU test: that its warm runs find what its first compiled. |
 | A check on a device | None of it. A test on a device today is a host check that holds a named lock (`exclusive`): it leaves a pass, reused by its key like any other, that names no device; a machine declares no devices and a target requires a check of a system only. |
 | Marked data | Built: markers, the scan of a step, and the evidence line. The rest is not. |
 | An observer of what a step's processes do | The observers that exist are programs outside provable, one for each system, and none of the observer's logic is in a crate of provable's, nor is there a collector of provable's. Reads outside a check's key are seen and not refused. |

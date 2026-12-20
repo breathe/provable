@@ -5831,6 +5831,95 @@ fn the_machines_store_is_collected_only_with_the_machines_cache_folder() {
     assert_eq!(fs::read_dir(elsewhere.path()).unwrap().count(), 0);
 }
 
+/// A check that declares a graphics processor has a shader cache of its own on macOS:
+/// Metal's folders under a per-user cache folder named for the check's root, which it may
+/// write, given by the suffix macOS names a program's per-user folders with. What it keeps
+/// there is there for its next run, the step says where it is, and it goes when the
+/// check's root expires. On another system there is none.
+#[test]
+fn a_check_on_a_graphics_processor_keeps_its_shaders_in_a_cache_of_its_own() {
+    use crate::confine::{SHADER_CACHES, USER_DIR_SUFFIX, shader_cache};
+    let store = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    let src = store.path().join("src");
+    fs::create_dir(&src).unwrap();
+    let root = crate::roots::check_root(cache.path(), &Path::new(".").canonicalize().unwrap(), "shaders");
+    let own = shader_cache(&root);
+    let steps = match &own {
+        Some((_, folder)) => vec![
+            format!("say suffix=${USER_DIR_SUFFIX}"),
+            format!(
+                "empty ${USER_DIR_SUFFIX} || append {} compiled",
+                folder.join(SHADER_CACHES[0]).join("probe").display()
+            ),
+        ],
+        None => vec![format!("say suffix=${USER_DIR_SUFFIX}")],
+    };
+    let steps: Vec<&str> = steps.iter().map(String::as_str).collect();
+    let program = acts(store.path(), "shaders", &steps);
+    let nix = FakeNix::new(
+        store.path(),
+        vec![Spec {
+            gpu: true,
+            always: true,
+            ..spec("shaders", &program, &src)
+        }],
+    );
+    let options = Options {
+        flake: PathBuf::from("."),
+        state: state.path().into(),
+        only: vec![],
+        cache: CacheConfig {
+            root: cache.path().into(),
+            budget: Some(1 << 30),
+            slot_limit: crate::cache::DEFAULT_SLOT_LIMIT,
+        },
+        interrupted: Default::default(),
+        recheck: false,
+        jobs: 1,
+        select: Default::default(),
+        of: Default::default(),
+    };
+    let run = || {
+        let report = check(&nix, &options).unwrap();
+        let record = report.outcomes[0].record.clone();
+        assert_eq!(record.state, State::Succeeded, "{record:#?}");
+        let log = fs::read_to_string(report.run_dir.join("logs/shaders.log")).unwrap();
+        (record, log)
+    };
+    let (first, log) = run();
+    let Some((suffix, folder)) = own else {
+        // No such cache here: the variable is not set, and the step names none.
+        assert!(
+            log.contains("suffix=\n") || log.trim_end().ends_with("suffix="),
+            "{log}"
+        );
+        assert!(first.output["gpu"]["shader_cache"].is_null());
+        return;
+    };
+    // Run as a check of provable's own, these tests are confined, and may not make a folder
+    // in the user's cache folder: then the check runs with none, as it would wherever one
+    // cannot be made, and says none.
+    if std::env::var_os(provable_events::VARIABLE).is_some() && !folder.exists() {
+        assert!(!log.contains(&format!("suffix={suffix}")), "{log}");
+        assert!(first.output["gpu"]["shader_cache"].is_null());
+        return;
+    }
+    // Its own suffix, its own folders, written; and the step says where they are.
+    assert!(log.contains(&format!("suffix={suffix}")), "{log}");
+    assert_eq!(first.output["gpu"]["shader_cache"], folder.display().to_string());
+    let probe = folder.join(SHADER_CACHES[0]).join("probe");
+    assert_eq!(fs::read_to_string(&probe).unwrap(), "compiled\n");
+    // Kept for the next run, which adds to what the first left.
+    run();
+    assert_eq!(fs::read_to_string(&probe).unwrap(), "compiled\ncompiled\n");
+    // Gone with the check's root, once that is unused for its time to live.
+    let later = std::time::SystemTime::now() + crate::roots::TTL + std::time::Duration::from_secs(60);
+    crate::roots::expire(&nix, cache.path(), later).unwrap();
+    assert!(!folder.exists(), "{}", folder.display());
+}
+
 /// A binary cache keeps what a gate's holds file names and everything that references,
 /// and a collection deletes the rest once it is older than the grace: a record before its
 /// archive, each deletion a line. Until holds files have been seen for as long as one

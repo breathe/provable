@@ -1789,6 +1789,32 @@ the pass says which it was made on (`output.gpu`). Not built: a target that take
 only from a named processor, and a processor's identity in the key, which a gate on
 another machine could not then compute.
 
+#### A graphics processor's shader cache
+
+A graphics driver compiles a program's shaders the first time it sees them and keeps the
+result in the user's cache folder, so a person running a test twice compiles once. A
+confined check may not write that folder, so it compiled every shader on every run: for
+one project's GPU tests on a Mac, some 280 of each test's 290 seconds, where by hand the
+test took 13. The cache is the driver's, keyed by shader, device and driver, and outside
+any key as the processor itself is; but it is shared with every program the user runs,
+so a check may not simply write it.
+
+- **A check's own, beside the user's.** macOS gives a program's per-user folders a name of
+  their own when its environment says so (`DIRHELPER_USER_DIR_SUFFIX`): its cache folder is
+  then a folder of that name in the user's. A check that declares a graphics processor is
+  given a stable one for its root folder (`provable-<digest>`), and may write Metal's two
+  folders there (`com.apple.metal`, `com.apple.metalfe`) and nothing else of it. What it
+  compiled is there for its next run; nothing it writes reaches the user's own programs,
+  and nothing of theirs reaches it.
+- **Kept and let go with the check's root.** The folder is used when the check runs, and
+  goes when the check's root is unused for its time to live (Resources and cleanup).
+- **What the step says.** Where its shaders were kept (`output.gpu.shader_cache`), so a
+  slow run can be told from a warm one.
+- **What it rests on.** Programs the system signed ignore the variable; a project's own
+  build of its tests reads it, which was tried. A program that ignores it compiles its
+  shaders again and is otherwise as before: the check still writes nothing else. On Linux
+  a driver's cache is under the check's own home in its scratch folder, and goes with it.
+
 A pass says how the run that made it was confined (`confined`: `provable`, `inherited` or
 `none`; `network`: `cut`, `declared` or `open`). It is true of its key wherever it was
 made, and a target that wants more says so: with `requireConfined`, the gate takes for a
@@ -3573,6 +3599,7 @@ it is itself recorded.
 | Scratch | a check's scratch folder | Removed on a pass, with its run's folder. On a failure, kept until that check's next step, or 7 days when it never runs again: one per check. `provable run` keeps one per check the same way. |
 | Caches | a check's kept target folder and source tree (see Kept trees and caches), a Cargo registry | An explicit cache: slots unused for 7 days removed, a slot over its limit emptied, and the whole held to a budget relative to free space. Never part of a key, so it cannot change a result. |
 | Nix store | shells, inputs, runners, locks | provable holds GC roots, with an expiry, only for what it needs (each loaded development shell, each check's shell, current locks), and collects the store itself: a collection is a step of provable's, due once a root was let go since the last one, and run when no run of provable's holds the store (`provable machine gc`, below). The store is one for the machine and its lock a cache folder's, so it is collected only with the machine's cache folder, and never from inside a step, whose cache folder is its own (time_to_explain.md, case 47). |
+| A check's shader cache | `<the user's cache folder>/provable-<digest>/com.apple.metal` and `com.apple.metalfe`, for a check that declares `gpu` on macOS | One for each check's root folder, written by the driver as it compiles; used when the check runs, and removed with the check's root when that is unused for its time to live (30 days). Its size is the driver's: what one check's shaders compile to. |
 | Collections | `<cache>/collections/`: one record per collection, and `collected.jsonl` | One small record for each collection; the log of the paths they deleted has its older half cut past 32 MiB, since one collection can write some 900 KiB of it and the log is what says what took a path that vanished. |
 | Outputs | what a check's command left in its outputs folder | One set per check: the latest. The ones before are deleted from the store at once, and the latest after 7 days unused. They are the one kind of store path provable deletes, since only provable added them. They count toward the cache budget with the slots, and go before a slot does; but never those of another checkout while a run is going on in it, which holds them to read them (time_to_explain.md, case 39). |
 | Deployments | `~/.local/state/provable-deploy/<name>/`: state files, `records/`, `qualifications/`, `runs/` and `samples/`, and the agent's log | An attempt's run (its log, events and step record) is kept for the newest 20 attempts of each step that succeeded and the newest 10 that did not, each log cut to its newest half past 1 MiB; an older run is removed, with its samples, when an attempt ends. State files are replaced in place, one each. A record is written only when a deployment's outcome changes (and for `--force`), or when its verify command's answer changes, never per retry or per interval, so they stay small and few; kept. The agent's log is cut to its newest half when it passes 1 MiB. A deployment that fetches its path holds it by one root (`fetched`), which moves to each path it fetches: the one before is the garbage collector's to take. Removing the deployment from the configuration leaves its folder; deleting it loses only history, and lets go what it held. |

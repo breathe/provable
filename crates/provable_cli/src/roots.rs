@@ -267,6 +267,10 @@ pub fn expire(nix: &dyn Nix, cache: &Path, now: SystemTime) -> io::Result<Vec<Ex
                 offered.dedup();
             }
             fs::remove_dir_all(&root)?;
+            // And the shader cache a check that declares a graphics processor kept for it.
+            if let Some((_, folder)) = crate::confine::shader_cache(&root) {
+                let _ = fs::remove_dir_all(folder);
+            }
             // The folder's release, said as a path's is: what it held is the store's to
             // collect now, so a collection is due.
             let line = serde_json::json!({

@@ -1717,7 +1717,13 @@ fn one(
     if spec.gpu && !spec.host {
         record.output.insert(
             "gpu".into(),
-            json!({ "devices": crate::confine::gpus(Path::new(crate::confine::RENDER_NODES)) }),
+            json!({
+                "devices": crate::confine::gpus(Path::new(crate::confine::RENDER_NODES)),
+                // Where its shaders are kept between runs, where it has a cache of its own.
+                "shader_cache": crate::confine::shader_cache(root)
+                    .map(|(_, folder)| folder)
+                    .filter(|folder| folder.join(crate::confine::SHADER_CACHES[0]).is_dir()),
+            }),
         );
     }
     // And what it could read of the home folder of whoever runs provable: nothing but its
@@ -3140,6 +3146,24 @@ pub fn prepare(
     // its copies; its slot holds its kept tree and caches. It may write nowhere else.
     let mut writable = vec![scratch.to_path_buf()];
     writable.extend(kept.iter().map(|kept| kept.slot.dir.clone()));
+    // A check that declares a graphics processor has a shader cache of its own, kept with
+    // its root: Metal's folders under a per-user cache folder named for it, the only part
+    // of that folder it may write (docs/design.md, A graphics processor's shader cache).
+    if spec.gpu
+        && !spec.host
+        && let Some((suffix, folder)) = crate::confine::shader_cache(root)
+    {
+        let made = crate::roots::mark_used(root).and_then(|()| {
+            crate::confine::SHADER_CACHES
+                .iter()
+                .try_for_each(|cache| fs::create_dir_all(folder.join(cache)))
+        });
+        // One that cannot be made is no reason not to run: its shaders are compiled again.
+        if made.is_ok() {
+            environment.insert(crate::confine::USER_DIR_SUFFIX.into(), suffix);
+            writable.extend(crate::confine::SHADER_CACHES.iter().map(|cache| folder.join(cache)));
+        }
+    }
     // And it reads nothing of the home folder of whoever runs provable but those: what is
     // there is in no key. The store is read wherever it is.
     let home = std::env::var_os("HOME").map(PathBuf::from);
