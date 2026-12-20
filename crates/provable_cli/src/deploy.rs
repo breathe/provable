@@ -123,6 +123,12 @@ pub struct Deployment {
     /// none, it is asked with whatever the caller's environment holds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from_authority: Option<String>,
+    /// The hash of what the path holds, as the channel's record names it under its
+    /// signatures, when it names one: a path fetched is deployed only when this machine's
+    /// store records that hash for it, so the binary cache's own signature decides only
+    /// where the bytes came from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nar_hash: Option<String>,
     /// The version of the state folder's files (`STATE`). A folder a newer provable wrote is
     /// refused, never misread.
     #[serde(default = "first_state")]
@@ -521,7 +527,8 @@ pub fn fetch_command(
 
 /// What brings a wanted path into this machine's store and holds it there: the store it
 /// is fetched from, the path, and the deployment's folder, where what holds it is kept.
-pub type Fetch<'a> = &'a dyn Fn(&str, &str, &Path) -> Result<(), String>;
+/// Its answer is the hash of what the path holds, as this machine's store records it.
+pub type Fetch<'a> = &'a dyn Fn(&str, &str, &Path) -> Result<String, String>;
 
 /// The top of a store path: the store's folder and the one name under it.
 fn store_path(path: &str) -> Option<String> {
@@ -539,7 +546,7 @@ pub(crate) fn held_here(
     folder: &Path,
     authority: Option<&str>,
     routes: Option<&str>,
-) -> Result<(), String> {
+) -> Result<String, String> {
     let whole = store_path(path).ok_or_else(|| format!("{path} is not a path in the Nix store"))?;
     // The store, held shared from the copy, which leaves the path unrooted, until it is
     // held: no collection runs between.
@@ -580,7 +587,17 @@ pub(crate) fn held_here(
         "nix-store",
         &["--realise", &whole, "--add-root", &held.display().to_string()],
     )
-    .map_err(|why| format!("{whole} could not be held by {}: {why}", held.display()))
+    .map_err(|why| format!("{whole} could not be held by {}: {why}", held.display()))?;
+    // What the store records the path holds, which it checked when the path came in.
+    use crate::nix::Nix as _;
+    crate::nix::NixCli
+        .nar_hashes(None, std::slice::from_ref(&whole), None)
+        .and_then(|hashes| {
+            hashes
+                .get(&whole)
+                .cloned()
+                .ok_or_else(|| format!("this machine's store says nothing of what {whole} holds"))
+        })
 }
 
 /// As [`run`], with what fetches a wanted path given: a test gives its own.
@@ -645,6 +662,22 @@ pub fn run_fetching(root: &Path, name: &str, options: &RunOptions, fetch: Fetch)
         }));
         fetched
     }) {
+        // What came is not what the channel's record names: whoever made the cache say it
+        // was is not to be deployed, and fetching again brings the same. Failed, with
+        // nothing called.
+        Some(Ok(held)) if wanted.nar_hash.as_ref().is_some_and(|named| *named != held) => Called {
+            started: SystemTime::now(),
+            finished: SystemTime::now(),
+            exit: Some(1),
+            stopped: None,
+            output: format!(
+                "provable: {} holds {held}, not {}, the hash the channel's record names for it; not deploying it\n",
+                wanted.path,
+                wanted.nar_hash.as_deref().unwrap_or_default()
+            ),
+            places: None,
+            places_cut: false,
+        },
         // The path is not here and could not be brought: not yet, as a command that found
         // its far side unready would say, with nothing called and nothing touched. The
         // store it comes from may answer on the next attempt.

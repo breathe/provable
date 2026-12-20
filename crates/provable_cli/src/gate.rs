@@ -647,7 +647,7 @@ pub fn gate(nix: &dyn Nix, options: &GateOptions) -> Result<GateReport, String> 
     // Each declared entry the binary cache holds, with that cache: what the channel may offer.
     // Each build entry held: the entry, the cache this gate found it in, and the address
     // the channel's record gives for it, which is none unless the flake declares one.
-    type Held = (crate::nix::Entry, String, String);
+    type Held = (crate::nix::Entry, String, String, Option<provable_trust::Acquired>);
     let mut built: BTreeMap<(String, String), Result<Held, String>> = BTreeMap::new();
     for (system, names) in &target.builds {
         let builds = builds_of(system)?;
@@ -785,7 +785,9 @@ pub fn gate(nix: &dyn Nix, options: &GateOptions) -> Result<GateReport, String> 
                 .as_ref()
                 .and_then(|declared| declared.substituter.clone())
                 .unwrap_or_default();
-            let offered = status.clone().map(|()| (entry.clone(), cache.url.clone(), read_from));
+            let offered = status
+                .clone()
+                .map(|()| (entry.clone(), cache.url.clone(), read_from, cache.reads.clone()));
             built.insert((system.clone(), entry.name.clone()), offered);
             held.insert(entry.name.clone(), status);
         }
@@ -869,7 +871,7 @@ pub fn gate(nix: &dyn Nix, options: &GateOptions) -> Result<GateReport, String> 
                             required: target.builds.get(system).is_some_and(|names| names.contains(build)),
                             held: held.map(|held| match held {
                                 Err(why) => Err(why.as_str()),
-                                Ok((entry, cache, _)) => {
+                                Ok((entry, cache, _, _)) => {
                                     let out = entry.outputs.get("out").map(String::as_str);
                                     Ok(HeldBuild {
                                         out,
@@ -885,13 +887,41 @@ pub fn gate(nix: &dyn Nix, options: &GateOptions) -> Result<GateReport, String> 
                             }),
                         },
                     );
+                    let mut requirement = requirement;
                     let offer = match held {
-                        Some(Ok((entry, _, read_from))) => entry.outputs.get("out").map(|path| Offer::Build {
-                            build: build.clone(),
-                            path: path.clone(),
-                            drv: entry.drv.clone(),
-                            binary_cache: read_from.clone(),
-                        }),
+                        Some(Ok((entry, cache, read_from, reads))) if requirement.met => {
+                            entry.outputs.get("out").and_then(|path| {
+                                // The hash of what the path holds, which what fetches it
+                                // compares with: this machine's own store has it for its own
+                                // system, and the cache its record of another's.
+                                let paths = std::slice::from_ref(path);
+                                let hashed = match *system == local {
+                                    true => nix.nar_hashes(None, paths, None),
+                                    false => nix.nar_hashes(Some(cache), paths, reads.as_ref()),
+                                };
+                                match hashed.and_then(|hashes| {
+                                    hashes
+                                        .get(path)
+                                        .cloned()
+                                        .ok_or_else(|| format!("no store said what {path} holds"))
+                                }) {
+                                    Ok(nar_hash) => Some(Offer::Build {
+                                        build: build.clone(),
+                                        path: path.clone(),
+                                        drv: entry.drv.clone(),
+                                        binary_cache: read_from.clone(),
+                                        nar_hash,
+                                    }),
+                                    Err(why) => {
+                                        requirement.met = false;
+                                        requirement.why = Some(format!(
+                                            "the hash of what {path} holds could not be read, so the channel cannot name it: {why}"
+                                        ));
+                                        None
+                                    }
+                                }
+                            })
+                        }
                         _ => None,
                     };
                     (requirement, offer)

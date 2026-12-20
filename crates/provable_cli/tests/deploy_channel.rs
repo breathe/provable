@@ -44,6 +44,7 @@ fn channel_commit(repository: &Path, parent: Option<&str>, admitted: &str, path:
                         path: path.into(),
                         drv: format!("{path}.drv"),
                         binary_cache: "file:///the/channels/cache".into(),
+                        nar_hash: format!("sha256-of-{path}"),
                     },
                 )]
                 .into(),
@@ -54,7 +55,14 @@ fn channel_commit(repository: &Path, parent: Option<&str>, admitted: &str, path:
     let work = tempfile::tempdir().unwrap();
     let record = work.path().join("channel.json");
     let flake = work.path().join("flake.nix");
-    std::fs::write(&record, channel.encode().unwrap()).unwrap();
+    // As a gate writes it once every reader reads `provable.channel.v5`: naming what the
+    // build's path holds.
+    let written = String::from_utf8(channel.encode().unwrap()).unwrap();
+    let hashed = written.replace("provable.channel.v4", "provable.channel.v5").replace(
+        "\"build\":\"system\"",
+        &format!("\"build\":\"system\",\"nar_hash\":\"sha256-of-{path}\""),
+    );
+    std::fs::write(&record, hashed).unwrap();
     std::fs::write(&flake, FLAKE).unwrap();
     let blob = |file: &Path| git(repository, &["hash-object", "-w", file.to_str().unwrap()]);
     let listed = format!(
@@ -188,6 +196,12 @@ fn a_deployment_wants_what_its_channel_offers_and_only_what_was_signed_and_comes
     assert_eq!(
         (now["pending"].as_bool(), now["wanted"]["from"].as_str()),
         (Some(true), Some("file:///the/channels/cache"))
+    );
+    // And with the hash the record names for what the path holds, which what is fetched is
+    // compared with.
+    assert_eq!(
+        now["wanted"]["nar_hash"].as_str(),
+        Some("sha256-of-/nix/store/one-system")
     );
     // Where it is fetched from is the machine's to say, over the record.
     let mine = want(

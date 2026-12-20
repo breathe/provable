@@ -44,6 +44,8 @@ pub struct Offered {
     pub path: String,
     /// The binary cache the record says holds it, when it says.
     pub binary_cache: Option<String>,
+    /// The hash of what the path holds, as the record names it, when it names one.
+    pub nar_hash: Option<String>,
 }
 
 /// The ref, in the deployment's own repository, of the channel commit last accepted.
@@ -144,6 +146,7 @@ pub fn read(dir: &Path, from: &From) -> Result<Option<Offered>, String> {
     Ok(Some(Offered {
         commit: channel.commit,
         path: offer.path().clone(),
+        nar_hash: offer.nar_hash().map(str::to_owned),
         binary_cache,
         at,
     }))

@@ -681,6 +681,15 @@ pub trait Nix: Sync {
     fn delete(&self, path: &str) -> Result<bool, String>;
     /// The hash of the store path `path`'s archive, as Nix writes it (`sha256-…`).
     fn nar_hash(&self, path: &str) -> Result<String, String>;
+    /// The hash of each of `paths`' archives as a store records it (`sha256-…`): this
+    /// machine's (`url` none), which checked it when the path came in, or the binary cache
+    /// at `url`, read as `with`. A path the store lacks is not in the answer.
+    fn nar_hashes(
+        &self,
+        url: Option<&str>,
+        paths: &[String],
+        with: Option<&Acquired>,
+    ) -> Result<BTreeMap<String, String>, String>;
     /// What `flake` declares for a session: `provable.homes` and `provable.underHome`.
     fn homes(&self, flake: &Path) -> Result<Sessions, String>;
     /// The flake directory as Nix resolves it, and its repository's HEAD.
@@ -1277,6 +1286,40 @@ impl Nix for NixCli {
 
     fn nar_hash(&self, path: &str) -> Result<String, String> {
         Ok(run(nix().args(["hash", "path", "--sri", path]))?.trim().to_owned())
+    }
+
+    fn nar_hashes(
+        &self,
+        url: Option<&str>,
+        paths: &[String],
+        with: Option<&Acquired>,
+    ) -> Result<BTreeMap<String, String>, String> {
+        if paths.is_empty() {
+            return Ok(BTreeMap::new());
+        }
+        let mut command = match url {
+            Some(_) => nix_to_cache(with),
+            None => nix(),
+        };
+        command.args([
+            "path-info",
+            "--json",
+            "--json-format",
+            "1",
+            "--option",
+            "substitute",
+            "false",
+        ]);
+        if let Some(url) = url {
+            command.args(["--store", url]);
+        }
+        let json = run(command.args(paths))?;
+        let found: BTreeMap<String, serde_json::Value> =
+            serde_json::from_str(&json).map_err(|e| format!("path-info: {e}"))?;
+        Ok(found
+            .into_iter()
+            .filter_map(|(path, info)| Some((path, info.get("narHash")?.as_str()?.to_owned())))
+            .collect())
     }
 
     fn collect_garbage(&self) -> Result<Garbage, String> {

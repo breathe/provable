@@ -906,6 +906,7 @@ fn parse_deploy(mut args: impl Iterator<Item = String>) -> Result<Request, Strin
                 service: value.remove("service"),
                 from: value.remove("from"),
                 from_authority: value.remove("cache-authority"),
+                nar_hash: None,
                 retry_interval: match value.remove("retry-interval") {
                     Some(t) => Some(
                         t.parse()
@@ -4663,6 +4664,7 @@ fn deploy_main(request: DeployRequest) -> ExitCode {
                 Ok(Some(offered)) => {
                     wanted.commit = offered.commit;
                     wanted.path = offered.path;
+                    wanted.nar_hash = offered.nar_hash;
                     wanted.from = store.or(offered.binary_cache);
                     DeployRequest::Want(wanted)
                 }

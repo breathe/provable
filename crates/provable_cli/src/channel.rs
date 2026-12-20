@@ -60,8 +60,23 @@ pub struct Source {
     pub packages: BTreeMap<String, BTreeMap<String, String>>,
 }
 
-/// The record as it is written: a build's offer names a binary cache only when the flake
-/// declares one for those who follow, and the source is there when the target gives one.
+/// The record as it is written: a build's offer names the hash of its path's archive, and a
+/// binary cache only when the flake declares one for those who follow; the source is there
+/// when the target gives one.
+#[derive(Serialize, Deserialize)]
+struct ChannelV5 {
+    target: String,
+    commit: String,
+    systems: BTreeMap<String, System>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    source: Option<Source>,
+}
+
+impl Schema for ChannelV5 {
+    const SCHEMA: &'static str = "provable.channel.v5";
+}
+
+/// The record as it was written when a build's offer named no hash.
 #[derive(Serialize, Deserialize)]
 struct ChannelV4 {
     target: String,
@@ -111,8 +126,14 @@ impl Channel {
             let mut channel = channel.clone();
             for system in channel.systems.values_mut() {
                 for offer in system.offers.values_mut() {
-                    if let Offer::Build { binary_cache, .. } = offer {
+                    // And what a build's path holds, which follows from the path: a record
+                    // written before build offers named it is the same admission.
+                    if let Offer::Build {
+                        binary_cache, nar_hash, ..
+                    } = offer
+                    {
                         binary_cache.clear();
+                        nar_hash.clear();
                     }
                 }
             }
@@ -132,6 +153,17 @@ impl Channel {
             systems,
             source,
         } = self.clone();
+        // Written as the record before, without the hashes of build entries' outputs, until
+        // every machine that reads a channel reads `provable.channel.v5`: a machine that
+        // takes provable's own channel takes the provable that reads it through that channel.
+        let mut systems = systems;
+        for system in systems.values_mut() {
+            for offer in system.offers.values_mut() {
+                if let Offer::Build { nar_hash, .. } = offer {
+                    nar_hash.clear();
+                }
+            }
+        }
         provable_records::encode(&ChannelV4 {
             target,
             commit,
@@ -143,12 +175,23 @@ impl Channel {
 
     /// The channel `bytes` record, in any version a channel was published as.
     pub fn decode(bytes: &[u8]) -> Result<Channel, String> {
-        let newest = provable_records::decode::<ChannelV4>(bytes).map(|record| Channel {
-            target: record.target,
-            commit: record.commit,
-            systems: record.systems,
-            source: record.source,
-        });
+        let newest = provable_records::decode::<ChannelV5>(bytes)
+            .map(|record| Channel {
+                target: record.target,
+                commit: record.commit,
+                systems: record.systems,
+                source: record.source,
+            })
+            .or_else(|error| {
+                provable_records::decode::<ChannelV4>(bytes)
+                    .map(|record| Channel {
+                        target: record.target,
+                        commit: record.commit,
+                        systems: record.systems,
+                        source: record.source,
+                    })
+                    .map_err(|_| error)
+            });
         let sourced = |_| {
             provable_records::decode::<ChannelV3>(bytes).map(|record| Channel {
                 target: record.target,
@@ -207,6 +250,12 @@ pub enum Offer {
         /// A record before `provable.channel.v4` always names one: where its gate read it.
         #[serde(default, skip_serializing_if = "String::is_empty")]
         binary_cache: String,
+        /// The hash of the path's archive, as Nix writes it (`sha256-…`): as its gate read
+        /// it, from its own store for its own system and back from the binary cache for
+        /// another's. What is fetched is compared with it. Empty, and absent from the
+        /// record, in a record before `provable.channel.v5`.
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        nar_hash: String,
     },
 }
 
@@ -214,6 +263,15 @@ impl Offer {
     pub fn path(&self) -> &String {
         match self {
             Offer::Check { path, .. } | Offer::Build { path, .. } => path,
+        }
+    }
+
+    /// The hash of the path's archive the record names, when it names one.
+    pub fn nar_hash(&self) -> Option<&str> {
+        match self {
+            Offer::Check { nar_hash, .. } | Offer::Build { nar_hash, .. } => {
+                Some(nar_hash.as_str()).filter(|hash| !hash.is_empty())
+            }
         }
     }
 }

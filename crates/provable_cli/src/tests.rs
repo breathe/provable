@@ -452,6 +452,24 @@ impl Nix for FakeNix {
             .collect();
         Ok(format!("sha256-{digest}"))
     }
+    fn nar_hashes(
+        &self,
+        url: Option<&str>,
+        paths: &[String],
+        _: Option<&provable_trust::Acquired>,
+    ) -> Result<std::collections::BTreeMap<String, String>, String> {
+        // A path that is here hashes as `nar_hash` says; one only the cache holds, by its name.
+        let mut found = std::collections::BTreeMap::new();
+        for path in paths {
+            if Path::new(path).exists() {
+                found.insert(path.clone(), self.nar_hash(path)?);
+            } else if url.is_some() && self.cached.borrow().contains(path) {
+                let name = path.rsplit('/').next().unwrap_or_default();
+                found.insert(path.clone(), format!("sha256-of-{name}"));
+            }
+        }
+        Ok(found)
+    }
     fn delete(&self, path: &str) -> Result<bool, String> {
         // As Nix does: a path a root still links to is kept, and a path already gone is fine.
         let rooted = |link: &PathBuf| fs::read_link(link).is_ok_and(|target| target == Path::new(path));
@@ -8227,6 +8245,9 @@ fn a_channel_offers_a_build_entry_the_target_requires() {
             // Where this gate read the cache is this machine's own word for it, and no
             // part of what is published: a machine that follows says where it fetches from.
             binary_cache: String::new(),
+            // Written without what the path holds until every reader reads the record
+            // that names it (`provable.channel.v5`).
+            nar_hash: String::new(),
         }
     );
     let json = run_in(repo.path(), "git", &["show", "refs/provable/channel/main:channel.json"]);
@@ -8246,6 +8267,18 @@ fn a_channel_offers_a_build_entry_the_target_requires() {
     assert!(
         matches!(&read.systems["test-system"].offers["tool"], Offer::Build { binary_cache, .. } if binary_cache == "file:///cache"),
         "{read:?}"
+    );
+    // A record that names what the path holds (`provable.channel.v5`) is read with it; the
+    // record written now names none.
+    assert!(!json.contains("nar_hash"), "{json}");
+    let hashed = json
+        .replace("provable.channel.v4", "provable.channel.v5")
+        .replace("\"build\":\"tool\"", "\"build\":\"tool\",\"nar_hash\":\"sha256-held\"");
+    let read = crate::channel::Channel::decode(hashed.as_bytes()).unwrap();
+    assert_eq!(
+        read.systems["test-system"].offers["tool"].nar_hash(),
+        Some("sha256-held"),
+        "{hashed}"
     );
     assert!(
         nix.links
@@ -9687,6 +9720,7 @@ fn what_a_deployment_qualifies_is_published_signed() {
         service: None,
         from: None,
         from_authority: None,
+        nar_hash: None,
         verify_detached: false,
         state: STATE,
     };
@@ -10783,6 +10817,7 @@ fn real_nix_a_channel_with_a_source_gives_the_commits_own_flake() {
                         path: prebuilt.clone(),
                         drv: packages["tool"].clone(),
                         binary_cache: "file:///cache".into(),
+                        nar_hash: "sha256-of-tool".into(),
                     },
                 )]
                 .into(),
@@ -11094,6 +11129,7 @@ fn real_nix_a_channels_build_offer_is_the_store_path_by_name() {
                         path: path.clone(),
                         drv: "/nix/store/00000000000000000000000000000000-tool-1.0.drv".into(),
                         binary_cache: "file:///cache".into(),
+                        nar_hash: "sha256-of-tool".into(),
                     },
                 )]
                 .into(),
@@ -12413,6 +12449,7 @@ fn the_agent_waits_between_attempts_but_not_for_a_new_want() {
         service: None,
         from: None,
         from_authority: None,
+        nar_hash: None,
         verify_detached: false,
         state: STATE,
     };
@@ -12530,6 +12567,7 @@ fn a_deployed_path_is_qualified_by_its_verify_command() {
         service: None,
         from: None,
         from_authority: None,
+        nar_hash: None,
         verify_detached: false,
         state: STATE,
     };
@@ -12708,6 +12746,7 @@ fn a_deployment_converges_records_changes_and_waits_for_a_commit() {
         service: None,
         from: None,
         from_authority: None,
+        nar_hash: None,
         verify_detached: false,
         state: crate::deploy::STATE,
     };
@@ -14794,6 +14833,7 @@ fn a_held_deployment_waits_for_an_approval_a_pinned_key_signed() {
         service: None,
         from: None,
         from_authority: None,
+        nar_hash: None,
         verify_detached: false,
         state: crate::deploy::STATE,
     };
@@ -15103,6 +15143,7 @@ fn the_holds_decision_is_a_function_of_the_records() {
         service: None,
         from: None,
         from_authority: None,
+        nar_hash: None,
         verify_detached: false,
         state: crate::deploy::STATE,
     };
@@ -17367,6 +17408,7 @@ fn a_deployment_replaces_a_service_while_it_is_stopped_and_goes_back_when_it_is_
         service: Some(service.into()),
         from: None,
         from_authority: None,
+        nar_hash: None,
         verify_detached: false,
         state: STATE,
     };
@@ -18230,6 +18272,9 @@ fn a_deployment_fetches_its_path_from_where_it_is_said_to_be() {
         "install",
         &[&format!("append {} install $1", log.display())],
     );
+    // What the channel's record names for what the path holds, and what the fetch brings.
+    let named: RefCell<Option<String>> = Default::default();
+    let brings = RefCell::new("sha256-what-came".to_owned());
     let wanting = |path: &str, from: Option<&str>| Deployment {
         name: "app".into(),
         repository: None,
@@ -18249,6 +18294,7 @@ fn a_deployment_fetches_its_path_from_where_it_is_said_to_be() {
         service: None,
         from: from.map(str::to_owned),
         from_authority: None,
+        nar_hash: named.borrow().clone(),
         verify_detached: false,
         state: STATE,
     };
@@ -18266,7 +18312,7 @@ fn a_deployment_fetches_its_path_from_where_it_is_said_to_be() {
                     .open(&log)
                     .and_then(|mut file| std::io::Write::write_all(&mut file, b"fetched\n"))
                     .unwrap();
-                Ok(())
+                Ok(brings.borrow().clone())
             }
             false => Err(format!(
                 "{path} is not in this machine's store and could not be fetched from {from}: no answer"
@@ -18319,6 +18365,24 @@ fn a_deployment_fetches_its_path_from_where_it_is_said_to_be() {
             "fetch /nix/store/two-app from http://cache.example"
         ]
     );
+    // The channel's record names what the path holds, and what came holds something else:
+    // whoever made the cache say it was the path is not deployed, the command is not called,
+    // and the attempt failed, since fetching again brings the same.
+    *named.borrow_mut() = Some("sha256-named".into());
+    let (outcome, output) = deploy("/nix/store/four-app", Some("http://cache.example"));
+    assert_eq!(outcome, Outcome::Failed, "{output}");
+    assert!(
+        output.contains(
+            "/nix/store/four-app holds sha256-what-came, not sha256-named, the hash the channel's record names"
+        ),
+        "{output}"
+    );
+    assert_eq!(said(), ["fetched"]);
+    // What came is what it names: deployed.
+    *brings.borrow_mut() = "sha256-named".into();
+    let (outcome, output) = deploy("/nix/store/five-app", Some("http://cache.example"));
+    assert_eq!(outcome, Outcome::Deployed, "{output}");
+    assert_eq!(said(), ["fetched", "install /nix/store/five-app"]);
 
     // With real Nix: a path that is in the store already is fetched from nowhere and held,
     // by a root in the deployment's folder that names the whole store path, whatever is
@@ -19121,6 +19185,7 @@ fn a_deployments_commands_are_told_the_commit_that_wants_the_path() {
         service: None,
         from: None,
         from_authority: None,
+        nar_hash: None,
         verify_detached: false,
         state: STATE,
     };
@@ -20537,6 +20602,7 @@ fn a_detached_verify_is_started_by_the_service_manager() {
             service: None,
             from: None,
             from_authority: None,
+            nar_hash: None,
             state: STATE,
         },
     )
@@ -21228,6 +21294,7 @@ fn a_pass_that_wrote_to_standard_error_is_a_notice_until_a_run_writes_none() {
             service: None,
             from: None,
             from_authority: None,
+            nar_hash: None,
             verify_detached: false,
             state: STATE,
         },
@@ -21699,6 +21766,7 @@ fn deploys(root: &Path, name: &str, repository: Option<&Path>, target: &str, com
             service: None,
             from: None,
             from_authority: None,
+            nar_hash: None,
             verify_detached: false,
             state: crate::deploy::STATE,
         },
@@ -21980,6 +22048,7 @@ fn status_says_a_target_runs_once_its_deployment_has_put_it_in_place() {
                 service: None,
                 from: None,
                 from_authority: None,
+                nar_hash: None,
                 verify_detached: false,
                 state: crate::deploy::STATE,
             },
