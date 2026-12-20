@@ -852,6 +852,41 @@ enforces it.
 What the proof is not. It is of this statement, not of the Rust that computes a key: the
 two agree only as far as the table's middle column is true of the code.
 
+### Minimal and correct, in the words of build systems
+
+The terms of *Build systems à la carte* (Mokhov, Mitchell and Peyton Jones, 2018) fit
+provable, and are used here to say what a run of checks promises:
+
+- **Tasks, store, traces.** A check is a task, a pass is its value, and the state folder
+  with the passes machines share is the store. A key made from the content of everything
+  a check declares is what the paper calls a deep constructive trace: it can be looked up
+  on any machine, as a cloud build's can. What an observer saw a check read is the trace a
+  verifying rebuilder checks against: the dependencies found by running, which the paper
+  calls dynamic.
+- **The scheduler and the rebuilder are two choices.** Which step runs next is the
+  machine's schedule (Executors); whether a step runs at all is its key. The paper shows
+  the two are independent, and provable keeps them so: no schedule decides that a pass is
+  stale, and no key decides an order.
+- **Early cutoff.** A check is keyed by the content of what it consumes, not by the run
+  that made it, so a step above it that ran again and made the same outputs runs nothing
+  below it.
+
+Two claims follow, and are to be stated and proved in `proofs/` beside reuse:
+
+- **Correct.** After a run, each check's recorded result is what running it now would
+  give.
+- **Minimal.** A run runs each check at most once, and only a check whose key changed: one
+  that depends, through what it declares, on something that changed.
+
+Both rest on the assumptions of What reuse assumes, and the second on one more: that a
+key covers what the check reads and no more. A key wider than what is read runs a check
+again for a change it never reads, and is not minimal: How far a key is from the narrowest
+that would do (below) measures that distance, and the observer (An observer of what a
+step's processes do) is what shows a key narrow enough to be correct. A step that observes
+the world (a host check that always runs, a detached check, a deployment's verify) is
+outside both claims, as the paper's volatile tasks are: its result is of a moment, not of
+its inputs.
+
 ### How far a key is from the narrowest that would do
 
 The proof and the rechecks are about a reused pass being right. The other question is
@@ -1226,9 +1261,8 @@ itself, of which a quiet machine is one use.)
 
 A host check, or a deployment's verify, that observes the machine (which ports listen,
 what runs) must be shown what the machine shows a program it starts. On macOS it is not,
-below provable: a process with a
-live ancestor that is not the system's own (provable, or any program from the Nix store) is
-shown less. `netstat` under a host check listed none of the 32 listening sockets it listed
+below provable: a process with a live ancestor that is not the system's own (provable, or
+any program from the Nix store) is shown less. `netstat` under a host check listed none of the 32 listening sockets it listed
 from a person's shell; a binary of one's own that started `/bin/sh` saw none, one that
 replaced itself with it saw all, and a job launchd started saw all. So the cause is the
 ancestry, not the environment or the process group, which were each tried alone.
@@ -1238,7 +1272,17 @@ ancestry, not the environment or the process group, which were each tried alone.
   check's folder and environment, writing to the step's log, with its exit status left
   for provable. provable waits for it, and removes the job when its time is up or the run
   is interrupted, which ends what it runs. A deployment's verify declared detached
-  (`verifyDetached`) is started the same way, with the path, as a verify always is. What it runs must be the system's own too: a verify that was a shell from the Nix store, started by launchd, still saw no sockets.
+  (`verifyDetached`) is started the same way, with the path, as a verify always is. What
+  it runs must be the system's own too: a verify that was a shell from the Nix store,
+  started by launchd, still saw no sockets.
+- **Nothing between launchd and the command.** The job is the command itself: launchd
+  sets its folder (`WorkingDirectory`), its standard input (`/dev/null`), its log and its
+  environment, and keeps its exit status, which provable reads from launchd, so no shell
+  runs on provable's side of the command. The environment is exactly the step's (a check's
+  variables, or a verify's own), never the caller's, so the job does not differ with who
+  asked for it. Where provable must act inside the job, it is through a program of
+  provable's that replaces itself with the command (`exec`), so that no program of
+  provable's stays an ancestor.
 - **Said as what it is.** Its record says the service manager held it
   (`output.supervision.containment`). Its processes are not provable's descendants, so the
   run's observer does not see them, and the step is not observed.
@@ -1476,7 +1520,27 @@ observed, and recorded beside the prediction, as evidence of what the world did:
 
 Markers say what flowed. What was read and never printed needs something that watches the
 kernel, which takes a privilege, code for one system, and a process that outlives a step.
-None of that is provable's. So provable asks, and something else answers.
+What a step depended on is evidence, and provable is where evidence is kept, judged and
+shown, so the observer is provable's: all of it but the privilege. The part that holds
+the privilege is small and reads the kernel; the rest is provable's own code; and what
+shows a machine's activity to a person is a surface over what provable recorded.
+
+- **Where its parts live.** Three parts, each kept as small as its job allows:
+  - *The collector*, one per system, is the one part with a privilege (eBPF on Linux, the
+    kernel's trace buffer on macOS): a program of provable's of its own, run as its own
+    user, as the credential broker is, holding that privilege and no other. It reads the
+    kernel, keeps one process tree's events, and writes them to these lines. It judges
+    nothing and keeps nothing.
+  - *The observer's logic* is provable's, in one crate, the same on every system:
+    following a tree, placing a path, the proof of an observer before it is believed, the
+    lease, what a step says it read, and from that what each step depended on.
+  - *A surface* (a menu bar's view of a machine, a terminal's, a page's) reads provable's
+    records and what a collector is writing, and shows what runs now and what each step
+    read. It holds no tracing logic of its own, so two surfaces never disagree on what
+    was observed.
+
+  A program outside provable may still answer as an observer, to the same lines: the
+  lines are the contract, and provable's collectors are one way to meet it.
 
 - **What is asked.** For the processes of one step (provable journals each with when it
   started and ended): which files they opened, to read or to write, which programs they
@@ -1488,7 +1552,7 @@ None of that is provable's. So provable asks, and something else answers.
   `exec`, `exit`, `open` with the path and whether to read or write, an open that failed
   said as that) and says first what it is, its version and which kinds it covers, so that
   a kind it does not write is not read as a thing that did not happen. The reference has
-  the words. Provable names no such program.
+  the words. The run is told which program by the machine (`prove --observer`), not by the repository.
 - **How long it watches.** As long as the run holds its lease, which is a pipe: when the
   run ends, or the provable that started it dies, the pipe closes and the observer stops.
   No length is agreed beforehand, and nothing is left watching by a run that is gone. An
