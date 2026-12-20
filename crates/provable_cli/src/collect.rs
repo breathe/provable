@@ -139,10 +139,48 @@ fn free(path: &str) -> Option<u64> {
     Some(stat.f_bavail.saturating_mul(stat.f_frsize))
 }
 
+/// Whether this process may collect the store `nix` names with the lock under `cache`. Nix's
+/// own store (`/nix/store`) is one for the whole machine, while its lock is a cache
+/// folder's: a collection that took another folder's lock would run beside every run that
+/// holds the machine's, and delete what they had made and not yet held. So the machine's
+/// store is collected only with the machine's cache folder, and never from inside a step
+/// of provable's (`PROVABLE_EVENTS` is set), whose home and cache folders are its own. A
+/// store of a test's own is any folder's to collect.
+fn may_collect(nix: &dyn Nix, cache: &Path) -> Result<(), String> {
+    if nix.store() != "/nix/store" {
+        return Ok(());
+    }
+    if std::env::var_os(provable_events::VARIABLE).is_some() {
+        return Err(format!(
+            "this is a step of provable's ({} is set), whose cache folder is its own: the machine's store is collected between runs, not inside one",
+            provable_events::VARIABLE
+        ));
+    }
+    let same = |a: &Path, b: &Path| {
+        a.canonicalize()
+            .ok()
+            .zip(b.canonicalize().ok())
+            .is_some_and(|(a, b)| a == b)
+            || a == b
+    };
+    match crate::cache::CacheConfig::default_root() {
+        Some(machine) if same(&machine, cache) => Ok(()),
+        machine => Err(format!(
+            "the machine's store is collected with the lock every run holds, under the machine's cache folder ({}); {} is another",
+            machine.map_or_else(
+                || "none: neither XDG_CACHE_HOME nor HOME is set".into(),
+                |m| m.display().to_string()
+            ),
+            cache.display()
+        )),
+    }
+}
+
 /// Look at the store under `cache`: let go of roots unused for their time to live, then
 /// collect if that or an earlier release made a collection due, or when `asked`, unless a
 /// run of provable's holds the store.
 pub fn look(nix: &dyn Nix, cache: &Path, asked: bool) -> Result<Looked, String> {
+    may_collect(nix, cache)?;
     let io = |error: std::io::Error| format!("{}: {error}", cache.display());
     let expired = crate::roots::expire(nix, cache, SystemTime::now()).map_err(io)?;
     let due = due(cache);

@@ -85,6 +85,13 @@ let
       inherit (cfg) routes capacity;
       provable = cfg.package;
     };
+  # The collection of a binary cache this machine collects (`gc.nix`).
+  collects = cfg.gc.binaryCache != null;
+  gcProgram = import ./gc.nix { inherit pkgs lib; } {
+    inherit (cfg.gc) binaryCache cacheAuthority interval;
+    inherit (cfg) routes capacity;
+    provable = cfg.package;
+  };
   # Each repository this machine gates (`gate.nix`).
   gateProgram =
     name: gate:
@@ -218,10 +225,12 @@ in
     };
     gate = import ./gate_options.nix { inherit lib; };
     prove = import ./prove_options.nix { inherit lib; };
+    gc = import ./gc_options.nix { inherit lib; };
   };
 
   config =
-    lib.mkIf (cfg.gate != { } || cfg.prove != { } || cfg.deployments != { } || cfg.deploy != { })
+    lib.mkIf
+      (cfg.gate != { } || cfg.prove != { } || cfg.deployments != { } || cfg.deploy != { } || collects)
       {
         assertions = [
           (own.clash deployments cfg.deploy)
@@ -235,6 +244,7 @@ in
           lib.optional looks look
           ++ lib.mapAttrsToList proveProgram cfg.prove
           ++ lib.mapAttrsToList gateProgram cfg.gate
+          ++ lib.optional collects gcProgram
           ++ lib.optional (takenInputs != [ ]) takenProgram
           ++ lib.mapAttrsToList deployProgram deployments
           ++ lib.mapAttrsToList askingProgram cfg.deploy;
@@ -288,6 +298,8 @@ in
             name: gate:
             lib.nameValuePair "provable-gate-${name}" (looking "provable-gate-${name}" gate.interval)
           ) cfg.gate
+          # The collection of a binary cache this machine collects, at its own interval.
+          // lib.optionalAttrs collects { provable-gc = looking "provable-gc" cfg.gc.interval; }
 
           # Each deployment's agent runs its program at login and whenever the pending mark exists.
           # The program itself waits `retryInterval` seconds between attempts at the same path and

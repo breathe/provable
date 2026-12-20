@@ -242,7 +242,7 @@ every command and its options; most are run by the jobs a machine keeps, and sel
        provable show keys [--state DIR] [--runs N] [--json]
        provable show change [--flake DIR] [--state DIR] [--cache DIR] [--target TARGET] [--machine HOST ...] [--taker REPOSITORY ...] [--signed-by KEY ...] [--wait SECONDS] [--json] [COMMIT]
        provable show board [--flake DIR] [--state DIR] [--cache DIR] [--target TARGET] [--changes N] [--machine HOST ...] [--taker REPOSITORY ...] [--signed-by KEY ...] [--json]
-       provable machine gc [--cache DIR]
+       provable machine gc [--cache DIR] [--binary-cache URL --cache-authority NAME [--routes FILE]]
        provable root serve --config FILE --state DIR [--socket PATH]
        provable root ask [--socket PATH] [--as WHO] -- COMMAND ...
        provable root pending|declared|show ID|status ID|submit [--socket PATH]
@@ -336,9 +336,11 @@ enum Request {
     Landed(provable_cli::landed::Options, AdmitOptions),
     /// Root on a machine, approved by its owner's presence.
     Root(RootAsked),
-    /// Collect the store now, unless a run of provable's holds it.
+    /// Collect the store now, unless a run of provable's holds it; and a binary cache, when
+    /// one is given and its collection is due.
     Gc {
         cache: PathBuf,
+        binary_cache: Option<CollectedCache>,
     },
     /// Where one change stands: `show change`.
     Change {
@@ -1296,15 +1298,15 @@ fn parse_as(mut args: impl Iterator<Item = String>, shown: bool) -> Result<Reque
         Some(c) if c == "root" => return parse_root(args.collect()).map(Request::Root),
         Some(c) if c == "gc" => {
             let wrong = |what: &str| format!("provable machine gc: {what}\n{USAGE}");
-            let mut cache = None;
+            let (mut cache, mut binary_cache, mut authority, mut routes) = (None, None, None, None);
             let mut args = args;
             while let Some(arg) = args.next() {
+                let mut value = || args.next().ok_or_else(|| wrong(&format!("{arg} needs a value")));
                 match arg.as_str() {
-                    "--cache" => {
-                        cache = Some(PathBuf::from(
-                            args.next().ok_or_else(|| wrong("--cache needs a folder"))?,
-                        ))
-                    }
+                    "--cache" => cache = Some(PathBuf::from(value()?)),
+                    "--binary-cache" => binary_cache = Some(value()?),
+                    "--cache-authority" => authority = Some(value()?),
+                    "--routes" => routes = Some(value()?),
                     "-h" | "--help" => return Err(USAGE.into()),
                     other => return Err(wrong(&format!("unexpected {other:?}"))),
                 }
@@ -1312,7 +1314,17 @@ fn parse_as(mut args: impl Iterator<Item = String>, shown: bool) -> Result<Reque
             let cache = cache
                 .or_else(provable_cli::cache::CacheConfig::default_root)
                 .ok_or_else(|| wrong("no cache folder: neither XDG_CACHE_HOME nor HOME is set; give --cache"))?;
-            return Ok(Request::Gc { cache });
+            // A binary cache is collected as an authority that may delete from it.
+            let binary_cache = match (binary_cache, authority) {
+                (Some(url), authority) => Some(CollectedCache { url, authority, routes }),
+                (None, None) if routes.is_none() => None,
+                (None, _) => {
+                    return Err(wrong(
+                        "--cache-authority and --routes are for a binary cache: give --binary-cache",
+                    ));
+                }
+            };
+            return Ok(Request::Gc { cache, binary_cache });
         }
         Some(c) if c == "costs" || c == "keys" => {
             let keys = c == "keys";
@@ -2453,6 +2465,76 @@ fn run_root(asked: RootAsked) -> ExitCode {
     }
 }
 
+/// A binary cache `provable machine gc` collects: its URL, the authority it is collected as,
+/// and the routes file that says how this machine has it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct CollectedCache {
+    url: String,
+    authority: Option<String>,
+    routes: Option<String>,
+}
+
+/// Collect the binary cache `collected` when its collection is due (docs/design.md, What the
+/// binary cache keeps), and say what it came to; its exit code: 0 when it collected, or
+/// nothing was due, or nothing could be deleted yet; 1 when it failed.
+fn collect_binary_cache(cache: &std::path::Path, collected: &CollectedCache) -> u8 {
+    use provable_cli::holds;
+    let now = std::time::SystemTime::now();
+    let url = &collected.url;
+    if !holds::due(cache, url, now) {
+        println!("provable gc: {url}: no collection due: one ran less than a day ago");
+        return 0;
+    }
+    let with = match &collected.authority {
+        None => None,
+        Some(name) => match provable_cli::deploy::machine_routes_of(collected.routes.as_deref())
+            .and_then(|routes| routes.acquire(name).map_err(|refusal| refusal.to_string()))
+        {
+            Ok(with) => Some(with),
+            Err(why) => {
+                eprintln!("provable gc: {url}: not collected: the authority {name}: {why}");
+                return 1;
+            }
+        },
+    };
+    let collection = provable_cli::objects::Objects::of(url)
+        .and_then(|objects| holds::collect(cache, url, &objects, with.as_ref(), now));
+    let gib = |bytes: u64| format!("{:.1} GiB", bytes as f64 / f64::from(1u32 << 30));
+    match collection {
+        Ok(c) => {
+            let lapsed = c.holds.iter().filter(|held| held.lapsed).count();
+            println!(
+                "provable gc: {url}: {} holds files ({lapsed} lapsed) hold {} of its {} paths; {} younger than the grace are kept",
+                c.holds.len(),
+                c.held,
+                c.paths,
+                c.young
+            );
+            match (c.deleting, c.collectable) {
+                (_, 0) => println!("provable gc: {url}: nothing to delete"),
+                (true, n) => println!("provable gc: {url}: deleted {n} paths ({})", gib(c.collectable_bytes)),
+                (false, n) => println!(
+                    "provable gc: {url}: would delete {n} paths ({}), and deletes nothing until holds files have been seen for {} days{}",
+                    gib(c.collectable_bytes),
+                    holds::LAPSE.as_secs() / 86_400,
+                    match &c.holds_since {
+                        Some(since) => format!(" (since {since})"),
+                        None => " (none has been seen)".into(),
+                    }
+                ),
+            }
+            for error in &c.errors {
+                eprintln!("provable gc: {url}: {error}");
+            }
+            u8::from(!c.errors.is_empty())
+        }
+        Err(why) => {
+            eprintln!("provable gc: {url}: not collected: {why}");
+            1
+        }
+    }
+}
+
 /// Say what a look at the store came to (`provable machine gc`, and `provable prove --due` after its
 /// checks), as `command`; and its exit code: 0 when it collected or nothing was due,
 /// [`NOT_NOW`] when runs held the store, 1 when it failed.
@@ -2859,6 +2941,13 @@ fn say_gated(report: &provable_cli::gate::GateReport, state: &std::path::Path) -
             false
         }
     };
+    match &report.holds {
+        Some(Ok(object)) if !brief() => println!("holds: what the channel holds is said at {object}"),
+        Some(Err(why)) => println!(
+            "holds: what the channel holds was not said in the binary cache ({why}); its collection keeps it only while an earlier holds file says so"
+        ),
+        _ => {}
+    }
     for (machine, told) in &report.hinted {
         match told {
             Ok(()) => println!("hint: {machine} was told to look"),
@@ -3655,8 +3744,10 @@ fn main() -> ExitCode {
             }
         }
         Request::Root(asked) => run_root(asked),
-        Request::Gc { cache } => {
-            ExitCode::from(say_collection(provable_cli::collect::look(&NixCli, &cache, true), "gc"))
+        Request::Gc { cache, binary_cache } => {
+            let store = say_collection(provable_cli::collect::look(&NixCli, &cache, true), "gc");
+            let collected = binary_cache.map_or(0, |binary_cache| collect_binary_cache(&cache, &binary_cache));
+            ExitCode::from(store.max(collected))
         }
         Request::Change {
             flake,

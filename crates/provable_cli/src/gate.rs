@@ -78,6 +78,9 @@ pub struct GateReport {
     /// What publishing the target's channel did, or why it could not be published, when
     /// the target declares one and the commit is admitted.
     pub channel: Option<Result<Published, String>>,
+    /// Where what the channel holds was written in the binary cache, or why it was not,
+    /// when the channel was published.
+    pub holds: Option<Result<String, String>>,
     /// Why nothing was published, for an admitted commit of a target that declares
     /// something of a channel (its keys, who signs it, where it goes) and has none.
     pub no_channel: Option<String>,
@@ -1060,6 +1063,21 @@ pub fn gate(nix: &dyn Nix, options: &GateOptions) -> Result<GateReport, String> 
         };
         publish(nix, &options.flake, &options.cache_root, &channel, &message, &to)
     });
+    // What the channel holds in the binary cache is said there each time it is published,
+    // so the cache's collection keeps it (docs/design.md, What the binary cache keeps).
+    let holds = match &channel {
+        Some(Ok(Published::Moved { .. } | Published::Unchanged { .. })) => Some((|| {
+            let declared = builds_of(&local_system).ok().and_then(|builds| builds.binary_cache);
+            let applied = options.cache.apply(declared, nix)?;
+            let objects = crate::objects::Objects::of(&applied.cache.url)?;
+            let writes = applied.cache.writes?;
+            let repository = source_url(&options.flake, target.channel_remote.as_deref())?;
+            crate::holds::write(&options.flake, &repository, &options.target, &objects, writes.as_ref())?
+                .map(|name| objects.named(&name))
+                .ok_or_else(|| "the target's channel names nothing yet".to_owned())
+        })()),
+        _ => None,
+    };
     // A channel that moved has machines to tell.
     if matches!(&channel, Some(Ok(Published::Moved { .. }))) {
         hinted.extend(crate::hint::send(&options.hints));
@@ -1154,6 +1172,7 @@ pub fn gate(nix: &dyn Nix, options: &GateOptions) -> Result<GateReport, String> 
         record,
         locks,
         channel,
+        holds,
         no_channel,
         trust,
         waited: waits,

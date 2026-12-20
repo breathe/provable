@@ -5550,6 +5550,139 @@ fn a_step_whose_input_vanished_says_whether_provable_released_it() {
     );
 }
 
+/// Nix's own store is one for the machine, and is collected only with the lock every run
+/// holds, under the machine's cache folder: a collection asked for with another folder is
+/// refused, and inside a step of provable's (which has a home and cache of its own) one is
+/// never made. A real turn of a gate inside provable's own tests, which runs what is due in
+/// a fresh cache folder, once collected the machine's store beside the run, and deleted a
+/// shell's derivation two of its tests then read (time_to_explain.md, case 47).
+#[test]
+fn the_machines_store_is_collected_only_with_the_machines_cache_folder() {
+    let nix = FakeNix::new(Path::new("/nix/store"), vec![]);
+    let elsewhere = tempfile::tempdir().unwrap();
+    let refused = crate::collect::look(&nix, elsewhere.path(), true).unwrap_err();
+    match std::env::var_os(provable_events::VARIABLE) {
+        Some(_) => assert!(refused.contains("is a step of provable's"), "{refused}"),
+        None => assert!(
+            refused.ends_with(&format!("{} is another", elsewhere.path().display())),
+            "{refused}"
+        ),
+    }
+    // Nothing was let go or written there.
+    assert_eq!(fs::read_dir(elsewhere.path()).unwrap().count(), 0);
+}
+
+/// A binary cache keeps what a gate's holds file names and everything that references,
+/// and a collection deletes the rest once it is older than the grace: a record before its
+/// archive, each deletion a line. Until holds files have been seen for as long as one
+/// lapses, it deletes nothing and says what it would have; with no holds file, or one it
+/// cannot read, it deletes nothing; and a holds file not written for that long holds
+/// nothing.
+#[test]
+fn a_binary_cache_keeps_what_its_channels_hold_and_collects_the_rest() {
+    use crate::holds::{GRACE, Holds, LAPSE, SCHEMA, collect, object};
+    use std::time::{Duration, SystemTime};
+    let cache = tempfile::tempdir().unwrap();
+    let bucket = tempfile::tempdir().unwrap();
+    let objects = crate::objects::Objects::Folder(bucket.path().into());
+    let now = SystemTime::now();
+    let day = Duration::from_secs(24 * 60 * 60);
+    let hash = |letter: char| letter.to_string().repeat(32);
+    // A path pushed `age` ago, referencing others: its record, and its archive.
+    let push = |letter: char, references: &[char], age: Duration| {
+        let refs: Vec<String> = references.iter().map(|r| format!("{}-dep", hash(*r))).collect();
+        let narinfo = format!(
+            "StorePath: /nix/store/{}-{letter}\nURL: nar/{}.nar\nCompression: none\nFileSize: 100\nReferences: {}\n",
+            hash(letter),
+            hash(letter),
+            refs.join(" ")
+        );
+        for (name, text) in [
+            (format!("{}.narinfo", hash(letter)), narinfo),
+            (format!("nar/{}.nar", hash(letter)), "archive".into()),
+        ] {
+            let file = bucket.path().join(&name);
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(&file, text).unwrap();
+            fs::File::options()
+                .write(true)
+                .open(&file)
+                .unwrap()
+                .set_modified(now - age)
+                .unwrap();
+        }
+    };
+    let holds = |paths: &[char], written: SystemTime| {
+        let held = Holds {
+            schema: SCHEMA.into(),
+            repository: "git+https://example.invalid/app".into(),
+            target: "main".into(),
+            at: "c0ffee".into(),
+            written: provable_steps::timestamp(written),
+            paths: paths.iter().map(|p| format!("/nix/store/{}-{p}", hash(*p))).collect(),
+        };
+        let name = object(&held.repository, &held.target);
+        objects
+            .replace(&name, &serde_json::to_vec(&held).unwrap(), None)
+            .unwrap();
+    };
+    let there = |letter: char| bucket.path().join(format!("{}.narinfo", hash(letter))).exists();
+    // a is held and references b, which references c; d is old and held by nothing; e is
+    // held by nothing and young.
+    push('a', &['b'], 20 * day);
+    push('b', &['c'], 20 * day);
+    push('c', &[], 20 * day);
+    push('d', &[], 20 * day);
+    push('e', &[], day);
+
+    // No holds file: nothing says what to keep, so nothing is deleted.
+    let first = collect(cache.path(), "file:///bucket", &objects, None, now).unwrap();
+    assert!(!first.deleting && first.holds_since.is_none());
+    assert!(['a', 'b', 'c', 'd', 'e'].iter().all(|l| there(*l)));
+
+    // Holds files seen for less than a lapse: what would go is said, and nothing goes.
+    holds(&['a'], now);
+    let second = collect(cache.path(), "file:///bucket", &objects, None, now).unwrap();
+    assert_eq!(
+        (second.held, second.young, second.collectable),
+        (3, 1, 1),
+        "{second:#?}"
+    );
+    assert!(!second.deleting && there('d'));
+
+    // Once they have been seen that long: the old path nothing holds goes, its record and
+    // its archive; what is held, and what it references, and what is young, stay.
+    let later = now + LAPSE;
+    holds(&['a'], later);
+    let third = collect(cache.path(), "file:///bucket", &objects, None, later).unwrap();
+    assert!(third.deleting && third.errors.is_empty(), "{third:#?}");
+    assert_eq!(third.collectable, 2);
+    assert!(!there('d') && !bucket.path().join(format!("nar/{}.nar", hash('d'))).exists());
+    assert!(['a', 'b', 'c'].iter().all(|l| there(*l)));
+    // e is past the grace by now, and held by nothing: gone too.
+    assert!(later.duration_since(now - day).unwrap() > GRACE && !there('e'));
+    let log = fs::read_to_string(crate::holds::folder(cache.path(), "file:///bucket").join("collected.jsonl")).unwrap();
+    assert!(log.contains(&format!("/nix/store/{}-d", hash('d'))), "{log}");
+
+    // A holds file that cannot be read: nothing is deleted.
+    push('f', &[], 20 * day);
+    fs::write(bucket.path().join("provable/holds/broken/main.json"), "not json").ok();
+    fs::create_dir_all(bucket.path().join("provable/holds/broken")).unwrap();
+    fs::write(bucket.path().join("provable/holds/broken/main.json"), "not json").unwrap();
+    let fourth = collect(cache.path(), "file:///bucket", &objects, None, later).unwrap();
+    assert!(
+        !fourth.deleting && !fourth.errors.is_empty() && there('f'),
+        "{fourth:#?}"
+    );
+    fs::remove_file(bucket.path().join("provable/holds/broken/main.json")).unwrap();
+
+    // A holds file not written for a lapse holds nothing: what it named goes.
+    let much_later = later + LAPSE + day;
+    let fifth = collect(cache.path(), "file:///bucket", &objects, None, much_later).unwrap();
+    assert!(fifth.holds[0].lapsed && fifth.deleting, "{fifth:#?}");
+    assert!(!there('a') && !there('b') && !there('c') && !there('f'));
+}
+
 /// A check whose shell cannot be read says, when the store no longer has the shell's
 /// derivation, what let it go: a collection of provable's that deleted it, or that nothing
 /// of provable's did. A shell whose derivation is there says only that it could not be read.
@@ -7922,6 +8055,31 @@ fn an_admitted_commit_moves_the_targets_channel_forward() {
         ]
     );
     assert!(Path::new(&v1.path()).exists());
+    // What the channel needs kept in a binary cache is the same two, on every system, and
+    // a gate with no binary cache says why it said nothing there.
+    let (at, held) = crate::channel::held(repo.path(), "main").unwrap().unwrap();
+    let mut both = vec![v1.path().clone(), v2.path().clone()];
+    both.sort();
+    assert_eq!(held, both);
+    let report = gated(&ids[1]);
+    assert!(
+        matches!(&report.holds, Some(Err(why)) if why.contains("no binary cache")),
+        "{:?}",
+        report.holds
+    );
+    // Written to a cache, it says the channel's commit and those paths, under the
+    // repository and target.
+    let folder = tempfile::tempdir().unwrap();
+    let objects = crate::objects::Objects::Folder(folder.path().into());
+    let name = crate::holds::write(repo.path(), "git+https://example.invalid/app", "main", &objects, None)
+        .unwrap()
+        .unwrap();
+    assert_eq!(name, crate::holds::object("git+https://example.invalid/app", "main"));
+    let written: crate::holds::Holds = serde_json::from_slice(&objects.get(&name, None).unwrap().unwrap()).unwrap();
+    assert_eq!(
+        (written.at, written.paths, written.target),
+        (at, both, "main".to_owned())
+    );
 
     // A commit the channel's is not an ancestor of, and an earlier one: it stays.
     for behind in [&side, &ids[0]] {
@@ -11960,6 +12118,8 @@ fn real_nix_the_home_manager_module_evaluates_in_home_manager() {
       provable.gate.three = {{ path = "/Users/me/three"; inputs.other = {{ }}; }};
       # And is told to look, on an address of its own.
       provable.hint.listen = "127.0.0.1:7411";
+      # And collects a binary cache, as an authority that may delete from it.
+      provable.gc = {{ binaryCache = "s3://cache?endpoint=http://cache.example"; cacheAuthority = "cache-collect"; }};
       # And deploys what a channel names, with no input that names the channel.
       provable.deploy.home = {{
         url = "https://git.example/me/configuration"; target = "mac"; command = "/bin/activate";
@@ -11991,6 +12151,8 @@ in {{
   prove = builtins.readFile "${{pkgs.lib.findFirst (package: package.name == "provable-prove-tool") null
     home.config.home.packages}}/bin/provable-prove-tool";
   gateAgent = home.config.launchd.agents.provable-gate-one.config;
+  gc = builtins.readFile "${{pkgs.lib.findFirst (package: package.name == "provable-gc") null
+    home.config.home.packages}}/bin/provable-gc";
   taken = builtins.readFile "${{pkgs.lib.findFirst (package: package.name == "provable-taken") null
     home.config.home.packages}}/bin/provable-taken";
   interval = agent.config.StartInterval;
@@ -12036,6 +12198,7 @@ in {{
             "provable-gate-one",
             "provable-gate-three",
             "provable-gate-two",
+            "provable-gc",
             "provable-taken",
             "provable-deploy-stack",
             "provable-deploy-home"
@@ -12138,8 +12301,18 @@ in {{
             "provable-gate-one",
             "provable-gate-three",
             "provable-gate-two",
+            "provable-gc",
             "provable-look"
         ])
+    );
+    // The collection asks for its turn, then collects the store and the cache as that authority.
+    let gc = home["gc"].as_str().unwrap();
+    assert!(
+        gc.contains("machine turn gc --capacity 2 --interval 3600")
+            && gc.contains(
+                "machine gc --binary-cache 's3://cache?endpoint=http://cache.example' --cache-authority cache-collect"
+            ),
+        "{gc}"
     );
 
     let (drains, asks) = (
@@ -13785,6 +13958,10 @@ fn objects_beside_a_cache_are_read_and_written_with_signed_requests() {
                 .is_some_and(|a| a.starts_with("AWS4-HMAC-SHA256 Credential=AKEY/") && a.contains("/eu-test-1/s3/"));
             let (status, answer) = match (signed, method.as_str()) {
                 (false, _) => ("403 Forbidden", b"<Code>AccessDenied</Code>".to_vec()),
+                (true, "DELETE") => {
+                    kept.remove(&path);
+                    ("204 No Content", vec![])
+                }
                 (true, "PUT") => {
                     kept.insert(path, body);
                     ("200 OK", vec![])
@@ -13801,11 +13978,16 @@ fn objects_beside_a_cache_are_read_and_written_with_signed_requests() {
                     };
                     let prefix = format!("/bucket/{}", asked("prefix").unwrap_or_default());
                     let from: usize = asked("continuation-token").and_then(|at| at.parse().ok()).unwrap_or(0);
-                    let names: Vec<&String> = kept.keys().filter(|name| name.starts_with(&prefix)).collect();
+                    // With a delimiter, only what is directly in the folder.
+                    let direct = asked("delimiter").is_some();
+                    let names: Vec<&String> = kept
+                        .keys()
+                        .filter(|name| name.starts_with(&prefix) && !(direct && name[prefix.len()..].contains('/')))
+                        .collect();
                     let mut page = String::from("<ListBucketResult>");
                     for name in names.iter().skip(from).take(2) {
                         page.push_str(&format!(
-                            "<Contents><Key>{}</Key></Contents>",
+                            "<Contents><Key>{}</Key><LastModified>2026-12-20T17:00:56.224Z</LastModified></Contents>",
                             name.trim_start_matches("/bucket/")
                         ));
                     }
@@ -13893,6 +14075,40 @@ fn objects_beside_a_cache_are_read_and_written_with_signed_requests() {
         ]
     );
     assert_eq!(objects.list("provable/passes", Some(&writer)).unwrap(), [name]);
+    // Listed with when each was written, only what is directly in a folder: the top, or
+    // one below it.
+    let written = std::time::UNIX_EPOCH + std::time::Duration::from_millis(1_797_786_056_224);
+    let top = objects.listed("", Some(&writer)).unwrap();
+    assert!(top.is_empty(), "{top:?}");
+    assert_eq!(objects.put("abc.narinfo", b"StorePath: x", Some(&writer)), Ok(true));
+    let top = objects.listed("", Some(&writer)).unwrap();
+    assert_eq!(
+        top,
+        [crate::objects::Listed {
+            name: "abc.narinfo".into(),
+            written
+        }]
+    );
+    assert_eq!(objects.listed("provable/rechecks/key", Some(&writer)).unwrap().len(), 3);
+    assert_eq!(objects.listed("provable/rechecks", Some(&writer)).unwrap(), vec![]);
+    // Replaced, over what is there; and deleted, which is done whether or not it was there.
+    objects
+        .replace("provable/holds/x/main.json", b"one", Some(&writer))
+        .unwrap();
+    objects
+        .replace("provable/holds/x/main.json", b"two", Some(&writer))
+        .unwrap();
+    assert_eq!(
+        objects.get("provable/holds/x/main.json", Some(&writer)),
+        Ok(Some(b"two".to_vec()))
+    );
+    objects.delete("abc.narinfo", Some(&writer)).unwrap();
+    objects.delete("abc.narinfo", Some(&writer)).unwrap();
+    assert_eq!(objects.get("abc.narinfo", Some(&writer)), Ok(None));
+    let refused = objects
+        .delete("provable/holds/x/main.json", Some(&stranger))
+        .unwrap_err();
+    assert!(refused.contains("answered 403 to the authority stranger"), "{refused}");
     assert_eq!(
         objects.list("provable/rechecks/other", Some(&writer)).unwrap(),
         Vec::<String>::new()

@@ -3502,7 +3502,7 @@ it is itself recorded.
 | A builder's checkout | `~/.local/state/provable-prove/<name>.checkout` | One for each repository a machine builds for, made for a build and removed when it ends; the build's records beside it are evidence, and what it built is the binary cache's and Nix's to keep. |
 | Scratch | a check's scratch folder | Removed on a pass, with its run's folder. On a failure, kept until that check's next step, or 7 days when it never runs again: one per check. `provable run` keeps one per check the same way. |
 | Caches | a check's kept target folder and source tree (see Kept trees and caches), a Cargo registry | An explicit cache: slots unused for 7 days removed, a slot over its limit emptied, and the whole held to a budget relative to free space. Never part of a key, so it cannot change a result. |
-| Nix store | shells, inputs, runners, locks | provable holds GC roots, with an expiry, only for what it needs (each loaded development shell, each check's shell, current locks), and collects the store itself: a collection is a step of provable's, due once a root was let go since the last one, and run when no run of provable's holds the store (`provable machine gc`, below). |
+| Nix store | shells, inputs, runners, locks | provable holds GC roots, with an expiry, only for what it needs (each loaded development shell, each check's shell, current locks), and collects the store itself: a collection is a step of provable's, due once a root was let go since the last one, and run when no run of provable's holds the store (`provable machine gc`, below). The store is one for the machine and its lock a cache folder's, so it is collected only with the machine's cache folder, and never from inside a step, whose cache folder is its own (time_to_explain.md, case 47). |
 | Collections | `<cache>/collections/`: one record per collection, and `collected.jsonl` | One small record for each collection; the log of the paths they deleted has its older half cut past 32 MiB, since one collection can write some 900 KiB of it and the log is what says what took a path that vanished. |
 | Outputs | what a check's command left in its outputs folder | One set per check: the latest. The ones before are deleted from the store at once, and the latest after 7 days unused. They are the one kind of store path provable deletes, since only provable added them. They count toward the cache budget with the slots, and go before a slot does; but never those of another checkout while a run is going on in it, which holds them to read them (time_to_explain.md, case 39). |
 | Deployments | `~/.local/state/provable-deploy/<name>/`: state files, `records/`, `qualifications/`, `runs/` and `samples/`, and the agent's log | An attempt's run (its log, events and step record) is kept for the newest 20 attempts of each step that succeeded and the newest 10 that did not, each log cut to its newest half past 1 MiB; an older run is removed, with its samples, when an attempt ends. State files are replaced in place, one each. A record is written only when a deployment's outcome changes (and for `--force`), or when its verify command's answer changes, never per retry or per interval, so they stay small and few; kept. The agent's log is cut to its newest half when it passes 1 MiB. A deployment that fetches its path holds it by one root (`fetched`), which moves to each path it fetches: the one before is the garbage collector's to take. Removing the deployment from the configuration leaves its folder; deleting it loses only history, and lets go what it held. |
@@ -3605,15 +3605,22 @@ the store's, at the cache's scale: what something holds is kept, and the rest is
 collected.
 
 - **What holds a path there.** A gate that publishes a channel says, in the cache, what it
-  needs kept (`provable/holds/<repository>/<target>.json`, replaced at each move): what the
-  channel names now and what it named before its last move, as the channel's own offers
-  are held on its machine, and for each deployment of it that publishes what it
-  qualified, the newest path that qualified, which is what `deploy undo` goes back to. A
-  pass shared with its outputs holds those outputs for 7 days after it was last used, as
-  a check's latest outputs are held in a store. Each holds what it names and the closure
-  of that, read from the cache's own records of each path's references, with no store.
+  needs kept (`provable/holds/<repository>/<target>.json`, where `<repository>` is a
+  digest of where the channel is published, written each time it publishes): what the
+  channel names now and what it named before its last move, on every system, as the
+  channel's own offers are held on its machine, and for each deployment of it that
+  publishes what it qualified, the newest path that qualified, which is what `deploy
+  undo` goes back to. Each holds what it names and the closure of that, read from the
+  cache's own records of each path's references, with no store. (A shared pass names its
+  outputs by a manifest, and pushes nothing that needs holding.)
 - **What lets it go.** A gate's next move replaces what it holds. A holds file not
   replaced for 30 days lapses, as a channel no gate has published to for 30 days does.
+- **Nothing is deleted until holds have been said for as long.** A gate says what it holds
+  when it publishes, so a channel that has not moved since holds began to be said holds
+  nothing yet, and would lose what it offers. A collection therefore deletes nothing until
+  it has seen holds files in the cache for 30 days, and says meanwhile what it would
+  delete and how much; with no holds file at all, or one it cannot read, it deletes
+  nothing.
 - **The rest is collected, after a grace.** A path nothing holds is deleted once it has
   been in the cache for 7 days: a build pushed for an admission still waiting on another
   system, or a request not yet answered, is not yet named by any channel, and the grace
@@ -3621,10 +3628,13 @@ collected.
   that cannot be fetched.
 - **Who collects.** A collection of the cache is part of the machine's one collection
   (`provable machine gc`), which collects whatever the machine has the right to: its own
-  store always, and a binary cache where it holds the cache's right to delete. The cache's
-  part is due once a holds file changed since its last one, and is recorded, each path
-  deleted a line, so that a path a deployment failed to fetch can be said to have been
-  collected, when and why. It holds nothing alone: a push during a collection is
+  store always, and a binary cache it is declared to collect (`provable.gc`), as an
+  authority the cache lets delete. One machine collects a cache. The cache's part is due
+  once a day, since a path becomes collectable by its age alone and what a moved channel
+  let go waits out the grace in any case, and it is recorded, each path deleted a line, so
+  that a path a deployment failed to fetch can be said to have been collected, when and
+  why. What it learned of each path's record is kept beside its records, since a record
+  never changes once written. It holds nothing alone: a push during a collection is
   protected by the grace, not by a lock.
 - **Records are not collected.** What provable keeps beside the builds (passes, rechecks,
   manifests, answers) is evidence, small, and kept, as on a machine.

@@ -21,6 +21,7 @@ pub mod evidence;
 pub mod gate;
 pub mod hint;
 pub mod hold;
+pub mod holds;
 pub mod hook;
 pub mod inline_tests;
 pub mod keys;

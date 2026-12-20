@@ -32,6 +32,20 @@ struct Credentials {
     token: Option<String>,
 }
 
+/// What a request sends: an object's bytes (a PUT), or that it is to be deleted.
+#[derive(Clone, Copy)]
+enum Sends<'a> {
+    Bytes(&'a [u8]),
+    Delete,
+}
+
+/// An object's name, and when it was last written, as a listing says.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Listed {
+    pub name: String,
+    pub written: std::time::SystemTime,
+}
+
 /// A folder of this process's own, which only this user can enter, removed with the value.
 struct Private(PathBuf);
 
@@ -138,7 +152,7 @@ impl Objects {
     /// One request to an object store: the status it answered with, and the body, which is
     /// read from `folder`. The credentials are told to `curl` on its standard input, never
     /// as an argument.
-    fn request(&self, name: &str, with: Option<&Acquired>, sends: Option<&[u8]>) -> Result<(String, Vec<u8>), String> {
+    fn request(&self, name: &str, with: Option<&Acquired>, sends: Option<Sends>) -> Result<(String, Vec<u8>), String> {
         let Objects::Store { region, .. } = self else {
             unreachable!("a folder is read as files");
         };
@@ -161,15 +175,19 @@ impl Objects {
                 config.push_str(&format!("header = \"x-amz-security-token: {}\"\n", quoted(&token)));
             }
         }
-        if let Some(bytes) = sends {
-            use sha2::Digest as _;
-            let body = private.0.join("body");
-            fs::write(&body, bytes).map_err(|e| format!("{}: {e}", body.display()))?;
-            let digest: String = sha2::Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect();
-            config.push_str(&format!(
-                "request = \"PUT\"\ndata-binary = \"@{}\"\nheader = \"Content-Type: application/json\"\nheader = \"x-amz-content-sha256: {digest}\"\n",
-                quoted(&body.display().to_string())
-            ));
+        match sends {
+            Some(Sends::Bytes(bytes)) => {
+                use sha2::Digest as _;
+                let body = private.0.join("body");
+                fs::write(&body, bytes).map_err(|e| format!("{}: {e}", body.display()))?;
+                let digest: String = sha2::Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect();
+                config.push_str(&format!(
+                    "request = \"PUT\"\ndata-binary = \"@{}\"\nheader = \"Content-Type: application/json\"\nheader = \"x-amz-content-sha256: {digest}\"\n",
+                    quoted(&body.display().to_string())
+                ));
+            }
+            Some(Sends::Delete) => config.push_str("request = \"DELETE\"\n"),
+            None => {}
         }
         let mut child = Command::new("curl")
             .args(["--silent", "--show-error", "--max-time", "30", "--config", "-"])
@@ -255,31 +273,6 @@ impl Objects {
                 }
             }
             Objects::Store { .. } => {
-                // Every byte that is not a letter, a digit or one of `-._~` as its code.
-                let coded = |text: &str| -> String {
-                    text.bytes()
-                        .map(|byte| match byte {
-                            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
-                                (byte as char).to_string()
-                            }
-                            other => format!("%{other:02X}"),
-                        })
-                        .collect()
-                };
-                let within = |text: &str, tag: &str| -> Vec<String> {
-                    text.split(&format!("<{tag}>"))
-                        .skip(1)
-                        .filter_map(|rest| rest.split_once(&format!("</{tag}>")).map(|(value, _)| value))
-                        .map(|value| {
-                            value
-                                .replace("&lt;", "<")
-                                .replace("&gt;", ">")
-                                .replace("&quot;", "\"")
-                                .replace("&apos;", "'")
-                                .replace("&amp;", "&")
-                        })
-                        .collect()
-                };
                 let mut next: Option<String> = None;
                 loop {
                     let mut asked = format!("?list-type=2&prefix={}", coded(&format!("{prefix}/")));
@@ -321,7 +314,7 @@ impl Objects {
                 write(&to).map_err(|e| format!("{}: {e}", to.display()))?;
             }
             Objects::Store { .. } => {
-                let (status, body) = self.request(name, with, Some(bytes))?;
+                let (status, body) = self.request(name, with, Some(Sends::Bytes(bytes)))?;
                 if status != "200" {
                     return Err(self.refused(name, with, &status, &body));
                 }
@@ -329,4 +322,145 @@ impl Objects {
         }
         Ok(true)
     }
+
+    /// Keep `bytes` as the object `name`, over whatever is there: for an object that says
+    /// what something holds now, which is replaced as that changes.
+    pub fn replace(&self, name: &str, bytes: &[u8], with: Option<&Acquired>) -> Result<(), String> {
+        match self {
+            Objects::Folder(folder) => {
+                let to = folder.join(name);
+                let write = |to: &Path| -> std::io::Result<()> {
+                    fs::create_dir_all(to.parent().expect("an object's name has a folder"))?;
+                    let beside = to.with_extension(format!("{}.part", std::process::id()));
+                    fs::write(&beside, bytes)?;
+                    fs::rename(&beside, to)
+                };
+                write(&to).map_err(|e| format!("{}: {e}", to.display()))
+            }
+            Objects::Store { .. } => {
+                let (status, body) = self.request(name, with, Some(Sends::Bytes(bytes)))?;
+                match status.as_str() {
+                    "200" => Ok(()),
+                    _ => Err(self.refused(name, with, &status, &body)),
+                }
+            }
+        }
+    }
+
+    /// Delete the object `name`; one that is not there is deleted already.
+    pub fn delete(&self, name: &str, with: Option<&Acquired>) -> Result<(), String> {
+        match self {
+            Objects::Folder(folder) => match fs::remove_file(folder.join(name)) {
+                Ok(()) => Ok(()),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                Err(error) => Err(format!("{}: {error}", self.named(name))),
+            },
+            Objects::Store { .. } => {
+                let (status, body) = self.request(name, with, Some(Sends::Delete))?;
+                match status.as_str() {
+                    "200" | "204" | "404" => Ok(()),
+                    _ => Err(self.refused(name, with, &status, &body)),
+                }
+            }
+        }
+    }
+
+    /// The objects directly in the folder `prefix` (`""`: the top), each with when it was
+    /// last written, in order of name: not those in folders below it. A store is asked a
+    /// page at a time (`ListObjectsV2`, with `/` as the delimiter).
+    pub fn listed(&self, prefix: &str, with: Option<&Acquired>) -> Result<Vec<Listed>, String> {
+        let mut found = vec![];
+        match self {
+            Objects::Folder(folder) => {
+                let within = folder.join(prefix);
+                let entries = match fs::read_dir(&within) {
+                    Ok(entries) => entries,
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
+                    Err(error) => return Err(format!("{}: {error}", within.display())),
+                };
+                for entry in entries.flatten() {
+                    let path = entry.path();
+                    let Ok(meta) = entry.metadata() else { continue };
+                    if !meta.is_file() {
+                        continue;
+                    }
+                    if let (Some(name), Ok(written)) =
+                        (path.strip_prefix(folder).ok().and_then(Path::to_str), meta.modified())
+                    {
+                        found.push(Listed {
+                            name: name.to_owned(),
+                            written,
+                        });
+                    }
+                }
+            }
+            Objects::Store { .. } => {
+                let folder = if prefix.is_empty() {
+                    String::new()
+                } else {
+                    format!("{prefix}/")
+                };
+                let mut next: Option<String> = None;
+                loop {
+                    let mut asked = format!("?list-type=2&delimiter=%2F&prefix={}", coded(&folder));
+                    if let Some(token) = &next {
+                        asked = format!("?continuation-token={}&{}", coded(token), &asked[1..]);
+                    }
+                    let (status, body) = self.request(&asked, with, None)?;
+                    if status != "200" {
+                        return Err(self.refused(&asked, with, &status, &body));
+                    }
+                    let page = String::from_utf8_lossy(&body);
+                    for contents in within(&page, "Contents") {
+                        let (Some(name), Some(written)) = (
+                            within(&contents, "Key").into_iter().next(),
+                            within(&contents, "LastModified").into_iter().next(),
+                        ) else {
+                            continue;
+                        };
+                        let written = crate::sample::millis(&written)
+                            .and_then(|ms| u64::try_from(ms).ok())
+                            .map(|ms| std::time::UNIX_EPOCH + std::time::Duration::from_millis(ms))
+                            .ok_or(format!(
+                                "{}: {name} was last written at {written:?}, which is not a time",
+                                self.named(prefix)
+                            ))?;
+                        found.push(Listed { name, written });
+                    }
+                    next = within(&page, "NextContinuationToken").into_iter().next();
+                    if next.is_none() || within(&page, "IsTruncated").first().map(String::as_str) != Some("true") {
+                        break;
+                    }
+                }
+            }
+        }
+        found.sort_by(|a, b| a.name.cmp(&b.name));
+        Ok(found)
+    }
+}
+
+/// Every byte of `text` that is not a letter, a digit or one of `-._~` as its code.
+fn coded(text: &str) -> String {
+    text.bytes()
+        .map(|byte| match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => (byte as char).to_string(),
+            other => format!("%{other:02X}"),
+        })
+        .collect()
+}
+
+/// Each value of the element `tag` in the XML `text`, its entities read back.
+fn within(text: &str, tag: &str) -> Vec<String> {
+    text.split(&format!("<{tag}>"))
+        .skip(1)
+        .filter_map(|rest| rest.split_once(&format!("</{tag}>")).map(|(value, _)| value))
+        .map(|value| {
+            value
+                .replace("&lt;", "<")
+                .replace("&gt;", ">")
+                .replace("&quot;", "\"")
+                .replace("&apos;", "'")
+                .replace("&amp;", "&")
+        })
+        .collect()
 }

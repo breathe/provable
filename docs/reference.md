@@ -108,7 +108,7 @@ runs that held the store as `output.held_by`; and, as a check's step says it, wh
 registered and removed while it ran (`output.store`, phase `collect`). A look that found
 nothing due makes no run.
 
-### `provable machine gc [--cache DIR]`
+### `provable machine gc [--cache DIR] [--binary-cache URL --cache-authority NAME [--routes FILE]]`
 
 Collects the Nix store (`nix store gc`): deletes every path no root holds. First, roots
 unused for their time to live are let go (as a check's step does). It runs only while no
@@ -123,7 +123,24 @@ used (the default cache folder otherwise). Each collection writes a record and t
 it deleted (`<cache>/collections/`, Files). Says why it ran, how long it took, what Nix said
 it deleted and freed, and the free space where the store is before and after. Exit status:
 0 when it collected, 75 when runs held the store, 1 when Nix failed or the cache folder
-could not be used.
+could not be used. Nix's own store (`/nix/store`) is one for the machine, so it is collected only with the machine's cache folder (the default one), whose lock every run holds, and never inside a step of provable's (`PROVABLE_EVENTS` is set): with another `--cache`, or there, it is refused, and exits 1.
+
+With `--binary-cache`, it then collects that binary cache when its collection is due: when
+none has run, or a day after the last (docs/design.md, What the binary cache keeps). It
+reads every holds file a gate wrote there (`provable/holds/<repository>/<target>.json`,
+`provable.holds.v1`: `repository`, `target`, the channel's commit `at`, `written`, and the
+store `paths` it holds), lets one not written for 30 days lapse, follows each held path's
+references through the cache's records (`<hash>.narinfo`), and deletes each record that
+nothing holds and that is older than 7 days, then the archive it names (`URL`). It deletes
+nothing until holds files have been seen in the cache for 30 days, nor when there is none
+or one cannot be read: it says what it would have deleted and how much. `--cache-authority`
+names the authority it reads, lists and deletes as, as the routes file (`--routes`, or
+what `PROVABLE_AUTHORITIES` holds or names) has it; with none, no credentials (a folder).
+It says how many holds files it read and how many lapsed, how many of the cache's paths
+are held, how many are kept as younger than the grace, and what it deleted or would have.
+Each collection of a cache writes a record and the paths it deleted
+(`<cache>/collections/cache/<cache>/`, Files). Exit status: the store's, or 1 when the
+cache could not be collected or something of it could not be read or deleted.
 
 ### `provable root serve --config FILE --state DIR [--socket PATH]`, `provable root ask [--socket PATH] [--as WHO] -- COMMAND ...`, `provable root pending|declared|show ID|status ID|submit [--socket PATH]`, `provable root approve HOST ID|grant HOST SCOPE [--for SECONDS] [--holder WHO]|revoke HOST|pending HOST [--authority NAME] [--routes FILE]`
 
@@ -1658,6 +1675,10 @@ not starting with `.`:
 | `<cache>/roots/released.jsonl` | `prove`, `admit`, `gc`, `due` | Every store path a root of provable's let go, one JSON object to a line, added under the file's lock: `at`, the `pid` and `command` of the process, the `path`, `why` (`replaced`: a check's newer outputs took its root; `evicted`: for the cache budget; `expired`: its root went unused past its time to live; `channel`: a channel no longer offers it), whether the store `deleted` it (not when another root still held it), and an `error` when Nix could not be asked; and every root folder let go for its time to live (`root`, with `at`, `pid`, `command` and `why`, `expired`), since what it held is then the store's to collect. Its older half is cut when it passes 1 MiB. A release newer than the newest collection covered makes a collection due (`provable machine gc`). A step that finds outputs it consumes gone from the store (a consumed copy, `scratch_failed`, or a family member's item, `item_unreadable`) says in its summary which process released them, when and why, from the newest line for that path, or that no root of provable's on this machine did, so something else deleted them, and which collection of provable's deleted them, when one did; and lists the lines under `details.gone` (`path`, `released`, `collected`). |
 | `<cache>/collections/<started>-<pid>-<number>.json` | `gc`, `due` | One garbage collection of the store (`provable.collection.v1`), written create-only when it ends, numbered within its process (six digits) since two of one process may begin in one millisecond: `started`, `ended`, `seconds`, the `pid` and `command`, `why` (`first`: none had run here; `released`: roots were let go since the newest; `asked`: `provable machine gc`), how many releases it covered (`released`) and the newest one's time (`released_through`), the root folders it let go first (`expired`), how many paths it `deleted` and what Nix `said`, an `error` when Nix failed, and the bytes free where the store is before and after (`free_before`, `free_after`). Small, one for each collection. |
 | `<cache>/collections/collected.jsonl` | `gc`, `due` | Every store path a collection deleted, one JSON object to a line (`at`, when the collection began; `pid`; `path`), written before its record, under the file's lock. Its older half is cut when it passes 32 MiB. |
+| `<cache>/collections/cache/<cache>/<started>-<pid>-<number>.json` | `gc` | One collection of a binary cache (`provable.cache_collection.v1`), written create-only: the cache's `cache` URL, when it `started` and `ended`, its `pid` and `command`, each holds file read (`holds`: its `object`, `repository`, `target`, `written`, how many `paths`, and whether it `lapsed`), how many `paths` the cache has, how many are `held`, kept as `young`, or `collectable` (and their bytes, `collectable_bytes`), whether it was `deleting` or only saying, since when holds files were seen (`holds_since`), and what could not be done (`errors`). `<cache>` is a digest of the cache's URL. |
+| `<cache>/collections/cache/<cache>/collected.jsonl` | `gc` | Every path a collection deleted from that cache, one JSON object to a line (`at`, `pid`, the store `path`, and the archive's `bytes`); its older half is cut when it passes 32 MiB. |
+| `<cache>/collections/cache/<cache>/narinfos.json` | `gc` | What collections learned of the cache's records, which never change once written (each path's `store_path`, archive `url`, `references` and `file_size`), with when holds files were first seen and when the last collection ended: replaced at each, and an entry dropped when its path is gone from the cache. |
+| `provable/holds/<repository>/<target>.json`, in a binary cache | `admit` | What a target's channel holds there (`provable.holds.v1`, above), replaced each time the gate publishes the channel; `<repository>` is a digest of where the channel is published. |
 | `<cache>/machine/store/` | `prove`, `due`, `recheck`, `admit`, `take`, `build`, `shell-env`, `shell`, `run`, `deploy`, `gc` | The store's lock: `lock`, held shared by every run of provable's between what Nix makes for it and the root provable gives that, and alone by a collection, which takes it only when no run holds it; and `held/`, one small note per holder, removed when it lets go, which a collection that cannot run names. |
 | `authorities.lock` in the flake's folder | `authority sync`, `authority endorse` | The flake's declared authorities, committed with it: `{"version": 1, "authorities": {NAME: {...}}}`, each with its `holder`, `algorithm`, `presence`, its `public` key line, and an `endorsement` when it has one (`by`, the endorsing authority's name in the lock, and its `signature`, base64, over `provable-authority-endorsement-v1`, NAME, `holder`, `algorithm` or `-`, `presence` and `public`, each on a line). Keys sorted, written whole. Read by `lib.pin`, the gate of a target that requires its authorities, and `provable status` (drift: a key held here, as the machine's routes have it, that is missing or is not the lock's, `machine.authority_drift`, which makes the status `attention`; never re-pinned by itself). |
 | `<cache>/root/pending/<host>.json` | `root pending HOST`, `root approve` | What waits for root on `host`, as this machine last found it: `host`, `at` (when that last changed), and the `requests`. One small file for each machine asked, replaced whole (written beside it and renamed over it); `provable status` reads those not yet ended. |
@@ -1786,6 +1807,7 @@ logs to `~/Library/Logs/<its name>.log`:
 |---|---|---|
 | `provable-look` (`nix/look.nix`) | asks the channel of each deployment that has one (`provable-deploy-<name> want`), then proves what is asked of the machine (`provable-prove-<name>`); also runs at once when the machine is told to look | the smallest a deployment or a repository proved for names |
 | `provable-gate-<name>` | one turn of the repository's gate (`provable gate`): its takes, what is due, what its branch brings | `provable.gate.<name>.interval` |
+| `provable-gc` (`nix/gc.nix`) | the machine's collection (`provable machine gc --binary-cache`): its store, and the binary cache it collects | `provable.gc.interval` |
 
 Proving for a gate elsewhere and a turn of a gate here each run a repository's checks, so
 each asks for its turn before its work (`provable machine turn`, `nix/turn.nix`): at most
@@ -1968,6 +1990,21 @@ check and admission is in the repository's records.
 With any input it also adds `provable-taken [INPUT]`: `provable show taken INPUT` over the
 checkouts of the repositories gated here that take that input. `INPUT` may be left out
 when they all take one input.
+
+#### Collecting a binary cache
+
+| Option | Default | Meaning |
+|---|---|---|
+| `provable.gc.binaryCache` | `null` | A binary cache this machine collects (`provable machine gc --binary-cache`): what no gate's holds file holds and has been there for 7 days is deleted, once holds files have been seen there for 30 days. One machine collects a cache. `null`: none. |
+| `provable.gc.cacheAuthority` | `null` | The authority the cache is collected as, by its name in `provable.routes`: one the cache lets delete. `null`: no credentials. |
+| `provable.gc.interval` | `3600` | Seconds between runs of the collection's job; the cache's part is due once a day. |
+
+It adds the program `provable-gc` (`nix/gc.nix`) and a job of that name. Each run asks for
+its turn among the machine's jobs (`provable machine turn gc`), and then runs
+`provable.package` as `provable machine gc --binary-cache <binaryCache>
+[--cache-authority <cacheAuthority>] [--routes <provable.routes>]`, which collects the
+machine's store too. What it says goes to the job's log; each collection's record is in
+the cache folder (Files).
 
 ### `nixosModules.root`
 

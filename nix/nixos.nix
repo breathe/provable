@@ -63,6 +63,13 @@ let
       inherit (cfg) routes capacity;
       provable = cfg.package;
     };
+  # The collection of a binary cache this machine collects (`gc.nix`).
+  collects = cfg.gc.binaryCache != null;
+  gcProgram = import ./gc.nix { inherit pkgs lib; } {
+    inherit (cfg.gc) binaryCache cacheAuthority interval;
+    inherit (cfg) routes capacity;
+    provable = cfg.package;
+  };
   # Each repository this machine gates (`gate.nix`), as the home-manager module has them.
   gateProgram =
     name: gate:
@@ -92,13 +99,20 @@ let
   smallest = lib.foldl' lib.min 86400;
   # Each repository gated, as a job of its own: its program's name, what it is, and its
   # interval.
-  jobs = lib.mapAttrs' (
-    name: gate:
-    lib.nameValuePair "provable-gate-${name}" {
-      description = "A turn of the gate of ${gate.path}";
-      inherit (gate) interval;
-    }
-  ) cfg.gate;
+  jobs =
+    lib.mapAttrs' (
+      name: gate:
+      lib.nameValuePair "provable-gate-${name}" {
+        description = "A turn of the gate of ${gate.path}";
+        inherit (gate) interval;
+      }
+    ) cfg.gate
+    // lib.optionalAttrs collects {
+      provable-gc = {
+        description = "The collection of this machine's store and of the binary cache it collects";
+        inherit (cfg.gc) interval;
+      };
+    };
   deployProgram =
     name: _:
     import ./deploy_program.nix { inherit pkgs lib; } {
@@ -197,10 +211,12 @@ in
     };
     gate = import ./gate_options.nix { inherit lib; };
     prove = import ./prove_options.nix { inherit lib; };
+    gc = import ./gc_options.nix { inherit lib; };
   };
 
   config =
-    lib.mkIf (cfg.gate != { } || cfg.prove != { } || cfg.deployments != { } || cfg.deploy != { })
+    lib.mkIf
+      (cfg.gate != { } || cfg.prove != { } || cfg.deployments != { } || cfg.deploy != { } || collects)
       {
         assertions = [
           (own.clash deployments cfg.deploy)
@@ -222,6 +238,7 @@ in
         ++ lib.optional looks look
         ++ lib.mapAttrsToList proveProgram cfg.prove
         ++ lib.mapAttrsToList gateProgram cfg.gate
+        ++ lib.optional collects gcProgram
         ++ lib.mapAttrsToList deployProgram deployments
         ++ lib.mapAttrsToList askingProgram cfg.deploy;
 
