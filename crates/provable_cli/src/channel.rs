@@ -153,18 +153,7 @@ impl Channel {
             systems,
             source,
         } = self.clone();
-        // Written as the record before, without the hashes of build entries' outputs, until
-        // every machine that reads a channel reads `provable.channel.v5`: a machine that
-        // takes provable's own channel takes the provable that reads it through that channel.
-        let mut systems = systems;
-        for system in systems.values_mut() {
-            for offer in system.offers.values_mut() {
-                if let Offer::Build { nar_hash, .. } = offer {
-                    nar_hash.clear();
-                }
-            }
-        }
-        provable_records::encode(&ChannelV4 {
+        provable_records::encode(&ChannelV5 {
             target,
             commit,
             systems,

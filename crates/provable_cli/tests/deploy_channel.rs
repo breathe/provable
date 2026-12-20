@@ -55,14 +55,7 @@ fn channel_commit(repository: &Path, parent: Option<&str>, admitted: &str, path:
     let work = tempfile::tempdir().unwrap();
     let record = work.path().join("channel.json");
     let flake = work.path().join("flake.nix");
-    // As a gate writes it once every reader reads `provable.channel.v5`: naming what the
-    // build's path holds.
-    let written = String::from_utf8(channel.encode().unwrap()).unwrap();
-    let hashed = written.replace("provable.channel.v4", "provable.channel.v5").replace(
-        "\"build\":\"system\"",
-        &format!("\"build\":\"system\",\"nar_hash\":\"sha256-of-{path}\""),
-    );
-    std::fs::write(&record, hashed).unwrap();
+    std::fs::write(&record, channel.encode().unwrap()).unwrap();
     std::fs::write(&flake, FLAKE).unwrap();
     let blob = |file: &Path| git(repository, &["hash-object", "-w", file.to_str().unwrap()]);
     let listed = format!(

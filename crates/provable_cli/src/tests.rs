@@ -8245,21 +8245,21 @@ fn a_channel_offers_a_build_entry_the_target_requires() {
             // Where this gate read the cache is this machine's own word for it, and no
             // part of what is published: a machine that follows says where it fetches from.
             binary_cache: String::new(),
-            // Written without what the path holds until every reader reads the record
-            // that names it (`provable.channel.v5`).
-            nar_hash: String::new(),
+            // What the path holds, from this machine's own store, for what fetches it to
+            // compare with.
+            nar_hash: nix.nar_hash(&out).unwrap(),
         }
     );
     let json = run_in(repo.path(), "git", &["show", "refs/provable/channel/main:channel.json"]);
     let record: serde_json::Value = serde_json::from_str(&json).unwrap();
-    assert_eq!(record["schema"], "provable.channel.v4");
+    assert_eq!(record["schema"], "provable.channel.v5");
     assert_eq!(record["systems"]["test-system"]["offers"]["tool"]["of"], "build");
     assert!(
         !json.contains("file:///cache") && !json.contains("binary_cache"),
         "{json}"
     );
     // A record written before, which names the cache its gate read, is still read.
-    let before = json.replace("provable.channel.v4", "provable.channel.v2").replace(
+    let before = json.replace("provable.channel.v5", "provable.channel.v2").replace(
         "\"build\":\"tool\"",
         "\"binary_cache\":\"file:///cache\",\"build\":\"tool\"",
     );
@@ -8268,17 +8268,19 @@ fn a_channel_offers_a_build_entry_the_target_requires() {
         matches!(&read.systems["test-system"].offers["tool"], Offer::Build { binary_cache, .. } if binary_cache == "file:///cache"),
         "{read:?}"
     );
-    // A record that names what the path holds (`provable.channel.v5`) is read with it; the
-    // record written now names none.
-    assert!(!json.contains("nar_hash"), "{json}");
-    let hashed = json
-        .replace("provable.channel.v4", "provable.channel.v5")
-        .replace("\"build\":\"tool\"", "\"build\":\"tool\",\"nar_hash\":\"sha256-held\"");
-    let read = crate::channel::Channel::decode(hashed.as_bytes()).unwrap();
+    // The record names what the path holds; one written before it did is read, naming none.
+    let hash = record["systems"]["test-system"]["offers"]["tool"]["nar_hash"]
+        .as_str()
+        .unwrap();
+    assert!(hash.starts_with("sha256-"), "{json}");
+    let unhashed = json
+        .replace("provable.channel.v5", "provable.channel.v4")
+        .replace(&format!(",\"nar_hash\":\"{hash}\""), "");
+    let read = crate::channel::Channel::decode(unhashed.as_bytes()).unwrap();
     assert_eq!(
         read.systems["test-system"].offers["tool"].nar_hash(),
-        Some("sha256-held"),
-        "{hashed}"
+        None,
+        "{unhashed}"
     );
     assert!(
         nix.links
@@ -8350,6 +8352,12 @@ fn a_channel_offers_another_systems_build_entry_from_the_cache() {
     );
     let (_, named) = current(repo.path(), "main").unwrap().unwrap();
     assert_eq!(named.systems["other-system"].offers["tool"].path(), &out);
+    // What it holds, as the cache records it, since this machine has not got it.
+    let name = out.rsplit('/').next().unwrap();
+    assert_eq!(
+        named.systems["other-system"].offers["tool"].nar_hash(),
+        Some(format!("sha256-of-{name}").as_str())
+    );
     assert!(matches!(
         &named.systems["other-system"].offers["tool"],
         Offer::Build { binary_cache, .. } if binary_cache == "http://cache.example/nix"
@@ -10069,7 +10077,7 @@ fn a_channel_gives_the_admitted_commits_own_outputs() {
         gated(&ids[0], target(None, None)),
         Ok(Published::Moved { .. })
     ));
-    assert_eq!(record(repo.path())["schema"], "provable.channel.v4");
+    assert_eq!(record(repo.path())["schema"], "provable.channel.v5");
     assert!(record(repo.path()).get("source").is_none());
     assert_eq!(names(repo.path(), "refs/provable/source/main"), "");
 
@@ -10079,7 +10087,7 @@ fn a_channel_gives_the_admitted_commits_own_outputs() {
     let published = gated(&ids[0], target(Some(ChannelSource::default()), None));
     assert!(matches!(published, Ok(Published::Moved { .. })), "{published:?}");
     let named = record(repo.path());
-    assert_eq!(named["schema"], "provable.channel.v4");
+    assert_eq!(named["schema"], "provable.channel.v5");
     let here = format!("git+file://{}", repo.path().canonicalize().unwrap().display());
     assert_eq!(
         named["source"],

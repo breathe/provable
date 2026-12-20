@@ -611,7 +611,7 @@ stands and what the next step away from a failing algorithm is.
   too, of what a machine builds, and is co-signed as the channel it is for is.
 - **What a path holds is had by its hash, under the channel's signatures.** A channel's
   record names each offer's store path and the hash of its contents (`nar_hash`), for a
-  build entry's output as for a check's; a machine that deploys or takes it compares what
+  build entry's output as for a check's; a machine that deploys it compares what
   it fetched with that hash. The binary cache's own signature then decides only where the
   bytes came from, and whoever forges it (Ed25519, below) can make a fetch fail and no more.
 - **What cannot yet.** A build's key: Nix signs and verifies a binary cache with Ed25519
