@@ -3510,7 +3510,7 @@ it is itself recorded.
 | What a check read | `<state>/reads/<check>.json` | One file for each check: the paths of its inputs its newest observed run read, replaced by the next. Bounded by the check's inputs. |
 | The machine's status | `<cache>/status.json`, `<cache>/status/repositories/` | One document, replaced whole at each publish; one small file for each repository a run happened in, removed at the next publish once that repository's `.provable` is gone. |
 | A deployment's channel | `~/.local/state/provable-deploy/<name>/channel.git` | Only the channel's own commits (two small files each), fetched to check their signatures and that a move comes after the last one accepted. |
-| Channel offers | the store paths a target's channel names: checks' outputs and build entries' outputs | Two sets per offer: what the channel names now and what it named before its last move. What it lets go is deleted from the store unless another root holds it (a consumer's own generation does, and the newest lock its build entries); a build entry's output stays in the binary cache. All of it goes when no gate has published to the channel for 30 days. |
+| Channel offers | the store paths a target's channel names: checks' outputs and build entries' outputs | Two sets per offer: what the channel names now and what it named before its last move. What it lets go is deleted from the store unless another root holds it (a consumer's own generation does, and the newest lock its build entries); in the binary cache a build entry's output is kept as long as a channel holds it there (What the binary cache keeps, below). All of it goes when no gate has published to the channel for 30 days. |
 
 - **Budgets.** Enforced at the end of every run. Each removal is a step
   record naming what was removed and which rule removed it, so a missing directory can be
@@ -3594,6 +3594,46 @@ The rest is not built: `.provable/` grows without bound (records and logs, which
 small), a scratch folder counts toward no size budget, and there is no free-space floor
 (the space free is recorded at each collection). What provable does not own it does not
 remove; what nothing roots, a collection of provable's deletes with the rest.
+
+### What the binary cache keeps
+
+A binary cache is written by every machine that builds and read by every machine that
+deploys, so no one machine's store says what in it is still wanted, and Nix keeps
+whatever was pushed. Left so, it holds every build of every commit: on one tailnet's
+cache, 58 GB in three weeks, four fifths of it pushed in the last two days. Its rule is
+the store's, at the cache's scale: what something holds is kept, and the rest is
+collected.
+
+- **What holds a path there.** A gate that publishes a channel says, in the cache, what it
+  needs kept (`provable/holds/<repository>/<target>.json`, replaced at each move): what the
+  channel names now and what it named before its last move, as the channel's own offers
+  are held on its machine, and for each deployment of it that publishes what it
+  qualified, the newest path that qualified, which is what `deploy undo` goes back to. A
+  pass shared with its outputs holds those outputs for 7 days after it was last used, as
+  a check's latest outputs are held in a store. Each holds what it names and the closure
+  of that, read from the cache's own records of each path's references, with no store.
+- **What lets it go.** A gate's next move replaces what it holds. A holds file not
+  replaced for 30 days lapses, as a channel no gate has published to for 30 days does.
+- **The rest is collected, after a grace.** A path nothing holds is deleted once it has
+  been in the cache for 7 days: a build pushed for an admission still waiting on another
+  system, or a request not yet answered, is not yet named by any channel, and the grace
+  is for it. Its record (`.narinfo`) goes before its contents, so a path is never listed
+  that cannot be fetched.
+- **Who collects.** A collection of the cache is part of the machine's one collection
+  (`provable machine gc`), which collects whatever the machine has the right to: its own
+  store always, and a binary cache where it holds the cache's right to delete. The cache's
+  part is due once a holds file changed since its last one, and is recorded, each path
+  deleted a line, so that a path a deployment failed to fetch can be said to have been
+  collected, when and why. It holds nothing alone: a push during a collection is
+  protected by the grace, not by a lock.
+- **Records are not collected.** What provable keeps beside the builds (passes, rechecks,
+  manifests, answers) is evidence, small, and kept, as on a machine.
+- **Keeping more is another hold.** A hold is a named set of paths with its own rule for
+  when it lapses, so keeping more is declaring another, not changing the collection: a
+  release tagged to be kept is a holds file of its own (`provable/holds/<repository>/
+  releases/<name>.json`) naming the paths of that commit's offers, which lapses when the
+  tag is removed rather than after 30 days; a deployment that wants more to go back to
+  holds its last few qualified paths rather than one. Not designed further until wanted.
 
 ## One evidence model, for faster feedback
 
