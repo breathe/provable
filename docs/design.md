@@ -266,13 +266,14 @@ from the repositories' own declarations.
   there are, which checks run of themselves and which targets judge which branch are read
   from the repository.
 - **It proves for a repository gated elsewhere** (`provable.prove.<name>`): an executor
-  for its own system, which answers that gate's signed requests (Executors). A check that
-  runs of itself is of a system too, and what it observes is the machine it runs on (the
-  ports a machine has open, say): so a machine that proves for a repository also runs,
-  when they are due, the repository's checks that run of themselves for its system, in a
-  checkout it is given. It admits nothing there.
+  for its own system, which answers that gate's signed requests (Executors), and does
+  nothing a gate did not ask of it.
 - **It deploys a target** (`provable.deploy.<name>`): the change and its verify, when the
-  target's channel moves.
+  target's channel moves. The verify says the machine is as what it deployed says, and it
+  runs again on an interval, since a machine can change after it was verified: what a
+  machine observes of itself (the ports it has open, say) is its deployment's verify, not a
+  check. A check says whether a commit is good, and one that runs of itself (`on.every`)
+  runs where its repository is gated.
 
 **One machine gates a repository.** Its lock file and its channels are moved in one place,
 so no two machines race to commit the same take, and a take or an admission that is held
@@ -1223,8 +1224,9 @@ itself, of which a quiet machine is one use.)
 
 ### A check started by the machine, not by provable
 
-A host check that observes the machine (which ports listen, what runs) must be shown what
-the machine shows a program it starts. On macOS it is not, below provable: a process with a
+A host check, or a deployment's verify, that observes the machine (which ports listen,
+what runs) must be shown what the machine shows a program it starts. On macOS it is not,
+below provable: a process with a
 live ancestor that is not the system's own (provable, or any program from the Nix store) is
 shown less. `netstat` under a host check listed none of the 32 listening sockets it listed
 from a person's shell; a binary of one's own that started `/bin/sh` saw none, one that
@@ -1235,7 +1237,8 @@ ancestry, not the environment or the process group, which were each tried alone.
   command started as a job of the user's launchd, through the system's `/bin/sh`, in the
   check's folder and environment, writing to the step's log, with its exit status left
   for provable. provable waits for it, and removes the job when its time is up or the run
-  is interrupted, which ends what it runs.
+  is interrupted, which ends what it runs. A deployment's verify declared detached
+  (`verifyDetached`) is started the same way, with the path, as a verify always is.
 - **Said as what it is.** Its record says the service manager held it
   (`output.supervision.containment`). Its processes are not provable's descendants, so the
   run's observer does not see them, and the step is not observed.

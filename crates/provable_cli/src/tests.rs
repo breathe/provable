@@ -9451,6 +9451,7 @@ fn what_a_deployment_qualifies_is_published_signed() {
         service: None,
         from: None,
         from_authority: None,
+        verify_detached: false,
         state: STATE,
     };
     let by_hand = RunOptions {
@@ -11873,8 +11874,6 @@ fn real_nix_the_home_manager_module_evaluates_in_home_manager() {
       # And proves for one whose gate asks, when it does.
       provable.prove.tool = {{
         url = "/srv/git/tool"; signedBy = [ "ssh-ed25519 AAAA someone" ];
-        # And runs its checks that run of themselves for this machine, in a checkout here.
-        path = "/Users/me/tool";
       }};
       # And gates three repositories: two take one input, a third takes another and that
       # one too, and the first is looked at more often.
@@ -11886,6 +11885,9 @@ fn real_nix_the_home_manager_module_evaluates_in_home_manager() {
       # And deploys what a channel names, with no input that names the channel.
       provable.deploy.home = {{
         url = "https://git.example/me/configuration"; target = "mac"; command = "/bin/activate";
+        # Its verify observes the machine, so launchd starts it, where there is one (the
+        # module refuses it elsewhere).
+        verify = "/bin/look-around"; verifyDetached = pkgs.stdenv.hostPlatform.isDarwin;
         # It replaces a program that stays running, as any deployment may.
         service = {{ label = "org.example.home"; agent = {{ ProgramArguments = [ "/bin/home" ]; }}; }};
       }};
@@ -11981,7 +11983,9 @@ in {{
             "deploy want home --channel https://git.example/me/configuration --target mac --offer home --system \
              {system} --command /bin/activate"
         )) && asks.contains("--log /Users/me/Library/Logs/provable-deploy-home.log")
-            && asks.contains("--service home"),
+            && asks.contains("--service home")
+            && asks.contains("--verify /bin/look-around")
+            && asks.contains("--verify-detached") == system.ends_with("-darwin"),
         "{asks}"
     );
     // A repository gated here is one job at its own interval, whose turn is one command,
@@ -12015,21 +12019,10 @@ in {{
             && prove.find("machine turn prove-tool --asked") < prove.find("prove --builds"),
         "{prove}"
     );
-    // With a checkout, it first runs the repository's checks that run of themselves here
-    // when they are due, in a turn nobody waits for, as one whole command; it admits
-    // nothing, since the repository is gated elsewhere.
-    let due = prove
-        .lines()
-        .find(|line| line.contains("machine turn prove-tool-due"))
-        .unwrap_or_else(|| panic!("{prove}"));
+    // It does nothing the gate did not ask of it: nothing of the repository runs of itself
+    // here, and nothing is admitted.
     assert!(
-        due.contains("machine turn prove-tool-due --holds /Users/me/tool --capacity 2 --interval 30 -- ")
-            && due.ends_with("/bin/provable prove --due --brief --flake /Users/me/tool || status=$?")
-            && !due.contains("--asked"),
-        "{due}"
-    );
-    assert!(
-        prove.find("machine turn prove-tool-due") < prove.find("ls-remote") && !prove.contains("admit --due"),
+        !prove.contains("prove --due") && !prove.contains("admit --due"),
         "{prove}"
     );
     // The look proves what is asked and asks the channels, at their interval, and runs no
@@ -12167,6 +12160,7 @@ fn the_agent_waits_between_attempts_but_not_for_a_new_want() {
         service: None,
         from: None,
         from_authority: None,
+        verify_detached: false,
         state: STATE,
     };
     let agent = RunOptions {
@@ -12283,6 +12277,7 @@ fn a_deployed_path_is_qualified_by_its_verify_command() {
         service: None,
         from: None,
         from_authority: None,
+        verify_detached: false,
         state: STATE,
     };
     let by_hand = RunOptions {
@@ -12460,6 +12455,7 @@ fn a_deployment_converges_records_changes_and_waits_for_a_commit() {
         service: None,
         from: None,
         from_authority: None,
+        verify_detached: false,
         state: crate::deploy::STATE,
     };
     let by_hand = RunOptions {
@@ -14502,6 +14498,7 @@ fn a_held_deployment_waits_for_an_approval_a_pinned_key_signed() {
         service: None,
         from: None,
         from_authority: None,
+        verify_detached: false,
         state: crate::deploy::STATE,
     };
     let wanted = wanting("/nix/store/one", &pinned, &routes);
@@ -14810,6 +14807,7 @@ fn the_holds_decision_is_a_function_of_the_records() {
         service: None,
         from: None,
         from_authority: None,
+        verify_detached: false,
         state: crate::deploy::STATE,
     };
     let held = Held {
@@ -17073,6 +17071,7 @@ fn a_deployment_replaces_a_service_while_it_is_stopped_and_goes_back_when_it_is_
         service: Some(service.into()),
         from: None,
         from_authority: None,
+        verify_detached: false,
         state: STATE,
     };
     let by_hand = RunOptions {
@@ -17954,6 +17953,7 @@ fn a_deployment_fetches_its_path_from_where_it_is_said_to_be() {
         service: None,
         from: from.map(str::to_owned),
         from_authority: None,
+        verify_detached: false,
         state: STATE,
     };
     // What fetching was asked, in order with what the command did; and whether it works.
@@ -18825,6 +18825,7 @@ fn a_deployments_commands_are_told_the_commit_that_wants_the_path() {
         service: None,
         from: None,
         from_authority: None,
+        verify_detached: false,
         state: STATE,
     };
     want(&root, &wanted).unwrap();
@@ -20183,6 +20184,93 @@ fn an_exclusive_check_runs_alone_on_the_machine_and_says_what_it_waited_for() {
     assert_eq!(fs::read_dir(cache.path().join("machine/waiting")).unwrap().count(), 0);
 }
 
+/// A deployment's verify declared detached is started by the machine's service manager, as
+/// a detached check's command is: on macOS a job of launchd's, given the path, whose exit
+/// says whether the deployment qualifies and whose output is the step's log; the job is gone
+/// when it ends. On another system it cannot be, and the deployment does not qualify, saying
+/// why.
+#[test]
+fn a_detached_verify_is_started_by_the_service_manager() {
+    use crate::deploy::{Deployment, Proof, Qualified, RunOptions, STATE, qualify, run, want};
+    let home = tempfile::tempdir().unwrap();
+    let root = home.path().join("state/provable-deploy");
+    let bin = home.path().join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    let script = |name: &str, text: &str| {
+        let path = bin.join(name);
+        fs::write(&path, text).unwrap();
+        fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        path.display().to_string()
+    };
+    let install = script("install", "#!/bin/sh\nexit 0\n");
+    let verify = script(
+        "verify",
+        "#!/bin/sh\necho \"verifying $1 for $PROVABLE_DEPLOY_COMMIT\"\n\
+         echo parent=$(ps -o ppid= -p $PPID | tr -d ' ')\nexit 3\n",
+    );
+    want(
+        &root,
+        &Deployment {
+            name: "app".into(),
+            repository: None,
+            target: "main".into(),
+            commit: "c0ffee".into(),
+            path: "/nix/store/one".into(),
+            command: install,
+            log: None,
+            timeout: Some(20),
+            verify: Some(verify),
+            verify_detached: true,
+            retry_interval: None,
+            qualified_authority: None,
+            routes: None,
+            qualified_remote: None,
+            approved_by: vec![],
+            approve_authority: None,
+            service: None,
+            from: None,
+            from_authority: None,
+            state: STATE,
+        },
+    )
+    .unwrap();
+    run(
+        &root,
+        "app",
+        &RunOptions {
+            agent: false,
+            force: false,
+        },
+    )
+    .unwrap();
+    let Qualified::Attempted {
+        outcome, exit, output, ..
+    } = qualify(&root, "app", false).unwrap()
+    else {
+        panic!("the verify command was not called")
+    };
+    // Either way it does not qualify: the command says no, or it could not be started.
+    assert_eq!(outcome, Proof::Failed);
+    // Run as a check of provable's own, these tests are confined, and launchd takes no job
+    // from a confined process (as for a detached check).
+    let confined = std::env::var(provable_events::VARIABLE).is_ok();
+    if cfg!(target_os = "macos") && confined {
+        assert!(output.contains("launchd would not take the job"), "{output}");
+    } else if cfg!(target_os = "macos") {
+        assert_eq!(exit, Some(3), "{output}");
+        // Given the path and the commit, as a verify is, and started by launchd, not provable.
+        assert!(output.contains("verifying /nix/store/one for c0ffee"), "{output}");
+        assert!(output.contains("parent=1"), "{output}");
+        let jobs = std::process::Command::new("/bin/launchctl")
+            .arg("list")
+            .output()
+            .unwrap();
+        assert!(!String::from_utf8_lossy(&jobs.stdout).contains("provable.deploy.app."));
+    } else {
+        assert!(output.contains("only macOS has"), "{output}");
+    }
+}
+
 /// A detached host check's command is started by the machine's service manager, apart from
 /// provable's processes: on macOS a job of launchd's, run by the system's shell, whose exit
 /// status and output are the step's, and which is removed when its time is up. On another
@@ -20831,6 +20919,7 @@ fn a_pass_that_wrote_to_standard_error_is_a_notice_until_a_run_writes_none() {
             service: None,
             from: None,
             from_authority: None,
+            verify_detached: false,
             state: STATE,
         },
     )
@@ -21301,6 +21390,7 @@ fn deploys(root: &Path, name: &str, repository: Option<&Path>, target: &str, com
             service: None,
             from: None,
             from_authority: None,
+            verify_detached: false,
             state: crate::deploy::STATE,
         },
     )
@@ -21561,6 +21651,7 @@ fn status_says_a_target_runs_once_its_deployment_has_put_it_in_place() {
                 service: None,
                 from: None,
                 from_authority: None,
+                verify_detached: false,
                 state: crate::deploy::STATE,
             },
         )

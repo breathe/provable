@@ -80,7 +80,6 @@ let
         target
         signedBy
         binaryCache
-        path
         interval
         ;
       inherit (cfg) routes capacity;
@@ -226,7 +225,12 @@ in
       {
         assertions = [
           (own.clash deployments cfg.deploy)
-        ];
+        ]
+        # A detached verify is a job of launchd's.
+        ++ lib.mapAttrsToList (name: deployment: {
+          assertion = pkgs.stdenv.hostPlatform.isDarwin || !deployment.deploy.verifyDetached;
+          message = "provable: the deployment ${name} declares verifyDetached, which makes its verify a job of launchd's, which only macOS has";
+        }) (deployments // asking);
         home.packages =
           lib.optional looks look
           ++ lib.mapAttrsToList proveProgram cfg.prove
@@ -432,6 +436,9 @@ in
                         "--verify"
                         deployment.deploy.verify
                       ]
+                      ++ lib.optional (
+                        deployment.deploy.verify != null && deployment.deploy.verifyDetached
+                      ) "--verify-detached"
                       ++ lib.optionals (deployment.deploy.approveAuthority != null && cfg.routes != null) [
                         "--routes"
                         cfg.routes

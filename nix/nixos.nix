@@ -58,7 +58,6 @@ let
         target
         signedBy
         binaryCache
-        path
         interval
         ;
       inherit (cfg) routes capacity;
@@ -210,6 +209,11 @@ in
         ++ lib.mapAttrsToList (name: deployment: {
           assertion = deployment.deploy.service == null;
           message = "provable: the deployment ${name} declares a service, which is a launch agent; a deployment's service is for the home-manager module on macOS";
+        }) (deployments // asking)
+        # A detached verify is a job of launchd's.
+        ++ lib.mapAttrsToList (name: deployment: {
+          assertion = !deployment.deploy.verifyDetached;
+          message = "provable: the deployment ${name} declares verifyDetached, which makes its verify a job of launchd's; it is for the home-manager module on macOS";
         }) (deployments // asking);
         environment.systemPackages = [
           switch

@@ -47,6 +47,7 @@
           timeout
           retryInterval
           verify
+          verifyDetached
           verifyInterval
           approvedBy
           approveAuthority

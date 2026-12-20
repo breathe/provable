@@ -20,11 +20,6 @@ lib.mkOption {
           type = lib.types.listOf lib.types.str;
           description = "SSH public keys, one of which must have signed a request for it to be built: the target's channel keys. A request no named key signed is refused, whoever can write the ref.";
         };
-        path = lib.mkOption {
-          type = lib.types.nullOr lib.types.str;
-          default = null;
-          description = "A checkout of the repository on this machine, when the repository has checks that run of themselves (`on.every`) for this machine's system: they are run here when due (`provable prove --due`), as what this machine observes of itself, and its state folder (`.provable`) holds the records that say when each last ran. The machine admits nothing there: the repository is gated elsewhere. `null`: nothing of the repository runs of itself here.";
-        };
         binaryCache = lib.mkOption {
           type = lib.types.nullOr lib.types.str;
           default = null;

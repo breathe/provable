@@ -51,6 +51,7 @@ let
     "--verify"
     deployment.verify
   ]
+  ++ lib.optional (deployment.verify != null && deployment.verifyDetached) "--verify-detached"
   ++ lib.optionals (log != null) [
     "--log"
     log

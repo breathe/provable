@@ -15,7 +15,7 @@
 //! provable show evidence [--flake DIR] [--state DIR] [--rev COMMIT] [--shared] [--lean FILE] [--json] TARGET
 //! provable show signal [--flake DIR] [--state DIR] [--runs N] [--json]
 //! provable admit --due [--remote REMOTE] [--branch BRANCH] [the options of admit]
-//! provable deploy want NAME [--repository DIR] --target TARGET --commit COMMIT --path PATH --command PROGRAM [--verify PROGRAM] [--qualified-authority NAME] [--routes FILE] [--qualified-remote REMOTE] [--approved-by KEY ...] [--approve-authority NAME] [--service NAME] [--from STORE] [--cache-authority NAME] [--log FILE] [--timeout SECONDS] [--retry-interval SECONDS]
+//! provable deploy want NAME [--repository DIR] --target TARGET --commit COMMIT --path PATH --command PROGRAM [--verify PROGRAM [--verify-detached]] [--qualified-authority NAME] [--routes FILE] [--qualified-remote REMOTE] [--approved-by KEY ...] [--approve-authority NAME] [--service NAME] [--from STORE] [--cache-authority NAME] [--log FILE] [--timeout SECONDS] [--retry-interval SECONDS]
 //! provable deploy want NAME --channel URL --target TARGET --offer OFFER --system SYSTEM [--signed-by KEY ...] --command PROGRAM [the rest as above, but --commit and --path]
 //! provable deploy run NAME [--force] [--agent]
 //! provable deploy approve NAME --id ID [--for SECONDS] [--authority NAME] [--routes FILE]
@@ -253,7 +253,7 @@ every command and its options; most are run by the jobs a machine keeps, and sel
        provable sample --report [--flake DIR] [--state DIR] [--deployment NAME] [--run RUN] CHECK
        provable show signal [--flake DIR] [--state DIR] [--runs N] [--json]
        provable admit --due [--remote REMOTE] [--branch BRANCH] [the options of admit]
-       provable deploy want NAME [--repository DIR] --target TARGET --commit COMMIT --path PATH --command PROGRAM [--verify PROGRAM] [--qualified-authority NAME] [--routes FILE] [--qualified-remote REMOTE] [--approved-by KEY ...] [--approve-authority NAME] [--service NAME] [--from STORE] [--cache-authority NAME] [--log FILE] [--timeout SECONDS] [--retry-interval SECONDS]
+       provable deploy want NAME [--repository DIR] --target TARGET --commit COMMIT --path PATH --command PROGRAM [--verify PROGRAM [--verify-detached]] [--qualified-authority NAME] [--routes FILE] [--qualified-remote REMOTE] [--approved-by KEY ...] [--approve-authority NAME] [--service NAME] [--from STORE] [--cache-authority NAME] [--log FILE] [--timeout SECONDS] [--retry-interval SECONDS]
        provable deploy want NAME --channel URL --target TARGET --offer OFFER --system SYSTEM [--signed-by KEY ...] --command PROGRAM [the rest as above, but --commit and --path]
        provable deploy run NAME [--force] [--agent]
        provable deploy approve NAME --id ID [--for SECONDS] [--authority NAME] [--routes FILE]
@@ -804,7 +804,7 @@ fn parse_deploy(mut args: impl Iterator<Item = String>) -> Result<Request, Strin
         .filter(|n| !n.starts_with('-'))
         .ok_or(format!("provable deploy {sub} needs a deployment name\n{USAGE}"))?;
     let mut value = std::collections::BTreeMap::<String, String>::new();
-    let (mut force, mut agent, mut qualified) = (false, false, false);
+    let (mut force, mut agent, mut qualified, mut verify_detached) = (false, false, false, false);
     let mut approved_by = vec![];
     let mut signed_by = vec![];
     while let Some(arg) = args.next() {
@@ -842,6 +842,7 @@ fn parse_deploy(mut args: impl Iterator<Item = String>) -> Result<Request, Strin
                 value.insert(arg.trim_start_matches('-').to_owned(), v);
             }
             ("run", "--force") => force = true,
+            ("want", "--verify-detached") => verify_detached = true,
             ("run" | "verify", "--agent") => agent = true,
             ("wait", "--qualified") => qualified = true,
             (_, "-h" | "--help") => return Err(USAGE.into()),
@@ -894,6 +895,7 @@ fn parse_deploy(mut args: impl Iterator<Item = String>) -> Result<Request, Strin
                 path: told("path", take("path"))?,
                 command: take("command")?,
                 verify: value.remove("verify"),
+                verify_detached,
                 qualified_authority: value.remove("qualified-authority"),
                 routes: value.remove("routes"),
                 qualified_remote: value.remove("qualified-remote"),

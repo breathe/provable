@@ -83,6 +83,11 @@ pub struct Deployment {
     /// command is; with none, nothing qualifies it.
     #[serde(default)]
     pub verify: Option<String>,
+    /// The verify command is started by the machine's service manager, apart from provable's
+    /// processes, as a `detached` check's command is (`crate::detached`): for a verify that
+    /// observes the machine, which on macOS a process below provable sees less of.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub verify_detached: bool,
     /// The authority whose key signs what this deployment qualified, as the machine's
     /// routes have it; with one, each path its verify command proves is published on the
     /// deployment's qualified ref.
@@ -1050,16 +1055,20 @@ fn call(
                 .env_remove(provable_events::VARIABLE)
                 .stdin(std::process::Stdio::null())
                 .stdout(out.try_clone()?);
+            // A detached verify is a job of the service manager's, which writes its output
+            // and its standard error to the log itself.
+            let detached = attempt.step == "verify" && wanted.verify_detached;
             // A verify command is predicted to write nothing to its standard error: it is
             // given a pipe for it, and what comes through is copied to the log and counted
             // (`stderr`). A deploy command's goes to the log as its output does.
-            let copying = match attempt.step == "verify" {
-                true => {
+            let copying = match (attempt.step == "verify", detached) {
+                (_, true) => None,
+                (true, false) => {
                     let (pipe, copying) = crate::stderr::copy(out)?;
                     program.stderr(pipe);
                     Some(copying)
                 }
-                false => {
+                (false, false) => {
                     program.stderr(out);
                     None
                 }
@@ -1079,7 +1088,32 @@ fn call(
             let following = channel
                 .as_deref()
                 .and_then(|channel| crate::events::Follow::start(channel, &run_dir, attempt.step).ok());
-            let supervised = provable_supervise::run(program, limits, &std::sync::atomic::AtomicBool::new(false));
+            let supervised = match detached {
+                false => provable_supervise::run(program, limits, &std::sync::atomic::AtomicBool::new(false)),
+                true => {
+                    // The job is given what the command would have been: this process's
+                    // environment with the command's own variables, and its folder.
+                    let mut environment: std::collections::BTreeMap<String, String> = std::env::vars().collect();
+                    for (name, value) in program.get_envs() {
+                        let name = name.to_string_lossy().into_owned();
+                        match value {
+                            Some(value) => environment.insert(name, value.to_string_lossy().into_owned()),
+                            None => environment.remove(&name),
+                        };
+                    }
+                    let directory = std::env::current_dir().unwrap_or_else(|_| dir.clone());
+                    let job = crate::detached::Job {
+                        label: format!("provable.deploy.{}.{}", wanted.name, attempt.run),
+                        program: command,
+                        arguments: std::slice::from_ref(&wanted.path),
+                        directory: &directory,
+                        environment: &environment,
+                        log: &log_path,
+                        scratch: &run_dir.join("detached"),
+                    };
+                    crate::detached::run(&job, limits, &std::sync::atomic::AtomicBool::new(false))
+                }
+            };
             if let Some(following) = following {
                 following.finish();
             }

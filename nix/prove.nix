@@ -31,9 +31,6 @@
   provable,
   routes ? null,
   binaryCache ? null,
-  # A checkout of the repository here, when it has checks that run of themselves for this
-  # machine's system: they are run when due.
-  path ? null,
   # How many jobs the machine runs at a time, and the seconds until this one is started again.
   capacity ? 2,
   interval ? 30,
@@ -60,41 +57,6 @@ pkgs.writeShellScriptBin "provable-prove-${name}" ''
   state="$HOME/.local/state/provable-prove"
   mkdir -p "$state"
   say() { echo "$(date '+%F %T') provable-prove-${name}: $*"; }
-  ${lib.optionalString (path != null) ''
-    # The repository's checks that run of themselves for this machine's system, when they
-    # are due: what this machine observes of itself, whoever gates the repository. It takes
-    # its turn among the machine's jobs as nobody waits for it, holding the checkout.
-    # 1: a check that was due did not pass, which its records say. 75: not its turn.
-    if [[ "''${1:-}" != --in-turn ]]; then
-      ${lib.optionalString (routes != null) "export PROVABLE_AUTHORITIES=${lib.escapeShellArg routes}"}
-      ${lib.optionalString (
-        binaryCache != null
-      ) "export PROVABLE_BINARY_CACHE=${lib.escapeShellArg binaryCache}"}
-      status=0
-      ${
-        lib.escapeShellArgs [
-          "${provable}/bin/provable"
-          "machine"
-          "turn"
-          "prove-${name}-due"
-          "--holds"
-          path
-          "--capacity"
-          (toString capacity)
-          "--interval"
-          (toString interval)
-          "--"
-          "${provable}/bin/provable"
-          "prove"
-          "--due"
-          "--brief"
-          "--flake"
-          path
-        ]
-      } || status=$?
-      if ((status > 1 && status != 75)); then say "what is due could not be run (exit $status)"; fi
-    fi
-  ''}
   # Why a request was not built, for whoever waits on it; gone once one is.
   refuse() {
     say "$1"
