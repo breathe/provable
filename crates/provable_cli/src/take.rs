@@ -698,16 +698,12 @@ pub fn take(
     if git(&holding, &["rev-parse", &reference])? != channel_commit {
         return Err(format!("{reference} of {url} moved while it was being read"));
     }
-    let keys: Vec<String> = options
-        .signed_by
-        .iter()
-        .filter(|key| !key.starts_with("mldsa65 "))
-        .cloned()
-        .collect();
-    if !keys.is_empty() && !crate::channel::signed_by(&holding, &channel_commit, &keys)? {
+    // As a deployment that asks a channel requires it: the SSH signature on the channel's
+    // commit by a key named for it, and, where a co-signing key is named, its post-quantum
+    // co-signature too. Whoever breaks the classical key alone moves nothing taken here.
+    if let Some(why) = crate::channel::not_signed(&holding, &options.channel, &channel_commit, &options.signed_by)? {
         return Err(format!(
-            "{reference} of {url} names {channel_commit}, which is not signed by a key named for it (--signed-by); \
-             not taking it"
+            "{reference} of {url} names {channel_commit}, which {why} (--signed-by); not taking it"
         ));
     }
     let record = git(&holding, &["show", &format!("{channel_commit}:channel.json")])?;

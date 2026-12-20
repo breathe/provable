@@ -19785,6 +19785,17 @@ fn a_repository_takes_what_an_inputs_gate_admitted_through_its_own_gate() {
     };
     let refused = take(&nix, &pinned, &mut ends(Ended::Admitted, &[])).unwrap_err();
     assert!(refused.contains("not signed by a key named for it"), "{refused}");
+    // Nor one whose keys name a post-quantum co-signer, when the channel is not co-signed:
+    // a take requires what a deployment of the channel requires, both signatures.
+    let cosigned = TakeOptions {
+        signed_by: vec!["mldsa65 AAAA".into()],
+        ..pinned
+    };
+    let refused = take(&nix, &cosigned, &mut ends(Ended::Admitted, &[])).unwrap_err();
+    assert!(
+        refused.contains("not co-signed by a co-signing key named for it"),
+        "{refused}"
+    );
 }
 
 /// Of the checks that may run next, the one that failed in its newest run goes first, so

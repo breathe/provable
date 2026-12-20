@@ -598,7 +598,7 @@ reads it there (`provable show change --taker`), on whatever machine the take ra
 | `--branch BRANCH` | `main` | The branch the lock is moved on. |
 | `--remote REMOTE` | `origin` | The Git remote of the checkout that has the branch, by name or URL. |
 | `--channel TARGET` | `main` | The input's target, whose channel says what its gate admitted. |
-| `--signed-by KEY` | none | An SSH public key that may have signed the input's channel commit; repeatable. With any, a commit none of them signed is not taken. A co-signing key (`mldsa65 …`) given here is not checked by this command. |
+| `--signed-by KEY` | none | A key the input's channel must be signed by; repeatable. With any SSH key, a commit none of them signed is not taken; with a co-signing key (`mldsa65 …`), a commit whose record that key did not co-sign (`channel.sig`) is not taken either, as a deployment that asks the channel requires (`provable deploy want --signed-by`). |
 
 The other options are `provable admit`'s. Exit status: 0 when the input is at the admitted
 commit, taken now or already there, or its source has no channel yet; 1 when the commit was

@@ -604,6 +604,16 @@ stands and what the next step away from a failing algorithm is.
   tool (OpenSSL's ML-DSA), which a test holds. In use: provable's own channel is signed
   so by one Mac's Secure Enclave, and a Mac and a NixOS machine that take it name both
   keys.
+- **Every decision a channel bears on requires both.** A deployment that asks a channel,
+  and a take of an input that publishes one, each require the SSH signature and, where a
+  co-signing key is named, the co-signature: what the hardware's classical key alone
+  signed moves nothing. A request to prove (`refs/provable/wanted/<target>`) is a decision
+  too, of what a machine builds, and is co-signed as the channel it is for is.
+- **What a path holds is had by its hash, under the channel's signatures.** A channel's
+  record names each offer's store path and the hash of its contents (`nar_hash`), for a
+  build entry's output as for a check's; a machine that deploys or takes it compares what
+  it fetched with that hash. The binary cache's own signature then decides only where the
+  bytes came from, and whoever forges it (Ed25519, below) can make a fetch fail and no more.
 - **What cannot yet.** A build's key: Nix signs and verifies a binary cache with Ed25519
   alone, so the table says to wait, and says why. A TPM 2.0 has no post-quantum
   signature either, so a machine with one co-signs with an ML-DSA-65 key that OpenSSL
