@@ -1,7 +1,7 @@
 //! `provable`: the command.
 //!
 //! ```text
-//! provable prove [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--cache-budget SIZE] [--cache-slot-limit SIZE] [--recheck] [--then-recheck] [--observer PROGRAM] [--jobs N] [--target TARGET | CHECK ...]
+//! provable prove [--flake DIR] [--state DIR] [--cache DIR] [--staged | --rev REV] [--brief] [--cache-budget SIZE] [--cache-slot-limit SIZE] [--recheck] [--then-recheck] [--observer PROGRAM] [--jobs N] [--target TARGET | CHECK ...]
 //! provable prove --due [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--jobs N]
 //! provable prove --recheck --budget SECONDS [--flake DIR] [--state DIR] [--cache DIR] [--brief]
 //! provable run [--flake DIR] [--state DIR] [--cache DIR] CHECK [-- COMMAND ...]
@@ -9,9 +9,9 @@
 //! provable shell-env [--flake DIR] [--cache DIR] [--format FORMAT] [--within DIR ...] [--deferred] [SHELL]
 //! provable shell-hook bash|fish|zsh [--cache DIR] DIR ...
 //! provable shell [--flake DIR] [--cache DIR] [SHELL] [-- COMMAND ...]
-//! provable prove --builds [--flake DIR] [--state DIR] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [ENTRY ...]
+//! provable prove --builds [--flake DIR] [--state DIR] [--staged | --rev REV] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [ENTRY ...]
 //! provable admit --only-judge [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--rev COMMIT] [--no-channel] [--taking] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--wait SECONDS] [--hint HOST:PORT ...] TARGET
-//! provable admit [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--cache-budget SIZE] [--cache-slot-limit SIZE] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--wait SECONDS] [--hint HOST:PORT ...] [--jobs N] [--then-recheck] TARGET
+//! provable admit [--flake DIR] [--state DIR] [--cache DIR] [--rev REV] [--brief] [--cache-budget SIZE] [--cache-slot-limit SIZE] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--wait SECONDS] [--hint HOST:PORT ...] [--jobs N] [--then-recheck] TARGET
 //! provable show evidence [--flake DIR] [--state DIR] [--rev COMMIT] [--shared] [--lean FILE] [--json] TARGET
 //! provable show signal [--flake DIR] [--state DIR] [--runs N] [--json]
 //! provable admit --due [--remote REMOTE] [--branch BRANCH] [the options of admit]
@@ -225,7 +225,7 @@ const USAGE: &str = "usage, what a person types:
        provable show taken|costs|keys|signal|evidence ...   what the records say, one view at a time
        provable shell [-- COMMAND ...]       the project's own environment
 every command and its options; most are run by the jobs a machine keeps, and seldom typed:
-       provable prove [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--cache-budget SIZE] [--cache-slot-limit SIZE] [--recheck] [--then-recheck] [--observer PROGRAM] [--jobs N] [--target TARGET | CHECK ...]
+       provable prove [--flake DIR] [--state DIR] [--cache DIR] [--staged | --rev REV] [--brief] [--cache-budget SIZE] [--cache-slot-limit SIZE] [--recheck] [--then-recheck] [--observer PROGRAM] [--jobs N] [--target TARGET | CHECK ...]
        provable prove --due [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--jobs N]
        provable prove --recheck --budget SECONDS [--flake DIR] [--state DIR] [--cache DIR] [--brief]
        provable run [--flake DIR] [--state DIR] [--cache DIR] CHECK [-- COMMAND ...]
@@ -233,7 +233,7 @@ every command and its options; most are run by the jobs a machine keeps, and sel
        provable shell-env [--flake DIR] [--cache DIR] [--format FORMAT] [--within DIR ...] [--deferred] [SHELL]
        provable shell-hook bash|fish|zsh [--cache DIR] DIR ...
        provable shell [--flake DIR] [--cache DIR] [SHELL] [-- COMMAND ...]
-       provable prove --builds [--flake DIR] [--state DIR] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [ENTRY ...]
+       provable prove --builds [--flake DIR] [--state DIR] [--staged | --rev REV] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [ENTRY ...]
        provable admit --only-judge [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--rev COMMIT] [--no-channel] [--taking] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--wait SECONDS] [--hint HOST:PORT ...] TARGET
        provable take [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--branch BRANCH] [--remote REMOTE] [--channel TARGET] [--signed-by KEY ...] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--wait SECONDS] [--hint HOST:PORT ...] [--jobs N] INPUT TARGET
        provable gate [--flake DIR] [--remote REMOTE] [--branch BRANCH] [--target TARGET] [--wait SECONDS] [--input INPUT [--channel TARGET] [--signed-by KEY ...]] ...
@@ -248,7 +248,7 @@ every command and its options; most are run by the jobs a machine keeps, and sel
        provable root ask [--socket PATH] [--as WHO] -- COMMAND ...
        provable root pending|declared|show ID|status ID|submit [--socket PATH]
        provable root approve HOST ID|grant HOST SCOPE [--for SECONDS] [--holder WHO]|revoke HOST|pending HOST [--authority NAME] [--routes FILE]
-       provable admit [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--cache-budget SIZE] [--cache-slot-limit SIZE] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--wait SECONDS] [--hint HOST:PORT ...] [--jobs N] [--then-recheck] TARGET
+       provable admit [--flake DIR] [--state DIR] [--cache DIR] [--rev REV] [--brief] [--cache-budget SIZE] [--cache-slot-limit SIZE] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--wait SECONDS] [--hint HOST:PORT ...] [--jobs N] [--then-recheck] TARGET
        provable show evidence [--flake DIR] [--state DIR] [--rev COMMIT] [--shared] [--lean FILE] [--json] TARGET
        provable sample [--flake DIR] [--state DIR] [--deployment NAME] [--run RUN] [--kind KIND] [--after N] [--lines N] [--wait SECONDS] CHECK
        provable sample --report [--flake DIR] [--state DIR] [--deployment NAME] [--run RUN] CHECK
@@ -1615,6 +1615,8 @@ fn parse_as(mut args: impl Iterator<Item = String>, shown: bool) -> Result<Reque
     let mut recheck_budget = provable_cli::recheck::AT_LEAST;
     let mut of_target: Option<String> = None;
     let mut publish = true;
+    // `--staged`: what the run is of is the index, exactly.
+    let mut staged = false;
     let mut taking = false;
     let mut shared = false;
     let mut evidence_json = false;
@@ -1643,9 +1645,15 @@ fn parse_as(mut args: impl Iterator<Item = String>, shown: bool) -> Result<Reque
             }
             "--no-channel" if command == "judge" => publish = false,
             "--taking" if command == "judge" => taking = true,
-            "--rev" if command == "judge" || command == "evidence" => {
+            "--rev"
+                if matches!(
+                    command.as_str(),
+                    "prove" | "build" | "recheck" | "admit" | "judge" | "evidence"
+                ) =>
+            {
                 rev = Some(args.next().ok_or("--rev needs a commit")?)
             }
+            "--staged" if matches!(command.as_str(), "prove" | "build") => staged = true,
             "--shared" if command == "evidence" => shared = true,
             "--json" if command == "evidence" => evidence_json = true,
             "--lean" if command == "evidence" => lean = Some(PathBuf::from(args.next().ok_or("--lean needs a file")?)),
@@ -1783,6 +1791,18 @@ fn parse_as(mut args: impl Iterator<Item = String>, shown: bool) -> Result<Reque
         },
         None => return Err("no cache folder: set HOME or XDG_CACHE_HOME, or pass --cache".into()),
     };
+    // What a run is of (docs/design.md, A run's subject): the working tree unless the index
+    // or a commit is named.
+    let of = match (staged, &rev) {
+        (true, Some(_)) => {
+            return Err(format!(
+                "--staged and --rev each say what the run is of; give one\n{USAGE}"
+            ));
+        }
+        (true, None) => provable_cli::subject::Of::Staged,
+        (false, Some(rev)) => provable_cli::subject::Of::Rev(rev.clone()),
+        (false, None) => provable_cli::subject::Of::WorkingTree,
+    };
     match command.as_str() {
         "prove" => {
             let state = state.unwrap_or_else(|| flake.join(".provable"));
@@ -1801,6 +1821,7 @@ fn parse_as(mut args: impl Iterator<Item = String>, shown: bool) -> Result<Reque
                     recheck,
                     jobs,
                     select: Default::default(),
+                    of: of.clone(),
                 },
                 of_target,
                 then_recheck,
@@ -1822,6 +1843,7 @@ fn parse_as(mut args: impl Iterator<Item = String>, shown: bool) -> Result<Reque
                 recheck: false,
                 jobs,
                 select: Default::default(),
+                of: of.clone(),
             }))
         }
         "recheck" => {
@@ -1841,6 +1863,7 @@ fn parse_as(mut args: impl Iterator<Item = String>, shown: bool) -> Result<Reque
                     recheck: true,
                     jobs: 1,
                     select: Default::default(),
+                    of: of.clone(),
                 },
                 recheck_budget,
             ))
@@ -1853,6 +1876,7 @@ fn parse_as(mut args: impl Iterator<Item = String>, shown: bool) -> Result<Reque
                 only: words,
                 cache: binary_cache,
                 roots: Some(cache.root.clone()),
+                of: of.clone(),
             }))
         }
         "judge" => match <[String; 1]>::try_from(words) {
@@ -1913,6 +1937,7 @@ fn parse_as(mut args: impl Iterator<Item = String>, shown: bool) -> Result<Reque
                         hints,
                         interrupted: Default::default(),
                         jobs,
+                        of: of.clone(),
                     },
                 ))
             }
@@ -1947,6 +1972,7 @@ fn parse_as(mut args: impl Iterator<Item = String>, shown: bool) -> Result<Reque
                     hints,
                     interrupted: Default::default(),
                     jobs,
+                    of: of.clone(),
                 },
             ))
         }
@@ -1962,6 +1988,7 @@ fn parse_as(mut args: impl Iterator<Item = String>, shown: bool) -> Result<Reque
                     hints,
                     interrupted: Default::default(),
                     jobs,
+                    of: of.clone(),
                 },
                 then_recheck,
             )),
@@ -2057,8 +2084,14 @@ fn print(report: &Report, command: &str, what: &str) {
         .evaluated
         .map(|seconds| format!(", evaluated in {seconds:.1}s"))
         .unwrap_or_default();
+    // What the run was of, as it was taken at its start (docs/design.md, A run's subject).
+    let of = report
+        .subject
+        .as_ref()
+        .map(|subject| format!(" of {}", subject.said()))
+        .unwrap_or_default();
     println!(
-        "provable {command}: {} {what} on {}, run {}{evaluated}",
+        "provable {command}: {} {what}{of} on {}, run {}{evaluated}",
         report.outcomes.len(),
         report.system,
         report.run
@@ -2652,13 +2685,30 @@ fn say_built(built: &provable_cli::build::BuildReport, state: &std::path::Path) 
 }
 
 /// Whether the flake asks that every run of its checks start a recheck behind itself
-/// (`provable.recheckAfter`). Asked once the run has reported, so a flake that cannot be
-/// asked is one that does not.
-fn flake_rechecks(flake: &std::path::Path) -> bool {
-    NixCli
-        .homes(flake)
+/// (`provable.recheckAfter`), asked of what the run was of: `subject`, or the folder as it
+/// is when it is in no Git repository. Asked once the run has reported, so a flake that
+/// cannot be asked is one that does not.
+fn flake_rechecks(flake: &std::path::Path, subject: Option<&provable_cli::subject::Subject>) -> bool {
+    let reference = match subject {
+        Some(subject) => Ok(subject.reference.clone()),
+        None => NixCli.resolve(flake).map(|resolved| resolved.reference),
+    };
+    reference
+        .and_then(|reference| NixCli.homes(&reference))
         .map(|declared| declared.recheck_after)
         .unwrap_or(false)
+}
+
+/// `options`, for a recheck of what a run was of: the very commit it evaluated, a snapshot's
+/// included, so edits since cannot change what is rechecked.
+fn of_the_run(options: &Options, subject: Option<&provable_cli::subject::Subject>) -> Options {
+    Options {
+        of: match subject {
+            Some(subject) => provable_cli::subject::Of::Rev(subject.commit.clone()),
+            None => options.of.clone(),
+        },
+        ..options.clone()
+    }
 }
 
 /// Start a recheck behind a run that took `ran`, and say so: the run does not wait for it.
@@ -3669,9 +3719,20 @@ fn main() -> ExitCode {
         Request::Check(mut options, of_target, then_recheck, observer) => {
             warn_if_stale(&NixCli);
             let began = std::time::Instant::now();
-            // A target's checks: the ones it requires of this machine's system, as `admit` runs.
+            // A target's checks: the ones it requires of this machine's system, as `admit` runs,
+            // as the run's subject declares them: taken once here, and the run is of it.
             if let Some(target) = &of_target {
-                match provable_cli::admit::required_checks(&NixCli, &options.flake, target) {
+                let reference = match provable_cli::subject::take(&options.flake, &options.of) {
+                    Ok(Some(subject)) => {
+                        let reference = subject.reference.clone();
+                        options.of = provable_cli::subject::Of::Taken(Box::new(subject));
+                        Ok(reference)
+                    }
+                    Ok(None) => NixCli.resolve(&options.flake).map(|resolved| resolved.reference),
+                    Err(why) => Err(why),
+                };
+                match reference.and_then(|reference| provable_cli::admit::required_checks(&NixCli, &reference, target))
+                {
                     Ok((system, checks)) if checks.is_empty() => {
                         println!("provable prove: the target {target} requires no check of {system}");
                         return ExitCode::SUCCESS;
@@ -3697,8 +3758,11 @@ fn main() -> ExitCode {
                     print(&report, "prove", "checks");
                     // Asked for here, or by the flake for every run; a run that was itself
                     // a recheck has done it.
-                    if !report.interrupted && !options.recheck && (then_recheck || flake_rechecks(&options.flake)) {
-                        recheck_behind(&options, began.elapsed());
+                    if !report.interrupted
+                        && !options.recheck
+                        && (then_recheck || flake_rechecks(&options.flake, report.subject.as_ref()))
+                    {
+                        recheck_behind(&of_the_run(&options, report.subject.as_ref()), began.elapsed());
                     }
                     if report.interrupted {
                         ExitCode::from(130)
@@ -4093,6 +4157,7 @@ fn main() -> ExitCode {
                     hints: options.hints.clone(),
                     interrupted: options.interrupted.clone(),
                     jobs: options.jobs,
+                    of: Default::default(),
                 };
                 let mut run = None;
                 let mut failed = vec![];
@@ -4269,6 +4334,7 @@ fn main() -> ExitCode {
                     hints: options.hints.clone(),
                     interrupted: options.interrupted.clone(),
                     jobs: options.jobs,
+                    of: Default::default(),
                 };
                 // Whether what the gate found wanting is all another system's to make, and
                 // was waited for and did not come: a machine of that system may yet make it,
@@ -4352,6 +4418,27 @@ fn main() -> ExitCode {
         Request::Admit(mut options, then_recheck) => {
             warn_if_stale(&NixCli);
             let began = std::time::Instant::now();
+            // What is admitted, taken once, first: its checks, builds and judgement, and the
+            // recheck behind it, are all of this commit (docs/design.md, A run's subject).
+            let asked = match &options.of {
+                provable_cli::subject::Of::Rev(rev) => rev.clone(),
+                _ => "HEAD".to_owned(),
+            };
+            let subject = match provable_cli::subject::take(&options.flake, &provable_cli::subject::Of::Rev(asked)) {
+                Ok(Some(subject)) => subject,
+                Ok(None) => {
+                    eprintln!(
+                        "provable admit: {} is not in a Git repository, so it has no commit to admit",
+                        options.flake.display()
+                    );
+                    return ExitCode::from(2);
+                }
+                Err(why) => {
+                    eprintln!("provable admit: {why}");
+                    return ExitCode::from(2);
+                }
+            };
+            options.of = provable_cli::subject::Of::Rev(subject.commit.clone());
             options.interrupted = match provable_supervise::interrupt_flag() {
                 Ok(flag) => flag,
                 Err(error) => {
@@ -4381,7 +4468,7 @@ fn main() -> ExitCode {
             // what they found.
             provable_cli::check::publish_status(&options.cache.root, &options.state);
             if !matches!(ended, Ok(Ended::Checks { interrupted: true }) | Err(_))
-                && (asked.get() || flake_rechecks(&options.flake))
+                && (asked.get() || flake_rechecks(&options.flake, Some(&subject)))
             {
                 let checked = Options {
                     flake: options.flake.clone(),
@@ -4392,6 +4479,7 @@ fn main() -> ExitCode {
                     recheck: false,
                     jobs: 1,
                     select: Default::default(),
+                    of: provable_cli::subject::Of::Rev(subject.commit.clone()),
                 };
                 let worked = began
                     .elapsed()

@@ -1335,8 +1335,14 @@ pub fn say_taken(
     options: &GateOptions,
     took: &crate::channel::Took,
 ) -> Result<Option<crate::channel::TookSaid>, String> {
+    // The flake as the take's commit has it, when the gate was given one, and not as the
+    // checkout has become.
     let resolved = nix.resolve(&options.flake)?;
-    let targets = nix.targets(&resolved.reference)?;
+    let reference = match &options.commit {
+        Some(commit) => at_commit(&resolved.reference, commit),
+        None => resolved.reference,
+    };
+    let targets = nix.targets(&reference)?;
     let Some(target) = targets
         .get(&options.target)
         .filter(|target| target.channel_remote.is_some())

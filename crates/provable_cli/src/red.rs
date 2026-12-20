@@ -364,6 +364,8 @@ fn observe(
             recheck: false,
             jobs: options.jobs,
             select: BTreeMap::from([(check_name.to_owned(), names.to_vec())]),
+            // The checkout is of the parent's code, so its working tree is that commit.
+            of: Default::default(),
         },
     );
     let _ = fs::remove_dir_all(&checkout);

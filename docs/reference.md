@@ -19,7 +19,9 @@ and `show` to read. What a machine's jobs run are these with options a person se
 is left is a machine's upkeep, under the word `machine`: `gc`, `hint`, `service` and `turn`.
 `provable machine` with a word that is none of them exits 2.
 
-### `provable prove [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--cache-budget SIZE] [--cache-slot-limit SIZE] [--recheck] [--then-recheck] [--observer PROGRAM] [--jobs N] [--target TARGET | CHECK ...]`
+### `provable prove [--flake DIR] [--state DIR] [--cache DIR] [--staged | --rev REV] [--brief] [--cache-budget SIZE] [--cache-slot-limit SIZE] [--recheck] [--then-recheck] [--observer PROGRAM] [--jobs N] [--target TARGET | CHECK ...]`
+
+A run takes its source once, at its start, and is of that subject to its end: the tracked working tree by default, the index with `--staged`, or a commit with `--rev`. The working tree and the index are made a commit as they are taken (a copy of the index is brought up to the tracked files, written as a tree, and given a commit on `HEAD` with a fixed author, committer and date, so the same tree on the same parent is the same commit; the checkout's own index is not touched), and a tree that is `HEAD`'s is `HEAD`. Every evaluation of the run is of that commit (`git+file:…?rev=<commit>`), so an edit, a change to the index, a commit or a branch that moves while it runs does not reach it. A tree whose tracked files changed while they were being read is taken again, up to three times. The run's first line says what it is of: "of commit 9f8e…", or "of the working tree, as snapshot 1a2b… on 9f8e…". A snapshot's passes are kept as any run's, under their keys, so a commit of the same tree reuses them; its records say it is of its parent, changed (`source`: `revision` the parent, `dirty` true).
 
 Runs the flake's checks each after the checks whose outputs it `consumes` or is made from
 (`each`), one recorded step each, reusing stored passes. Of the checks that may run next,
@@ -39,6 +41,8 @@ recorded run ran counts as taking none. A check that declares
 | Option | Default | Meaning |
 |---|---|---|
 | `--flake DIR` | `.` | The flake whose `provable.checks.<system>` to run. |
+| `--staged` | off | What the run is of is the index, exactly, a partly staged file as staged, not the working tree (docs/design.md, A run's subject). |
+| `--rev REV` | the working tree | What the run is of is the commit `REV` names (`HEAD`, a branch, a commit id): resolved once, at the start. |
 | `--state DIR` | `<flake>/.provable` | Where passes, step records and logs are kept. |
 | `--cache DIR` | `$XDG_CACHE_HOME/provable`, else `$HOME/.cache/provable` | Where checks that declare `cache` keep their slots, and where garbage-collection roots are kept (`roots/`, outside the budget). |
 | `--cache-budget SIZE` | the smaller of `20G` and a quarter of the free space on the cache's volume | The most the slots and the outputs checks hold in the Nix store may take together. When it is passed, the least recently used outputs of other checks are deleted first (`output.outputs.evicted`), but for those of another checkout in which a run is going on (its run lock is held), which that run reads; then the least recently used slots; bytes, or a number with `K`, `M`, `G` or `T` (powers of 1024). |
@@ -279,7 +283,7 @@ caller's own shell (`SHELL`, else `/bin/sh`). `SHELL` (the attribute), `--flake`
 are as for `shell-env`. It records nothing. Exit status: the command's (128 plus the signal
 when a signal ended it), or 2 when the shell cannot be used or the command cannot start.
 
-### `provable prove --builds [--flake DIR] [--state DIR] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [ENTRY ...]`
+### `provable prove --builds [--flake DIR] [--state DIR] [--staged | --rev REV] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [ENTRY ...]`
 
 Builds the flake's `provable.builds.<system>` entries in name order, one recorded step
 each, from one snapshot of its source, and pushes them to its `provable.binaryCache`.
@@ -300,8 +304,8 @@ is built, pushed (`push_failed`), and read back (`read_back_failed`); `Succeeded
 cache holds it, signed. A push writes only what the cache lacks, so a path of the closure
 that another writer left there has not this machine's signature: when the read-back fails,
 the signing key signs the closure where the cache holds it (`nix store sign`, recorded as
-`signed_in_place`) and it is read back once more before the entry fails. When every entry succeeded and the source is exactly a commit, the
-lock is written, or confirmed if the same one is there; a different one for that commit is
+`signed_in_place`) and it is read back once more before the entry fails. A build is of a subject as `prove` is (`--staged`, `--rev`, the working tree by default). When every entry succeeded and the subject is a commit of the repository's history, the
+lock is written, or confirmed if the same one is there (a snapshot of the working tree or the index has none, however its entries ended: what it built is in the cache for the commit that holds the same content); a different one for that commit is
 refused. Exit status: 0 when every entry `Succeeded` or was `Reused` and no lock was
 refused, 1 otherwise, 2 when the entries could not be evaluated or the options are wrong.
 
@@ -457,7 +461,7 @@ Exit status: 0 admitted, 1 refused or the channel could not be published or the 
 not landed, 2 when the commit
 could not be judged (not a Git repository, an unknown target, an evaluation error).
 
-### `provable admit [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--cache-budget SIZE] [--cache-slot-limit SIZE] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--wait SECONDS] [--jobs N] [--then-recheck] TARGET`
+### `provable admit [--flake DIR] [--state DIR] [--cache DIR] [--rev REV] [--brief] [--cache-budget SIZE] [--cache-slot-limit SIZE] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--wait SECONDS] [--jobs N] [--then-recheck] TARGET`
 
 Takes the repository's HEAD to a target in one step: what `prove`, `build` and `admit --only-judge` do,
 with their options, their records and their output.
@@ -498,8 +502,8 @@ With `--then-recheck`, a recheck is started behind it once the gate has answered
    no `selectTests`, so every test ran), as the way to have it seen. It never refuses, and
    red runs of one repository are one at a time.
 
-The first step that does not succeed ends it. The working tree must be exactly HEAD: with
-changes that are not committed it is refused before anything runs, since the gate judges a
+The first step that does not succeed ends it. What is admitted is the commit `HEAD` names when it starts (or `--rev`), and its checks, builds and judgement are all of that commit, whatever the
+checkout does meanwhile: edits not committed are no part of it, and need not wait. The gate judges a
 commit. What the target requires on another system is not made here; the gate says what is
 missing. Exit status: 0 admitted, 1 when a check, a build or the gate did not let it be, 2
 when it could not be tried, 130 when it was interrupted.

@@ -82,6 +82,14 @@ pub fn start(options: &Options, budget: Duration) -> Result<u32, String> {
         .arg("--cache")
         .arg(&options.cache.root)
         .args(["--budget", &budget.as_secs().to_string()])
+        // The very commit its run was of, a snapshot's included: what the checkout became
+        // since is not what is rechecked.
+        .args(match &options.of {
+            crate::subject::Of::Rev(rev) => vec!["--rev".to_owned(), rev.clone()],
+            crate::subject::Of::Taken(subject) => vec!["--rev".to_owned(), subject.commit.clone()],
+            crate::subject::Of::Staged => vec!["--staged".to_owned()],
+            crate::subject::Of::WorkingTree => vec![],
+        })
         .stdin(std::process::Stdio::null())
         .stdout(said)
         .stderr(also)
@@ -202,11 +210,16 @@ pub(crate) fn run_while(
         .and_then(|()| writeln!(lock, "{}", std::process::id()))
         .map_err(|e| format!("{}: {e}", path.display()))?;
 
-    let names: Vec<String> = nix
-        .checks(&options.flake, &nix.system()?)?
-        .into_iter()
-        .map(|spec| spec.name)
-        .collect();
+    // The names of the checks of what the run was of: the same commit each run of the
+    // recheck below evaluates.
+    let system = nix.system()?;
+    let names: Vec<String> = match nix.subject(&options.flake, &options.of)? {
+        Some(subject) => nix.checks_of(&subject, &system)?,
+        None => nix.checks(&options.flake, &system)?,
+    }
+    .into_iter()
+    .map(|spec| spec.name)
+    .collect();
     let mut tried = |only: Vec<String>, overrun: bool, done: &mut Rechecked| -> Result<Report, String> {
         let report = check_within(
             nix,
@@ -220,6 +233,7 @@ pub(crate) fn run_while(
                 // One at a time: a recheck spends a time it is given, check by check.
                 jobs: 1,
                 select: Default::default(),
+                of: options.of.clone(),
             },
             Some(Within { left, overrun }),
         )?;

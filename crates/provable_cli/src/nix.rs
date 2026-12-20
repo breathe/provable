@@ -690,12 +690,23 @@ pub trait Nix: Sync {
         paths: &[String],
         with: Option<&Acquired>,
     ) -> Result<BTreeMap<String, String>, String>;
-    /// What `flake` declares for a session: `provable.homes` and `provable.underHome`.
-    fn homes(&self, flake: &Path) -> Result<Sessions, String>;
+    /// What the flake at `reference` declares for a session: `provable.homes` and
+    /// `provable.underHome`.
+    fn homes(&self, reference: &str) -> Result<Sessions, String>;
     /// The flake directory as Nix resolves it, and its repository's HEAD.
     fn resolve(&self, flake: &Path) -> Result<Resolved, String>;
     /// The checks the flake at `reference` declares for `system`, sorted by name.
     fn checks_at(&self, reference: &str, system: &str) -> Result<Vec<Spec>, String>;
+    /// The subject `of` names for the flake in `flake`, taken now (docs/design.md, A run's
+    /// subject): a commit Git makes or names. None for a folder in no Git repository.
+    fn subject(&self, flake: &Path, of: &crate::subject::Of) -> Result<Option<crate::subject::Subject>, String> {
+        crate::subject::take(flake, of)
+    }
+    /// The checks a run's subject declares for `system`: its pinned reference, evaluated
+    /// (docs/design.md, A run's subject).
+    fn checks_of(&self, subject: &crate::subject::Subject, system: &str) -> Result<Vec<Spec>, String> {
+        self.checks_at(&subject.reference, system)
+    }
     /// The targets the flake at `reference` declares.
     fn targets(&self, reference: &str) -> Result<BTreeMap<String, Target>, String>;
     /// What the flake at `reference` gives: see [`Outputs`]. Nothing is built.
@@ -1339,12 +1350,11 @@ impl Nix for NixCli {
         }
     }
 
-    fn homes(&self, flake: &Path) -> Result<Sessions, String> {
+    fn homes(&self, reference: &str) -> Result<Sessions, String> {
         // By getFlake, as for targets: `<flake>#provable` would find a package named provable.
-        let reference = self.resolve(flake)?.reference;
         let expression = format!(
             "let declared = (builtins.getFlake {}).provable or {{ }}; in {{ homes = declared.homes or [ ]; underHome = declared.underHome or {{ }}; requireConfined = declared.requireConfined or false; recheckAfter = declared.recheckAfter or false; }}",
-            nix_string(&reference)
+            nix_string(reference)
         );
         let json = run_locked(
             nix().args([
@@ -1357,9 +1367,9 @@ impl Nix for NixCli {
                 "--expr",
                 &expression,
             ]),
-            &flake.display().to_string(),
+            reference,
         )?;
-        serde_json::from_str(&json).map_err(|e| format!("the homes of {} evaluated to: {e}", flake.display()))
+        serde_json::from_str(&json).map_err(|e| format!("the homes of {reference} evaluated to: {e}"))
     }
 
     fn resolve(&self, flake: &Path) -> Result<Resolved, String> {

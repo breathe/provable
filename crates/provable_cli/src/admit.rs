@@ -15,6 +15,7 @@ use crate::check::{Options, Report, check};
 use crate::gate::{GateOptions, GateReport, gate};
 use crate::nix::{CacheOverride, Nix};
 use crate::schedule::Task;
+use crate::subject::Of;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -32,6 +33,9 @@ pub struct AdmitOptions {
     pub interrupted: Arc<AtomicBool>,
     /// How many of the target's checks may run at once (see `check::Options::jobs`).
     pub jobs: usize,
+    /// What is admitted (docs/design.md, A run's subject): a commit, `HEAD` unless one is
+    /// named. The checks, the builds and the judgement are all of it.
+    pub of: crate::subject::Of,
 }
 
 /// One step, done: said as it ends, so a long run shows where it is.
@@ -58,10 +62,9 @@ pub enum Ended {
     Admitted,
 }
 
-/// This machine's system and the checks `target` requires of it, as the flake is now.
-pub fn required_checks(nix: &dyn Nix, flake: &std::path::Path, target: &str) -> Result<(String, Vec<String>), String> {
-    let resolved = nix.resolve(flake)?;
-    let targets = nix.targets(&resolved.reference)?;
+/// This machine's system and the checks `target` requires of it, in the flake at `reference`.
+pub fn required_checks(nix: &dyn Nix, reference: &str, target: &str) -> Result<(String, Vec<String>), String> {
+    let targets = nix.targets(reference)?;
     let Some(declared) = targets.get(target) else {
         let known: Vec<_> = targets.keys().collect();
         return Err(format!("no target named {target:?}; the flake declares {known:?}"));
@@ -113,20 +116,24 @@ fn red_first_run(nix: &dyn Nix, options: &AdmitOptions, commit: &str) {
 }
 
 pub fn admit(nix: &dyn Nix, options: &AdmitOptions, said: &mut dyn FnMut(Step)) -> Result<Ended, String> {
-    let resolved = nix.resolve(&options.flake)?;
-    let Some(head) = resolved.head.clone() else {
+    // The commit `HEAD` names now, taken once: the checks, the builds and the judgement are
+    // all of it, whatever the checkout does meanwhile, edits not committed included
+    // (docs/design.md, A run's subject).
+    let asked = match &options.of {
+        Of::Rev(rev) => Of::Rev(rev.clone()),
+        Of::WorkingTree => Of::Rev("HEAD".into()),
+        Of::Staged => return Err("the gate judges a commit, not the index: commit it, then admit".into()),
+        Of::Taken(subject) if subject.is_commit() => Of::Taken(subject.clone()),
+        Of::Taken(_) => return Err("the gate judges a commit, not a snapshot: commit it, then admit".into()),
+    };
+    let Some(subject) = nix.subject(&options.flake, &asked)? else {
         return Err(format!(
             "{} is not in a Git repository, so it has no commit to admit",
             options.flake.display()
         ));
     };
-    if resolved.dirty {
-        return Err(format!(
-            "{} has changes that are not committed; the gate judges a commit, so commit them first",
-            options.flake.display()
-        ));
-    }
-    let targets = nix.targets(&resolved.reference)?;
+    let head = subject.commit.clone();
+    let targets = nix.targets(&subject.reference)?;
     let Some(target) = targets.get(&options.target) else {
         let known: Vec<_> = targets.keys().collect();
         return Err(format!(
@@ -192,6 +199,7 @@ pub fn admit(nix: &dyn Nix, options: &AdmitOptions, said: &mut dyn FnMut(Step)) 
                     recheck: false,
                     jobs: options.jobs,
                     select: Default::default(),
+                    of: Of::Rev(head.clone()),
                 },
             )),
             "builds" => Done::Built(build(
@@ -202,6 +210,7 @@ pub fn admit(nix: &dyn Nix, options: &AdmitOptions, said: &mut dyn FnMut(Step)) 
                     only: vec![],
                     cache: options.binary_cache.clone(),
                     roots: Some(options.cache.root.clone()),
+                    of: Of::Rev(head.clone()),
                 },
             )),
             _ => Done::Gated(gate(nix, &gate_options(!red_first)).map(Box::new)),

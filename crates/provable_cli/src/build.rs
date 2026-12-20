@@ -29,6 +29,9 @@ pub struct BuildOptions {
     /// The cache folder whose `roots/` hold the newest lock's outputs from garbage
     /// collection; none held when unset.
     pub roots: Option<PathBuf>,
+    /// What the build is of (docs/design.md, A run's subject): a lock is written only for a
+    /// commit of the repository's history, never a snapshot.
+    pub of: crate::subject::Of,
 }
 
 /// For one commit and system, the exact store paths of every declared entry.
@@ -83,13 +86,25 @@ pub fn build(nix: &dyn Nix, options: &BuildOptions) -> Result<BuildReport, Strin
         .as_deref()
         .and_then(|cache| crate::check::held_store(cache, &format!("build in {}", options.flake.display())));
     let system = nix.system()?;
+    // What the build is of, taken once: it is evaluated as that commit, and only a commit
+    // of the repository's history may have a lock (docs/design.md, A run's subject).
+    let subject = nix.subject(&options.flake, &options.of)?;
+    let reference = match &subject {
+        Some(subject) => subject.reference.clone(),
+        None => nix.resolve(&options.flake)?.reference,
+    };
     let Builds {
         source,
         revision,
         dirty_revision,
         binary_cache,
         mut entries,
-    } = nix.builds(&nix.resolve(&options.flake)?.reference, &system)?;
+    } = nix.builds(&reference, &system)?;
+    // A snapshot's commit is a way of handing Nix a tree, not a commit anyone made.
+    let (revision, dirty_revision) = match &subject {
+        Some(snapshot) if !snapshot.is_commit() => (None, Some(snapshot.said())),
+        _ => (revision, dirty_revision),
+    };
     let applied = options.cache.apply(binary_cache, nix)?;
     let mut cache = applied.cache;
     // The key that signs what is pushed is the flake's signing authority, as this machine has
@@ -190,6 +205,7 @@ pub fn build(nix: &dyn Nix, options: &BuildOptions) -> Result<BuildReport, Strin
         evaluated: None,
         rechecked: None,
         claims: None,
+        subject,
     };
     let revision_for_roots = revision.clone();
     let lock = match revision {

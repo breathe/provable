@@ -47,6 +47,7 @@ pub mod shell;
 pub mod signal;
 pub mod status;
 pub mod stderr;
+pub mod subject;
 pub mod take;
 pub mod tree;
 pub mod turn;

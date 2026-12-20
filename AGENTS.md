@@ -39,6 +39,11 @@
   nothing: prove, commit, build, then judge the commit, which `provable admit main` does in
   one step. `prove --builds` and `admit` find this machine's binary cache in
   `PROVABLE_BINARY_CACHE`; the README says how to make it.
+- A run takes its source when it starts and is of that to its end (docs/design.md, A run's
+  subject): `provable prove` the working tree, `prove --staged` the index, `admit` the commit
+  `HEAD` names. Editing, staging or committing while one runs does not reach it, so keep
+  working: there is no need to wait for a run, or to keep the checkout clean for `admit`.
+  A commit of what was proven reuses its passes by their keys.
 - Design for time to explain: how long it takes to go from "it failed" to "I can say why"
   from what provable recorded. docs/time_to_explain.md holds the cases and strategies. When a
   failure takes more than a minute to explain, or is explained at once for a reason worth

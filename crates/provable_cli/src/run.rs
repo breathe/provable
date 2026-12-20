@@ -403,7 +403,8 @@ pub(crate) fn session_keyed(
     // Tool homes: each declared variable names a folder of the session's own, in the shell's
     // root, so a tool reads nothing from the caller's home through it.
     let mut homes = vec![];
-    let declared = nix.homes(flake)?;
+    // A shell of the checkout as it is: its flake as Nix resolves the folder.
+    let declared = nix.homes(&nix.resolve(flake)?.reference)?;
     for variable in declared.homes {
         if !crate::check::settable(&variable) || env.variables.contains_key(&variable) {
             return Err(format!(

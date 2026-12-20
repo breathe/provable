@@ -55,6 +55,7 @@ use std::time::{Duration, Instant, SystemTime};
 /// pass made under another contract is then not reused.
 pub const RUNNER: u32 = 5;
 
+#[derive(Clone)]
 pub struct Options {
     pub flake: PathBuf,
     /// Where passes and runs are kept; `<flake>/.provable` by default.
@@ -73,6 +74,8 @@ pub struct Options {
     /// For a check named here that declares `selectTests`, only these of its tests: they
     /// are written to the file its variable names, and are part of its key.
     pub select: BTreeMap<String, Vec<String>>,
+    /// What the run is of (docs/design.md, A run's subject): taken once at its start.
+    pub of: crate::subject::Of,
 }
 
 /// How many steps run at once when nothing says: the machine's processors, at most four. A
@@ -187,6 +190,9 @@ pub struct Report {
     /// measures was unobserved (`crate::claims::judge_again`): a measurement read now may
     /// bear it out.
     pub claims: Option<Result<crate::claims::Judgement, String>>,
+    /// What the run was of (docs/design.md, A run's subject); none for a folder in no Git
+    /// repository.
+    pub subject: Option<crate::subject::Subject>,
 }
 
 impl Report {
@@ -719,7 +725,18 @@ fn check_begun(
     let (state, run) = (state.to_path_buf(), run.to_owned());
     let evaluation = Instant::now();
     let system = nix.system()?;
-    let mut specs = nix.checks(&options.flake, &system)?;
+    // What the run is of, taken once, now: everything it evaluates is of this commit, so
+    // nothing the checkout does from here reaches it (docs/design.md, A run's subject). A
+    // folder in no Git repository is evaluated as it is.
+    let subject = nix.subject(&options.flake, &options.of)?;
+    let mut specs = match &subject {
+        Some(subject) => nix.checks_of(subject, &system)?,
+        None => nix.checks(&options.flake, &system)?,
+    };
+    let homes_reference = match &subject {
+        Some(subject) => subject.reference.clone(),
+        None => nix.resolve(&options.flake)?.reference,
+    };
     // Only some of a check's tests, where asked and the check says how it is told which: by
     // its name or a member's (`tests.<item>`). A check that does not say runs them all.
     for spec in specs.iter_mut().filter(|spec| spec.select_tests.is_some()) {
@@ -732,12 +749,14 @@ fn check_begun(
             spec.selected = tests.clone();
         }
     }
-    // The commit the flake is at, read just after the evaluation: evidence for explain, never
-    // part of a key.
-    let resolved = nix.resolve(&options.flake)?;
-    let source = resolved.head.map(|revision| Source {
-        revision,
-        dirty: resolved.dirty,
+    // What the passes are of, from the subject that was evaluated and nothing read since:
+    // evidence for explain, never part of a key. A snapshot is of its parent, changed.
+    let source = subject.as_ref().map(|subject| Source {
+        revision: match subject.is_commit() {
+            true => subject.commit.clone(),
+            false => subject.parent.clone().unwrap_or_else(|| subject.commit.clone()),
+        },
+        dirty: !subject.is_commit(),
     });
     let provable = std::env::current_exe()
         .and_then(|path| path.canonicalize())
@@ -913,7 +932,9 @@ fn check_begun(
     let mut now = Tally::default();
     // Whether the flake's checks run only under provable's own confinement: asked once,
     // and only where a check would run under less.
-    let confined_only = std::sync::OnceLock::new();
+    // Whether the flake asks for provable's own confinement: asked of the run's subject, and
+    // only when a step needs the answer.
+    let confined_only = (homes_reference.clone(), std::sync::OnceLock::new());
     let mut position = 0;
     // How many steps run at once. A run its observer watches runs one at a time, since the
     // observer says what a step's processes did by when they did it; so does a recheck,
@@ -1277,6 +1298,7 @@ fn check_begun(
         .and_then(|source| crate::claims::judge_again(&options.state, &options.flake, &source.revision));
     Ok(Report {
         claims,
+        subject,
         run,
         run_dir,
         system,
@@ -1295,7 +1317,7 @@ fn one(
     interrupted: &AtomicBool,
     recheck: bool,
     until: Option<Within>,
-    confined_only: &std::sync::OnceLock<bool>,
+    confined_only: &(String, std::sync::OnceLock<bool>),
     flake: &Path,
     root: &Path,
     outputs_root: &Path,
@@ -1663,8 +1685,8 @@ fn one(
     // the check, under the same key, and could not be made again. Asked of the flake only
     // here, where the answer matters.
     if let Some(by @ ("inherited" | "none")) = prepared.confinement.by()
-        && *confined_only.get_or_init(|| {
-            nix.homes(flake)
+        && *confined_only.1.get_or_init(|| {
+            nix.homes(&confined_only.0)
                 .map(|declared| declared.require_confined)
                 .unwrap_or(false)
         })

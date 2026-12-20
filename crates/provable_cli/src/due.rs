@@ -169,6 +169,7 @@ fn on_parent(nix: &dyn Nix, options: &Options, parent: &str, check_name: &str) -
             recheck: true,
             jobs: options.jobs,
             select: Default::default(),
+            of: Default::default(),
         },
     );
     let _ = fs::remove_dir_all(&checkout);
@@ -267,6 +268,7 @@ pub fn due(nix: &dyn Nix, options: &Options) -> Result<Due, String> {
         recheck: false,
         jobs: options.jobs,
         select: Default::default(),
+        of: Default::default(),
     };
     check(nix, &named).map(|report| Due::Ran(Box::new(report)))
 }
