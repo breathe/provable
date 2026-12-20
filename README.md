@@ -25,7 +25,6 @@ Built today, on macOS and Linux:
 - **One word for a machine's upkeep** (`provable machine`): the commands a machine's jobs run
   and a person seldom types (`gc`, `hint`,
   `service`, `turn`) are `provable machine gc` and so on; `provable --help` says the rest.
-
 - **Channels and deployment** (`provable deploy`, `take`, `hint`, `service`): an admitted
   commit is published for repositories to take and machines to deploy, a deployment is
   run until it is proven,

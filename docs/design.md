@@ -223,7 +223,6 @@ schedule is not. So nothing an executor took waits behind the machine's own work
 longer than one step of it, and when it does wait, its note says for what.
 
 **An executor says what it can run**: the systems it is, the devices attached to it by
-
 kind (A check on a device), the resources it may change and as whom. A step goes to an
 executor that can run it, and a target requires a step of a capability, not of a named
 machine.
@@ -3285,7 +3284,6 @@ machine's administrator names the builders' keys once; provable cannot, and says
 the copy is refused. Not built: a check's outputs are not pushed to a binary cache, so an
 offer of them installs only where the check ran. A NixOS machine has the same module
 (`nixosModules.machine`): its look, its other jobs and its deployments run as one user in that user's systemd
-
 units, and that user may run one command as root, which switches to a system Nix already
 built. Also not built: deployments across machines.
 

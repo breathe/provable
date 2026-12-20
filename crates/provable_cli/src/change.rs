@@ -9,7 +9,6 @@
 //! says of each stage whether it is done, waits on something named, or is held and why.
 //!
 //! Nothing is run and nothing is judged again. What another machine deploys is in no
-
 //! record this machine has: it is asked for its own `provable status --json`, when the
 //! caller names it, and what it says is read as that machine's word.
 

@@ -1372,8 +1372,7 @@ process); 2 when the folder could not be used or the command could not be starte
 | `--interval SECONDS` | `60` | How long until the job asks again. One that wanted a turn and has not asked for twice that long no longer wants one, and no place is kept for it. |
 | `--turns DIR` | `$XDG_STATE_HOME/provable-turns`, else `~/.local/state/provable-turns` | The machine's folder of turns (Files). |
 
-### `provable machine service restart launchd LABEL --plist FILE [--installed FILE]
- [--domain DOMAIN] [--running] [--settle SECONDS] [--if-running] [--program PATH] [--within SECONDS] [-- COMMAND ...]`, `provable machine service remove launchd LABEL [--installed FILE] [--domain DOMAIN] [--within SECONDS]`, `provable machine service stop launchd LABEL [--domain DOMAIN] [--program PATH] [--within SECONDS] [--holding]`
+### `provable machine service restart launchd LABEL --plist FILE [--installed FILE] [--domain DOMAIN] [--running] [--settle SECONDS] [--if-running] [--program PATH] [--within SECONDS] [-- COMMAND ...]`, `provable machine service remove launchd LABEL [--installed FILE] [--domain DOMAIN] [--within SECONDS]`, `provable machine service stop launchd LABEL [--domain DOMAIN] [--program PATH] [--within SECONDS] [--holding]`
 
 Brings a long-lived program to what is declared of it, in stages that are each confirmed,
 so that no project writes the stop, the swap and the start itself. A stage that does not
@@ -1988,8 +1987,6 @@ A machine deploys its own system with a deployment that asks its configuration's
 (`provable.deploy.<name>`), whose command hands the path it is given to `provable-switch`.
 The output of each is in the user's journal (`journalctl --user --unit provable-look`, or
 the unit of a take or of what is due).
-
-
 
 `provable-switch SYSTEM` (`nix/switch.nix`) is the one command the module lets the user run
 as root, without a password (a `sudo` rule naming that program alone). It takes the store

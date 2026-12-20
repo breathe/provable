@@ -9205,8 +9205,7 @@ fn real_nix_a_builder_builds_what_a_signed_request_asks_for() {
     fs::write(
         stub.path().join("bin/provable"),
         format!(
-            "#!/bin/sh\nif [ \"$1 $2 $3 $4\" = \"machine turn build-app --asked\" ]; then while [ \"$1\" != -- ]; do shift; done; shift; exec \"$@\"; fi\nword=\nif [ \"$1\" = job ]; then word=\"job \"; shift; fi\ncommand=$1\n
-if [ \"$2\" = --only-judge ]; then word=\"$word$1 \"; shift; fi\nif [ \"$2\" = --builds ]; then word=\"$word$1 \"; command=$2; shift; fi\necho \"$word$1 $2 $(git -C \"$3\" rev-parse HEAD) $4 routes=$PROVABLE_AUTHORITIES cache=$PROVABLE_BINARY_CACHE\" >> {calls}\nshift 5\necho \"  $*\" >> {calls}\nexit \"$(cat {status}.$command 2>/dev/null || cat {status} 2>/dev/null || echo 0)\"\n",
+            "#!/bin/sh\nif [ \"$1 $2 $3 $4\" = \"machine turn build-app --asked\" ]; then while [ \"$1\" != -- ]; do shift; done; shift; exec \"$@\"; fi\nword=\nif [ \"$1\" = job ]; then word=\"job \"; shift; fi\ncommand=$1\nif [ \"$2\" = --only-judge ]; then word=\"$word$1 \"; shift; fi\nif [ \"$2\" = --builds ]; then word=\"$word$1 \"; command=$2; shift; fi\necho \"$word$1 $2 $(git -C \"$3\" rev-parse HEAD) $4 routes=$PROVABLE_AUTHORITIES cache=$PROVABLE_BINARY_CACHE\" >> {calls}\nshift 5\necho \"  $*\" >> {calls}\nexit \"$(cat {status}.$command 2>/dev/null || cat {status} 2>/dev/null || echo 0)\"\n",
             calls = calls.display(),
             status = stub.path().join("status").display()
         ),
@@ -11991,7 +11990,10 @@ in {{
     // The checks that run of themselves are run in their checkout by `provable prove --due`, by a
     // job of its own at its own interval.
     let due = home["due"].as_str().unwrap();
-    assert!(due.contains("due --brief --flake /Users/me/store"), "{due}");
+    assert!(
+        due.contains("provable prove --due --brief --flake /Users/me/store || status=$?"),
+        "{due}"
+    );
     // And, told a branch, admits there each target that judges it, at what it names now.
     assert!(
         due.contains("admit --due --brief --flake /Users/me/store") && due.contains("--remote origin --branch main"),

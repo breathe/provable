@@ -85,7 +85,6 @@ pkgs.writeShellScriptBin "provable-build-${name}" ''
   exec 8> "$state/${name}.lock"
   flock --nonblock 8 || exit 0
 
-
   holding="$state/${name}.git"
   [[ -d "$holding" ]] || git init --quiet --bare "$holding"
   git -C "$holding" fetch --quiet "$url" "+$ref:$ref"

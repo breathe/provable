@@ -24,37 +24,36 @@
   interval ? 300,
 }:
 pkgs.writeShellScriptBin "provable-due-${name}" ''
-   set -euo pipefail
-   export PATH="${
-     lib.makeBinPath [
-       pkgs.coreutils
-       pkgs.gitMinimal
-       # Git checks a commit's SSH signature with ssh-keygen, and reaches a remote over SSH.
-       pkgs.openssh
-     ]
-   }:$PATH:/nix/var/nix/profiles/default/bin"
-   ${lib.optionalString (routes != null) "export PROVABLE_AUTHORITIES=${lib.escapeShellArg routes}"}
-   ${lib.optionalString (
-     binaryCache != null
-   ) "export PROVABLE_BINARY_CACHE=${lib.escapeShellArg binaryCache}"}
-   ${import ./turn.nix { inherit lib; } {
-     inherit provable capacity interval;
-     job = "due-${name}";
-     holds = [ flake ];
-   }}
-   status=0
-   ${lib.escapeShellArg "${provable}/bin/provable"} prove --due
-  --brief --flake ${lib.escapeShellArg flake} || status=$?
-   # 1: a check that was due did not pass; its records say why. Anything else could not be
-   # run at all.
-   if ((status > 1)); then echo "$(date '+%F %T') provable-due-${name}: could not run (exit $status)"; fi
-   ${lib.optionalString (branch != null) ''
-     status=0
-     ${lib.escapeShellArg "${provable}/bin/provable"} admit --due --brief --flake ${lib.escapeShellArg flake} \
-       --remote ${lib.escapeShellArg remote} --branch ${lib.escapeShellArg branch} \
-       --wait ${toString wait} || status=$?
-     # 1: a target was not admitted; its records say why.
-     if ((status > 1)); then echo "$(date '+%F %T') provable-due-${name}: could not admit what is due (exit $status)"; fi
-   ''}
-   exit 0
+  set -euo pipefail
+  export PATH="${
+    lib.makeBinPath [
+      pkgs.coreutils
+      pkgs.gitMinimal
+      # Git checks a commit's SSH signature with ssh-keygen, and reaches a remote over SSH.
+      pkgs.openssh
+    ]
+  }:$PATH:/nix/var/nix/profiles/default/bin"
+  ${lib.optionalString (routes != null) "export PROVABLE_AUTHORITIES=${lib.escapeShellArg routes}"}
+  ${lib.optionalString (
+    binaryCache != null
+  ) "export PROVABLE_BINARY_CACHE=${lib.escapeShellArg binaryCache}"}
+  ${import ./turn.nix { inherit lib; } {
+    inherit provable capacity interval;
+    job = "due-${name}";
+    holds = [ flake ];
+  }}
+  status=0
+  ${lib.escapeShellArg "${provable}/bin/provable"} prove --due --brief --flake ${lib.escapeShellArg flake} || status=$?
+  # 1: a check that was due did not pass; its records say why. Anything else could not be
+  # run at all.
+  if ((status > 1)); then echo "$(date '+%F %T') provable-due-${name}: could not run (exit $status)"; fi
+  ${lib.optionalString (branch != null) ''
+    status=0
+    ${lib.escapeShellArg "${provable}/bin/provable"} admit --due --brief --flake ${lib.escapeShellArg flake} \
+      --remote ${lib.escapeShellArg remote} --branch ${lib.escapeShellArg branch} \
+      --wait ${toString wait} || status=$?
+    # 1: a target was not admitted; its records say why.
+    if ((status > 1)); then echo "$(date '+%F %T') provable-due-${name}: could not admit what is due (exit $status)"; fi
+  ''}
+  exit 0
 ''
