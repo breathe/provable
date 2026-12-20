@@ -810,6 +810,57 @@ attribute and file. provable sets and reads as few variables as it can and has n
 configuration file: a project declares in its flake, a run says what it does in its
 flags.
 
+### A run's subject
+
+A run takes its source once, at its start, and nothing that happens to the checkout
+afterwards reaches it: not an edit, a change to the index, a commit, or a branch that
+moves. So starting a proof never holds up the next change, and the next change never
+spoils a proof. Two identities do two jobs: the **subject** says what a run was of, and a
+computation's **key** says what may be reused. A new subject reruns only the checks whose
+keys changed.
+
+- **The subject is a Git commit.** What is asked for is made one, once, at the run's
+  start, and the run evaluates that commit (`git+file:…?rev=<commit>`, with the flake's
+  folder) for everything it does: its checks, its shells' homes, its targets and builds,
+  its judgement, and the recheck behind it. Nothing reads the checkout's files again.
+  - `provable prove`: the tracked working tree. A copy of the index is brought up to the
+    tracked files as they are (as `git add -u` would), written as a tree, and given a commit
+    whose parent is `HEAD`. The checkout's own index is not touched.
+  - `--staged`: exactly the index, partly staged files as staged.
+  - `--rev REV`, and what `admit` judges: an existing commit, resolved once. `admit` takes
+    `HEAD` at its start and judges that commit to its end, whatever the checkout does
+    meanwhile.
+- **A snapshot's commit is made the same way each time.** Its author, committer and dates
+  are fixed, so the same tree on the same parent is the same commit. Nix then reads it as a
+  locked source, and its evaluation cache applies to a working tree as to a commit. Such a
+  commit is on no branch and is never pushed: it is a way of handing Nix a tree, and Git
+  forgets it in time. While the run lasts, the source Nix made of it is rooted.
+- **A snapshot is not a commit anyone made, and the code says so.** A subject is a commit
+  of the repository's history, or a snapshot of the working tree or of the index (its tree,
+  its commit, its parent). Writing a build lock, admitting and publishing take the first
+  kind only. A snapshot makes passes, and builds that may go to the binary cache, as any run
+  does, and never a lock or an admission. A record names its subject's kind and tree, and a
+  run says first what it is of: "working tree, as snapshot 1a2b3c on HEAD 9f8e7d".
+- **Reuse is by key, never by intent.** A key holds no commit, revision, checkout or time
+  (What reuse assumes, below), so a commit whose tree is the one a staged proof was of finds
+  every pass that proof made, and one that differs reruns what its difference reaches.
+  `admit` may say that a commit's tree is the one an earlier proof was of; that is said, and
+  decides nothing.
+- **A check that reads the revision is keyed by it.** A check learns the revision only from
+  evaluation (`self.rev`, `self.lastModified`), and what evaluation gives it is in its
+  derivation, so in its key: it runs again for the real commit when it uses the revision, and
+  is reused when it does not. Nothing forbids it. A build is still held to having no revision
+  (No revision in a build).
+- **Where a run works stays with the checkout.** Cache slots, kept trees, roots and run
+  locks are the checkout's, as before, and not the subject's: a new snapshot of the same
+  checkout keeps its warm build folders, and a kept tree rewrites only the files that
+  differ, so a compiler sees unchanged files unchanged.
+- **Two runs that need one key run it once.** A run that waited for a cache slot or a lock
+  looks for a pass under its key again before running: one that another run made meanwhile
+  is reused. Passes made in one checkout are not yet found from another of the same
+  repository (each has its own state folder); a store of passes for the machine is a design
+  of its own, not this one.
+
 ### What reuse assumes
 
 A pass under a key is reused without running anything. Whether that is right is a claim
