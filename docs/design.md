@@ -1702,7 +1702,7 @@ what wants a look, what is running, who holds the machine. Something that shows 
 menu bar, a dashboard) needs the meaning of provable's records, which only provable should
 decide: what counts as failing, when a scheduled check is overdue, whether a take's failed
 run is the branch's. So provable says it, as a judgement over records with a versioned
-schema (`provable status --json`, `provable.status.v2`), and a program that shows it
+schema (`provable status --json`, `provable.status.v3`), and a program that shows it
 renders that schema and reads none of `.provable/` itself.
 
 - **From records alone.** It runs nothing, asks no remote and evaluates no flake, so it is
@@ -1718,29 +1718,28 @@ renders that schema and reads none of `.provable/` itself.
 - **Pushed, not asked.** A program that shows it should not run a command on a timer: it
   costs the machine whether anything changed or not. So provable writes the same document
   to one file of the machine's cache (`<cache>/status.json`) whenever something it says
-  may have changed: a run of checks begins or ends, a gate decides, a take ends, the
-  follower looks. A program watches the file. Which repositories it covers is the
+  may have changed: a run of checks begins or ends, a gate decides, a take ends. A
+  program watches the file. Which repositories it covers is the
   machine's own: each one a run happens in names itself, and one whose records are gone
   is dropped, so nobody keeps a list.
 - **The first thing that shows it** is a menu-bar widget of the machine's own monitor. Not
   built: a step's own start and end (a run's are said; a step's phase is not), the
-  follower's next look, and the same across machines.
+  machine's next look, and the same across machines.
 - **Whether the machine runs what was admitted.** A target's newest admission is in the
-  repository's records, and what each follower last took is in its own file. The two meet
-  through the channel's commit, whose record names the admitted commit, so no list of
-  which follower follows which repository is kept: the repository that holds the
-  channel's commit is the one. A follower still on an earlier admitted commit once a
-  follower should have moved wants a look; one that stopped looking (its file left after
-  it was removed) is said and not judged. Taking is not running, though: where a
-  deployment puts what was admitted in place, the follower's switch only wants it, and
-  the deployment may wait (its command said not now) or be held. So a deployment here
-  that wants a target says whether the machine runs it, from its own folder: in place,
-  waiting and why in its command's words, or still on an earlier commit. The reason alone
-  is said apart from the output when the command reports one as such (`reason`), so a
-  reader shows it without picking it out of what the command printed. Waiting because
-  the command said not now is as it should be, and is said; held or failed wants a look.
-  A deployment the configuration no longer declares stops being wanted at each switch,
-  and is left out as a stopped follower is.
+  repository's records, and what each deployment wants and has put in place is in its own
+  folder, with the admitted commit the channel named for it. The two meet through that
+  commit, so no list of which deployment asks which repository is kept: a deployment is
+  of the repository that admitted the commit it wants, for the target it asks. Wanting is
+  not running: the deployment may wait (its command said not now) or be held. So a
+  deployment says whether the machine runs a target: in place, waiting and why in its
+  command's words, or still wanting an earlier commit. The reason alone is said apart
+  from the output when the command reports one as such (`reason`), so a reader shows it
+  without picking it out of what the command printed. Waiting because the command said
+  not now is as it should be, and is said; held or failed wants a look, and so does one
+  still wanting an earlier admitted commit once a machine should have asked. A deployment
+  the configuration no longer declares stops being told what it wants, and is left out.
+  The machine's status also lists its deployments as they are, whatever repository each
+  is of, since that is what another machine asks it for (Where one change stands).
 - **What a check found, in its own words.** What a measurement's numbers mean is the
   check's to say, not provable's or the monitor's. A check declares a variable
   (`summary`) naming a file it may write one line to; provable records the line whatever
@@ -1767,8 +1766,8 @@ renders that schema and reads none of `.provable/` itself.
 
 A change makes things due, and each due thing moves through the same stages: its checks
 are proved, on each system the target asks; a gate admits the commit; the channel names
-it; the repositories that follow take it through their own gates; the machines that
-follow run it. At each stage it is done, waits on something that can be named, or is held
+it; the repositories that take it do so through their own gates; the machines that
+deploy it run it. At each stage it is done, waits on something that can be named, or is held
 for a reason. Every one of those facts was recorded, and each was read by a different
 command (`evidence`, `taken`, `status`, a deployment's own status), so "did my change get
 there, and if not what is it waiting on" was four questions and a comparison by hand.
@@ -1783,7 +1782,7 @@ true as the moment it was written and says that moment. A page that stays curren
 
 Two things had to be true first. The gate kept what it waited for in the admission
 (`waited`): how long a commit took to be admitted, and for which machine, was printed and
-kept nowhere. And what another machine follows is in no record this machine has, so it is
+kept nowhere. And what another machine deploys is in no record this machine has, so it is
 asked: `--machine HOST` reads that machine's own `provable status --json` over `ssh`, the
 way a root request reaches a machine's root service, and takes it as that machine's word.
 That is a pull by whoever asks, with no new record and no new key. It does not serve a
@@ -1795,23 +1794,23 @@ A take's record is in the repository that took, on the machine where the take ra
 held take was pushed nowhere: so what a repository made of a commit could be seen only
 from that machine. A take now also says how it ended on a ref of the repository's own
 (`refs/provable/taken/<input>`), where its channel is published, as the publisher says
-what it admitted on its channel: the follower's word, in the follower's repository, with
-the follower's visibility, and needing no access to what it follows. What is said is
+what it admitted on its channel: the taker's word, in the taker's repository, with
+the taker's visibility, and needing no access to what it takes. What is said is
 small (about a kilobyte a take) and holds commits and the names of checks only. A take's
 own record also holds what was said of it and what the input's commits claim; those are a
-machine's words and another project's, and a public repository that follows a private one
+machine's words and another project's, and a public repository that takes a private one
 would publish the private one's commit subjects with them. So they are not said there.
 `show change --taker` reads a repository's word for a commit from that ref.
 
-Who follows a repository is said by the machine, not by the repository followed. The
-relation is declared, once, where it is true: a repository that follows names the channel
-as an input in its own flake and lock. But the repository followed cannot list its
-followers in its own flake without publishing them, and a public tool's followers are
-often private; and a follower's own word for its key is as writable as its ref. So the
+Who takes a repository is said by the machine, not by the repository taken. The
+relation is declared, once, where it is true: a repository that takes names the channel
+as an input in its own flake and lock. But the repository taken cannot list its
+takers in its own flake without publishing them, and a public tool's takers are
+often private; and a taker's own word for its key is as writable as its ref. So the
 list a reader uses is the machine's: its file (`takers` of `provable/machine.json`) names
-each repository that follows one, and the keys that sign its word, and `show change`
+each repository that takes one, and the keys that sign its word, and `show change`
 asks those with nobody naming them. Whoever asks may still name others (`--taker`). Not
-built: gathering the list from the followers' locks, so that it is not written twice.
+built: gathering the list from the takers' locks, so that it is not written twice.
 
 What is said on a taken ref is read only when one of the keys the
 reader gives signed it (`--signed-by`): whoever can push to a repository can write the
@@ -3122,28 +3121,37 @@ is the advance, and the Nix store holds what is offered.
   machine evaluates without having the path.
 
 - **A machine looks.** provable's flake gives a home-manager module
-  (`homeManagerModules.follow`) and a NixOS module for a machine's side. A machine has one
-  program that looks, for everything it does: each run asks the channel of each
-  deployment, builds what a gate elsewhere asked it for, takes what its repositories take,
-  and runs what is due. One run at a time, so a channel that moves several times while it
-  works is asked once, at what it names when the machine looks next. And it works behind
+  (`homeManagerModules.machine`) and a NixOS module for a machine's side. A machine has
+  two programs, and what separates them is who waits. Its **look** answers what someone
+  waits for: each run asks the channel of each deployment, and builds what a gate
+  elsewhere asked it for. Its **upkeep** is the machine's own longer work: each run takes
+  what its repositories take, each through that repository's gate, and runs what is due.
+  They do not wait for each other. A take runs a repository's checks, which may be many
+  minutes, and a machine with several repositories that take one input runs them in
+  turn; a gate on another machine that asked this one for a build should not wait for
+  all of that, and neither should a deployment whose channel moved (measured before they
+  were two: a target that waited for a build asked of a machine during its takes was
+  admitted 17 minutes after it was asked). One run of each at a time, so a channel that moves several times
+
+  while one works is asked once, at what it names at the next run. And both work behind
   whoever is at the machine: one move of a channel many repositories take sets all of
   them taking it and running their checks, on the machine where a person is working, so
-  the service is declared to yield the processor and the disk (a background agent at low
-  priority on macOS; `Nice` and idle input and output under systemd). It runs on a short
+  each service is declared to yield the processor and the disk (a background agent at low
+  priority on macOS; `Nice` and idle input and output under systemd). Each runs on a short
   interval, since asking a remote what a ref names costs a fraction of a second and
   asking a channel does not fetch the publisher's source: a channel's commits hold two
   small files and descend only from each other, and the source a record may name is
   fetched only by a consumer that uses more than the offers. It may also be told to look:
   a machine that listens for it (`provable.hint.listen`) looks at once when a gate
-  elsewhere that moved a channel, or asked for a build, says so (`--hint`). A hint is a
+  elsewhere that moved a channel, or asked for a build, says so (`--hint`): its look
+  starts, and its upkeep finds the move at its own next run. A hint is a
   connection and nothing else: it carries nothing and decides nothing, so it needs no
   credential, one that is lost costs an interval, and the interval remains what
   correctness stands on. Nothing of provable's waits for one. The socket belongs to the
-  machine's service manager (launchd, or the user's systemd), which listens while nothing
-  runs and starts the one program on a connection, as it starts it on its interval: one
-  background item with two reasons to start, where there were two and one of them a
-  process that only waited. The program is handed the listening socket and takes whatever
+  machine's service manager (launchd, or the user's systemd), which listens while the look
+  does not run and starts it on a connection, as it starts it on its interval: one
+  background item with two reasons to start, and no process that only waits. The program
+  is handed the listening socket and takes whatever
   hints wait on it before it looks, so a burst is one run, and one that comes while it
   runs starts it once more when it ends (measured on a Mac: three hints during a run were
   one more run, begun as the first ended). Under systemd a socket cannot be started while
@@ -3256,7 +3264,8 @@ a built path only when it is signed by a key the machine's own configuration tru
 machine's administrator names the builders' keys once; provable cannot, and says so when
 the copy is refused. Not built: a check's outputs are not pushed to a binary cache, so an
 offer of them installs only where the check ran. A NixOS machine has the same module
-(`nixosModules.follow`): its looks and deployments run as one user in that user's systemd
+(`nixosModules.machine`): its look, upkeep and deployments run as one user in that user's systemd
+
 units, and that user may run one command as root, which switches to a system Nix already
 built. Also not built: deployments across machines.
 

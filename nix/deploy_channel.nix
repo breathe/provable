@@ -4,7 +4,7 @@
 # it.
 #
 # `want` asks the channel and records what it offers as what is wanted: it is run each time
-# the machine looks (`follow_all.nix`), and the deployment's own agent puts what is then
+# the machine looks (`look.nix`), and the deployment's own agent puts what is then
 # pending into place.
 { pkgs, lib }:
 {

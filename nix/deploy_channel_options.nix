@@ -1,5 +1,5 @@
 # Deployments of what a channel offers, read where the channel is published, as
-# `provable.deploy`: the option the home-manager module (`follow.nix`) and the NixOS module
+# `provable.deploy`: the option the home-manager module (`home_manager.nix`) and the NixOS module
 # (`nixos.nix`) both declare.
 #
 # Each asks the channel itself, each time the machine looks: no input names it and no lock
@@ -55,7 +55,7 @@ lib.mkOption {
           interval = lib.mkOption {
             type = lib.types.ints.positive;
             default = 30;
-            description = "Seconds between looks at the channel: the machine looks at the smallest interval anything it does names.";
+            description = "Seconds between looks at the channel: the machine looks at the smallest interval a deployment or a build names.";
           };
         }
         // import ./deploy_options.nix { inherit lib; };

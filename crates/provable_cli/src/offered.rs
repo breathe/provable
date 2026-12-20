@@ -9,7 +9,7 @@
 //! gate admitted. No lock file is moved and nothing is evaluated: the record names a store
 //! path, and the deployment fetches it and calls its command with it.
 //!
-//! The channel is believed as a follower believes one. Its commit carries the signatures
+//! The channel is believed as a deployment believes one. Its commit carries the signatures
 //! the deployment pins, and it comes after the commit last accepted, by Git's history and,
 //! where a co-signing key is pinned, by the co-signed count of the channel's moves: whoever
 //! can write the ref can neither offer what no gate admitted nor lead the machine back.

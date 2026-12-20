@@ -1,5 +1,5 @@
 # The repositories a machine builds for when asked, as `provable.build`: the option the
-# home-manager module (`follow.nix`) and the NixOS module (`nixos.nix`) both declare.
+# home-manager module (`home_manager.nix`) and the NixOS module (`nixos.nix`) both declare.
 { lib }:
 lib.mkOption {
   default = { };
@@ -28,7 +28,7 @@ lib.mkOption {
         interval = lib.mkOption {
           type = lib.types.int;
           default = 30;
-          description = "Seconds between looks at what is asked for: the machine looks at the smallest interval anything it does names.";
+          description = "Seconds between looks at what is asked for: the machine looks at the smallest interval a deployment or a build names.";
         };
       };
     }

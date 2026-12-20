@@ -7,7 +7,7 @@
     url = "github:oxalica/rust-overlay";
     inputs.nixpkgs.follows = "nixpkgs";
   };
-  # Read only by provable's own tests, which evaluate `homeManagerModules.follow` in it: a
+  # Read only by provable's own tests, which evaluate `homeManagerModules.machine` in it: a
   # flake that uses provable never fetches it.
   inputs.home-manager = {
     url = "github:nix-community/home-manager";
@@ -164,17 +164,17 @@
       templates.default = self.templates.cargo;
 
       # A home-manager module for what a machine does of provable's (deploy, build, take,
-      # what is due): see nix/follow.nix.
+      # what is due): see nix/home_manager.nix.
       # Its deployments run this flake's provable command (`provable.package`).
-      homeManagerModules.follow =
+      homeManagerModules.machine =
         { lib, pkgs, ... }:
         {
-          imports = [ ./nix/follow.nix ];
+          imports = [ ./nix/home_manager.nix ];
           provable.package = lib.mkDefault self.packages.${pkgs.stdenv.hostPlatform.system}.provable;
         };
 
       # The same for a NixOS machine: see nix/nixos.nix.
-      nixosModules.follow =
+      nixosModules.machine =
         { lib, pkgs, ... }:
         {
           imports = [ ./nix/nixos.nix ];

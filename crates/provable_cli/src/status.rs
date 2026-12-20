@@ -5,7 +5,7 @@
 //! nothing, asks no remote and evaluates no flake, so it is cheap to ask often and is the
 //! same whenever it is asked of the same records. It reads each repository's state folder
 //! (`<dir>/.provable`) and the machine's lock notes (`<cache>/machine/`), and says, as a
-//! versioned schema (`provable.status.v2`) a program can rely on:
+//! versioned schema (`provable.status.v3`) a program can rely on:
 //! - each check's newest outcome outside a take's runs, and for a check that runs of itself,
 //!   when it last passed and when it is next due;
 //! - each input's newest take, and what it brought;
@@ -18,7 +18,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-pub const SCHEMA: &str = "provable.status.v2";
+pub const SCHEMA: &str = "provable.status.v3";
 /// The newest runs of a repository that are read for its checks' outcomes. A check that
 /// none of them ran (one since removed, say) is not shown.
 pub const RUNS: usize = 200;
@@ -124,9 +124,9 @@ pub struct Machine {
     pub held: Vec<String>,
     /// Exclusive checks waiting for the steps that hold it.
     pub waiting: Vec<String>,
-    /// The channels this machine follows, and what each runs.
+    /// The deployments here, each with the commit it wants and whether that is in place.
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub following: Vec<Followed>,
+    pub deploying: Vec<Deploying>,
     /// The deployments here whose verify command passed and wrote to its standard error.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub noise: Vec<Noise>,
@@ -192,53 +192,25 @@ impl Collection {
     }
 }
 
-/// A channel this machine follows (`provable.follow.<name>`), as its follower last took it.
-#[derive(Debug, Clone, Serialize)]
-pub struct Followed {
-    pub name: String,
-    /// The channel's commit it took, and the commit that names as admitted, when a
-    /// repository here holds the channel's commit.
-    pub channel_commit: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub commit: Option<String>,
-    /// When it took it.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub at: Option<String>,
-    /// The repository whose channel it is, when one here holds it.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub repository: Option<String>,
-    /// A follower writes its file at every look, so one not written for a day longer than
-    /// the newest is a follower that no longer looks (one removed from the configuration
-    /// leaves its file): said, and not judged.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub stale: bool,
-}
-
-/// How much older than the newest follower's file another may be before it is stale.
+/// How much longer ago than the newest a deployment may have been wanted before it is one
+/// the configuration no longer declares.
 pub const STALE_SECONDS: i64 = 86_400;
 
-/// What a target of a repository last admitted, and whether this machine runs it.
-///
-/// A follower taking a channel's commit is not the machine running what it admitted when a
-/// deployment puts it in place: the deployment may wait (its command said not now) or be
-/// held. So when a deployment here wants this target, the deployments say what runs; when
-/// none does, the followers do, since a follower's switch is the install.
+/// What a target of a repository last admitted, and whether this machine runs it: the
+/// deployments here that want the target say so.
 #[derive(Debug, Clone, Serialize)]
 pub struct Target {
     pub target: String,
     pub level: Level,
     pub commit: String,
     pub at: String,
-    /// The followers here that took it (switched to the channel's commit that names it).
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub followed_by: Vec<String>,
     /// The deployments here that have put it in place.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub deployed_by: Vec<String>,
     /// The deployments here that want it and have not put it in place, and why.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub waiting: Vec<Waiting>,
-    /// The followers, and the deployments, here that still have an earlier commit it admitted.
+    /// The deployments here that still want an earlier commit it admitted.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub behind: Vec<String>,
     /// The consumers here whose newest take of it was refused for it (`taken_by`): a
@@ -273,20 +245,28 @@ pub struct Waiting {
 }
 
 /// A deployment on this machine, as its folder says.
-struct Deploying {
-    name: String,
-    repository: Option<PathBuf>,
-    target: String,
-    commit: String,
+#[derive(Debug, Clone, Serialize)]
+pub struct Deploying {
+    pub name: String,
+    /// The checkout whose commit it wants, for one of a configuration's own content. One
+    /// that asks a channel names none: its commit says whose it is.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub repository: Option<PathBuf>,
+    pub target: String,
+    pub commit: String,
     /// The wanted path is deployed, nothing is pending and nothing is held.
-    in_place: bool,
-    /// When it was last wanted (`deployment.json` written), in milliseconds since 1970.
+    pub in_place: bool,
+    /// When it was last wanted (`deployment.json` written).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wanted: Option<String>,
+    #[serde(skip)]
     wanted_at: Option<i64>,
-    waiting: Waiting,
+    /// Its latest attempt at what it wants, which says why when that is not in place.
+    pub waiting: Waiting,
 }
 
-/// How long a follower may run an earlier admitted commit before it wants a look: a
-/// follower takes a channel's move in seconds.
+/// How long a deployment may want an earlier admitted commit before it wants a look: a
+/// machine asks a channel that moved within seconds.
 pub const BEHIND_SECONDS: i64 = 600;
 
 #[derive(Debug, Clone, Serialize)]
@@ -381,20 +361,10 @@ pub fn status(folders: &[PathBuf], cache: Option<&Path>, now: i64) -> Status {
     status_with(folders, cache, None, now)
 }
 
-/// The machine's followers' folder: `$XDG_STATE_HOME/provable-follow`, else
-/// `~/.local/state/provable-follow`.
-pub fn follow_folder() -> Option<PathBuf> {
-    let base = match std::env::var_os("XDG_STATE_HOME") {
-        Some(dir) if !dir.is_empty() => PathBuf::from(dir),
-        _ => PathBuf::from(std::env::var_os("HOME")?).join(".local").join("state"),
-    };
-    Some(base.join("provable-follow"))
-}
-
-/// As [`status`], and with what the machine runs, read from `follow` (its followers'
-/// folder, [`follow_folder`]) and the deployments' folder beside it (`provable-deploy`).
-pub fn status_with(folders: &[PathBuf], cache: Option<&Path>, follow: Option<&Path>, now: i64) -> Status {
-    status_of(folders, cache, follow, SYSTEM_ROOT.get().map(PathBuf::as_path), now)
+/// As [`status`], and with what the machine runs, read from `deploy`, its deployments'
+/// folder ([`crate::deploy::default_root`]).
+pub fn status_with(folders: &[PathBuf], cache: Option<&Path>, deploy: Option<&Path>, now: i64) -> Status {
+    status_of(folders, cache, deploy, SYSTEM_ROOT.get().map(PathBuf::as_path), now)
 }
 
 /// The keys held here, as `routes` have them, that are not what each of `folders`' lock
@@ -421,7 +391,7 @@ pub static SYSTEM_ROOT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new(
 pub fn status_of(
     folders: &[PathBuf],
     cache: Option<&Path>,
-    follow: Option<&Path>,
+    deploy: Option<&Path>,
     root: Option<&Path>,
     now: i64,
 ) -> Status {
@@ -429,7 +399,7 @@ pub fn status_of(
         Some(cache) => Machine {
             held: crate::roots::notes_in(&cache.join("machine").join("held")),
             waiting: crate::roots::notes_in(&cache.join("machine").join("waiting")),
-            following: vec![],
+            deploying: vec![],
             noise: vec![],
             collection: Some(Collection::of(cache)),
             outside_collectors: vec![],
@@ -451,7 +421,7 @@ pub fn status_of(
         None => Machine {
             held: vec![],
             waiting: vec![],
-            following: vec![],
+            deploying: vec![],
             noise: vec![],
             collection: None,
             outside_collectors: vec![],
@@ -468,14 +438,13 @@ pub fn status_of(
         }
     }
     let mut repositories: Vec<Repository> = folders.iter().map(|folder| repository(folder, now)).collect();
-    if let Some(follow) = follow {
-        machine.following = following(follow, folders);
-        let root = follow.with_file_name("provable-deploy");
-        let deploying = deployments(&root);
-        machine.noise = verify_noise(&root, &deploying);
+    if let Some(root) = deploy {
+        let deploying = deployments(root);
+        machine.noise = verify_noise(root, &deploying);
         for repository in &mut repositories {
-            judge_targets(repository, &machine.following, &deploying, now);
+            judge_targets(repository, &deploying, now);
         }
+        machine.deploying = deploying;
     }
     let mut reasons = vec![];
     for outside in machine.outside_collectors.iter().chain(&machine.authority_drift) {
@@ -635,12 +604,13 @@ pub fn publish(cache: &Path, state: &Path) -> Result<PathBuf, String> {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|since| since.as_millis() as i64)
         .unwrap_or(0);
-    // The machine's followers are the machine's: read only into its own cache's status.
-    let follow = (crate::cache::CacheConfig::default_root().as_deref() == Some(cache))
-        .then(follow_folder)
+    // The machine's deployments are the machine's: read only into its own cache's status.
+    let deploy = (crate::cache::CacheConfig::default_root().as_deref() == Some(cache))
+        .then(crate::deploy::default_root)
         .flatten();
     let document =
-        serde_json::to_vec_pretty(&status_with(&folders, Some(cache), follow.as_deref(), now)).expect("plain data");
+        serde_json::to_vec_pretty(&status_with(&folders, Some(cache), deploy.as_deref(), now)).expect("plain data");
+
     let target = file(cache);
     let beside = cache.join(format!(
         "status.json.{}-{:?}",
@@ -867,7 +837,6 @@ fn targets(state: &Path) -> Vec<Target> {
                         level: Level::Ok,
                         commit: record["commit"].as_str().unwrap_or_default().to_owned(),
                         at: record["at"].as_str().unwrap_or_default().to_owned(),
-                        followed_by: vec![],
                         deployed_by: vec![],
                         waiting: vec![],
                         behind: vec![],
@@ -882,120 +851,9 @@ fn targets(state: &Path) -> Vec<Target> {
     targets
 }
 
-/// The channels the machine follows, from its followers' folder: each `<name>` file that
-/// holds a commit. A channel's commit is resolved, in the repository here that holds it,
-/// to the commit its `channel.json` says was admitted.
-pub(crate) fn following(follow: &Path, folders: &[PathBuf]) -> Vec<Followed> {
-    let Ok(entries) = fs::read_dir(follow) else {
-        return vec![];
-    };
-    let mut followed: Vec<Followed> = entries
-        .flatten()
-        .filter_map(|entry| {
-            let name = entry.file_name().into_string().ok()?;
-            if name.contains('.') {
-                return None;
-            }
-            let text = fs::read_to_string(entry.path()).ok()?;
-            let commit = text.trim();
-            if commit.len() != 40 || !commit.bytes().all(|b| b.is_ascii_hexdigit()) {
-                return None;
-            }
-            let at = entry.metadata().ok()?.modified().ok().map(provable_steps::timestamp);
-            Some(Followed {
-                name,
-                channel_commit: commit.to_owned(),
-                commit: None,
-                at,
-                repository: None,
-                stale: false,
-            })
-        })
-        .collect();
-    followed.sort_by(|a, b| a.name.cmp(&b.name));
-    let looked = |f: &Followed| f.at.as_deref().and_then(crate::sample::millis);
-    if let Some(newest) = followed.iter().filter_map(looked).max() {
-        for f in &mut followed {
-            f.stale = looked(f).is_some_and(|at| newest - at > STALE_SECONDS * 1000);
-        }
-    }
-    for folder in folders {
-        let open: Vec<String> = followed
-            .iter()
-            .filter(|f| f.repository.is_none())
-            .map(|f| f.channel_commit.clone())
-            .collect();
-        if open.is_empty() {
-            break;
-        }
-        for (channel_commit, admitted) in channel_records(folder, &open) {
-            for f in followed.iter_mut().filter(|f| f.channel_commit == channel_commit) {
-                f.commit = Some(admitted.clone());
-                f.repository = Some(folder.display().to_string());
-            }
-        }
-    }
-    followed
-}
-
-/// Of `channel_commits`, those the repository at `folder` holds, each with the commit its
-/// `channel.json` names: one `git cat-file --batch` for all.
-fn channel_records(folder: &Path, channel_commits: &[String]) -> Vec<(String, String)> {
-    use std::io::Write as _;
-    let Ok(mut child) = std::process::Command::new("git")
-        .arg("-C")
-        .arg(folder)
-        .args(["cat-file", "--batch"])
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-    else {
-        return vec![];
-    };
-    if let Some(mut stdin) = child.stdin.take() {
-        for commit in channel_commits {
-            let _ = writeln!(stdin, "{commit}:channel.json");
-        }
-    }
-    let Ok(output) = child.wait_with_output() else {
-        return vec![];
-    };
-    // Each answer is `<object> blob <size>`, a newline, the content and a newline; or
-    // `<asked> missing`.
-    let bytes = output.stdout;
-    let mut found = vec![];
-    let mut at = 0;
-    for commit in channel_commits {
-        let Some(end) = bytes[at..].iter().position(|b| *b == b'\n').map(|n| at + n) else {
-            break;
-        };
-        let header = String::from_utf8_lossy(&bytes[at..end]).into_owned();
-        at = end + 1;
-        let size = match header.split(' ').collect::<Vec<_>>()[..] {
-            [_, "blob", size] => size.parse::<usize>().ok(),
-            _ => None,
-        };
-        let Some(size) = size else {
-            continue;
-        };
-        let Some(content) = bytes.get(at..at + size) else {
-            break;
-        };
-        at += size + 1;
-        if let Some(admitted) = serde_json::from_slice::<serde_json::Value>(content)
-            .ok()
-            .and_then(|record| record["commit"].as_str().map(str::to_owned))
-        {
-            found.push((commit.clone(), admitted));
-        }
-    }
-    found
-}
-
 /// The deployments in `root` (`provable deploy`'s folder), each as `provable deploy status`
 /// reads it: one a newer provable wrote, or that wants nothing, is left out.
-fn deployments(root: &Path) -> Vec<Deploying> {
+pub(crate) fn deployments(root: &Path) -> Vec<Deploying> {
     use crate::deploy::{Attempts, Deployed, Deployment, read_json};
     let Ok(entries) = fs::read_dir(root) else {
         return vec![];
@@ -1029,6 +887,11 @@ fn deployments(root: &Path) -> Vec<Deploying> {
                 .and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok())
                 .map(|at| at.as_millis() as i64);
             Some(Deploying {
+                wanted: wanted_at.map(|at| {
+                    provable_steps::timestamp(
+                        std::time::UNIX_EPOCH + std::time::Duration::from_millis(at.max(0) as u64),
+                    )
+                }),
                 wanted_at,
                 repository: wanted
                     .repository
@@ -1077,36 +940,31 @@ fn last_line(record: &Path) -> Option<String> {
 
 /// Whether the machine runs each target's newest admitted commit.
 ///
-/// The deployments here that want a target from this repository say so when there are any:
-/// each has put the newest in place (`deployed_by`), wants it and waits (`waiting`), or
-/// still wants an earlier commit this repository admitted (`behind`). Otherwise its
-/// followers do: each took the newest (`followed_by`) or an earlier admitted one (`behind`);
-/// one admitted elsewhere is neither. Still behind an admission older than
+/// The deployments here that want a target from this repository say so: each has put the
+/// newest in place (`deployed_by`), wants it and waits (`waiting`), or still wants an earlier
+/// commit this repository admitted (`behind`). A deployment of a configuration's own content
+/// names the repository; one that asks a channel names none, and is this repository's when
+/// the commit it wants is one this repository admitted for the target, so no list of which
+/// deployment asks which repository is kept. Still behind an admission older than
 /// [`BEHIND_SECONDS`], or waiting on a hold, a failure, or for a first attempt that long,
 /// wants a look. A deployment whose command said not now is waiting as it should: said, and
 /// not judged.
-fn judge_targets(repository: &mut Repository, following: &[Followed], deploying: &[Deploying], now: i64) {
+fn judge_targets(repository: &mut Repository, deploying: &[Deploying], now: i64) {
     let state = Path::new(&repository.folder).join(".provable");
     let here = fs::canonicalize(&repository.folder).unwrap_or_else(|_| PathBuf::from(&repository.folder));
     for target in &mut repository.targets {
         let admitted_here = |commit: &str| state.join("admissions").join(&target.target).join(commit).is_dir();
         let wanting: Vec<&Deploying> = deploying
             .iter()
-            .filter(|d| d.repository.as_deref() == Some(here.as_path()) && d.target == target.target)
+            .filter(|d| {
+                d.target == target.target
+                    && match d.repository.as_deref() {
+                        Some(of) => of == here.as_path(),
+                        None => admitted_here(&d.commit),
+                    }
+            })
             .collect();
-        for followed in following
-            .iter()
-            .filter(|f| !f.stale && f.repository.as_deref() == Some(repository.folder.as_str()))
-        {
-            let Some(commit) = &followed.commit else {
-                continue;
-            };
-            if *commit == target.commit {
-                target.followed_by.push(followed.name.clone());
-            } else if wanting.is_empty() && admitted_here(commit) {
-                target.behind.push(followed.name.clone());
-            }
-        }
+
         for deployment in &wanting {
             if deployment.commit == target.commit {
                 if deployment.in_place {

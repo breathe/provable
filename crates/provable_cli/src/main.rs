@@ -2885,8 +2885,8 @@ fn main() -> ExitCode {
                 .duration_since(std::time::UNIX_EPOCH)
                 .map(|since| since.as_millis() as i64)
                 .unwrap_or(0);
-            let follow = provable_cli::status::follow_folder();
-            let status = provable_cli::status::status_with(&folders, cache.as_deref(), follow.as_deref(), now);
+            let deploy = provable_cli::deploy::default_root();
+            let status = provable_cli::status::status_with(&folders, cache.as_deref(), deploy.as_deref(), now);
             match json {
                 true => println!("{}", serde_json::to_string_pretty(&status).expect("JSON")),
                 false => provable_cli::status::said(&status)
@@ -3490,8 +3490,8 @@ fn main() -> ExitCode {
                 }
             };
             let cache = cache.or_else(provable_cli::cache::CacheConfig::default_root);
-            let follow = provable_cli::status::follow_folder();
-            // Who follows this repository, and by which keys, as the machine's file says: a
+            let deploy = provable_cli::deploy::default_root();
+            // Who takes this repository, and by which keys, as the machine's file says: a
             // file that cannot be read is said and names none.
             let remotes: Vec<String> = std::process::Command::new("git")
                 .arg("-C")
@@ -3513,7 +3513,8 @@ fn main() -> ExitCode {
                 })
                 .map(|machine| machine.takers_of(&flake, &remotes))
                 .unwrap_or_default();
-            // Another machine's word for what it follows: its own status, asked as the
+            // Another machine's word for what it deploys and takes: its own status, asked as the
+
             // root service on a machine is, over ssh.
             let ask = |machine: &String| -> Result<serde_json::Value, String> {
                 let output = std::process::Command::new("ssh")
@@ -3543,7 +3544,7 @@ fn main() -> ExitCode {
                             target: &target,
                             commit,
                             cache: cache.as_deref(),
-                            follow: follow.as_deref(),
+                            deploy: deploy.as_deref(),
                             machines: &said_by,
                             takers: &takers,
                             signed_by: &signed_by,
@@ -3578,7 +3579,7 @@ fn main() -> ExitCode {
                     target: &target,
                     commit: &whole,
                     cache: cache.as_deref(),
-                    follow: follow.as_deref(),
+                    deploy: deploy.as_deref(),
                     machines: &said_by,
                     takers: &takers,
                     signed_by: &signed_by,

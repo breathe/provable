@@ -17,7 +17,7 @@
 # finished is in the store for the next. A request whose build failed is not tried again
 # until another is made.
 #
-# Run each time the machine looks (`follow_all.nix`).
+# Run each time the machine looks (`look.nix`).
 { pkgs, lib }:
 {
   # Names the program (`provable-build-<name>`) and its state.

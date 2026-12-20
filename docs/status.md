@@ -13,18 +13,16 @@ as the design says.
 - The model's words are not yet the words everywhere. *Verdict* remains where it is a name
   that is read back: the folder passes are kept in (`verdicts/<key>.json`, in a state
   folder and beside the builds a machine shares), the cause `verdicts_unreadable`, and the
-  `verdicts` of a judgement of claims, with the text that describes them. `provable
-  status` and `show change` still read what a follower left on a machine
-  (`machine.following`, `followed_by`), which nothing writes any more. The text and the
+  `verdicts` of a judgement of claims, with the text that describes them. The text and the
   code still say *observation* for a measurement in places,
   and *measure* for a metric (the `measure` event and the `Measure:` line of a commit among
   them).
 - The commands do not yet follow the stages as how_it_works.md says. Nothing shows what
   is due (`show due`). `provable deploy NAME` is `deploy want` then `deploy run`.
-- The names a person types and declares are not yet the model's either: the modules and
-  the program a machine looks with are named for following (`homeManagerModules.follow`,
-  `nixosModules.follow`, `provable-follow`), what a deployment's verify proved
+- The names a person types and declares are not yet the model's either: what a
+  deployment's verify proved
   is recorded and waited for as *qualified* (`refs/provable/qualified/`, `--qualified`),
+
   and a step's record says `change` and `read`.
   The goal is the model's names and no others: each is renamed, every repository that uses
   it is moved to the new name, and the old name is then removed, not kept beside it.

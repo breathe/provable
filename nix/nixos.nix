@@ -1,7 +1,7 @@
 # A NixOS module: what a machine does of provable's, with the machine's own configuration.
-# What `follow.nix` does for a home configuration on macOS, for a NixOS system.
+# What `home_manager.nix` does for a home configuration on macOS, for a NixOS system.
 #
-#   imports = [ provable.nixosModules.follow ];
+#   imports = [ provable.nixosModules.machine ];
 #   provable.user = "me";
 #   provable.deploy.system = {
 #     url = "https://host/owner/configuration";
@@ -10,15 +10,17 @@
 #     command = lib.getExe switchToSystem;   # runs `sudo provable-switch <path>`
 #   };
 #
-# Everything runs as `provable.user`, in that user's systemd units: each look asks the
-# channels, builds what is asked of the machine and takes what its repositories take, none
+# Everything runs as `provable.user`, in that user's systemd units: the look asks the
+# channels and builds what is asked of the machine, and the upkeep takes what its
+# repositories take and runs what is due (`look.nix`), none
 # of which needs root. Switching does. The user is allowed, without a password, exactly one
 # command as root: `provable-switch <built system>` (`switch.nix`), which is given a store
 # path and switches to it. That user can therefore make the machine any system they can
 # build; nothing narrower deploys a system unattended, and the rule names no other command.
 #
-# The machine looks every `interval` seconds (a timer), and at once when told to
-# (`provable.hint.listen`, a socket). Deployments are as in `follow.nix`: `provable deploy
+# Each of the two runs every `interval` seconds, the smallest its parts name (a timer), and
+# the look at once when the machine is told to (`provable.hint.listen`, a socket).
+# Deployments are as in `home_manager.nix`: `provable deploy
 # want` after each switch and at login for the configuration's own, an agent while one is
 # pending, and `verify` on its interval.
 {
@@ -93,14 +95,23 @@ let
       inherit (cfg) routes;
       provable = cfg.package;
     };
-  # The machine's one program that looks, over each part's program in the current system.
-  all = import ./follow_all.nix { inherit pkgs lib; } {
+  # The machine's two programs, over each part's program in the current system (`look.nix`):
+  # the look, when it deploys from a channel or builds for a gate elsewhere, and the upkeep,
+  # when a repository here takes an input or has checks that run of themselves.
+  looks = cfg.deploy != { } || cfg.build != { };
+  upkeeps = cfg.take != { } || cfg.due != { };
+  look = import ./look.nix { inherit pkgs lib; } {
+    name = "provable-look";
     hinted = if cfg.hint.listen != null then cfg.package else null;
+    deploys = lib.mapAttrsToList (name: _: "${current}/provable-deploy-${name}") cfg.deploy;
     builders = lib.mapAttrsToList (name: _: "${current}/provable-build-${name}") cfg.build;
+  };
+  upkeep = import ./look.nix { inherit pkgs lib; } {
+    name = "provable-upkeep";
     takers = lib.mapAttrsToList (name: _: "${current}/provable-take-${name}") cfg.take;
     dues = lib.mapAttrsToList (name: _: "${current}/provable-due-${name}") cfg.due;
-    deploys = lib.mapAttrsToList (name: _: "${current}/provable-deploy-${name}") cfg.deploy;
   };
+  smallest = lib.foldl' lib.min 86400;
   deployProgram =
     name: _:
     import ./deploy_program.nix { inherit pkgs lib; } {
@@ -214,8 +225,9 @@ in
         environment.systemPackages = [
           switch
           want
-          all
         ]
+        ++ lib.optional looks look
+        ++ lib.optional upkeeps upkeep
         ++ lib.mapAttrsToList buildProgram cfg.build
         ++ lib.mapAttrsToList takeProgram cfg.take
         ++ lib.mapAttrsToList dueProgram cfg.due
@@ -240,56 +252,69 @@ in
         # started by their timers and path units only, never as part of the user's
         # `default.target`: a switch waits for that target to be reached again, and a unit
         # that the target waited for would wait for its own switch.
-        systemd.user.services = {
-          provable-follow = unit // {
-            description = "Look at what this machine deploys, builds, takes and is due";
-            # The socket that starts this unit cannot itself be started while the unit runs
-            # (systemd refuses it: "already active"). So each run ends by starting it, when
-            # the unit is no longer active: a socket that is listening is left as it is.
-            unitConfig =
-              unit.unitConfig
-              // lib.optionalAttrs (cfg.hint.listen != null) {
-                OnSuccess = [ "provable-follow.socket" ];
-                OnFailure = [ "provable-follow.socket" ];
-              };
-            serviceConfig = {
-              Type = "oneshot";
-              ExecStart = "${current}/provable-follow";
-              # Behind whoever is at the machine, as the macOS agent is: the takes and
-              # checks a channel's move sets off yield the processor and the disk.
-              Nice = 10;
-              IOSchedulingClass = "idle";
-            };
-          };
-        }
-        // lib.mapAttrs' (
-          name: _:
-          lib.nameValuePair "provable-deploy-${name}" (
-            unit
-            // {
-              description = "Deploy ${name}";
-              # It starts again for as long as the deployment is pending, and paces itself.
-              unitConfig = unit.unitConfig // {
-                StartLimitIntervalSec = 0;
-              };
+        systemd.user.services =
+          lib.optionalAttrs looks {
+            provable-look = unit // {
+              description = "Ask each channel this machine deploys from, and build what is asked of it";
+              # The socket that starts this unit cannot itself be started while the unit runs
+              # (systemd refuses it: "already active"). So each run ends by starting it, when
+              # the unit is no longer active: a socket that is listening is left as it is.
+              unitConfig =
+                unit.unitConfig
+                // lib.optionalAttrs (cfg.hint.listen != null) {
+                  OnSuccess = [ "provable-look.socket" ];
+                  OnFailure = [ "provable-look.socket" ];
+                };
               serviceConfig = {
                 Type = "oneshot";
-                ExecStart = "${current}/provable-deploy-${name} run --agent";
+                ExecStart = "${current}/provable-look";
+                # Behind whoever is at the machine, as the macOS agent is.
+                Nice = 10;
+                IOSchedulingClass = "idle";
               };
-            }
-          )
-        ) (deployments // asking)
+            };
+          }
+          // lib.optionalAttrs upkeeps {
+            provable-upkeep = unit // {
+              description = "Take what this machine's repositories take, and run what is due";
+              serviceConfig = {
+                Type = "oneshot";
+                ExecStart = "${current}/provable-upkeep";
+                # Behind whoever is at the machine, as the macOS agent is: the takes and
+                # checks a channel's move sets off yield the processor and the disk.
+                Nice = 10;
+                IOSchedulingClass = "idle";
+              };
+            };
+          }
+          // lib.mapAttrs' (
+            name: _:
+            lib.nameValuePair "provable-deploy-${name}" (
+              unit
+              // {
+                description = "Deploy ${name}";
+                # It starts again for as long as the deployment is pending, and paces itself.
+                unitConfig = unit.unitConfig // {
+                  StartLimitIntervalSec = 0;
+                };
+                serviceConfig = {
+                  Type = "oneshot";
+                  ExecStart = "${current}/provable-deploy-${name} run --agent";
+                };
+              }
+            )
+          ) (deployments // asking)
 
-        // lib.optionalAttrs (deployments != { }) {
-          provable-deploy-want = unit // {
-            description = "Record what this configuration's provable deployments want";
-            wantedBy = [ "default.target" ];
-            serviceConfig = {
-              Type = "oneshot";
-              ExecStart = "${current}/provable-deploy-want";
+          // lib.optionalAttrs (deployments != { }) {
+            provable-deploy-want = unit // {
+              description = "Record what this configuration's provable deployments want";
+              wantedBy = [ "default.target" ];
+              serviceConfig = {
+                Type = "oneshot";
+                ExecStart = "${current}/provable-deploy-want";
+              };
             };
           };
-        };
 
         systemd.user.paths = lib.mapAttrs' (
           name: _:
@@ -305,8 +330,8 @@ in
         # name on a connection, handing it the listening socket. A connection that comes while
         # the unit runs starts it once more when it ends. The address may be one that is not
         # there yet (a private network still coming up): the socket is bound all the same.
-        systemd.user.sockets = lib.optionalAttrs (cfg.hint.listen != null) {
-          provable-follow = {
+        systemd.user.sockets = lib.optionalAttrs (looks && cfg.hint.listen != null) {
+          provable-look = {
             description = "Look when another machine says to";
             unitConfig.ConditionUser = cfg.user;
             wantedBy = [ "default.target" ];
@@ -315,33 +340,46 @@ in
           };
         };
 
-        systemd.user.timers = {
-          provable-follow = {
-            unitConfig.ConditionUser = cfg.user;
-            wantedBy = [ "default.target" ];
-            timerConfig = {
-              OnStartupSec = 5;
-              OnUnitActiveSec = lib.foldl' lib.min 86400 (
-                lib.mapAttrsToList (_: build: build.interval) cfg.build
-                ++ lib.mapAttrsToList (_: take: take.interval) cfg.take
-                ++ lib.mapAttrsToList (_: due: due.interval) cfg.due
-                ++ lib.mapAttrsToList (_: deployment: deployment.interval) cfg.deploy
-              );
-            };
-          };
-        }
-        // lib.mapAttrs' (
-          name: deployment:
-          lib.nameValuePair "provable-deploy-${name}" {
-            unitConfig.ConditionUser = cfg.user;
-            wantedBy = [ "default.target" ];
-            timerConfig = {
-              OnStartupSec = 5;
-            }
-            // lib.optionalAttrs (deployment.deploy.verify != null) {
-              OnUnitActiveSec = deployment.deploy.verifyInterval;
+        systemd.user.timers =
+          lib.optionalAttrs looks {
+            provable-look = {
+              unitConfig.ConditionUser = cfg.user;
+              wantedBy = [ "default.target" ];
+              timerConfig = {
+                OnStartupSec = 5;
+                OnUnitActiveSec = smallest (
+                  lib.mapAttrsToList (_: deployment: deployment.interval) cfg.deploy
+                  ++ lib.mapAttrsToList (_: build: build.interval) cfg.build
+                );
+              };
             };
           }
-        ) (deployments // asking);
+          // lib.optionalAttrs upkeeps {
+            provable-upkeep = {
+              unitConfig.ConditionUser = cfg.user;
+              wantedBy = [ "default.target" ];
+              timerConfig = {
+                OnStartupSec = 5;
+                OnUnitActiveSec = smallest (
+                  lib.mapAttrsToList (_: take: take.interval) cfg.take
+                  ++ lib.mapAttrsToList (_: due: due.interval) cfg.due
+                );
+              };
+            };
+          }
+
+          // lib.mapAttrs' (
+            name: deployment:
+            lib.nameValuePair "provable-deploy-${name}" {
+              unitConfig.ConditionUser = cfg.user;
+              wantedBy = [ "default.target" ];
+              timerConfig = {
+                OnStartupSec = 5;
+              }
+              // lib.optionalAttrs (deployment.deploy.verify != null) {
+                OnUnitActiveSec = deployment.deploy.verifyInterval;
+              };
+            }
+          ) (deployments // asking);
       };
 }

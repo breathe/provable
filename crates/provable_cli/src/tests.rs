@@ -10059,9 +10059,9 @@ in {attribute}"#
 
 /// `provable show change` says where one commit stands, stage by stage, from the records:
 /// admitted and published for a commit a gate admitted and the channel names, waiting for
-/// one no gate has judged, with the commit the channel names instead. A follower here, and
-/// one another machine says it has, each stand with the commit they follow: at it, or
-/// still at an earlier one. A machine that gave no status is said, with why, and judged
+/// one no gate has judged, with the commit the channel names instead. A deployment here, and
+/// one another machine says it has, each stand with the commit they want: running it, or
+/// still wanting an earlier one. A machine that gave no status is said, with why, and judged
 /// nothing.
 #[test]
 fn a_change_says_where_it_stands_stage_by_stage() {
@@ -10071,7 +10071,8 @@ fn a_change_says_where_it_stands_stage_by_stage() {
     let store = tempfile::tempdir().unwrap();
     let state = tempfile::tempdir().unwrap();
     let cache = tempfile::tempdir().unwrap();
-    let follow = tempfile::tempdir().unwrap();
+    let deploy = tempfile::tempdir().unwrap();
+    let deploy = deploy.path().join("provable-deploy");
     let repo = tempfile::tempdir().unwrap();
     let ids = commits(repo.path(), &["one", "two"]);
     let nix = FakeNix::new(store.path(), vec![]);
@@ -10115,8 +10116,8 @@ fn a_change_says_where_it_stands_stage_by_stage() {
     let channel = run_in(repo.path(), "git", &["rev-parse", "refs/provable/channel/main"])
         .trim()
         .to_owned();
-    // A follower here took the channel's move.
-    fs::write(follow.path().join("tool"), &channel).unwrap();
+    // A deployment here asked the channel, and runs what it named.
+    deploys(&deploy, "tool", None, "main", &ids[0], "exit 0");
     let asked = |commit: &str, machines: &[(String, Result<serde_json::Value, String>)]| {
         change(&Asked {
             repository: repo.path(),
@@ -10124,7 +10125,7 @@ fn a_change_says_where_it_stands_stage_by_stage() {
             target: "main",
             commit,
             cache: Some(cache.path()),
-            follow: Some(follow.path()),
+            deploy: Some(&deploy),
             machines,
             takers: &[],
             signed_by: &[],
@@ -10150,12 +10151,12 @@ fn a_change_says_where_it_stands_stage_by_stage() {
             deployed.parts[0].who.as_str(),
             deployed.parts[0].said.as_str()
         ),
-        (State::Done, "this machine: tool", "follows it")
+        (State::Done, "this machine: tool", "runs it")
     );
     assert_eq!(first.stands, State::Done);
 
     // The next commit: no gate has judged it, the channel names the one before, and the
-    // follower is still there.
+    // deployment still wants that.
     let second = asked(&ids[1], &[]);
     assert_eq!(stage(&second, "proved").state, State::NotSeen);
     assert_eq!(stage(&second, "admitted").state, State::Waiting);
@@ -10166,7 +10167,7 @@ fn a_change_says_where_it_stands_stage_by_stage() {
     );
     let deployed = stage(&second, "deployed");
     assert!(
-        deployed.state == State::Waiting && deployed.parts[0].said == format!("still at {}", &ids[0][..12]),
+        deployed.state == State::Waiting && deployed.parts[0].said == format!("still wants {}", &ids[0][..12]),
         "{deployed:?}"
     );
     assert_eq!(second.stands, State::Waiting);
@@ -10176,14 +10177,20 @@ fn a_change_says_where_it_stands_stage_by_stage() {
         said(&second)
     );
 
-    // Another machine's word, as its status says it: its follower took the same move. One
-    // that gave no status is said with why, and counts for nothing either way.
+    // Another machine's word, as its status says it: a deployment there runs the same
+    // commit, one of another target of this repository failed to put it in place, and one
+    // wants a commit of some other repository. A machine that gave no status is said with
+    // why, and counts for nothing either way.
     let machines = [
         (
             "other".to_owned(),
-            Ok(serde_json::json!({ "machine": { "following": [
-                { "name": "tool", "channel_commit": channel, "at": "2026-01-01T00:00:00.000Z" },
-                { "name": "another", "channel_commit": "0000000000000000000000000000000000000000" },
+            Ok(serde_json::json!({ "machine": { "deploying": [
+                { "name": "tool", "target": "main", "commit": ids[0], "in_place": true,
+                  "wanted": "2026-01-01T00:00:00.000Z", "waiting": { "deployment": "tool", "attempts": 1 } },
+                { "name": "phone", "target": "phones", "commit": ids[0], "in_place": false,
+                  "waiting": { "deployment": "phone", "outcome": "failed", "attempts": 2, "why": "no space left" } },
+                { "name": "another", "target": "main", "commit": "0000000000000000000000000000000000000000",
+                  "in_place": true, "waiting": { "deployment": "another", "attempts": 1 } },
             ] } })),
         ),
         ("gone".to_owned(), Err("no route to it".to_owned())),
@@ -10192,14 +10199,19 @@ fn a_change_says_where_it_stands_stage_by_stage() {
     let parts = stage(&seen, "deployed").parts;
     let part = |who: &str| parts.iter().find(|part| part.who == who).unwrap().clone();
     assert_eq!(part("other: tool").state, State::Done);
+    let phone = part("other: phone (target phones)");
+    assert_eq!(
+        (phone.state, phone.said.as_str()),
+        (State::Held, "failed to put in place: no space left")
+    );
     assert!(parts.iter().all(|part| part.who != "other: another"), "{parts:?}");
     let gone = part("gone");
     assert!(
         gone.state == State::NotSeen && gone.said.contains("no route to it"),
         "{gone:?}"
     );
-    assert_eq!(seen.stands, State::Done);
-    let document = serde_json::to_value(&seen).unwrap();
+    assert_eq!(seen.stands, State::Held);
+    let document = serde_json::to_value(asked(&ids[0], &[])).unwrap();
     assert_eq!(document["schema"], "provable.change.v1");
     assert_eq!(document["stands"], "done");
 
@@ -10224,7 +10236,7 @@ fn a_change_says_where_it_stands_stage_by_stage() {
             && page.contains("<span class=\"chip done\">done</span><p class=\"subject\">one</p>"),
         "{page}"
     );
-    assert!(page.contains("<b>this machine: tool</b> follows it"), "{page}");
+    assert!(page.contains("<b>this machine: tool</b> runs it"), "{page}");
 
     // A repository that takes this one's commits says how each take ended where its own
     // channel is published: on its taken ref, one commit a take, in commits and the names
@@ -10273,7 +10285,7 @@ fn a_change_says_where_it_stands_stage_by_stage() {
             target: "main",
             commit: &ids[0],
             cache: Some(cache.path()),
-            follow: Some(follow.path()),
+            deploy: Some(&deploy),
             machines: &[],
             takers,
             signed_by: &[],
@@ -10323,7 +10335,7 @@ fn a_change_says_where_it_stands_stage_by_stage() {
             target: "main",
             commit: &ids[0],
             cache: Some(cache.path()),
-            follow: Some(follow.path()),
+            deploy: Some(&deploy),
             machines: &[],
             takers: &asked_of[..1],
             signed_by: keys,
@@ -10425,7 +10437,7 @@ fn a_change_says_where_it_stands_stage_by_stage() {
         target: "main",
         commit: &ids[0],
         cache: Some(cache.path()),
-        follow: Some(follow.path()),
+        deploy: Some(&deploy),
         machines: &[],
         takers: &[],
         signed_by: &[],
@@ -10969,12 +10981,12 @@ fn real_nix_a_nixos_machine_deploys_what_a_channel_names_with_no_lock_to_move() 
   package = name: builtins.head (builtins.filter (p: p.name == name) config.environment.systemPackages);
 in {{
   failed = map (a: a.message) (builtins.filter (a: !a.assertion && lib.hasPrefix "provable" a.message) config.assertions);
-  all = (package "provable-follow").text;
+  all = (package "provable-look").text;
   program = (package "provable-deploy-system").text;
   start = config.systemd.user.services.provable-deploy-system.serviceConfig.ExecStart;
   path = config.systemd.user.paths.provable-deploy-system.pathConfig;
   timer = config.systemd.user.timers.provable-deploy-system.timerConfig;
-  looks = config.systemd.user.timers.provable-follow.timerConfig.OnUnitActiveSec;
+  looks = config.systemd.user.timers.provable-look.timerConfig.OnUnitActiveSec;
   sudo = builtins.filter (rule: rule.users == [ "me" ]) config.security.sudo.extraRules;
 }}"#,
             helpers = helpers.display()
@@ -11112,7 +11124,8 @@ in {{
     free = socket.socketConfig.FreeBind;
     condition = socket.unitConfig.ConditionUser;
   }}) (named config.systemd.user.sockets);
-  all = (package "provable-follow").text;
+  all = (package "provable-look").text;
+  upkeep = (package "provable-upkeep").text;
   sudo = builtins.filter (rule: rule.users == [ "me" ]) config.security.sudo.extraRules;
   inherit programs;
   want = (package "provable-deploy-want").text;
@@ -11142,15 +11155,15 @@ in {{
     // it looks.
     assert_eq!(
         declared["sockets"],
-        serde_json::json!({ "provable-follow": {
+        serde_json::json!({ "provable-look": {
             "listenStreams": ["100.64.0.7:7411"], "wantedBy": ["default.target"], "free": true, "condition": "me",
         } })
     );
     // The socket cannot be started while its unit runs: each run of the unit ends by
     // starting it.
     assert_eq!(
-        declared["services"]["provable-follow"]["after"],
-        serde_json::json!([["provable-follow.socket"], ["provable-follow.socket"]])
+        declared["services"]["provable-look"]["after"],
+        serde_json::json!([["provable-look.socket"], ["provable-look.socket"]])
     );
     let all = declared["all"].as_str().unwrap();
     let asks = all.find(&format!("{bin}/provable-deploy-app want || true"));
@@ -11174,31 +11187,45 @@ in {{
         serde_json::json!([
             "provable-switch",
             "provable-deploy-want",
-            "provable-follow",
+            "provable-look",
+            "provable-upkeep",
             "provable-take-tool",
             "provable-due-store",
             "provable-deploy-stack",
             "provable-deploy-app"
         ])
     );
-    // Each look asks the channels first, then takes, then runs what is due, last. Only a
+    // The look asks the channels and runs no take and nothing that is due: a gate elsewhere
+    // that waits for this machine does not wait behind a repository's checks. Only a
     // deployment that asks a channel is asked: one of the configuration's own content is
     // told what it wants by a switch.
-    let (take, due) = (
-        all.find(&format!("{bin}/provable-take-tool || true")),
-        all.find(&format!("{bin}/provable-due-store || true")),
-    );
-    assert!(asks < take && take < due, "{all}");
-    assert!(!all.contains("provable-deploy-stack"), "{all}");
     assert!(
-        all.trim_end().ends_with(&format!("{bin}/provable-due-store || true")),
+        !all.contains("provable-take-") && !all.contains("provable-due-") && !all.contains("provable-deploy-stack"),
         "{all}"
+    );
+    // The upkeep takes, then runs what is due, last; it asks no channel and takes no hint.
+    let upkeep = declared["upkeep"].as_str().unwrap();
+    let (take, due) = (
+        upkeep.find(&format!("{bin}/provable-take-tool || true")),
+        upkeep.find(&format!("{bin}/provable-due-store || true")),
+    );
+    assert!(take.is_some() && take < due, "{upkeep}");
+    assert!(
+        !upkeep.contains("want || true") && !upkeep.contains("hint drain"),
+        "{upkeep}"
+    );
+    assert!(
+        upkeep
+            .trim_end()
+            .ends_with(&format!("{bin}/provable-due-store || true")),
+        "{upkeep}"
     );
 
     // Each unit is the one user's, and starts its program through the current system.
     let services = &declared["services"];
     for (name, start) in [
-        ("provable-follow", format!("{bin}/provable-follow")),
+        ("provable-look", format!("{bin}/provable-look")),
+        ("provable-upkeep", format!("{bin}/provable-upkeep")),
         ("provable-deploy-app", format!("{bin}/provable-deploy-app run --agent")),
         (
             "provable-deploy-stack",
@@ -11209,20 +11236,29 @@ in {{
         assert_eq!(services[name]["start"], start, "{name}");
         assert_eq!(services[name]["condition"], "me", "{name}");
     }
-    assert_eq!(services.as_object().unwrap().len(), 4, "{services:#}");
-    // The machine looks once the user's manager has started and on the smallest interval
-    // anything it does names, by a timer, and watches no folder: no look or deployment is
+    assert_eq!(services.as_object().unwrap().len(), 5, "{services:#}");
+    // Each of the two runs once the user's manager has started and on the smallest interval
+    // its own parts name, by a timer, and watches no folder: neither, and no deployment, is
     // part of the user's default target, which a switch waits for.
     assert!(
-        declared["paths"].get("provable-follow").is_none(),
+        declared["paths"].get("provable-look").is_none(),
         "{:#}",
         declared["paths"]
     );
     assert_eq!(
-        declared["timers"]["provable-follow"]["timer"],
+        declared["timers"]["provable-look"]["timer"],
         serde_json::json!({ "OnStartupSec": 5, "OnUnitActiveSec": 30 })
     );
-    for name in ["provable-follow", "provable-deploy-app", "provable-deploy-stack"] {
+    assert_eq!(
+        declared["timers"]["provable-upkeep"]["timer"],
+        serde_json::json!({ "OnStartupSec": 5, "OnUnitActiveSec": 300 })
+    );
+    for name in [
+        "provable-look",
+        "provable-upkeep",
+        "provable-deploy-app",
+        "provable-deploy-stack",
+    ] {
         assert_eq!(services[name]["wantedBy"], serde_json::json!([]), "{name}");
         assert_eq!(
             declared["timers"][name]["wantedBy"],
@@ -11510,8 +11546,9 @@ in {{
     assert_eq!((none["declared"].is_null(), none["service"].is_null()), (true, true));
 }
 
-/// Real Nix: the home-manager module gives the machine one launchd agent that looks, and
-/// each deployment a program in the profile and an agent that runs it through the profile.
+/// Real Nix: the home-manager module gives the machine a launchd agent that looks and one
+/// for its upkeep, and each deployment a program in the profile and an agent that runs it
+/// through the profile.
 /// Home-manager's own options are stood in for.
 #[test]
 fn real_nix_the_home_manager_module_declares_an_agent_for_each_deployment() {
@@ -11540,7 +11577,7 @@ fn real_nix_the_home_manager_module_declares_an_agent_for_each_deployment() {
   }};
   config = (lib.evalModules {{
     specialArgs = {{ inherit pkgs lib; }};
-    modules = [ home {helpers}/follow.nix {{
+    modules = [ home {helpers}/home_manager.nix {{
       home.homeDirectory = "/home/me";
       provable.flake.path = "/consumer";
       provable.package = pkgs.writeShellScriptBin "provable" "";
@@ -11558,13 +11595,13 @@ in {{
   deployActivation = config.home.activation.provableDeploy;
   none = (lib.evalModules {{
     specialArgs = {{ inherit pkgs lib; }};
-    modules = [ home {helpers}/follow.nix {{ home.homeDirectory = "/home/me"; }} ];
+    modules = [ home {helpers}/home_manager.nix {{ home.homeDirectory = "/home/me"; }} ];
   }}).config.launchd.agents;
   # The same agents, installed by provable under their own names.
   named = let
     own = (lib.evalModules {{
       specialArgs = {{ inherit pkgs lib; }};
-      modules = [ home {helpers}/follow.nix {{
+      modules = [ home {helpers}/home_manager.nix {{
         home.homeDirectory = "/home/me";
         provable.deploy.tool = {{ url = "/other"; command = "/bin/install-tool"; }};
         provable.package = pkgs.writeShellScriptBin "provable" "";
@@ -11593,20 +11630,29 @@ in {{
         ],
     );
     let declared: serde_json::Value = serde_json::from_str(&json).unwrap();
-    // One agent that looks, for the machine: at login and on the smallest interval anything
-    // it does names. It watches no folder.
-    let agent = &declared["agents"]["provable-follow"];
-    assert_eq!(
-        agent["ProgramArguments"],
-        serde_json::json!(["/home/me/.nix-profile/bin/provable-follow"])
-    );
-    assert!(agent.get("WatchPaths").is_none(), "{agent}");
-    assert_eq!(agent["RunAtLoad"], true);
-    assert_eq!(agent["StartInterval"], 300);
+    // One agent that looks, for the machine, and one for its upkeep: each at login and on
+    // the smallest interval its own parts name (the deployment's for the look, the take's
+    // for the upkeep), with a log of its own. Neither watches a folder.
+    for (name, interval) in [("provable-look", 600), ("provable-upkeep", 300)] {
+        let agent = &declared["agents"][name];
+        assert_eq!(
+            agent["ProgramArguments"],
+            serde_json::json!([format!("/home/me/.nix-profile/bin/{name}")])
+        );
+        assert!(agent.get("WatchPaths").is_none(), "{agent}");
+        assert_eq!(agent["RunAtLoad"], true);
+        assert_eq!(agent["StartInterval"], interval, "{name}");
+        assert_eq!(
+            agent["StandardOutPath"],
+            format!("/home/me/Library/Logs/{name}.log"),
+            "{name}"
+        );
+    }
     assert_eq!(
         declared["programs"],
         serde_json::json!([
-            "provable-follow",
+            "provable-look",
+            "provable-upkeep",
             "provable-take-far",
             "provable-taken",
             "provable-deploy-app",
@@ -11686,8 +11732,8 @@ in {{
                      home = "/home/me";
                      provable = "/nix/store/x-provable";
                      agents = {{
-                       provable-follow = {{
-                         ProgramArguments = [ "/home/me/.nix-profile/bin/provable-follow" ];
+                       provable-look = {{
+                         ProgramArguments = [ "/home/me/.nix-profile/bin/provable-look" ];
                          StartInterval = 30;
                          RunAtLoad = true;
                        }};
@@ -11710,21 +11756,21 @@ in {{
         names.sort();
         names
     };
-    assert_eq!(names("entries"), ["provable-deploy-app", "provable-follow"]);
+    assert_eq!(names("entries"), ["provable-deploy-app", "provable-look"]);
     assert_eq!(
         names("plists"),
-        ["provable.provable-deploy-app.plist", "provable.provable-follow.plist"]
+        ["provable.provable-deploy-app.plist", "provable.provable-look.plist"]
     );
-    let plist = fs::read_to_string(Path::new(installed).join("plists/provable.provable-follow.plist")).unwrap();
+    let plist = fs::read_to_string(Path::new(installed).join("plists/provable.provable-look.plist")).unwrap();
     assert!(
-        plist.contains("<string>provable.provable-follow</string>")
-            && plist.contains("<string>/home/me/Library/Application Support/provable/agents/provable-follow</string>")
+        plist.contains("<string>provable.provable-look</string>")
+            && plist.contains("<string>/home/me/Library/Application Support/provable/agents/provable-look</string>")
             && plist.contains("StartInterval"),
         "{plist}"
     );
-    let entry = fs::read_to_string(Path::new(installed).join("entries/provable-follow")).unwrap();
+    let entry = fs::read_to_string(Path::new(installed).join("entries/provable-look")).unwrap();
     assert!(
-        entry.contains("/bin/wait4path /nix/store && exec /home/me/.nix-profile/bin/provable-follow"),
+        entry.contains("/bin/wait4path /nix/store && exec /home/me/.nix-profile/bin/provable-look"),
         "{entry}"
     );
 }
@@ -11800,7 +11846,7 @@ fn real_nix_the_home_manager_module_evaluates_in_home_manager() {
   pkgs = import {nixpkgs} {{ system = {system:?}; }};
   home = (import {home_manager}/lib {{ inherit (pkgs) lib; }}).homeManagerConfiguration {{
     inherit pkgs;
-    modules = [ {helpers}/follow.nix {{
+    modules = [ {helpers}/home_manager.nix {{
       home.username = "me";
       home.homeDirectory = "/Users/me";
       home.stateVersion = "25.05";
@@ -11838,7 +11884,7 @@ fn real_nix_the_home_manager_module_evaluates_in_home_manager() {
       }};
     }} ];
   }};
-  agent = home.config.launchd.agents.provable-follow;
+  agent = home.config.launchd.agents.provable-look;
   deployAgent = home.config.launchd.agents.provable-deploy-stack;
 in {{
   generation = home.activationPackage.drvPath;
@@ -11849,10 +11895,13 @@ in {{
   programs = builtins.filter (name: pkgs.lib.hasPrefix "provable" name)
     (map (package: package.name) home.config.home.packages);
   hint = {{ inherit (agent.config) Sockets inetdCompatibility; }};
-  agents = builtins.filter (name: pkgs.lib.hasPrefix "provable-follow" name)
+  agents = builtins.filter (name: pkgs.lib.hasPrefix "provable-" name && !pkgs.lib.hasPrefix "provable-deploy-" name)
     (builtins.attrNames home.config.launchd.agents);
-  follower = builtins.readFile "${{pkgs.lib.findFirst (package: package.name == "provable-follow") null
-    home.config.home.packages}}/bin/provable-follow";
+  look = builtins.readFile "${{pkgs.lib.findFirst (package: package.name == "provable-look") null
+    home.config.home.packages}}/bin/provable-look";
+  upkeep = builtins.readFile "${{pkgs.lib.findFirst (package: package.name == "provable-upkeep") null
+    home.config.home.packages}}/bin/provable-upkeep";
+  upkeepAgent = home.config.launchd.agents.provable-upkeep.config;
   taken = builtins.readFile "${{pkgs.lib.findFirst (package: package.name == "provable-taken") null
     home.config.home.packages}}/bin/provable-taken";
   due = builtins.readFile "${{pkgs.lib.findFirst (package: package.name == "provable-due-store") null
@@ -11895,7 +11944,8 @@ in {{
     assert_eq!(
         home["programs"],
         serde_json::json!([
-            "provable-follow",
+            "provable-look",
+            "provable-upkeep",
             "provable-build-tool",
             "provable-take-one",
             "provable-take-three",
@@ -11910,7 +11960,7 @@ in {{
     // agent runs while it is pending as any deployment's does, and its program says the
     // channel, the offer (its name) and this machine's system, with a log of its own.
     assert!(
-        home["follower"]
+        home["look"]
             .as_str()
             .unwrap()
             .contains("/Users/me/.nix-profile/bin/provable-deploy-home want || true"),
@@ -11930,7 +11980,7 @@ in {{
         "{asks}"
     );
     // The checks that run of themselves are run in their checkout by `provable prove --due`, by the
-    // program that looks, last, at the smallest interval any of them names.
+    // machine's upkeep, after its takes, at the smallest interval any of them names.
     let due = home["due"].as_str().unwrap();
     assert!(due.contains("due --brief --flake /Users/me/store"), "{due}");
     // And, told a branch, admits there each target that judges it, at what it names now.
@@ -11938,12 +11988,33 @@ in {{
         due.contains("admit --due --brief --flake /Users/me/store") && due.contains("--remote origin --branch main"),
         "{due}"
     );
-    let follower = home["follower"].as_str().unwrap();
+    let upkeep = home["upkeep"].as_str().unwrap();
     assert!(
-        follower.trim_end().ends_with("provable-due-store || true"),
-        "{follower}"
+        upkeep.find("provable-take-one || true") < upkeep.find("provable-due-store || true")
+            && upkeep.trim_end().ends_with("provable-due-store || true"),
+        "{upkeep}"
     );
-    assert_eq!(home["interval"], 20);
+    assert_eq!(home["upkeepAgent"]["StartInterval"], 20);
+    assert_eq!(
+        home["upkeepAgent"]["ProgramArguments"],
+        serde_json::json!(["/Users/me/.nix-profile/bin/provable-upkeep"])
+    );
+    // The look builds what is asked and asks the channels, at their interval, and runs no
+    // take and nothing that is due: what a gate elsewhere waits for does not wait behind a
+    // repository's checks. The upkeep asks no channel, builds nothing and takes no hint.
+    let look = home["look"].as_str().unwrap();
+    assert!(
+        look.contains("provable-build-tool || true")
+            && !look.contains("provable-take-")
+            && !look.contains("provable-due-"),
+        "{look}"
+    );
+    assert!(
+        !upkeep.contains("provable-build-") && !upkeep.contains("want || true") && !upkeep.contains("hint drain"),
+        "{upkeep}"
+    );
+    assert_eq!(home["interval"], 30);
+    assert!(home["upkeepAgent"]["Sockets"].is_null(), "{home}");
     // Where the repositories it keeps at an input are with it is asked of the checkouts
     // `take` names, by input; with two inputs taken, one has to be named.
     let taken = home["taken"].as_str().unwrap();
@@ -11954,8 +12025,8 @@ in {{
             && taken.contains("name an input: dep, other"),
         "{taken}"
     );
-    // Told to look, the same agent starts: the socket is launchd's, handed
-    // to the agent as its standard input, and no second agent waits on it. The program
+    // Told to look, the agent that looks starts: the socket is launchd's, handed
+    // to the agent as its standard input, and no agent only waits on it. The program
     // takes the hints that are waiting before it looks.
     let socket = &home["hint"]["Sockets"]["hint"];
     assert_eq!(
@@ -11963,20 +12034,20 @@ in {{
         (&"127.0.0.1".into(), &"7411".into(), &"stream".into())
     );
     assert_eq!(home["hint"]["inetdCompatibility"]["Wait"], true);
-    assert_eq!(home["agents"], serde_json::json!(["provable-follow"]));
-    let follower = home["follower"].as_str().unwrap();
+    assert_eq!(home["agents"], serde_json::json!(["provable-look", "provable-upkeep"]));
     let (drains, asks) = (
-        follower.find("hint drain").unwrap(),
-        follower.find("provable-deploy-home want").unwrap(),
+        look.find("hint drain").unwrap(),
+        look.find("provable-deploy-home want").unwrap(),
     );
-    assert!(drains < asks && follower.contains("exec < /dev/null"), "{follower}");
+    assert!(drains < asks && look.contains("exec < /dev/null"), "{look}");
+
     assert_eq!(
         home["deployArguments"],
         serde_json::json!(["/Users/me/.nix-profile/bin/provable-deploy-stack", "run", "--agent"])
     );
     assert_eq!(
         home["ProgramArguments"],
-        serde_json::json!(["/Users/me/.nix-profile/bin/provable-follow"])
+        serde_json::json!(["/Users/me/.nix-profile/bin/provable-look"])
     );
     // A deployment of the configuration's own content: wanted by its own commit, from its
     // own checkout, with who may approve what its command holds; and nothing to go back on.
@@ -19166,12 +19237,12 @@ fn a_repository_takes_what_an_inputs_gate_admitted_through_its_own_gate() {
     )
     .unwrap();
     crate::status::publish(cache.path(), &publisher.join(".provable")).unwrap();
-    let follow = tempfile::tempdir().unwrap();
+    let deploy = tempfile::tempdir().unwrap();
     let publisher_status = || {
         let status = crate::status::status_with(
             std::slice::from_ref(&publisher),
             Some(cache.path()),
-            Some(follow.path()),
+            Some(deploy.path()),
             1_765_324_800_000,
         );
         status.repositories[0].targets[0].clone()
@@ -20701,7 +20772,6 @@ fn a_pass_that_wrote_to_standard_error_is_a_notice_until_a_run_writes_none() {
 
     // A deployment's verify command is watched without declaring anything.
     let root = all.path().join("state/provable-deploy");
-    let follow = all.path().join("state/provable-follow");
     let install = acts(store.path(), "install", &["warn installing"]);
     let verify = acts(store.path(), "verify", &["say looking", loop_a]);
     want(
@@ -20744,7 +20814,7 @@ fn a_pass_that_wrote_to_standard_error_is_a_notice_until_a_run_writes_none() {
         };
         outcome
     };
-    let machine = || status_with(&[], None, Some(&follow), now());
+    let machine = || status_with(&[], None, Some(&root), now());
     assert_eq!(qualified(), Proof::Qualified);
     assert_eq!(qualified(), Proof::Qualified);
     let stood = machine();
@@ -20901,7 +20971,7 @@ fn status_says_where_each_repository_stands_from_its_records() {
         missing.clone(),
     ];
     let seen = status(&folders, Some(&cache), now());
-    assert_eq!(seen.schema, "provable.status.v2");
+    assert_eq!(seen.schema, "provable.status.v3");
     assert_eq!(seen.level, Level::Failing);
     let levels: Vec<Level> = seen.repositories.iter().map(|r| r.level).collect();
     assert_eq!(
@@ -21026,7 +21096,7 @@ fn status_says_where_each_repository_stands_from_its_records() {
         serde_json::from_slice(&fs::read(crate::status::file(&published)).unwrap()).unwrap()
     };
     let document = read();
-    assert_eq!(document["schema"], "provable.status.v2");
+    assert_eq!(document["schema"], "provable.status.v3");
     let named: Vec<&str> = document["repositories"]
         .as_array()
         .unwrap()
@@ -21165,32 +21235,64 @@ fn a_check_says_what_it_found_in_a_line() {
     assert_eq!(shown("marked"), None);
 }
 
+/// A deployment in `root` named `name` that wants `commit` of target `target`, tried once
+/// with a command whose body is `script`. One of a configuration's own content names its
+/// `repository`; one that asks a channel names none.
+fn deploys(root: &Path, name: &str, repository: Option<&Path>, target: &str, commit: &str, script: &str) {
+    let bin = root.with_extension("bin");
+    fs::create_dir_all(&bin).unwrap();
+    let command = bin.join(name);
+    fs::write(&command, format!("#!/bin/sh\n{script}\n")).unwrap();
+    fs::set_permissions(&command, PermissionsExt::from_mode(0o755)).unwrap();
+    crate::deploy::want(
+        root,
+        &crate::deploy::Deployment {
+            name: name.into(),
+            repository: repository.map(|folder| folder.display().to_string()),
+            target: target.into(),
+            commit: commit.into(),
+            path: format!("/nix/store/{name}-{commit}"),
+            command: command.display().to_string(),
+            log: None,
+            timeout: None,
+            verify: None,
+            retry_interval: None,
+            qualified_authority: None,
+            routes: None,
+            qualified_remote: None,
+            approved_by: vec![],
+            approve_authority: None,
+            service: None,
+            from: None,
+            from_authority: None,
+            state: crate::deploy::STATE,
+        },
+    )
+    .unwrap();
+    crate::deploy::run(
+        root,
+        name,
+        &crate::deploy::RunOptions {
+            agent: true,
+            force: false,
+        },
+    )
+    .unwrap();
+}
+
 /// `provable status` says what each target last admitted and which of the machine's
-/// followers run it: a follower's channel commit is read, in the repository here that holds
-/// it, to the commit it says was admitted. One that still runs an earlier admitted commit
-/// wants a look once the newer one is older than a follower takes to move; one whose file
-/// is a day older than the rest no longer looks, and is said and not judged; one whose
-/// channel no repository here holds is listed as it is.
+/// deployments run it. A deployment that asks a channel names no repository: it is of the
+/// repository here that admitted the commit it wants, for the target it asks. One that
+/// still wants an earlier admitted commit wants a look once the newer one is older than a
+/// machine takes to ask; one that wants a commit no repository here admitted, or asks
+/// another target, is listed as the machine's and judged for no target.
 #[test]
-fn status_says_which_admitted_commit_the_machine_runs() {
+fn status_finds_the_repository_of_a_deployment_that_asks_a_channel_by_what_it_admitted() {
     use crate::status::{BEHIND_SECONDS, Level, status_with};
     let all = tempfile::tempdir().unwrap();
     let repository = all.path().join("app");
     fs::create_dir(&repository).unwrap();
-    let git = |args: &[&str]| {
-        let mut with = vec!["-c", "user.name=test", "-c", "user.email=test@example.invalid"];
-        with.extend(args);
-        run_in(&repository, "git", &with).trim().to_owned()
-    };
-    git(&["init", "-q", "-b", "main"]);
     let (earlier, newer) = ("1".repeat(40), "2".repeat(40));
-    let channel = |admitted: &str| {
-        fs::write(repository.join("channel.json"), format!(r#"{{"commit":"{admitted}"}}"#)).unwrap();
-        git(&["add", "channel.json"]);
-        git(&["commit", "-q", "-m", "channel"]);
-        git(&["rev-parse", "HEAD"])
-    };
-    let (channel_earlier, channel_newer) = (channel(&earlier), channel(&newer));
     let now = std::time::SystemTime::now();
     let millis = |at: std::time::SystemTime| at.duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
     // The gate admitted both, the newer last.
@@ -21208,56 +21310,55 @@ fn status_says_which_admitted_commit_the_machine_runs() {
     let minute = std::time::Duration::from_secs(60);
     admit(&earlier, now - 60 * minute);
     admit(&newer, now - minute);
-    // The machine's followers: one runs the newer, one the earlier, one stopped looking
-    // days ago, and one follows a channel no repository here holds.
-    let follow = all.path().join("provable-follow");
-    fs::create_dir(&follow).unwrap();
-    let follower = |name: &str, commit: &str, at: std::time::SystemTime| {
-        let file = follow.join(name);
-        fs::write(&file, format!("{commit}\n")).unwrap();
-        fs::File::options()
-            .write(true)
-            .open(&file)
-            .unwrap()
-            .set_modified(at)
-            .unwrap();
-    };
-    follower("app", &channel_newer, now);
-    follower("app-phone", &channel_earlier, now);
-    follower("app-old", &channel_earlier, now - 3 * 24 * 60 * minute);
-    follower("elsewhere", &"e".repeat(40), now);
-    // Its own bookkeeping is not a follower.
-    fs::write(follow.join("app.moves"), format!("{channel_newer} 3\n")).unwrap();
-    fs::write(follow.join("lock"), "").unwrap();
+    // The machine's deployments, each asking a channel: one runs the newer, one still wants
+    // the earlier, one wants a commit admitted elsewhere, and one asks another target.
+    let root = all.path().join("provable-deploy");
+    deploys(&root, "app", None, "main", &newer, "exit 0");
+    deploys(&root, "app-phone", None, "main", &earlier, "exit 0");
+    deploys(&root, "elsewhere", None, "main", &"e".repeat(40), "exit 0");
+    deploys(&root, "preview", None, "preview", &newer, "exit 0");
 
-    let seen = status_with(std::slice::from_ref(&repository), None, Some(&follow), millis(now));
-    let names: Vec<(&str, bool, Option<&str>)> = seen
+    let seen = status_with(std::slice::from_ref(&repository), None, Some(&root), millis(now));
+    let names: Vec<(&str, &str, bool)> = seen
         .machine
-        .following
+        .deploying
         .iter()
-        .map(|f| (f.name.as_str(), f.stale, f.commit.as_deref()))
+        .map(|d| (d.name.as_str(), d.commit.as_str(), d.in_place))
         .collect();
     assert_eq!(
         names,
         [
-            ("app", false, Some(newer.as_str())),
-            ("app-old", true, Some(earlier.as_str())),
-            ("app-phone", false, Some(earlier.as_str())),
-            ("elsewhere", false, None),
+            ("app", newer.as_str(), true),
+            ("app-phone", earlier.as_str(), true),
+            ("elsewhere", "e".repeat(40).as_str(), true),
+            ("preview", newer.as_str(), true),
         ]
     );
+    // What another machine reads of this one: each deployment's commit and whether it runs.
+    let document = serde_json::to_value(&seen).unwrap();
+    let said = &document["machine"]["deploying"][0];
+    assert_eq!(
+        (&said["name"], &said["target"], &said["commit"], &said["in_place"]),
+        (
+            &serde_json::json!("app"),
+            &serde_json::json!("main"),
+            &serde_json::json!(newer),
+            &serde_json::json!(true)
+        )
+    );
+    assert!(said.get("repository").is_none() && said["wanted"].is_string(), "{said}");
     let target = &seen.repositories[0].targets[0];
     assert_eq!(
         (target.target.as_str(), target.commit.as_str()),
         ("main", newer.as_str())
     );
-    assert_eq!(target.followed_by, ["app"]);
+    assert_eq!(target.deployed_by, ["app"]);
     assert_eq!(target.behind, ["app-phone"]);
     // Admitted a minute ago: the phone has time to move.
     assert_eq!((target.level, seen.level), (Level::Ok, Level::Ok));
-    // Later than a follower takes to move, it wants a look, and says which.
+    // Later than a machine takes to ask, it wants a look, and says which.
     let later = millis(now) + BEHIND_SECONDS * 1000;
-    let seen = status_with(std::slice::from_ref(&repository), None, Some(&follow), later);
+    let seen = status_with(std::slice::from_ref(&repository), None, Some(&root), later);
     let target = &seen.repositories[0].targets[0];
     assert_eq!((target.level, seen.level), (Level::Attention, Level::Attention));
     assert!(
@@ -21289,11 +21390,8 @@ fn status_says_a_target_runs_once_its_deployment_has_put_it_in_place() {
     };
     git(&["init", "-q", "-b", "main"]);
     let (earlier, newer) = ("1".repeat(40), "2".repeat(40));
-    fs::write(repository.join("channel.json"), format!(r#"{{"commit":"{newer}"}}"#)).unwrap();
-    git(&["add", "channel.json"]);
-    git(&["commit", "-q", "-m", "channel"]);
-    let channel = git(&["rev-parse", "HEAD"]);
     let now = std::time::SystemTime::now();
+
     let millis = |at: std::time::SystemTime| at.duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
     let minute = std::time::Duration::from_secs(60);
     for (commit, at) in [(&earlier, now - 60 * minute), (&newer, now - minute)] {
@@ -21307,11 +21405,7 @@ fn status_says_a_target_runs_once_its_deployment_has_put_it_in_place() {
         .unwrap();
         fs::File::open(&folder).unwrap().set_modified(at).unwrap();
     }
-    // The follower took the channel's commit that names the newer: taking is not running.
-    let follow = all.path().join("provable-follow");
-    fs::create_dir(&follow).unwrap();
-    fs::write(follow.join("app"), format!("{channel}\n")).unwrap();
-    // The deployments beside it, each with its own install command.
+    // The deployments, each with its own install command.
     let root = all.path().join("provable-deploy");
     let bin = all.path().join("bin");
     fs::create_dir(&bin).unwrap();
@@ -21355,7 +21449,7 @@ fn status_says_a_target_runs_once_its_deployment_has_put_it_in_place() {
         .unwrap();
     };
     let look = |at: i64| {
-        let seen = status_with(std::slice::from_ref(&repository), None, Some(&follow), at);
+        let seen = status_with(std::slice::from_ref(&repository), None, Some(&root), at);
         let target = seen.repositories[0].targets[0].clone();
         (seen, target)
     };
@@ -21363,7 +21457,6 @@ fn status_says_a_target_runs_once_its_deployment_has_put_it_in_place() {
     // The app's command says not now: wanted and waiting, which is as it should be.
     deployment("app", &newer, "echo installing\necho 'app is busy' >&2\nexit 75");
     let (seen, target) = look(millis(now));
-    assert_eq!(target.followed_by, ["app"]);
     assert!(target.deployed_by.is_empty(), "{target:?}");
     let waiting: Vec<_> = target
         .waiting

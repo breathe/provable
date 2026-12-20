@@ -1,5 +1,5 @@
 # Deployments of the configuration's own content, as `provable.deployments`: the option the
-# home-manager module (`follow.nix`) and the NixOS module (`nixos.nix`) both declare.
+# home-manager module (`home_manager.nix`) and the NixOS module (`nixos.nix`) both declare.
 #
 # A deployment that asks a channel (`provable.deploy`) puts into place what a gate admitted.
 # One of these puts into place something the configuration itself holds (a folder of it,

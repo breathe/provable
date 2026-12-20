@@ -1,5 +1,5 @@
 # The repositories whose checks that run of themselves this machine runs when they are due,
-# as `provable.due`: the option the home-manager module (`follow.nix`) declares.
+# as `provable.due`: the option the home-manager module (`home_manager.nix`) declares.
 { lib }:
 lib.mkOption {
   default = { };
@@ -34,7 +34,7 @@ lib.mkOption {
         interval = lib.mkOption {
           type = lib.types.int;
           default = 3600;
-          description = "Seconds between looks at what is due: the machine looks at the smallest interval anything it does names. A check is run no sooner than its `every` and up to this much later.";
+          description = "Seconds between looks at what is due: the machine's upkeep runs at the smallest interval a take or what is due names. A check is run no sooner than its `every` and up to this much later.";
         };
       };
     }

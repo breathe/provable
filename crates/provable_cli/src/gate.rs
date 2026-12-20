@@ -772,7 +772,7 @@ pub fn gate(nix: &dyn Nix, options: &GateOptions) -> Result<GateReport, String> 
                         .map_err(|error| format!("the binary cache's copy does not verify: {error}")),
                 }
             };
-            // What the record says a follower fetches it from: the address the flake
+            // What the record says a consumer fetches it from: the address the flake
             // declares for those who follow (`substituter`), and nothing otherwise. Where
             // this gate read the cache is this machine's own word for it (its credentials'
             // spelling, a host only it reaches), and is no part of what is published: a
@@ -1060,7 +1060,7 @@ pub fn gate(nix: &dyn Nix, options: &GateOptions) -> Result<GateReport, String> 
         };
         publish(nix, &options.flake, &options.cache_root, &channel, &message, &to)
     });
-    // A channel that moved has followers to tell.
+    // A channel that moved has machines to tell.
     if matches!(&channel, Some(Ok(Published::Moved { .. }))) {
         hinted.extend(crate::hint::send(&options.hints));
     }

@@ -1,19 +1,21 @@
 # A home-manager module: what a machine does of provable's, as its user, on macOS.
 # `nixos.nix` is the same for a NixOS machine.
 #
-#   imports = [ provable.homeManagerModules.follow ];
+#   imports = [ provable.homeManagerModules.machine ];
 #   provable.deploy.app = {
 #     url = "https://host/owner/app";
 #     signedBy = [ "ssh-ed25519 AAAA…" ];
 #     command = lib.getExe install;   # `install <path>`: exit 0 deployed, 75 not yet, else failed
 #   };
 #
-# One launchd agent for the machine (`provable-follow`, `follow_all.nix`) looks every
-# `interval` seconds, and at once when the machine is told to (`provable.hint.listen`). Each
-# look asks the channel of each deployment (`provable.deploy`), builds what a gate elsewhere
-# asked this machine for (`provable.build`), takes the newest admitted commit of each input
-# a repository here takes (`provable.take`), and runs what is due (`provable.due`). A look
-# that finds nothing new does nothing.
+# Two launchd agents for the machine (`look.nix`), each run every `interval` seconds, the
+# smallest its parts name. `provable-look` answers what someone waits for, and also runs at
+# once when the machine is told to look (`provable.hint.listen`): it asks the channel of each
+# deployment (`provable.deploy`) and builds what a gate elsewhere asked this machine for
+# (`provable.build`). `provable-upkeep` does the machine's own longer work: it takes the
+# newest admitted commit of each input a repository here takes (`provable.take`), which runs
+# that repository's gate, and runs what is due (`provable.due`). Neither waits for the
+# other, and a run that finds nothing new does nothing.
 #
 # A deployment puts a store path into place with a command that does so everywhere it runs
 # (its places). One that asks a channel (`provable.deploy.<name>`) is told its path by the
@@ -151,18 +153,47 @@ let
       host = lib.removeSuffix "]" (lib.removePrefix "[" (lib.concatStringsSep ":" (lib.init parts)));
       port = lib.last parts;
     };
-  # The machine's one program that looks, over each part's program in the profile.
-  all = import ./follow_all.nix { inherit pkgs lib; } {
+  # The machine's two programs, over each part's program in the profile (`look.nix`): the
+  # look, when it deploys from a channel or builds for a gate elsewhere, and the upkeep,
+  # when a repository here takes an input or has checks that run of themselves.
+  looks = cfg.deploy != { } || cfg.build != { };
+  upkeeps = cfg.take != { } || cfg.due != { };
+  look = import ./look.nix { inherit pkgs lib; } {
+    name = "provable-look";
     hinted = if cfg.hint.listen != null then cfg.package else null;
-    builders = lib.mapAttrsToList (
-      name: _: "${home}/.nix-profile/bin/provable-build-${name}"
-    ) cfg.build;
-    takers = lib.mapAttrsToList (name: _: "${home}/.nix-profile/bin/provable-take-${name}") cfg.take;
-    dues = lib.mapAttrsToList (name: _: "${home}/.nix-profile/bin/provable-due-${name}") cfg.due;
     deploys = lib.mapAttrsToList (
       name: _: "${home}/.nix-profile/bin/provable-deploy-${name}"
     ) cfg.deploy;
+    builders = lib.mapAttrsToList (
+      name: _: "${home}/.nix-profile/bin/provable-build-${name}"
+    ) cfg.build;
   };
+  upkeep = import ./look.nix { inherit pkgs lib; } {
+    name = "provable-upkeep";
+    takers = lib.mapAttrsToList (name: _: "${home}/.nix-profile/bin/provable-take-${name}") cfg.take;
+    dues = lib.mapAttrsToList (name: _: "${home}/.nix-profile/bin/provable-due-${name}") cfg.due;
+  };
+  # One of the two as a launchd agent: started at login and every `interval` seconds.
+  #
+  # It works behind whoever is at the machine: a channel that moves makes every repository
+  # that takes it run its checks, and none of that is to be felt by work a person started.
+  # Background is the system's own word for it; the two after it say the same of the
+  # processor and the disk to anything that asks them and not the type.
+  looking = name: interval: {
+    enable = true;
+    ${if named then "waitForNixStore" else null} = false;
+    config = {
+      ProgramArguments = [ "${home}/.nix-profile/bin/${name}" ];
+      StartInterval = interval;
+      RunAtLoad = true;
+      ProcessType = "Background";
+      LowPriorityIO = true;
+      Nice = 10;
+      StandardOutPath = "${home}/Library/Logs/${name}.log";
+      StandardErrorPath = "${home}/Library/Logs/${name}.log";
+    };
+  };
+  smallest = lib.foldl' lib.min 86400;
 in
 {
   options.provable = {
@@ -188,7 +219,7 @@ in
     namedAgents = lib.mkOption {
       type = lib.types.bool;
       default = false;
-      description = "Whether provable installs its background agents itself where this home-manager would start them through `/bin/sh`, so that macOS shows each under its own name (`provable-follow`, `provable-follow-hint`, `provable-deploy-<name>`) and not as \"sh\". They are then `provable.<name>` in `~/Library/LaunchAgents`, and no `launchd.agents.provable-*` is declared. With a home-manager that can name an agent itself it changes nothing.";
+      description = "Whether provable installs its background agents itself where this home-manager would start them through `/bin/sh`, so that macOS shows each under its own name (`provable-look`, `provable-upkeep`, `provable-deploy-<name>`) and not as \"sh\". They are then `provable.<name>` in `~/Library/LaunchAgents`, and no `launchd.agents.provable-*` is declared. With a home-manager that can name an agent itself it changes nothing.";
     };
     agents = lib.mkOption {
       type = lib.types.attrsOf lib.types.attrs;
@@ -216,15 +247,15 @@ in
         assertions = [
           (own.clash deployments cfg.deploy)
         ];
-        home.packages = [
-          all
-        ]
-        ++ lib.mapAttrsToList buildProgram cfg.build
-        ++ lib.mapAttrsToList takeProgram cfg.take
-        ++ lib.optional (cfg.take != { }) takenProgram
-        ++ lib.mapAttrsToList dueProgram cfg.due
-        ++ lib.mapAttrsToList deployProgram deployments
-        ++ lib.mapAttrsToList askingProgram cfg.deploy;
+        home.packages =
+          lib.optional looks look
+          ++ lib.optional upkeeps upkeep
+          ++ lib.mapAttrsToList buildProgram cfg.build
+          ++ lib.mapAttrsToList takeProgram cfg.take
+          ++ lib.optional (cfg.take != { }) takenProgram
+          ++ lib.mapAttrsToList dueProgram cfg.due
+          ++ lib.mapAttrsToList deployProgram deployments
+          ++ lib.mapAttrsToList askingProgram cfg.deploy;
 
         # The agents run the programs through the profile, so their property lists do not change
         # when the program does: a switch the agent itself runs then does not reload, and so
@@ -237,77 +268,75 @@ in
         # before the store is there, the agent then fails once; nothing is lost, since it runs
         # again at its interval. The launcher's path changes only with what builds it (a newer
         # nixpkgs).
-        provable.agents = {
-          # One program that looks, for the machine: started at login and every `interval`
-          # seconds (the smallest anything it does names).
-          provable-follow = {
-            enable = true;
-            ${if named then "waitForNixStore" else null} = false;
-            config = {
-              ProgramArguments = [ "${home}/.nix-profile/bin/provable-follow" ];
-              StartInterval = lib.foldl' lib.min 86400 (
-                lib.mapAttrsToList (_: build: build.interval) cfg.build
-                ++ lib.mapAttrsToList (_: take: take.interval) cfg.take
-                ++ lib.mapAttrsToList (_: due: due.interval) cfg.due
-                ++ lib.mapAttrsToList (_: deployment: deployment.interval) cfg.deploy
-              );
-              RunAtLoad = true;
-              # It works behind whoever is at the machine: a channel that moves makes every
-              # repository that takes it run its checks, and none of that is to be felt by
-              # work a person started. Background is the system's own word for it; the two
-              # below say the same of the processor and the disk to anything that asks them
-              # and not the type.
-              ProcessType = "Background";
-              LowPriorityIO = true;
-              Nice = 10;
-              StandardOutPath = "${home}/Library/Logs/provable-follow.log";
-              StandardErrorPath = "${home}/Library/Logs/provable-follow.log";
-            }
-            # Told to look, the same agent runs now: launchd owns the socket, listens while
-            # nothing of provable's runs, and starts the agent on a connection, handing it the
-            # listening socket as its standard input (its output still goes to the log). So
-            # there is one background item, and no process that only waits. A connection that
-            # comes while the agent runs starts it once more when it ends. An address this
-            # machine does not have when the agent is loaded (a private network still coming
-            # up at login) leaves the agent loaded and its interval running: give it one that
-            # is always there.
-            // lib.optionalAttrs (cfg.hint.listen != null) {
-              Sockets.hint = {
-                SockNodeName = hintAt.host;
-                SockServiceName = hintAt.port;
-                SockType = "stream";
+        provable.agents =
+          lib.optionalAttrs looks {
+            provable-look =
+              let
+                agent = looking "provable-look" (
+                  smallest (
+                    lib.mapAttrsToList (_: deployment: deployment.interval) cfg.deploy
+                    ++ lib.mapAttrsToList (_: build: build.interval) cfg.build
+                  )
+                );
+              in
+              agent
+              // {
+                config =
+                  agent.config
+                  # Told to look, the same agent runs now: launchd owns the socket, listens
+                  # while the agent does not run, and starts it on a connection, handing it
+                  # the listening socket as its standard input (its output still goes to the
+                  # log). So no process only waits. A connection that comes while the agent
+                  # runs starts it once more when it ends. An address this machine does not
+                  # have when the agent is loaded (a private network still coming up at
+                  # login) leaves the agent loaded and its interval running: give it one
+                  # that is always there.
+                  // lib.optionalAttrs (cfg.hint.listen != null) {
+                    Sockets.hint = {
+                      SockNodeName = hintAt.host;
+                      SockServiceName = hintAt.port;
+                      SockType = "stream";
+                    };
+                    inetdCompatibility.Wait = true;
+                  };
               };
-              inetdCompatibility.Wait = true;
-            };
-          };
-        }
-        # Each deployment's agent runs its program at login and whenever the pending mark exists.
-        # The program itself waits `retryInterval` seconds between attempts at the same path and
-        # command, and not at all for a new one: launchd's `ThrottleInterval` would hold back
-        # every start, the first attempt after a switch and each verify included. With a `verify`
-        # command the agent also runs every `verifyInterval`
-        # seconds, when a run finds the path deployed and only verifies it.
-        // lib.mapAttrs' (
-          name: deployment:
-          lib.nameValuePair "provable-deploy-${name}" {
-            enable = true;
-            ${if named then "waitForNixStore" else null} = false;
-            config = {
-              ProgramArguments = [
-                "${home}/.nix-profile/bin/provable-deploy-${name}"
-                "run"
-                "--agent"
-              ];
-              RunAtLoad = true;
-              KeepAlive.PathState."${deployState name}/pending" = true;
-              ${if deployment.deploy.verify != null then "StartInterval" else null} =
-                deployment.deploy.verifyInterval;
-              ProcessType = "Background";
-              StandardOutPath = deployLog name;
-              StandardErrorPath = deployLog name;
-            };
           }
-        ) (deployments // asking);
+          // lib.optionalAttrs upkeeps {
+            provable-upkeep = looking "provable-upkeep" (
+              smallest (
+                lib.mapAttrsToList (_: take: take.interval) cfg.take
+                ++ lib.mapAttrsToList (_: due: due.interval) cfg.due
+              )
+            );
+          }
+
+          # Each deployment's agent runs its program at login and whenever the pending mark exists.
+          # The program itself waits `retryInterval` seconds between attempts at the same path and
+          # command, and not at all for a new one: launchd's `ThrottleInterval` would hold back
+          # every start, the first attempt after a switch and each verify included. With a `verify`
+          # command the agent also runs every `verifyInterval`
+          # seconds, when a run finds the path deployed and only verifies it.
+          // lib.mapAttrs' (
+            name: deployment:
+            lib.nameValuePair "provable-deploy-${name}" {
+              enable = true;
+              ${if named then "waitForNixStore" else null} = false;
+              config = {
+                ProgramArguments = [
+                  "${home}/.nix-profile/bin/provable-deploy-${name}"
+                  "run"
+                  "--agent"
+                ];
+                RunAtLoad = true;
+                KeepAlive.PathState."${deployState name}/pending" = true;
+                ${if deployment.deploy.verify != null then "StartInterval" else null} =
+                  deployment.deploy.verifyInterval;
+                ProcessType = "Background";
+                StandardOutPath = deployLog name;
+                StandardErrorPath = deployLog name;
+              };
+            }
+          ) (deployments // asking);
 
         # Where home-manager would start them through `/bin/sh` and the configuration asks for
         # their own names (`provable.namedAgents`), provable installs them itself.

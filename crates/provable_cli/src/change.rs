@@ -2,13 +2,14 @@
 //!
 //! A change to a repository makes things due, and each moves through the same stages: its
 //! checks are proved, on each system the target asks; a gate admits the commit; the
-//! target's channel names it; the repositories that follow take it through their own
-//! gates; and the machines that follow run it. Each stage leaves a record, and those
+//! target's channel names it; the repositories that take it do so through their own
+//! gates; and the machines that deploy it run it. Each stage leaves a record, and those
 //! records were read one command at a time: the admission by `evidence`, the takes by
-//! `taken`, what a machine follows by `status`. This reads them together for one commit and
+//! `taken`, what a machine deploys by `status`. This reads them together for one commit and
 //! says of each stage whether it is done, waits on something named, or is held and why.
 //!
-//! Nothing is run and nothing is judged again. What another machine follows is in no
+//! Nothing is run and nothing is judged again. What another machine deploys is in no
+
 //! record this machine has: it is asked for its own `provable status --json`, when the
 //! caller names it, and what it says is read as that machine's word.
 
@@ -61,7 +62,7 @@ impl State {
 }
 
 /// One thing a stage is made of: a system's checks, a repository's take, a machine's
-/// follower.
+/// deployment.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Part {
     pub who: String,
@@ -101,9 +102,9 @@ pub struct Asked<'a> {
     /// The commit, whole.
     pub commit: &'a str,
     /// The machine's cache folder, which names the repositories that have run here, and
-    /// its followers' folder.
+    /// its deployments' folder.
     pub cache: Option<&'a Path>,
-    pub follow: Option<&'a Path>,
+    pub deploy: Option<&'a Path>,
     /// Each other machine asked, by the name it was asked by, with its status document or
     /// why it gave none.
     pub machines: &'a [(String, Result<serde_json::Value, String>)],
@@ -195,7 +196,35 @@ fn beside(order: &[&str], commit: &str, other: &str) -> Beside {
     }
 }
 
-/// A follower's, or a take's, standing with a commit beside the change's.
+/// A deployment's standing with a commit beside the change's: `theirs` is the commit it
+/// wants, `in_place` whether that runs, and `outcome` and `why` its latest attempt's when it
+/// does not (`provable status`, a deployment's `waiting`).
+fn deployed(
+    order: &[&str],
+    commit: &str,
+    theirs: &str,
+    in_place: bool,
+    outcome: Option<&str>,
+    why: Option<&str>,
+) -> Option<(State, String)> {
+    let which = match beside(order, commit, theirs) {
+        Beside::Elsewhere => return None,
+        Beside::Before => return Some((State::Waiting, format!("still wants {}", short(theirs)))),
+        Beside::Same => String::new(),
+        Beside::After => format!(" a later commit, {}", short(theirs)),
+    };
+    let why = why.unwrap_or("it said nothing");
+    Some(match (in_place, outcome) {
+        (true, _) if which.is_empty() => (State::Done, "runs it".to_owned()),
+        (true, _) => (State::Done, format!("runs{which}")),
+        (false, Some("held")) => (State::Held, format!("holds{which} for approval: {why}")),
+        (false, Some("failed")) => (State::Held, format!("failed to put{which} in place: {why}")),
+        (false, Some(_)) => (State::Waiting, format!("wants{which} and waits: {why}")),
+        (false, None) => (State::Waiting, format!("wants{which} and has not tried it")),
+    })
+}
+
+/// A take's standing with a commit beside the change's.
 fn standing(order: &[&str], commit: &str, theirs: &str, took: bool, said: &str) -> Option<(State, String)> {
     match (beside(order, commit, theirs), took) {
         (Beside::Same, true) => Some((State::Done, said.to_owned())),
@@ -609,29 +638,35 @@ pub fn change(asked: &Asked) -> Change {
             });
         }
     }
-    // Deployed: what this machine's followers run, and what each machine asked says it runs.
+    // Deployed: what this machine's deployments run, and what each machine asked says its
+    // own do. A deployment is of this repository when the commit it wants is one of this
+    // repository's, whichever of its targets it asks: a configuration's target is admitted
+    // at the commit the branch's own target admitted.
     let mut running: Vec<Part> = vec![];
-    if let Some(follow) = asked.follow {
-        for followed in crate::status::following(follow, &[asked.repository.to_path_buf()]) {
-            let Some(theirs) = &followed.commit else { continue };
-            if let Some((state, said)) = standing(&order, commit, theirs, true, "follows it") {
+    let named = |machine: &str, name: &str, target: &str| match target == asked.target {
+        true => format!("{machine}: {name}"),
+        false => format!("{machine}: {name} (target {target})"),
+    };
+    if let Some(root) = asked.deploy {
+        for deployment in crate::status::deployments(root) {
+            let waiting = &deployment.waiting;
+            if let Some((state, said)) = deployed(
+                &order,
+                commit,
+                &deployment.commit,
+                deployment.in_place,
+                waiting.outcome.as_deref(),
+                waiting.why.as_deref(),
+            ) {
                 running.push(Part {
-                    who: format!("this machine: {}", followed.name),
+                    who: named("this machine", &deployment.name, &deployment.target),
                     state,
-                    at: followed.at.clone(),
+                    at: deployment.wanted.clone(),
                     said,
                 });
             }
         }
     }
-    let admitted_by = |channel: &str| -> Option<&str> {
-        moves
-            .as_ref()
-            .ok()?
-            .iter()
-            .find(|(named, _, _)| named == channel)
-            .map(|(_, _, admitted)| admitted.as_str())
-    };
     for (machine, said) in asked.machines {
         let status = match said {
             Ok(status) => status,
@@ -646,16 +681,27 @@ pub fn change(asked: &Asked) -> Change {
             }
         };
         let mut seen = false;
-        for followed in status["machine"]["following"].as_array().into_iter().flatten() {
-            let Some(theirs) = followed["channel_commit"].as_str().and_then(admitted_by) else {
+        for deployment in status["machine"]["deploying"].as_array().into_iter().flatten() {
+            let Some(theirs) = deployment["commit"].as_str() else {
                 continue;
             };
-            if let Some((state, said)) = standing(&order, commit, theirs, true, "follows it") {
+            if let Some((state, said)) = deployed(
+                &order,
+                commit,
+                theirs,
+                deployment["in_place"] == true,
+                deployment["waiting"]["outcome"].as_str(),
+                deployment["waiting"]["why"].as_str(),
+            ) {
                 seen = true;
                 running.push(Part {
-                    who: format!("{machine}: {}", followed["name"].as_str().unwrap_or("a follower")),
+                    who: named(
+                        machine,
+                        deployment["name"].as_str().unwrap_or("a deployment"),
+                        deployment["target"].as_str().unwrap_or(asked.target),
+                    ),
                     state,
-                    at: followed["at"].as_str().map(str::to_owned),
+                    at: deployment["wanted"].as_str().map(str::to_owned),
                     said,
                 });
             }
@@ -682,7 +728,7 @@ pub fn change(asked: &Asked) -> Change {
                 who: machine.clone(),
                 state: State::NotSeen,
                 at: None,
-                said: "it follows no channel of this repository".into(),
+                said: "no deployment there wants a commit of this repository".into(),
             });
         }
     }
@@ -727,10 +773,9 @@ pub fn change(asked: &Asked) -> Change {
         stage: "deployed",
         state: of(&running),
         said: match running.is_empty() {
-            true => {
-                "no follower seen here runs this repository's channel; another machine is asked with --machine".into()
-            }
-            false => counted(&running, "followers"),
+            true => "no deployment seen here wants this repository's commits; another machine is asked with --machine"
+                .into(),
+            false => counted(&running, "deployments"),
         },
         parts: running,
     };

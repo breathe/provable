@@ -35,8 +35,8 @@ pub fn send(addresses: &[String]) -> Vec<(String, Result<(), String>)> {
 }
 
 /// Take every hint that is waiting on `listener` and close it: how many there were. For a
-/// machine whose service manager owns the socket and starts the follower when a hint
-/// comes: nothing of provable's then stays running to listen. The follower takes what is
+/// machine whose service manager owns the socket and starts its look when a hint
+/// comes: nothing of provable's then stays running to listen. The look takes what is
 /// waiting as it starts, so its run answers them all; a hint that comes while it runs
 /// waits, and the service manager starts it once more for however many did.
 pub fn drain(listener: &TcpListener) -> usize {

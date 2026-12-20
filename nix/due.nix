@@ -5,7 +5,7 @@
 # routes and binary cache). Which checks and targets those are, the repository's flake
 # says (`on.every`, `on.branch`); whether one is due now, its records say.
 #
-# Run each time the machine looks (`follow_all.nix`), last.
+# Run by the machine's upkeep (`look.nix`), after the takes.
 { pkgs, lib }:
 {
   # Names the program (`provable-due-<name>`).

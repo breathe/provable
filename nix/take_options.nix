@@ -1,5 +1,5 @@
 # The repositories this machine keeps at the newest admitted commit of an input, as
-# `provable.take`: the option the home-manager module (`follow.nix`) declares.
+# `provable.take`: the option the home-manager module (`home_manager.nix`) declares.
 { lib }:
 lib.mkOption {
   default = { };
@@ -54,7 +54,7 @@ lib.mkOption {
         interval = lib.mkOption {
           type = lib.types.int;
           default = 300;
-          description = "Seconds between looks at the input's channel: the machine looks at the smallest interval anything it does names.";
+          description = "Seconds between looks at the input's channel: the machine's upkeep runs at the smallest interval a take or what is due names.";
         };
       };
     }

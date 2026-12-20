@@ -39,7 +39,7 @@ pub struct Channel {
 
 /// The admitted commit's source, pinned by its hash, and what its flake gives: the channel's
 /// flake reads each output from it, with the offers laid over its packages. The fingerprints
-/// say what a move changes without fetching anything: a follower that finds the same ones
+/// say what a move changes without fetching anything: a consumer that finds the same ones
 /// for its system has nothing to move for.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Source {
@@ -736,7 +736,7 @@ fn cosigns(key: &str) -> bool {
 }
 
 /// What a channel's co-signature is over: the target, the count of moves, and the SHA-256
-/// of `channel.json` and of `flake.nix`, each on a line. A follower makes the same bytes
+/// of `channel.json` and of `flake.nix`, each on a line. A consumer makes the same bytes
 /// from the commit it was offered.
 pub fn cosigned(target: &str, moves: u64, record: &[u8], flake: &[u8]) -> Vec<u8> {
     use sha2::Digest as _;

@@ -601,7 +601,7 @@ and nowhere else: by its bare name it is no command. Asked for another view, or 
 `provable --help` prints what a person types (`prove`, `admit`, `take`, `status`, `show`,
 `shell`)
 and how to see the rest. `provable --help all` lists every command with its options: most
-of those are run by the jobs a machine keeps (the follower, a deployment, a builder) and
+of those are run by the jobs a machine keeps (its look, its upkeep, a deployment) and
 by provable itself, and are seldom typed. `provable --help COMMAND`, `provable COMMAND
 --help` and a command given wrongly print that command's own lines, after what was wrong.
 Each exits 2.
@@ -625,15 +625,18 @@ refused it), `held` (something said no, and says why) or `not seen` (no record h
   and takes this repository's commits, by its own take records: its take of this commit
   and how it ended, or that it stands on a later commit, or is still at an earlier one.
   A take that did not end admitted is `held`, with what it said.
-- `deployed`: each of this machine's followers of this repository's channel (the
-  followers' folder), at this commit, past it, or still before it.
+- `deployed`: each of this machine's deployments (the deployments' folder) that wants a
+  commit the target's channel has named: it runs this commit or a later one (`done`),
+  wants it and waits, or still wants an earlier one (`waiting`), or holds it for approval
+  or failed to put it in place (`held`, with what its command said). A deployment that
+  asks another target of this repository is read the same way and named with its target.
 
-A take is recorded where it ran, and a follower's state where it runs, so those two stages
-are this machine's view. `--machine HOST` adds another machine's: it is asked for its own
-`provable status --json` over `ssh HOST` (as `provable root pending HOST` asks its root
-service), and its followers and its repositories' newest takes are read from that as its
-word, each named with the machine. One that gives no status is said, with why, and counts
-for neither done nor waiting.
+A take is recorded where it ran, and a deployment's state where it runs, so those two
+stages are this machine's view. `--machine HOST` adds another machine's: it is asked for
+its own `provable status --json` over `ssh HOST` (as `provable root pending HOST` asks its
+root service), and its deployments (`machine.deploying`) and its repositories' newest
+takes are read from that as its word, each named with the machine. One that gives no
+status is said, with why, and counts for neither done nor waiting.
 
 `--taker REPOSITORY` asks a repository itself, wherever its takes ran: a folder, or an
 address Git fetches. Its taken refs (`refs/provable/taken/*`, which `provable take`
@@ -776,7 +779,7 @@ The status's own level is the highest of its repositories' and the machine's. Sa
 person: that level, then each repository's and what in it is not `ok`, the runs going on,
 the machine's holders, its garbage collection and what else collects, and last each notice
 (`notice: …`). With `--json`, one
-document a program can rely on (`provable.status.v2`): `at`, `level`, `reasons` (one line
+document a program can rely on (`provable.status.v3`): `at`, `level`, `reasons` (one line
 for each thing not `ok`, naming its repository by its folder's name, or `machine`),
 `notices` (one line for each step that passed and wrote to its standard error where it was
 predicted to write nothing, a check that declares `silent` or a deployment's verify
@@ -809,8 +812,7 @@ before it that passed and wrote the same) where they apply),
 `unread`.
 
 **What the machine runs.** `targets` are each target's newest admitted commit
-(`admissions/<target>/`: `target`, `level`, `commit`, `at`), with the machine's followers
-that took it (`followed_by`: switched to the channel commit that names it), the
+(`admissions/<target>/`: `target`, `level`, `commit`, `at`), with the machine's
 deployments that have put it in place (`deployed_by`), those that want it and have not
 (`waiting`: `deployment`, `outcome` of its latest attempts, `attempts`, `since` the first,
 `why`, the summary of what its command holds for or the last line the first of those
@@ -818,29 +820,23 @@ attempts wrote, and `reason`, the reason alone in words for a person when one wa
 such: what it holds for, else its latest attempt's `reason` (`attempts.json`)), and
 those that have an earlier commit this repository admitted (`behind`), and the consumers
 here whose newest take of it was refused for it (`refused_by`, each the consumer's
-checkout, from `taken_by/`), which makes the target `attention`. Taking is not
-running: when a deployment here wants a target from this repository, the deployments say
-whether the machine runs it, and a follower is not `behind`; when none does, the followers
-say, since a follower's switch is the install. The deployments are read from
-`provable-deploy` beside the followers' folder (`provable deploy status`'s files: a
-deployment's `deployment.json` names the repository, target and commit it wants; it is in
-place when its wanted path is `deployed.json`'s, nothing is `pending` and nothing is
-`held.json`). A deployment wanted more than a day before the newest one was (`want`
-writes every declared one at each switch) is no longer declared, and is left out. The
-followers are read from their folder (`$XDG_STATE_HOME/provable-follow`, else
-`~/.local/state/provable-follow`): each file there named without a `.` that holds a
-commit is a follower and the channel commit it last took, and the file's time is when it
-last looked. `machine.following` lists them (`name`, `channel_commit`, `at`, and, once
-resolved, `commit` and `repository`): a channel commit is resolved in the repository here
-that holds it, to the commit its `channel.json` says was admitted, with one
-`git cat-file` in its batch mode for each repository. A follower whose file is more than a day older
-than the newest one's no longer looks (one removed from the configuration leaves its
-file): it is `stale`, and not judged. A target is `attention` when something is `behind`
+checkout, from `taken_by/`), which makes the target `attention`. The deployments are read
+from `~/.local/state/provable-deploy` (`provable deploy status`'s files: a deployment's
+`deployment.json` names the target and commit it wants; it is in place when its wanted
+path is `deployed.json`'s, nothing is `pending` and nothing is `held.json`). A deployment
+of a configuration's own content names its repository. One that asks a channel names
+none, and is a target's when the commit it wants is one this repository admitted for that
+target (`admissions/<target>/<commit>/`), so no list of which deployment asks which
+repository is kept. A deployment wanted more than a day before the newest one was is no
+longer declared, and is left out. `machine.deploying` lists every deployment read (`name`,
+`target`, `commit`, `in_place`, `wanted`, when it was last told what it wants, `waiting`
+as above, and `repository` for one of a configuration's own content): it is what another
+machine's `show change --machine` reads. A target is `attention` when something is `behind`
 it and it was admitted more than 10 minutes before, when a deployment waiting for it is
 held or failed, or has not tried it 10 minutes after it was admitted (`why` names them). A
 deployment whose command said not now (`not_yet`) is waiting as it should: said, and not
 judged. The published
-document reads the followers only for the machine's own cache folder (the default one). A check
+document reads the deployments only for the machine's own cache folder (the default one). A check
 none of the 200 runs ran (one since removed) is not shown. Exit status: 0 `ok`, 75
 `attention`, 1 `failing`.
 
@@ -1169,7 +1165,7 @@ answer to another machine.
 ### `provable deploy want|run|verify|status|wait|approve|bless|confirm|revoke NAME …`
 
 A machine's deployments: the first, machine-local slice of
-the design's Deploy. The modules (`homeManagerModules.follow`, `nixosModules.follow`) declare them and run `want` and `run`
+the design's Deploy. The modules (`homeManagerModules.machine`, `nixosModules.machine`) declare them and run `want` and `run`
 (see Deployments, below); `status`, `wait` and `run` are also for an operator or a script, so
 whatever depends on a deployment can confirm it first. A deployment's state is under
 `~/.local/state/provable-deploy/<NAME>/` (from `HOME`), where `want` is its one writer of what
@@ -1339,7 +1335,7 @@ markers and look for them by hand.
 
 Being told to look. `send` connects to each address, prints what
 became of each hint, and exits 0 when all were delivered, 1 otherwise. `drain` is for a
-machine whose service manager owns the socket and starts the machine's look on a connection
+machine whose service manager owns the socket and starts the machine's look (`provable-look`) on a connection
 (the modules' `provable.hint.listen`): it takes every hint waiting on the listening socket
 it was started with as its standard input, closes each, says how many when there were
 any, and exits 0; a standard input that is no listening socket has none. A hint is the
@@ -1458,7 +1454,7 @@ caller's.
 | Variable | Meaning |
 |---|---|
 | `PROVABLE_TEST_NIXPKGS` | Set by provable's development shell to its nixpkgs source; its tests build a fixture flake's shell from it. Nothing else reads it. |
-| `PROVABLE_TEST_HOME_MANAGER` | Set by provable's development shell to the home-manager source its flake locks; its tests evaluate `homeManagerModules.follow` in it. Nothing else reads it. |
+| `PROVABLE_TEST_HOME_MANAGER` | Set by provable's development shell to the home-manager source its flake locks; its tests evaluate `homeManagerModules.machine` in it. Nothing else reads it. |
 | `PROVABLE_TEST_RECHECK_LOCK` | Set by one of provable's tests for a copy of the test program it starts, which then holds that lock file as a recheck does. Nothing else sets or reads it. |
 | `PROVABLE_BWRAP` | Read when provable is compiled, not when it runs: the place of bubblewrap (`bwrap`), with which a provable for Linux confines a check in namespaces. provable's package and its development shell set it on Linux. Built without it, a provable for Linux confines nothing and says so (`output.confined`: `none`). |
 
@@ -1612,7 +1608,7 @@ not starting with `.`:
 | `<state>/recheck.log` | `prove --then-recheck`, `admit --then-recheck` | What the recheck started behind the last such run said; written anew each time. |
 | `<cache>/locks/exclusive-<name>` | `prove`, `run` | The machine-wide lock a check names in `exclusive`, held while its command runs. It names who held it last (the run, the check and the checkout). |
 | `<cache>/machine/` | `prove` | The machine's lock (`exclusive = true`): `machine`, held shared by every step whose command runs and alone by an exclusive check; `gate`, passed through by every step (shared, so steps starting together do not hold each other back or say they waited) and held alone by an exclusive check while it waits and runs, so that it is not kept waiting by steps that keep starting; and `held/`, one small note per holder (its run, check and checkout), removed when it lets go, which an exclusive check reads to say what it waited for; and `waiting/`, a note of the same kind from an exclusive check while it holds the gate and waits for the machine, removed when it holds the machine or gives up, so that a step held at the gate names the exclusive check first and then what that waits for. `provable status` reads both. |
-| `<cache>/status.json` | `prove`, `admit`, `take`, `due`, `recheck` | The machine's status (`provable.status.v2`, as `provable status --json` says it) of every repository named under `status/repositories/`, replaced whole whenever it is published (`provable status`, Published). One file, of a size that grows with the repositories named and their checks. |
+| `<cache>/status.json` | `prove`, `admit`, `take`, `due`, `recheck` | The machine's status (`provable.status.v3`, as `provable status --json` says it) of every repository named under `status/repositories/`, replaced whole whenever it is published (`provable status`, Published). One file, of a size that grows with the repositories named and their checks. |
 | `<cache>/status/repositories/<id>` | the same | One file for each repository a run of checks has happened in, holding its folder (the one whose `.provable` is the run's state folder; a run given another `--state` names none), named by the first 8 bytes of the folder's SHA-256 in hex. Removed when the folder's `.provable` is gone, at the next publish. |
 | `<cache>/scratch/<check>-<flake hash>` | `prove`, `run` | Names the scratch folder a failed step of that check kept (`<check>+run-<flake hash>`: the one `provable run` kept). The check's next step, or `run`'s next run of it, removes the folder and the file; any check's step removes both once the file is 7 days old. The step says so in `output.scratch` (`removed`, `kept`, `expired`). |
 | `<cache>/roots/*/used` | `prove`, `shell-env`, `run` | The root's last use. `prove` removes a root folder whose `used` is older than its time to live, 7 days for a check's outputs and 30 days for the rest, naming it in that step's `output.roots.expired` (`root`, `last_used`, `unused_days`, and for outputs `released`: their `path` and whether they were `deleted`). Outputs are deleted from the store; Nix may collect the rest of what was held. |
@@ -1680,8 +1676,8 @@ A use on a record names the domain and the chain, root first: `home: home-root >
 
 provable's flake provides `templates.cargo` (also `templates.default`), a new Cargo project
 checked and gated from its first commit (`nix flake init -t <provable>#cargo`), `lib`,
-helpers for declaring checks in any flake (`nix/lib.nix`), `homeManagerModules.follow`, for what a machine does of provable's on macOS, and
-`nixosModules.follow`, the same for a NixOS system (both below).
+helpers for declaring checks in any flake (`nix/lib.nix`), `homeManagerModules.machine`, for what a machine does of provable's on macOS, and
+`nixosModules.machine`, the same for a NixOS system (both below).
 A project takes provable as a flake input and uses `provable.lib`.
 
 | Helper | Gives |
@@ -1694,9 +1690,9 @@ A project takes provable as a flake input and uses `provable.lib`.
 | `lib.routes { authorities; machine; helper; keys; extra ? { }; }` | A machine's routes file, as an attribute set to write with `builtins.toJSON` (`provable.routes.v1`): a `hardware` route for each of the flake's declared `authorities` that `machine` holds, its handle at `<keys>/<name>.handle`, where `provable authority sync` makes it; none for a key another machine holds. `helper` is the machine's hardware key program, and `extra` its other routes (a sealed secret, one a vault keeps), which replace a generated one of the same name. |
 | `lib.cargoPin { pkgs; src; input; }` | A check that every crate `Cargo.lock` takes from the repository of the flake input `input` is at the commit `flake.lock` has for that input: a source taken both as a flake input and as a Cargo git dependency has two pins, and this fails, naming both commits, when they differ or when no such crate is locked. `src` holds both lock files. |
 
-### `homeManagerModules.follow`
+### `homeManagerModules.machine`
 
-A home-manager module (`nix/follow.nix`) for what a machine does of provable's, as its
+A home-manager module (`nix/home_manager.nix`) for what a machine does of provable's, as its
 user, on macOS: it deploys what channels name and what its own configuration holds
 (Deployments, below), builds what a gate elsewhere asks it for, takes the newest admitted
 commit of each input a repository here takes, and runs what is due. It moves no lock file
@@ -1707,18 +1703,23 @@ of the configuration it is part of, and builds no configuration.
 | `provable.package` | provable's flake's `provable` | The provable command the switch and the agents run. |
 | `provable.flake.path` | | The checkout of the flake holding the home configuration: the repository its own deployments (`provable.deployments`) are recorded as being of. Needed only with one. |
 | `provable.routes` | `null` | The machine's routes file (The routes file): a background service has no login shell to name it in `PROVABLE_AUTHORITIES`, so the programs the module installs are told here. |
-| `provable.hint.listen` | `null` | Where this machine listens to be told to look (`HOST:PORT`): the machine's service manager owns the socket (launchd's `Sockets` on the looking agent itself, with `inetdCompatibility`; a systemd user socket unit `provable-follow.socket`, bound with `FreeBind`, which each run of the unit starts as it ends, since systemd starts no socket while its unit runs; one whose address changed listens at the new one once it is started again, at the next login) and starts the machine's look on a connection, at once. No process of provable's waits: the program takes the hints that are waiting as it starts (`provable machine hint drain`), and one that comes while it runs starts it once more. launchd binds when the agent is loaded, so an address that is not there at login gets no hints until the agent is loaded again: give a Mac one that always is (`127.0.0.1`, with whatever the machine uses to make that port reachable). `null`: the interval alone. |
+| `provable.hint.listen` | `null` | Where this machine listens to be told to look (`HOST:PORT`): the machine's service manager owns the socket (launchd's `Sockets` on the looking agent itself, with `inetdCompatibility`; a systemd user socket unit `provable-look.socket`, bound with `FreeBind`, which each run of the unit starts as it ends, since systemd starts no socket while its unit runs; one whose address changed listens at the new one once it is started again, at the next login) and starts the machine's look (`provable-look`) on a connection, at once. No process of provable's waits: the program takes the hints that are waiting as it starts (`provable machine hint drain`), and one that comes while it runs starts it once more. launchd binds when the agent is loaded, so an address that is not there at login gets no hints until the agent is loaded again: give a Mac one that always is (`127.0.0.1`, with whatever the machine uses to make that port reachable). `null`: the interval alone. |
 | `provable.namedAgents` | `false` | Whether provable installs its background agents itself where this home-manager would start them through `/bin/sh`, so that macOS shows each under its own name and not as "sh" (below). With a home-manager that names agents itself it changes nothing. |
 
-The machine looks with one program, `provable-follow` (`nix/follow_all.nix`), and one
-launchd agent of that name, which runs when it loads, every `interval` seconds (the
-smallest anything the machine does names), and at once when the machine is told to look.
-Each look, in order: asks the channel of each deployment that has one
-(`provable-deploy-<name> want`), builds what is asked of the machine
-(`provable-build-<name>`), takes (`provable-take-<name>`), and runs what is due
-(`provable-due-<name>`). A part that fails says so in its own records and does not hold
-the others back, and a look that finds nothing new does nothing. It logs to
-`~/Library/Logs/provable-follow.log`. For a NixOS machine, see `nixosModules.follow`, below.
+The machine has two programs (`nix/look.nix`), each with a launchd agent of its name that
+runs when it loads and every `interval` seconds (the smallest its own parts name), one run
+at a time:
+
+| Program | Each run, in order | Also runs | Log |
+|---|---|---|---|
+| `provable-look` | asks the channel of each deployment that has one (`provable-deploy-<name> want`), then builds what is asked of the machine (`provable-build-<name>`) | at once when the machine is told to look | `~/Library/Logs/provable-look.log` |
+| `provable-upkeep` | takes (`provable-take-<name>`), then runs what is due (`provable-due-<name>`) | | `~/Library/Logs/provable-upkeep.log` |
+
+They are two so that what someone waits for (a build a gate elsewhere asked for, a channel
+that moved) does not wait behind a take, which runs a repository's checks. A machine that
+declares nothing for one of them has no program or agent for it. A part that fails says so
+in its own records and does not hold the others back, and a run that finds nothing new
+does nothing. For a NixOS machine, see `nixosModules.machine`, below.
 
 macOS names a background item by the file its agent starts. Where home-manager has the
 agent option `waitForNixStore`, the module turns it off, so the agent starts through
@@ -1728,7 +1729,7 @@ older home-manager an agent starts through `/bin/sh` and is shown as "sh", which
 person nothing. `provable.namedAgents = true` has provable install its agents itself there
 (`nix/named_agents.nix`): each is `provable.<name>` in `~/Library/LaunchAgents` and starts
 `~/Library/Application Support/provable/agents/<name>`, a small file named after the agent
-that waits for the Nix store and runs the agent's program, so macOS shows `provable-follow`
+that waits for the Nix store and runs the agent's program, so macOS shows `provable-look`, `provable-upkeep`
 and `provable-deploy-<name>`. An activation step
 (`provableAgents`) unloads and removes those no longer declared, then installs the rest
 and brings to what is declared only those that changed, through `provable machine service` (`…/provable/installed` lists what it installed); no
@@ -1925,7 +1926,7 @@ records in `/var/lib/provable-root`, mode 0700), and gives its socket,
 | `provable.root.grantLimit` | `86400` | The longest a grant lasts here, in seconds: 1 to a day. |
 | `provable.root.users` | `[ ]` | Who may ask: members of the group that may reach the socket. Asking authorizes nothing. |
 
-### `nixosModules.follow`
+### `nixosModules.machine`
 
 A NixOS module (`nix/nixos.nix`): what the home-manager module does, for a NixOS machine
 and its own configuration. It takes `provable.deploy.<name>`, `provable.deployments.<name>`,
@@ -1943,13 +1944,16 @@ that a switch does not change the unit it runs under:
 
 | Unit | Starts | When |
 |---|---|---|
-| `provable-follow.service` | `provable-follow`, the machine's look (as above) | a few seconds after the user's manager starts and every `interval` seconds (`.timer`); on a hint (`.socket`) |
+| `provable-look.service` | `provable-look`, the machine's look (as above) | a few seconds after the user's manager starts and every `interval` seconds (`.timer`); on a hint (`.socket`) |
+| `provable-upkeep.service` | `provable-upkeep`, the machine's upkeep (as above) | a few seconds after the user's manager starts and every `interval` seconds (`.timer`) |
 | `provable-deploy-<name>.service` | `provable-deploy-<name> run --agent` | a few seconds after the user's manager starts (`.timer`); while `~/.local/state/provable-deploy/<name>/pending` exists (`.path`); every `verifyInterval` seconds with a `verify` command (the timer) |
 | `provable-deploy-want.service` | `provable-deploy-want`: `provable deploy want` for each of `provable.deployments` | at login; a deployment's command that switches the machine runs it after the switch |
 
 A machine deploys its own system with a deployment that asks its configuration's channel
 (`provable.deploy.<name>`), whose command hands the path it is given to `provable-switch`.
-The look's output is in the user's journal (`journalctl --user --unit provable-follow`).
+The output of each is in the user's journal (`journalctl --user --unit provable-look`, or
+`provable-upkeep`).
+
 
 `provable-switch SYSTEM` (`nix/switch.nix`) is the one command the module lets the user run
 as root, without a password (a `sudo` rule naming that program alone). It takes the store
