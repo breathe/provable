@@ -1238,7 +1238,7 @@ ancestry, not the environment or the process group, which were each tried alone.
   check's folder and environment, writing to the step's log, with its exit status left
   for provable. provable waits for it, and removes the job when its time is up or the run
   is interrupted, which ends what it runs. A deployment's verify declared detached
-  (`verifyDetached`) is started the same way, with the path, as a verify always is.
+  (`verifyDetached`) is started the same way, with the path, as a verify always is. What it runs must be the system's own too: a verify that was a shell from the Nix store, started by launchd, still saw no sockets.
 - **Said as what it is.** Its record says the service manager held it
   (`output.supervision.containment`). Its processes are not provable's descendants, so the
   run's observer does not see them, and the step is not observed.

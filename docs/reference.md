@@ -1225,7 +1225,7 @@ nothing. provable records its answer and undoes nothing when it fails. With
 processes, as a `detached` check's command is: on macOS a job of the user's launchd
 (`provable.deploy.<name>.<run>`), run by the system's `/bin/sh` in the caller's folder with
 the caller's environment and the variables above, writing to the step's log; its time up,
-the job is removed. Its standard error is not counted apart. On another system the verify
+the job is removed. Its standard error is not counted apart. The command itself must be the system's (a `/bin/sh` script), since a program from the Nix store between launchd and what observes the machine hides it as provable does. On another system the verify
 fails, saying why.
 
 A deploy command that will not act on its own (it would change something a person should

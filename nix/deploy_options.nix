@@ -24,7 +24,7 @@
   verifyDetached = lib.mkOption {
     type = lib.types.bool;
     default = false;
-    description = "`true` for a `verify` that observes the machine: it is started by the machine's service manager, apart from provable's own processes, as a `detached` check is (on macOS a job of the user's launchd, `provable.deploy.<name>.<run>`). A process below provable is shown less of the machine there: `netstat` lists no other process's sockets. Its output goes to the step's log, and its standard error is not counted apart. macOS only: on NixOS the configuration is refused.";
+    description = "`true` for a `verify` that observes the machine: it is started by the machine's service manager, apart from provable's own processes, as a `detached` check is (on macOS a job of the user's launchd, `provable.deploy.<name>.<run>`). A process below provable is shown less of the machine there: `netstat` lists no other process's sockets. That holds of any ancestor not the system's own, so the command itself must be the system's (a `/bin/sh` script calling the system's tools), not a program from the Nix store. Its output goes to the step's log, and its standard error is not counted apart. macOS only: on NixOS the configuration is refused.";
   };
   verifyInterval = lib.mkOption {
     type = lib.types.ints.positive;
