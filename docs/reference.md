@@ -1403,6 +1403,16 @@ reachable only by machines trusted to make this one look (a private network's ad
 What is then done is what the interval does: a ref is read, and only what a named key
 signed is acted on.
 
+### `provable machine request --repository DIR --target TARGET --at COMMIT [--signed-by KEY ...]`
+
+Whether the request `COMMIT`, on `refs/provable/wanted/TARGET` in the Git repository `DIR`,
+was asked by a key named for it, as a machine that proves for a gate elsewhere checks it
+before building (`nix/prove.nix`): its commit signed by one of the SSH keys among
+`--signed-by`; where a co-signing key (`mldsa65 …`) is among them, `wanted.sig` that key's
+co-signature over its record; and its record naming `TARGET` and the request's parent. It
+prints that parent, the commit to build, and exits 0; otherwise it says why and exits 1.
+With no SSH key among `--signed-by`, nothing is accepted.
+
 ### `provable machine turn NAME [--asked] [--holds NAME ...] [--capacity COUNT] [--interval SECONDS] [--turns DIR] -- COMMAND ...`
 
 Runs `COMMAND` when it is the job `NAME`'s turn among the machine's jobs, and says why not
@@ -1685,7 +1695,7 @@ not starting with `.`:
 | `/etc/provable/root.json` | `nixosModules.root` | What the machine declares of root (`provable root serve --config`): `machine`, `approvedBy`, `scopes`, `grantLimit`. |
 | `/var/lib/provable-root/` (`provable root serve --state`) | `root serve` | The root service's records, create-only, readable by root alone: `requests/<id>.json` (`provable.root_request.v1`: `id`, the nonce; `machine`; `command`, its words; `asked_by`; `issued` and `expires`, seconds since 1970), `approvals/<id>.json` (`provable.root_approval.v1`: the `request`, `issued`, and the key's `algorithm`, `public` and `signature` over the request's fields and `issued`), `grants/<issued>-<digest>.json` (`provable.root_grant.v1`: `machine`, `scope`, `holder`, `issued`, `expires`, and the key's), `revocations/<issued>.json` (`provable.root_revocation.v1`), `runs/<id>.json` (`provable.root_run.v1`: the `request`, what `authorized_by` it, `approval` or `grant <record>`, `started`, `ended`, `exit_code` or `error`, its `log` and the end of it, `tail`), and `logs/<id>.log`, the command's output. One request runs once: its run record is what says it ran. Small records, one set for each request; nothing removes them. |
 | `refs/provable/channel/<target>` in the flake's repository | `admit` | The target's channel: one commit for each move, holding `channel.json` (`provable.channel.v4`: the target, the commit, each system's offers, and with `channelSource` a `source`: `url`, `ref`, `nar_hash`, `code`, `outputs` and `packages`, each system's packages by name with their derivations. A build's offer names a `binary_cache` only when the flake declares one for those who follow. A record of `provable.channel.v5` also names, for each build's offer, the `nar_hash` of what its path holds, as the gate read it (from its own store for its own system, from the binary cache for another's); it is read, and a v4 record is written, until every machine that reads a channel reads v5. Channels last published as `provable.channel.v4`, or as `provable.channel.v3` or `v2`, where every build's offer named the cache its gate read it at, with and without a source, or as `v1`, where every offer was a check's outputs, are still read and moved on from), the generated `flake.nix`, and with `channelCosigner` `channel.sig` (`provable.cosignature.v1`: `algorithm`, `public`, `moves` and `signature`). Written with Git's own commands; the working tree and the branches are not touched. |
-| `refs/provable/wanted/<target>` in the flake's repository | `gate --wait` | The commit whose builds a gate is waiting on: a signed commit holding `wanted.json`, after the commit to build. The newest request replaces the one before (the ref is pushed forced, and is no history). A gate that asks again for the commit its own request already names, signed by a pinned key, makes no other: nothing is signed or pushed. |
+| `refs/provable/wanted/<target>` in the flake's repository | `gate --wait` | The commit whose builds a gate is waiting on: a signed commit holding `wanted.json` (`provable.wanted.v1`: `target`, `commit`), after the commit to build, and, when the target names a `channelCosigner`, `wanted.sig` (`provable.cosignature.v1`, `moves` 0): the co-signature of that key over `provable-request-v1`, the target and the SHA-256 of `wanted.json`, which is no channel's message. A machine that proves for the gate builds it only when `provable machine request` accepts it. The newest request replaces the one before (the ref is pushed forced, and is no history). A gate that asks again for the commit its own request already names, asked as a builder requires, makes no other: nothing is signed or pushed. |
 | `refs/provable/source/<target>` in the flake's repository | `admit` | With `channelSource`: the admitted commit the channel names, which the channel's flake fetches the source by. It moves with the channel, and is pushed to the channel's remote before the channel is. No branch. |
 | `refs/provable/taken/<input>` in a repository that takes an input | `take` | What the repository says of its takes of the input: one commit for each take, after the one before, holding `took.json` (`provable.took.v1`): the `input`, the `commit` taken and the `channel_commit` that names it, the commit the lock named before (`from`), the `branch`, the commit it was at (`branch_at`) and the one `made` on it, `at`, how it `ended` (the name a take's record has for it), the checks that `failed`, and those that `differed` (each with its state before and after). It holds no words of a log, of an error or of the input's commits: names and commits only. Signed as the repository's channel is when its target has a key to sign with; pushed to the target's `channelRemote`, and written only when the target names one. |
 | `<state>/takers/<digest>.json` | `show change --taker` | The key a repository's word about its takes is taken by (`provable.taker.v1`): its `address`, the SSH public `key` that signed its newest signed word when it was first read here with no key given, and `at`. Written once; while it is there only that key's word is read. Removing it has the next reading remember the key it finds then. `<digest>` is of the address. |
@@ -1943,7 +1953,7 @@ gate requires and cannot make.
 |---|---|---|
 | `provable.prove.<name>.url` | | The Git repository the requests are published in, as Git reaches it from this machine: where the target's channel is pushed. |
 | `provable.prove.<name>.target` | `main` | The target whose requests are built: `refs/provable/wanted/<target>`. |
-| `provable.prove.<name>.signedBy` | | SSH public keys, one of which must have signed a request: the target's channel keys. A request no named key signed is refused; a list with no SSH key is an evaluation error. |
+| `provable.prove.<name>.signedBy` | | The keys a request must be signed by: the target's channel keys. A request no named SSH key signed is refused, and, when a co-signing key (`mldsa65 …`) is named, one it did not co-sign; a list with no SSH key is an evaluation error. |
 | `provable.prove.<name>.binaryCache` | `null` | This machine's binary cache for these builds (`PROVABLE_BINARY_CACHE`), over the one the repository's flake declares. |
 | `provable.prove.<name>.interval` | `30` | Seconds between looks; the machine looks at the smallest interval anything it does names. |
 
@@ -1951,7 +1961,7 @@ It adds the program `provable-prove-<name>` (`nix/prove.nix`), which is run each
 the machine looks. The program asks the repository
 what `refs/provable/wanted/<target>` names and stops when that is a request it has
 answered. Otherwise it fetches the request into `~/.local/state/provable-prove/<name>.git`,
-refuses one not signed by a named key or whose record does not name its parent, checks
+refuses one `provable machine request` does not accept (not signed by a named key, not co-signed by a named co-signing key, or whose record does not name its parent), checks
 that parent out into `~/.local/state/provable-prove/<name>.checkout` (made for the build
 and removed after it), says that it took the request (`provable admit --only-judge --rev <commit> --taking
 <target>`, which the gate that asked reads while it waits), and runs `provable.package` there as `provable prove --builds --flake

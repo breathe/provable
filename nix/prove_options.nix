@@ -18,7 +18,7 @@ lib.mkOption {
         };
         signedBy = lib.mkOption {
           type = lib.types.listOf lib.types.str;
-          description = "SSH public keys, one of which must have signed a request for it to be built: the target's channel keys. A request no named key signed is refused, whoever can write the ref.";
+          description = "The keys a request must be signed by for it to be built: the target's channel keys. A request no named SSH key signed is refused, whoever can write the ref, and, when a co-signing key (`mldsa65 …`) is named, one it did not co-sign (`wanted.sig`), as a deployment of the channel requires both.";
         };
         binaryCache = lib.mkOption {
           type = lib.types.nullOr lib.types.str;

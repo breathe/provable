@@ -32,6 +32,7 @@
 //! provable machine hint send HOST:PORT ...
 //! provable machine hint drain
 //! provable gate [--flake DIR] [--remote REMOTE] [--branch BRANCH] [--target TARGET] [--wait SECONDS] [--input INPUT [--channel TARGET] [--signed-by KEY ...]] ...
+//! provable machine request --repository DIR --target TARGET --at COMMIT [--signed-by KEY ...]
 //! provable machine turn NAME [--asked] [--holds NAME ...] [--capacity COUNT] [--interval SECONDS] [--turns DIR] -- COMMAND ...
 //! provable mark new|plant|list|scan [--marks DIR] [--planted WORDS] [FILE ...]
 //! provable machine service restart launchd LABEL --plist FILE [--installed FILE] [--domain DOMAIN] [--running] [--settle SECONDS] [--if-running] [--program PATH] [--within SECONDS] [-- COMMAND ...]
@@ -130,7 +131,7 @@ const SHOWN: &[&str] = &["taken", "costs", "keys", "signal", "evidence"];
 const JOB: &str = "machine";
 
 /// The commands under [`JOB`], read only after it.
-const JOBS: &[&str] = &["gc", "hint", "service", "turn"];
+const JOBS: &[&str] = &["gc", "hint", "request", "service", "turn"];
 
 /// What was typed, with [`JOB`] taken from its front when one of its commands follows it.
 /// One typed by its bare name, or after the word `job` that came before, is refused with
@@ -271,6 +272,7 @@ every command and its options; most are run by the jobs a machine keeps, and sel
        provable authority endorse NAME --by AUTHORITY [--flake DIR] [--routes FILE]
        provable machine hint send HOST:PORT ...
        provable machine hint drain
+       provable machine request --repository DIR --target TARGET --at COMMIT [--signed-by KEY ...]
        provable machine turn NAME [--asked] [--holds NAME ...] [--capacity COUNT] [--interval SECONDS] [--turns DIR] -- COMMAND ...
        provable mark new [--marks DIR] [--planted WORDS]
        provable mark plant [--marks DIR] [--planted WORDS] FILE
@@ -336,6 +338,14 @@ enum Request {
     Landed(provable_cli::landed::Options, AdmitOptions),
     /// Root on a machine, approved by its owner's presence.
     Root(RootAsked),
+    /// Whether a request to prove was asked by a key named for it, and the commit it asks
+    /// for (`provable machine request`).
+    Requested {
+        repository: PathBuf,
+        target: String,
+        at: String,
+        signed_by: Vec<String>,
+    },
     /// Collect the store now, unless a run of provable's holds it; and a binary cache, when
     /// one is given and its collection is due.
     Gc {
@@ -1457,6 +1467,29 @@ fn parse_as(mut args: impl Iterator<Item = String>, shown: bool) -> Result<Reque
                 Some("drain") if args.next().is_none() => Ok(Request::HintDrain),
                 _ => Err(wrong()),
             };
+        }
+        Some(c) if c == "request" => {
+            let wrong = |what: &str| format!("provable machine request: {what}\n{USAGE}");
+            let (mut repository, mut target, mut at, mut signed_by) = (None, None, None, vec![]);
+            let mut args = args;
+            while let Some(arg) = args.next() {
+                let mut value = || args.next().ok_or_else(|| wrong(&format!("{arg} needs a value")));
+                match arg.as_str() {
+                    "--repository" => repository = Some(PathBuf::from(value()?)),
+                    "--target" => target = Some(value()?),
+                    "--at" => at = Some(value()?),
+                    "--signed-by" => signed_by.push(value()?),
+                    "-h" | "--help" => return Err(USAGE.into()),
+                    other => return Err(wrong(&format!("unexpected {other:?}"))),
+                }
+            }
+            let needs = |flag: &str| wrong(&format!("it needs {flag}"));
+            return Ok(Request::Requested {
+                repository: repository.ok_or_else(|| needs("--repository"))?,
+                target: target.ok_or_else(|| needs("--target"))?,
+                at: at.ok_or_else(|| needs("--at"))?,
+                signed_by,
+            });
         }
         Some(c) if c == "turn" => {
             let wrong = |what: &str| format!("provable machine turn: {what}\n{USAGE}");
@@ -3484,6 +3517,21 @@ fn main() -> ExitCode {
             }
             ExitCode::from(worst)
         }
+        Request::Requested {
+            repository,
+            target,
+            at,
+            signed_by,
+        } => match provable_cli::channel::requested(&repository, &target, &at, &signed_by) {
+            Ok(commit) => {
+                println!("{commit}");
+                ExitCode::SUCCESS
+            }
+            Err(why) => {
+                eprintln!("provable machine request: {why}");
+                ExitCode::from(1)
+            }
+        },
         Request::Turn(asked, command) => match provable_cli::turn::turn(&asked) {
             Err(why) => {
                 eprintln!("provable machine turn: {why}");

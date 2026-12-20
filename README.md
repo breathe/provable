@@ -23,7 +23,7 @@ Built today, on macOS and Linux:
   `show evidence` reads the chain behind an admitted commit.
 - **Builds** (`provable prove --builds`): built, pushed to a binary cache, read back and locked.
 - **One word for a machine's upkeep** (`provable machine`): the commands a machine's jobs run
-  and a person seldom types (`gc`, `hint`,
+  and a person seldom types (`gc`, `hint`, `request`,
   `service`, `turn`) are `provable machine gc` and so on; `provable --help` says the rest.
 - **Channels and deployment** (`provable deploy`, `take`, `gate`, `hint`, `service`): an admitted
   commit is published for repositories to take and machines to deploy, a deployment is

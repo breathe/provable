@@ -696,24 +696,27 @@ fn cosigned_by(flake: &Path, target: &str, at: &str, keys: &[String]) -> Result<
     {
         return Ok(false);
     }
-    // Byte for byte: the signature is over what the files hash to.
-    let held_at = |file: &str| -> Result<Vec<u8>, String> {
-        let output = Command::new("git")
-            .arg("-C")
-            .arg(flake)
-            .args(["show", &format!("{at}:{file}")])
-            .output()
-            .map_err(|e| format!("git show {at}:{file}: {e}"))?;
-        match output.status.success() {
-            true => Ok(output.stdout),
-            false => Err(format!(
-                "git show {at}:{file}: {}",
-                String::from_utf8_lossy(&output.stderr).trim()
-            )),
-        }
-    };
+    let held_at = |file: &str| bytes_at(flake, at, file);
     let message = cosigned(target, held.moves, &held_at("channel.json")?, &held_at("flake.nix")?);
     crate::shared::verifies(&held.public, &message, &held.signature)
+}
+
+/// The file `file` of the commit `at`, byte for byte: a signature is over what the file
+/// hashes to, and [`git`] trims what it reads.
+fn bytes_at(repository: &Path, at: &str, file: &str) -> Result<Vec<u8>, String> {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(repository)
+        .args(["show", &format!("{at}:{file}")])
+        .output()
+        .map_err(|e| format!("git show {at}:{file}: {e}"))?;
+    match output.status.success() {
+        true => Ok(output.stdout),
+        false => Err(format!(
+            "git show {at}:{file}: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        )),
+    }
 }
 
 /// Why the channel's commit `at` is not signed as `keys` pin it, or `None` when it is: by
@@ -1083,6 +1086,89 @@ fn commit_signed(
 }
 
 /// The ref that names the commit a target's gate is waiting on builds for.
+/// The co-signer of what is written to `reference`: a hardware key of the kind the target
+/// pins, its handle and its public key line; none when the target pins no co-signing key,
+/// and a refusal when it pins one and none was given, or one it does not pin.
+#[allow(clippy::type_complexity)]
+fn cosigner_for(
+    to: &Publication,
+    reference: &str,
+) -> Result<Option<(provable_trust::hardware::Helper, PathBuf, String)>, String> {
+    match to.cosign {
+        Some((helper, handle)) => {
+            let helper = provable_trust::hardware::Helper {
+                program: helper.to_path_buf(),
+            };
+            let public = bare(&helper.public(handle)?);
+            if !cosigns(&public) {
+                return Err(format!(
+                    "the co-signer's key ({}) is not an {} key, so it does not co-sign {reference}",
+                    public.split_whitespace().next().unwrap_or_default(),
+                    provable_trust::algorithms::COSIGN
+                ));
+            }
+            if !to.keys.iter().any(|listed| bare(listed) == public) {
+                return Err(format!(
+                    "the co-signer's key ({public}) is not one of the target's channelKeys, so it does not co-sign {reference}"
+                ));
+            }
+            Ok(Some((helper, handle.to_path_buf(), public)))
+        }
+        None if to.keys.iter().any(|key| cosigns(key)) => Err(format!(
+            "{reference} is co-signed (a {} key in the target's channelKeys) and the target names no channelCosigner that this machine has",
+            provable_trust::algorithms::COSIGN
+        )),
+        None => Ok(None),
+    }
+}
+
+/// What a request's co-signature is over (`wanted.sig`): the request's record, for
+/// `target`. Not what a channel's is over, so neither stands for the other.
+pub fn request_cosigned(target: &str, record: &[u8]) -> Vec<u8> {
+    use sha2::Digest as _;
+    let hex: String = sha2::Sha256::digest(record)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    format!("provable-request-v1\n{target}\n{hex}\n").into_bytes()
+}
+
+/// The commit a request at `at`, on `target`'s wanted ref in `repository`, asks to have
+/// proven, when one of `keys` asked: the request's commit is signed by one of its SSH keys,
+/// and, where a co-signing key is named, its record is co-signed by that key
+/// (`wanted.sig`), as a channel's is; and the record names the request's parent, the
+/// commit. Why not, otherwise.
+pub fn requested(repository: &Path, target: &str, at: &str, keys: &[String]) -> Result<String, String> {
+    let pinned: Vec<String> = keys.iter().filter(|key| !cosigns(key)).cloned().collect();
+    if pinned.is_empty() || !signed_by(repository, at, &pinned)? {
+        return Err(format!("{at} is not signed by a key named for it"));
+    }
+    let record = bytes_at(repository, at, "wanted.json")?;
+    if keys.iter().any(|key| cosigns(key)) {
+        let held = git(repository, &["show", &format!("{at}:wanted.sig")], None)
+            .ok()
+            .and_then(|json| provable_records::decode::<Cosignature>(json.as_bytes()).ok());
+        let cosigned = held.is_some_and(|held| {
+            keys.iter()
+                .any(|key| cosigns(key) && bare(key) == format!("{} {}", held.algorithm, held.public))
+                && crate::shared::verifies(&held.public, &request_cosigned(target, &record), &held.signature)
+                    .unwrap_or(false)
+        });
+        if !cosigned {
+            return Err(format!("{at} is not co-signed by a co-signing key named for it"));
+        }
+    }
+    let wanted: Wanted = provable_records::decode(&record).map_err(|e| format!("{at}: its record: {e}"))?;
+    let parent = git(repository, &["rev-parse", &format!("{at}^")], None)?;
+    if wanted.target != target || wanted.commit != parent {
+        return Err(format!(
+            "{at} asks for {} of {}, not its parent {parent} of {target}",
+            wanted.commit, wanted.target
+        ));
+    }
+    Ok(parent)
+}
+
 pub fn wanted_reference(target: &str) -> String {
     format!("refs/provable/wanted/{target}")
 }
@@ -1118,29 +1204,41 @@ pub fn want(flake: &Path, target: &str, commit: &str, to: &Publication) -> Resul
             "{reference} is not asked unsigned: the target pins no channelKeys, so nothing would tell a builder who asked"
         ));
     }
+    // Co-signed as the channel is, where the target names a co-signing key: a request is a
+    // decision too, of what a machine builds.
+    let cosigner = cosigner_for(to, &reference)?;
     let wanted = Wanted {
         target: target.to_owned(),
         commit: commit.to_owned(),
     };
     // Asked already: the ref here moves only once a request was pushed, so one that names
-    // this commit, signed by a pinned key, is the request standing where the channel is
+    // this commit, asked as a builder requires, is the request standing where the channel is
     // published. A gate that asks again for the same commit (one that waited in vain and
     // looks again) signs nothing and pushes nothing.
-    let pinned: Vec<String> = to.keys.iter().filter(|key| !cosigns(key)).cloned().collect();
     if let Ok(at) = git(flake, &["rev-parse", "--verify", "--quiet", &reference], None)
         && let Ok(standing) = git(flake, &["show", &format!("{at}:wanted.json")], None)
         && provable_records::decode::<Wanted>(standing.as_bytes()).is_ok_and(|standing| standing == wanted)
-        && signed_by(flake, &at, &pinned)?
+        && requested(flake, target, &at, to.keys).is_ok()
     {
         return Ok(at);
     }
     let record = provable_records::encode(&wanted).map_err(|e| e.to_string())?;
-    let blob = git(flake, &["hash-object", "-w", "--stdin"], Some(&record))?;
-    let tree = git(
-        flake,
-        &["mktree"],
-        Some(format!("100644 blob {blob}\twanted.json\n").as_bytes()),
-    )?;
+    let blob = |bytes: &[u8]| git(flake, &["hash-object", "-w", "--stdin"], Some(bytes));
+    let mut listed = format!("100644 blob {}\twanted.json\n", blob(&record)?);
+    if let Some((helper, handle, public)) = &cosigner {
+        let signature = helper.sign_bytes(handle, &request_cosigned(target, &record))?;
+        let (algorithm, key) = public.split_once(' ').unwrap_or((public.as_str(), ""));
+        let held = Cosignature {
+            algorithm: algorithm.to_owned(),
+            public: key.to_owned(),
+            // A request is no move of the channel.
+            moves: 0,
+            signature: provable_trust::hardware::base64(&signature),
+        };
+        let json = provable_records::encode(&held).map_err(|e| e.to_string())?;
+        listed.push_str(&format!("100644 blob {}\twanted.sig\n", blob(&json)?));
+    }
+    let tree = git(flake, &["mktree"], Some(listed.as_bytes()))?;
     let message = format!("{target}: builds wanted for {commit}");
     let at = commit_signed(flake, &tree, &message, &[commit], &signing)?;
     // The newest request stands in place of the one before: this ref is no history.
@@ -1181,36 +1279,7 @@ pub fn publish(
     let remote = to.remote;
     let reference = reference(&channel.target);
     let signing = signer_for(to, &reference)?;
-    // The co-signer: a hardware key of the kind the target pins, or, when it pins one and
-    // none was given, no publication.
-    let cosigner = match to.cosign {
-        Some((helper, handle)) => {
-            let helper = provable_trust::hardware::Helper {
-                program: helper.to_path_buf(),
-            };
-            let public = bare(&helper.public(handle)?);
-            if !cosigns(&public) {
-                return Err(format!(
-                    "the co-signer's key ({}) is not an {} key, so it does not co-sign {reference}",
-                    public.split_whitespace().next().unwrap_or_default(),
-                    provable_trust::algorithms::COSIGN
-                ));
-            }
-            if !to.keys.iter().any(|listed| bare(listed) == public) {
-                return Err(format!(
-                    "the co-signer's key ({public}) is not one of the target's channelKeys, so it does not co-sign {reference}"
-                ));
-            }
-            Some((helper, handle.to_path_buf(), public))
-        }
-        None if to.keys.iter().any(|key| cosigns(key)) => {
-            return Err(format!(
-                "{reference} is co-signed (a {} key in the target's channelKeys) and the target names no channelCosigner that this machine has",
-                provable_trust::algorithms::COSIGN
-            ));
-        }
-        None => None,
-    };
+    let cosigner = cosigner_for(to, &reference)?;
     let cosigned_by = |at: &str| match &cosigner {
         Some((_, _, public)) => {
             cosignature(flake, at).is_some_and(|held| format!("{} {}", held.algorithm, held.public) == *public)

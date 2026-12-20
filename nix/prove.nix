@@ -92,20 +92,25 @@ pkgs.writeShellScriptBin "provable-prove-${name}" ''
     say "$ref moved while it was being read; next time"
     exit 0
   fi
-  # Only what a key this configuration names asked for is built, whoever can write the ref.
-  signers=${
-    pkgs.writeText "provable-prove-${name}-signers" (
-      lib.concatMapStrings (key: "provable ${key}\n") (
-        lib.filter (key: !lib.hasPrefix "mldsa65 " key) signedBy
-      )
+  # Only what a key this configuration names asked for is built, whoever can write the ref:
+  # its SSH signature and, where a co-signing key is named, its post-quantum co-signature,
+  # which provable checks, and the commit its record names.
+  if ! commit=$(${
+    lib.escapeShellArgs (
+      [
+        "${provable}/bin/provable"
+        "machine"
+        "request"
+        "--target"
+        target
+      ]
+      ++ lib.concatMap (key: [
+        "--signed-by"
+        key
+      ]) signedBy
     )
-  }
-  if ! git -C "$holding" -c gpg.format=ssh -c gpg.ssh.allowedSignersFile="$signers" verify-commit "$wanted" 2> /dev/null; then
-    refuse "$ref names $wanted, which is not signed by a key this configuration names (signedBy); not building"
-  fi
-  commit=$(git -C "$holding" rev-parse "$wanted^")
-  if [[ "$(git -C "$holding" show "$wanted:wanted.json" | jq -r .commit)" != "$commit" ]]; then
-    refuse "$ref names $wanted, whose record does not name its parent $commit; not building"
+  } --repository "$holding" --at "$wanted" 2> "$state/${name}.why"); then
+    refuse "$ref names $wanted, which provable does not build ($(cat "$state/${name}.why")); not building"
   fi
 
   # The commit, checked out by this program for this build and removed after it: one

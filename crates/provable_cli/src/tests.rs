@@ -8976,6 +8976,80 @@ fn ml_dsa_verifies(dir: &Path, public: &str, message: &[u8], signature: &str) ->
         .success()
 }
 
+/// A request to prove is asked as the channel is signed: its commit by an SSH key the
+/// target pins, and, where the target pins a co-signing key, its record by that key too
+/// (`wanted.sig`), over what is not a channel's. A machine that proves for the gate builds
+/// what such a request names and nothing else: not a request another key signed, nor one
+/// without the co-signature its keys name, nor one whose record names another commit or
+/// target.
+#[test]
+fn a_request_to_prove_is_co_signed_as_its_channel_is() {
+    use crate::channel::{Publication, requested, want};
+    let repo = tempfile::tempdir().unwrap();
+    let keys = tempfile::tempdir().unwrap();
+    let elsewhere = tempfile::tempdir().unwrap();
+    let remote = elsewhere.path().join("remote.git");
+    run_in(elsewhere.path(), "git", &["init", "-q", "--bare", "remote.git"]);
+    let ids = commits(repo.path(), &["one", "two"]);
+    let (key, public) = ssh_key(keys.path(), "channel");
+    let (other, other_public) = ssh_key(keys.path(), "other");
+    let helper = post_quantum_helper(keys.path());
+    let (handle, cosigner) = provable_trust::hardware::Helper {
+        program: helper.clone(),
+    }
+    .make_key_of("mldsa65")
+    .unwrap();
+    let kept = keys.path().join("cosigner.handle");
+    fs::write(&kept, handle).unwrap();
+    let both = [public.clone(), cosigner.clone()];
+    let classical = [public.clone()];
+    let remote = remote.to_str().unwrap();
+    let ask = |commit: &str, with: &Path, keys: &[String], cosign: bool| {
+        want(
+            repo.path(),
+            "main",
+            commit,
+            &Publication {
+                remote: Some(remote),
+                key: Some(with),
+                keys,
+                cosign: cosign.then_some((helper.as_path(), kept.as_path())),
+                ..Default::default()
+            },
+        )
+    };
+
+    // Asked with both keys: a machine that names both builds the commit asked for, and so
+    // does one that names only the SSH key.
+    let at = ask(&ids[0], &key, &both, true).unwrap();
+    assert_eq!(requested(repo.path(), "main", &at, &both), Ok(ids[0].clone()));
+    assert_eq!(requested(repo.path(), "main", &at, &classical), Ok(ids[0].clone()));
+    // Asked as the same request again: nothing is signed, nothing moves.
+    assert_eq!(ask(&ids[0], &key, &both, true).unwrap(), at);
+    // Of another target, the co-signature is not over it, and the record names another.
+    assert!(requested(repo.path(), "other", &at, &both).is_err());
+
+    // Asked with the SSH key alone: a machine that names the co-signing key builds nothing.
+    let unsigned = ask(&ids[1], &key, &classical, false).unwrap();
+    assert_eq!(
+        requested(repo.path(), "main", &unsigned, &classical),
+        Ok(ids[1].clone())
+    );
+    let refused = requested(repo.path(), "main", &unsigned, &both).unwrap_err();
+    assert!(
+        refused.contains("not co-signed by a co-signing key named for it"),
+        "{refused}"
+    );
+    // A target that pins a co-signing key is not asked without one.
+    let refused = ask(&ids[1], &key, &both, false).unwrap_err();
+    assert!(refused.contains("names no channelCosigner"), "{refused}");
+
+    // Signed by a key the target does not pin: refused, whatever it holds.
+    let forged = ask(&ids[1], &other, &[other_public], false).unwrap();
+    let refused = requested(repo.path(), "main", &forged, &both).unwrap_err();
+    assert!(refused.contains("not signed by a key named for it"), "{refused}");
+}
+
 /// A channel may be signed twice: its commit by an SSH key, as ever, and its record by a
 /// post-quantum key the machine's hardware holds (`channelCosigner`, an `mldsa65` key in
 /// `channelKeys`). The second signature is over the record, the generated flake and the
@@ -9474,7 +9548,7 @@ fn real_nix_a_builder_builds_what_a_signed_request_asks_for() {
     fs::write(
         stub.path().join("bin/provable"),
         format!(
-            "#!/bin/sh\nif [ \"$1 $2 $3 $4\" = \"machine turn prove-app --asked\" ]; then while [ \"$1\" != -- ]; do shift; done; shift; exec \"$@\"; fi\nword=\nif [ \"$1\" = job ]; then word=\"job \"; shift; fi\ncommand=$1\nif [ \"$2\" = --only-judge ]; then word=\"$word$1 \"; shift; fi\nif [ \"$2\" = --builds ]; then word=\"$word$1 \"; command=$2; shift; fi\necho \"$word$1 $2 $(git -C \"$3\" rev-parse HEAD) $4 routes=$PROVABLE_AUTHORITIES cache=$PROVABLE_BINARY_CACHE\" >> {calls}\nshift 5\necho \"  $*\" >> {calls}\nexit \"$(cat {status}.$command 2>/dev/null || cat {status} 2>/dev/null || echo 0)\"\n",
+            "#!/bin/sh\nif [ \"$1 $2\" = \"machine request\" ]; then while [ $# -gt 0 ]; do case $1 in --repository) repo=$2;; --at) at=$2;; esac; shift; done; if [ -f {status}.request ]; then cat {status}.request >&2; exit 1; fi; git -C \"$repo\" rev-parse \"$at^\"; exit 0; fi\nif [ \"$1 $2 $3 $4\" = \"machine turn prove-app --asked\" ]; then while [ \"$1\" != -- ]; do shift; done; shift; exec \"$@\"; fi\nword=\nif [ \"$1\" = job ]; then word=\"job \"; shift; fi\ncommand=$1\nif [ \"$2\" = --only-judge ]; then word=\"$word$1 \"; shift; fi\nif [ \"$2\" = --builds ]; then word=\"$word$1 \"; command=$2; shift; fi\necho \"$word$1 $2 $(git -C \"$3\" rev-parse HEAD) $4 routes=$PROVABLE_AUTHORITIES cache=$PROVABLE_BINARY_CACHE\" >> {calls}\nshift 5\necho \"  $*\" >> {calls}\nexit \"$(cat {status}.$command 2>/dev/null || cat {status} 2>/dev/null || echo 0)\"\n",
             calls = calls.display(),
             status = stub.path().join("status").display()
         ),
@@ -9595,13 +9669,23 @@ fn real_nix_a_builder_builds_what_a_signed_request_asks_for() {
     );
     fs::remove_file(stub.path().join("status")).unwrap();
 
-    // A request another key signed is not built, whoever could write the ref.
+    // A request provable finds was not asked by a key named for it (another key signed it,
+    // whoever could write the ref) is not built, and why is what provable said
+    // (`channel::requested`, its own test).
+    fs::write(
+        stub.path().join("status.request"),
+        "provable machine request: it is not signed by a key named for it",
+    )
+    .unwrap();
     ask(&ids[3], &other);
     let said = build();
     assert!(
-        said.contains("is not signed by a key this configuration names"),
+        said.contains(
+            "which provable does not build (provable machine request: it is not signed by a key named for it)"
+        ),
         "{said}"
     );
+    fs::remove_file(stub.path().join("status.request")).unwrap();
     assert_eq!(called().lines().count(), 14);
     // The same commit asked for by the channel's key is. That it is not admitted here is
     // no failure: the machine that asked has passes this one has not been given yet.
