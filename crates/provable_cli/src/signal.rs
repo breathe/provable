@@ -188,7 +188,7 @@ fn run_signal(folder: &Path, run: &str) -> Option<RunSignal> {
                     split.command += took;
                     *commands.entry(step.step.clone()).or_insert(0.0) += took;
                 }
-                "exclusive" => split.waited += took,
+                "exclusive" | "turn" => split.waited += took,
                 _ => {
                     split.provable += took;
                     *phases.entry(name.to_owned()).or_insert(0.0) += took;

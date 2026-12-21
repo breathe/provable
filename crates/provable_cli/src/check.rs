@@ -1462,130 +1462,188 @@ fn one(
     };
     record.key = Some(key.to_string());
 
-    let found = match find_pass(store, &key) {
-        Ok(found) => found,
-        Err(error) => {
-            let summary = format!("the pass stored under {key} cannot be read: {error}");
-            return finish(
-                record,
-                State::Failed,
-                cause("verdicts_unreadable", summary, json!({}), vec![]),
-            );
-        }
-    };
-    phases.0.push(Phase {
-        phase: "key",
-        seconds: looked_up.elapsed().as_secs_f64(),
-    });
+    let mut turn: Option<roots::KeyTurn> = None;
+    let mut looked = Some(looked_up);
     let said = |record: &mut StepRecord, reuse: &Reuse| {
         record
             .output
             .insert("reuse".into(), serde_json::to_value(reuse).expect("plain data"));
         record.output.insert("reuse_summary".into(), reuse.summary().into());
     };
-    // A stored pass whose outputs the store no longer has, and that are needed: the check
-    // runs to make them.
-    let mut remake: Option<(String, Outputs)> = None;
-    // A check that runs every time reads what its key does not hold, so its pass is never
-    // taken for it here; the gate, which runs nothing, still reads it.
-    // Nor is a pass taken when the run was asked to run it again, or when the newest run
-    // under the same key failed.
-    let earlier_run = found.as_ref().map(|found| found.run.clone());
-    let earlier_step = found.as_ref().map(|found| found.step_record.clone());
-    let earlier_outputs = found.as_ref().and_then(|found| found.outputs.clone());
-    // The newest observation of the key decides: a pass whose latest run failed is not
-    // taken, and one that has passed since is.
-    let contradicted = earlier_run
-        .as_ref()
-        .and_then(|_| observed(store, &key.to_string()).newest_failed);
-    let again = !spec.always && earlier_run.is_some() && (recheck || contradicted.is_some());
-    // Behind another run nothing runs for the first time, and nothing starts late: what such
-    // a run is for is trying passes, in the time it was given.
-    if let Some(within) = until {
-        let left = (within.left)();
-        let expected = earlier_step.as_deref().and_then(|step| took(store, step));
-        let why = match (&earlier_run, expected) {
-            (None, _) => Some(("has no pass to try again".to_owned(), json!({}))),
-            (Some(_), _) if !recheck => None,
-            (Some(_), _) if left <= 0.0 => Some((
-                "was not tried again: the time given to rechecks was used".to_owned(),
-                json!({}),
-            )),
-            (Some(_), Some(expected)) if !within.overrun && expected > left => Some((
-                format!("was not tried again yet: it took {expected:.0}s when it passed, and {left:.0}s were left"),
-                json!({ "expected_seconds": expected }),
-            )),
-            _ => None,
-        };
-        if let Some((why, details)) = why {
-            let summary = format!("{} {why}", spec.name);
-            return finish(
-                record,
-                State::NotStarted,
-                cause("not_rechecked", summary, details, vec![]),
-            );
-        }
-    }
-    if let Some(found) = found.filter(|_| !spec.always && !again) {
-        let pass = pass_name(&key).to_string();
-        // A pass's outputs are held when the store has them, since they are what the check
-        // would have made.
-        let gone = match &found.outputs {
-            None => false,
-            Some(outputs) => {
-                let root = outputs_root;
-                match phases.time("outputs", || hold_outputs(nix, root, &outputs.path)) {
-                    Ok(released) => {
-                        record
-                            .output
-                            .insert("outputs".into(), outputs_held(outputs, root, released));
-                        false
-                    }
-                    Err(OutputsError::Gone) => true,
-                    Err(OutputsError::Unrooted(error)) => {
-                        let refused = outputs_unrooted(&spec.name, &outputs.path, root, error);
-                        return finish(
-                            record,
-                            State::Failed,
-                            cause(refused.code, refused.summary, refused.details, vec![]),
-                        );
-                    }
-                }
-            }
-        };
-        match found.outputs {
-            Some(outputs) if gone && demanded => remake = Some((pass, outputs)),
-            outputs => {
-                // Gone and not needed: the pass stands, and names what it made. A check that
-                // consumes them is keyed by that name, and its own pass needs no bytes.
-                if let Some(outputs) = outputs.filter(|_| gone) {
-                    let named = json!({ "path": outputs.path, "manifest": outputs.manifest, "held": false });
-                    record.output.insert("outputs".into(), named);
-                }
-                // That nothing will run here, and where its evidence is, said as an event:
-                // a reader of this step is told at once, and is not left to take a step that
-                // ended with nothing in it for one that ran and said nothing.
-                let reused = json!({
-                    "kind": "reused",
-                    "check": spec.name,
-                    "pass": pass,
-                    "run": found.run,
-                });
-                if let Err(error) = crate::events::say(run_dir, &spec.name, reused) {
-                    record.output.insert("event_error".into(), error.to_string().into());
-                }
-                said(
-                    &mut record,
-                    &Reuse::Hit {
-                        pass: pass.clone(),
-                        run: found.run,
-                    },
+    // A pass is looked for, and when none stands the key's turn is taken and it is looked
+    // for again: another run may have made one since, or while this one waited for it to.
+    // With the turn held no other step runs what this one is about to.
+    let (remake, earlier_run, earlier_outputs, contradicted, again) = loop {
+        let found = match find_pass(store, &key) {
+            Ok(found) => found,
+            Err(error) => {
+                let summary = format!("the pass stored under {key} cannot be read: {error}");
+                return finish(
+                    record,
+                    State::Failed,
+                    cause("verdicts_unreadable", summary, json!({}), vec![]),
                 );
-                record.reused_from = Some(pass);
-                return finish(record, State::Reused, None);
+            }
+        };
+        if let Some(looked_up) = looked.take() {
+            phases.0.push(Phase {
+                phase: "key",
+                seconds: looked_up.elapsed().as_secs_f64(),
+            });
+        }
+        // A stored pass whose outputs the store no longer has, and that are needed: the check
+        // runs to make them.
+        let mut remake: Option<(String, Outputs)> = None;
+        // A check that runs every time reads what its key does not hold, so its pass is never
+        // taken for it here; the gate, which runs nothing, still reads it.
+        // Nor is a pass taken when the run was asked to run it again, or when the newest run
+        // under the same key failed.
+        let earlier_run = found.as_ref().map(|found| found.run.clone());
+        let earlier_step = found.as_ref().map(|found| found.step_record.clone());
+        let earlier_outputs = found.as_ref().and_then(|found| found.outputs.clone());
+        // The newest observation of the key decides: a pass whose latest run failed is not
+        // taken, and one that has passed since is.
+        let contradicted = earlier_run
+            .as_ref()
+            .and_then(|_| observed(store, &key.to_string()).newest_failed);
+        let again = !spec.always && earlier_run.is_some() && (recheck || contradicted.is_some());
+        // Behind another run nothing runs for the first time, and nothing starts late: what such
+        // a run is for is trying passes, in the time it was given.
+        if let Some(within) = until {
+            let left = (within.left)();
+            let expected = earlier_step.as_deref().and_then(|step| took(store, step));
+            let why = match (&earlier_run, expected) {
+                (None, _) => Some(("has no pass to try again".to_owned(), json!({}))),
+                (Some(_), _) if !recheck => None,
+                (Some(_), _) if left <= 0.0 => Some((
+                    "was not tried again: the time given to rechecks was used".to_owned(),
+                    json!({}),
+                )),
+                (Some(_), Some(expected)) if !within.overrun && expected > left => Some((
+                    format!("was not tried again yet: it took {expected:.0}s when it passed, and {left:.0}s were left"),
+                    json!({ "expected_seconds": expected }),
+                )),
+                _ => None,
+            };
+            if let Some((why, details)) = why {
+                let summary = format!("{} {why}", spec.name);
+                return finish(
+                    record,
+                    State::NotStarted,
+                    cause("not_rechecked", summary, details, vec![]),
+                );
             }
         }
-    }
+        if let Some(found) = found.filter(|_| !spec.always && !again) {
+            let pass = pass_name(&key).to_string();
+            // A pass's outputs are held when the store has them, since they are what the check
+            // would have made.
+            let gone = match &found.outputs {
+                None => false,
+                Some(outputs) => {
+                    let root = outputs_root;
+                    match phases.time("outputs", || hold_outputs(nix, root, &outputs.path)) {
+                        Ok(released) => {
+                            record
+                                .output
+                                .insert("outputs".into(), outputs_held(outputs, root, released));
+                            false
+                        }
+                        Err(OutputsError::Gone) => true,
+                        Err(OutputsError::Unrooted(error)) => {
+                            let refused = outputs_unrooted(&spec.name, &outputs.path, root, error);
+                            return finish(
+                                record,
+                                State::Failed,
+                                cause(refused.code, refused.summary, refused.details, vec![]),
+                            );
+                        }
+                    }
+                }
+            };
+            match found.outputs {
+                Some(outputs) if gone && demanded => remake = Some((pass, outputs)),
+                outputs => {
+                    // Gone and not needed: the pass stands, and names what it made. A check that
+                    // consumes them is keyed by that name, and its own pass needs no bytes.
+                    if let Some(outputs) = outputs.filter(|_| gone) {
+                        let named = json!({ "path": outputs.path, "manifest": outputs.manifest, "held": false });
+                        record.output.insert("outputs".into(), named);
+                    }
+                    // That nothing will run here, and where its evidence is, said as an event:
+                    // a reader of this step is told at once, and is not left to take a step that
+                    // ended with nothing in it for one that ran and said nothing.
+                    let reused = json!({
+                        "kind": "reused",
+                        "check": spec.name,
+                        "pass": pass,
+                        "run": found.run,
+                    });
+                    if let Err(error) = crate::events::say(run_dir, &spec.name, reused) {
+                        record.output.insert("event_error".into(), error.to_string().into());
+                    }
+                    said(
+                        &mut record,
+                        &Reuse::Hit {
+                            pass: pass.clone(),
+                            run: found.run,
+                        },
+                    );
+                    record.reused_from = Some(pass);
+                    return finish(record, State::Reused, None);
+                }
+            }
+        }
+        // One that runs whatever passes there are has none to wait for.
+        if turn.is_some() || spec.always || recheck {
+            break (remake, earlier_run, earlier_outputs, contradicted, again);
+        }
+        let asked = Instant::now();
+        let purpose = format!("check {} in run {run}", spec.name);
+        let mut waiting = |holder: Option<&crate::service::Holder>| {
+            let who = holder.map_or("another run".to_owned(), |holder| {
+                format!("{} (process {})", holder.purpose, holder.pid)
+            });
+            eprintln!(
+                "provable: {} waits for {who}, which runs the same check of the same inputs",
+                spec.name
+            );
+            let event = json!({ "kind": "wait", "check": spec.name, "for": "pass", "holder": holder });
+            let _ = crate::events::say(run_dir, &spec.name, event);
+        };
+        match roots::key_turn(store.root(), &key.to_string(), &purpose, &mut waiting, interrupted) {
+            Ok(Some(taken)) => {
+                if let Some(waited) = taken.waited {
+                    phases.0.push(Phase {
+                        phase: "turn",
+                        seconds: asked.elapsed().as_secs_f64(),
+                    });
+                    let waited = json!({ "waited_seconds": waited, "waited_for": taken.holder });
+                    record.output.insert("turn".into(), waited);
+                }
+                turn = Some(taken);
+            }
+            Ok(None) => {
+                let summary = format!(
+                    "{} did not start: the run was interrupted while it waited for another run of the same check",
+                    spec.name
+                );
+                return finish(
+                    record,
+                    State::NotStarted,
+                    cause("interrupted", summary, json!({}), vec![]),
+                );
+            }
+            // Where the turn cannot be taken the check runs as it would, and says that
+            // another run may be doing the same.
+            Err(error) => {
+                record
+                    .output
+                    .insert("turn".into(), json!({ "untaken": error.to_string() }));
+                break (remake, earlier_run, earlier_outputs, contradicted, again);
+            }
+        }
+    };
 
     // The check will run. Its inputs are built first, since they may be a derivation's
     // output; their manifest is what explain compares now and what the pass will record.

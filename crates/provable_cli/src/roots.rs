@@ -822,6 +822,92 @@ pub fn collecting(cache: &Path, holder: &str) -> io::Result<Result<Store, Vec<St
     }
 }
 
+/// The turn to run what a key names: one step at a time runs the command a key is of, among
+/// the runs that share a state folder, so a second that needs the same pass finds the one
+/// the first made (docs/design.md, A run's subject). Held until dropped, and its file
+/// removed then; one a killed process left is taken by whoever comes next.
+#[derive(Debug)]
+pub struct KeyTurn {
+    /// How long the step waited for it, when another held it.
+    pub waited: Option<f64>,
+    /// Who held it then, as the holder wrote it.
+    pub holder: Option<crate::service::Holder>,
+    path: PathBuf,
+    _lock: fs::File,
+}
+
+impl Drop for KeyTurn {
+    fn drop(&mut self) {
+        // While it is still held, so that it is this turn's file and no later one's.
+        let _ = fs::remove_file(&self.path);
+    }
+}
+
+/// Take the turn of `key` in the state folder `state` (`<state>/turns/<key>`), for
+/// `purpose`. One another step holds is waited for: `waiting` is told, once, who holds it;
+/// `interrupted` ends the wait, which gives none.
+pub fn key_turn(
+    state: &Path,
+    key: &str,
+    purpose: &str,
+    waiting: &mut dyn FnMut(Option<&crate::service::Holder>),
+    interrupted: &std::sync::atomic::AtomicBool,
+) -> io::Result<Option<KeyTurn>> {
+    use std::io::Write;
+    use std::os::unix::fs::MetadataExt;
+    let folder = state.join("turns");
+    fs::create_dir_all(&folder)?;
+    let path = folder.join(key);
+    let started = std::time::Instant::now();
+    let mut waited_for: Option<Option<crate::service::Holder>> = None;
+    loop {
+        let mut lock = fs::File::options()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(&path)?;
+        match lock.try_lock() {
+            Ok(()) => {
+                // The one who held it removes the file as it lets go: a lock on a file that
+                // is no longer there is nobody's turn.
+                let here = fs::metadata(&path).ok().map(|there| (there.dev(), there.ino()));
+                let held = lock.metadata()?;
+                if here != Some((held.dev(), held.ino())) {
+                    continue;
+                }
+                let holder = crate::service::Holder {
+                    pid: std::process::id(),
+                    purpose: purpose.to_owned(),
+                    since: provable_steps::timestamp(SystemTime::now()),
+                };
+                lock.set_len(0)?;
+                lock.write_all(&serde_json::to_vec(&holder).expect("plain data"))?;
+                return Ok(Some(KeyTurn {
+                    waited: waited_for.is_some().then(|| started.elapsed().as_secs_f64()),
+                    holder: waited_for.flatten(),
+                    path,
+                    _lock: lock,
+                }));
+            }
+            Err(fs::TryLockError::Error(error)) => return Err(error),
+            Err(fs::TryLockError::WouldBlock) => {
+                if waited_for.is_none() {
+                    let holder = fs::read(&path)
+                        .ok()
+                        .and_then(|bytes| serde_json::from_slice(&bytes).ok());
+                    waiting(holder.as_ref());
+                    waited_for = Some(holder);
+                }
+                if interrupted.load(std::sync::atomic::Ordering::SeqCst) {
+                    return Ok(None);
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+        }
+    }
+}
+
 /// A machine-wide lock a check holds while its command runs.
 #[derive(Debug)]
 pub struct Exclusive {

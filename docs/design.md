@@ -893,11 +893,15 @@ keys changed.
   taken from the working tree or the index, so a staged proof and a working-tree proof of
   one tree share every pass. Landing this change was itself a working-tree proof, a commit,
   and an admission that reused all 57 passes.
-- **Two runs that need one key run it once.** A run that waited for a cache slot or a lock
-  looks for a pass under its key again before running: one that another run made meanwhile
-  is reused. Passes made in one checkout are not yet found from another of the same
-  repository (each has its own state folder); a store of passes for the machine is a design
-  of its own, not this one.
+- **Two runs that need one key run it once.** A step that finds no pass under its key takes
+  the key's turn before anything else it waits for, and looks again: one that another run
+  made meanwhile is reused. So of the runs that share a state folder one runs the command,
+  and the others wait for it, saying for whom. The turn goes with the step that holds it,
+  and with its process if that dies. A step that failed leaves no pass, so the next runs
+  its own: a failure is evidence and is not reused. A step that would run whatever passes
+  there are (a recheck, a check that runs always) takes no turn. Passes made in one
+  checkout are not yet found from another of the same repository (each has its own state
+  folder); a store of passes for the machine is a design of its own, not this one.
 
 ### What reuse assumes
 

@@ -22059,6 +22059,100 @@ fn an_exclusive_check_runs_alone_on_the_machine_and_says_what_it_waited_for() {
     assert_eq!(fs::read_dir(cache.path().join("machine/waiting")).unwrap().count(), 0);
 }
 
+/// Two runs that need one key run its check once: the second waits for the first, says for
+/// whom, and takes the pass the first made. A first that failed made none, so the second
+/// runs the check itself. A wait ends when its run is interrupted.
+#[test]
+fn two_runs_that_need_one_key_run_its_check_once() {
+    let store = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let src = store.path().join("src");
+    fs::create_dir(&src).unwrap();
+    fs::write(src.join("a.txt"), "one").unwrap();
+    let options = |interrupted: &std::sync::Arc<std::sync::atomic::AtomicBool>| Options {
+        flake: PathBuf::from("."),
+        state: state.path().into(),
+        only: vec![],
+        cache: no_cache(),
+        interrupted: interrupted.clone(),
+        recheck: false,
+        jobs: 1,
+        select: Default::default(),
+        of: Default::default(),
+    };
+    let seen = |what: &dyn Fn() -> bool| {
+        let began = std::time::Instant::now();
+        while !what() {
+            assert!(began.elapsed().as_secs() < 30, "never seen");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    };
+    // What the runs here said of the check, each run's events as one text.
+    let said = |check: &str| -> Vec<String> {
+        fs::read_dir(state.path().join("runs"))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|run| fs::read_to_string(run.path().join(format!("events/{check}.jsonl"))).ok())
+            .collect()
+    };
+    let started = |check: &str| said(check).iter().any(|events| events.contains("\"started\""));
+    let waits = |check: &str| said(check).iter().any(|events| events.contains("\"for\":\"pass\""));
+    // The check of this name holds until it is let go, and then ends as `ends` says. Two
+    // runs of it, the second begun while the first runs, and let go once it waits.
+    let two = |name: &str, ends: &[&str]| {
+        let release = store.path().join(format!("{name}-release"));
+        let mut steps = vec![format!("await {}", release.display())];
+        steps.extend(ends.iter().map(|step| (*step).to_owned()));
+        let steps: Vec<&str> = steps.iter().map(String::as_str).collect();
+        let command = acts(store.path(), name, &steps);
+        let nix = || FakeNix::new(store.path(), vec![spec(name, &command, &src)]);
+        let going = Default::default();
+        let stopped = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        std::thread::scope(|scope| {
+            let first = scope.spawn(|| check(&nix(), &options(&going)).unwrap());
+            seen(&|| started(name));
+            let second = scope.spawn(|| check(&nix(), &options(&going)).unwrap());
+            seen(&|| waits(name));
+            // A third is interrupted while it waits: it starts nothing and holds nobody.
+            let third = scope.spawn(|| check(&nix(), &options(&stopped)).unwrap());
+            seen(&|| {
+                said(name)
+                    .iter()
+                    .filter(|events| events.contains("\"for\":\"pass\""))
+                    .count()
+                    == 2
+            });
+            stopped.store(true, std::sync::atomic::Ordering::SeqCst);
+            let third = third.join().unwrap();
+            assert_eq!(third.outcomes[0].record.state, State::NotStarted);
+            assert_eq!(third.outcomes[0].record.cause.as_ref().unwrap().code, "interrupted");
+            fs::write(&release, "").unwrap();
+            (first.join().unwrap(), second.join().unwrap())
+        })
+    };
+
+    let (first, second) = two("passes", &[]);
+    let (first, second) = (&first.outcomes[0].record, &second.outcomes[0].record);
+    assert_eq!((first.state, second.state), (State::Succeeded, State::Reused));
+    assert!(second.processes.is_empty() && first.key == second.key);
+    assert_eq!(second.output["reuse"]["run"], first.run, "{:?}", second.output);
+    let turn = &second.output["turn"];
+    assert!(
+        turn["waited_seconds"].as_f64().unwrap() > 0.0
+            && turn["waited_for"]["purpose"] == format!("check passes in run {}", first.run),
+        "{turn}"
+    );
+    assert!(!first.output.contains_key("turn"), "it waited for nobody");
+
+    let (first, second) = two("fails", &["exit 1"]);
+    let (first, second) = (&first.outcomes[0].record, &second.outcomes[0].record);
+    assert_eq!((first.state, second.state), (State::Failed, State::Failed));
+    assert_eq!(second.processes.len(), 1, "a failure stands for no other run");
+    // Nothing is left of any turn.
+    assert_eq!(fs::read_dir(state.path().join("turns")).unwrap().count(), 0);
+}
+
 /// A deployment's verify declared detached is started by the machine's service manager, as
 /// a detached check's command is: on macOS a job of launchd's, given the path, whose exit
 /// says whether the deployment qualifies and whose output is the step's log; the job is gone
