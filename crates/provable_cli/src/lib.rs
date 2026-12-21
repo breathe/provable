@@ -4,6 +4,7 @@
 pub mod admit;
 pub mod audit;
 pub mod authorities;
+pub mod brought;
 pub mod build;
 pub mod cache;
 pub mod change;
@@ -33,6 +34,7 @@ pub mod nix;
 pub mod objects;
 pub mod observe;
 pub mod offered;
+pub mod reach;
 pub mod reads;
 pub mod recheck;
 pub mod red;

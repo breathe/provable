@@ -2079,6 +2079,23 @@ machine that cannot be reached so: for that, a machine would share a signed note
 a change stands there, beside the passes it shares, as it does when it takes a request
 for a build. Not built.
 
+A machine often runs a commit it never named. Its deployment asks a configuration
+repository's channel, and that repository took the commit: what the machine wants is a
+commit of the configuration, and which commit of ours that brings is in the lock file at
+it. So a deployment that wants another repository's commit is read through that lock, in a
+checkout of the repository on the machine that asks: the commit of ours it locks, or the
+move of our channel it locks, which names one. It then stands as a deployment of ours
+does, and says what it came through. Where no checkout here has the commit it wants, what
+it brings is not known, and that is said.
+
+Not seeing is two answers, and they are kept apart. *Not seen*: everything asked answered,
+and none of it says anything of this commit. *Could not look*: something asked gave no
+answer (a machine not reached, a repository not fetched), and why. The first is a fact
+about the change; the second is one about the looking, so a change with a part that could
+not be looked at is never said to stand done. `--wait` looks again at both a change that
+waits and one it could not look at, and says as it goes when what it sees changes, so a
+look that keeps failing is seen while it fails and not taken for a change that is late.
+
 A take's record is in the repository that took, on the machine where the take ran, and a
 held take was pushed nowhere: so what a repository made of a commit could be seen only
 from that machine. A take now also says how it ended on a ref of the repository's own
@@ -2714,6 +2731,13 @@ while the binary cache holds its outputs, signed. So every command of provable's
 runs something runs steps of one shape, with one reader: a check, a build entry, a
 deployment's attempt and its verify command differ in what they do and in when an earlier
 result still stands, and in nothing a reader has to know.
+
+A run on another machine is read there, by that machine's own `provable sample`
+(`--machine HOST`, over `ssh`), and its answer is given back as it was made: the folders
+named are that machine's, the sample is recorded beside the run it read, and a wait is
+compared with that machine's own history. So there is one reader wherever a run is, and
+nobody writes a remote loop. A machine that could not be asked is said to be that, with an
+exit status of its own: it says nothing of the run.
 
 Which run a reader means: each run says what it is before any step, in
 `runs/<run>/run.json` (its process, the provable command that made it, the checks it means
@@ -3809,7 +3833,10 @@ collected.
   publishes what it qualified, the newest path that qualified, which is what `deploy
   undo` goes back to. Each holds what it names and the closure of that, read from the
   cache's own records of each path's references, with no store. (A shared pass names its
-  outputs by a manifest, and pushes nothing that needs holding.)
+  outputs by a manifest, and pushes nothing that needs holding.) That it was said, or why
+  it could not be, is recorded beside the admission, and `show change` says it where the
+  commit is published: what was held is read from a record, not from a gate having
+  complained of nothing.
 - **What lets it go.** A gate's next move replaces what it holds. A holds file not
   replaced for 30 days lapses, as a channel no gate has published to for 30 days does.
 - **Nothing is deleted until holds have been said for as long.** A gate says what it holds

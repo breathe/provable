@@ -9237,18 +9237,27 @@ fn an_admitted_commit_moves_the_targets_channel_forward() {
     both.sort();
     assert_eq!(held, both);
     let report = gated(&ids[1]);
+    let not_said = report.holds.clone().unwrap();
     assert!(
-        matches!(&report.holds, Some(Err(why)) if why.contains("no binary cache")),
-        "{:?}",
-        report.holds
+        not_said.object.is_none()
+            && not_said
+                .why
+                .as_deref()
+                .is_some_and(|why| why.contains("no binary cache")),
+        "{not_said:?}"
     );
+    // And that is recorded beside the admission, where a reader of the change finds it.
+    assert_eq!(report.holds_unrecorded, None);
+    assert_eq!(crate::holds::newest(state.path(), "main", &ids[1]), Some(not_said));
     // Written to a cache, it says the channel's commit and those paths, under the
     // repository and target.
     let folder = tempfile::tempdir().unwrap();
     let objects = crate::objects::Objects::Folder(folder.path().into());
-    let name = crate::holds::write(repo.path(), "git+https://example.invalid/app", "main", &objects, None)
+    let (name, holds) = crate::holds::write(repo.path(), "git+https://example.invalid/app", "main", &objects, None)
         .unwrap()
         .unwrap();
+    let said = crate::holds::HoldsSaid::of("main", &ids[1], Ok((objects.named(&name), holds))).said();
+    assert!(said.contains("(2 paths)") && said.contains(&name), "{said}");
     assert_eq!(name, crate::holds::object("git+https://example.invalid/app", "main"));
     let written: crate::holds::Holds = serde_json::from_slice(&objects.get(&name, None).unwrap().unwrap()).unwrap();
     assert_eq!(
@@ -11651,6 +11660,7 @@ fn a_change_says_where_it_stands_stage_by_stage() {
             takers: &[],
             signed_by: &[],
             declared: &[],
+            fetched: &Default::default(),
         })
     };
     let stage = |found: &crate::change::Change, name: &str| {
@@ -11728,12 +11738,12 @@ fn a_change_says_where_it_stands_stage_by_stage() {
     assert!(parts.iter().all(|part| part.who != "other: another"), "{parts:?}");
     let gone = part("gone");
     assert!(
-        gone.state == State::NotSeen && gone.said.contains("no route to it"),
+        gone.state == State::Unread && gone.said.contains("no route to it"),
         "{gone:?}"
     );
     assert_eq!(seen.stands, State::Held);
     let document = serde_json::to_value(asked(&ids[0], &[])).unwrap();
-    assert_eq!(document["schema"], "provable.change.v1");
+    assert_eq!(document["schema"], "provable.change.v2");
     assert_eq!(document["stands"], "done");
 
     // The board shows the newest changes, one to a row and newest first, as one page that
@@ -11811,6 +11821,7 @@ fn a_change_says_where_it_stands_stage_by_stage() {
             takers,
             signed_by: &[],
             declared: &[],
+            fetched: &Default::default(),
         })
     };
     let asked_of = [taker.display().to_string(), "/nonexistent/repository".to_owned()];
@@ -11822,7 +11833,7 @@ fn a_change_says_where_it_stands_stage_by_stage() {
         ("consumer, as it says, unchecked", "checks failed: unit, lint")
     );
     assert!(
-        taken.parts[1].state == State::NotSeen && taken.parts[1].said.contains("could not be fetched"),
+        taken.parts[1].state == State::Unread && taken.parts[1].said.contains("could not be fetched"),
         "{taken:?}"
     );
     assert_eq!(found.stands, State::Held);
@@ -11861,6 +11872,7 @@ fn a_change_says_where_it_stands_stage_by_stage() {
             takers: &asked_of[..1],
             signed_by: keys,
             declared: &[],
+            fetched: &Default::default(),
         })
     };
     let taken = stage(&with_keys(std::slice::from_ref(&public)), "taken");
@@ -11963,6 +11975,7 @@ fn a_change_says_where_it_stands_stage_by_stage() {
         takers: &[],
         signed_by: &[],
         declared: &declared,
+        fetched: &Default::default(),
     });
     let taken = stage(&by_the_file, "taken");
     assert_eq!(
@@ -11981,6 +11994,192 @@ fn a_change_says_where_it_stands_stage_by_stage() {
         .map(|part| part.who.split(", as it says").next().unwrap())
         .collect();
     assert_eq!(taken.said, format!("repositories: {} done", names.len()), "{taken:?}");
+}
+
+/// A machine's deployment that wants another repository's commit stands by the commit of
+/// ours that commit's lock brings, found in a checkout here, fetched first when the
+/// checkout does not have it yet. What could not be looked for is not said to be done.
+#[test]
+fn a_deployment_stands_by_the_commit_another_repository_brings_it() {
+    use crate::change::{Asked, State, change, moved, said};
+    let folder = tempfile::tempdir().unwrap();
+    let made = |name: &str| {
+        let made = folder.path().join(name);
+        fs::create_dir(&made).unwrap();
+        made
+    };
+    let (ours, state, cache) = (made("ours"), made("state"), made("cache"));
+    let all = commits(&ours, &["one", "passed over", "two"]);
+    let ids = [all[0].clone(), all[2].clone()];
+    let identity = ["-c", "user.name=test", "-c", "user.email=test@example.invalid"];
+    // The channel of ours: a move for each commit, whose subject names it.
+    let mut channel: Vec<String> = vec![];
+    for id in &ids {
+        let subject = format!("main at {id}");
+        let tree = format!("{id}^{{tree}}");
+        let mut arguments = identity.to_vec();
+        arguments.extend(["commit-tree", &tree, "-m", &subject]);
+        if let Some(parent) = channel.last() {
+            arguments.extend(["-p", parent]);
+        }
+        let at = run_in(&ours, "git", &arguments).trim().to_owned();
+        run_in(&ours, "git", &["update-ref", "refs/provable/channel/main", &at]);
+        channel.push(at);
+    }
+    // A configuration that takes ours, by our channel's moves, and has something else that
+    // locks another of our commits for itself, which is not what the configuration brings.
+    let upstream = made("upstream");
+    commits(&upstream, &["its own"]);
+    let locked = |rev: &str| {
+        let lock = serde_json::json!({ "nodes": {
+            "root": { "inputs": { "tool": "tool_2", "other": "other", "follows": ["other", "tool"] } },
+            "tool_2": { "locked": { "type": "git", "rev": rev } },
+            "tool": { "locked": { "type": "git", "rev": ids[1] } },
+            "other": { "inputs": { "tool": "tool" }, "locked": { "type": "git", "rev": "0".repeat(40) } },
+        } });
+        fs::write(upstream.join("flake.lock"), lock.to_string()).unwrap();
+        run_in(&upstream, "git", &["add", "flake.lock"]);
+        let mut arguments = identity.to_vec();
+        arguments.extend(["commit", "-q", "-m", "take"]);
+        run_in(&upstream, "git", &arguments);
+        run_in(&upstream, "git", &["rev-parse", "HEAD"]).trim().to_owned()
+    };
+    let earlier = locked(&channel[0]);
+    let checkout = folder.path().join("configuration");
+    run_in(
+        folder.path(),
+        "git",
+        &["clone", "-q", upstream.to_str().unwrap(), checkout.to_str().unwrap()],
+    );
+    fs::create_dir(checkout.join(".provable")).unwrap();
+    crate::status::publish(&cache, &checkout.join(".provable")).unwrap();
+    // It lands after the checkout last fetched.
+    let later = locked(&channel[1]);
+
+    let wants = |commit: &str| {
+        let system = |name: &str| {
+            serde_json::json!({ "name": name, "target": "host", "commit": commit, "in_place": true,
+                "waiting": { "deployment": name, "attempts": 1 } })
+        };
+        [(
+            "host".to_owned(),
+            Ok(serde_json::json!({ "machine": { "deploying": [system("system"), system("home")] } })),
+        )]
+    };
+    let asked = |commit: &str, machines: &[(String, Result<serde_json::Value, String>)]| {
+        change(&Asked {
+            repository: &ours,
+            state: &state,
+            target: "main",
+            commit,
+            cache: Some(&cache),
+            deploy: None,
+            machines,
+            takers: &[],
+            signed_by: &[],
+            declared: &[],
+            fetched: &Default::default(),
+        })
+    };
+    let deployed = |found: &crate::change::Change| {
+        let stage = found.stages.iter().find(|stage| stage.stage == "deployed").unwrap();
+        assert_eq!(stage.parts.len(), 1, "{stage:?}");
+        (
+            stage.parts[0].who.clone(),
+            stage.parts[0].state,
+            stage.parts[0].said.clone(),
+        )
+    };
+    let who = "host: system (target host), home (target host)".to_owned();
+    let before = asked(&ids[1], &wants(&earlier));
+    assert_eq!(
+        deployed(&before),
+        (
+            who.clone(),
+            State::Waiting,
+            format!("still wants {}, by configuration at {}", &ids[0][..12], &earlier[..12])
+        )
+    );
+    let refs = || run_in(&checkout, "git", &["for-each-ref"]);
+    let had = refs();
+    let after = asked(&ids[1], &wants(&later));
+    let runs = format!("runs it, by configuration at {}", &later[..12]);
+    assert_eq!(deployed(&after), (who.clone(), State::Done, runs.clone()));
+    assert_eq!(refs(), had, "only objects were fetched");
+    // The earlier commit stands done by the later one.
+    assert_eq!(deployed(&asked(&ids[0], &wants(&later))).1, State::Done);
+    // What a wait says between the two looks is what changed.
+    let news = moved(&before, &after);
+    assert!(
+        news.iter().any(|line| line.contains(&runs)) && !news.contains(&said(&after)[0]),
+        "{news:?}"
+    );
+
+    // A commit the channel passed over for a later one is published by it. One the channel's
+    // is not before will never be named, which is held and not a wait: here the branch was
+    // rewritten after the channel moved.
+    let published = |commit: &str| {
+        let found = asked(commit, &[]);
+        let stage = found.stages.iter().find(|stage| stage.stage == "published").unwrap();
+        (stage.state, stage.said.clone())
+    };
+    let passed = published(&all[1]);
+    assert!(
+        passed.0 == State::Done && passed.1.contains(&format!("a later commit, {}", &ids[1][..12])),
+        "{passed:?}"
+    );
+    let mut rewriting = identity.to_vec();
+    let tree = format!("{}^{{tree}}", ids[1]);
+    rewriting.extend(["commit-tree", &tree, "-m", "two again", "-p", &all[0]]);
+    let rewritten = run_in(&ours, "git", &rewriting).trim().to_owned();
+    let refused = published(&rewritten);
+    assert!(
+        refused.0 == State::Held && refused.1.contains("only moves forward"),
+        "{refused:?}"
+    );
+
+    // A commit no repository here has, all of them asked: seen, and nothing known of it.
+    let nowhere = "1".repeat(40);
+    let unknown = deployed_parts(&asked(&ids[1], &wants(&nowhere)));
+    assert!(
+        unknown.iter().all(|part| part.state == State::NotSeen)
+            && unknown.iter().any(|part| part
+                .said
+                .contains("no repository here has the commit wanted by system, home")),
+        "{unknown:?}"
+    );
+    // The same when the repository cannot be asked: that is no answer about the change,
+    // which is not said to be done, and a wait looks again.
+    run_in(
+        &checkout,
+        "git",
+        &["remote", "set-url", "origin", "/nonexistent/upstream"],
+    );
+    let unread = asked(&ids[1], &wants(&nowhere));
+    assert!(
+        deployed_parts(&unread)
+            .iter()
+            .any(|part| part.state == State::Unread && part.said.contains("could not be fetched")),
+        "{unread:?}"
+    );
+    let lost = asked(&ids[1], &[("host".to_owned(), Err("no route to it".to_owned()))]);
+    assert_eq!(deployed(&lost).1, State::Unread);
+    for found in [&unread, &lost] {
+        // The gate's part has no record here, so the change waits there first; alone, the
+        // stage says it could not look.
+        let stage = found.stages.iter().find(|stage| stage.stage == "deployed").unwrap();
+        assert!(stage.state == State::Unread && stage.state.unsettled(), "{stage:?}");
+    }
+}
+
+fn deployed_parts(found: &crate::change::Change) -> Vec<crate::change::Part> {
+    found
+        .stages
+        .iter()
+        .find(|stage| stage.stage == "deployed")
+        .unwrap()
+        .parts
+        .clone()
 }
 
 /// Real Nix: a channel with a source is a flake that gives the admitted commit's own

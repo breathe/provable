@@ -80,7 +80,9 @@ pub struct GateReport {
     pub channel: Option<Result<Published, String>>,
     /// Where what the channel holds was written in the binary cache, or why it was not,
     /// when the channel was published.
-    pub holds: Option<Result<String, String>>,
+    pub holds: Option<crate::holds::HoldsSaid>,
+    /// Why that was not recorded beside the admission, when it was not.
+    pub holds_unrecorded: Option<String>,
     /// Why nothing was published, for an admitted commit of a target that declares
     /// something of a channel (its keys, who signs it, where it goes) and has none.
     pub no_channel: Option<String>,
@@ -1108,18 +1110,29 @@ pub fn gate(nix: &dyn Nix, options: &GateOptions) -> Result<GateReport, String> 
     // What the channel holds in the binary cache is said there each time it is published,
     // so the cache's collection keeps it (docs/design.md, What the binary cache keeps).
     let holds = match &channel {
-        Some(Ok(Published::Moved { .. } | Published::Unchanged { .. })) => Some((|| {
-            let declared = builds_of(&local_system).ok().and_then(|builds| builds.binary_cache);
-            let applied = options.cache.apply(declared, nix)?;
-            let objects = crate::objects::Objects::of(&applied.cache.url)?;
-            let writes = applied.cache.writes?;
-            let repository = source_url(&options.flake, target.channel_remote.as_deref())?;
-            crate::holds::write(&options.flake, &repository, &options.target, &objects, writes.as_ref())?
-                .map(|name| objects.named(&name))
-                .ok_or_else(|| "the target's channel names nothing yet".to_owned())
-        })()),
+        Some(Ok(Published::Moved { .. } | Published::Unchanged { .. })) => {
+            let wrote = (|| {
+                let declared = builds_of(&local_system).ok().and_then(|builds| builds.binary_cache);
+                let applied = options.cache.apply(declared, nix)?;
+                let objects = crate::objects::Objects::of(&applied.cache.url)?;
+                let writes = applied.cache.writes?;
+                let repository = source_url(&options.flake, target.channel_remote.as_deref())?;
+                crate::holds::write(&options.flake, &repository, &options.target, &objects, writes.as_ref())?
+                    .map(|(name, holds)| (objects.named(&name), holds))
+                    .ok_or_else(|| "the target's channel names nothing yet".to_owned())
+            })();
+            Some(crate::holds::HoldsSaid::of(&options.target, &commit, wrote))
+        }
         _ => None,
     };
+    // The channel is published by now: a record that cannot be written is said and undoes
+    // nothing.
+    let holds_unrecorded = holds.as_ref().and_then(|said| {
+        Name::new(format!("holds/{}/{commit}/{run}.json", options.target))
+            .map_err(|e| e.to_string())
+            .and_then(|name| provable_records::create(&store, &name, said).map_err(|e| format!("{name}: {e}")))
+            .err()
+    });
     // A channel that moved has machines to tell.
     if matches!(&channel, Some(Ok(Published::Moved { .. }))) {
         hinted.extend(crate::hint::send(&options.hints));
@@ -1220,6 +1233,7 @@ pub fn gate(nix: &dyn Nix, options: &GateOptions) -> Result<GateReport, String> 
         locks,
         channel,
         holds,
+        holds_unrecorded,
         no_channel,
         trust,
         waited: waits,

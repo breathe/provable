@@ -250,8 +250,8 @@ every command and its options; most are run by the jobs a machine keeps, and sel
        provable root approve HOST ID|grant HOST SCOPE [--for SECONDS] [--holder WHO]|revoke HOST|pending HOST [--authority NAME] [--routes FILE]
        provable admit [--flake DIR] [--state DIR] [--cache DIR] [--rev REV] [--brief] [--cache-budget SIZE] [--cache-slot-limit SIZE] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--wait SECONDS] [--hint HOST:PORT ...] [--jobs N] [--then-recheck] TARGET
        provable show evidence [--flake DIR] [--state DIR] [--rev COMMIT] [--shared] [--lean FILE] [--json] TARGET
-       provable sample [--flake DIR] [--state DIR] [--deployment NAME] [--run RUN] [--kind KIND] [--after N] [--lines N] [--wait SECONDS] CHECK
-       provable sample --report [--flake DIR] [--state DIR] [--deployment NAME] [--run RUN] CHECK
+       provable sample [--machine HOST] [--flake DIR] [--state DIR] [--deployment NAME] [--run RUN] [--kind KIND] [--after N] [--lines N] [--wait SECONDS] CHECK
+       provable sample --report [--machine HOST] [--flake DIR] [--state DIR] [--deployment NAME] [--run RUN] CHECK
        provable show signal [--flake DIR] [--state DIR] [--runs N] [--json]
        provable admit --due [--remote REMOTE] [--branch BRANCH] [the options of admit]
        provable deploy want NAME [--repository DIR] --target TARGET --commit COMMIT --path PATH --command PROGRAM [--verify PROGRAM [--verify-detached]] [--qualified-authority NAME] [--routes FILE] [--qualified-remote REMOTE] [--approved-by KEY ...] [--approve-authority NAME] [--service NAME] [--from STORE] [--cache-authority NAME] [--log FILE] [--timeout SECONDS] [--retry-interval SECONDS]
@@ -421,6 +421,11 @@ enum Request {
     Deploy(DeployRequest),
     /// Read a check's step, while it runs or after, aimed by a selector.
     Sample(provable_cli::sample::Asked),
+    /// The same, or its report, of a run on another machine, by that machine's provable.
+    SampleThere {
+        machine: String,
+        words: Vec<String>,
+    },
     /// How well a check's step was looked at: recall, precision and staleness of its samples.
     SampleReport {
         state: PathBuf,
@@ -1395,7 +1400,10 @@ fn parse_as(mut args: impl Iterator<Item = String>, shown: bool) -> Result<Reque
         }
         Some(c) if c == "sample" => {
             let wrong = |what: &str| format!("provable sample: {what}\n{USAGE}");
-            let (mut flake, mut state, mut run, mut check) = (PathBuf::from("."), None, None, None);
+            let given: Vec<String> = args.collect();
+            let mut args = given.iter().cloned();
+            let (mut flake, mut state, mut run, mut check) = (None, None, None, None);
+            let mut machine: Option<String> = None;
             let mut report = false;
             let mut deployment = None;
             let mut selector = provable_cli::sample::Selector {
@@ -1412,9 +1420,10 @@ fn parse_as(mut args: impl Iterator<Item = String>, shown: bool) -> Result<Reque
                         .map_err(|_| wrong(&format!("{option} takes a number, not {given:?}")))
                 };
                 match arg.as_str() {
-                    "--flake" => flake = PathBuf::from(value("a directory")?),
+                    "--flake" => flake = Some(PathBuf::from(value("a directory")?)),
                     "--state" => state = Some(PathBuf::from(value("a directory")?)),
                     "--deployment" => deployment = Some(value("a deployment's name")?),
+                    "--machine" => machine = Some(value("a machine, as ssh reaches it")?),
                     "--run" => run = Some(value("a run")?),
                     "--kind" => selector.kind = Some(value("an event kind")?),
                     "--after" => selector.after = number(value("a number of events")?, "--after")? as usize,
@@ -1428,6 +1437,25 @@ fn parse_as(mut args: impl Iterator<Item = String>, shown: bool) -> Result<Reque
                 }
             }
             let check = check.ok_or_else(|| wrong("it needs a check, or a deployment's step (deploy or verify)"))?;
+            // Another machine's own provable reads the run there: it is given what this one
+            // was, but the machine. Its working folder is no checkout, so one is named.
+            if let Some(machine) = machine {
+                if flake.is_none() && state.is_none() && deployment.is_none() {
+                    return Err(wrong(
+                        "with --machine, say what to read there: --flake or --state, a folder of that machine's, or --deployment",
+                    ));
+                }
+                let mut words = vec!["sample".to_owned()];
+                let mut given = given.into_iter();
+                while let Some(word) = given.next() {
+                    match word.as_str() {
+                        "--machine" => drop(given.next()),
+                        _ => words.push(word),
+                    }
+                }
+                return Ok(Request::SampleThere { machine, words });
+            }
+            let flake = flake.unwrap_or_else(|| PathBuf::from("."));
             // A deployment's attempts are runs kept in its own folder: that is the state
             // folder a sample of it reads, and its step is `deploy` or `verify`.
             let state = match deployment {
@@ -3028,12 +3056,13 @@ fn say_gated(report: &provable_cli::gate::GateReport, state: &std::path::Path) -
             false
         }
     };
-    match &report.holds {
-        Some(Ok(object)) if !brief() => println!("holds: what the channel holds is said at {object}"),
-        Some(Err(why)) => println!(
-            "holds: what the channel holds was not said in the binary cache ({why}); its collection keeps it only while an earlier holds file says so"
-        ),
-        _ => {}
+    // Said when it went well too, however little is asked for: nothing said would read the
+    // same as a gate that never tried.
+    if let Some(holds) = &report.holds {
+        println!("holds: {}", holds.said());
+    }
+    if let Some(why) = &report.holds_unrecorded {
+        println!("holds: not recorded: {why}");
     }
     for (machine, told) in &report.hinted {
         match told {
@@ -3230,6 +3259,25 @@ fn main() -> ExitCode {
                 Err(why) => {
                     eprintln!("provable sample: {why}");
                     ExitCode::FAILURE
+                }
+            }
+        }
+        Request::SampleThere { machine, words } => {
+            use provable_cli::reach::{NOT_REACHED, command};
+            let ended = command(&machine, &words)
+                .and_then(|mut command| command.status().map_err(|error| format!("ssh {machine}: {error}")));
+            match ended.map(|status| status.code()) {
+                // What it printed is that machine's answer, and so is how it ended.
+                Ok(Some(code)) if code != NOT_REACHED => ExitCode::from(u8::try_from(code).unwrap_or(1)),
+                Ok(_) => {
+                    eprintln!(
+                        "provable sample: {machine} was not reached, or was lost before it answered: this says nothing of the run"
+                    );
+                    ExitCode::from(NOT_REACHED as u8)
+                }
+                Err(why) => {
+                    eprintln!("provable sample: {machine} could not be asked: {why}");
+                    ExitCode::from(NOT_REACHED as u8)
                 }
             }
         }
@@ -3939,28 +3987,14 @@ fn main() -> ExitCode {
                 })
                 .map(|machine| machine.takers_of(&flake, &remotes))
                 .unwrap_or_default();
-            // Another machine's word for what it deploys and takes: its own status, asked as the
-
-            // root service on a machine is, over ssh.
-            let ask = |machine: &String| -> Result<serde_json::Value, String> {
-                let output = std::process::Command::new("ssh")
-                    .args(["-o", "BatchMode=yes", machine, "provable", "status", "--json"])
-                    .output()
-                    .map_err(|error| format!("ssh {machine}: {error}"))?;
-                // A status that wants attention exits otherwise and is a status all the same.
-                serde_json::from_slice(&output.stdout).map_err(|_| {
-                    format!(
-                        "ssh {machine} provable status --json ended with {} and no status: {}",
-                        output.status,
-                        String::from_utf8_lossy(&output.stderr).trim()
-                    )
-                })
-            };
+            // Another machine's word for what it deploys and takes: its own status.
+            let ask = |machine: &String| provable_cli::reach::status(machine);
             // The board: the newest changes, each read as one is, with every machine asked
             // once for all of them; as a page, or as the documents it is drawn from.
             if let Some(count) = board {
                 let said_by: Vec<(String, Result<serde_json::Value, String>)> =
                     machines.iter().map(|machine| (machine.clone(), ask(machine))).collect();
+                let fetched = provable_cli::brought::Fetched::default();
                 let changes: Vec<provable_cli::change::Change> = provable_cli::change::recent(&flake, count)
                     .iter()
                     .map(|commit| {
@@ -3975,6 +4009,7 @@ fn main() -> ExitCode {
                             takers: &takers,
                             signed_by: &signed_by,
                             declared: &declared,
+                            fetched: &fetched,
                         })
                     })
                     .collect();
@@ -3996,6 +4031,7 @@ fn main() -> ExitCode {
                 return ExitCode::SUCCESS;
             }
             let began = std::time::Instant::now();
+            let mut before: Option<provable_cli::change::Change> = None;
             let found = loop {
                 let said_by: Vec<(String, Result<serde_json::Value, String>)> =
                     machines.iter().map(|machine| (machine.clone(), ask(machine))).collect();
@@ -4010,11 +4046,24 @@ fn main() -> ExitCode {
                     takers: &takers,
                     signed_by: &signed_by,
                     declared: &declared,
+                    fetched: &Default::default(),
                 });
-                // A change that waits may yet move; one that is done or held will not.
-                if found.stands != State::Waiting || began.elapsed().as_secs() >= wait {
+                // A change that waits may yet move, and one that could not be looked at may
+                // yet be; one that is done or held will not.
+                if !found.stands.unsettled() || began.elapsed().as_secs() >= wait {
                     break found;
                 }
+                // What the wait sees, on standard error as it sees it: all of it at first,
+                // then what changed.
+                let news = match &before {
+                    None => said(&found),
+                    Some(before) => provable_cli::change::moved(before, &found),
+                };
+                if !news.is_empty() {
+                    eprintln!("at {}:", provable_steps::timestamp(std::time::SystemTime::now()));
+                    news.iter().for_each(|line| eprintln!("{line}"));
+                }
+                before = Some(found);
                 std::thread::sleep(std::time::Duration::from_secs(5));
             };
             match json {

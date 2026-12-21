@@ -59,14 +59,15 @@ pub fn object(repository: &str, target: &str) -> String {
 }
 
 /// Write what `target`'s channel holds, as the repository holding `flake` has it, to
-/// `objects` (written as `with`): the object's name, or none when the target has no channel.
+/// `objects` (written as `with`): the object's name and what it says, or none when the
+/// target has no channel.
 pub fn write(
     flake: &Path,
     repository: &str,
     target: &str,
     objects: &Objects,
     with: Option<&Acquired>,
-) -> Result<Option<String>, String> {
+) -> Result<Option<(String, Holds)>, String> {
     let Some((at, paths)) = crate::channel::held(flake, target)? else {
         return Ok(None);
     };
@@ -81,7 +82,76 @@ pub fn write(
     let name = object(repository, target);
     let bytes = serde_json::to_vec_pretty(&holds).expect("plain data");
     objects.replace(&name, &bytes, with)?;
-    Ok(Some(name))
+    Ok(Some((name, holds)))
+}
+
+/// What came of a gate saying what its channel holds, recorded beside its admission
+/// (`<state>/holds/<target>/<commit>/<run>.json`): where it was said and what, or why it
+/// was not.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HoldsSaid {
+    pub target: String,
+    /// The commit the gate admitted.
+    pub commit: String,
+    /// Where it was said, as the cache's URL names it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub object: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub holds: Option<Holds>,
+    /// Why it was not said.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
+}
+
+impl provable_records::Schema for HoldsSaid {
+    const SCHEMA: &'static str = "provable.holds_said.v1";
+}
+
+impl HoldsSaid {
+    pub fn of(target: &str, commit: &str, wrote: Result<(String, Holds), String>) -> HoldsSaid {
+        let (said, why) = match wrote {
+            Ok(said) => (Some(said), None),
+            Err(why) => (None, Some(why)),
+        };
+        let (object, holds) = said.unzip();
+        HoldsSaid {
+            target: target.to_owned(),
+            commit: commit.to_owned(),
+            object,
+            holds,
+            why,
+        }
+    }
+
+    /// In words.
+    pub fn said(&self) -> String {
+        match (&self.object, &self.holds) {
+            (Some(object), Some(holds)) => format!(
+                "the binary cache keeps what the channel names ({}), as {object} said at {}",
+                match holds.paths.len() {
+                    1 => "1 path".to_owned(),
+                    paths => format!("{paths} paths"),
+                },
+                holds.written
+            ),
+            _ => format!(
+                "what the channel holds was not said in the binary cache ({}); its collection keeps it only while an \
+                 earlier holds file says so",
+                self.why.as_deref().unwrap_or("it does not say why")
+            ),
+        }
+    }
+}
+
+/// The newest record of saying what the channel of `target` holds for `commit`.
+pub fn newest(state: &Path, target: &str, commit: &str) -> Option<HoldsSaid> {
+    let mut files: Vec<PathBuf> = fs::read_dir(state.join("holds").join(target).join(commit))
+        .ok()?
+        .flatten()
+        .map(|entry| entry.path())
+        .collect();
+    files.sort();
+    provable_records::decode(&fs::read(files.last()?).ok()?).ok()
 }
 
 /// What a collection knows of one record (`<hash>.narinfo`).
