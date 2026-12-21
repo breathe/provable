@@ -55,7 +55,7 @@ pub struct PassLink {
     /// How many of those runs an observer watched, and what the newest of them saw of the
     /// command: for whoever reads the chain, and no part of the judgement.
     pub watched: usize,
-    pub observed: Option<crate::observe::Observed>,
+    pub observed: Option<provable_observe::run::Observed>,
     /// Whether the newest of those runs failed.
     pub newest_failed: bool,
     /// The pinned key that signed it, when it was taken from another machine.

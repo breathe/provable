@@ -67,10 +67,10 @@ use provable_cli::deploy::{self, Deployment, Ran, RunOptions as DeployRunOptions
 use provable_cli::gate::{GateOptions, gate};
 use provable_cli::hook::{self, Format};
 use provable_cli::nix::{CacheOverride, Nix, NixCli};
-use provable_cli::observe::Asked;
 use provable_cli::run::{
     RunOptions, SHELL_VARIABLE, prepare_run, session, shell_env, stale_shell, start, start_session, update,
 };
+use provable_observe::run::Asked;
 use std::path::PathBuf;
 
 /// The variable naming this machine's binary cache for `build` and `gate`.

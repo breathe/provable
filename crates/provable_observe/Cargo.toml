@@ -8,8 +8,18 @@ publish.workspace = true
 repository.workspace = true
 license.workspace = true
 
+# A run's side reads the lines back. The collector, which holds the privilege, is built
+# without it.
+[features]
+run = ["dep:serde", "dep:serde_json"]
+
+[dependencies]
+serde = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
+
 [dev-dependencies]
 serde_json.workspace = true
+tempfile.workspace = true
 
 [lints]
 workspace = true

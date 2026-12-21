@@ -44,7 +44,7 @@ as the design says.
 | A check on a device | None of it. A test on a device today is a host check that holds a named lock (`exclusive`): it leaves a pass, reused by its key like any other, that names no device; a machine declares no devices and a target requires a check of a system only. |
 | Marked data | Built: markers, the scan of a step, and the evidence line. The rest is not. |
 | What a step used | A build entry's step does not say, since Nix's daemon starts what it runs. The network is not counted. A check cannot declare a bound, and no schedule reads what a step's earlier runs held. |
-| An observer of what a step's processes do | On macOS there is no collector of provable's: the observer there is a program outside provable. What a run does with an observer's lines (its proof, its lease, a step's part) is in `provable-cli` and not in `provable-observe`. Reads outside a check's key are seen and not refused. |
+| An observer of what a step's processes do | On macOS there is no collector of provable's: the observer there is a program outside provable. Reads outside a check's key are seen and not refused. |
 | A repository takes what an input's gate admitted | Built for an input that publishes a channel, and for no other. A take is made for every move of the channel: one that gives the repository nothing new (A target's channel, What a move changes) is not left out. |
 | Checks keyed by what they consume | Built, but on Linux `lib.cargo`'s checks do not yet build with the slot shown at fixed paths, so a binary that takes a path in as text when it compiles (`env!("CARGO_MANIFEST_DIR")`) is of its checkout there too, and is said to be as on macOS. |
 | Root on a machine, approved by its owner's presence | Built in part; the section says which. |

@@ -148,7 +148,7 @@ Under them, what they are built from:
 | `provable-supervise` | Children as process groups (cgroup v2 on Linux, kqueue on macOS); a whole tree stopped and proven gone; every process journalled into its step. The only crate that starts a process. |
 | `provable-trust` | The authority catalogue, `acquire`, routes and the audit. The only crate that holds or hands on a credential. |
 | `provable-broker` | The credential broker daemon: a separate small binary, with its own system user. |
-| `provable-observe` | What an observer's records mean, the same on every system: following a tree, placing a path, the lines a run reads, what a tree used, the lease, and a run's side of asking. It holds no privilege and reads no kernel. |
+| `provable-observe` | What an observer's records mean, the same on every system: following a tree, placing a path, the lines a run reads, what a tree used, the lease, and a run's side: asking, the proof of an observer before it is believed, and each step's part of what was written. It holds no privilege and reads no kernel, and the collector is built without the run's side. |
 | `provable-collector` | The collector: a separate small binary, one for each system, with its own system user and the one privilege of reading the kernel. |
 | `provable-events` | What a program provable runs depends on to say what changes while it runs: a typed value sent on the channel it is given. It holds nothing else of provable, and does nothing where no channel is given. |
 | `provable-event-tools` | The programs that send for what cannot send its own: `provable-nextest-events`, a test runner's results; `provable-event`, a script's words. A package of their own. |

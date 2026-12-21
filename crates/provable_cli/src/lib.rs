@@ -32,7 +32,6 @@ pub mod machine;
 pub mod marks;
 pub mod nix;
 pub mod objects;
-pub mod observe;
 pub mod offered;
 pub mod reach;
 pub mod reads;

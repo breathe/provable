@@ -18364,7 +18364,7 @@ fn a_run_says_what_the_machines_observer_saw_of_each_step() {
     // is read knowing nothing more is coming for it.
     // Once it is ready this process opens a file with a long name beside `$4`, and the
     // observer has to say so with the path whole before the run takes it as its observer.
-    let probe = crate::observe::probe_name();
+    let probe = provable_observe::run::probe_name();
     let proves = format!(r#"append $4 {{"kind":"open","at_ms":$NOW_MS,"pid":$2,"path":"$logs/{probe}","mode":"r"}}"#);
     let observer = acts(
         store.path(),
@@ -18396,14 +18396,14 @@ fn a_run_says_what_the_machines_observer_saw_of_each_step() {
     );
     let state = tempfile::tempdir().unwrap();
     let nix = FakeNix::new(store.path(), specs());
-    let program = |path: &str| Some(crate::observe::Asked::Program(path.into()));
+    let program = |path: &str| Some(provable_observe::run::Asked::Program(path.into()));
     let ran = crate::check::check_observed(&nix, &options(state.path()), program(&observer).as_ref()).unwrap();
     assert_eq!(
         states(&ran),
         [("later".into(), State::Succeeded), ("unit".into(), State::Succeeded)],
         "{ran:#?}"
     );
-    let observed = |name: &str| -> crate::observe::Observed {
+    let observed = |name: &str| -> provable_observe::run::Observed {
         let outcome = ran.outcomes.iter().find(|outcome| outcome.name == name).unwrap();
         serde_json::from_value(outcome.record.output["observed"].clone()).unwrap()
     };
@@ -18632,7 +18632,7 @@ fn a_run_asks_the_machines_collector_and_goes_on_without_one() {
     let mut socket: PathBuf = here.strip_prefix(shared).unwrap().iter().map(|_| "..").collect();
     socket.push(there.strip_prefix(shared).unwrap());
     socket.push("s");
-    let asked = crate::observe::Asked::Collector(socket.clone());
+    let asked = provable_observe::run::Asked::Collector(socket.clone());
 
     let ran = crate::check::check_observed(&nix, &options, Some(&asked)).unwrap();
     assert_eq!(states(&ran), [("unit".into(), State::Succeeded)], "{ran:#?}");
@@ -18687,7 +18687,7 @@ fn a_run_asks_the_machines_collector_and_goes_on_without_one() {
                 }
             }
         };
-        let probe = found(&crate::observe::probe_name());
+        let probe = found(&provable_observe::run::probe_name());
         write(serde_json::json!({"kind":"open","at_ms":provable_observe::now_ms(),"pid":pid,"path":probe,"mode":"r"}))
             .unwrap();
         // The log of this run, which is the one the probe was in.
@@ -18718,7 +18718,7 @@ fn a_run_asks_the_machines_collector_and_goes_on_without_one() {
         "{words:?}"
     );
     assert!(rest.is_empty(), "a run this short renews nothing");
-    let seen: crate::observe::Observed =
+    let seen: provable_observe::run::Observed =
         serde_json::from_value(ran.outcomes[0].record.output["observed"].clone()).unwrap();
     assert_eq!(
         (
@@ -18733,6 +18733,91 @@ fn a_run_asks_the_machines_collector_and_goes_on_without_one() {
     assert_eq!(seen.paths, [("/etc/hosts".to_owned(), "r".to_owned())]);
     let said = fs::read_to_string(ran.run_dir.join("observed.jsonl")).unwrap();
     assert!(said.lines().last().unwrap().contains(r#""ended":"lease""#), "{said}");
+}
+
+/// Over any lines an observer might write: reading them never panics, nothing is
+/// listed that is under a folder of the step's own, no more paths are listed than the
+/// limit, and the count by folder is the count of opens outside.
+#[test]
+fn whatever_an_observer_writes_is_read_and_nothing_of_the_steps_own_is_listed() {
+    use proptest::prelude::*;
+    use provable_observe::run::{Line, PATH_LIMIT, Places, UNPLACED_LIMIT, attributed};
+    let pid = || 1i64..6;
+    let path = || {
+        prop_oneof![
+            "/own/[a-c]{1,2}",
+            "/dev/[a-c]{1,2}",
+            "/[a-c]{1,2}/[a-c]{1,2}/[a-z]{1,3}",
+            Just("/".to_owned()),
+            Just(String::new()),
+        ]
+    };
+    let line = prop_oneof![
+        (0i64..100, pid(), pid(), any::<bool>()).prop_map(|(at_ms, pid, ppid, adopted)| Ok(Line::Fork {
+            at_ms,
+            pid,
+            ppid,
+            adopted: adopted.then(|| "program under /own".to_owned())
+        })),
+        (0i64..100, pid(), path(), "[rwx]{0,2}", any::<bool>(), any::<bool>()).prop_map(
+            |(at_ms, pid, path, mode, ok, resolved)| Ok(Line::Open {
+                at_ms,
+                pid,
+                path,
+                mode,
+                ok,
+                resolved,
+                as_asked: !ok && resolved,
+            })
+        ),
+        (0i64..100, pid(), path(), any::<bool>(), any::<bool>(), any::<bool>()).prop_map(
+            |(at_ms, pid, path, ok, resolved, as_asked)| Ok(Line::Look {
+                at_ms,
+                pid,
+                path,
+                ok,
+                resolved,
+                as_asked,
+            })
+        ),
+        (0i64..100).prop_map(|at_ms| Ok(Line::Mark { at_ms })),
+        (0i64..100).prop_map(|at_ms| Ok(Line::Lost { at_ms })),
+        Just(Err(())),
+    ];
+    crate::properties::holds(
+        &(prop::collection::vec(line, 0..400), 0i64..100, 0i64..100, 0usize..12),
+        |(lines, from, to, proven)| {
+            let places = Places {
+                own: &[PathBuf::from("/own")],
+                system: &["/a"],
+                not_system: &["/a/b"],
+                hidden: None,
+            };
+            let observed = attributed(&lines, 1, from, to, &places, proven, None).0;
+            let of_system = observed.system.as_ref().map_or(0, |system| system.opens);
+            prop_assert!(observed.outside.values().sum::<usize>() + of_system <= observed.opens);
+            prop_assert!(
+                observed
+                    .paths
+                    .iter()
+                    .all(|(path, _)| !path.starts_with("/a/") || path.starts_with("/a/b"))
+            );
+            prop_assert!(observed.paths.len() <= PATH_LIMIT);
+            prop_assert!(observed.longer <= observed.opens);
+            prop_assert!(observed.unplaced.len() <= UNPLACED_LIMIT);
+            prop_assert!(observed.unplaced.iter().map(|kind| kind.opens).sum::<usize>() <= observed.unresolved);
+            prop_assert!(observed.unplaced.windows(2).all(|pair| pair[0].opens >= pair[1].opens));
+            prop_assert!(
+                observed
+                    .paths
+                    .iter()
+                    .all(|(path, _)| !path.starts_with("/own/") && !path.starts_with("/dev/"))
+            );
+            prop_assert!(observed.outside.values().sum::<usize>() <= observed.opens);
+            prop_assert_eq!(observed.unread, lines.iter().filter(|line| line.is_err()).count());
+            Ok(())
+        },
+    );
 }
 
 /// `provable mark`: a marker made for a person to plant is printed once and written down by

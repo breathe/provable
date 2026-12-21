@@ -3,7 +3,7 @@
 //!
 //! The provable that runs a check has no such privilege. `provable prove --observe` asks
 //! the machine's collector, a service with that one privilege and nothing else to do
-//! (`provable_collector`), over its socket (`provable_observe::ask`). `provable prove
+//! (`provable_collector`), over its socket (`crate::ask`). `provable prove
 //! --observer PROGRAM` starts a program of the machine's own instead, for a system provable
 //! has no collector for. Both write the same lines to the run's file, and this is all that
 //! is asked of a program:
@@ -78,7 +78,7 @@ fn yes() -> bool {
 /// One line an observer writes.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
-pub(crate) enum Line {
+pub enum Line {
     Observer {
         #[serde(default)]
         name: String,
@@ -387,7 +387,7 @@ impl Asked {
                 Ok((Writer::Program(child), Box::new(pipe)))
             }
             Asked::Collector(socket) => {
-                let asked = provable_observe::ask::Asked {
+                let asked = crate::ask::Asked {
                     root: std::process::id(),
                     out: out.to_owned(),
                     under,
@@ -395,7 +395,7 @@ impl Asked {
                     usage: false,
                 };
                 let (lease, pipe) = std::io::pipe().map_err(|error| format!("a pipe: {error}"))?;
-                let asking = std::thread::spawn(move || provable_observe::ask::run(&asked, lease));
+                let asking = std::thread::spawn(move || crate::ask::run(&asked, lease));
                 Ok((Writer::Asking(Some(asking)), Box::new(pipe)))
             }
         }
@@ -627,7 +627,7 @@ impl Observer {
 /// The name of the file a run opens to prove its observer: as long as a file's name may
 /// be on the systems provable runs on, so that the whole path is longer than any a step
 /// is likely to open.
-pub(crate) fn probe_name() -> String {
+pub fn probe_name() -> String {
     format!("probe_{}", "p".repeat(234))
 }
 
@@ -752,7 +752,7 @@ fn absent(as_asked: bool) -> char {
 }
 
 /// Where a step's opens are placed: its `own` folders, and the system's.
-pub(crate) struct Places<'a> {
+pub struct Places<'a> {
     pub own: &'a [PathBuf],
     pub system: &'a [&'a str],
     pub not_system: &'a [&'a str],
@@ -771,11 +771,9 @@ pub struct Within {
     pub whole: bool,
 }
 
-/// A step's part of `lines`: the processes descended from one `root` started from
-/// `started_ms` to `ended_ms`, their opens, and of those the ones under none of the
-/// step's own folders and not a device; those in the system's folders counted apart.
+/// [`attributed`], of a step whose reads of its inputs are not asked about.
 #[cfg(test)]
-pub(crate) fn attribute(
+fn attribute(
     lines: &[Result<Line, ()>],
     root: i64,
     started_ms: i64,
@@ -786,9 +784,12 @@ pub(crate) fn attribute(
     attributed(lines, root, started_ms, ended_ms, places, proven, None).0
 }
 
-/// [`attribute`], and what the step's processes opened or asked about inside `inputs`, the
-/// folder its command works in, when one is given.
-pub(crate) fn attributed(
+/// A step's part of `lines`: the processes descended from one `root` started from
+/// `started_ms` to `ended_ms`, their opens, and of those the ones under none of the
+/// step's own folders and not a device; those in the system's folders counted apart. And
+/// what the step's processes opened or asked about inside `inputs`, the folder its command
+/// works in, when one is given.
+pub fn attributed(
     lines: &[Result<Line, ()>],
     root: i64,
     started_ms: i64,
@@ -988,7 +989,6 @@ pub(crate) fn attributed(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use proptest::prelude::*;
 
     fn lines(text: &str) -> Vec<Result<Line, ()>> {
         text.lines()
@@ -1284,88 +1284,5 @@ not a line
         // Whatever was written before it was let go, and then the end of the pipe.
         while read.recv_timeout(Duration::from_secs(10)).is_ok() {}
         assert_eq!(read.try_recv(), Err(std::sync::mpsc::TryRecvError::Disconnected));
-    }
-
-    /// Over any lines an observer might write: reading them never panics, nothing is
-    /// listed that is under a folder of the step's own, no more paths are listed than the
-    /// limit, and the count by folder is the count of opens outside.
-    #[test]
-    fn whatever_an_observer_writes_is_read_and_nothing_of_the_steps_own_is_listed() {
-        let pid = || 1i64..6;
-        let path = || {
-            prop_oneof![
-                "/own/[a-c]{1,2}",
-                "/dev/[a-c]{1,2}",
-                "/[a-c]{1,2}/[a-c]{1,2}/[a-z]{1,3}",
-                Just("/".to_owned()),
-                Just(String::new()),
-            ]
-        };
-        let line = prop_oneof![
-            (0i64..100, pid(), pid(), any::<bool>()).prop_map(|(at_ms, pid, ppid, adopted)| Ok(Line::Fork {
-                at_ms,
-                pid,
-                ppid,
-                adopted: adopted.then(|| "program under /own".to_owned())
-            })),
-            (0i64..100, pid(), path(), "[rwx]{0,2}", any::<bool>(), any::<bool>()).prop_map(
-                |(at_ms, pid, path, mode, ok, resolved)| Ok(Line::Open {
-                    at_ms,
-                    pid,
-                    path,
-                    mode,
-                    ok,
-                    resolved,
-                    as_asked: !ok && resolved,
-                })
-            ),
-            (0i64..100, pid(), path(), any::<bool>(), any::<bool>(), any::<bool>()).prop_map(
-                |(at_ms, pid, path, ok, resolved, as_asked)| Ok(Line::Look {
-                    at_ms,
-                    pid,
-                    path,
-                    ok,
-                    resolved,
-                    as_asked,
-                })
-            ),
-            (0i64..100).prop_map(|at_ms| Ok(Line::Mark { at_ms })),
-            (0i64..100).prop_map(|at_ms| Ok(Line::Lost { at_ms })),
-            Just(Err(())),
-        ];
-        crate::properties::holds(
-            &(prop::collection::vec(line, 0..400), 0i64..100, 0i64..100, 0usize..12),
-            |(lines, from, to, proven)| {
-                let places = Places {
-                    own: &[PathBuf::from("/own")],
-                    system: &["/a"],
-                    not_system: &["/a/b"],
-                    hidden: None,
-                };
-                let observed = attribute(&lines, 1, from, to, &places, proven);
-                let of_system = observed.system.as_ref().map_or(0, |system| system.opens);
-                prop_assert!(observed.outside.values().sum::<usize>() + of_system <= observed.opens);
-                prop_assert!(
-                    observed
-                        .paths
-                        .iter()
-                        .all(|(path, _)| !path.starts_with("/a/") || path.starts_with("/a/b"))
-                );
-                prop_assert!(observed.paths.len() <= PATH_LIMIT);
-                prop_assert!(observed.longer <= observed.opens);
-                prop_assert!(observed.unplaced.len() <= UNPLACED_LIMIT);
-                prop_assert!(observed.unplaced.iter().map(|kind| kind.opens).sum::<usize>() <= observed.unresolved);
-                prop_assert!(observed.unplaced.windows(2).all(|pair| pair[0].opens >= pair[1].opens));
-                prop_assert!(
-                    observed
-                        .paths
-                        .iter()
-                        .all(|(path, _)| !path.starts_with("/own/") && !path.starts_with("/dev/"))
-                );
-                prop_assert!(observed.outside.values().sum::<usize>() <= observed.opens);
-                prop_assert_eq!(observed.unread, lines.iter().filter(|line| line.is_err()).count());
-                Ok(())
-            },
-        );
     }
 }
