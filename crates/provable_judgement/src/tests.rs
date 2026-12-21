@@ -395,6 +395,10 @@ const MAY_DEPEND_ON: &[(&str, &[&str])] = &[
     // Deciding runs nothing: records, and nothing that starts a process, opens a
     // connection or holds a credential.
     ("provable-judgement", &["provable-records"]),
+    // What reads the kernel does nothing else, and nothing below names it: a run reaches it
+    // through its socket.
+    ("provable-observe", &[]),
+    ("provable-collector", &["provable-observe"]),
     // A computation has only what it declares: no `provable-trust`.
     (
         "provable-computation",
@@ -415,6 +419,7 @@ const MAY_DEPEND_ON: &[(&str, &[&str])] = &[
             "provable-supervise",
             "provable-judgement",
             "provable-trust",
+            "provable-observe",
         ],
     ),
     (
@@ -437,6 +442,7 @@ const MAY_DEPEND_ON: &[(&str, &[&str])] = &[
             "provable-supervise",
             "provable-judgement",
             "provable-trust",
+            "provable-observe",
             "provable-computation",
             "provable-observation",
             "provable-effect",
@@ -444,8 +450,9 @@ const MAY_DEPEND_ON: &[(&str, &[&str])] = &[
     ),
 ];
 
-/// A manifest's package name and the crates of provable under `[dependencies]`: what it is
-/// built from, not what its tests use.
+/// A manifest's package name and the crates of provable under `[dependencies]`, those for
+/// one system (`[target.….dependencies]`) among them: what it is built from, not what its
+/// tests use.
 fn package_and_dependencies(manifest: &str) -> (String, Vec<String>) {
     let (mut section, mut package, mut dependencies) = (String::new(), String::new(), vec![]);
     for line in manifest.lines().map(str::trim) {
@@ -453,7 +460,7 @@ fn package_and_dependencies(manifest: &str) -> (String, Vec<String>) {
             section = header.trim_end_matches(']').to_string();
         } else if section == "package" && line.starts_with("name") {
             package = line.split('"').nth(1).unwrap_or_default().to_string();
-        } else if section == "dependencies" && line.starts_with("provable-") {
+        } else if (section == "dependencies" || section.ends_with(".dependencies")) && line.starts_with("provable-") {
             let name = line.split(|c: char| c == '.' || c == '=' || c.is_whitespace()).next();
             dependencies.push(name.unwrap_or_default().to_string());
         }
@@ -474,6 +481,14 @@ const MANIFESTS: &[(&str, &str)] = &[
         include_str!("../../provable_events/Cargo.toml"),
     ),
     ("crates/provable_judgement", include_str!("../Cargo.toml")),
+    (
+        "crates/provable_observe",
+        include_str!("../../provable_observe/Cargo.toml"),
+    ),
+    (
+        "crates/provable_collector",
+        include_str!("../../provable_collector/Cargo.toml"),
+    ),
     (
         "crates/provable_records",
         include_str!("../../provable_records/Cargo.toml"),
@@ -523,10 +538,12 @@ fn each_crate_depends_only_on_what_the_design_lets_its_kind() {
     // The table's own reading of a manifest, on one that has what it must not count.
     let (package, dependencies) = package_and_dependencies(
         "[package]\nname = \"provable-x\"\n[dependencies]\nprovable-records.workspace = true\nserde = \"1\"\n\
-         provable-trust = { path = \"../t\" }\n[dev-dependencies]\nprovable-supervise.workspace = true\n",
+         provable-trust = { path = \"../t\" }\n[dev-dependencies]\nprovable-supervise.workspace = true\n\
+         [target.'cfg(target_os = \"linux\")'.dependencies]\nprovable-steps.workspace = true\n\
+         [target.'cfg(target_os = \"linux\")'.dev-dependencies]\nprovable-events.workspace = true\n",
     );
     assert_eq!(package, "provable-x");
-    assert_eq!(dependencies, ["provable-records", "provable-trust"]);
+    assert_eq!(dependencies, ["provable-records", "provable-trust", "provable-steps"]);
 }
 
 /// Deciding runs nothing: no source of this crate names the standard library's ways to

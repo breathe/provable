@@ -55,11 +55,16 @@ Two things record what a check did, and neither refuses anything:
 - **Marked data.** A marker planted in a file a check should never read is looked for in
   what each step leaves (its log, its events, its outputs), and a finding is in the step's
   record and its pass.
-- **An observer.** A run given the machine's observer (`prove --observer`) records, for
-  each step, the files its processes opened outside its own folders and the Nix store. The
-  run proves the observer before it believes it, and a step says how complete the
-  observation was. On the one system with an observer, about one open in five cannot be
-  placed, and events can be lost on a busy machine. There is no observer on Linux.
+- **An observer.** A run that is watched (`prove --observe`, or `--observer PROGRAM`)
+  records, for each step, the files its processes opened outside its own folders and the
+  Nix store. The run proves the observer before it believes it, and a step says how
+  complete the observation was. On macOS the observer is a program outside provable, about
+  one open in five cannot be placed, and events can be lost on a busy machine.
+
+On Linux the observer is provable's collector, a service a machine turns on
+(`nixosModules.collector`). It is not root: it runs as a user of its own with `CAP_BPF` and
+`CAP_PERFMON`, which let it read anything the kernel holds and change nothing. Whoever is
+let ask it can have a process of their own watched, and no other user's.
 
 ## What a pass and an admission prove
 

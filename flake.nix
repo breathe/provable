@@ -45,10 +45,30 @@
           # The tests hold this catalogue and the Nix helpers to the code, when they compile.
           ./docs/reference.md
           ./nix/lib.nix
-          # And the event tools' own workspace to this one.
+          # And the event tools' and the collector's own workspaces to this one.
           ./nix/event_tools/Cargo.toml
+          ./nix/collector/Cargo.toml
         ];
       };
+      # The collector for Linux, and what its build is told (nix/collector/package.nix).
+      collector =
+        pkgs:
+        import ./nix/collector/package.nix {
+          inherit pkgs;
+          crates = ./crates;
+        };
+      # The collector under its own unit in a machine of its own, where the test is root: one
+      # test for each kernel, and with `provable` a real run of it is observed there. What
+      # the test leaves is the check's inputs, so it is made, or made again, only when
+      # something the machine is built from changed.
+      collectorTried =
+        pkgs: machine:
+        self.lib.check {
+          inputs = pkgs.testers.runNixOSTest (
+            import ./nix/collector/machine.nix ({ module = self.nixosModules.collector; } // machine)
+          );
+          command = [ "${pkgs.coreutils}/bin/true" ];
+        };
       # The files of the repository that have a formatter other than rustfmt, for the check
       # that holds them to it, and the shell files among them, for the one that lints them.
       formatted = lib.fileset.fileFilter (
@@ -192,6 +212,17 @@
           provable.root.package = lib.mkDefault self.packages.${pkgs.stdenv.hostPlatform.system}.provable;
         };
 
+      # A NixOS machine's collector, which says what a run's processes did: see
+      # nix/collector.nix.
+      nixosModules.collector =
+        { lib, pkgs, ... }:
+        {
+          imports = [ ./nix/collector.nix ];
+          provable.collector.package =
+            lib.mkDefault
+              self.packages.${pkgs.stdenv.hostPlatform.system}.collector;
+        };
+
       # The workspace formatted, linted and compiled, then each test binary run alone, in the
       # development shell: `fmt`, `clippy`, `compile`, and one `tests.<binary>` for each
       # binary `compile` made, each with its own time and result.
@@ -258,6 +289,14 @@
             ++ map (file: lib.path.removePrefix ./. file) (lib.fileset.toList shellFiles);
           };
         }
+        # The newest kernel, and the one a machine has when it asks for none.
+        // lib.optionalAttrs (pkgs.stdenv.hostPlatform.system == "x86_64-linux") {
+          collector-latest = collectorTried pkgs {
+            kernel = pkgs.linuxPackages_latest;
+            provable = self.packages.${pkgs.stdenv.hostPlatform.system}.provable;
+          };
+          collector-default = collectorTried pkgs { kernel = pkgs.linuxPackages; };
+        }
       );
 
       # In a session loaded with `provable shell-env`, Cargo keeps its home in a folder of the
@@ -276,6 +315,7 @@
         }
         // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
           tpm-key = self.packages.${pkgs.stdenv.hostPlatform.system}.tpm-key;
+          collector = self.packages.${pkgs.stdenv.hostPlatform.system}.collector;
         }
       );
 
@@ -336,6 +376,8 @@
           "proofs"
           "formats"
           "shell-lint"
+          "collector-latest"
+          "collector-default"
         ];
         builds.aarch64-darwin = [
           "provable"
@@ -344,6 +386,7 @@
         builds.x86_64-linux = [
           "provable"
           "tpm-key"
+          "collector"
         ];
         # The channel of admitted commits offers that command: a machine deploys provable as
         # it deploys anything provable gates.
@@ -360,6 +403,10 @@
         };
         channel.x86_64-linux.tpm-key = {
           build = "tpm-key";
+        };
+        # And its collector, which `nixosModules.collector` runs.
+        channel.x86_64-linux.collector = {
+          build = "collector";
         };
         # The channel is pushed to where the repository is published, and each of its commits
         # is signed by a key the gating machine's hardware holds: whoever takes it names this
@@ -472,6 +519,8 @@
           };
         }
         // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
+          # What reads the kernel for a run that asks what its processes did.
+          collector = (collector pkgs).package;
           # The hardware key program for a machine with a TPM 2.0 (hardware/tpm_key.sh), with the
           # tools it calls.
           tpm-key = pkgs.writeShellApplication {
@@ -525,10 +574,14 @@
             PROVABLE_TEST_HOME_MANAGER = "${home-manager}";
           }
           # On Linux a check is confined in namespaces made by bubblewrap, whose place provable
-          # is told when it is compiled: the tests' provable here, as the packaged one.
-          // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
-            PROVABLE_BWRAP = "${pkgs.bubblewrap}/bin/bwrap";
-          }
+          # is told when it is compiled: the tests' provable here, as the packaged one. And
+          # the collector's build is told what compiles its programs for the kernel.
+          // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux (
+            {
+              PROVABLE_BWRAP = "${pkgs.bubblewrap}/bin/bwrap";
+            }
+            // (collector pkgs).bpf
+          )
         );
       });
 

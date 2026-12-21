@@ -1,11 +1,12 @@
-//! An observer of what a run's processes do: a program of the machine's that watches the
-//! kernel, which provable starts beside a run and reads from.
+//! An observer of what a run's processes do: something with the privilege to watch the
+//! kernel, which a run asks to watch it and reads from.
 //!
-//! Provable cannot see what a command reads. A program with the privilege can, and what it
-//! takes (a privilege, code for one system, a process that outlives a step) is not
-//! provable's to hold. So `provable prove --observer PROGRAM` starts that program once for
-//! the run and reads what it writes. Provable names no such program; this is all it asks
-//! of one:
+//! The provable that runs a check has no such privilege. `provable prove --observe` asks
+//! the machine's collector, a service with that one privilege and nothing else to do
+//! (`provable_collector`), over its socket (`provable_observe::ask`). `provable prove
+//! --observer PROGRAM` starts a program of the machine's own instead, for a system provable
+//! has no collector for. Both write the same lines to the run's file, and this is all that
+//! is asked of a program:
 //!
 //! - It is started as `PROGRAM --root PID --out FILE --under DIR …`, with a pipe on its
 //!   standard input. `PID` is the provable that runs the checks. It follows that process
@@ -53,7 +54,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 /// How long an observer has to say it is ready.
@@ -305,9 +306,105 @@ impl Drop for Lease {
     }
 }
 
-/// An observer started for a run.
+/// Who a run asks to watch it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Asked {
+    /// The machine's collector, which listens on this socket (`prove --observe`).
+    Collector(PathBuf),
+    /// A program of the machine's own (`prove --observer PROGRAM`).
+    Program(PathBuf),
+}
+
+impl std::fmt::Display for Asked {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        match self {
+            Asked::Collector(_) => write!(f, "the machine's collector"),
+            Asked::Program(program) => write!(f, "{}", program.display()),
+        }
+    }
+}
+
+/// What writes an observer's lines to the run's file: the program started, or this
+/// process's own thread that hands on what the collector answers.
+enum Writer {
+    Program(Child),
+    Asking(Option<std::thread::JoinHandle<Result<(), String>>>),
+}
+
+impl Writer {
+    /// How it ended, once it has: nothing more will be written.
+    fn ended(&mut self) -> Option<String> {
+        match self {
+            Writer::Program(child) => child
+                .try_wait()
+                .ok()
+                .flatten()
+                .map(|status| format!("it ended ({status})")),
+            Writer::Asking(asking) if asking.as_ref().is_some_and(|asking| !asking.is_finished()) => None,
+            Writer::Asking(asking) => Some(match asking.take().map(std::thread::JoinHandle::join) {
+                Some(Ok(Err(why))) => why,
+                Some(Err(_)) => "asking it panicked".into(),
+                Some(Ok(Ok(()))) | None => "it ended".into(),
+            }),
+        }
+    }
+
+    /// Stop it, when it did not end by itself. A thread cannot be stopped: its lease is
+    /// closed by now, and it ends when the collector does its part or is gone.
+    fn stop(&mut self) {
+        if let Writer::Program(child) = self {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+/// The run's end of a lease's pipe.
+type Pipe = Box<dyn std::io::Write + Send>;
+
+impl Asked {
+    /// Have the descendants of this process watched, with what is seen written to `out`.
+    /// `under` are the run's own folders.
+    fn begin(&self, out: &Path, under: Vec<PathBuf>) -> Result<(Writer, Pipe), String> {
+        match self {
+            Asked::Program(program) => {
+                let mut child = Command::new(program)
+                    .arg("--root")
+                    .arg(std::process::id().to_string())
+                    .arg("--out")
+                    .arg(out)
+                    .args(
+                        under
+                            .into_iter()
+                            .flat_map(|folder| ["--under".into(), folder.into_os_string()]),
+                    )
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .spawn()
+                    .map_err(|error| format!("it could not be started: {error}"))?;
+                let pipe = child.stdin.take().ok_or("it was started with no pipe")?;
+                Ok((Writer::Program(child), Box::new(pipe)))
+            }
+            Asked::Collector(socket) => {
+                let asked = provable_observe::ask::Asked {
+                    root: std::process::id(),
+                    out: out.to_owned(),
+                    under,
+                    socket: socket.clone(),
+                    usage: false,
+                };
+                let (lease, pipe) = std::io::pipe().map_err(|error| format!("a pipe: {error}"))?;
+                let asking = std::thread::spawn(move || provable_observe::ask::run(&asked, lease));
+                Ok((Writer::Asking(Some(asking)), Box::new(pipe)))
+            }
+        }
+    }
+}
+
+/// An observer that watches a run.
 pub struct Observer {
-    child: Child,
+    writer: Writer,
     lease: Option<Lease>,
     out: PathBuf,
     /// Where in its file the next step is read from.
@@ -323,56 +420,48 @@ pub struct Observer {
 }
 
 impl Observer {
-    /// Start `program` to watch this process's descendants, writing to
+    /// Ask `asked` to watch this process's descendants, writing to
     /// `<run_dir>/observed.jsonl`, and wait for it to say it is ready. The error is why the
     /// run is not observed; the run goes on without.
     ///
     /// `under` are the run's own folders, where its steps make the programs they run: the
-    /// observer is given each that exists (`--under DIR`), and one that can follows a
-    /// program there that the system starts for a step, which descends from nothing of
-    /// the run's.
-    pub fn start(program: &Path, run_dir: &Path, under: &[PathBuf]) -> Result<Observer, String> {
+    /// observer is given each that exists, and one that can follows a program there that
+    /// the system starts for a step, which descends from nothing of the run's.
+    pub fn start(asked: &Asked, run_dir: &Path, under: &[PathBuf]) -> Result<Observer, String> {
         // The folder as the kernel names it: what the observer reports of a file in it is
         // compared with this.
         let run_dir = fs::canonicalize(run_dir).map_err(|error| format!("{}: {error}", run_dir.display()))?;
         let out = run_dir.join("observed.jsonl");
         fs::write(&out, "").map_err(|error| format!("{}: {error}", out.display()))?;
         let began = Instant::now();
-        let mut child = Command::new(program)
-            .arg("--root")
-            .arg(std::process::id().to_string())
-            .arg("--out")
-            .arg(&out)
-            .args(
-                under
-                    .iter()
-                    .filter_map(|folder| fs::canonicalize(folder).ok())
-                    .flat_map(|folder| ["--under".into(), folder.into_os_string()]),
-            )
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|error| format!("{} could not be started: {error}", program.display()))?;
-        let lease = child.stdin.take();
+        let under = under
+            .iter()
+            .filter_map(|folder| fs::canonicalize(folder).ok())
+            .collect();
+        let (mut writer, pipe) = asked.begin(&out, under)?;
+        let mut ended = None;
         let said = loop {
             let first = fs::read_to_string(&out).unwrap_or_default();
             if let Some(line) = first.lines().next().filter(|_| first.contains('\n')) {
                 break serde_json::from_str::<Line>(line)
                     .map_err(|error| format!("its first line is not one: {error}"));
             }
-            if let Ok(Some(status)) = child.try_wait() {
-                break Err(format!("it ended ({status}) before it said it was ready"));
+            // One that has ended has written all it will, and the file is read once more after.
+            if let Some(how) = ended.take() {
+                break Err(format!("{how} before it said it was ready"));
+            }
+            ended = writer.ended();
+            if ended.is_some() {
+                continue;
             }
             if began.elapsed() > READY {
                 break Err(format!("it had not said it was ready after {} s", READY.as_secs()));
             }
             std::thread::sleep(POLL);
         };
-        let stop = |mut child: Child, lease: Option<ChildStdin>, why: String| {
-            drop(lease);
-            let _ = child.kill();
-            let _ = child.wait();
+        let stop = |mut writer: Writer, pipe: Pipe, why: String| {
+            drop(pipe);
+            writer.stop();
             Err(why)
         };
         match said {
@@ -385,8 +474,8 @@ impl Observer {
                 ..
             }) => match proven(&out) {
                 Ok(proven_path_bytes) => Ok(Observer {
-                    child,
-                    lease: lease.map(|pipe| Lease::keep(pipe, RENEW)),
+                    writer,
+                    lease: Some(Lease::keep(pipe, RENEW)),
                     out,
                     read_to: std::cell::Cell::new(0),
                     name,
@@ -396,18 +485,18 @@ impl Observer {
                     proven_path_bytes,
                     ready_seconds: began.elapsed().as_secs_f64(),
                 }),
-                Err(why) => stop(child, lease, why),
+                Err(why) => stop(writer, pipe, why),
             },
             Ok(Line::Observer { why, .. }) => stop(
-                child,
-                lease,
+                writer,
+                pipe,
                 format!(
                     "it cannot watch: {}",
                     why.unwrap_or_else(|| "it did not say why".into())
                 ),
             ),
-            Ok(_) => stop(child, lease, "its first line does not say what it is".into()),
-            Err(why) => stop(child, lease, why),
+            Ok(_) => stop(writer, pipe, "its first line does not say what it is".into()),
+            Err(why) => stop(writer, pipe, why),
         }
     }
 
@@ -515,16 +604,12 @@ impl Observer {
     pub fn end(mut self) -> bool {
         drop(self.lease.take());
         let began = Instant::now();
-        loop {
-            match self.child.try_wait() {
-                Ok(Some(_)) => break,
-                _ if began.elapsed() > LAST => {
-                    let _ = self.child.kill();
-                    let _ = self.child.wait();
-                    break;
-                }
-                _ => std::thread::sleep(POLL),
+        while self.writer.ended().is_none() {
+            if began.elapsed() > LAST {
+                self.writer.stop();
+                break;
             }
+            std::thread::sleep(POLL);
         }
         let said_its_last = matches!(
             read_from(&self.out, self.read_to.get()).0.last(),

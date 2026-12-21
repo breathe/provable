@@ -650,17 +650,21 @@ pub(crate) fn check_within(nix: &dyn Nix, options: &Options, until: Option<Withi
 #[derive(Clone, Copy, Default)]
 struct Manner<'a> {
     until: Option<Within<'a>>,
-    /// The machine's observer, started beside the run.
-    observer: Option<&'a Path>,
+    /// Who watches what the run's processes do.
+    observer: Option<&'a crate::observe::Asked>,
     /// The checks whose outputs the run is to leave in the store; the checks named, when
     /// nothing says.
     kept: Option<&'a [String]>,
 }
 
-/// [`check`], with a program of the machine's started beside the run to observe what its
-/// processes do (see `observe`): each step that runs a command then says what was observed
-/// of it, or why nothing was.
-pub fn check_observed(nix: &dyn Nix, options: &Options, observer: Option<&Path>) -> Result<Report, String> {
+/// [`check`], with an observer of the machine's asked to watch what the run's processes do
+/// (see `observe`): each step that runs a command then says what was observed of it, or why
+/// nothing was.
+pub fn check_observed(
+    nix: &dyn Nix,
+    options: &Options,
+    observer: Option<&crate::observe::Asked>,
+) -> Result<Report, String> {
     let manner = Manner {
         observer,
         ..Default::default()
@@ -675,7 +679,7 @@ pub fn check_required(
     nix: &dyn Nix,
     options: &Options,
     offered: &[String],
-    observer: Option<&Path>,
+    observer: Option<&crate::observe::Asked>,
 ) -> Result<Report, String> {
     let manner = Manner {
         observer,
@@ -941,15 +945,15 @@ fn check_begun(
     // The machine's observer, when the run was given one: started before any step, held
     // to the run's end. One that cannot watch does not stop the run; each step says why
     // it was not observed.
-    let observing = observer.map(|program| {
-        let started = crate::observe::Observer::start(program, &run_dir, &{
+    let observing = observer.map(|asked| {
+        let started = crate::observe::Observer::start(asked, &run_dir, &{
             // The folders the run's steps make programs in: the run's scratch, and the
             // cache with their build folders and outputs.
             let scratch = scratch::temporary().join(format!("{}{run}", scratch::RUN_PREFIX));
             let _ = fs::create_dir_all(&scratch);
             [scratch, options.cache.root.clone()]
         })
-        .map_err(|why| format!("{}: {why}", program.display()));
+        .map_err(|why| format!("{asked}: {why}"));
         match &started {
             Ok(observer) => eprintln!(
                 "provable prove: observed by {} {} (ready in {:.1}s)",

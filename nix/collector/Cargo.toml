@@ -1,0 +1,24 @@
+# The workspace the collector is built in as a package of its own (`packages.collector` in
+# the flake): its crate, the one it reads records with, and nothing else of provable, so the
+# package is built again, and tried in machines of its own, only when they change. What it
+# says of the workspace is what the repository's Cargo.toml says; a test holds the two to
+# each other. Cargo.lock beside it is this workspace's own.
+[workspace]
+resolver = "3"
+members = ["crates/provable_observe", "crates/provable_collector"]
+
+[workspace.package]
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.89"
+publish = false
+repository = "https://github.com/breathe/provable"
+license = "MIT OR Apache-2.0"
+
+[workspace.dependencies]
+provable-observe = { path = "crates/provable_observe" }
+serde_json = "1"
+tempfile = "3"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"

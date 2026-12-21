@@ -1,7 +1,7 @@
 //! `provable`: the command.
 //!
 //! ```text
-//! provable prove [--flake DIR] [--state DIR] [--cache DIR] [--staged | --rev REV] [--brief] [--cache-budget SIZE] [--cache-slot-limit SIZE] [--recheck] [--then-recheck] [--observer PROGRAM] [--jobs N] [--target TARGET | CHECK ...]
+//! provable prove [--flake DIR] [--state DIR] [--cache DIR] [--staged | --rev REV] [--brief] [--cache-budget SIZE] [--cache-slot-limit SIZE] [--recheck] [--then-recheck] [--observe | --observer PROGRAM] [--jobs N] [--target TARGET | CHECK ...]
 //! provable prove --due [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--jobs N]
 //! provable prove --recheck --budget SECONDS [--flake DIR] [--state DIR] [--cache DIR] [--brief]
 //! provable run [--flake DIR] [--state DIR] [--cache DIR] CHECK [-- COMMAND ...]
@@ -67,6 +67,7 @@ use provable_cli::deploy::{self, Deployment, Ran, RunOptions as DeployRunOptions
 use provable_cli::gate::{GateOptions, gate};
 use provable_cli::hook::{self, Format};
 use provable_cli::nix::{CacheOverride, Nix, NixCli};
+use provable_cli::observe::Asked;
 use provable_cli::run::{
     RunOptions, SHELL_VARIABLE, prepare_run, session, shell_env, stale_shell, start, start_session, update,
 };
@@ -225,7 +226,7 @@ const USAGE: &str = "usage, what a person types:
        provable show taken|costs|keys|signal|evidence ...   what the records say, one view at a time
        provable shell [-- COMMAND ...]       the project's own environment
 every command and its options; most are run by the jobs a machine keeps, and seldom typed:
-       provable prove [--flake DIR] [--state DIR] [--cache DIR] [--staged | --rev REV] [--brief] [--cache-budget SIZE] [--cache-slot-limit SIZE] [--recheck] [--then-recheck] [--observer PROGRAM] [--jobs N] [--target TARGET | CHECK ...]
+       provable prove [--flake DIR] [--state DIR] [--cache DIR] [--staged | --rev REV] [--brief] [--cache-budget SIZE] [--cache-slot-limit SIZE] [--recheck] [--then-recheck] [--observe | --observer PROGRAM] [--jobs N] [--target TARGET | CHECK ...]
        provable prove --due [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--jobs N]
        provable prove --recheck --budget SECONDS [--flake DIR] [--state DIR] [--cache DIR] [--brief]
        provable run [--flake DIR] [--state DIR] [--cache DIR] CHECK [-- COMMAND ...]
@@ -330,8 +331,8 @@ enum Request {
     },
     /// With a target: only the checks it requires of this machine's system.
     /// And whether a recheck is started behind it once it has reported.
-    /// And the machine's observer, started beside the run, when one was named.
-    Check(Options, Option<String>, bool, Option<PathBuf>),
+    /// And who watches the run, when it is to be watched.
+    Check(Options, Option<String>, bool, Option<Asked>),
     /// Run the checks that run of themselves and are due, then collect the store if due.
     Due(Options),
     /// Admit each target that judges a branch, at the commit the branch names now.
@@ -1633,7 +1634,7 @@ fn parse_as(mut args: impl Iterator<Item = String>, shown: bool) -> Result<Reque
     let mut recheck = false;
     let mut jobs = provable_cli::check::default_jobs();
     let mut then_recheck = false;
-    let mut observer: Option<PathBuf> = None;
+    let mut observer: Option<Asked> = None;
     // `admit --due`: the targets that judge a branch, at the commit it names.
     let mut landed = false;
     let mut take_branch = "main".to_owned();
@@ -1757,8 +1758,21 @@ fn parse_as(mut args: impl Iterator<Item = String>, shown: bool) -> Result<Reque
                     .ok_or(format!("--jobs takes a number above 0, not {given:?}"))?;
             }
             "--then-recheck" if command == "prove" || command == "admit" => then_recheck = true,
-            "--observer" if command == "prove" => {
-                observer = Some(PathBuf::from(args.next().ok_or("--observer needs a program")?))
+            "--observe" | "--observer" if command == "prove" => {
+                let asked = match arg.as_str() {
+                    "--observe" if !cfg!(target_os = "linux") => {
+                        return Err(format!(
+                            "--observe asks the machine's collector, and provable has one for Linux only: --observer PROGRAM names a program that observes here\n{USAGE}"
+                        ));
+                    }
+                    "--observe" => Asked::Collector(provable_observe::SOCKET.into()),
+                    _ => Asked::Program(args.next().ok_or("--observer needs a program")?.into()),
+                };
+                if observer.replace(asked).is_some() {
+                    return Err(format!(
+                        "--observe and --observer each say who watches the run; give one, once\n{USAGE}"
+                    ));
+                }
             }
             "--budget" if command == "recheck" => {
                 let seconds = args.next().ok_or("--budget needs a number of seconds")?;
@@ -2933,7 +2947,7 @@ fn say_evidence(chain: &provable_cli::evidence::Chain) -> ExitCode {
             "  observed: {watched} of the {} passes have a run of them again that an observer watched{}",
             passes.len(),
             if watched == 0 {
-                " (check --recheck --observer)"
+                " (prove --recheck --observe)"
             } else {
                 ""
             }
@@ -3812,8 +3826,8 @@ fn main() -> ExitCode {
                 }
             };
             let ran = match &offered {
-                Some(offered) => provable_cli::check::check_required(&NixCli, &options, offered, observer.as_deref()),
-                None => provable_cli::check::check_observed(&NixCli, &options, observer.as_deref()),
+                Some(offered) => provable_cli::check::check_required(&NixCli, &options, offered, observer.as_ref()),
+                None => provable_cli::check::check_observed(&NixCli, &options, observer.as_ref()),
             };
             match ran {
                 Ok(report) => {

@@ -1,0 +1,517 @@
+//! The daemon and the side of a run that asks it, as they are with each other: a real
+//! socket, a real lease on a pipe, a real file. Only the kernel is stood in for, by a source
+//! of records the test writes.
+#![cfg(target_os = "linux")]
+
+use provable_collector::serve::{self, Options, Source};
+use provable_observe::ask::{self, Asked};
+use provable_observe::record::{self, Record};
+use provable_observe::usage::{Counts, Ran};
+use serde_json::{Value, json};
+use std::collections::VecDeque;
+use std::io::{Read, Write};
+use std::os::fd::{AsRawFd, OwnedFd, RawFd};
+use std::os::unix::net::UnixListener;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+/// What stands for the kernel: the test puts records in, and sees what is followed.
+#[derive(Clone, Default)]
+struct Stood {
+    records: Arc<Mutex<VecDeque<Vec<u8>>>>,
+    dropped: Arc<AtomicU64>,
+    followed: Arc<Mutex<Option<u32>>>,
+    /// Whether the watch asked what the tree uses, and the counters as they are now.
+    usage: Arc<Mutex<bool>>,
+    counts: Arc<Mutex<Counts>>,
+}
+
+struct Fake {
+    stood: Stood,
+    /// Something to wait on, which nothing is ever written to.
+    quiet: (OwnedFd, OwnedFd),
+}
+
+impl Source for Fake {
+    fn follow(&mut self, root: u32, usage: bool) -> Result<Vec<(u32, u32)>, String> {
+        *self.stood.followed.lock().unwrap() = Some(root);
+        *self.stood.usage.lock().unwrap() = usage;
+        Ok(vec![(root + 1, root)])
+    }
+    fn counts(&mut self) -> Option<Counts> {
+        self.stood
+            .usage
+            .lock()
+            .unwrap()
+            .then(|| self.stood.counts.lock().unwrap().clone())
+    }
+    fn release(&mut self) {
+        *self.stood.followed.lock().unwrap() = None;
+    }
+    fn waits_on(&self) -> RawFd {
+        self.quiet.0.as_raw_fd()
+    }
+    fn read(&mut self, read: &mut dyn FnMut(&[u8])) -> usize {
+        let waiting: Vec<Vec<u8>> = self.stood.records.lock().unwrap().drain(..).collect();
+        for record in &waiting {
+            read(record);
+        }
+        waiting.len()
+    }
+    fn dropped(&self) -> u64 {
+        self.stood.dropped.load(Ordering::Relaxed)
+    }
+}
+
+/// A daemon serving in a folder of the test's own, stopped when this is dropped.
+struct Daemon {
+    folder: PathBuf,
+    socket: PathBuf,
+    stood: Stood,
+    stop: Arc<AtomicBool>,
+    served: Option<std::thread::JoinHandle<Result<(), String>>>,
+}
+
+impl Daemon {
+    fn start(name: &str, backstop: Duration, source: Option<Result<(), String>>) -> Daemon {
+        // Short: a socket's path may hold about a hundred bytes.
+        let folder = std::env::temp_dir().join(format!("{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        let socket = folder.join("s");
+        let stood = Stood::default();
+        let stop = Arc::new(AtomicBool::new(false));
+        let served = source.map(|source| {
+            let options = Options {
+                socket: socket.clone(),
+                backstop,
+                version: "7".into(),
+            };
+            let fake = source.map(|()| Fake {
+                stood: stood.clone(),
+                quiet: {
+                    let (read, write) = std::io::pipe().unwrap();
+                    (read.into(), write.into())
+                },
+            });
+            let stop = stop.clone();
+            let served = std::thread::spawn(move || serve::run(&options, fake, &stop));
+            until("the daemon listens", || socket.exists());
+            served
+        });
+        Daemon {
+            folder,
+            socket,
+            stood,
+            stop,
+            served,
+        }
+    }
+
+    /// Ask as a run does, for `root`, writing to the file `out` in the
+    /// daemon's folder. The lease it holds, and what it ends with.
+    fn ask(&self, out: &str, root: u32) -> (std::io::PipeWriter, std::thread::JoinHandle<Result<(), String>>) {
+        self.ask_with(out, root, false)
+    }
+
+    /// The same, saying whether to have what the tree uses said too.
+    fn ask_with(
+        &self,
+        out: &str,
+        root: u32,
+        usage: bool,
+    ) -> (std::io::PipeWriter, std::thread::JoinHandle<Result<(), String>>) {
+        let asked = Asked {
+            usage,
+            root,
+            out: self.folder.join(out),
+            under: vec![self.folder.clone()],
+            socket: self.socket.clone(),
+        };
+        let (lease, held) = std::io::pipe().unwrap();
+        (held, std::thread::spawn(move || ask::run(&asked, lease)))
+    }
+
+    fn lines(&self, out: &str) -> Vec<Value> {
+        lines(&self.folder.join(out))
+    }
+
+    fn send(&self, kind: u32, pid: u32, other: u32, name: &[u8]) {
+        self.stood.records.lock().unwrap().push_back(record::write(&Record {
+            ktime_ns: 0,
+            kind,
+            pid,
+            other,
+            result: 0,
+            flags: record::WHOLE,
+            name,
+            walk: b"",
+        }));
+    }
+
+    fn stop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(served) = self.served.take() {
+            served.join().unwrap().unwrap();
+        }
+    }
+}
+
+impl Drop for Daemon {
+    fn drop(&mut self) {
+        self.stop();
+        let _ = std::fs::remove_dir_all(&self.folder);
+    }
+}
+
+fn lines(file: &Path) -> Vec<Value> {
+    std::fs::read_to_string(file)
+        .unwrap_or_default()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap_or_else(|error| panic!("{line}: {error}")))
+        .collect()
+}
+
+fn until(what: &str, mut holds: impl FnMut() -> bool) {
+    let began = Instant::now();
+    while !holds() {
+        assert!(began.elapsed() < Duration::from_secs(20), "waited 20 s for: {what}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// The kinds of the lines, without the marks of a quiet tree: when those fall is a matter
+/// of time.
+fn kinds(lines: &[Value]) -> Vec<&str> {
+    lines
+        .iter()
+        .map(|line| line["kind"].as_str().unwrap())
+        .filter(|kind| *kind != "mark")
+        .collect()
+}
+
+/// The lines of a kind.
+fn of_kind<'a>(lines: &'a [Value], kind: &str) -> Vec<&'a Value> {
+    lines.iter().filter(|line| line["kind"] == kind).collect()
+}
+
+const LONG: Duration = Duration::from_secs(600);
+
+#[test]
+fn a_run_is_watched_from_its_first_line_until_its_lease_closes() {
+    let daemon = Daemon::start("watched", LONG, Some(Ok(())));
+    let me = std::process::id();
+    let (lease, asker) = daemon.ask("observed.jsonl", me);
+    until("the first line", || !daemon.lines("observed.jsonl").is_empty());
+    assert_eq!(
+        daemon.lines("observed.jsonl")[0],
+        json!({"kind":"observer","name":"provable-collector","version":"7","ready":true,
+            "covers":["fork","exec","exit","open","look"],"follows":["descendants"]})
+    );
+    assert_eq!(*daemon.stood.followed.lock().unwrap(), Some(me));
+    daemon.send(record::FORK, 500, me, b"");
+    daemon.send(record::OPEN, 500, 0, b"/etc/hosts");
+    // Lines are written as things happen: these are there while the lease is held.
+    until("the open", || kinds(&daemon.lines("observed.jsonl")).len() >= 4);
+    drop(lease);
+    asker.join().unwrap().unwrap();
+    let written: Vec<Value> = daemon
+        .lines("observed.jsonl")
+        .into_iter()
+        .filter(|line| line["kind"] != "mark")
+        .collect();
+    assert_eq!(kinds(&written), ["observer", "fork", "fork", "open", "observed"]);
+    // The process that descended from the run before the watch began.
+    assert_eq!(
+        (written[1]["pid"].clone(), written[1]["ppid"].clone()),
+        (json!(me + 1), json!(me))
+    );
+    assert_eq!(written[3]["path"], json!("/etc/hosts"));
+    let last = written.last().unwrap();
+    assert_eq!(
+        (last["ended"].clone(), last["events"].clone(), last["lost"].clone()),
+        (json!("lease"), json!(3), json!(0))
+    );
+    // Nothing is followed once the lease has closed.
+    until("the tree is let go", || daemon.stood.followed.lock().unwrap().is_none());
+}
+
+#[test]
+fn one_run_is_watched_at_a_time_and_another_is_told_so() {
+    let daemon = Daemon::start("one", LONG, Some(Ok(())));
+    let me = std::process::id();
+    let (first_lease, first) = daemon.ask("first.jsonl", me);
+    until("the first is watched", || !daemon.lines("first.jsonl").is_empty());
+    let (_second_lease, second) = daemon.ask("second.jsonl", me);
+    second.join().unwrap().unwrap();
+    let told = daemon.lines("second.jsonl");
+    assert_eq!(told.len(), 1);
+    assert_eq!(told[0]["ready"], json!(false));
+    assert!(
+        told[0]["why"].as_str().unwrap().contains("watches another run"),
+        "{told:?}"
+    );
+    // The first is not disturbed, and once it is done another is watched.
+    drop(first_lease);
+    first.join().unwrap().unwrap();
+    assert_eq!(daemon.lines("first.jsonl").last().unwrap()["ended"], json!("lease"));
+    let (third_lease, third) = daemon.ask("third.jsonl", me);
+    until("the third is watched", || !daemon.lines("third.jsonl").is_empty());
+    assert_eq!(daemon.lines("third.jsonl")[0]["ready"], json!(true));
+    drop(third_lease);
+    third.join().unwrap().unwrap();
+}
+
+#[test]
+fn a_process_that_is_not_there_is_not_followed() {
+    let daemon = Daemon::start("absent", LONG, Some(Ok(())));
+    // No process has a number this large.
+    let (_lease, asker) = daemon.ask("observed.jsonl", u32::MAX - 1);
+    asker.join().unwrap().unwrap();
+    let told = daemon.lines("observed.jsonl");
+    assert_eq!(told.len(), 1);
+    assert_eq!(told[0]["ready"], json!(false));
+    assert!(
+        told[0]["why"].as_str().unwrap().contains("there is no process"),
+        "{told:?}"
+    );
+    assert_eq!(*daemon.stood.followed.lock().unwrap(), None);
+}
+
+#[test]
+fn a_daemon_the_kernel_refused_says_why_to_whoever_asks() {
+    let daemon = Daemon::start(
+        "refused",
+        LONG,
+        Some(Err("the kernel did not take the programs: no".into())),
+    );
+    let (_lease, asker) = daemon.ask("observed.jsonl", std::process::id());
+    asker.join().unwrap().unwrap();
+    assert_eq!(
+        daemon.lines("observed.jsonl"),
+        [json!({"kind":"observer","name":"provable-collector","ready":false,
+            "why":"the kernel did not take the programs: no"})]
+    );
+}
+
+#[test]
+fn a_lease_that_is_not_renewed_ends_at_the_backstop_and_one_that_is_does_not() {
+    let daemon = Daemon::start("backstop", Duration::from_secs(1), Some(Ok(())));
+    let me = std::process::id();
+    // Renewed more often than the backstop, for longer than it: still watched.
+    let (mut lease, asker) = daemon.ask("renewed.jsonl", me);
+    for _ in 0..10 {
+        std::thread::sleep(Duration::from_millis(250));
+        lease.write_all(b"{\"renew\":true}\n").unwrap();
+    }
+    assert!(!kinds(&daemon.lines("renewed.jsonl")).contains(&"observed"));
+    // Then held and not renewed: it says it will stop, and stops, while the lease is held.
+    until("the backstop", || {
+        kinds(&daemon.lines("renewed.jsonl")).contains(&"observed")
+    });
+    let written = daemon.lines("renewed.jsonl");
+    assert_eq!(written.last().unwrap()["ended"], json!("backstop"));
+    assert!(kinds(&written).contains(&"expiring"), "{written:?}");
+    until("the tree is let go", || daemon.stood.followed.lock().unwrap().is_none());
+    asker.join().unwrap().unwrap();
+    drop(lease);
+}
+
+#[test]
+fn what_the_kernel_dropped_is_said_as_lost() {
+    let daemon = Daemon::start("lost", LONG, Some(Ok(())));
+    let (lease, asker) = daemon.ask("observed.jsonl", std::process::id());
+    until("the first line", || !daemon.lines("observed.jsonl").is_empty());
+    daemon.stood.dropped.store(7, Ordering::Relaxed);
+    until("the lost line", || {
+        kinds(&daemon.lines("observed.jsonl")).contains(&"lost")
+    });
+    drop(lease);
+    asker.join().unwrap().unwrap();
+    let written = daemon.lines("observed.jsonl");
+    let lost: Vec<&Value> = written.iter().filter(|line| line["kind"] == "lost").collect();
+    assert_eq!(lost.len(), 1);
+    assert_eq!(lost[0]["records"], json!(7));
+    assert_eq!(written.last().unwrap()["lost"], json!(7));
+}
+
+#[test]
+fn a_daemon_that_is_stopped_says_so_in_its_last_line() {
+    let mut daemon = Daemon::start("stopped", LONG, Some(Ok(())));
+    let (_lease, asker) = daemon.ask("observed.jsonl", std::process::id());
+    until("the first line", || !daemon.lines("observed.jsonl").is_empty());
+    daemon.stop();
+    asker.join().unwrap().unwrap();
+    assert_eq!(
+        daemon.lines("observed.jsonl").last().unwrap()["ended"],
+        json!("stopped")
+    );
+}
+
+#[test]
+fn with_no_daemon_the_file_says_it_could_not_be_reached() {
+    let daemon = Daemon::start("none", LONG, None);
+    let (_lease, asker) = daemon.ask("observed.jsonl", std::process::id());
+    asker.join().unwrap().unwrap();
+    let told = daemon.lines("observed.jsonl");
+    assert_eq!(told.len(), 1);
+    assert_eq!(told[0]["ready"], json!(false));
+    assert!(
+        told[0]["why"].as_str().unwrap().contains("could not be reached"),
+        "{told:?}"
+    );
+}
+
+#[test]
+fn a_daemon_gone_before_its_last_line_has_it_said_for_it() {
+    let daemon = Daemon::start("died", LONG, None);
+    // Something that answers as a daemon would, and is then gone in the middle of a line.
+    let listener = UnixListener::bind(&daemon.socket).unwrap();
+    let answered = std::thread::spawn(move || {
+        let (mut asker, _) = listener.accept().unwrap();
+        // It hears the request out, as a daemon does, before it answers.
+        let mut said = vec![];
+        while !said.ends_with(b"\0\0") {
+            let mut some = [0u8; 256];
+            let count = asker.read(&mut some).unwrap();
+            assert!(count > 0, "the asker closed before it had asked");
+            said.extend(&some[..count]);
+        }
+        asker
+            .write_all(b"{\"kind\":\"observer\",\"name\":\"provable-collector\",\"version\":\"0\",\"ready\":true}\n{\"kind\":\"fork\",\"at_ms\":1,\"pi")
+            .unwrap();
+    });
+    let (_lease, asker) = daemon.ask("observed.jsonl", std::process::id());
+    answered.join().unwrap();
+    asker.join().unwrap().unwrap();
+    let written = std::fs::read_to_string(daemon.folder.join("observed.jsonl")).unwrap();
+    let written: Vec<&str> = written.lines().collect();
+    assert_eq!(written.len(), 3, "{written:?}");
+    // The line that was cut is left as it was, on a line of its own, and the last line is whole.
+    assert!(serde_json::from_str::<Value>(written[1]).is_err());
+    let last: Value = serde_json::from_str(written[2]).unwrap();
+    assert_eq!(
+        (last["kind"].clone(), last["ended"].clone()),
+        (json!("observed"), json!("died"))
+    );
+}
+
+#[test]
+fn a_tree_gone_quiet_is_marked_as_written_up_to_then_and_not_for_ever() {
+    let daemon = Daemon::start("marked", LONG, Some(Ok(())));
+    let me = std::process::id();
+    let (lease, asker) = daemon.ask("observed.jsonl", me);
+    // Nothing has happened yet, and a reader is still told how far has been written.
+    until("the first mark", || {
+        !of_kind(&daemon.lines("observed.jsonl"), "mark").is_empty()
+    });
+    let before = provable_observe::now_ms();
+    daemon.send(record::FORK, 500, me, b"");
+    until("a mark after the fork", || {
+        let written = daemon.lines("observed.jsonl");
+        let fork = written
+            .iter()
+            .rposition(|line| line["kind"] == "fork" && line["pid"] == 500);
+        let mark = written.iter().rposition(|line| line["kind"] == "mark");
+        matches!((fork, mark), (Some(fork), Some(mark)) if mark > fork)
+            && written.last().unwrap()["at_ms"].as_i64().unwrap() >= before - 10
+    });
+    // Left quiet, it is marked once more and then no more: the file does not grow.
+    std::thread::sleep(Duration::from_millis(2500));
+    let written = daemon.lines("observed.jsonl");
+    let fork = written
+        .iter()
+        .rposition(|line| line["kind"] == "fork" && line["pid"] == 500)
+        .unwrap();
+    assert_eq!(kinds(&written[fork + 1..]), Vec::<&str>::new());
+    assert_eq!(written.len() - fork - 1, 2, "{written:?}");
+    // A mark is no event, and none follows the last line.
+    drop(lease);
+    asker.join().unwrap().unwrap();
+    let written = daemon.lines("observed.jsonl");
+    assert_eq!(written.last().unwrap()["events"], json!(2));
+    assert_eq!(written.last().unwrap()["kind"], json!("observed"));
+}
+
+#[test]
+fn a_watch_asked_what_the_tree_uses_says_it_as_it_goes_and_at_its_end() {
+    let daemon = Daemon::start("usage", LONG, Some(Ok(())));
+    let me = std::process::id();
+    let set = |ran: u64, package: u64| {
+        *daemon.stood.counts.lock().unwrap() = Counts {
+            ran: vec![Ran {
+                process: me,
+                born_ns: 1,
+                ns: ran,
+            }],
+            busy: vec![[2 * ran, ran]],
+            cores: vec![],
+            package: Some(package),
+        };
+    };
+    set(0, 1_000);
+    let (lease, asker) = daemon.ask_with("observed.jsonl", me, true);
+    until("the first line", || !daemon.lines("observed.jsonl").is_empty());
+    // The first line says the kind is covered, how often, and how energy is reckoned.
+    assert_eq!(
+        daemon.lines("observed.jsonl")[0],
+        json!({"kind":"observer","name":"provable-collector","version":"7","ready":true,
+            "covers":["fork","exec","exit","open","look","usage"],"follows":["descendants"],
+            "usage":{"every_ms":1000,"energy":"package"}})
+    );
+    // The tree runs 4 ms of the 8 ms anything ran, while the package draws 6000 µJ.
+    set(4_000_000, 7_000);
+    until("what was used", || {
+        !of_kind(&daemon.lines("observed.jsonl"), "usage").is_empty()
+    });
+    let said = daemon.lines("observed.jsonl");
+    let first = of_kind(&said, "usage")[0];
+    assert_eq!(
+        (
+            &first["cpu_us"],
+            &first["machine_cpu_us"],
+            &first["energy_uj"],
+            &first["package_uj"]
+        ),
+        (&json!(4_000), &json!(8_000), &json!(3_000), &json!(6_000))
+    );
+    assert_eq!(first["pids"], json!([[me, 4_000]]));
+    assert!(first.get("cores_uj").is_none());
+    // What it used after that is said when the watch ends, however soon that is.
+    set(5_000_000, 7_500);
+    drop(lease);
+    asker.join().unwrap().unwrap();
+    let said = daemon.lines("observed.jsonl");
+    let used = of_kind(&said, "usage");
+    let last = used.last().unwrap();
+    assert_eq!(
+        used.iter().map(|line| line["cpu_us"].as_u64().unwrap()).sum::<u64>(),
+        5_000
+    );
+    assert_eq!(last["pids"], json!([[me, 1_000]]));
+    assert_eq!(said.last().unwrap()["kind"], "observed");
+}
+
+#[test]
+fn a_watch_that_did_not_ask_what_the_tree_uses_is_told_nothing_of_it() {
+    let daemon = Daemon::start("no-usage", LONG, Some(Ok(())));
+    let me = std::process::id();
+    *daemon.stood.counts.lock().unwrap() = Counts {
+        ran: vec![Ran {
+            process: me,
+            born_ns: 1,
+            ns: 9_000_000,
+        }],
+        busy: vec![[9_000_000, 9_000_000]],
+        ..Counts::default()
+    };
+    let (lease, asker) = daemon.ask("observed.jsonl", me);
+    until("the first line", || !daemon.lines("observed.jsonl").is_empty());
+    drop(lease);
+    asker.join().unwrap().unwrap();
+    let said = daemon.lines("observed.jsonl");
+    assert!(of_kind(&said, "usage").is_empty());
+    assert!(said[0].get("usage").is_none());
+}

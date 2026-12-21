@@ -2615,6 +2615,8 @@ fn the_reference_names_every_option_variable_and_attribute() {
         include_str!("machine.rs"),
         include_str!("recheck.rs"),
         include_str!("service.rs"),
+        // The variables the collector's programs for the kernel are compiled with.
+        include_str!("../../provable_collector/build.rs"),
     ]
     .concat();
     let option = |c: char| c.is_ascii_lowercase() || c == '-';
@@ -18377,7 +18379,8 @@ fn a_run_says_what_the_machines_observer_saw_of_each_step() {
     );
     let state = tempfile::tempdir().unwrap();
     let nix = FakeNix::new(store.path(), specs());
-    let ran = crate::check::check_observed(&nix, &options(state.path()), Some(Path::new(&observer))).unwrap();
+    let program = |path: &str| Some(crate::observe::Asked::Program(path.into()));
+    let ran = crate::check::check_observed(&nix, &options(state.path()), program(&observer).as_ref()).unwrap();
     assert_eq!(
         states(&ran),
         [("later".into(), State::Succeeded), ("unit".into(), State::Succeeded)],
@@ -18471,7 +18474,7 @@ fn a_run_says_what_the_machines_observer_saw_of_each_step() {
         ],
     );
     let state = tempfile::tempdir().unwrap();
-    let ran = crate::check::check_observed(&nix, &options(state.path()), Some(Path::new(&busy))).unwrap();
+    let ran = crate::check::check_observed(&nix, &options(state.path()), program(&busy).as_ref()).unwrap();
     assert!(
         ran.outcomes
             .iter()
@@ -18494,7 +18497,7 @@ fn a_run_says_what_the_machines_observer_saw_of_each_step() {
         of: Default::default(),
         ..options(state.path())
     };
-    let ran = crate::check::check_observed(&nix, &again, Some(Path::new(&observer))).unwrap();
+    let ran = crate::check::check_observed(&nix, &again, program(&observer).as_ref()).unwrap();
     let unit_step = ran.outcomes.iter().find(|outcome| outcome.name == "unit").unwrap();
     assert_eq!(unit_step.record.output["reuse"]["outcome"], "recheck", "{unit_step:#?}");
     let key = unit_step.record.key.clone().unwrap().to_string();
@@ -18531,7 +18534,7 @@ fn a_run_says_what_the_machines_observer_saw_of_each_step() {
         ],
     );
     let state = tempfile::tempdir().unwrap();
-    let ran = crate::check::check_observed(&nix, &options(state.path()), Some(Path::new(&stops))).unwrap();
+    let ran = crate::check::check_observed(&nix, &options(state.path()), program(&stops).as_ref()).unwrap();
     let unit_step = ran.outcomes.iter().find(|outcome| outcome.name == "unit").unwrap();
     assert_eq!(unit_step.record.state, State::Succeeded);
     let why = unit_step.record.output["observed"]["not_observed"].as_str().unwrap();
@@ -18560,7 +18563,7 @@ fn a_run_says_what_the_machines_observer_saw_of_each_step() {
         steps.push("await-input");
         let short = acts(store.path(), "short", &steps);
         let state = tempfile::tempdir().unwrap();
-        let ran = crate::check::check_observed(&nix, &options(state.path()), Some(Path::new(&short))).unwrap();
+        let ran = crate::check::check_observed(&nix, &options(state.path()), program(&short).as_ref()).unwrap();
         assert!(
             ran.outcomes
                 .iter()
@@ -18575,6 +18578,144 @@ fn a_run_says_what_the_machines_observer_saw_of_each_step() {
     let state = tempfile::tempdir().unwrap();
     let ran = check(&nix, &options(state.path())).unwrap();
     assert!(!ran.outcomes[0].record.output.contains_key("observed"));
+}
+
+/// `prove --observe` asks the machine's collector over its socket, with no program between:
+/// the collector is told which process to follow and the run's own folders, what it answers
+/// is the run's `observed.jsonl`, and its asker's side closing is the lease's end, after
+/// which it writes its last line. With no collector there the run goes on, and each step
+/// says that none could be reached.
+#[test]
+fn a_run_asks_the_machines_collector_and_goes_on_without_one() {
+    use std::io::{Read, Write};
+    let store = tempfile::tempdir().unwrap();
+    let src = store.path().join("src");
+    fs::create_dir(&src).unwrap();
+    fs::write(src.join("a.txt"), "one").unwrap();
+    let unit = acts(store.path(), "unit", &["say running", "sleep 0.5"]);
+    let state = tempfile::tempdir().unwrap();
+    let options = Options {
+        flake: PathBuf::from("."),
+        state: state.path().into(),
+        only: vec![],
+        cache: no_cache(),
+        interrupted: Default::default(),
+        recheck: true,
+        jobs: 1,
+        select: Default::default(),
+        of: Default::default(),
+    };
+    let nix = FakeNix::new(store.path(), vec![spec("unit", &unit, &src)]);
+    // A socket's path may hold about a hundred bytes, and a folder of the test's own is near
+    // that: it is named from the folder the test runs in, which is close by.
+    let folder = tempfile::Builder::new().prefix("s").tempdir().unwrap();
+    let there = folder.path().canonicalize().unwrap();
+    let here = std::env::current_dir().unwrap().canonicalize().unwrap();
+    let shared = here.ancestors().find(|above| there.starts_with(above)).unwrap();
+    let mut socket: PathBuf = here.strip_prefix(shared).unwrap().iter().map(|_| "..").collect();
+    socket.push(there.strip_prefix(shared).unwrap());
+    socket.push("s");
+    let asked = crate::observe::Asked::Collector(socket.clone());
+
+    let ran = crate::check::check_observed(&nix, &options, Some(&asked)).unwrap();
+    assert_eq!(states(&ran), [("unit".into(), State::Succeeded)], "{ran:#?}");
+    let why = ran.outcomes[0].record.output["observed"]["not_observed"]
+        .as_str()
+        .unwrap();
+    assert!(
+        why.starts_with("the machine's collector: it cannot watch") && why.contains("could not be reached"),
+        "{why}"
+    );
+
+    // One that answers. It stands for the kernel too: it writes what it is told of, which
+    // here is what the run does, found in the run's folder.
+    let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    let runs = state.path().canonicalize().unwrap().join("runs");
+    let collector = std::thread::spawn(move || {
+        let (mut asker, _) = listener.accept().unwrap();
+        let mut said = vec![];
+        while !said.ends_with(b"\0\0") {
+            let mut some = [0u8; 4096];
+            let count = asker.read(&mut some).unwrap();
+            assert!(count > 0, "the run closed before it had asked");
+            said.extend(&some[..count]);
+        }
+        let words: Vec<String> = said
+            .split(|byte| *byte == 0)
+            .map(|word| String::from_utf8(word.to_vec()).unwrap())
+            .take_while(|word| !word.is_empty())
+            .collect();
+        let root = words[1].clone();
+        let mut write = |line: serde_json::Value| asker.write_all(format!("{line}\n").as_bytes());
+        write(
+            serde_json::json!({"kind":"observer","name":"provable-collector","version":"7","ready":true,
+            "covers":["fork","open"],"follows":["descendants"]}),
+        )
+        .unwrap();
+        let pid: i64 = root.parse().unwrap();
+        // The newest file of a name in any run's folder, once there is one.
+        let found = |name: &str| {
+            let began = std::time::Instant::now();
+            loop {
+                let file = fs::read_dir(&runs)
+                    .into_iter()
+                    .flatten()
+                    .flatten()
+                    .map(|run| run.path().join(name))
+                    .find(|file| file.exists());
+                match file {
+                    Some(file) => break file,
+                    None if began.elapsed().as_secs() > 20 => panic!("no {name} in 20 s"),
+                    None => std::thread::sleep(std::time::Duration::from_millis(5)),
+                }
+            }
+        };
+        let probe = found(&crate::observe::probe_name());
+        write(serde_json::json!({"kind":"open","at_ms":provable_observe::now_ms(),"pid":pid,"path":probe,"mode":"r"}))
+            .unwrap();
+        // The log of this run, which is the one the probe was in.
+        let log = probe.with_file_name("logs").join("unit.log");
+        while !log.exists() {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let now = provable_observe::now_ms();
+        write(serde_json::json!({"kind":"fork","at_ms":now,"pid":4242,"ppid":pid})).unwrap();
+        write(serde_json::json!({"kind":"open","at_ms":now,"pid":4242,"path":"/etc/hosts","mode":"r"})).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(1200));
+        write(serde_json::json!({"kind":"mark","at_ms":provable_observe::now_ms()})).unwrap();
+        // The lease: nothing more is said by the run, and then its side closes.
+        let mut rest = vec![];
+        asker.read_to_end(&mut rest).unwrap();
+        asker
+            .write_all(b"{\"kind\":\"observed\",\"ended\":\"lease\",\"events\":3}\n")
+            .unwrap();
+        (words, rest)
+    });
+    let ran = crate::check::check_observed(&nix, &options, Some(&asked)).unwrap();
+    let (words, rest) = collector.join().unwrap();
+    assert_eq!(words[..2], ["observe".to_owned(), std::process::id().to_string()]);
+    assert!(
+        words[2..]
+            .iter()
+            .any(|folder| folder.contains(&format!("provable-{}", ran.run))),
+        "{words:?}"
+    );
+    assert!(rest.is_empty(), "a run this short renews nothing");
+    let seen: crate::observe::Observed =
+        serde_json::from_value(ran.outcomes[0].record.output["observed"].clone()).unwrap();
+    assert_eq!(
+        (
+            seen.observer.as_str(),
+            seen.version.as_str(),
+            seen.processes,
+            seen.opens
+        ),
+        ("provable-collector", "7", 1, 1),
+        "{seen:?}"
+    );
+    assert_eq!(seen.paths, [("/etc/hosts".to_owned(), "r".to_owned())]);
+    let said = fs::read_to_string(ran.run_dir.join("observed.jsonl")).unwrap();
+    assert!(said.lines().last().unwrap().contains(r#""ended":"lease""#), "{said}");
 }
 
 /// `provable mark`: a marker made for a person to plant is printed once and written down by
@@ -19529,13 +19670,13 @@ fn a_command_sends_events_on_its_channel_and_they_are_placed_in_its_output() {
     );
 }
 
-/// The event tools are built as a package in a workspace of their own, whose manifest says
-/// of the workspace what the repository's says: every line of it but its members is a line
-/// of the repository's `Cargo.toml`, and its members are the two event crates.
+/// The event tools, and the collector, are each built as a package in a workspace of its
+/// own, whose manifest says of the workspace what the repository's says: every line of it
+/// but its members is a line of the repository's `Cargo.toml`, and its members are the two
+/// crates the package is made of.
 #[test]
-fn the_event_tools_workspace_says_what_the_repositorys_does() {
+fn a_packages_own_workspace_says_what_the_repositorys_does() {
     let whole = include_str!("../../../Cargo.toml");
-    let tools = include_str!("../../../nix/event_tools/Cargo.toml");
     let lines = |text: &'static str| -> Vec<&'static str> {
         text.lines()
             .map(str::trim)
@@ -19545,20 +19686,34 @@ fn the_event_tools_workspace_says_what_the_repositorys_does() {
     // Its members are on one line, as the formatter writes a list that short; the
     // repository's, a longer list, are one to a line.
     let whole = lines(whole);
-    let (members, rest): (Vec<&str>, Vec<&str>) =
-        lines(tools).into_iter().partition(|line| line.starts_with("members"));
-    for line in rest {
-        assert!(
-            whole.contains(&line),
-            "nix/event_tools/Cargo.toml says {line:?}, which Cargo.toml does not"
-        );
-    }
-    assert_eq!(
-        members,
-        [r#"members = ["crates/provable_events", "crates/provable_event_tools"]"#]
-    );
-    for member in ["\"crates/provable_events\",", "\"crates/provable_event_tools\","] {
-        assert!(whole.contains(&member), "Cargo.toml has no member {member}");
+    for (package, text, crates) in [
+        (
+            "event_tools",
+            include_str!("../../../nix/event_tools/Cargo.toml"),
+            ["provable_events", "provable_event_tools"],
+        ),
+        (
+            "collector",
+            include_str!("../../../nix/collector/Cargo.toml"),
+            ["provable_observe", "provable_collector"],
+        ),
+    ] {
+        let (members, rest): (Vec<&str>, Vec<&str>) =
+            lines(text).into_iter().partition(|line| line.starts_with("members"));
+        for line in rest {
+            assert!(
+                whole.contains(&line),
+                "nix/{package}/Cargo.toml says {line:?}, which Cargo.toml does not"
+            );
+        }
+        let [one, two] = crates.map(|name| format!("\"crates/{name}\""));
+        assert_eq!(members, [format!("members = [{one}, {two}]")]);
+        for member in [one, two] {
+            assert!(
+                whole.contains(&format!("{member},").as_str()),
+                "Cargo.toml has no member {member}"
+            );
+        }
     }
 }
 

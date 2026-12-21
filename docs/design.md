@@ -148,6 +148,8 @@ Under them, what they are built from:
 | `provable-supervise` | Children as process groups (cgroup v2 on Linux, kqueue on macOS); a whole tree stopped and proven gone; every process journalled into its step. The only crate that starts a process. |
 | `provable-trust` | The authority catalogue, `acquire`, routes and the audit. The only crate that holds or hands on a credential. |
 | `provable-broker` | The credential broker daemon: a separate small binary, with its own system user. |
+| `provable-observe` | What an observer's records mean, the same on every system: following a tree, placing a path, the lines a run reads, what a tree used, the lease, and a run's side of asking. It holds no privilege and reads no kernel. |
+| `provable-collector` | The collector: a separate small binary, one for each system, with its own system user and the one privilege of reading the kernel. |
 | `provable-events` | What a program provable runs depends on to say what changes while it runs: a typed value sent on the channel it is given. It holds nothing else of provable, and does nothing where no channel is given. |
 | `provable-event-tools` | The programs that send for what cannot send its own: `provable-nextest-events`, a test runner's results; `provable-event`, a script's words. A package of their own. |
 
@@ -166,6 +168,10 @@ its own.
   `provable-effect` has a function that changes a resource.
 - *An act names its judgement*: that function takes the judgement, as a value only
   `provable-judgement` makes.
+- *What reads the kernel does nothing else*: `provable-collector` depends on
+  `provable-observe` alone, and that on nothing of provable, so the one program with that
+  privilege holds no code that runs a check, holds a credential or decides. No crate
+  depends on `provable-collector`: a run reaches it through its socket.
 
 A check of provable's own reads the workspace's dependencies and refuses an edge this
 section does not allow, and refuses in `provable-judgement` the standard library's own
@@ -1685,7 +1691,11 @@ shows a machine's activity to a person is a surface over what provable recorded.
     kernel's trace buffer on macOS): a program of provable's of its own, run as its own
     user, as the credential broker is, holding that privilege and no other. It reads the
     kernel, keeps one process tree's events, and writes them to these lines. It judges
-    nothing and keeps nothing.
+    nothing and keeps nothing. It is a service of the machine (`nixosModules.collector`),
+    which one run at a time asks over a socket: who may ask is the machine's to say, and
+    a user may have a process of their own watched and no other's. Another run that asks
+    meanwhile is told so at once, and goes on without. Nothing of it runs in the kernel
+    while no run is watched.
   - *The observer's logic* is provable's, in one crate, the same on every system:
     following a tree, placing a path, the proof of an observer before it is believed, the
     lease, what a step says it read, and from that what each step depended on.
@@ -1701,13 +1711,16 @@ shows a machine's activity to a person is a surface over what provable recorded.
   started and ended): which files they opened, to read or to write, which programs they
   started, between the step's start and its end. And of the answer itself: who observed,
   at which version, over which window, and whether anything was lost.
-- **Who answers.** Any program named to a run as its observer (`prove --observer`),
-  started once before any step and told which process to follow the descendants of: the
-  provable that runs the checks. It writes one event to a line as things happen (`fork`,
-  `exec`, `exit`, `open` with the path and whether to read or write, an open that failed
-  said as that) and says first what it is, its version and which kinds it covers, so that
-  a kind it does not write is not read as a thing that did not happen. The reference has
-  the words. The run is told which program by the machine (`prove --observer`), not by the repository.
+- **Who answers.** The machine's collector, which the run asks itself (`prove --observe`),
+  or any program named to a run as its observer (`prove --observer PROGRAM`), which the run
+  starts. Either is asked once before any step and told which process to follow the
+  descendants of: the provable that runs the checks. It writes one event to a line as
+  things happen (`fork`, `exec`, `exit`, `open` with the path and whether to read or
+  write, an open that failed said as that) and says first what it is, its version and
+  which kinds it covers, so that a kind it does not write is not read as a thing that did
+  not happen. The reference has
+  the words. That a run is watched, and by what, is said by whoever starts it, not by the
+  repository.
 - **How long it watches.** As long as the run holds its lease, which is a pipe: when the
   run ends, or the provable that started it dies, the pipe closes and the observer stops.
   No length is agreed beforehand, and nothing is left watching by a run that is gone. An
@@ -1810,8 +1823,8 @@ shows a machine's activity to a person is a surface over what provable recorded.
   and a key may be watched many times. A run of a pass again is already shared signed
   between machines and read by `provable show evidence`, which then says for each pass what
   the newest watched run of it saw, and how many passes have none.
-- **What a second system asked of the lines.** An observer for Linux, being written to
-  these lines, differs from the first in three ways, and each became a word. It filters
+- **What a second system asked of the lines.** The collector for Linux differs from the
+  first observer in three ways, and each became a word. It filters
   in the kernel and writes one tree's events alone, so nothing later arrives to show that
   a quiet step was written to its end: it says how far it has written (`mark`). It has a
   successful open's path whole from the kernel, and for a failed open only the name as
@@ -1830,11 +1843,9 @@ shows a machine's activity to a person is a surface over what provable recorded.
   never opened. So a check that keeps a cache, which access times say nothing true of,
   has its reads kept from such an observer and from no other. Kept only when the
   observer saw all of the step: nothing lost, late or unread, and no open or look that
-  could not be placed and may have been in that folder. Built against a scripted
-  observer; no real one writes `look` yet, so no real cached build has been read this
-  way.
-- **Not built.** On Linux nothing is installed yet: a second program to the same lines. On
-  provable's side: the store narrowed to the closure a check's key names, a
+  could not be placed and may have been in that folder. The collector for Linux covers
+  `look`; no real cached build has been read this way yet.
+- **Not built.** The store narrowed to the closure a check's key names, a
   target that asks for what was observed (nothing is refused for it), a recheck that asks
   for an observer by itself, and the machine-wide lock that one trace buffer calls for.
 - **A step with no process seen was not observed.** Provable starts a step's command, so

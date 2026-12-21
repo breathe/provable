@@ -1,0 +1,128 @@
+import json
+
+SOCKET = "/run/provable-collector/collector.sock"
+
+machine.wait_for_unit("provable-collector.service")
+machine.wait_for_file(SOCKET)
+
+with subtest("the kernel takes the programs from a daemon with two capabilities and no more"):
+    print(machine.succeed("journalctl -u provable-collector --no-pager"))
+    machine.succeed("journalctl -u provable-collector --no-pager | grep -F 'the kernel took the programs'")
+    pid = machine.succeed("systemctl show -p MainPID --value provable-collector").strip()
+    status = machine.succeed(f"cat /proc/{pid}/status")
+    held = {line.split(":")[0]: line.split(":")[1].strip() for line in status.splitlines() if ":" in line}
+    # CAP_PERFMON is 38 and CAP_BPF 39.
+    assert int(held["CapEff"], 16) == (1 << 38) | (1 << 39), held["CapEff"]
+    assert int(held["CapBnd"], 16) == (1 << 38) | (1 << 39), held["CapBnd"]
+    assert held["Uid"].split()[0] != "0", held["Uid"]
+
+
+def attached():
+    """The tracing programs attached in the kernel now, whoever attached them."""
+    links = json.loads(machine.succeed("bpftool -j link show"))
+    return [link for link in links if link.get("type") in ("tracing", "raw_tracepoint")]
+
+
+def lines_of(files):
+    return [json.loads(line) for line in machine.succeed(f"cat {files}").splitlines()]
+
+
+with subtest("nothing of the collector's runs in the kernel while no tree is followed"):
+    # What the system itself attaches is there before any run, and the collector adds nothing.
+    machine.succeed("systemctl stop provable-collector")
+    without = attached()
+    machine.succeed("systemctl start provable-collector")
+    machine.wait_for_file(SOCKET)
+    assert attached() == without, (attached(), without)
+
+with subtest("a second collector does not start"):
+    pid = machine.succeed("systemctl show -p MainPID --value provable-collector").strip()
+    program = machine.succeed(f"readlink /proc/{pid}/exe").strip()
+    said = machine.fail(f"{program} --socket {SOCKET} 2>&1")
+    assert "another collector runs" in said, said
+    machine.succeed("systemctl is-active provable-collector")
+
+with subtest("one who may not ask cannot"):
+    said = machine.fail("su stranger -c 'python3 /etc/ask.py observe $$ /tmp/stranger.jsonl 2>&1 < /dev/null'")
+    assert "PermissionError" in said, said
+
+with subtest("one who may ask cannot have another's process followed"):
+    machine.succeed("su asker -c 'python3 /etc/ask.py observe 1 /tmp/other.jsonl < /dev/null'")
+    told = lines_of("/tmp/other.jsonl")
+    assert len(told) == 1 and told[0]["ready"] is False and "not the asker's own" in told[0]["why"], told
+
+with subtest("a file copied without a byte of it being read is still seen to be opened"):
+    # A filesystem that can give a copy the same blocks as its source: the copy is made by
+    # the kernel, and the program that asks for it reads nothing.
+    machine.succeed(
+        "truncate -s 256M /var/blocks && mkfs.btrfs -q /var/blocks && mkdir -p /mnt/shared"
+        " && mount -o loop /var/blocks /mnt/shared && chown asker /mnt/shared"
+    )
+    machine.succeed(
+        "su - asker -c 'cd /mnt/shared && echo data > source && "
+        "(sleep 4 | python3 /etc/ask.py observe $$ /tmp/copied.jsonl &) ; "
+        "until grep -q ready /tmp/copied.jsonl 2>/dev/null; do sleep 0.1; done; "
+        "cp --reflink=always source cloned && cp --reflink=never source copied && "
+        "until grep -q observed /tmp/copied.jsonl; do sleep 0.1; done'"
+    )
+    copied = lines_of("/tmp/copied.jsonl")
+    sources = [line for line in copied if line["kind"] == "open" and line["path"] == "/mnt/shared/source"]
+    print(sources)
+    # Once by the copy that shares blocks, and once by the copy the kernel makes.
+    assert len(sources) == 2 and all(line["mode"] == "r" and "ok" not in line for line in sources), sources
+    assert copied[-1]["ended"] == "lease", copied[-1]
+    # It says which build of it this is: the name of its store path.
+    assert copied[0]["version"] in program and "provable-collector" in copied[0]["version"], copied[0]
+
+with subtest("a watch that asks what the tree uses is told how long it ran"):
+    # A loop that holds a processor for two seconds, and a second that runs beside it for
+    # one. The lease is held a little longer than both.
+    machine.succeed(
+        "su - asker -c '"
+        "(sleep 5 | python3 /etc/ask.py observe+usage $$ /tmp/used.jsonl &) ; "
+        "until grep -q ready /tmp/used.jsonl 2>/dev/null; do sleep 0.1; done; "
+        "timeout 2 sh -c \"while :; do :; done\" & timeout 1 sh -c \"while :; do :; done\" ; wait; "
+        "until grep -q observed /tmp/used.jsonl; do sleep 0.1; done'"
+    )
+    used = lines_of("/tmp/used.jsonl")
+    print([line for line in used if line["kind"] in ("observer", "usage", "observed")])
+    assert "usage" in used[0]["covers"], used[0]
+    assert used[0]["usage"]["every_ms"] == 1000, used[0]
+    lines = [line for line in used if line["kind"] == "usage"]
+    # Said as it goes, not only at the end.
+    assert len(lines) >= 2, lines
+    # And as it happens: a loop that holds a processor is counted while it holds it. In the
+    # first second both loops ran, each on a processor of its own.
+    assert 1_600_000 <= lines[0]["cpu_us"] <= 2_300_000, lines[0]
+    tree =sum(line["cpu_us"] for line in lines)
+    # Three seconds of loops, and little else: the shells and the waiting cost almost nothing.
+    assert 2_700_000 <= tree <= 3_700_000, tree
+    for line in lines:
+        # The tree's time is part of the machine's, and no more than every processor for
+        # the whole stretch.
+        assert line["cpu_us"] <= line["machine_cpu_us"] <= 2 * 1000 * line["over_ms"] + 100_000, line
+        # The processes' times are the tree's, but for a stretch that ended as they were read.
+        assert abs(sum(ran for _, ran in line["pids"]) - line["cpu_us"]) <= 20_000, line
+    # Each loop is a process of its own, with its own time.
+    each = {}
+    for line in lines:
+        for process, ran in line["pids"]:
+            each[process] = each.get(process, 0) + ran
+    loops = sorted(ran for ran in each.values() if ran > 500_000)
+    assert len(loops) == 2 and 800_000 <= loops[0] <= 1_300_000 and 1_700_000 <= loops[1] <= 2_300_000, each
+    # This machine has no counter of energy, or says how the tree's is reckoned.
+    energy = used[0]["usage"]["energy"]
+    assert energy in ("none", "package", "cores"), used[0]
+    if energy == "none":
+        assert all("energy_uj" not in line and "package_uj" not in line for line in lines), lines
+    else:
+        assert all(line["energy_uj"] <= line.get("cores_uj", line.get("package_uj")) for line in lines), lines
+    assert used[-1]["ended"] == "lease", used[-1]
+
+with subtest("a watch that does not ask is told nothing of it"):
+    assert "usage" not in copied[0]["covers"] and "usage" not in copied[0], copied[0]
+    assert not [line for line in copied if line["kind"] == "usage"]
+
+with subtest("nothing is followed once a watch is over"):
+    machine.succeed("systemctl is-active provable-collector")
+    assert attached() == without, (attached(), without)
