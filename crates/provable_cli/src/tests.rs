@@ -5282,6 +5282,153 @@ fn real_nix_a_project_from_the_template_is_checked_and_admitted() {
     assert!(gated.admission.admitted, "{:#?}", gated.admission);
 }
 
+/// Real Nix: examples/reuse does what its page says. Each change runs the checks that read
+/// it and no others; a rewritten series is admitted from the passes its trees have, and a
+/// tree nobody proved is refused; and a pass answers after what it is about is gone.
+#[test]
+fn real_nix_the_reuse_example_does_what_its_page_says() {
+    use crate::check::check_required;
+    use crate::subject::Of;
+    let example = Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("Cargo and nextest set it when a test runs"))
+        .join("../../examples/reuse");
+    let repo = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    copy_tree(&example, repo.path());
+    let write = |name: &str, text: &str| fs::write(repo.path().join(name), text).unwrap();
+    let git = |args: &[&str]| run_in(repo.path(), "git", args).trim().to_owned();
+    git(&["init", "-q"]);
+    git(&["config", "user.name", "test"]);
+    git(&["config", "user.email", "test@example.invalid"]);
+    git(&["config", "commit.gpgSign", "false"]);
+    // The example's target for a system is named for it.
+    let target = NixCli.system().unwrap();
+    let prove = |of: Of, only: &[&str]| {
+        let options = Options {
+            flake: repo.path().into(),
+            state: state.path().into(),
+            only: only.iter().map(|name| (*name).to_owned()).collect(),
+            cache: CacheConfig {
+                root: cache.path().into(),
+                budget: Some(1 << 30),
+                slot_limit: crate::cache::DEFAULT_SLOT_LIMIT,
+            },
+            interrupted: Default::default(),
+            recheck: false,
+            jobs: 1,
+            select: Default::default(),
+            of,
+        };
+        // As `prove --target` runs what a target requires, when checks are given.
+        match only {
+            [] => check(&NixCli, &options),
+            _ => check_required(&NixCli, &options, &[], None),
+        }
+        .unwrap()
+    };
+    let ended = |report: &crate::check::Report| -> Vec<State> {
+        let names: Vec<_> = report.outcomes.iter().map(|outcome| outcome.name.as_str()).collect();
+        assert_eq!(names, ["render", "verify.a", "verify.b"]);
+        report.outcomes.iter().map(|outcome| outcome.record.state).collect()
+    };
+    let keys = |report: &crate::check::Report| -> Vec<Option<String>> {
+        report
+            .outcomes
+            .iter()
+            .map(|outcome| outcome.record.key.clone())
+            .collect()
+    };
+    let gate = |commit: &str| {
+        let options = crate::gate::GateOptions {
+            flake: repo.path().into(),
+            state: state.path().into(),
+            target: target.clone(),
+            commit: Some(commit.into()),
+            cache: Default::default(),
+            cache_root: PathBuf::from("/nonexistent/provable-cache"),
+            wait: Default::default(),
+            wait_poll: Default::default(),
+            publish: false,
+            hints: vec![],
+        };
+        crate::gate::gate(&NixCli, &options).unwrap().admission
+    };
+
+    // The page's table, a row at a time. The new first line is unique to this run, so what
+    // is rendered from it is in no store before it.
+    use State::{Failed, Reused, Succeeded};
+    let green = format!("green {:?} {}\n", std::time::SystemTime::now(), std::process::id());
+    let rows: [(&str, &str, [State; 3]); 5] = [
+        ("src/a", "red\n", [Succeeded, Succeeded, Succeeded]),
+        ("src/a", "red\na note\n", [Succeeded, Reused, Reused]),
+        ("expected/a", "red\na note\n", [Reused, Succeeded, Reused]),
+        ("src/a", &green, [Succeeded, Failed, Reused]),
+        ("expected/a", &green, [Reused, Succeeded, Reused]),
+    ];
+    let mut proven = vec![];
+    for (file, text, expected) in rows {
+        write(file, text);
+        git(&["add", "."]);
+        let report = prove(Of::Staged, &[]);
+        assert_eq!(ended(&report), expected, "{file}: {report:#?}");
+        // A change is committed once it passes, as the page says.
+        if report.all_passed() {
+            git(&["commit", "-q", "-m", file]);
+            proven.push((git(&["rev-parse", "HEAD"]), keys(&report)));
+        }
+    }
+    assert_eq!(proven.len(), 4);
+
+    // The series again, reworded: other commits, the same trees. Each is admitted from the
+    // passes the first one's checks made.
+    let mut parent: Option<String> = None;
+    for (commit, keys) in &proven {
+        let tree = format!("{commit}^{{tree}}");
+        let mut arguments = vec!["commit-tree", &tree, "-m", "reworded"];
+        if let Some(parent) = &parent {
+            arguments.extend(["-p", parent]);
+        }
+        let reworded = git(&arguments);
+        assert_ne!(&reworded, commit);
+        let admission = gate(&reworded);
+        assert!(admission.admitted, "{admission:#?}");
+        let passes: Vec<_> = admission.requirements.iter().map(|met| met.pass.clone()).collect();
+        assert_eq!(&passes, keys);
+        parent = Some(reworded);
+    }
+
+    // A tree nobody proved is refused.
+    write("src/b", "white\n");
+    git(&["commit", "-q", "-a", "-m", "not proven"]);
+    let refused = gate(&git(&["rev-parse", "HEAD"]));
+    assert!(!refused.admitted);
+    let render = refused.requirements.iter().find(|r| r.name == "render").unwrap();
+    assert!(!render.met && render.pass.is_none(), "{render:#?}");
+
+    // What the last proven commit rendered goes from the store: its passes still admit it,
+    // and a run of what the target requires makes nothing again.
+    let (last, _) = proven.last().unwrap();
+    let held = prove(Of::Rev(last.clone()), &["render", "verify"]);
+    let outputs = &held.outcomes[0].record.output["outputs"];
+    let rendered = PathBuf::from(outputs["path"].as_str().unwrap());
+    fs::remove_dir_all(outputs["root"].as_str().unwrap()).unwrap();
+    assert_eq!(NixCli.delete(rendered.to_str().unwrap()), Ok(true));
+    assert!(gate(last).admitted);
+    let without = prove(Of::Rev(last.clone()), &["render", "verify"]);
+    assert_eq!(ended(&without), [Reused, Reused, Reused], "{without:#?}");
+    assert!(!rendered.exists());
+
+    // A check that has to read it: rendered again, for that check alone.
+    git(&["reset", "-q", "--hard", last]);
+    write("expected/a", &format!("{green}another note\n"));
+    let again = prove(Of::WorkingTree, &["render", "verify"]);
+    assert_eq!(ended(&again), [Succeeded, Succeeded, Reused], "{again:#?}");
+    assert!(rendered.exists());
+    // Let go of what this test made.
+    let root = again.outcomes[0].record.output["outputs"]["root"].as_str().unwrap();
+    fs::remove_dir_all(root).unwrap();
+}
+
 /// Nix's machine-readable build log gives what was built and on which machine, what was
 /// fetched and from where, and the error messages; other lines are kept as messages.
 #[test]

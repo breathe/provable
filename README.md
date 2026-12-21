@@ -167,7 +167,8 @@ test runner's own groups) are followed and stopped with it, as a best effort: se
 [docs/design.md](docs/design.md), Stopping a check.
 
 Records are under `.provable/`. As with any flake, a file Git does not track is not part of
-it. See [examples/hello](examples/hello).
+it. See [examples/hello](examples/hello), and [examples/reuse](examples/reuse) for which
+checks a change runs again and how a rewritten series of commits keeps its passes.
 
 A check that fails as a check and passes for you can be run by hand in exactly its
 environment, with the scratch folder kept:

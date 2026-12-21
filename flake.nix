@@ -132,6 +132,8 @@
           ./Cargo.toml
           ./nix
           ./templates
+          # An example whose page a test holds to what provable does.
+          ./examples/reuse
           # The nixpkgs it locks, which a fixture flake names by source and hash so that Nix
           # finds it in the store and does not hash the whole of it at each evaluation.
           ./flake.lock
