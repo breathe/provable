@@ -1998,6 +1998,10 @@ fn one(
         if let Some(bytes) = kept.slot.reset {
             used["reset"] = json!({ "bytes": bytes, "why": "the slot held more than its limit" });
         }
+        match phases.time("measure", || kept.slot.measure()) {
+            Ok(bytes) => used["bytes"] = bytes.into(),
+            Err(error) => used["measure_error"] = error.to_string().into(),
+        }
         match phases.time("evict", || {
             evict(cache, &kept.slot.dir, roots::outputs_bytes(&cache.root))
         }) {

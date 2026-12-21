@@ -2017,7 +2017,7 @@ fn a_cached_check_keeps_its_tree_and_folder_and_the_budget_evicts_old_slots() {
     assert_eq!(
         phase_names(record),
         [
-            "key", "realise", "manifest", "explain", "slot", "sync", "watch", "command", "marks", "evict"
+            "key", "realise", "manifest", "explain", "slot", "sync", "watch", "command", "marks", "measure", "evict"
         ]
     );
     assert!(record.output["evaluation_seconds"].as_f64().unwrap() >= 0.0);
@@ -2083,6 +2083,75 @@ fn a_cached_check_keeps_its_tree_and_folder_and_the_budget_evicts_old_slots() {
     }];
     let refused = check(&nix, &options).unwrap();
     assert_eq!(refused.outcomes[0].record.cause.as_ref().unwrap().code, "cache_refused");
+}
+
+/// A step measures its own slot and reads what every other says of itself: the size written
+/// when a slot's last use ended stands until its next use, is what it held before for as
+/// long as that use goes on, and is measured again once when that use ended without
+/// measuring it, as a killed run's does. A slot's limit goes by the same size.
+#[test]
+fn a_slot_says_its_own_size_and_no_other_step_walks_it() {
+    use crate::cache::{Slot, evict, held};
+    let root = tempfile::tempdir().unwrap();
+    let checkout = tempfile::tempdir().unwrap();
+    let config = CacheConfig {
+        root: root.path().into(),
+        budget: Some(1 << 30),
+        slot_limit: 1 << 20,
+    };
+    let open = |name: &str| Slot::open(&config, name, None, checkout.path()).unwrap();
+    let write = |slot: &Slot, name: &str, bytes: usize| {
+        fs::write(slot.dir.join("cache").join(name), vec![0u8; bytes]).unwrap();
+    };
+
+    let slot = open("unit");
+    write(&slot, "a", 10_000);
+    let first = slot.measure().unwrap();
+    assert!((10_000..11_000).contains(&first), "{first}");
+    drop(slot);
+    assert_eq!(held(&config), first);
+
+    // What appears in the folder outside any use is not seen: nobody walked it.
+    let dir = Slot::folder(&config, "unit", None, checkout.path());
+    fs::write(dir.join("cache/unseen"), vec![0u8; 50_000]).unwrap();
+    assert_eq!(held(&config), first);
+
+    // In use, it counts as it was before.
+    let slot = open("unit");
+    write(&slot, "b", 100_000);
+    assert_eq!(held(&config), first);
+    // That use ends without measuring it: the next to ask does, and only that one.
+    drop(slot);
+    let second = held(&config);
+    assert!((160_000..161_000).contains(&second), "{second}");
+    fs::write(dir.join("cache/unseen"), vec![0u8; 90_000]).unwrap();
+    assert_eq!(held(&config), second);
+
+    // A use that grew it past its limit and was killed: the next one empties it.
+    let slot = open("unit");
+    assert_eq!(slot.reset, None);
+    write(&slot, "c", 2 << 20);
+    drop(slot);
+    let slot = open("unit");
+    assert!(slot.reset.is_some_and(|bytes| bytes > 2 << 20), "{:?}", slot.reset);
+    // Killed again at once: it is not taken to hold what it held before it was emptied.
+    drop(slot);
+    assert!(held(&config) < 1_000);
+
+    // The budget frees what the slot says it holds.
+    let slot = open("unit");
+    write(&slot, "d", 20_000);
+    let last = slot.measure().unwrap();
+    drop(slot);
+    let own = open("other");
+    let tight = CacheConfig {
+        budget: Some(1),
+        ..config.clone()
+    };
+    let evicted = evict(&tight, &own.dir, 0).unwrap();
+    assert_eq!(evicted.len(), 1, "{evicted:?}");
+    assert_eq!((evicted[0].bytes, evicted[0].reason), (last, "budget"));
+    assert!(!dir.exists() && own.dir.exists());
 }
 
 /// A check past its timeout, and one that is interrupted, have their process groups

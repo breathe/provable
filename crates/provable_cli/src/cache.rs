@@ -17,6 +17,10 @@
 //!   (`roots::evict_outputs`), then the least recently used slots ([`evict`], reason
 //!   `budget`). By default the budget is the smaller of [`DEFAULT_BUDGET`] and a quarter of
 //!   the volume's free space.
+//!
+//! A slot says its own size: the step that used it measures it once, when its command has
+//! ended ([`Slot::measure`]), and the rules read what was written. So a step walks its own
+//! folder and no other's, however many slots the machine keeps.
 
 use serde::Serialize;
 use std::fs::{self, File};
@@ -77,6 +81,11 @@ const TREE: &str = "tree";
 const CACHES: &str = "cache";
 /// The file naming the checkout a slot belongs to.
 const CHECKOUT: &str = "checkout";
+/// The file holding a slot's size. Measured since the slot's last use, it is the bytes and,
+/// after a space, what `used` held then, so any later use puts it out of date, by whichever
+/// version of provable. From a use's start until it is measured, it is the bytes alone, as
+/// they were before that use.
+const BYTES: &str = "bytes";
 
 /// One check's kept folders, locked for as long as this value lives.
 #[derive(Debug)]
@@ -115,7 +124,10 @@ impl Slot {
             .write(true)
             .open(dir.join(LOCK))?;
         lock.lock()?;
-        let held = size(&dir.join(CACHES)) + size(&dir.join(TREE));
+        let held = match recorded(&dir) {
+            Some((bytes, true)) => bytes,
+            _ => size(&dir),
+        };
         let reset = if held > config.slot_limit {
             for folder in [CACHES, TREE] {
                 match fs::remove_dir_all(dir.join(folder)) {
@@ -128,6 +140,9 @@ impl Slot {
         } else {
             None
         };
+        // Out of date from here, before anything is written to the slot.
+        let before = if reset.is_some() { 0 } else { held };
+        fs::write(dir.join(BYTES), before.to_string())?;
         fs::write(dir.join(USED), provable_steps::timestamp(SystemTime::now()))?;
         fs::write(dir.join(CHECKOUT), flake.display().to_string())?;
         Ok(Slot {
@@ -135,6 +150,12 @@ impl Slot {
             reset,
             _lock: lock,
         })
+    }
+
+    /// Walk the slot and write down its size, which the rules read until its next use: for
+    /// when its command has ended.
+    pub fn measure(&self) -> io::Result<u64> {
+        measure(&self.dir)
     }
 
     pub fn tree(&self) -> PathBuf {
@@ -262,8 +283,45 @@ pub fn held(config: &CacheConfig) -> u64 {
         .flatten()
         .map(|entry| entry.path())
         .filter(|dir| dir.join(LOCK).exists())
-        .map(|dir| size(&dir))
+        .map(|dir| slot_bytes(&dir))
         .sum()
+}
+
+/// What the slot `dir` has written of its size, and whether that was measured since its
+/// last use.
+fn recorded(dir: &Path) -> Option<(u64, bool)> {
+    let written = fs::read_to_string(dir.join(BYTES)).ok()?;
+    let (bytes, at) = match written.split_once(' ') {
+        Some((bytes, at)) => (bytes, Some(at)),
+        None => (written.as_str(), None),
+    };
+    let current = at.is_some() && at == fs::read_to_string(dir.join(USED)).ok().as_deref();
+    Some((bytes.parse().ok()?, current))
+}
+
+/// Measure the slot `dir`, whose lock the caller holds, and write down what it holds.
+fn measure(dir: &Path) -> io::Result<u64> {
+    let bytes = size(dir);
+    let used = fs::read_to_string(dir.join(USED))?;
+    fs::write(dir.join(BYTES), format!("{bytes} {used}"))?;
+    Ok(bytes)
+}
+
+/// The bytes the slot `dir` holds, from what it says of itself. One in use counts as it was
+/// before that use: it cannot be removed, and its own step counts it when it ends. One whose
+/// last use ended without measuring it (a killed run) is measured here, once.
+fn slot_bytes(dir: &Path) -> u64 {
+    let said = recorded(dir);
+    if let Some((bytes, true)) = said {
+        return bytes;
+    }
+    let Ok(lock) = File::options().write(true).open(dir.join(LOCK)) else {
+        return 0;
+    };
+    match lock.try_lock() {
+        Ok(()) => measure(dir).unwrap_or_else(|_| size(dir)),
+        Err(_) => said.map_or(0, |(bytes, _)| bytes),
+    }
 }
 
 pub(crate) fn size(path: &Path) -> u64 {
@@ -293,7 +351,7 @@ pub fn evict(config: &CacheConfig, keep: &Path, beside: u64) -> io::Result<Vec<E
         if !dir.join(LOCK).exists() {
             continue;
         }
-        let bytes = size(&dir);
+        let bytes = slot_bytes(&dir);
         total += bytes;
         let last_used = fs::read_to_string(dir.join(USED)).unwrap_or_default();
         let unused = fs::metadata(dir.join(USED))

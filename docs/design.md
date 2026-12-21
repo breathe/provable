@@ -723,9 +723,9 @@ alone in common (see Every action a step); one step each (a family: one for each
   `check_failed`, the exit code and the end of the log.
 - The step record times each part of the step in the order it ran (`output.phases`: the
   key lookup, building what it runs, the inputs' manifest, explain, reading the shell, the
-  inputs, the command, eviction) and names the run's evaluation, so a slow step says where
-  its time went. Measured on provable with one file changed: evaluation 0.7 s, every phase but the
-  command 0.3 s or less.
+  inputs, the command, measuring its slot, eviction) and names the run's evaluation, so a
+  slow step says where its time went. Measured on provable with one file changed: evaluation
+  0.7 s, every phase but the command 0.3 s or less.
 - State lives in `<flake>/.provable` (ignored by Git): `verdicts/<key>.json` and
   `runs/<run>/steps/NN_<name>.json` and `logs/`. A failed check's scratch folder is kept
   and named in its cause; a passing one's is removed.
@@ -1233,6 +1233,13 @@ sets to kept folders, so a miss builds only what changed instead of everything.
     least recently used first (`evicted`, reason `budget`). `--cache-budget` sets it; by
     default it is the smaller of 20 GiB and a quarter of the free space on the cache's
     volume, so a full disk shrinks it. The budget in force is recorded (`budget`).
+- **A slot says its own size.** The step that used a slot measures it once, when its command
+  has ended, and writes the size in the slot; the rules read that. So what a step pays for
+  the rules is a walk of the folder it has just built in, and does not grow with the other
+  slots on the machine. A slot in use counts as it was before that use, and one whose last
+  use was killed before measuring it is measured by the next step that asks. Walking every
+  slot after every step took a median of 0.5 s and at worst 15.5 s over 218 steps of one
+  repository, with the steps that follow waiting for it.
 - **Never a key field.** A cache can only make a result faster, never change it: the key
   is the same with or without one, and a command that gives a different answer from a
   warm slot is a broken command, not a different check.
