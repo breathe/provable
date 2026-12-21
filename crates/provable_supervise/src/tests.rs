@@ -301,6 +301,9 @@ fn a_process_outside_the_group_that_ignores_term_is_killed() {
 
 const WORK_BYTES: usize = 64 << 20;
 const WORK_SECONDS: i64 = 1;
+/// How far below what was used a reading of it may be. Linux gives the time in user code and
+/// the time in the system each in ticks of 10 ms, and each is rounded down.
+const ROUNDED_AWAY: f64 = 0.02;
 
 /// What a command used is what its children did for it, whether they still run or not: the
 /// processor time is the system's own account of it, read before the command is reaped.
@@ -319,7 +322,8 @@ fn what_a_command_used_holds_what_its_children_did() {
     assert!(ended.status.unwrap().success(), "{ended:?}");
     let used = ended.usage.unwrap();
     let seconds = used.user_seconds + used.system_seconds;
-    assert!((1.0..10.0).contains(&seconds), "{used:?}");
+    let least = WORK_SECONDS as f64 - ROUNDED_AWAY;
+    assert!((least..10.0).contains(&seconds), "{used:?}");
     assert!(used.memory_peak_bytes >= WORK_BYTES as u64, "{used:?}");
     assert!(used.disk_written_bytes >= WORK_BYTES as u64, "{used:?}");
     assert!(used.whole && used.processes >= 2, "{used:?}");
@@ -327,7 +331,8 @@ fn what_a_command_used_holds_what_its_children_did() {
     let mid = |usage: &Usage| usage.user_seconds + usage.system_seconds;
     assert!(told.len() >= 3 && told.iter().any(|usage| mid(usage) > 0.0), "{told:?}");
     assert!(
-        told.iter().all(|usage| !usage.whole && mid(usage) <= seconds + 0.02),
+        told.iter()
+            .all(|usage| !usage.whole && mid(usage) <= seconds + ROUNDED_AWAY),
         "{told:?} {used:?}"
     );
     assert!(told.windows(2).all(|pair| mid(&pair[0]) <= mid(&pair[1])), "{told:?}");
