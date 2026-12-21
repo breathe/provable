@@ -38,14 +38,18 @@ each new one is admitted from the passes the old one had:
 provable admit --only-judge --rev COMMIT x86_64-linux   # or aarch64-darwin, …
 ```
 
-The target is named for the machine's system. `--only-judge` runs nothing: a commit whose
-tree was never proven is refused, and the refusal names the checks that have no pass.
+The target is named for the machine's system. `--only-judge` runs no checks. It asks
+for a pass for each required key. Those passes can come from different runs.
 
-**So keep the trees when polishing a series.** Rewording keeps every tree. Squashing
-commits that are next to each other keeps the last one's. Reordering, splitting, dropping,
-or moving onto another base can make a tree nobody proved: judge each commit of the result,
-and prove the ones that are refused. A check that reads the commit's own id has another key
-in each commit, whatever its tree.
+For example, start from the initial commit and add only the same note to `expected/a`
+as in the third row. This tree never ran through `prove`. It still passes because the
+first row covers `render` and `verify.b`, and the third covers `verify.a`. Change
+`src/b` to a new value and admission refuses the commit because `render` lacks a pass.
+
+Rewording keeps each tree. Squashing adjacent commits keeps the last tree. After
+reordering, splitting or rebasing, judge each resulting commit and prove the ones
+that are refused. A check that reads the commit ID can need a new pass even after
+a reword.
 
 A pass outlives what it is about. Once the rendered files are gone from the Nix store the
 commit is still admitted, and `render` runs again only for a check that must read them.

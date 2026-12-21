@@ -5285,8 +5285,8 @@ fn real_nix_a_project_from_the_template_is_checked_and_admitted() {
 }
 
 /// Real Nix: examples/reuse does what its page says. Each change runs the checks that read
-/// it and no others; a rewritten series is admitted from the passes its trees have, and a
-/// tree nobody proved is refused; and a pass answers after what it is about is gone.
+/// it and no others. Rewritten commits can combine passes across trees, even after outputs
+/// are gone. A missing pass still blocks admission.
 #[test]
 fn real_nix_the_reuse_example_does_what_its_page_says() {
     use crate::check::check_required;
@@ -5399,7 +5399,19 @@ fn real_nix_the_reuse_example_does_what_its_page_says() {
         parent = Some(reworded);
     }
 
-    // A tree nobody proved is refused.
+    // Keep only the edit to expected/a. No run saw these three keys together.
+    write("src/a", "red\n");
+    write("expected/a", "red\na note\n");
+    git(&["commit", "-q", "-a", "-m", "keep only the expected value edit"]);
+    let combined = gate(&git(&["rev-parse", "HEAD"]));
+    assert!(combined.admitted, "{combined:#?}");
+    let mut expected = proven[0].1.clone();
+    expected[1] = proven[2].1[1].clone();
+    assert!(proven.iter().all(|(_, keys)| keys != &expected));
+    let passes: Vec<_> = combined.requirements.iter().map(|met| met.pass.clone()).collect();
+    assert_eq!(passes, expected);
+
+    // A new render input has no pass.
     write("src/b", "white\n");
     git(&["commit", "-q", "-a", "-m", "not proven"]);
     let refused = gate(&git(&["rev-parse", "HEAD"]));
