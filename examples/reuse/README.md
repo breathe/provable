@@ -9,11 +9,13 @@ each file rendered, given that file and its own expected value, and nothing else
 A copy in a repository of its own keeps the exercise out of yours:
 
 ```sh
-cp -R examples/reuse /tmp/reuse && cd /tmp/reuse
-git init -q && git add . && provable prove && git commit -qm initial
+repo=$(mktemp -d) && cp -R examples/reuse/. "$repo/" && cd "$repo" &&
+  git init -q && git add . && provable prove --staged && git commit -qm initial
 ```
 
-Make each change below, run `git add . && provable prove`, and commit it once it passes:
+The initial commit covers the first row. For each remaining row, run
+`git add src expected && provable prove --staged` after the edit. Commit each passing
+change. Leave the failing edit staged and commit it with the fix in the last row.
 
 | Change | `render` | `verify.a` | `verify.b` |
 | --- | --- | --- | --- |
