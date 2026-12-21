@@ -1817,6 +1817,10 @@ so a check may not simply write it.
   goes when the check's root is unused for its time to live (Resources and cleanup).
 - **What the step says.** Where its shaders were kept (`output.gpu.shader_cache`), so a
   slow run can be told from a warm one.
+- **Measured** on one project's agent tests, seven that run a large model on a Mac's
+  processor: 2,973 s with no cache; 240 s with an empty one, since the seven then compile
+  once between them; 134 s warm. The first two are runs of whole gates, with other checks
+  beside them, so the ratio is rough.
 - **What it rests on.** Programs the system signed ignore the variable; a project's own
   build of its tests reads it, which was tried. A program that ignores it compiles its
   shaders again and is otherwise as before: the check still writes nothing else. On Linux
