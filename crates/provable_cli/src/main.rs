@@ -3772,6 +3772,7 @@ fn main() -> ExitCode {
             let began = std::time::Instant::now();
             // A target's checks: the ones it requires of this machine's system, as `admit` runs,
             // as the run's subject declares them: taken once here, and the run is of it.
+            let mut offered: Option<Vec<String>> = None;
             if let Some(target) = &of_target {
                 let reference = match provable_cli::subject::take(&options.flake, &options.of) {
                     Ok(Some(subject)) => {
@@ -3784,11 +3785,17 @@ fn main() -> ExitCode {
                 };
                 match reference.and_then(|reference| provable_cli::admit::required_checks(&NixCli, &reference, target))
                 {
-                    Ok((system, checks)) if checks.is_empty() => {
-                        println!("provable prove: the target {target} requires no check of {system}");
+                    Ok(required) if required.checks.is_empty() => {
+                        println!(
+                            "provable prove: the target {target} requires no check of {}",
+                            required.system
+                        );
                         return ExitCode::SUCCESS;
                     }
-                    Ok((_, checks)) => options.only = checks,
+                    Ok(required) => {
+                        options.only = required.checks;
+                        offered = Some(required.offered);
+                    }
                     Err(message) => {
                         eprintln!("provable prove: {message}");
                         return ExitCode::from(2);
@@ -3804,7 +3811,11 @@ fn main() -> ExitCode {
                     return ExitCode::from(2);
                 }
             };
-            match provable_cli::check::check_observed(&NixCli, &options, observer.as_deref()) {
+            let ran = match &offered {
+                Some(offered) => provable_cli::check::check_required(&NixCli, &options, offered, observer.as_deref()),
+                None => provable_cli::check::check_observed(&NixCli, &options, observer.as_deref()),
+            };
+            match ran {
                 Ok(report) => {
                     print(&report, "prove", "checks");
                     // Asked for here, or by the flake for every run; a run that was itself

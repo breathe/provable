@@ -2273,9 +2273,12 @@ Before this was built the rule held, but its unit was too coarse: `lib.cargo` ga
   own pass is found without the bytes. The producer runs to make them again only when
   they are needed: a check that consumes them may run (it has no pass, or a check it
   consumes from may run, or it is itself to make outputs again), or the producer is named
-  on the command line. It then says so (`ran: the outputs of its pass are needed and are
-  no longer in the store`). This is decided from records before any step runs. A
-  consumer that runs and finds outputs missing all the same fails (`consumed_gone`).
+  on the command line, or the run is of a target whose channel offers them on this system.
+  A target requires that its checks passed and not that what they made is here, so to be
+  required is not to be needed. The producer then says so (`ran: the outputs of its pass
+  are needed and are no longer in the store`). This is decided from records before any
+  step runs. A consumer that runs and finds outputs missing all the same fails
+  (`consumed_gone`).
 - The pass under a key is created once. When outputs made again have another store path
   (a build that does not repeat byte for byte), the step holds what it made and records
   how they differ from the pass's, file by file from the two manifests

@@ -6176,6 +6176,121 @@ fn a_check_consumes_another_checks_outputs_and_runs_again_only_when_they_differ(
     }
 }
 
+/// A target requires that its checks passed, not that what they made is here
+/// (docs/design.md, Checks keyed by what they consume). A required producer whose outputs the store no
+/// longer has is reused while nothing needs them, and runs again when a consumer that has
+/// no pass does, or when the target's channel offers them.
+#[test]
+fn a_required_checks_outputs_are_made_again_only_when_something_needs_them() {
+    use crate::admit::{AdmitOptions, Ended, Step, admit};
+    let store = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    let folder = |name: &str, value: &str| {
+        let folder = store.path().join(name);
+        fs::create_dir(&folder).unwrap();
+        fs::write(folder.join("a.txt"), value).unwrap();
+        folder
+    };
+    let (src, data, other) = (folder("src", "one\n"), folder("data", "x\n"), folder("other", "y\n"));
+    let compile = acts(
+        store.path(),
+        "compile",
+        &["take line a.txt", "write $OUT/copy.txt $line"],
+    );
+    let link = acts(
+        store.path(),
+        "link",
+        &["take line $OBJECTS/copy.txt", "say linked $line"],
+    );
+    let specs = |data: &Path| {
+        vec![
+            Spec {
+                consumes: [("OBJECTS".to_owned(), "compile".to_owned())].into(),
+                ..spec("link", &link, data)
+            },
+            Spec {
+                outputs: Some("OUT".into()),
+                ..spec("compile", &compile, &src)
+            },
+        ]
+    };
+    let nix = FakeNix::new(store.path(), specs(&data));
+    *nix.head.borrow_mut() = Some("c0ffee".into());
+    let system = "test-system".to_owned();
+    let required = crate::nix::Target {
+        checks: [(system.clone(), vec!["compile".to_owned(), "link".to_owned()])].into(),
+        ..Default::default()
+    };
+    let offering = crate::nix::Target {
+        channel: [(
+            system,
+            [("objects".to_owned(), crate::nix::Offered::Check("compile".into()))].into(),
+        )]
+        .into(),
+        ..required.clone()
+    };
+    nix.targets.borrow_mut().insert("required".into(), required);
+    nix.targets.borrow_mut().insert("offering".into(), offering);
+    let options = |target: &str| AdmitOptions {
+        flake: PathBuf::from("."),
+        state: state.path().into(),
+        target: target.into(),
+        cache: CacheConfig {
+            root: cache.path().into(),
+            budget: Some(1 << 30),
+            slot_limit: crate::cache::DEFAULT_SLOT_LIMIT,
+        },
+        binary_cache: Default::default(),
+        wait: Default::default(),
+        hints: vec![],
+        interrupted: Default::default(),
+        jobs: 1,
+        of: Default::default(),
+    };
+    // How each check ended, whether the gate admitted, and where the producer's outputs are.
+    let run = |target: &str| {
+        let (mut checked, mut made, mut admitted) = (vec![], PathBuf::new(), None);
+        let ended = admit(&nix, &options(target), &mut |step| match step {
+            Step::Checked(report) => {
+                checked = states(report);
+                made = report.outcomes[0].record.output["outputs"]["path"]
+                    .as_str()
+                    .unwrap()
+                    .into();
+            }
+            Step::Gated(report) => admitted = Some(report.admission.admitted),
+            Step::Built(_) => {}
+        });
+        // What the channel is published to is another test's subject.
+        assert!(
+            !matches!(ended, Err(_) | Ok(Ended::Checks { .. } | Ended::Refused)),
+            "{ended:?}"
+        );
+        assert_eq!(admitted, Some(true));
+        (checked, made)
+    };
+    let ended = |compile: State, link: State| vec![("compile".to_owned(), compile), ("link".to_owned(), link)];
+
+    let (first, made) = run("required");
+    assert_eq!(first, ended(State::Succeeded, State::Succeeded));
+
+    // Gone, and nothing needs them: both passes stand, and the commit is admitted from them.
+    fs::remove_dir_all(&made).unwrap();
+    assert_eq!(run("required").0, ended(State::Reused, State::Reused));
+    assert!(!made.exists());
+
+    // A consumer with no pass is to run: the producer makes them for it.
+    *nix.specs.borrow_mut() = specs(&other);
+    assert_eq!(run("required").0, ended(State::Succeeded, State::Succeeded));
+    assert!(made.exists());
+
+    // The channel names their bytes: made again though both checks have a pass.
+    fs::remove_dir_all(&made).unwrap();
+    assert_eq!(run("offering").0, ended(State::Succeeded, State::Reused));
+    assert!(made.exists());
+}
+
 /// Real Nix: a flake's check consumes another's outputs by their store path, and a change
 /// the producer's outputs do not carry reruns the producer and not the consumer.
 #[test]

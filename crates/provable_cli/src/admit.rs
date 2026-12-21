@@ -11,9 +11,9 @@
 
 use crate::build::{BuildOptions, BuildReport, LockOutcome, build};
 use crate::cache::CacheConfig;
-use crate::check::{Options, Report, check};
+use crate::check::{Options, Report, check_required};
 use crate::gate::{GateOptions, GateReport, gate};
-use crate::nix::{CacheOverride, Nix};
+use crate::nix::{CacheOverride, Nix, Offered, Target};
 use crate::schedule::Task;
 use crate::subject::Of;
 use std::path::PathBuf;
@@ -62,16 +62,43 @@ pub enum Ended {
     Admitted,
 }
 
-/// This machine's system and the checks `target` requires of it, in the flake at `reference`.
-pub fn required_checks(nix: &dyn Nix, reference: &str, target: &str) -> Result<(String, Vec<String>), String> {
+/// What a target requires of one system's checks.
+pub struct Required {
+    pub system: String,
+    /// The checks that must have passed.
+    pub checks: Vec<String>,
+    /// Those of them whose outputs the target's channel offers, so must be in the store.
+    pub offered: Vec<String>,
+}
+
+impl Required {
+    fn of(target: &Target, system: &str) -> Required {
+        let offers = target
+            .channel
+            .get(system)
+            .into_iter()
+            .flat_map(|offers| offers.values());
+        Required {
+            system: system.to_owned(),
+            checks: target.checks.get(system).cloned().unwrap_or_default(),
+            offered: offers
+                .filter_map(|offered| match offered {
+                    Offered::Check(check) => Some(check.clone()),
+                    Offered::Build { .. } => None,
+                })
+                .collect(),
+        }
+    }
+}
+
+/// The checks `target` requires of this machine's system, in the flake at `reference`.
+pub fn required_checks(nix: &dyn Nix, reference: &str, target: &str) -> Result<Required, String> {
     let targets = nix.targets(reference)?;
     let Some(declared) = targets.get(target) else {
         let known: Vec<_> = targets.keys().collect();
         return Err(format!("no target named {target:?}; the flake declares {known:?}"));
     };
-    let system = nix.system()?;
-    let checks = declared.checks.get(&system).cloned().unwrap_or_default();
-    Ok((system, checks))
+    Ok(Required::of(declared, &nix.system()?))
 }
 
 /// Run red for `commit` (`crate::red`), then judge its claims again and record that
@@ -153,7 +180,7 @@ pub fn admit(nix: &dyn Nix, options: &AdmitOptions, said: &mut dyn FnMut(Step)) 
     // other, and the gate follows both. With more than one job they run at once; a build
     // begun beside checks that fail runs to its end, and what it made stays in the binary
     // cache, which holds a path by its content and so names nothing it should not.
-    let checks = target.checks.get(&system).filter(|checks| !checks.is_empty()).cloned();
+    let required = Required::of(target, &system);
     // Every declared entry, not only the required ones: the lock names them all.
     let builds = target.builds.get(&system).is_some_and(|builds| !builds.is_empty());
     let mut tasks: Vec<Task> = vec![];
@@ -163,7 +190,7 @@ pub fn admit(nix: &dyn Nix, options: &AdmitOptions, said: &mut dyn FnMut(Step)) 
         holds: vec![],
         alone: false,
     };
-    if checks.is_some() {
+    if !required.checks.is_empty() {
         tasks.push(task("checks", vec![]));
     }
     if builds {
@@ -194,12 +221,12 @@ pub fn admit(nix: &dyn Nix, options: &AdmitOptions, said: &mut dyn FnMut(Step)) 
     };
     let act = |index: usize| -> Done {
         match tasks[index].name.as_str() {
-            "checks" => Done::Checked(check(
+            "checks" => Done::Checked(check_required(
                 nix,
                 &Options {
                     flake: options.flake.clone(),
                     state: options.state.clone(),
-                    only: checks.clone().unwrap_or_default(),
+                    only: required.checks.clone(),
                     cache: options.cache.clone(),
                     interrupted: options.interrupted.clone(),
                     recheck: false,
@@ -207,6 +234,8 @@ pub fn admit(nix: &dyn Nix, options: &AdmitOptions, said: &mut dyn FnMut(Step)) 
                     select: Default::default(),
                     of: Of::Rev(head.clone()),
                 },
+                &required.offered,
+                None,
             )),
             "builds" => Done::Built(build(
                 nix,

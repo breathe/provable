@@ -608,13 +608,7 @@ fn tail(path: &Path, lines: usize) -> Vec<String> {
 }
 
 pub fn check(nix: &dyn Nix, options: &Options) -> Result<Report, String> {
-    // A recheck running behind an earlier run of this checkout gives way: it works in the
-    // same folders, and what this run is asked for is not to wait on it.
-    let flake = options.flake.canonicalize().unwrap_or_else(|_| options.flake.clone());
-    if let Some(waited) = crate::recheck::give_way(&options.cache.root, &flake) {
-        eprintln!("provable prove: a recheck was running behind an earlier run; stopped it ({waited:.1}s)");
-    }
-    check_within(nix, options, None)
+    check_ahead(nix, options, Manner::default())
 }
 
 /// The time a recheck behind another run has.
@@ -645,26 +639,63 @@ pub(crate) fn check_within(nix: &dyn Nix, options: &Options, until: Option<Withi
     // The run says that it is beginning before it evaluates the flake, which is where a
     // run's first seconds go: a reader waiting for it finds it then, and how long each
     // beginning took is recorded. And why it ended, when it ends with no report.
-    check_run(nix, options, until, None)
+    let manner = Manner {
+        until,
+        ..Default::default()
+    };
+    check_run(nix, options, manner)
+}
+
+/// How a run is made, beside what it is asked for ([`Options`]).
+#[derive(Clone, Copy, Default)]
+struct Manner<'a> {
+    until: Option<Within<'a>>,
+    /// The machine's observer, started beside the run.
+    observer: Option<&'a Path>,
+    /// The checks whose outputs the run is to leave in the store; the checks named, when
+    /// nothing says.
+    kept: Option<&'a [String]>,
 }
 
 /// [`check`], with a program of the machine's started beside the run to observe what its
 /// processes do (see `observe`): each step that runs a command then says what was observed
 /// of it, or why nothing was.
 pub fn check_observed(nix: &dyn Nix, options: &Options, observer: Option<&Path>) -> Result<Report, String> {
+    let manner = Manner {
+        observer,
+        ..Default::default()
+    };
+    check_ahead(nix, options, manner)
+}
+
+/// [`check_observed`], of the checks a target requires (`options.only`). A target requires
+/// that they passed, so only the outputs its channel offers (`offered`) are made again for
+/// being gone; the others' are when a check that may run consumes them.
+pub fn check_required(
+    nix: &dyn Nix,
+    options: &Options,
+    offered: &[String],
+    observer: Option<&Path>,
+) -> Result<Report, String> {
+    let manner = Manner {
+        observer,
+        kept: Some(offered),
+        ..Default::default()
+    };
+    check_ahead(nix, options, manner)
+}
+
+/// A run somebody waits for. A recheck running behind an earlier run of this checkout gives
+/// way: it works in the same folders, and what this run is asked for is not to wait on it.
+fn check_ahead(nix: &dyn Nix, options: &Options, manner: Manner) -> Result<Report, String> {
     let flake = options.flake.canonicalize().unwrap_or_else(|_| options.flake.clone());
     if let Some(waited) = crate::recheck::give_way(&options.cache.root, &flake) {
         eprintln!("provable prove: a recheck was running behind an earlier run; stopped it ({waited:.1}s)");
     }
-    check_run(nix, options, None, observer)
+    check_run(nix, options, manner)
 }
 
-fn check_run(
-    nix: &dyn Nix,
-    options: &Options,
-    until: Option<Within>,
-    observer: Option<&Path>,
-) -> Result<Report, String> {
+fn check_run(nix: &dyn Nix, options: &Options, manner: Manner) -> Result<Report, String> {
     let (state, run) = crate::sample::begin(&options.state)?;
     // The store, held shared from before the flake is evaluated (which writes derivations
     // nothing roots) until every output is held: no collection runs meanwhile.
@@ -673,7 +704,7 @@ fn check_run(
         &format!("run {run} in {}", options.flake.display()),
     );
     let mut publishing = None;
-    let report = check_begun(nix, options, until, &state, &run, observer, &mut publishing);
+    let report = check_begun(nix, options, manner, &state, &run, &mut publishing);
     if let Err(why) = &report {
         crate::sample::stopped(&state, &run, why);
     }
@@ -716,12 +747,12 @@ pub fn publish_status(cache: &Path, state: &Path) {
 fn check_begun(
     nix: &dyn Nix,
     options: &Options,
-    until: Option<Within>,
+    manner: Manner,
     state: &Path,
     run: &str,
-    observer: Option<&Path>,
     publishing: &mut Option<std::thread::JoinHandle<()>>,
 ) -> Result<Report, String> {
+    let Manner { until, observer, kept } = manner;
     let (state, run) = (state.to_path_buf(), run.to_owned());
     let evaluation = Instant::now();
     let system = nix.system()?;
@@ -770,7 +801,8 @@ fn check_begun(
     let declared = specs.clone();
     // The members named of each family that is not named whole.
     let mut chosen: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    // The checks named whole: naming one asks for its outputs.
+    // The checks named whole: naming one asks for its outputs, unless the run was told
+    // which to keep.
     let mut asked: Vec<String> = vec![];
     if !options.only.is_empty() {
         let unknown: Vec<_> = options.only.iter().filter(|n| named(&specs, n).is_none()).collect();
@@ -940,7 +972,7 @@ fn check_begun(
     };
 
     // The checks to run although they have a pass, since its outputs are gone and needed.
-    let demanded = demanded(&store, nix.store(), &specs, &system, &asked);
+    let demanded = demanded(&store, nix.store(), &specs, &system, kept.unwrap_or(&asked));
     // What each check that passed in this run made, for the checks that consume it.
     let mut made: BTreeMap<String, Made> = BTreeMap::new();
     // The checks every step of which passed in this run, for the checks that need them.
