@@ -1319,6 +1319,26 @@ fn real_nix_a_gate_says_which_run_proved_a_commits_tree_and_calls_no_part_of_one
     let (ended, earlier) = gate("main", Of::Rev("HEAD".into())).unwrap();
     assert_eq!((ended, earlier), (Ended::Admitted, None));
 
+    // The gate alone, told a branch: it judges, and records, the commit the branch names.
+    let judged = crate::gate::gate(
+        &NixCli,
+        &crate::gate::GateOptions {
+            flake: repo.path().into(),
+            state: state.path().into(),
+            target: "main".into(),
+            commit: Some("main".into()),
+            cache: Default::default(),
+            cache_root: PathBuf::from("/nonexistent/provable-cache"),
+            wait: Default::default(),
+            wait_poll: Default::default(),
+            publish: true,
+            hints: vec![],
+        },
+    )
+    .unwrap();
+    assert!(judged.admission.admitted, "{:#?}", judged.admission);
+    assert_eq!(judged.admission.commit, git(&["rev-parse", "main"]));
+
     // A snapshot Git has let go: said, and neither `HEAD` nor the checkout is taken for it.
     git(&["prune", "--expire=now"]);
     let runs = || fs::read_dir(state.path().join("runs")).unwrap().count();

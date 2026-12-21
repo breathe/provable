@@ -292,6 +292,9 @@ pub fn gate(nix: &dyn Nix, options: &GateOptions) -> Result<GateReport, String> 
             snapshot.said()
         ));
     }
+    // From here the commit is its id, whatever name it was given: Nix takes no other, and
+    // the records and the channel name what was judged, not a branch that moves.
+    let commit = subject.as_ref().map_or(commit, |subject| subject.commit.clone());
     let at = at_commit(&resolved.reference, &commit);
     let targets = nix.targets(&at)?;
     let Some(target) = targets.get(&options.target) else {
@@ -1253,6 +1256,8 @@ pub fn taking(nix: &dyn Nix, options: &GateOptions) -> Result<bool, String> {
         .clone()
         .or(resolved.head.clone())
         .ok_or_else(|| format!("{} has no commit to take a request for", options.flake.display()))?;
+    let subject = nix.subject(&options.flake, &crate::subject::Of::Rev(commit.clone()))?;
+    let commit = subject.map_or(commit, |subject| subject.commit);
     let at = at_commit(&resolved.reference, &commit);
     let targets = nix.targets(&at)?;
     let Some(target) = targets.get(&options.target) else {
