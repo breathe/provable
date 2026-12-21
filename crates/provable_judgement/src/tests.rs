@@ -12,6 +12,7 @@ fn inputs(check: &str, command: &[&str], inputs: &str) -> KeyInputs {
         command: command.iter().map(|s| s.to_string()).collect(),
         inputs: inputs.into(),
         shell: None,
+        env: Default::default(),
         outputs: None,
         consumes: Default::default(),
         copies: vec![],
@@ -204,6 +205,7 @@ fn a_miss_names_the_fields_that_moved_and_the_files_that_changed_from_records_al
                 changed: vec!["b.rs".into(), "x.sh".into()],
                 omitted: 0,
             }),
+            env: vec![],
             consumed: vec![],
             item: None,
             earlier_source: Some(earlier_source),
@@ -240,6 +242,29 @@ fn a_miss_names_the_fields_that_moved_and_the_files_that_changed_from_records_al
         panic!("a miss")
     };
     assert_eq!(changed, ["outputs"]);
+    // So is each thing a check may be given: none moves a key without being named.
+    type Moves = fn(&mut KeyInputs);
+    let fields: [(&str, Moves); 4] = [
+        ("env", |k| drop(k.env.insert("CORPUS".into(), "c".into()))),
+        ("network", |k| k.network = true),
+        ("gpu", |k| k.gpu = true),
+        ("selected", |k| k.selected = vec!["one".into()]),
+    ];
+    for (field, moves) in fields {
+        let mut moved = inputs("unit", &[&program], old_src.to_str().unwrap());
+        moves(&mut moved);
+        let reuse = explain(&records, &moved, &old_manifest).unwrap();
+        let Reuse::Miss { changed, .. } = &reuse else {
+            panic!("a miss")
+        };
+        assert_eq!(changed, &[field]);
+        if field == "env" {
+            assert_eq!(
+                reuse.summary(),
+                "ran: env changed since 111111111111 with uncommitted changes; CORPUS is newly set, to c"
+            );
+        }
+    }
 
     // What a check consumes is a key field: the variable, the producer and its outputs. When
     // the outputs differ, their files are named from the two manifests.

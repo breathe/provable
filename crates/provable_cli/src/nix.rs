@@ -20,6 +20,10 @@ pub struct Spec {
     /// The development shell the check runs in, if it declares one.
     #[serde(default)]
     pub shell: Option<ShellRef>,
+    /// Variables the command is given beside its shell's: what it reads by name, such as a
+    /// store path.
+    #[serde(default)]
+    pub env: BTreeMap<String, String>,
     /// Environment variables provable sets to kept folders; with any, the working directory
     /// is the check's kept source tree.
     #[serde(default)]
@@ -43,6 +47,9 @@ pub struct Spec {
     /// check it names. The check is then one step for each item at the top of those outputs.
     #[serde(default)]
     pub each: BTreeMap<String, String>,
+    /// What one member of the family is given and the others are not, by its item's name.
+    #[serde(default)]
+    pub members: BTreeMap<String, DeclaredMember>,
     /// The variables of `consumes` given as a writable copy in the scratch folder, for a
     /// command that writes beside what it reads.
     #[serde(default)]
@@ -127,6 +134,17 @@ pub struct Spec {
     /// (`check::Options::select`); empty: all.
     #[serde(skip)]
     pub selected: Vec<String>,
+}
+
+/// What a flake declares of one member of a family (`members.<item>`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct DeclaredMember {
+    /// Its variables, beside the family's.
+    #[serde(default)]
+    pub env: BTreeMap<String, String>,
+    /// What to build or fetch for them, when this member runs.
+    #[serde(default)]
+    pub realise: Vec<String>,
 }
 
 /// What starts a check of itself.
@@ -995,20 +1013,31 @@ pub struct NixCli;
 /// their string context names what must be realised; the context is then dropped so the
 /// result is plain JSON. A shell is taken by its paths alone, so nothing builds it.
 const APPLY: &str = r#"
-checks: builtins.attrValues (builtins.mapAttrs (name: check:
-  let
-    command = map (word: "${word}") check.command;
-    inputs = "${check.inputs}";
-    context = builtins.getContext (builtins.concatStringsSep " " (command ++ [ inputs ]));
-    realise = builtins.concatMap (path:
+checks:
+let
+  wanted = words:
+    let context = builtins.getContext (builtins.concatStringsSep " " words); in
+    builtins.concatMap (path:
       let c = context.${path}; in
       if c ? allOutputs then [ "${path}^*" ]
       else if c ? outputs then [ "${path}^${builtins.concatStringsSep "," c.outputs}" ]
       else [ ]) (builtins.attrNames context);
+  variables = declared: builtins.mapAttrs (_: value: "${value}") declared;
+  plain = builtins.mapAttrs (_: builtins.unsafeDiscardStringContext);
+in builtins.attrValues (builtins.mapAttrs (name: check:
+  let
+    command = map (word: "${word}") check.command;
+    inputs = "${check.inputs}";
+    env = variables (check.env or { });
   in {
-    inherit name realise;
+    inherit name;
+    realise = wanted (command ++ [ inputs ] ++ builtins.attrValues env);
     command = map builtins.unsafeDiscardStringContext command;
     inputs = builtins.unsafeDiscardStringContext inputs;
+    env = plain env;
+    members = builtins.mapAttrs (_: member:
+      let own = variables (member.env or { }); in
+      { env = plain own; realise = wanted (builtins.attrValues own); }) (check.members or { });
     shell = if check ? shell && check.shell != null then {
       path = builtins.unsafeDiscardStringContext check.shell.outPath;
       drv = builtins.unsafeDiscardStringContext check.shell.drvPath;

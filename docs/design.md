@@ -2139,13 +2139,12 @@ Before this was built the rule held, but its unit was too coarse: `lib.cargo` ga
   the producer, and the producer's output store path is part of its key, so the key rule
   is unchanged: store paths holding everything the check reads. Identical outputs from a
   changed source reuse the consumer's pass (an early cutoff).
-- *Families.* (Built, without data.) A producer's outputs hold items; a consuming check
+- *Families.* (Built.) A producer's outputs hold items; a consuming check
   then stands for one step per item, named `<check>.<item>`, each keyed by its own item
   and data. A target that requires the check requires every member at that commit.
-- *Data.* What an item reads at run time beyond its own bytes is declared once, next to the
-  code that reads it, and becomes part of that item's inputs. The item runs in a copy
-  holding only its bytes and its data, so a declaration that is too narrow fails, it does
-  not pass falsely.
+- *Data.* (Built, by variable.) What an item reads at run time beyond its own bytes is
+  declared once and becomes part of that item's key. A name left out is absent when the
+  item runs, so what needs it fails.
 - *Explain* follows the chain: a member ran again because its item changed, because the
   producer's inputs changed, in these files.
 - *The gate* still runs nothing: the producer's pass at the commit lists its outputs, from
@@ -2250,8 +2249,26 @@ outputs store path, so the consumer's pass was reused.
 - The gate reads the producer's pass at the commit, lists the items from its outputs'
   manifest, and requires each member's pass; the admission names each member.
 - Nothing may consume a family's outputs yet: each member would have its own.
-- Not built: per-item data, so every member still shares the family's `inputs`, and a
-  change to them reruns every member.
+- What one member reads is declared by the item's name: `members.<item>.env`, variables
+  that member is given beside the family's own (`env`, which any check may declare). They
+  are key fields, and a value names what is read by its store path: a member runs again
+  when its own dataset is another, and no other member does. A miss names the variable and
+  both values (`output.reuse.env`).
+  - *Resolved in one place*, where a member is made from its family, so a run, the gate and
+    `provable run` cannot disagree.
+  - *Fetched when that member runs*, and not to know its key: a member reused, and the gate,
+    fetch nothing, and running one member does not fetch what another reads.
+  - *Held* by a root folder of the member's own, as a shell holds what it names: a dataset
+    moved from a shell to a member is otherwise the next collection's, and tens of
+    gigabytes to fetch again.
+  - *One value each.* A variable that provable, the shell, the family and the member would
+    set twice is refused, and so is a declaration for an item the outputs do not hold: a
+    test renamed cannot lose what it reads without a word.
+  - *What provable cannot see:* a test that finds its variable unset and returns has passed,
+    having tested nothing. A project's tests must fail instead, and a variable for the
+    whole family (`env`) is where it tells them that they run as a check.
+  - `inputs` and `shell` stay the family's: a file a member alone reads is given by a
+    variable, as a dataset is.
 
 **For Cargo** (built), `lib.cargo` makes `compile` the producer and `tests` the family:
 - `compile` builds the test binaries and outputs one folder for each: the binary and what
@@ -2264,9 +2281,10 @@ outputs store path, so the consumer's pass was reused.
   `--target-dir-remap` to its folder, `--workspace-remap` to its working directory), keyed
   by the folder's content and the family's `data`.
 - `data` is what the tests read when they run, laid out as the workspace is, one set for
-  the whole family: a change to it runs every binary again. Not built: data declared for
-  each package in its `Cargo.toml`, so that a change to data ran only the binaries that
-  declared it.
+  the whole family: a change to it runs every binary again. `env` and `members` are the
+  tests' variables, all binaries' and one binary's, in `tests` and in each family set
+  apart (one declaration for both: a binary's tests on the processor run again for data
+  only its graphics tests read, which is more than is needed and never less).
 - Not used: nextest's archive. Its file is not stable (see Probed), and the binaries are
   taken from the target folder directly, which needs no unpacking. Not tried: a package
   whose tests need a binary of another package, or a shared library the build links.

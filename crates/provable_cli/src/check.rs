@@ -1410,6 +1410,12 @@ fn one(
     if let Err(error) = mark_used(root) {
         held["error"] = error.to_string().into();
     }
+    // And the one that holds what its variables name, a member's its own.
+    if !spec.env.is_empty()
+        && let Err(error) = mark_used(&check_root(&cache.root, flake, &spec.name))
+    {
+        held["error"] = error.to_string().into();
+    }
     match expire(nix, &cache.root, SystemTime::now()) {
         Ok(expired) if expired.is_empty() => {}
         Ok(expired) => held["expired"] = json!(expired),
@@ -2420,6 +2426,7 @@ pub fn key_inputs(spec: &Spec, system: &str, consumes: BTreeMap<String, Consumed
         command: spec.command.clone(),
         inputs: spec.inputs.clone(),
         shell: spec.shell.as_ref().map(|s| s.path.clone()),
+        env: spec.env.clone(),
         outputs: spec.outputs.clone(),
         consumes,
         copies: {
@@ -2711,7 +2718,30 @@ fn gone(cache: &Path, path: &Path) -> Option<(String, serde_json::Value)> {
     ))
 }
 
-/// Build or substitute what `spec` names: its inputs and the programs of its command.
+/// What starts the name of the links, in a check's root folder, to what its `env` names.
+const ENV_LINK: &str = "env-";
+
+/// The paths of `store` that `values` name, each once and whole: `<store>/<name>` of
+/// `<store>/<name>/bin/tool`.
+fn store_paths<'a>(values: impl Iterator<Item = &'a String>, store: &str) -> Vec<String> {
+    let folder = format!("{store}/");
+    let mut found = BTreeSet::new();
+    for value in values {
+        for (at, _) in value.match_indices(&folder) {
+            let name: String = value[at + folder.len()..]
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || "+-._?=".contains(*c))
+                .collect();
+            if !name.is_empty() {
+                found.insert(format!("{folder}{name}"));
+            }
+        }
+    }
+    found.into_iter().collect()
+}
+
+/// Build or substitute what `spec` names: its inputs, the programs of its command and what
+/// its variables name.
 pub fn realise(nix: &dyn Nix, spec: &Spec, phases: &mut Phases) -> Result<(), Refused> {
     phases
         .time("realise", || nix.realise(&spec.realise))
@@ -2862,6 +2892,25 @@ pub fn prepare(
             json!({ "generates": variable }),
         ));
     }
+    // A variable has one value: nothing the check declares takes another's place.
+    let taken = |variable: &String| {
+        spec.cache.contains(variable)
+            || [&spec.outputs, &spec.generates, &spec.summary, &spec.select_tests]
+                .into_iter()
+                .any(|named| named.as_ref() == Some(variable))
+            || consumed.contains_key(variable)
+            || member.is_some_and(|m| &m.item.variable == variable)
+    };
+    if let Some(variable) = spec.env.keys().find(|variable| !settable(variable) || taken(variable)) {
+        return Err(refused(
+            "env_refused",
+            format!(
+                "{name}: {variable:?} cannot be one of its variables (`env`); each is an upper-case name that \
+                 provable does not set and that the check uses for nothing else"
+            ),
+            json!({ "variable": variable }),
+        ));
+    }
     // A host check and a shell are two answers to where tools come from.
     let host_home = match (spec.host, &spec.shell, std::env::var("HOME")) {
         (false, _, _) => None,
@@ -2928,6 +2977,37 @@ pub fn prepare(
         }
     };
 
+    // Nor the shell's: a value declared in both would be one of them unsaid.
+    if let Some(variable) = shell
+        .as_ref()
+        .and_then(|shell| spec.env.keys().find(|variable| shell.variables.contains_key(*variable)))
+    {
+        return Err(refused(
+            "env_refused",
+            format!("{name}: {variable:?} is one of its variables (`env`) and its shell sets it too; declare it once"),
+            json!({ "variable": variable, "shell": spec.shell.as_ref().map(|s| &s.path) }),
+        ));
+    }
+    // What they name in the store is held from collection, as a shell holds what it names,
+    // in a root folder of the member's own: it goes when the member is no longer proven.
+    let named = store_paths(spec.env.values(), nix.store());
+    if !named.is_empty() {
+        let folder = check_root(&cache.root, flake, name);
+        let link = format!("{ENV_LINK}{}", roots::digest(&named.join("\n")));
+        phases
+            .time("env", || roots::hold(nix, &folder, ENV_LINK, &link, &named))
+            .map_err(|error| {
+                refused(
+                    "env_unrooted",
+                    format!(
+                        "what the variables of {name} name could not be held from garbage collection under {}",
+                        folder.display()
+                    ),
+                    json!({ "error": error, "paths": named, "root": folder.display().to_string() }),
+                )
+            })?;
+    }
+
     let (program, arguments) = command.split_first().expect("a command has a program");
     let program = match &shell {
         Some(env) if !program.contains('/') => match env.find(program) {
@@ -2961,6 +3041,7 @@ pub fn prepare(
     })?;
 
     let mut environment = shell.map(|s| s.variables).unwrap_or_default();
+    environment.extend(spec.env.clone());
     let (directory, kept) = if spec.cache.is_empty() {
         let directory = scratch.join("inputs");
         phases
@@ -3575,12 +3656,19 @@ pub fn named<'a, 'b>(specs: &'a [Spec], name: &'b str) -> Option<(&'a Spec, Opti
 }
 
 /// `family` as the one member `member`: the same check under the member's name,
-/// `<family>.<item>`.
+/// `<family>.<item>`, with the variables declared for that member beside the family's. Every
+/// reader of a member (a run, the gate, `provable run`) takes it from here.
 pub fn member_spec(family: &Spec, member: &Member) -> Spec {
-    Spec {
+    let mut spec = Spec {
         name: format!("{}.{}", family.name, member.item.name),
         ..family.clone()
+    };
+    if let Some(own) = spec.members.remove(&member.item.name) {
+        spec.env.extend(own.env);
+        spec.realise.extend(own.realise);
     }
+    spec.members.clear();
+    spec
 }
 
 /// The members of `family`, from the manifest of `produced`, the outputs of the check its
@@ -3610,6 +3698,28 @@ pub fn members(
             summary: format!("{name} has no members: the outputs of {producer} hold nothing"),
             details: json!({ "outputs": produced.path }),
         });
+    }
+    // A declaration for no member would be read by nobody: a name misspelt, or an item gone.
+    let nobody: Vec<&String> = family.members.keys().filter(|item| !items.contains(item)).collect();
+    if !nobody.is_empty() {
+        return Err(Refused {
+            code: "no_such_item",
+            summary: format!(
+                "{name} declares `members` {nobody:?}, which are no items of the outputs of {producer}; they hold {items:?}"
+            ),
+            details: json!({ "absent": nobody, "items": items, "outputs": produced.path }),
+        });
+    }
+    for (item, own) in &family.members {
+        if let Some(variable) = own.env.keys().find(|variable| family.env.contains_key(*variable)) {
+            return Err(Refused {
+                code: "env_refused",
+                summary: format!(
+                    "{name}: {variable:?} is declared for the whole family and for its member {item:?}; declare it once"
+                ),
+                details: json!({ "variable": variable, "item": item }),
+            });
+        }
     }
     let mut found = vec![];
     for item in items {
@@ -3815,6 +3925,12 @@ pub fn order_by(specs: &[Spec], ranks: &BTreeMap<String, Rank>) -> Result<Vec<us
                 "check {:?} names {} variables in `each`; a family is made from one check's outputs",
                 spec.name,
                 spec.each.len()
+            ));
+        }
+        if spec.each.is_empty() && !spec.members.is_empty() {
+            return Err(format!(
+                "check {:?} declares `members` and is no family; a family declares `each`",
+                spec.name
             ));
         }
         if let Some(need) = spec.needs.iter().find(|need| !specs.iter().any(|s| &&s.name == need)) {

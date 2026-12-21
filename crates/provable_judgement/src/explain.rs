@@ -31,12 +31,16 @@ pub enum Reuse {
     Miss {
         /// The stored pass compared with.
         compared_with: String,
-        /// The key fields that differ: `system`, `command`, `inputs`, `shell`, `outputs`,
-        /// `consumes`, `copies`, `item`, `generates`, `host`, `runner`.
+        /// The key fields that differ: `system`, `command`, `inputs`, `shell`, `env`,
+        /// `outputs`, `consumes`, `item`, `copies`, `generates`, `host`, `network`, `gpu`,
+        /// `selected`, `runner`.
         changed: Vec<&'static str>,
         /// For `inputs`, the files that differ, from the two passes' manifests.
         #[serde(skip_serializing_if = "Option::is_none")]
         files: Option<FileChanges>,
+        /// For `env`, each variable that differs, and its two values.
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        env: Vec<EnvChange>,
         /// For `consumes`, each consumed outputs that differ, and their files.
         #[serde(skip_serializing_if = "Vec::is_empty")]
         consumed: Vec<ConsumedChange>,
@@ -59,6 +63,16 @@ pub struct FileChanges {
     pub changed: Vec<String>,
     /// How many paths were left out of the lists above, past the limit.
     pub omitted: usize,
+}
+
+/// A declared variable that differs between the earlier pass and now.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct EnvChange {
+    pub variable: String,
+    /// Its value in the earlier pass; `None` when it was not declared.
+    pub earlier: Option<String>,
+    /// Its value now; `None` when it no longer is declared.
+    pub now: Option<String>,
 }
 
 /// Consumed outputs that differ between the earlier pass and now.
@@ -140,6 +154,7 @@ impl Reuse {
             Reuse::Miss {
                 changed,
                 files,
+                env,
                 consumed,
                 item,
                 earlier_source,
@@ -151,6 +166,14 @@ impl Reuse {
                 }
                 if let Some(files) = files {
                     line.push_str(&format!(" {}", files.listed()));
+                }
+                for change in env {
+                    line.push_str(&format!("; {}", change.variable));
+                    match (&change.earlier, &change.now) {
+                        (Some(earlier), Some(now)) => line.push_str(&format!(" was {earlier}, now {now}")),
+                        (None, Some(now)) => line.push_str(&format!(" is newly set, to {now}")),
+                        (_, None) => line.push_str(" is no longer set"),
+                    }
                 }
                 for change in consumed {
                     line.push_str(&format!("; {}, the outputs of {}", change.variable, change.check));
@@ -197,6 +220,21 @@ pub fn explain(store: &dyn Store, inputs: &KeyInputs, manifest: &Manifest) -> Re
     };
     if old.shell != inputs.shell {
         changed.push("shell");
+    }
+    let mut env = vec![];
+    if old.env != inputs.env {
+        changed.push("env");
+        let variables: std::collections::BTreeSet<&String> = old.env.keys().chain(inputs.env.keys()).collect();
+        for variable in variables {
+            let (earlier, now) = (old.env.get(variable), inputs.env.get(variable));
+            if earlier != now {
+                env.push(EnvChange {
+                    variable: variable.clone(),
+                    earlier: earlier.cloned(),
+                    now: now.cloned(),
+                });
+            }
+        }
     }
     if old.outputs != inputs.outputs {
         changed.push("outputs");
@@ -257,6 +295,15 @@ pub fn explain(store: &dyn Store, inputs: &KeyInputs, manifest: &Manifest) -> Re
     if old.host != inputs.host {
         changed.push("host");
     }
+    if old.network != inputs.network {
+        changed.push("network");
+    }
+    if old.gpu != inputs.gpu {
+        changed.push("gpu");
+    }
+    if old.selected != inputs.selected {
+        changed.push("selected");
+    }
     if old.runner != inputs.runner {
         changed.push("runner");
     }
@@ -264,6 +311,7 @@ pub fn explain(store: &dyn Store, inputs: &KeyInputs, manifest: &Manifest) -> Re
         compared_with: crate::pass_name(&earlier.key).to_string(),
         changed,
         files,
+        env,
         consumed,
         item,
         earlier_source: earlier.source.clone(),

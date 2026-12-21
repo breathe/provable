@@ -52,6 +52,11 @@ pub struct KeyInputs {
     pub inputs: String,
     /// The store path of the development shell the check runs in, if any.
     pub shell: Option<String>,
+    /// The variables the check declares for its command (`env`), a family member's own among
+    /// them: the store paths in their values bind what the command reads there. Absent when
+    /// there are none, so a key made before there was a choice is the same key.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub env: BTreeMap<String, String>,
     /// The variable the check declares as its outputs, if any: provable sets it to a folder
     /// the command fills, so the command can see it, and a pass under the key has outputs.
     pub outputs: Option<String>,

@@ -609,12 +609,14 @@ fn spec(name: &str, program: &str, inputs: &Path) -> Spec {
         inputs: inputs.to_str().unwrap().into(),
         realise: vec![format!("{program}.drv^out")],
         shell: None,
+        env: Default::default(),
         cache: vec![],
         timeout: None,
         cache_slot: None,
         outputs: None,
         consumes: Default::default(),
         each: Default::default(),
+        members: Default::default(),
         copies: vec![],
         needs: vec![],
         always: false,
@@ -821,12 +823,14 @@ fn a_check_outside_the_store_fails_unkeyed_and_an_unknown_name_is_refused() {
                 inputs: store.path().join("src").to_str().unwrap().into(),
                 realise: vec![],
                 shell: None,
+                env: Default::default(),
                 cache: vec![],
                 timeout: None,
                 cache_slot: None,
                 outputs: None,
                 consumes: Default::default(),
                 each: Default::default(),
+                members: Default::default(),
                 copies: vec![],
                 needs: vec![],
                 always: false,
@@ -852,12 +856,14 @@ fn a_check_outside_the_store_fails_unkeyed_and_an_unknown_name_is_refused() {
                 inputs: store.path().join("src").to_str().unwrap().into(),
                 realise: vec![],
                 shell: None,
+                env: Default::default(),
                 cache: vec![],
                 timeout: None,
                 cache_slot: None,
                 outputs: None,
                 consumes: Default::default(),
                 each: Default::default(),
+                members: Default::default(),
                 copies: vec![],
                 needs: vec![],
                 always: false,
@@ -1370,12 +1376,14 @@ fn a_check_runs_in_its_shell_and_a_shell_hook_is_refused() {
         inputs: src.to_str().unwrap().into(),
         realise: vec![],
         shell: Some(shell),
+        env: Default::default(),
         cache: vec![],
         timeout: None,
         cache_slot: None,
         outputs: None,
         consumes: Default::default(),
         each: Default::default(),
+        members: Default::default(),
         copies: vec![],
         needs: vec![],
         always: false,
@@ -1525,12 +1533,14 @@ fn shell_env_exports_the_shell_and_run_reproduces_a_check() {
             inputs: src.to_str().unwrap().into(),
             realise: vec![],
             shell: Some(shell.clone()),
+            env: Default::default(),
             cache: vec![],
             timeout: None,
             cache_slot: None,
             outputs: None,
             consumes: Default::default(),
             each: Default::default(),
+            members: Default::default(),
             copies: vec![],
             needs: vec![],
             always: false,
@@ -2332,7 +2342,7 @@ fn the_reference_names_every_option_variable_and_attribute() {
     .into_iter()
     .map(|w| w.trim_start_matches("check.").to_owned())
     .collect();
-    assert_eq!(attributes.len(), 26, "{attributes:?}");
+    assert_eq!(attributes.len(), 28, "{attributes:?}");
     // provable.lib.check accepts exactly those.
     let lib = include_str!("../../../nix/lib.nix");
     let known = &lib[lib.find("known = [").unwrap()..];
@@ -4631,7 +4641,7 @@ fn real_nix_another_project_declares_its_checks_with_provables_lib() {
     .unwrap();
     fs::write(
         krate.join("src/lib.rs"),
-        "pub fn answer() -> u32 {\n    42\n}\n\n#[test]\nfn it_answers() {\n    assert_eq!(answer(), 42);\n}\n\n#[test]\nfn it_is_even() {\n    assert_eq!(answer() % 2, 0);\n}\n\n#[test]\nfn slow_it_is_positive() {\n    assert!(answer() > 0);\n}\n\n#[test]\nfn noted_it_reads_its_note() {\n    let folder = std::env::var(\"CARGO_MANIFEST_DIR\").unwrap();\n    let note = std::fs::read_to_string(format!(\"{folder}/note.txt\")).unwrap();\n    assert_eq!(note, \"kept apart\\n\");\n}\n",
+        "pub fn answer() -> u32 {\n    42\n}\n\n#[test]\nfn it_answers() {\n    assert_eq!(answer(), 42);\n}\n\n#[test]\nfn it_reads_its_corpus() {\n    let corpus = std::fs::read_to_string(std::env::var(\"CORPUS\").unwrap()).unwrap();\n    assert_eq!(corpus, \"words\");\n    assert_eq!(std::env::var(\"MODE\").unwrap(), \"strict\");\n}\n\n#[test]\nfn it_is_even() {\n    assert_eq!(answer() % 2, 0);\n}\n\n#[test]\nfn slow_it_is_positive() {\n    assert!(answer() > 0);\n}\n\n#[test]\nfn noted_it_reads_its_note() {\n    let folder = std::env::var(\"CARGO_MANIFEST_DIR\").unwrap();\n    let note = std::fs::read_to_string(format!(\"{folder}/note.txt\")).unwrap();\n    assert_eq!(note, \"kept apart\\n\");\n}\n",
     )
     .unwrap();
     // What one family of tests reads when it runs, and the others do not: a folder laid
@@ -4661,10 +4671,18 @@ fn real_nix_another_project_declares_its_checks_with_provables_lib() {
       provable.checks.{system:?} = plib.cargo {{
         inherit pkgs shell;
         src = ./crate;
-        apart.slow = {{ filter = "test(/slow_/)"; gpu = true; }};
+        env.MODE = "strict";
+        members.sample.env.CORPUS = pkgs.writeText "corpus" "words";
+        apart.slow = {{ filter = "test(/slow_/)"; gpu = true; env.SLOW = "yes"; }};
         apart.noted = {{ filter = "test(/noted_/)"; data = ./noted; }};
       }};
       misspelt = plib.check {{ command = [ "true" ]; inputs = ./crate; timout = 5; }};
+      overreaching = plib.check {{
+        command = [ "true" ];
+        inputs = ./crate;
+        each.ITEM = "compile";
+        members.sample.inputs = ./crate;
+      }};
     }};
 }}
 "#,
@@ -4774,7 +4792,27 @@ fn real_nix_another_project_declares_its_checks_with_provables_lib() {
             .collect()
     };
     let names = ended(&report.run_dir);
-    assert_eq!(names.len(), 2, "{names:?}");
+    assert_eq!(names.len(), 3, "{names:?}");
+    // The dataset one binary reads is declared for it alone, by the variable its test reads:
+    // it is that member's to build, and no part of what the whole family needs.
+    let declared = NixCli.checks(project.path(), &system).unwrap();
+    let of = |name: &str| declared.iter().find(|spec| spec.name == name).unwrap();
+    let family = of("tests");
+    let own = &family.members["sample"];
+    assert!(own.env["CORPUS"].ends_with("-corpus"), "{own:?}");
+    assert!(own.realise.iter().any(|drv| drv.contains("-corpus.drv")), "{own:?}");
+    assert!(!family.realise.iter().any(|drv| drv.contains("-corpus")), "{family:?}");
+    assert_eq!(family.env, [("MODE".to_owned(), "strict".to_owned())].into());
+    assert_eq!(of("tests-slow").env["SLOW"], "yes");
+    assert!(of("compile").env.is_empty());
+    // And it is held from collection for that member.
+    let step = report.outcomes.iter().find(|o| o.name == "tests.sample").unwrap();
+    let holding = crate::roots::check_root(cache.path(), &project.path().canonicalize().unwrap(), &step.name);
+    let held: Vec<PathBuf> = fs::read_dir(&holding)
+        .unwrap()
+        .filter_map(|link| fs::read_link(link.unwrap().path()).ok())
+        .collect();
+    assert_eq!(held, [PathBuf::from(&own.env["CORPUS"])], "{}", holding.display());
     // Told to run one of them (`selectTests`), it runs that one alone, under a key of its own.
     let one = names.iter().find(|n| n.ends_with("it_answers")).unwrap().clone();
     options.select = [("tests.sample".to_owned(), vec![one.clone()])].into();
@@ -4785,19 +4823,22 @@ fn real_nix_another_project_declares_its_checks_with_provables_lib() {
     assert_eq!(step.record.output["selected"], serde_json::json!([one.clone()]));
     assert_eq!(ended(&selected.run_dir), [one]);
 
-    let misspelt = std::process::Command::new("nix")
-        .args([
-            "eval",
-            "--raw",
-            &format!("{}#misspelt.command", project.path().display()),
-        ])
-        .output()
-        .unwrap();
-    let error = String::from_utf8_lossy(&misspelt.stderr);
-    assert!(
-        !misspelt.status.success() && error.contains("unknown attribute timout"),
-        "{error}"
-    );
+    // A member declares variables and nothing else: what provable would read past is refused.
+    for (check, said) in [
+        ("misspelt", "unknown attribute timout"),
+        ("overreaching", "a member declares nothing else"),
+    ] {
+        let refused = std::process::Command::new("nix")
+            .args([
+                "eval",
+                "--raw",
+                &format!("{}#{check}.command", project.path().display()),
+            ])
+            .output()
+            .unwrap();
+        let error = String::from_utf8_lossy(&refused.stderr);
+        assert!(!refused.status.success() && error.contains(said), "{error}");
+    }
 }
 
 /// Copy the directory `from` into `to`, which exists, dotfiles included.
@@ -6688,6 +6729,246 @@ fn what_nix_says_of_a_collection_is_read_for_the_paths_it_deleted() {
     let garbage = crate::nix::garbage("/nix/store", said);
     assert_eq!(garbage.deleted, ["/nix/store/aaa-one", "/nix/store/bbb-two.drv"]);
     assert_eq!(garbage.said, "2 store paths deleted, 1.5 MiB freed");
+}
+
+/// What one member of a family reads by name is declared for it alone (`members`): it runs
+/// again when that changes and the others do not, only what a member that runs names is
+/// fetched, and what it names is held from collection. A name the shell, provable or another
+/// declaration sets, and a declaration for no member, are refused. The gate and
+/// `provable run` take a member with the same variables.
+#[test]
+fn a_member_runs_again_for_its_own_variables_and_no_other_members() {
+    use crate::gate::{GateOptions, gate};
+    use crate::nix::DeclaredMember;
+    let store = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    let folder = |name: &str| {
+        let folder = store.path().join(name);
+        fs::create_dir(&folder).unwrap();
+        folder
+    };
+    let (src, data) = (folder("src"), folder("data"));
+    for item in ["a", "b"] {
+        fs::write(src.join(format!("{item}.txt")), item).unwrap();
+    }
+    for dataset in ["small-1", "small-2", "large-1", "shared-1", "shared-2"] {
+        fs::write(store.path().join(dataset), dataset).unwrap();
+    }
+    let path = |dataset: &str| store.path().join(dataset).to_str().unwrap().to_owned();
+    let compile = acts(
+        store.path(),
+        "compile",
+        &["each *.txt take line $it && write $OUT/$stem $line"],
+    );
+    let test = acts(
+        store.path(),
+        "test",
+        &["take read $WEIGHTS", "take common $SHARED", "say $MODE $read $common"],
+    );
+    let producer = Spec {
+        outputs: Some("OUT".into()),
+        ..spec("compile", &compile, &src)
+    };
+    // A member's datasets, each a path of its own to build or fetch.
+    let member = |datasets: &[(&str, &str)]| DeclaredMember {
+        env: datasets.iter().map(|(v, d)| ((*v).to_owned(), path(d))).collect(),
+        realise: datasets.iter().map(|(_, d)| format!("{d}.drv^out")).collect(),
+    };
+    let family = |a: &[(&str, &str)], b: &[(&str, &str)]| Spec {
+        each: [("BINARY".to_owned(), "compile".to_owned())].into(),
+        env: [("MODE".to_owned(), "strict".to_owned())].into(),
+        members: [("a".to_owned(), member(a)), ("b".to_owned(), member(b))].into(),
+        ..spec("tests", &test, &data)
+    };
+    let small = |n: u32, shared: u32| {
+        [
+            ("WEIGHTS", format!("small-{n}")),
+            ("SHARED", format!("shared-{shared}")),
+        ]
+    };
+    let large = |shared: u32| {
+        [
+            ("WEIGHTS", "large-1".to_owned()),
+            ("SHARED", format!("shared-{shared}")),
+        ]
+    };
+    let declared = |n: u32, shared: u32| {
+        let (a, b) = (small(n, shared), large(shared));
+        let refs = |of: &[(&'static str, String); 2]| of.clone().map(|(v, d)| (v, d));
+        let (a, b) = (refs(&a), refs(&b));
+        family(
+            &a.each_ref().map(|(v, d)| (*v, d.as_str())),
+            &b.each_ref().map(|(v, d)| (*v, d.as_str())),
+        )
+    };
+    let nix = FakeNix::new(store.path(), vec![producer.clone(), declared(1, 1)]);
+    let options = Options {
+        flake: PathBuf::from("."),
+        state: state.path().into(),
+        only: vec![],
+        cache: CacheConfig {
+            root: cache.path().into(),
+            budget: Some(1 << 30),
+            slot_limit: crate::cache::DEFAULT_SLOT_LIMIT,
+        },
+        interrupted: Default::default(),
+        recheck: false,
+        jobs: 1,
+        select: Default::default(),
+        of: Default::default(),
+    };
+    // What a run of the family as declared did to each member, and what it fetched.
+    let run = |family: Spec| {
+        *nix.specs.borrow_mut() = vec![producer.clone(), family];
+        nix.realised.borrow_mut().clear();
+        let report = check(&nix, &options).unwrap();
+        let fetched: Vec<String> = nix
+            .realised
+            .borrow()
+            .iter()
+            .filter(|d| d.contains("-"))
+            .cloned()
+            .collect();
+        (report, fetched)
+    };
+    let ended = |report: &crate::check::Report| states(report)[1..].iter().map(|(_, s)| *s).collect::<Vec<_>>();
+    let wants = |fetched: &[String], dataset: &str| fetched.iter().any(|d| d == &format!("{dataset}.drv^out"));
+
+    let (first, _) = run(declared(1, 1));
+    assert_eq!(ended(&first), [State::Succeeded, State::Succeeded], "{first:#?}");
+    let said = |report: &crate::check::Report, member: &str| {
+        fs::read_to_string(report.run_dir.join(format!("logs/{member}.log"))).unwrap()
+    };
+    assert!(said(&first, "tests.a").contains("strict small-1 shared-1"));
+    assert!(said(&first, "tests.b").contains("strict large-1 shared-1"));
+
+    // One member's dataset: that member runs, says which variable moved, and the other's
+    // large one is not asked for.
+    let (small_moved, fetched) = run(declared(2, 1));
+    assert_eq!(
+        ended(&small_moved),
+        [State::Succeeded, State::Reused],
+        "{small_moved:#?}"
+    );
+    assert_eq!(
+        small_moved.outcomes[1].record.output["reuse_summary"],
+        format!(
+            "ran: env changed; WEIGHTS was {}, now {}",
+            path("small-1"),
+            path("small-2")
+        )
+    );
+    assert!(wants(&fetched, "small-2") && !wants(&fetched, "large-1"), "{fetched:?}");
+    // One both read: both run. And as it was before: both reused, nothing fetched.
+    let (shared_moved, _) = run(declared(2, 2));
+    assert_eq!(ended(&shared_moved), [State::Succeeded, State::Succeeded]);
+    let (back, fetched) = run(declared(2, 1));
+    assert_eq!(ended(&back), [State::Reused, State::Reused]);
+    assert!(fetched.is_empty(), "{fetched:?}");
+
+    // The gate finds the same keys and fetches nothing; `provable run` gives the same.
+    *nix.head.borrow_mut() = Some("c0ffee".into());
+    let target = crate::nix::Target {
+        checks: [("test-system".to_owned(), vec!["tests".to_owned()])].into(),
+        ..Default::default()
+    };
+    nix.targets.borrow_mut().insert("main".into(), target);
+    let admitted = gate(
+        &nix,
+        &GateOptions {
+            flake: PathBuf::from("."),
+            state: state.path().into(),
+            target: "main".into(),
+            commit: None,
+            cache: Default::default(),
+            cache_root: PathBuf::from("/nonexistent/provable-cache"),
+            wait: Default::default(),
+            wait_poll: Default::default(),
+            publish: true,
+            hints: vec![],
+        },
+    )
+    .unwrap();
+    assert!(admitted.admission.admitted, "{:#?}", admitted.admission);
+    assert!(nix.realised.borrow().is_empty());
+    let prepared = prepare_run(
+        &nix,
+        &RunOptions {
+            flake: PathBuf::from("."),
+            check: "tests.b".into(),
+            command: vec![],
+            state: state.path().into(),
+            cache: options.cache.clone(),
+        },
+    )
+    .unwrap();
+    assert_eq!(prepared.environment["WEIGHTS"], path("large-1"));
+    assert_eq!(prepared.environment["MODE"], "strict");
+    fs::remove_dir_all(&prepared.scratch).unwrap();
+
+    // Declarations that would be read by nobody, or be one of two values.
+    let refused = |family: Spec, step: usize| {
+        let (report, _) = run(family);
+        let cause = report.outcomes[step].record.cause.clone().unwrap();
+        (cause.code, cause.summary)
+    };
+    let mut misspelt = declared(2, 1);
+    let own = misspelt.members.remove("b").unwrap();
+    misspelt.members.insert("bb".into(), own);
+    let (code, summary) = refused(misspelt, 1);
+    assert_eq!(code, "no_such_item");
+    assert!(
+        summary.contains("[\"bb\"]") && summary.contains("[\"a\", \"b\"]"),
+        "{summary}"
+    );
+    let mut twice = declared(2, 1);
+    twice.env.insert("WEIGHTS".into(), path("small-1"));
+    assert_eq!(refused(twice, 1).0, "env_refused");
+    for variable in ["HOME", "BINARY", "lower"] {
+        let mut taken = declared(2, 1);
+        taken.env = [(variable.to_owned(), "x".to_owned())].into();
+        let (code, summary) = refused(taken, 1);
+        assert_eq!(code, "env_refused", "{variable}");
+        assert!(summary.contains(variable), "{summary}");
+    }
+    nix.dev_envs
+        .borrow_mut()
+        .insert("shell.drv".into(), dev_env(&[("MODE", "loose")], ""));
+    let mut in_shell = declared(2, 1);
+    in_shell.shell = Some(ShellRef {
+        path: path("shell"),
+        drv: "shell.drv".into(),
+    });
+    let (code, summary) = refused(in_shell, 1);
+    assert_eq!(code, "env_refused");
+    assert!(summary.contains("its shell sets it too"), "{summary}");
+    let mut no_family = declared(2, 1);
+    no_family.each.clear();
+    *nix.specs.borrow_mut() = vec![producer.clone(), no_family];
+    assert!(check(&nix, &options).unwrap_err().contains("is no family"));
+
+    // A dataset left out is absent: the test that needs it fails, and the other stands.
+    let mut left_out = declared(2, 1);
+    left_out.members.get_mut("b").unwrap().env.remove("WEIGHTS");
+    let (short, _) = run(left_out);
+    assert_eq!(ended(&short), [State::Reused, State::Failed], "{short:#?}");
+
+    // Held: a collection takes the datasets no member last ran with, and leaves the rest.
+    let (_, _) = run(declared(2, 2));
+    let mut again = options.clone();
+    again.recheck = true;
+    assert!(check(&nix, &again).unwrap().all_passed());
+    let gone = collect(store.path(), cache.path());
+    for (dataset, kept) in [
+        ("small-1", false),
+        ("small-2", true),
+        ("large-1", true),
+        ("shared-1", false),
+        ("shared-2", true),
+    ] {
+        assert_eq!(!gone.contains(&dataset.to_owned()), kept, "{dataset}: {gone:?}");
+    }
 }
 
 /// A family: a check with `each` is one step for each item at the top of its producer's
@@ -21666,6 +21947,7 @@ fn a_key_moved_by_files_the_last_pass_never_read_predicts_the_same_end() {
             changed: changed.iter().map(|f| (*f).to_owned()).collect(),
             omitted: 0,
         }),
+        env: vec![],
         consumed: vec![],
         item: None,
         earlier_source: None,

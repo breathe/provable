@@ -13,11 +13,13 @@ let
     "command"
     "inputs"
     "shell"
+    "env"
     "cache"
     "cacheSlot"
     "outputs"
     "consumes"
     "each"
+    "members"
     "copies"
     "needs"
     "always"
@@ -91,6 +93,12 @@ rec {
       !(attrs ? testFiles)
       || (builtins.isList attrs.testFiles && builtins.all builtins.isString attrs.testFiles)
     ) "provable.lib.check: `testFiles` is a list of patterns, such as [ \"tests/**\" ]";
+    # A member of a family has variables of its own and nothing else.
+    assert lib.assertMsg
+      (builtins.all (member: lib.subtractLists [ "env" ] (builtins.attrNames member) == [ ]) (
+        lib.attrValues (attrs.members or { })
+      ))
+      "provable.lib.check: `members` is { <item>.env = { VARIABLE = VALUE; }; }; a member declares nothing else";
     attrs;
 
   # A check that a Cargo git dependency is at the commit the flake's lock has for the input
@@ -198,6 +206,14 @@ rec {
       # (found through `CARGO_MANIFEST_DIR` read at run time). It holds the workspace's
       # `Cargo.toml`. The less it holds, the fewer changes run every binary again.
       data ? src,
+      # Variables the tests are given beside the shell's, such as the store path of a
+      # dataset: every test binary's (`env`), and one binary's own, by its name
+      # (`members."app.reads_corpus".env = { CORPUS = corpus; }`), in every family it has
+      # tests in. A binary runs again only for its own, and what they name is fetched only
+      # when it runs. A variable in `shell` instead is every check's. A test must fail
+      # without a variable it needs: one that skips then passes having tested nothing.
+      env ? { },
+      members ? { },
       timeout ? null,
       # Which of the repository's files hold only tests (`testFiles`), from its root: a
       # fix's changes to these are what red runs against the parent's code. Tests written
@@ -212,7 +228,8 @@ rec {
       # run than the rest do: `data` is then what that family reads, in place of the
       # workspace's `data`, so each family runs again only for the files its own tests read.
       # And `{ filter; gpu = true; }`, for tests that use the machine's graphics processor:
-      # that family's check then declares `gpu`, and the others stay without one.
+      # that family's check then declares `gpu`, and the others stay without one. And
+      # `{ filter; env; }`, for variables that family alone is given, beside `env`.
       apart ? { },
       # Whether the checks' builds are incremental. Off, a test binary is of its source
       # alone: built incrementally, a binary also depends on what was built before it in the
@@ -435,10 +452,11 @@ rec {
         _: family: if builtins.isString family then { filter = family; } else family
       ) apart;
       testsOnly =
-        only: inputs:
+        only: inputs: more:
         check (
           {
-            inherit shell inputs;
+            inherit shell inputs members;
+            env = env // more;
             command = [ (runOnly only) ];
             each.TEST = "compile";
           }
@@ -485,13 +503,13 @@ rec {
       # Every test but those set apart.
       tests = testsOnly (lib.optionalString (apart != { })
         "not (${lib.concatMapStringsSep " | " (family: "(${family.filter})") (lib.attrValues families)})"
-      ) data;
+      ) data { };
     }
     # And each set apart, a family of its own: `tests-<name>.<binary>`.
     // lib.mapAttrs' (
       name: family:
       lib.nameValuePair "tests-${name}" (
-        testsOnly family.filter (family.data or data)
+        testsOnly family.filter (family.data or data) (family.env or { })
         // lib.optionalAttrs (family.gpu or false) { gpu = true; }
       )
     ) families;
