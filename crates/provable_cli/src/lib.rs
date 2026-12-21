@@ -54,6 +54,7 @@ pub mod subject;
 pub mod take;
 pub mod tree;
 pub mod turn;
+pub mod usage;
 
 #[cfg(test)]
 mod properties;

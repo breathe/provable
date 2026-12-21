@@ -42,7 +42,8 @@ Built today, on macOS and Linux:
   `show taken`, `show costs`, `show keys`, `show signal` and `show evidence`, each with its
   own options.
 - **Where the time goes** (`provable show costs`): which checks and which of their tests a
-  repository's runs spend their time in, from records alone.
+  repository's runs spend their time in, and what each used of the machine, from records
+  alone.
 - **How right the keys are** (`provable show keys`): for each check, how often a pass run
   again ended otherwise, what a watched run opened that its key does not hold, and how
   often a run for files it never read ended as predicted.

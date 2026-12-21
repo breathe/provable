@@ -19116,7 +19116,7 @@ fn a_reused_step_says_so_and_where_its_evidence_is() {
     assert_eq!(theirs["events"][0]["event"]["phase"], "started");
     assert_eq!(theirs["tail"].as_array().unwrap().last().unwrap(), "done");
     assert!(
-        first_line(&theirs).ends_with("ended (Succeeded)"),
+        first_line(&theirs).contains(": ended (Succeeded); used "),
         "{}",
         first_line(&theirs)
     );
@@ -19550,7 +19550,7 @@ fn a_test_that_hangs_is_named_while_it_runs_and_after() {
     let after = sample(&asked(Some(stopped), None)).unwrap();
     assert_eq!(after["tests"]["unfinished"], serde_json::json!(["app::slow"]));
     assert!(
-        first_line(&after).ends_with("; 1 tests did not finish: app::slow"),
+        first_line(&after).contains("; 1 tests did not finish: app::slow; used "),
         "{}",
         first_line(&after)
     );
@@ -22326,6 +22326,92 @@ fn a_detached_host_check_is_started_by_the_service_manager() {
             "{seen:#?}"
         );
     }
+}
+
+/// What a step's command uses of the machine is read while it runs, by whoever samples it,
+/// and is in its record once it has ended, where the costs of a repository's checks add it
+/// up. A sample of a step that runs says it is so far, and of one that ended that it is all.
+#[test]
+fn what_a_step_uses_is_read_while_it_runs_and_kept_with_its_record() {
+    use crate::sample::{Asked, Selector, first_line, sample};
+    use std::time::{Duration, Instant};
+    let store = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let src = store.path().join("src");
+    fs::create_dir(&src).unwrap();
+    fs::write(src.join("a.txt"), "one").unwrap();
+    let release = store.path().join("release");
+    let tool = acts(store.path(), "tool", &[&format!("await {}", release.display())]);
+    let options = Options {
+        flake: PathBuf::from("."),
+        state: state.path().into(),
+        only: vec![],
+        cache: no_cache(),
+        interrupted: Default::default(),
+        recheck: false,
+        jobs: 1,
+        select: Default::default(),
+        of: Default::default(),
+    };
+    let sampled = || {
+        sample(&Asked {
+            state: state.path().into(),
+            check: "unit".into(),
+            run: None,
+            selector: Selector {
+                kind: None,
+                after: 0,
+                lines: 0,
+                wait: None,
+            },
+        })
+    };
+    let (during, report) = std::thread::scope(|scope| {
+        let running = scope.spawn(|| {
+            let nix = FakeNix::new(store.path(), vec![spec("unit", &tool, &src)]);
+            check(&nix, &options).unwrap()
+        });
+        let began = Instant::now();
+        let during = loop {
+            match sampled() {
+                Ok(found) if !found["usage"].is_null() => break found,
+                _ => assert!(
+                    began.elapsed() < Duration::from_secs(20),
+                    "nothing was read of the step"
+                ),
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        };
+        fs::write(&release, "").unwrap();
+        (during, running.join().unwrap())
+    });
+    assert_eq!(
+        (&during["step"], &during["usage"]["whole"]),
+        (&"running".into(), &false.into())
+    );
+    assert!(during["usage"]["memory_bytes"].as_u64().unwrap() > 0, "{during:#}");
+    assert!(during["usage"]["seconds"].as_f64().unwrap() >= 1.0, "{during:#}");
+    assert!(
+        first_line(&during).contains("; so far used "),
+        "{}",
+        first_line(&during)
+    );
+
+    assert!(report.all_passed());
+    let recorded = &report.outcomes[0].record.output["usage"];
+    assert_eq!(recorded["whole"], true, "{recorded}");
+    let ended = sampled().unwrap();
+    // As the record has it. (A number read back from text may differ in its last digit.)
+    for field in ["memory_peak_bytes", "processes", "whole"] {
+        assert_eq!(ended["usage"][field], recorded[field], "{ended:#}");
+    }
+    assert!(first_line(&ended).contains("; used "), "{}", first_line(&ended));
+    // At least as much as was read on the way.
+    let most = |found: &serde_json::Value| found["memory_peak_bytes"].as_u64().unwrap();
+    assert!(most(recorded) >= most(&during["usage"]), "{recorded} {during:#}");
+    let costs = crate::costs::costs(state.path(), 10);
+    assert_eq!(costs.checks[0].memory_peak_bytes, Some(most(recorded)));
+    assert!(costs.checks[0].processor_seconds.is_some());
 }
 
 /// `provable show costs` says where the time of a repository's checks goes, from its records

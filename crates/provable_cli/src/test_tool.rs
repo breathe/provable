@@ -47,7 +47,7 @@
 //! | `reach tcp HOST:PORT` / `reach unix PATH` | Holds when a connection is made. |
 //! | `signal PID` | Asks that process to end. |
 //! | `sleep SECONDS` | Waits. |
-//! | `await FILE` | Waits until there is such a file or folder, for 30 seconds at most. |
+//! | `await FILE` | Waits until there is such a file or folder, for two minutes at most: what a test does meanwhile may be slow on a busy machine. |
 //! | `await-input` | Waits until its standard input ends. |
 //! | `event KIND [NAME=TEXT \| NAME:=JSON] ...` | Sends an event of that kind on the channel it was given, as a check's command does; holds when it was sent. |
 //! | `leave SECONDS` | Starts this program again to wait that long, does not wait for it, and says `pid N`. |
@@ -249,8 +249,8 @@ impl Told {
             Some("await") => {
                 let began = std::time::Instant::now();
                 while !Path::new(&word(1)).exists() {
-                    if began.elapsed() > Duration::from_secs(30) {
-                        return Err(format!("{} was not there after 30 s", word(1)));
+                    if began.elapsed() > Duration::from_secs(120) {
+                        return Err(format!("{} was not there after two minutes", word(1)));
                     }
                     std::thread::sleep(Duration::from_millis(10));
                 }

@@ -20,12 +20,18 @@ use std::io;
 use std::time::Duration;
 
 use crate::Containment;
+use crate::usage::Counts;
 
 unsafe extern "C" {
     /// libproc (in libSystem): the ids of `ppid`'s children, written to `buffer`.
     fn proc_listchildpids(ppid: i32, buffer: *mut c_void, buffersize: i32) -> i32;
     /// libproc: the process's name, written to `buffer`; the length written, or 0.
     fn proc_name(pid: i32, buffer: *mut c_void, buffersize: u32) -> i32;
+    /// libproc: what the process has used, written to `buffer` as the structure of version
+    /// `flavor`; 0, or -1.
+    fn proc_pid_rusage(pid: i32, flavor: i32, buffer: *mut c_void) -> i32;
+    /// The unit of the times above, as a ratio to a nanosecond: numerator, denominator.
+    fn mach_timebase_info(ratio: *mut u32) -> i32;
 }
 
 /// The most children one listing returns. A process with more has the rest unwatched
@@ -34,10 +40,19 @@ const MOST_CHILDREN: usize = 4096;
 
 pub const CONTAINMENT: Containment = Containment::Followed;
 
+/// How often the processes are read. A reading takes about a microsecond a process here, and
+/// what one used since its last is lost when its parent takes its exit first.
+pub const EVERY: Duration = Duration::from_millis(20);
+
+/// A process's disk counts are its own alone, whatever it waited for.
+pub const WAITED_DISK: bool = false;
+
 /// Every process seen, by id, and whether it has exited.
 pub struct Follower {
     queue: OwnedFd,
     seen: BTreeMap<i32, bool>,
+    /// What each process that ended had used, read as it did.
+    ended: Vec<(i32, Counts)>,
 }
 
 impl Follower {
@@ -45,6 +60,7 @@ impl Follower {
         Ok(Follower {
             queue: kqueue()?,
             seen: BTreeMap::new(),
+            ended: vec![],
         })
     }
 
@@ -69,6 +85,9 @@ impl Follower {
             // to can be closed while the queue holds it; its user data is null and never read.
             let added = unsafe { kevent(&self.queue, &[change], &mut none, Some(Duration::ZERO)) };
             // An error means it has exited already (ESRCH), or cannot be watched.
+            if added.is_err() {
+                self.ended(pid);
+            }
             self.seen.insert(pid, added.is_err());
             if added.is_ok() {
                 pending.extend(children(pid));
@@ -98,9 +117,28 @@ impl Follower {
                 }
             }
             if flags.contains(ProcessEvents::EXIT) {
+                self.ended(pid);
                 self.seen.insert(pid, true);
             }
         }
+    }
+
+    /// Keep what `pid`, which has just ended, had used. The system still has it until the
+    /// process's parent takes its exit, so this is asked at once and may come too late.
+    fn ended(&mut self, pid: i32) {
+        if let Some(counts) = read(pid) {
+            self.ended.push((pid, counts));
+        }
+    }
+
+    /// What the processes that ended since this was last asked had used.
+    pub fn take_ended(&mut self) -> Vec<(i32, Counts)> {
+        std::mem::take(&mut self.ended)
+    }
+
+    /// The processes that run, of those followed from `leader`.
+    pub fn tree(&self, _leader: i32) -> Vec<i32> {
+        self.live()
     }
 
     /// The processes seen that have not exited.
@@ -133,4 +171,49 @@ pub fn name(pid: i32) -> String {
     let written = unsafe { proc_name(pid, buffer.as_mut_ptr().cast(), size) };
     let written = usize::try_from(written).unwrap_or(0).min(buffer.len());
     String::from_utf8_lossy(&buffer[..written]).into_owned()
+}
+
+/// How many seconds one unit of a process's times is: the unit differs by processor.
+fn unit() -> f64 {
+    static UNIT: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
+    *UNIT.get_or_init(|| {
+        let mut ratio = [0u32; 2];
+        // SAFETY: `ratio` has the layout of `mach_timebase_info_data_t`, two `u32`s, and is
+        // valid for writes for the call.
+        let failed = unsafe { mach_timebase_info(ratio.as_mut_ptr()) };
+        match failed == 0 && ratio[1] != 0 {
+            true => f64::from(ratio[0]) / f64::from(ratio[1]) / 1e9,
+            false => 1e-9,
+        }
+    })
+}
+
+/// `rusage_info_v6` of `<sys/resource.h>` as an array: an id of 16 bytes, then 44 counts,
+/// then 12 kept for later, each 8 bytes.
+const USAGE_WORDS: usize = 2 + 44 + 12;
+const USAGE_VERSION: i32 = 6;
+
+/// What process `pid` has used, while it runs or has ended and is not reaped: the system
+/// keeps an ended process's counts until its parent has waited for it.
+pub fn read(pid: i32) -> Option<Counts> {
+    let mut words = [0u64; USAGE_WORDS];
+    // SAFETY: `words` is as large as the structure this version writes, is aligned as it is
+    // (its widest field is a `u64`), and outlives the call.
+    let failed = unsafe { proc_pid_rusage(pid, USAGE_VERSION, words.as_mut_ptr().cast()) };
+    if failed != 0 {
+        return None;
+    }
+    let seconds = |at: usize| words[at] as f64 * unit();
+    Some(Counts {
+        user: seconds(2),
+        system: seconds(3),
+        // What the system's own tools show as a process's memory: with what it asked of the
+        // graphics processor, and without pages of files it can drop.
+        memory: words[9],
+        waited_user: seconds(12),
+        waited_system: seconds(13),
+        disk_read: words[18],
+        disk_written: words[19],
+        energy: Some(words[42] as f64 / 1e9),
+    })
 }

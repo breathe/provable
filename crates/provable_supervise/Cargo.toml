@@ -19,4 +19,5 @@ signal-hook = "0.3"
 unsafe_code = "deny"
 
 [dev-dependencies]
+rustix = { version = "1", features = ["time"] }
 tempfile.workspace = true

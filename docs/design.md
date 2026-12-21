@@ -1629,6 +1629,48 @@ observed, and recorded beside the prediction, as evidence of what the world did:
   collection having them held by a root of its own, as its shell is, with a bound and a
   time after which it is let go; and a summary over runs of what each check fetched.
 
+### What a step used
+
+How long a step took says little of why, and nothing of whether another could run beside
+it. So each step says what its command used of the machine: processor time, memory, what
+it read from and wrote to disk, and, where the system says it, the processor's energy.
+Every step is read this way, always, with no privilege and nothing to set up: a system
+lets a user see what their own processes used. What takes a privilege (which files, which
+addresses) is the observer's, below, and is asked for.
+
+- **The processor time is exact.** A system adds what a process used to its parent's count
+  when the parent takes its exit. So the command, read after it has ended and before its
+  own exit is taken, holds the time of every process that was waited for below it, however
+  short. On Linux the same is true of the disk.
+- **The rest is of the processes that were read**, and the record says how much that is.
+  Memory is what the processes hold at one reading, added up, and the most of those. On
+  macOS the disk and the energy are counted by process, and a process that came and went
+  between two readings is missed. The part of the exact time that belongs to processes
+  that were read (`covered`) says how far such a count can be trusted: a build of 540
+  processes was covered to 97%, and a script of nine to 99%.
+- **How often follows from what a reading costs.** About a microsecond a process on macOS,
+  so fifty times a second; on Linux several files each, so four times, where only a peak
+  of memory between two can be missed. Read four times a second on macOS, the script of
+  nine was covered to 46%.
+- **The same while it runs and after.** A command that runs for a second or more leaves a
+  history as it goes: a line a second, then further apart, each a sixtieth of the run from
+  the last, so an hour leaves some three hundred lines and nothing has to be cut. `provable
+  sample` gives the newest while the step runs, and what is in its record once it has
+  ended. It is a file of its own and no event: a line a second among the events would wake
+  every wait, and make a step that says nothing look as if it spoke.
+- **It decides nothing.** What was used depends on the machine and on what ran beside it,
+  so it is in no key, and a pass does not hold it. `provable show costs` adds it up by
+  check.
+- **What it does not say.** Work done for the step by a process that is not below it: a
+  build Nix makes, which its daemon starts; a service the step asks; the graphics
+  processor's time and energy, though on macOS the memory a process asked of it is in the
+  memory. Memory that two processes share is counted for each, and pages of files that the
+  system can drop are not counted.
+- **What it is for.** Saying which check is worth making cheaper, and in what. Then two
+  uses that act on it: a check declares a bound on what it may use, and passes only within
+  it; and a step starts beside others when what its earlier runs held fits in what the
+  machine has left, where today a check that holds much memory has to ask for a turn
+  (`exclusive`).
 ### An observer of what a step's processes do
 
 Markers say what flowed. What was read and never printed needs something that watches the

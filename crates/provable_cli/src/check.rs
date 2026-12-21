@@ -2111,6 +2111,10 @@ fn one(
         "supervision".into(),
         serde_json::to_value(&supervision).expect("plain data"),
     );
+    // What its processes used of the machine (docs/design.md, What a step used).
+    record
+        .output
+        .insert("usage".into(), crate::usage::recorded(supervision.usage.as_ref()));
     // What it said it found, whatever comes of the step: a measurement that failed or
     // could not observe now says why in its numbers as much as one that passed.
     if spec.summary.is_some() {
@@ -3439,6 +3443,7 @@ fn launch(
             }
         };
         let watching = Quiet::watch(log_path);
+        let mut history = crate::usage::History::begin(run_dir, &spec.name);
         // What the command sends on its channel is recorded among the step's events as it
         // arrives, and all of it before the step says its end.
         let following = crate::events::Follow::start(&crate::events::channel(&prepared.scratch), run_dir, &spec.name)?;
@@ -3461,10 +3466,10 @@ fn launch(
                     log: log_path,
                     scratch: &prepared.scratch.join(".provable").join("detached"),
                 };
-                crate::detached::run(&job, limits, interrupted)
+                crate::detached::run(&job, limits, interrupted, &mut |used| history.told(used))
             }
         } else {
-            provable_supervise::run(command, limits, interrupted)
+            provable_supervise::run_telling(command, limits, interrupted, &mut |used| history.told(used))
         };
         following.finish();
         quiet = Some(watching.longest());

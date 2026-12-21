@@ -959,8 +959,19 @@ pub fn first_line(found: &Value) -> String {
         }
         _ => String::new(),
     };
+    let used = match serde_json::from_value::<provable_supervise::Usage>(found["usage"].clone()) {
+        Ok(used) => {
+            let how_much = match (found["running"].as_bool(), used.whole) {
+                (Some(true), _) => "so far used",
+                (_, true) => "used",
+                (_, false) => "used at least",
+            };
+            format!("; {how_much} {}", crate::usage::said(&used))
+        }
+        Err(_) => String::new(),
+    };
     format!(
-        "provable sample: {} in run {}: {state}{tests}",
+        "provable sample: {} in run {}: {state}{tests}{used}",
         text("check"),
         text("run")
     )
@@ -1098,6 +1109,18 @@ pub fn sample(asked: &Asked) -> Result<Value, String> {
         .as_deref()
         .and_then(|step| serde_json::from_slice::<Value>(&fs::read(step).ok()?).ok())
         .and_then(|record| record.get("ended")?.as_str().map(str::to_owned));
+    // What its processes used of the machine: all of it once the step is over, from its
+    // record, and so far while its command runs.
+    let usage = match &found.step_state {
+        Some(_) => located
+            .step
+            .as_deref()
+            .and_then(|step| serde_json::from_slice::<Value>(&fs::read(step).ok()?).ok())
+            .map(|mut record| record["output"]["usage"].take())
+            .filter(|usage| !usage.is_null()),
+        None => crate::usage::newest(&asked.state.join("runs").join(&located.run), &asked.check)
+            .and_then(|reading| serde_json::to_value(reading).ok()),
+    };
     // What its command said of its tests: how many ended, which failed, and which started
     // and have not ended: running now with how long each has, or, the step being over,
     // never finished.
@@ -1134,6 +1157,7 @@ pub fn sample(asked: &Asked) -> Result<Value, String> {
         "run_beginning": beginning(&asked.state.join("runs"), &located.run).is_some(),
         "run_stopped": run_stopped(&asked.state.join("runs"), &located.run),
         "ended_at": ended_at,
+        "usage": usage,
         "log": located.log.display().to_string(),
         "log_bytes": record.log_bytes,
         "log_events": record.log_events,

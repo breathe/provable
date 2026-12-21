@@ -897,6 +897,7 @@ pub struct AttemptStep {
     /// Each call of a command, in order: the first is the wanted path's.
     pub processes: Vec<AttemptProcess>,
     /// `quiet_seconds`: the longest the first command went without adding to the log;
+    /// `usage`: what it used of the machine;
     /// `log_cut`: the log was over its limit and keeps only its end; `stderr`: what a
     /// verify command wrote to its standard error, when it wrote any.
     pub output: serde_json::Map<String, serde_json::Value>,
@@ -920,6 +921,8 @@ struct Attempt {
     began: Instant,
     processes: std::cell::RefCell<Vec<AttemptProcess>>,
     quiet: std::cell::Cell<Option<f64>>,
+    /// What the first command used of the machine.
+    usage: std::cell::RefCell<Option<provable_supervise::Usage>>,
     /// What the first command wrote to its standard error, for a verify step.
     wrote: std::cell::RefCell<Option<crate::stderr::Wrote>>,
 }
@@ -950,6 +953,7 @@ impl Attempt {
             began: Instant::now(),
             processes: Default::default(),
             quiet: Default::default(),
+            usage: Default::default(),
             wrote: Default::default(),
         }
     }
@@ -986,6 +990,7 @@ impl Attempt {
         let mut output = serde_json::Map::new();
         if let Some(quiet) = self.quiet.get() {
             output.insert("quiet_seconds".into(), quiet.into());
+            output.insert("usage".into(), crate::usage::recorded(self.usage.take().as_ref()));
         }
         if let Some(wrote) = self.wrote.take() {
             output.insert("stderr".into(), serde_json::to_value(wrote).expect("plain data"));
@@ -1119,11 +1124,17 @@ fn call(
                 ..Default::default()
             };
             let watching = crate::check::Quiet::watch(&log_path);
+            let mut history = crate::usage::History::begin(&run_dir, attempt.step);
             let following = channel
                 .as_deref()
                 .and_then(|channel| crate::events::Follow::start(channel, &run_dir, attempt.step).ok());
             let supervised = match detached {
-                false => provable_supervise::run(program, limits, &std::sync::atomic::AtomicBool::new(false)),
+                false => provable_supervise::run_telling(
+                    program,
+                    limits,
+                    &std::sync::atomic::AtomicBool::new(false),
+                    &mut |used| history.told(used),
+                ),
                 true => {
                     // The job's environment is the verify's own variables and what launchd
                     // gives every job of the user's, never the caller's: it does not differ
@@ -1147,7 +1158,9 @@ fn call(
                         log: &log_path,
                         scratch: &run_dir.join("detached"),
                     };
-                    crate::detached::run(&job, limits, &std::sync::atomic::AtomicBool::new(false))
+                    crate::detached::run(&job, limits, &std::sync::atomic::AtomicBool::new(false), &mut |used| {
+                        history.told(used)
+                    })
                 }
             };
             if let Some(following) = following {
@@ -1157,6 +1170,9 @@ fn call(
             let wrote = copying.and_then(crate::stderr::Copy::finish);
             if first {
                 attempt.quiet.set(Some(quiet));
+                attempt
+                    .usage
+                    .replace(supervised.as_ref().ok().and_then(|ended| ended.usage.clone()));
                 *attempt.wrote.borrow_mut() = wrote;
             }
             supervised

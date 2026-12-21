@@ -19,8 +19,13 @@ mod follow;
 #[path = "follow_none.rs"]
 mod follow;
 
-use follow::Follower;
-use rustix::process::{Pid, Signal, getpgid, kill_process, kill_process_group, test_kill_process_group};
+mod usage;
+
+pub use usage::{Meter, Usage};
+
+use rustix::process::{
+    Pid, Signal, WaitId, WaitIdOptions, getpgid, kill_process, kill_process_group, test_kill_process_group, waitid,
+};
 use serde::Serialize;
 use std::collections::BTreeMap;
 use std::io;
@@ -92,6 +97,9 @@ pub struct Supervision {
     pub outside: Vec<Outside>,
     /// The signals sent to the group, in order: `TERM`, `KILL`.
     pub signals: Vec<&'static str>,
+    /// What the command and the processes below it used, or nothing when none could be read.
+    #[serde(skip)]
+    pub usage: Option<Usage>,
     /// Whether the system reported no process left in the group, nor any followed one.
     pub gone: bool,
 }
@@ -116,21 +124,32 @@ const KILL_WAIT: Duration = Duration::from_secs(5);
 
 /// Start `command` as the leader of a new process group, wait as [`Limits`] and `interrupted`
 /// allow, then stop the group and report how it ended. The error is why it never started.
-pub fn run(mut command: Command, limits: Limits, interrupted: &AtomicBool) -> io::Result<Supervision> {
+pub fn run(command: Command, limits: Limits, interrupted: &AtomicBool) -> io::Result<Supervision> {
+    run_telling(command, limits, interrupted, &mut |_| ())
+}
+
+/// The same, telling `told` what the command and its processes have used, at each reading
+/// made while it runs (`follow::EVERY`).
+pub fn run_telling(
+    mut command: Command,
+    limits: Limits,
+    interrupted: &AtomicBool,
+    told: &mut dyn FnMut(&Usage),
+) -> io::Result<Supervision> {
     use std::os::unix::process::CommandExt;
-    let follower = Follower::new()?;
+    let meter = Meter::ready()?;
     let mut child = command.process_group(0).spawn()?;
     let group = i32::try_from(child.id()).expect("a process id fits an i32");
     let mut tracked = Tracked {
-        follower,
+        meter,
         group,
         outside: BTreeMap::new(),
     };
-    tracked.follower.watch(group);
+    tracked.meter.follow(group);
     let started = Instant::now();
     let mut status = None;
     let reason = loop {
-        if let Some(exited) = child.try_wait()? {
+        if let Some(exited) = tracked.reaped(&mut child)? {
             status = Some(exited);
             break Reason::Exited;
         }
@@ -140,9 +159,13 @@ pub fn run(mut command: Command, limits: Limits, interrupted: &AtomicBool) -> io
         if limits.timeout.is_some_and(|t| started.elapsed() >= t) {
             break Reason::TimedOut;
         }
-        tracked.follower.wait(POLL);
+        if tracked.meter.wait(POLL)
+            && let Some(usage) = tracked.meter.usage()
+        {
+            told(&usage);
+        }
     };
-    tracked.follower.wait(Duration::ZERO);
+    tracked.meter.follower.wait(Duration::ZERO);
     let strays = reason == Reason::Exited && tracked.remaining();
     let (signals, gone) = stop(&mut child, &mut status, &mut tracked, limits.grace);
     Ok(Supervision {
@@ -151,6 +174,7 @@ pub fn run(mut command: Command, limits: Limits, interrupted: &AtomicBool) -> io
         reason,
         status,
         strays,
+        usage: tracked.meter.usage(),
         outside: tracked
             .outside
             .into_iter()
@@ -170,16 +194,28 @@ fn alive(group: i32) -> bool {
 
 /// The group, the processes followed from it, and those found outside it.
 struct Tracked {
-    follower: Follower,
+    meter: Meter,
     group: i32,
     outside: BTreeMap<i32, String>,
 }
 
 impl Tracked {
+    /// The leader's exit, once it has one, and it reaped. What it used is read between: the
+    /// system holds that for an ended process until it is reaped.
+    fn reaped(&mut self, child: &mut Child) -> io::Result<Option<ExitStatus>> {
+        let leader = Pid::from_raw(self.group).expect("a process id is positive");
+        let ended = WaitIdOptions::EXITED | WaitIdOptions::NOWAIT | WaitIdOptions::NOHANG;
+        if matches!(waitid(WaitId::Pid(leader), ended), Ok(Some(_))) {
+            self.meter.follower.wait(Duration::ZERO);
+            self.meter.last_of_leader();
+        }
+        child.try_wait()
+    }
+
     /// The followed processes still running outside the group, each named once found.
     fn outside_live(&mut self) -> Vec<i32> {
         let mut found = vec![];
-        for pid in self.follower.live() {
+        for pid in self.meter.follower.live() {
             let Some(raw) = Pid::from_raw(pid) else { continue };
             match getpgid(Some(raw)) {
                 Ok(group) if group.as_raw_nonzero().get() == self.group => {}
@@ -201,7 +237,7 @@ impl Tracked {
     /// Send `signal` to the group and to each followed process outside it; whether any was
     /// sent. Exits are taken first, so a process that has gone is not signalled.
     fn signal(&mut self, signal: Signal) -> bool {
-        self.follower.wait(Duration::ZERO);
+        self.meter.follower.wait(Duration::ZERO);
         let group = Pid::from_raw(self.group).expect("a process id is positive");
         let mut sent = alive(self.group) && kill_process_group(group, signal).is_ok();
         for pid in self.outside_live() {
@@ -225,7 +261,7 @@ fn stop(
         loop {
             // The leader must be reaped: until then it is a zombie, still in the group.
             if status.is_none()
-                && let Ok(Some(exited)) = child.try_wait()
+                && let Ok(Some(exited)) = tracked.reaped(child)
             {
                 *status = Some(exited);
             }
@@ -235,7 +271,7 @@ fn stop(
             if started.elapsed() >= limit {
                 return false;
             }
-            tracked.follower.wait(POLL);
+            tracked.meter.wait(POLL);
         }
     };
     if !tracked.remaining() {

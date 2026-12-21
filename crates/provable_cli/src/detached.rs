@@ -12,7 +12,7 @@
 //! interrupted) is removing the job, which ends its processes. A job's processes are not
 //! provable's descendants, so the run's observer does not see them, and the step says so.
 
-use provable_supervise::{Containment, Limits, Reason, Supervision};
+use provable_supervise::{Containment, Limits, Meter, Reason, Supervision, Usage};
 use std::collections::BTreeMap;
 use std::fs;
 use std::io;
@@ -121,6 +121,13 @@ pub fn ended(printed: &str) -> Option<ExitStatus> {
         .map(|code| ExitStatus::from_raw((code & 0xff) << 8))
 }
 
+/// The process a job runs as now, as `launchctl print` says it.
+fn process(printed: &str) -> Option<i32> {
+    printed
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("pid = ")?.trim().parse().ok())
+}
+
 /// Ask launchd, as `launchctl` does: its output when it succeeds, or why not.
 fn launchctl(arguments: &[&str]) -> Result<String, String> {
     let output = Command::new(LAUNCHCTL)
@@ -140,7 +147,12 @@ fn launchctl(arguments: &[&str]) -> Result<String, String> {
 
 /// Run `job` as a job of the user's, wait for it to end, its time to be up or the run to be
 /// interrupted, and remove it. What it came to, said as a supervised run says it.
-pub fn run(job: &Job, limits: Limits, interrupted: &AtomicBool) -> io::Result<Supervision> {
+pub fn run(
+    job: &Job,
+    limits: Limits,
+    interrupted: &AtomicBool,
+    told: &mut dyn FnMut(&Usage),
+) -> io::Result<Supervision> {
     if !cfg!(target_os = "macos") {
         return Err(io::Error::other(
             "a detached command is started by launchd, which only macOS has",
@@ -167,8 +179,17 @@ pub fn run(job: &Job, limits: Limits, interrupted: &AtomicBool) -> io::Result<Su
         })?;
     let target = format!("{domain}/{}", job.label);
     let started = Instant::now();
+    // The job's processes are launchd's children and this user's: they are read as a step's
+    // own are, from when launchd says which process the job is.
+    let mut meter: Option<Meter> = None;
     let (reason, status) = loop {
-        if let Some(status) = launchctl(&["print", &target]).ok().as_deref().and_then(ended) {
+        let printed = launchctl(&["print", &target]).ok();
+        if meter.is_none()
+            && let Some(pid) = printed.as_deref().and_then(process)
+        {
+            meter = Meter::of(pid).ok();
+        }
+        if let Some(status) = printed.as_deref().and_then(ended) {
             break (Reason::Exited, Some(status));
         }
         if interrupted.load(Ordering::SeqCst) {
@@ -177,7 +198,22 @@ pub fn run(job: &Job, limits: Limits, interrupted: &AtomicBool) -> io::Result<Su
         if limits.timeout.is_some_and(|timeout| started.elapsed() >= timeout) {
             break (Reason::TimedOut, None);
         }
-        std::thread::sleep(Duration::from_millis(100));
+        let until = Instant::now() + Duration::from_millis(100);
+        while let Some(left) = until
+            .checked_duration_since(Instant::now())
+            .filter(|left| !left.is_zero())
+        {
+            match &mut meter {
+                Some(meter) => {
+                    if meter.wait(left)
+                        && let Some(used) = meter.usage()
+                    {
+                        told(&used);
+                    }
+                }
+                None => std::thread::sleep(left),
+            }
+        }
     };
     // Removing the job ends what of it still runs; one that ended is only forgotten.
     let removed = launchctl(&["bootout", &target]);
@@ -188,6 +224,10 @@ pub fn run(job: &Job, limits: Limits, interrupted: &AtomicBool) -> io::Result<Su
         status,
         strays: false,
         outside: vec![],
+        usage: meter.and_then(|mut meter| {
+            meter.finish();
+            meter.usage()
+        }),
         signals: if reason == Reason::Exited {
             vec![]
         } else {

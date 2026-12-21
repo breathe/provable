@@ -114,6 +114,22 @@ fn an_actor_plays_its_part() {
             says_its_id();
             stays();
         }
+        // A leader that does little itself and waits for a child that does the work.
+        "waits_for_work" => {
+            start("works").wait().unwrap();
+        }
+        // Work of a known size: memory held for longer than two readings are apart, a file
+        // on the disk, and processor time.
+        "works" => {
+            let held = vec![1u8; WORK_BYTES];
+            let mut file = fs::File::create(pid_file.with_extension("written")).unwrap();
+            std::io::Write::write_all(&mut file, &held).unwrap();
+            file.sync_all().unwrap();
+            let used = || rustix::time::clock_gettime(rustix::time::ClockId::ProcessCPUTime);
+            while used().tv_sec < WORK_SECONDS {
+                std::hint::black_box(&held);
+            }
+        }
         other => panic!("no part named {other:?}"),
     }
     std::process::exit(0);
@@ -281,4 +297,67 @@ fn a_process_outside_the_group_that_ignores_term_is_killed() {
     } else {
         unfollowed(&ended, job);
     }
+}
+
+const WORK_BYTES: usize = 64 << 20;
+const WORK_SECONDS: i64 = 1;
+
+/// What a command used is what its children did for it, whether they still run or not: the
+/// processor time is the system's own account of it, read before the command is reaped.
+#[test]
+fn what_a_command_used_holds_what_its_children_did() {
+    let dir = tempfile::tempdir().unwrap();
+    let never = AtomicBool::new(false);
+    let mut told: Vec<Usage> = vec![];
+    let ended = run_telling(
+        actor("waits_for_work", &dir.path().join("pid")),
+        limits(None, 100),
+        &never,
+        &mut |usage| told.push(usage.clone()),
+    )
+    .unwrap();
+    assert!(ended.status.unwrap().success(), "{ended:?}");
+    let used = ended.usage.unwrap();
+    let seconds = used.user_seconds + used.system_seconds;
+    assert!((1.0..10.0).contains(&seconds), "{used:?}");
+    assert!(used.memory_peak_bytes >= WORK_BYTES as u64, "{used:?}");
+    assert!(used.disk_written_bytes >= WORK_BYTES as u64, "{used:?}");
+    assert!(used.whole && used.processes >= 2, "{used:?}");
+    // It was told while the work was done, and no count it was told went back.
+    let mid = |usage: &Usage| usage.user_seconds + usage.system_seconds;
+    assert!(told.len() >= 3 && told.iter().any(|usage| mid(usage) > 0.0), "{told:?}");
+    assert!(
+        told.iter().all(|usage| !usage.whole && mid(usage) <= seconds + 0.02),
+        "{told:?} {used:?}"
+    );
+    assert!(told.windows(2).all(|pair| mid(&pair[0]) <= mid(&pair[1])), "{told:?}");
+    assert!(
+        told.iter().any(|usage| usage.memory_bytes >= WORK_BYTES as u64),
+        "{told:?}"
+    );
+}
+
+/// Children that each live for less than a reading are in the processor time all the same,
+/// and the part that was read is said where there is any that was not.
+#[test]
+fn children_too_short_to_read_are_in_the_time() {
+    let never = AtomicBool::new(false);
+    let script = "i=0; while [ $i -lt 300 ]; do (j=0; while [ $j -lt 400 ]; do j=$((j+1)); done); i=$((i+1)); done";
+    let ended = run(sh(script), limits(None, 100), &never).unwrap();
+    let used = ended.usage.unwrap();
+    assert!(used.user_seconds + used.system_seconds > 0.1, "{used:?}");
+    match cfg!(target_os = "macos") {
+        true => assert!(used.covered.is_some_and(|part| (0.0..=1.0).contains(&part)), "{used:?}"),
+        false => assert_eq!(used.covered, None, "{used:?}"),
+    }
+}
+
+/// A command that was stopped used what it used.
+#[test]
+fn a_stopped_command_says_what_it_used() {
+    let never = AtomicBool::new(false);
+    let ended = run(sh("while :; do :; done"), limits(Some(600), 1000), &never).unwrap();
+    assert_eq!(ended.reason, Reason::TimedOut);
+    let used = ended.usage.unwrap();
+    assert!(used.user_seconds + used.system_seconds > 0.1, "{used:?}");
 }

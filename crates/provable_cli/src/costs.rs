@@ -47,6 +47,12 @@ pub struct CheckCost {
     pub seconds: f64,
     pub mean_seconds: f64,
     pub max_seconds: f64,
+    /// What its command used of the machine, over the runs that say: the processor time of
+    /// one, as a mean, and the most memory any held.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub processor_seconds: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub memory_peak_bytes: Option<u64>,
     /// Its tests, when its command said how each ended.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tests: Option<TestsCost>,
@@ -114,6 +120,7 @@ pub fn costs(state: &Path, runs: usize) -> Costs {
     // By check: each run's tests in all, and how many there were.
     let mut suites: BTreeMap<String, (Sum, Sum)> = BTreeMap::new();
     let mut tests: BTreeMap<(String, String), Sum> = BTreeMap::new();
+    let mut used: BTreeMap<String, (Sum, u64)> = BTreeMap::new();
     for run in &newest {
         let run_dir = folder.join(run);
         let Ok(steps) = fs::read_dir(run_dir.join("steps")) else {
@@ -142,6 +149,11 @@ pub fn costs(state: &Path, runs: usize) -> Costs {
                 continue;
             };
             commands.entry(check.to_owned()).or_default().0.add(seconds);
+            if let Ok(usage) = serde_json::from_value::<provable_supervise::Usage>(record["output"]["usage"].clone()) {
+                let (processor, memory) = used.entry(check.to_owned()).or_default();
+                processor.add(usage.user_seconds + usage.system_seconds);
+                *memory = usage.memory_peak_bytes.max(*memory);
+            }
             let Ok(events) = fs::read_to_string(crate::events::file(&run_dir, check)) else {
                 continue;
             };
@@ -203,6 +215,8 @@ pub fn costs(state: &Path, runs: usize) -> Costs {
                 seconds: ran.seconds,
                 mean_seconds: ran.mean(),
                 max_seconds: ran.max,
+                processor_seconds: used.get(&check).map(|(processor, _)| processor.mean()),
+                memory_peak_bytes: used.get(&check).map(|(_, memory)| *memory),
                 tests,
                 check,
             }
@@ -234,6 +248,14 @@ pub fn said(costs: &Costs, state: &Path) -> Vec<String> {
             "  {:>7.0}s  {}: ran {} (reused {}), mean {:.1}s, most {:.1}s",
             check.seconds, check.check, check.ran, check.reused, check.mean_seconds, check.max_seconds
         ));
+        if let (Some(processor), Some(memory)) = (check.processor_seconds, check.memory_peak_bytes)
+            && check.mean_seconds >= SAID_FROM
+        {
+            lines.push(format!(
+                "            {processor:.1}s of processor time a run, {} of memory at most",
+                crate::usage::size(memory)
+            ));
+        }
         // Said of a check worth looking into: one whose command takes a second or more.
         if let Some(tests) = check.tests.as_ref().filter(|_| check.mean_seconds >= SAID_FROM) {
             let all = match tests.count.round() as u64 {
