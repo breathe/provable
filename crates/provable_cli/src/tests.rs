@@ -6065,7 +6065,7 @@ fn real_nix_stores_holds_and_remakes_a_checks_outputs() {
     );
     assert!(Path::new(latest["path"].as_str().unwrap()).exists());
 
-    // Named, it makes them again, at the same path.
+    // The same selection can be a target requirement or an explicit request for outputs.
     let named = Options {
         only: vec!["answer".into()],
         flake: options.flake.clone(),
@@ -6077,6 +6077,11 @@ fn real_nix_stores_holds_and_remakes_a_checks_outputs() {
         select: Default::default(),
         of: Default::default(),
     };
+    let required = crate::check::check_required(&NixCli, &named, &[], None).unwrap();
+    assert_eq!(states(&required), [("answer".into(), State::Reused)], "{required:#?}");
+    assert!(!path.exists());
+
+    // Named, it makes them again, at the same path.
     let fifth = check(&NixCli, &named).unwrap();
     assert_eq!(states(&fifth), [("answer".into(), State::Succeeded)], "{fifth:#?}");
     let record = &fifth.outcomes[0].record;

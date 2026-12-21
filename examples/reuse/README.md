@@ -51,8 +51,9 @@ reordering, splitting or rebasing, judge each resulting commit and prove the one
 that are refused. A check that reads the commit ID can need a new pass even after
 a reword.
 
-A pass outlives what it is about. Once the rendered files are gone from the Nix store the
-commit is still admitted, and `render` runs again only for a check that must read them.
+If the rendered files leave the Nix store, the passes still admit the commit. In this
+example, `prove --target` recreates the files only when a verifier needs to read them.
+Asking for the files directly with `provable prove render` also recreates them.
 
 `provable show evidence` and the records in `.provable/` say what each admission stands on.
 A run holds its outputs in the Nix store by a root under `~/.cache/provable/roots`, let go
