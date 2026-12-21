@@ -363,10 +363,16 @@ pub struct RunRecord {
     pub command: String,
     /// The checks the run means to run, by declared name (a family by its own name).
     pub checks: Vec<String>,
+    /// What the run is of: what was asked for, and the commit or snapshot it came to
+    /// (docs/design.md, A run's subject). None for a run of no Git repository's source, and
+    /// in the first version, which did not say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subject: Option<crate::subject::Subject>,
 }
 
 impl Schema for RunRecord {
-    const SCHEMA: &'static str = "provable.run.v1";
+    const SCHEMA: &'static str = "provable.run.v2";
+    const BEFORE: &'static [&'static str] = &["provable.run.v1"];
 }
 
 /// What a run says the moment its process starts on it (`runs/<run>/beginning.json`), before
@@ -1389,6 +1395,7 @@ mod runs {
             started: "2026-12-06T04:00:00.000Z".into(),
             command: command.into(),
             checks: checks.iter().map(|c| c.to_string()).collect(),
+            subject: None,
         };
         fs::write(dir.join("run.json"), provable_records::encode(&record).unwrap()).unwrap();
     }
@@ -1572,6 +1579,7 @@ mod runs {
                     started: String::new(),
                     command: "check".into(),
                     checks: checks.clone(),
+                    subject: None,
                 };
                 let _ = alive(pid);
                 let means = plans(&record, &check);

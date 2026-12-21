@@ -109,6 +109,9 @@ pub struct GateReport {
     /// (`claims/<commit>/<run>.json`), or why it could not be judged; none when it was not
     /// admitted or claims nothing.
     pub claims: Option<Result<crate::claims::Judgement, String>>,
+    /// The run that was of this commit's tree before it was a commit, and how much of what
+    /// the target requires it proved: said, and no part of the judgement.
+    pub earlier: Option<crate::earlier::Earlier>,
 }
 
 /// A wait for the builds of a system this machine is not.
@@ -276,6 +279,15 @@ pub fn gate(nix: &dyn Nix, options: &GateOptions) -> Result<GateReport, String> 
             "{} is not in a Git repository ({}), so it has no commit to admit",
             options.flake.display(),
             resolved.reference
+        ));
+    }
+    // A snapshot provable made of a working tree or an index is no commit of the history,
+    // by whatever name it was given (docs/design.md, A run's subject).
+    let subject = nix.subject(&options.flake, &crate::subject::Of::Rev(commit.clone()))?;
+    if let Some(snapshot) = subject.as_ref().filter(|subject| !subject.is_commit()) {
+        return Err(format!(
+            "the gate judges a commit, and this is {}: commit it, then admit",
+            snapshot.said()
         ));
     }
     let at = at_commit(&resolved.reference, &commit);
@@ -1191,7 +1203,12 @@ pub fn gate(nix: &dyn Nix, options: &GateOptions) -> Result<GateReport, String> 
         )),
         _ => None,
     };
+    // Looked for once the commit is judged, so it can have had no say in that.
+    let earlier = subject.as_ref().and_then(|subject| {
+        crate::earlier::earlier(&state, &commit, &subject.tree, &local_system, &admission.requirements)
+    });
     Ok(GateReport {
+        earlier,
         claims,
         answered,
         recheck_after: target.recheck_after,

@@ -936,6 +936,7 @@ impl Attempt {
             started: timestamp(started),
             command: "deploy".into(),
             checks: vec![step.to_owned()],
+            subject: None,
         };
         if let Ok(name) = Name::new(format!("runs/{run}/run.json")) {
             let _ = provable_records::create(&DirectoryStore::new(dir), &name, &begun);

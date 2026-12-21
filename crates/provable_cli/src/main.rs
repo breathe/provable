@@ -2979,6 +2979,9 @@ fn say_gated(report: &provable_cli::gate::GateReport, state: &std::path::Path) -
         }
     }
     println!("record: {}", state.join(report.record.as_str()).display());
+    if let Some(earlier) = &report.earlier {
+        println!("tree: {}", earlier.said(&report.admission.target));
+    }
     let to = |pushed: &Option<String>| match pushed {
         Some(remote) => format!(", pushed to {remote}"),
         None => String::new(),

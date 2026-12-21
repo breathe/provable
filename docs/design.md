@@ -834,18 +834,47 @@ keys changed.
   are fixed, so the same tree on the same parent is the same commit. Nix then reads it as a
   locked source, and its evaluation cache applies to a working tree as to a commit. Such a
   commit is on no branch and is never pushed: it is a way of handing Nix a tree, and Git
-  forgets it in time. While the run lasts, the source Nix made of it is rooted.
+  forgets it in time.
 - **A snapshot is not a commit anyone made, and the code says so.** A subject is a commit
-  of the repository's history, or a snapshot of the working tree or of the index (its tree,
-  its commit, its parent). Writing a build lock, admitting and publishing take the first
-  kind only. A snapshot makes passes, and builds that may go to the binary cache, as any run
-  does, and never a lock or an admission. A record names its subject's kind and tree, and a
-  run says first what it is of: "working tree, as snapshot 1a2b3c on HEAD 9f8e7d".
+  of the repository's history, or a snapshot (its tree, its commit, its parent), and a
+  snapshot is known as one however it is named, by its commit's id too. Writing a build
+  lock, admitting and publishing take the first kind only. A snapshot makes passes, and
+  builds that may go to the binary cache, as any run does, and never a lock or an admission.
+- **What was asked for and what it came to are two things, and the run records both.** What
+  was asked is the working tree, the index, or a commit; what it came to is a commit or a
+  snapshot. An index that holds just what `HEAD` does was asked for as the index, and is
+  that commit. The run's record says so (`subject`: what was asked, the kind, the commit,
+  the tree, and a snapshot's parent), and a run says first what it is of: "the working
+  tree, as snapshot 1a2b3c on 9f8e7d". It is the run that has a subject. A pass is a key's,
+  and is reused for any tree that comes to that key, so it names the commit it was first
+  made at, as evidence, and no tree: a pass's record says nothing a reader could take for
+  "this tree was proven".
+- **What a run reads is held while it runs.** Every step works from what the evaluation
+  copied into the store: each check's `inputs`. provable's own collection waits for a run,
+  and one started by anything else does not, so a run holds those paths in a root of its
+  own from its evaluation to its end. The root goes with the process: one that a run left
+  behind when it was killed is removed by the next run that makes one. A recheck behind a
+  run takes nothing over: it evaluates the run's commit again and holds what it reads itself.
+- **A snapshot's commit is held by Git's own grace, and by nothing of provable's.** Git
+  prunes what no ref names once it is two weeks old, unless the repository says otherwise
+  (`gc.pruneExpire`) or a person prunes at once; making the same snapshot again renews it.
+  What needs the commit after its run is the recheck, which starts as the run ends. If the
+  commit is gone, the recheck says which commit it was to be of and does nothing: it never
+  takes `HEAD` or the checkout in its place. A ref for each run would be one more thing to
+  bound and to clean up, for a wait of seconds.
 - **Reuse is by key, never by intent.** A key holds no commit, revision, checkout or time
   (What reuse assumes, below), so a commit whose tree is the one a staged proof was of finds
   every pass that proof made, and one that differs reruns what its difference reaches.
-  `admit` may say that a commit's tree is the one an earlier proof was of; that is said, and
-  decides nothing.
+- **A gate may say that a commit's tree was proven before; that decides nothing.** Among
+  the newest runs of the state folder (a bounded number, one small record read of each), it
+  looks for one of the same tree under another commit. Such a run is an earlier proof of the
+  commit only when it saw every check the target requires on this machine's system pass
+  under the very key the gate judged. Otherwise the gate says how many of them it did, and
+  never that the tree was proven: a run of some checks is not a proof, a check that
+  reads the revision has another key in the commit, and other systems' checks were not
+  that run's to make. When no such run is found nothing is said: that every pass was reused
+  from runs of other trees is not that this tree was proven. The admission is judged from
+  the commit's own keys first, and its record holds nothing of this.
 - **A check that reads the revision is keyed by it.** A check learns the revision only from
   evaluation (`self.rev`, `self.lastModified`), and what evaluation gives it is in its
   derivation, so in its key: it runs again for the real commit when it uses the revision, and
@@ -2846,12 +2875,12 @@ second evaluation needs a real store path.
 
 ### One model: a snapshot, keyed by content
 
-Every run, check or build, starts from a snapshot: evaluating the flake copies the source it
+Every run, check or build, is of one subject, a commit or a snapshot of what is not yet
+committed, taken once at its start (A run's subject). Evaluating it copies the source it
 reads into the store, and everything after works from that copy, so editing the working
-tree never disturbs a running check or build. A commit is a label on a snapshot, not a
-second way of building: a derivation depends on content, so a build made while checking
-uncommitted work is the same build once exactly that content is committed, found in the
-cache and not rebuilt.
+tree never disturbs a running check or build. Which of the two it is makes no second way of
+building: a derivation depends on content, so a build made of a snapshot is the same build
+once exactly that content is committed, found in the cache and not rebuilt.
 
 The commit matters only at a gate. To admit commit C, the gate evaluates the flake at C
 (`git+file:…?rev=C`) and looks up what that evaluation names: passes by their keys,
@@ -3718,6 +3747,10 @@ Nix store roots are folders under `<cache>/roots/`, each with a `used` time:
   outputs and 30 days for the rest, and names them in its step record
   (`output.roots.expired`, each with the days it outlasted). Outputs get the shorter time
   because they can be large and the check that made them can make them again.
+- A run holds what its checks read (their `inputs`, as the evaluation copied them into the
+  store) in a root folder of its own, `run-<run>`, from its evaluation to its end. It is
+  held by the process, through a lock, and not by a `used` time: one whose lock is free was
+  left by a run that was killed, and the next run removes it.
 - A shell is never used without its root: when the root cannot be made, the check fails
   with `shell_unrooted`, naming the root folder, and `shell-env` prints nothing and exits
   2. A shell read unrooted would work until a collection took its tools, which is a

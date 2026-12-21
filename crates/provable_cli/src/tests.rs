@@ -225,7 +225,7 @@ impl Nix for FakeNix {
     fn subject(&self, flake: &Path, of: &crate::subject::Of) -> Result<Option<crate::subject::Subject>, String> {
         // As the fake resolves the folder: a clean one is its commit, a dirty one a snapshot
         // on it, and a commit named is that commit (`HEAD` the fake's own).
-        use crate::subject::{Kind, Of, Subject};
+        use crate::subject::{Asked, Kind, Of, Subject};
         if let Of::Taken(subject) = of {
             return Ok(Some((**subject).clone()));
         }
@@ -233,14 +233,15 @@ impl Nix for FakeNix {
         let Some(head) = resolved.head else {
             return Ok(None);
         };
-        let (kind, commit) = match of {
-            Of::Rev(rev) if rev == "HEAD" => (Kind::Commit, head.clone()),
-            Of::Rev(rev) => (Kind::Commit, rev.clone()),
-            Of::Staged => (Kind::Staged, format!("{head}-staged")),
-            Of::WorkingTree if resolved.dirty => (Kind::WorkingTree, format!("{head}-snapshot")),
-            _ => (Kind::Commit, head.clone()),
+        let (asked, kind, commit) = match of {
+            Of::Rev(rev) if rev == "HEAD" => (Asked::Commit, Kind::Commit, head.clone()),
+            Of::Rev(rev) => (Asked::Commit, Kind::Commit, rev.clone()),
+            Of::Staged => (Asked::Index, Kind::Snapshot, format!("{head}-staged")),
+            Of::WorkingTree if resolved.dirty => (Asked::WorkingTree, Kind::Snapshot, format!("{head}-snapshot")),
+            _ => (Asked::WorkingTree, Kind::Commit, head.clone()),
         };
         Ok(Some(Subject {
+            asked,
             kind,
             reference: crate::nix::at_commit(&resolved.reference, &commit),
             tree: format!("{commit}-tree"),
@@ -993,7 +994,7 @@ fn real_nix_evaluates_runs_and_reuses_a_flake_check() {
 /// its pass; a changed input does not.
 #[test]
 fn real_nix_a_run_is_of_its_source_as_it_was_taken_whatever_the_checkout_does_meanwhile() {
-    use crate::subject::{Kind, Of};
+    use crate::subject::{Asked, Kind, Of};
     let repo = tempfile::tempdir().unwrap();
     let state = tempfile::tempdir().unwrap();
     let git = |args: &[&str]| {
@@ -1104,8 +1105,8 @@ fn real_nix_a_run_is_of_its_source_as_it_was_taken_whatever_the_checkout_does_me
     assert!(said(&held, "held").contains("value=2"), "{}", said(&held, "held"));
     let subject = held.subject.clone().unwrap();
     assert_eq!(
-        (subject.kind, subject.parent.as_deref()),
-        (Kind::WorkingTree, Some(first.as_str()))
+        (subject.asked, subject.kind, subject.parent.as_deref()),
+        (Asked::WorkingTree, Kind::Snapshot, Some(first.as_str()))
     );
     let record = &held.outcomes[0].record;
     assert_eq!(
@@ -1123,7 +1124,7 @@ fn real_nix_a_run_is_of_its_source_as_it_was_taken_whatever_the_checkout_does_me
     git(&["add", "src/value.txt"]);
     fs::write(repo.path().join("src/value.txt"), "5\n").unwrap();
     let staged = check(&NixCli, &options(Of::Staged, &["answer"])).unwrap();
-    assert_eq!(staged.subject.as_ref().unwrap().kind, Kind::Staged);
+    assert_eq!(staged.subject.as_ref().unwrap().asked, Asked::Index);
     assert!(
         said(&staged, "answer").contains("value=4"),
         "{}",
@@ -1147,6 +1148,288 @@ fn real_nix_a_run_is_of_its_source_as_it_was_taken_whatever_the_checkout_does_me
         changed.subject.as_ref().unwrap().commit
     );
     assert_eq!(state_of(&again, "answer"), State::Reused);
+}
+
+/// Real Nix: a run says what it was asked to be of and what that came to, and a gate says
+/// that a commit's tree was proven before only of a run in which all it requires passed
+/// under the commit's own keys. A run of some of the checks is not called a proof, nor is
+/// one whose check read the revision, nor passes made for another tree. A snapshot is not
+/// admitted, by its commit's id either, and one Git let go is an error, not another source.
+#[test]
+fn real_nix_a_gate_says_which_run_proved_a_commits_tree_and_calls_no_part_of_one_a_proof() {
+    use crate::admit::{AdmitOptions, Ended, Step, admit};
+    use crate::subject::{Asked, Kind, Of};
+    let repo = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let git = |args: &[&str]| {
+        let mut with = vec![
+            "-c",
+            "user.name=test",
+            "-c",
+            "user.email=test@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+        ];
+        with.extend(args);
+        run_in(repo.path(), "git", &with).trim().to_owned()
+    };
+    let system = NixCli.system().unwrap();
+    test_tool_as(repo.path(), "tool");
+    fs::create_dir(repo.path().join("src")).unwrap();
+    let write = |file: &str, text: &str| fs::write(repo.path().join(file), text).unwrap();
+    write("src/value.txt", "1\n");
+    write("notes.md", "one\n");
+    write(
+        "flake.nix",
+        &format!(
+            r#"{{
+  outputs = {{ self }}: {{
+    provable.checks.{system:?} = {{
+      answer = {{ command = [ ./tool "--steps" "say answer" ]; inputs = ./src; }};
+      other = {{ command = [ ./tool "--steps" "say other" ]; inputs = ./src; }};
+      stamped = {{ command = [ ./tool "--steps" "say ${{self.rev or "none"}}" ]; inputs = ./src; }};
+    }};
+    provable.targets.main.checks.{system:?} = [ "answer" "other" ];
+    provable.targets.stamped.checks.{system:?} = [ "answer" "other" "stamped" ];
+  }};
+}}
+"#
+        ),
+    );
+    git(&["init", "-q", "-b", "main"]);
+    git(&["add", "."]);
+    git(&["commit", "-q", "-m", "one"]);
+    let prove = |of: Of, only: &[&str]| {
+        check(
+            &NixCli,
+            &Options {
+                flake: repo.path().into(),
+                state: state.path().into(),
+                only: only.iter().map(|name| (*name).to_owned()).collect(),
+                cache: no_cache(),
+                interrupted: Default::default(),
+                recheck: false,
+                jobs: 1,
+                select: Default::default(),
+                of,
+            },
+        )
+    };
+    let gate = |target: &str, of: Of| {
+        let mut said = None;
+        let options = AdmitOptions {
+            flake: repo.path().into(),
+            state: state.path().into(),
+            target: target.into(),
+            cache: no_cache(),
+            binary_cache: Default::default(),
+            wait: Default::default(),
+            hints: vec![],
+            interrupted: Default::default(),
+            jobs: 1,
+            of,
+        };
+        let ended = admit(&NixCli, &options, &mut |step| {
+            if let Step::Gated(report) = step {
+                said = Some(report.earlier.clone());
+            }
+        });
+        ended.map(|ended| (ended, said.expect("the gate reported")))
+    };
+    let begun = |run: &str| -> serde_json::Value {
+        serde_json::from_slice(&fs::read(state.path().join("runs").join(run).join("run.json")).unwrap()).unwrap()
+    };
+
+    // The index is `HEAD`'s: asked for as the index, and a commit all the same.
+    let same = prove(Of::Staged, &["answer"]).unwrap();
+    let head = git(&["rev-parse", "HEAD"]);
+    let tree = git(&["rev-parse", "HEAD^{tree}"]);
+    assert_eq!(
+        begun(&same.run)["subject"],
+        serde_json::json!({ "asked": "index", "kind": "commit", "commit": head, "tree": tree })
+    );
+    assert_eq!(
+        same.subject.unwrap().said(),
+        format!("the index, which is commit {}", &head[..12])
+    );
+
+    // A staged tree, proven whole, then committed as it was.
+    write("src/value.txt", "2\n");
+    git(&["add", "src/value.txt"]);
+    let staged = prove(Of::Staged, &[]).unwrap();
+    assert!(staged.all_passed());
+    let snapshot = staged.subject.clone().unwrap();
+    assert_eq!((snapshot.asked, snapshot.kind), (Asked::Index, Kind::Snapshot));
+    assert_eq!(
+        begun(&staged.run)["subject"],
+        serde_json::json!({
+            "asked": "index", "kind": "snapshot", "commit": snapshot.commit, "tree": snapshot.tree, "parent": head,
+        })
+    );
+    // Named by its id it is a snapshot still, and no gate takes it.
+    let named = prove(Of::Rev(snapshot.commit.clone()), &["answer"]).unwrap();
+    let again = named.subject.unwrap();
+    assert_eq!((again.asked, again.kind), (Asked::Commit, Kind::Snapshot));
+    assert_eq!(again.parent.as_deref(), Some(head.as_str()));
+    let refused = gate("main", Of::Rev(snapshot.commit.clone())).unwrap_err();
+    assert!(refused.contains("this is snapshot"), "{refused}");
+
+    git(&["commit", "-q", "-m", "two"]);
+    let (ended, earlier) = gate("main", Of::Rev("HEAD".into())).unwrap();
+    let earlier = earlier.unwrap();
+    assert_eq!(ended, Ended::Admitted);
+    assert_eq!((&earlier.run, earlier.whole()), (&staged.run, true), "{earlier:?}");
+    assert_eq!(earlier.subject.tree, git(&["rev-parse", "HEAD^{tree}"]));
+    let said = earlier.said("main");
+    assert!(
+        said.contains("was proven before") && said.contains("the index, as snapshot") && said.contains("each of the 2"),
+        "{said}"
+    );
+    // For a target that also requires what reads the revision, the same run is no proof:
+    // that check has another key in the commit, and ran again for it.
+    let (ended, earlier) = gate("stamped", Of::Rev("HEAD".into())).unwrap();
+    let earlier = earlier.unwrap();
+    assert_eq!(ended, Ended::Admitted);
+    assert_eq!((earlier.passed, earlier.required), (2, 3), "{earlier:?}");
+    assert_eq!(earlier.other_key, ["stamped"]);
+    let said = earlier.said("stamped");
+    assert!(
+        said.contains("not proven") && said.contains("2 of the 3") && said.contains("(stamped)"),
+        "{said}"
+    );
+
+    // Some of what is required, proven of the staged tree: said as that, not as a proof.
+    write("src/value.txt", "3\n");
+    git(&["add", "src/value.txt"]);
+    let part = prove(Of::Staged, &["answer"]).unwrap();
+    let lost = part.subject.clone().unwrap().commit;
+    git(&["commit", "-q", "-m", "three"]);
+    let (ended, earlier) = gate("main", Of::Rev("HEAD".into())).unwrap();
+    let earlier = earlier.unwrap();
+    assert_eq!(ended, Ended::Admitted);
+    assert_eq!((&earlier.run, earlier.passed, earlier.required), (&part.run, 1, 2));
+    assert!(
+        !earlier.whole() && earlier.said("main").contains("not proven"),
+        "{earlier:?}"
+    );
+
+    // Another tree whose every pass is reused: nothing says that this tree was proven.
+    write("notes.md", "two\n");
+    git(&["commit", "-q", "-a", "-m", "four"]);
+    let (ended, earlier) = gate("main", Of::Rev("HEAD".into())).unwrap();
+    assert_eq!((ended, earlier), (Ended::Admitted, None));
+
+    // A snapshot Git has let go: said, and neither `HEAD` nor the checkout is taken for it.
+    git(&["prune", "--expire=now"]);
+    let runs = || fs::read_dir(state.path().join("runs")).unwrap().count();
+    let before = runs();
+    let gone = prove(Of::Rev(lost.clone()), &["answer"]).unwrap_err();
+    assert!(gone.contains(&lost) && gone.contains("names no commit"), "{gone}");
+    let stopped = fs::read_dir(state.path().join("runs"))
+        .unwrap()
+        .flatten()
+        .filter(|run| run.path().join("stopped.json").exists() && !run.path().join("run.json").exists())
+        .count();
+    assert_eq!((runs(), stopped), (before + 1, 1));
+}
+
+/// Real Nix: what a run's checks read cannot be deleted from the store while it runs, by
+/// anyone, and can once it has ended. What a killed run held goes with the next run, and
+/// what a run still going holds does not.
+#[test]
+fn real_nix_a_run_holds_what_it_reads_until_it_ends() {
+    let flake = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    let system = NixCli.system().unwrap();
+    let go = state.path().join("go");
+    test_tool_as(flake.path(), "tool");
+    fs::create_dir(flake.path().join("src")).unwrap();
+    // Of this test alone, so nothing else in the store holds it.
+    fs::write(flake.path().join("src/value.txt"), state.path().display().to_string()).unwrap();
+    fs::write(
+        flake.path().join("flake.nix"),
+        format!(
+            r#"{{
+  outputs = {{ self }}: {{
+    provable.checks.{system:?}.slow = {{
+      # A host check, so that it can be told when to go on.
+      command = [ ./tool "--steps" "say started" "await {go}" "take value value.txt" "say value=$value" ];
+      host = true;
+      inputs = builtins.path {{ path = ./src; name = "read"; }};
+    }};
+  }};
+}}
+"#,
+            go = go.display()
+        ),
+    )
+    .unwrap();
+    let inputs = NixCli.checks(flake.path(), &system).unwrap()[0].inputs.clone();
+    let roots = cache.path().join("roots");
+    let held = || -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(&roots)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .filter(|name| name.starts_with("run-"))
+            .collect();
+        names.sort();
+        names
+    };
+    // One a killed run left, whose lock nobody holds, and one of a run that is going on.
+    fs::create_dir_all(roots.join("run-killed")).unwrap();
+    fs::write(roots.join("run-killed/lock"), "").unwrap();
+    let going = crate::roots::hold_run(&NixCli, cache.path(), "going", &[]).unwrap();
+    fs::create_dir_all(roots.join("run-killed")).unwrap();
+    fs::write(roots.join("run-killed/lock"), "").unwrap();
+
+    let options = Options {
+        flake: flake.path().into(),
+        state: state.path().into(),
+        only: vec![],
+        cache: CacheConfig {
+            root: cache.path().into(),
+            ..no_cache()
+        },
+        interrupted: Default::default(),
+        recheck: false,
+        jobs: 1,
+        select: Default::default(),
+        of: Default::default(),
+    };
+    let report = std::thread::scope(|scope| {
+        let run = scope.spawn(|| check(&NixCli, &options).unwrap());
+        let started = || {
+            fs::read_dir(state.path().join("runs"))
+                .into_iter()
+                .flatten()
+                .flatten()
+                .any(|run| {
+                    fs::read_to_string(run.path().join("logs/slow.log")).is_ok_and(|log| log.contains("started"))
+                })
+        };
+        let began = std::time::Instant::now();
+        while !started() {
+            assert!(
+                began.elapsed() < std::time::Duration::from_secs(60),
+                "the check never started"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        assert_eq!(held().len(), 2, "{:?}", held());
+        assert!(!held().contains(&"run-killed".to_owned()), "{:?}", held());
+        let deleted = NixCli.delete(&inputs);
+        fs::write(&go, "").unwrap();
+        assert_eq!(deleted, Ok(false), "deleted while a run read it");
+        run.join().unwrap()
+    });
+    assert!(report.all_passed(), "{report:#?}");
+    assert_eq!(held(), ["run-going"]);
+    assert_eq!(NixCli.delete(&inputs), Ok(true), "still held once the run ended");
+    drop(going);
+    assert_eq!(held(), Vec::<String>::new());
 }
 
 /// `exclusive` says what a check has to itself: `true` the whole machine, a list the

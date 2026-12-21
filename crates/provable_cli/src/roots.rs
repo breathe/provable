@@ -323,6 +323,69 @@ pub fn hold(nix: &dyn Nix, dir: &Path, prefix: &str, name: &str, paths: &[String
     remove_links_except(dir, prefix, name).map_err(|e| format!("{}: {e}", dir.display()))
 }
 
+/// What starts the name of the root folder of one run: what it reads, while it runs.
+const RUN_PREFIX: &str = "run-";
+
+/// What a run reads, held from its evaluation to its end: the store paths its checks take
+/// as their `inputs`, which nothing else holds and any collection but provable's own could
+/// take. The folder goes when this is dropped, and a run that was killed left its lock
+/// free, by which the next run finds the folder and removes it.
+#[derive(Debug)]
+pub struct RunRoot {
+    dir: PathBuf,
+    _lock: fs::File,
+}
+
+impl Drop for RunRoot {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// Hold `paths` for `run`, and remove what runs that are over left (see [`RunRoot`]).
+pub fn hold_run(nix: &dyn Nix, cache: &Path, run: &str, paths: &[String]) -> Result<RunRoot, String> {
+    let roots = cache.join(ROOTS);
+    let dir = roots.join(format!("{RUN_PREFIX}{run}"));
+    let said = |at: &Path, error: io::Error| format!("{}: {error}", at.display());
+    let open = |path: &Path| {
+        fs::File::options()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(path)
+    };
+    fs::create_dir_all(&roots).map_err(|e| said(&roots, e))?;
+    let lock = {
+        // One at a time makes its folder or looks for old ones: a folder just made, whose
+        // lock is not yet taken, is not one a run left.
+        let making = roots.join("runs.lock");
+        let turn = open(&making).map_err(|e| said(&making, e))?;
+        turn.lock().map_err(|e| said(&making, e))?;
+        for entry in fs::read_dir(&roots).into_iter().flatten().flatten() {
+            if !entry.file_name().to_string_lossy().starts_with(RUN_PREFIX) {
+                continue;
+            }
+            let over = match fs::File::open(entry.path().join("lock")) {
+                Ok(lock) => lock.try_lock().is_ok(),
+                Err(error) => error.kind() == io::ErrorKind::NotFound,
+            };
+            if over {
+                let _ = fs::remove_dir_all(entry.path());
+            }
+        }
+        fs::create_dir_all(&dir).map_err(|e| said(&dir, e))?;
+        let lock = open(&dir.join("lock")).map_err(|e| said(&dir, e))?;
+        lock.lock().map_err(|e| said(&dir, e))?;
+        lock
+    };
+    let root = RunRoot { dir, _lock: lock };
+    if !paths.is_empty() {
+        hold(nix, &root.dir, "reads", "reads", paths)?;
+    }
+    Ok(root)
+}
+
 /// Why a check's outputs are not held.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OutputsError {

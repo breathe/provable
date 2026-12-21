@@ -160,6 +160,7 @@ pub fn build(nix: &dyn Nix, options: &BuildOptions) -> Result<BuildReport, Strin
         started: timestamp(SystemTime::now()),
         command: "build".into(),
         checks: entries.iter().map(|entry| entry.name.clone()).collect(),
+        subject: subject.clone(),
     };
     let begun_name = Name::new(format!("runs/{run}/run.json")).map_err(|e| e.to_string())?;
     provable_records::create(&store, &begun_name, &begun).map_err(|e| format!("{begun_name}: {e}"))?;

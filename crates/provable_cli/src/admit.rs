@@ -132,6 +132,12 @@ pub fn admit(nix: &dyn Nix, options: &AdmitOptions, said: &mut dyn FnMut(Step)) 
             options.flake.display()
         ));
     };
+    if !subject.is_commit() {
+        return Err(format!(
+            "the gate judges a commit, and this is {}: commit it, then admit",
+            subject.said()
+        ));
+    }
     let head = subject.commit.clone();
     let targets = nix.targets(&subject.reference)?;
     let Some(target) = targets.get(&options.target) else {

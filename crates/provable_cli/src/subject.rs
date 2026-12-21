@@ -8,9 +8,19 @@
 //! is `HEAD` itself, a commit of the repository's history. Nix reads either as a locked
 //! source (`git+file:…?rev=`), so nothing the checkout does once the commit is made reaches
 //! the run.
+//!
+//! What was asked for ([`Asked`]) and what it came to ([`Kind`]) are kept apart: an index
+//! that holds just what `HEAD` does was asked for as the index and is that commit, and a
+//! snapshot named by its commit's id was asked for as a commit and is still a snapshot.
 
+use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+
+/// What a snapshot's commit says, with [`EMAIL`] and a date of 0: how one is told from a
+/// commit someone made, whoever names it.
+const MESSAGE: &str = "provable snapshot";
+const EMAIL: &str = "provable@localhost";
 
 /// What a run is asked to be of.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -26,29 +36,43 @@ pub enum Of {
     Taken(Box<Subject>),
 }
 
+/// What was asked for, as a run's record says it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Asked {
+    /// The tracked files of the working tree.
+    WorkingTree,
+    /// The index.
+    Index,
+    /// A commit, by a name.
+    Commit,
+}
+
 /// Which kind of thing a subject is.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Kind {
     /// A commit of the repository's history: one a lock and an admission may be of.
     Commit,
-    /// A snapshot of the tracked working tree, on its parent.
-    WorkingTree,
-    /// A snapshot of the index, on its parent.
-    Staged,
+    /// A snapshot provable made of the working tree or of the index, on its parent.
+    Snapshot,
 }
 
 /// What a run is of.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Subject {
+    pub asked: Asked,
     pub kind: Kind,
     /// The commit Nix evaluates: the subject's own for a commit, the snapshot's otherwise.
     pub commit: String,
     /// The tree the commit holds.
     pub tree: String,
     /// The commit a snapshot was taken on (`HEAD`), when there is one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<String>,
     /// The flake, pinned to the commit: `git+file:///repo?rev=…`, with `dir=` for a flake
-    /// in a folder of the repository.
+    /// in a folder of the repository. The run's own to use: its record says the rest.
+    #[serde(skip)]
     pub reference: String,
 }
 
@@ -66,10 +90,13 @@ impl Subject {
             .parent
             .as_deref()
             .map_or(String::new(), |parent| format!(" on {}", short(parent)));
-        match self.kind {
-            Kind::Commit => format!("commit {}", short(&self.commit)),
-            Kind::WorkingTree => format!("the working tree, as snapshot {}{on}", short(&self.commit)),
-            Kind::Staged => format!("the index, as snapshot {}{on}", short(&self.commit)),
+        let commit = short(&self.commit);
+        match (self.asked, self.kind) {
+            (Asked::WorkingTree | Asked::Commit, Kind::Commit) => format!("commit {commit}"),
+            (Asked::Index, Kind::Commit) => format!("the index, which is commit {commit}"),
+            (Asked::WorkingTree, Kind::Snapshot) => format!("the working tree, as snapshot {commit}{on}"),
+            (Asked::Index, Kind::Snapshot) => format!("the index, as snapshot {commit}{on}"),
+            (Asked::Commit, Kind::Snapshot) => format!("snapshot {commit}{on}"),
         }
     }
 }
@@ -139,24 +166,31 @@ pub fn take(flake: &Path, of: &Of) -> Result<Option<Subject>, String> {
         crate::nix::at_commit(&url, commit)
     };
     let head = git(&top, None, &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]).ok();
-    let committed = |commit: String| -> Result<Subject, String> {
-        let tree = git(&top, None, &["rev-parse", &format!("{commit}^{{tree}}")])?;
+    // A commit named: its tree, and whether it is a snapshot's own, which is no commit of
+    // the history however it was named (a recheck names its run's by its id).
+    let committed = |commit: String, asked: Asked| -> Result<Subject, String> {
+        let told = git(&top, None, &["log", "-1", "--format=%T%n%P%n%ce %ct%n%B", &commit])?;
+        let mut lines = told.splitn(4, '\n');
+        let mut line = || lines.next().unwrap_or_default().to_owned();
+        let (tree, parents, by, message) = (line(), line(), line(), line());
+        let snapshot = by == format!("{EMAIL} 0") && message.trim() == MESSAGE;
         Ok(Subject {
-            kind: Kind::Commit,
+            asked,
+            kind: if snapshot { Kind::Snapshot } else { Kind::Commit },
             reference: reference(&commit),
             commit,
             tree,
-            parent: None,
+            parent: (snapshot && !parents.is_empty()).then_some(parents),
         })
     };
-    let (kind, tree) = match of {
+    let (asked, tree) = match of {
         Of::Taken(subject) => return Ok(Some((**subject).clone())),
         Of::Rev(rev) => {
             let commit = git(&top, None, &["rev-parse", "--verify", &format!("{rev}^{{commit}}")])
                 .map_err(|_| format!("{rev} names no commit of {}", top.display()))?;
-            return committed(commit).map(Some);
+            return committed(commit, Asked::Commit).map(Some);
         }
-        Of::Staged => (Kind::Staged, git(&top, None, &["write-tree"])?),
+        Of::Staged => (Asked::Index, git(&top, None, &["write-tree"])?),
         Of::WorkingTree => {
             // A copy of the index brought up to the tracked files as they are, as
             // `git add -u` would: what Nix reads of a working tree, and the checkout's own
@@ -183,14 +217,14 @@ pub fn take(flake: &Path, of: &Of) -> Result<Option<Subject>, String> {
                     top.display()
                 )
             })?;
-            (Kind::WorkingTree, tree)
+            (Asked::WorkingTree, tree)
         }
     };
     // What is `HEAD`'s tree is `HEAD`: a commit of the history, as a gate of it evaluates it.
     if let Some(head) = &head
         && git(&top, None, &["rev-parse", &format!("{head}^{{tree}}")])? == tree
     {
-        return committed(head.clone()).map(Some);
+        return committed(head.clone(), asked).map(Some);
     }
     let mut command = Command::new("git");
     command
@@ -198,20 +232,13 @@ pub fn take(flake: &Path, of: &Of) -> Result<Option<Subject>, String> {
         .arg(&top)
         // Never signed, whatever the user's Git signs: the same tree on the same parent is
         // the same commit, and nothing is asked of a key.
-        .args([
-            "-c",
-            "commit.gpgsign=false",
-            "commit-tree",
-            &tree,
-            "-m",
-            "provable snapshot",
-        ])
+        .args(["-c", "commit.gpgsign=false", "commit-tree", &tree, "-m", MESSAGE])
         .envs([
             ("GIT_AUTHOR_NAME", "provable"),
-            ("GIT_AUTHOR_EMAIL", "provable@localhost"),
+            ("GIT_AUTHOR_EMAIL", EMAIL),
             ("GIT_AUTHOR_DATE", "@0 +0000"),
             ("GIT_COMMITTER_NAME", "provable"),
-            ("GIT_COMMITTER_EMAIL", "provable@localhost"),
+            ("GIT_COMMITTER_EMAIL", EMAIL),
             ("GIT_COMMITTER_DATE", "@0 +0000"),
         ]);
     if let Some(head) = &head {
@@ -227,7 +254,8 @@ pub fn take(flake: &Path, of: &Of) -> Result<Option<Subject>, String> {
     }
     let commit = String::from_utf8_lossy(&output.stdout).trim().to_owned();
     Ok(Some(Subject {
-        kind,
+        asked,
+        kind: Kind::Snapshot,
         reference: reference(&commit),
         commit,
         tree,

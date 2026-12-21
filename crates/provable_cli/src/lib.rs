@@ -16,6 +16,7 @@ pub mod costs;
 pub mod deploy;
 pub mod detached;
 pub mod due;
+pub mod earlier;
 pub mod events;
 pub mod evidence;
 pub mod gate;
