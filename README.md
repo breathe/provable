@@ -60,9 +60,9 @@ per crate, and one task model for integration and production.
 [docs/how_it_works.md](docs/how_it_works.md) is a short map: what a change goes through,
 what a person types, and how machines exchange information. [docs/design.md](docs/design.md)
 is the target, and [docs/status.md](docs/status.md) says where the code falls short of
-it. [docs/reference.md](docs/reference.md)
-lists every option, environment variable, flake attribute and file, and
-[SECURITY.md](SECURITY.md) says what provable protects against and what it does not.
+it. [docs/theory.md](docs/theory.md) sets it beside the published account of build systems.
+[docs/reference.md](docs/reference.md) lists every option, environment variable, flake
+attribute and file, and [SECURITY.md](SECURITY.md) says what provable protects against and what it does not.
 
 ## In your project
 
@@ -249,8 +249,8 @@ the crates in `Cargo.lock` fetched by Nix. `clippy` and `compile` share one kept
 folder. A test binary runs again only when its own bytes or the data the tests read
 change, so editing one crate runs the binaries built from it and reuses the rest, and
 editing this README reuses everything. A fifth check, `proofs`, has Lean check what that
-reuse is stated to rest on, and what admission, a channel and a held deployment are
-stated to do (`proofs/`; docs/design.md, What reuse assumes and What the decisions are
+reuse is stated to rest on, what a run of checks promises, and what admission, a channel
+and a held deployment are stated to do (`proofs/`; docs/design.md, What reuse assumes and What the decisions are
 stated to do).
 
 ```bash

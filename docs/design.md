@@ -958,14 +958,15 @@ two agree only as far as the table's middle column is true of the code.
 ### Minimal and correct, in the words of build systems
 
 The terms of *Build systems à la carte* (Mokhov, Mitchell and Peyton Jones, 2018) fit
-provable, and are used here to say what a run of checks promises:
+provable, and are used here to say what a run of checks promises ([theory.md](theory.md)
+says more of how they carry over, and of what the paper leaves out):
 
 - **Tasks, store, traces.** A check is a task, a pass is its value, and the state folder
-  with the passes machines share is the store. A key made from the content of everything
-  a check declares is what the paper calls a deep constructive trace: it can be looked up
-  on any machine, as a cloud build's can. What an observer saw a check read is the trace a
-  verifying rebuilder checks against: the dependencies found by running, which the paper
-  calls dynamic.
+  with the passes machines share is the store. A pass is what the paper calls a
+  constructive trace: it is found by the content of what the check directly needs, on any
+  machine, and not by the sources behind that. A Nix build is a deep one, named by its
+  whole recipe down to the sources. What an observer saw a check read decides no reuse: it
+  audits what the check declared.
 - **The scheduler and the rebuilder are two choices.** Which step runs next is the
   machine's schedule (Executors); whether a step runs at all is its key. The paper shows
   the two are independent, and provable keeps them so: no schedule decides that a pass is
@@ -974,7 +975,8 @@ provable, and are used here to say what a run of checks promises:
   that made it, so a step above it that ran again and made the same outputs runs nothing
   below it.
 
-Two claims follow, and are to be stated and proved in `proofs/` beside reuse:
+Two claims follow, stated and proved of a model of a run in
+[proofs/rebuild.lean](../proofs/rebuild.lean), beside reuse:
 
 - **Correct.** After a run, each check's recorded result is what running it now would
   give.
@@ -1131,7 +1133,8 @@ limit of assumption (B) for what is built, measured.
 
 ### What the decisions are stated to do
 
-Three decisions, one protocol and one reading of records are stated in Lean beside reuse, each as a function of what it is given,
+Three decisions, one protocol and one reading of records are stated in Lean beside reuse
+and what a run promises, each as a function of what it is given,
 and the `proofs` check holds every file to each commit (`proofs/prove.sh` fails on a Lean
 file it does not name). Each has a function in the code that reads nothing and is tested
 against the same cases; a change to one is a change to the other.

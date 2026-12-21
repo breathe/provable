@@ -45,7 +45,6 @@ as the design says.
 | Marked data | Built: markers, the scan of a step, and the evidence line. The rest is not. |
 | An observer of what a step's processes do | The observers that exist are programs outside provable, one for each system, and none of the observer's logic is in a crate of provable's, nor is there a collector of provable's. Reads outside a check's key are seen and not refused. |
 | A repository takes what an input's gate admitted | Built for an input that publishes a channel, and for no other. A take is made for every move of the channel: one that gives the repository nothing new (A target's channel, What a move changes) is not left out. |
-| Minimal and correct, in the words of build systems | Neither claim is stated or proved in `proofs/`. (How far a run is from minimal is already measured: `provable show keys` counts the checks that ran for files their last pass never read.) |
 | Checks keyed by what they consume | Built, but on Linux `lib.cargo`'s checks do not yet build with the slot shown at fixed paths, so a binary that takes a path in as text when it compiles (`env!("CARGO_MANIFEST_DIR")`) is of its checkout there too, and is said to be as on macOS. |
 | Root on a machine, approved by its owner's presence | Built in part; the section says which. |
 | Resources and cleanup | `.provable/` grows without bound, a scratch folder counts toward no budget, and there is no free-space floor. |

@@ -2,7 +2,7 @@
 # Checks every proof here, in an order in which a file may import an earlier one. A Lean
 # file this does not name fails it, so none goes unchecked.
 set -eu
-order="reuse admission channel hold service evidence"
+order="reuse rebuild admission channel hold service evidence"
 for file in *.lean; do
   case " $order " in
     *" ${file%.lean} "*) ;;
