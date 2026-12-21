@@ -1514,7 +1514,7 @@ environment.
 | `TMPDIR` | Where scratch folders are made (`provable-<run>/<check>`, `provable-run-<time>-<pid>/<check>`). `/tmp` when unset. |
 | `NIX_STATE_DIR` | Nix's state folder, as Nix reads it: where a check's step reads the store's database (`db/db.sqlite`) for what each phase added (`output.store`). `/nix/var/nix` when unset. |
 | `AWS_*` | Not read, and not passed on: every `nix` provable starts has the static keys, session, profile and role variables removed, its shared credentials and configuration files pointed away from the user's (`/dev/null`) and the instance metadata service turned off, so a cache or a fetch gets credentials only as an authority (`--authority`). |
-| `PATH` | Only to find `nix`, `git` to publish a channel, `ssh-keygen` (which Git runs) to sign one, `curl` to ask a vault for what it keeps, and, for `provable deploy wait --commit`, to order commits. |
+| `PATH` | Only to find `nix`, `git` to publish a channel, `ssh-keygen` (which Git runs) to sign one, `curl` to read and write an object store and to ask a vault for what it keeps, and, for `provable deploy wait --commit`, to order commits. |
 
 ### Set for a check's command
 

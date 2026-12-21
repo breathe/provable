@@ -30,6 +30,9 @@ pkgs.writeShellScriptBin "provable-gate-${name}" ''
     lib.makeBinPath [
       pkgs.coreutils
       pkgs.gitMinimal
+      # What is shared in an object store, what a channel holds there, and what a vault keeps
+      # are asked for and said with curl.
+      pkgs.curl
       # Git checks a commit's SSH signature with ssh-keygen, and reaches a remote over SSH.
       pkgs.openssh
     ]

@@ -12465,6 +12465,13 @@ in {{
         "{gate}"
     );
     assert!(gate.find("machine turn") < gate.find("provable gate --flake"), "{gate}");
+    // A unit starts with a bare PATH, so the program brings every command its turn runs:
+    // without `curl`, what the channel holds is never said in a binary cache that is an
+    // object store, and a collection of that cache does not know to keep it.
+    let brought = gate.lines().find(|line| line.contains("export PATH=")).unwrap();
+    for tool in ["-coreutils-", "-git-minimal-", "-openssh-", "-curl-"] {
+        assert!(brought.contains(tool), "the gate's program brings no {tool}: {brought}");
+    }
 
     // Each unit is the one user's, and starts its program through the current system.
     let services = &declared["services"];
