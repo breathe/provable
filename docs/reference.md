@@ -1260,9 +1260,8 @@ wrongly.
 
 ### `provable deploy want|run|verify|status|wait|approve|bless|confirm|revoke NAME …`
 
-A machine's deployments: the first, machine-local slice of
-the design's Deploy. The modules (`homeManagerModules.machine`, `nixosModules.machine`) declare them and run `want` and `run`
-(see Deployments, below); `status`, `wait` and `run` are also for an operator or a script, so
+A machine's deployments. The machine's configuration declares them and its jobs run `want`
+and `run` (Modules, below); `status`, `wait` and `run` are also for an operator or a script, so
 whatever depends on a deployment can confirm it first. A deployment's state is under
 `~/.local/state/provable-deploy/<NAME>/` (from `HOME`), where `want` is its one writer of what
 is wanted.
@@ -1774,6 +1773,31 @@ Files a repository may hold for agents, not read by provable: `.claude/settings.
 session hook writes the line `provable shell-env --deferred` prints, so every command loads the shell the project has then, and whose sandbox allows `~/.cache/nix` and
 `~/.cache/provable`, which holds the session's tool homes.
 
+### A deployment's folder
+
+Each deployment has one, `~/.local/state/provable-deploy/<name>/`:
+
+| File (under `~/.local/state/provable-deploy/<name>/`) | Written by | Meaning |
+|---|---|---|
+| `deployment.json` | `want` | What is wanted: `name`, `repository`, `target`, `commit`, `path`, `command`, `log`, `timeout`, `retry_interval`, `verify`, `qualified_authority`, `routes`, `qualified_remote`, `approved_by`, `approve_authority`, `from`, `from_authority`, and `state`, the version of this folder's files (1): every command refuses a folder with a later one, which a newer provable wrote. Replaced whole. |
+| `fetched` | `run` | For a deployment told where its path is fetched from (`--from`): a link to the wanted path's place in the Nix store, registered as a root of the garbage collector's, so the path stays while it is wanted. One for the deployment: it moves to each path that is fetched, and what it named before is let go. |
+| `pending` | `want`, `run`, `approve`, `bless`, `confirm` | Present while the wanted path is not known to be deployed and there is something to try: absent while the command holds and nothing new authorizes it. |
+| `held.json` | `run` | What the command holds for the wanted path and command: `id`, `summary`, `scope`, `within_scope`, `path`, `command`, `commit`, `since` (when it first named this id) and `record`. Replaced whole; removed when the path is deployed or another path or command is wanted. |
+| `approvals/<run id>.json` | `approve`, `bless` | One `provable.deploy_approval.v1` record: `kind` (`approval` or `blessing`), `deployment`, `target`, `path` (an approval's wanted store path; none for a blessing), `covers` (the held id, or the scope), `issued` and `expires` (seconds since 1970), `algorithm` (`mldsa65`), `public`, and `signature`: the ML-DSA-65 signature over the line `provable-deploy-approval-v1` and then the kind, deployment, target, path (`-` for none), what it covers, and the two times, each on a line. Create-only. |
+| `confirmations/<run id>.json` | `confirm` | One `provable.deploy_confirmation.v1` record: `deployment`, `id`, `by`, `at`. Create-only. |
+| `revocations/<run id>.json` | `revoke` | One `provable.deploy_revocation.v1` record: `deployment`, `at` (seconds since 1970: every approval and blessing issued up to then is void), `by`. Create-only. |
+| `attempts.json` | `run` | The current run of identical outcomes for the wanted path (as in `status`). Replaced on each attempt. `reason`, when the latest attempt said one as such: the string its command reported under `reason` in `PROVABLE_DEPLOY_REPORT`, else the last line provable itself said in the output (`provable: …`); its first line, at most 200 bytes. What the command printed otherwise is its own, and no reason. |
+| `channel.git/` | `want --channel` | For a deployment that asks a channel what it wants: a bare Git repository holding the channel's commits (each a record and its small flake, never what they name), with `refs/provable/accepted` at the commit last accepted. A move of the channel is accepted only when it comes after that one. Removing the folder starts the deployment from whatever the channel names next. |
+| `refused` | `want --channel` | Why what the channel names now was not accepted, or could not be read, in one line; removed when a `want` accepts. `status` gives it as `refused`, and `wait` ends with it when the commit it waits for is not wanted. |
+| `deployed.json` | `run` | The path and commit the command last succeeded with, and the record that says so. |
+| `records/<run id>.json` | `run` | One `provable.deploy.v2` record each time the outcome for the wanted path changes, a hold names another id (and for each `--force`): `deployment`, `commit`, `path`, `command`, `outcome` (`deployed`, `not_yet`, `held`, `failed`), `held` (what the command said it holds: `id`, `summary`, `scope`, `within_scope`), `authorized` (what authorized the id the command was given to act on, as `by` in `status`; none when it was given none), `exit` (none for a signal or a command that could not start), `stopped` (`timed_out` when its processes were stopped), `attempts` for this path so far and `first_attempt`, `started`, `finished`, `by` (`agent` or `hand`), `forced`, `places` (what the command reported, up to 16 KiB of JSON) and `places_cut` (a report over that, or not JSON, left out), `output_tail` (its last 40 lines, split at newlines and carriage returns, each cut to 400 bytes and all to 8 KiB) and `output_cut` (something was left out). Create-only. |
+| `qualification.json` | `qualify` | What the verify command last said (as in `status`). Replaced each time it runs. |
+| `qualifications/<run id>.json` | `qualify` | One `provable.qualify.v1` record each time the verify command's answer for the wanted path changes: `deployment`, `commit` (the one that wanted the path then), `path`, `command` (the verify command), `deployed_by` (the deploy record, under `records/`, that put the path into place), `outcome` (`qualified`, `not_yet`, `failed`), `exit`, `stopped`, `attempts` and `first_attempt`, `started`, `finished`, `by`, `places` and `places_cut`, `output_tail` and `output_cut`, as in a deploy record. Create-only. |
+| `runs/<run>/` | `run`, `qualify` | One attempt, as a run of one step (`deploy` for `run`, `verify` for `qualify`), laid out as a check's run: `run.json` (`provable.run.v2`, its `command` `deploy`), `logs/<step>.log` (the standard output and error of the commands called, and nothing else), `events/<step>.jsonl` (what provable did and what the commands sent on `PROVABLE_EVENTS`, as for a check), and, when it ends, `steps/01_<step>.json` (`provable.deploy_step.v1`: `name`, `deployment`, `state`, `outcome`, `exit`, `started`, `ended`, `processes` (each command called: `command`, `path`, `started`, `ended`, `exit_code`), and `output.quiet_seconds`, the longest the first command went without output, `output.usage`, what it used of the machine (as for a check, with its history in `usage/<step>.jsonl`), `output.log_cut` when the log was over 1 MiB and keeps its newest half, and, for `verify`, `output.stderr` when the first command wrote to its standard error: `lines`, `bytes`, the `first` five lines and the SHA-256 `digest` of all of it, which `provable status` says as a notice when the path qualified. A verify command is predicted to write nothing there, with nothing to declare: one that has something to say on a pass says it on its standard output). No attempt is made, and no run, when nothing is wanted, the wanted path is deployed, or the agent leaves a hold be. Of each step the newest 20 runs that succeeded and the newest 10 that did not are kept; an older one is removed when an attempt ends, with its samples. `.provable/events.jsonl` in it is the commands' channel while they run. |
+| `samples/<run>/<step>/…` | `provable sample --deployment` | The samples taken of an attempt, as of a check's step; removed with the run. |
+| `report.json` | either command | `PROVABLE_DEPLOY_REPORT` or `PROVABLE_QUALIFY_REPORT` while the command runs; removed after. |
+| `lock` | `run`, `qualify` | Held while either command runs. |
+
 ### The routes file
 
 A machine may write down how it has each authority in one file, which `PROVABLE_AUTHORITIES`
@@ -1827,324 +1851,60 @@ for the two services, for a test.
 A use on a record names the domain and the chain, root first: `home: home-root > cache-writer
 (key file …)`. An `--authority NAME=FILE` stands over the file's route of that name.
 
-## Nix helpers
+## Nix helpers and modules
 
-provable's flake provides `templates.cargo` (also `templates.default`), a new Cargo project
-checked and gated from its first commit (`nix flake init -t <provable>#cargo`), `lib`,
-helpers for declaring checks in any flake (`nix/lib.nix`), `homeManagerModules.machine`, for what a machine does of provable's on macOS, and
-`nixosModules.machine`, the same for a NixOS system (both below).
-A project takes provable as a flake input and uses `provable.lib`.
+A project takes provable as a flake input. `nix flake init -t <provable>#cargo` starts a
+Cargo project that is checked and gated from its first commit. There is no public binary
+cache for provable yet, so the first use builds it.
+
+### `provable.lib`
+
+Each helper and its arguments are described in [nix/lib.nix](../nix/lib.nix).
 
 | Helper | Gives |
 |---|---|
-| `lib.check { command; inputs; … }` | The same check, its attributes checked: one provable does not know (a misspelling such as `timout`) is an evaluation error, as is a missing `command` or `inputs`. |
-| `lib.cargo { pkgs; src; shell; cargoLock ? src + "/Cargo.lock"; outputHashes ? { }; allowBuiltinFetchGit ? false; slot ? "workspace"; data ? src; env ? { }; members ? { }; timeout ? null; testFiles ? [ ]; apart ? { }; incremental ? false; }` | `incremental` says whether `clippy` and `compile` build incrementally; off (`CARGO_INCREMENTAL=0`), a test binary is the same for the same source whatever the slot built before, so its tests are reused, and an edited crate is compiled whole. Either way they build without debug information (`CARGO_PROFILE_DEV_DEBUG=0`, `CARGO_PROFILE_TEST_DEBUG=0`) and give rustc `--remap-path-prefix` from the working tree to `/provable/source` and from `CARGO_TARGET_DIR` to `/provable/target`, after every flag Cargo gives it, through a rustc wrapper (`RUSTC_WRAPPER`, which runs a `RUSTC_WRAPPER` the shell sets in turn, and reads `provable-rustc` in `CARGO_TARGET_DIR`; one named only in a Cargo configuration is not run); `compile` writes `binaries.json` and `cargo.json` at those paths too. So two slots of one source make the same binary. A test binary that still names a folder of its slot (a path taken in as text when it compiled, `env!("CARGO_MANIFEST_DIR")`) is said in `compile`'s log and by the event `names_slot` (`binary`, `path`): its tests' keys are of this checkout. | `apart` sets tests apart by name: each attribute is a nextest filter (`apart.slow = "test(/slow_/)"`), and its tests are a family of their own, `tests-<name>` (`tests-<name>.<binary>`), declared as `tests` is, which then runs every test but those; a binary with none of a family's tests passes having run none. An attribute may instead be `{ filter; data; }`, for tests that read other files when they run than the rest do: that family's members then run in a copy of its own `data` and not the workspace's, so each family runs again only for the files its own tests read. A test given less than it reads fails for the missing file. `env` is variables every test is given beside the shell's, `members` those one test binary alone is given, by its name (`members."app.reads_corpus".env.CORPUS = corpus`), in every family (Flake attributes: `env`, `members`), and `{ filter; env; }` those one family set apart is given; a dataset named so, and not in `shell`, runs again only the binaries that declare it, and is fetched only when one runs. A test must fail without a variable it needs: one that returns early has passed. `apart` is for tests much slower than the rest, so that the others' answer does not wait for them (`provable show costs` says which they are); a target that requires `tests` requires `tests-<name>` too, or those tests gate nothing. The checks of a Cargo workspace: `fmt` (`cargo fmt --check`: from a workspace's root, every member), `clippy` (`cargo clippy --all-targets`, warnings denied), `compile` (`cargo nextest run --no-run`) and the family `tests`, run offline in `shell` (which provides cargo, rustfmt, clippy, cargo-nextest and a linker) on the crates `cargoLock` names, vendored by Nix (`outputHashes` for git dependencies). `clippy` and `compile` share the kept slot `slot`, with `CARGO_TARGET_DIR` kept; `fmt` builds nothing and keeps nothing. `compile`'s outputs hold one folder for each test binary: the binary, the binaries and build-script outputs of its package, and nextest's and Cargo's descriptions of it. `tests` has one member for each (`tests.<binary>`, where the name is nextest's id for the binary with `::` written `.` and `/` written `-`), which runs that binary alone with nextest in a copy of `data`, so it runs again only when its binary or `data` changes. `data` is what the tests read when they run, laid out as the workspace is and holding its root `Cargo.toml`; a test finds it through `CARGO_MANIFEST_DIR` read at run time, since `env!("CARGO_MANIFEST_DIR")` names the folder the binary was compiled in. `testFiles` is the family's `testFiles`: the files that hold only tests, for red. Where its tests send their results (`lib` from provable's flake), the family declares `selectTests` (`SELECT_TESTS`): a test named `<binary>$<test>`, as its event names it, is run alone by the nextest filter `test(=<test>)`, the names joined with `\|`. |
-| `lib.pytest { pkgs; python; src; testFiles ? [ ]; args ? [ ]; timeout ? null; }` | A pytest suite's check, `tests`: `python` (an interpreter with pytest, `pkgs.python3.withPackages (p: [ p.pytest ])`) runs `python -m pytest` with `args` in a copy of `src`, the check's `inputs`, with provable's plugin (`nix/provable_pytest.py`, on `PYTHONPATH`) and pytest's cache off. The plugin sends each test's start and end as an event (`test_started`, `test`), named by pytest's node id (`tests/test_calc.py::test_negative`), and runs only the node ids listed in the file `PYTEST_SELECT` names when it is set (`selectTests`), so a fix's red runs its named test alone; `testFiles` is passed on as the check's. The project writes nothing for provable in its suite, and a `conftest.py` of its own still runs. |
-| `lib.eventTools pkgs` | The event tools as a package: `bin/provable-event` and `bin/provable-nextest-events` (above). Built from provable's two event crates alone, in a workspace of their own with its own lock file (`nix/event_tools`), so it is built again only when they change. `lib.cargo` uses it for its tests: each test binary runs under `provable-nextest-events`, with cargo-nextest told to report as libtest does (`NEXTEST_EXPERIMENTAL_LIBTEST_JSON=1`, `--message-format libtest-json-plus`, a format nextest calls experimental), so every test's result is an event. A flake whose scripts send events puts the package in the shell its checks use. `lib` taken from provable's flake has it; `nix/lib.nix` imported alone, without provable's crates, has none, and its `cargo` runs tests without sending their results. |
-| `lib.pin LOCK NAME` | The public key line (`mldsa65 <base64>`) of the authority `NAME` in the lock file `LOCK` (`./authorities.lock`), for a pin (`signedBy`, `approvedBy`, `provable.root.approvedBy`): no key copied by hand. A name the lock does not have is an evaluation error. The flake declares its authorities as `provable.authorities.<name> = { holder = "<machine>"; algorithm = "mldsa65"; presence = true; }` (`holder`, the machine that holds the key, as `provable authority sync --machine` names it; `algorithm`, none for the hardware's first kind; `presence`, a key that asks for its holder at each signature), which `provable authority sync` reads. |
-| `lib.routes { authorities; machine; helper; keys; extra ? { }; }` | A machine's routes file, as an attribute set to write with `builtins.toJSON` (`provable.routes.v1`): a `hardware` route for each of the flake's declared `authorities` that `machine` holds, its handle at `<keys>/<name>.handle`, where `provable authority sync` makes it; none for a key another machine holds. `helper` is the machine's hardware key program, and `extra` its other routes (a sealed secret, one a vault keeps), which replace a generated one of the same name. |
-| `lib.cargoPin { pkgs; src; input; }` | A check that every crate `Cargo.lock` takes from the repository of the flake input `input` is at the commit `flake.lock` has for that input: a source taken both as a flake input and as a Cargo git dependency has two pins, and this fails, naming both commits, when they differ or when no such crate is locked. `src` holds both lock files. |
+| `check` | The same check, refused at evaluation when it has an attribute provable does not know, or no `command` or `inputs` |
+| `cargo` | A Cargo workspace's checks: `fmt`, `clippy`, `compile`, and `tests`, a family with a member for each test binary |
+| `cargoPin` | A check that a source taken both as a flake input and as a Cargo dependency is at one commit |
+| `eventTools` | `provable-event` and `provable-nextest-events`, as a package |
+| `pin` | An authority's public key, read from `authorities.lock` |
+| `pytest` | A pytest suite's check |
+| `routes` | A machine's routes file, from the authorities the flake declares |
 
-### `homeManagerModules.machine`
+A flake declares an authority as `provable.authorities.<name>`, with its `holder` (the
+machine), `algorithm` and `presence` (whether the key asks for its holder at each
+signature): [authorities.rs](../crates/provable_cli/src/authorities.rs).
 
-A home-manager module (`nix/home_manager.nix`) for what a machine does of provable's, as its
-user, on macOS: it deploys what channels name and what its own configuration holds
-(Deployments, below), builds what a gate elsewhere asks it for, takes the newest admitted
-commit of each input a repository here takes, and runs what is due. It moves no lock file
-of the configuration it is part of, and builds no configuration.
+### Modules
 
-| Option | Default | Meaning |
+A machine's configuration imports `homeManagerModules.machine` (macOS) or
+`nixosModules.machine` (NixOS). A NixOS machine may also import `nixosModules.root` and
+`nixosModules.collector`. Each option's meaning and default are in its description, in the
+file named, and the head of each file has an example.
+
+| Under | Options | For | Described in |
+|---|---|---|---|
+| `provable` | `package`, `flake.path`, `routes`, `capacity`, `hint.listen`, `namedAgents` | The machine, on macOS | [nix/home_manager.nix](../nix/home_manager.nix) |
+| `provable` | `package`, `user`, `flake.path`, `routes`, `capacity`, `hint.listen` | The machine, on NixOS | [nix/nixos.nix](../nix/nixos.nix) |
+| `provable.gate.<name>` | `path`, `inputs.<input>.signedBy`, `inputs.<input>.channel`, `inputs`, `target`, `branch`, `remote`, `binaryCache`, `wait`, `interval` | A repository this machine gates | [nix/gate_options.nix](../nix/gate_options.nix) |
+| `provable.prove.<name>` | `url`, `target`, `signedBy`, `binaryCache`, `interval` | A repository it proves for when a gate elsewhere asks | [nix/prove_options.nix](../nix/prove_options.nix) |
+| `provable.deploy.<name>` | `url`, `target`, `offer`, `signedBy`, `binaryCache`, `cacheAuthority`, `interval` | A deployment that asks a channel what it wants | [nix/deploy_channel_options.nix](../nix/deploy_channel_options.nix) |
+| `provable.deployments.<name>` | `path`, `commit`, `target` | A deployment of the configuration's own content | [nix/deployment_options.nix](../nix/deployment_options.nix) |
+| either kind of deployment | `command`, `timeout`, `retryInterval`, `verify`, `verifyDetached`, `verifyInterval`, `approvedBy`, `approveAuthority`, `service`, `service.label`, `service.agent`, `service.program`, `service.mayStop`, `service.running`, `service.settle`, `service.health`, `service.healthDelay`, `service.healthWithin` | What to run, how to verify it, who may approve it, and the service it replaces | [nix/deploy_options.nix](../nix/deploy_options.nix) |
+| `provable.gc` | `binaryCache`, `cacheAuthority`, `interval` | A binary cache this machine collects | [nix/gc_options.nix](../nix/gc_options.nix) |
+| `provable.root` | `enable`, `package`, `machine`, `approvedBy`, `scopes`, `grantLimit`, `users` | Root on this machine, approved by its owner | [nix/root.nix](../nix/root.nix) |
+| `provable.collector` | `enable`, `package`, `users`, `bufferBytes` | What observes a run's processes | [nix/collector.nix](../nix/collector.nix) |
+
+Each of the machine's jobs is a program and a background job of the same name, a launchd
+agent or a systemd user unit:
+
+| Program | What it does | Described in |
 |---|---|---|
-| `provable.package` | provable's flake's `provable` | The provable command the switch and the agents run. |
-| `provable.flake.path` | | The checkout of the flake holding the home configuration: the repository its own deployments (`provable.deployments`) are recorded as being of. Needed only with one. |
-| `provable.routes` | `null` | The machine's routes file (The routes file): a background service has no login shell to name it in `PROVABLE_AUTHORITIES`, so the programs the module installs are told here. |
-| `provable.capacity` | `2` | How many of the machine's jobs that run a repository's checks (a build for a gate elsewhere, a take, a run of what is due) run at a time (`provable machine turn`). A build goes before the others whatever the count. |
-| `provable.hint.listen` | `null` | Where this machine listens to be told to look (`HOST:PORT`): the machine's service manager owns the socket (launchd's `Sockets` on the looking agent itself, with `inetdCompatibility`; a systemd user socket unit `provable-look.socket`, bound with `FreeBind`, which each run of the unit starts as it ends, since systemd starts no socket while its unit runs; one whose address changed listens at the new one once it is started again, at the next login) and starts the machine's look (`provable-look`) on a connection, at once. No process of provable's waits: the program takes the hints that are waiting as it starts (`provable machine hint drain`), and one that comes while it runs starts it once more. launchd binds when the agent is loaded, so an address that is not there at login gets no hints until the agent is loaded again: give a Mac one that always is (`127.0.0.1`, with whatever the machine uses to make that port reachable). `null`: the interval alone. |
-| `provable.namedAgents` | `false` | Whether provable installs its background agents itself where this home-manager would start them through `/bin/sh`, so that macOS shows each under its own name and not as "sh" (below). With a home-manager that names agents itself it changes nothing. |
+| `provable-look` | Asks each deployment's channel, and proves what a gate elsewhere asked for | [nix/look.nix](../nix/look.nix), [nix/prove.nix](../nix/prove.nix) |
+| `provable-gate-<name>` | One turn of a repository's gate | [nix/gate.nix](../nix/gate.nix) |
+| `provable-deploy-<name>` | `provable deploy` for that deployment | [nix/deploy_program.nix](../nix/deploy_program.nix), [nix/deploy_channel.nix](../nix/deploy_channel.nix) |
+| `provable-gc` | The collection of the store and of a binary cache | [nix/gc.nix](../nix/gc.nix) |
+| `provable-taken` | `provable show taken`, over the repositories gated here (macOS) | [nix/home_manager.nix](../nix/home_manager.nix) |
+| `provable-switch` | The one command a NixOS machine's user may run as root: switch to a built system | [nix/switch.nix](../nix/switch.nix) |
 
-The machine's jobs are programs in the profile, each with a launchd agent of its name that
-runs when it loads and every `interval` seconds of its own, one run of each at a time, and
-logs to `~/Library/Logs/<its name>.log`:
-
-| Program | Each run | Interval |
-|---|---|---|
-| `provable-look` (`nix/look.nix`) | asks the channel of each deployment that has one (`provable-deploy-<name> want`), then proves what is asked of the machine (`provable-prove-<name>`); also runs at once when the machine is told to look | the smallest a deployment or a repository proved for names |
-| `provable-gate-<name>` | one turn of the repository's gate (`provable gate`): its takes, what is due, what its branch brings | `provable.gate.<name>.interval` |
-| `provable-gc` (`nix/gc.nix`) | the machine's collection (`provable machine gc --binary-cache`): its store, and the binary cache it collects | `provable.gc.interval` |
-
-Proving for a gate elsewhere and a turn of a gate here each run a repository's checks, so
-each asks for its turn before its work (`provable machine turn`, `nix/turn.nix`): at most
-`provable.capacity` of them run at a time, and what a gate on another machine waits for
-goes before the others. Proving asks once it has seen that something is asked for; a gate
-asks each time, and a turn that finds nothing new ends at once. A job whose turn it is not says
-why in its log and asks again at its next interval. A machine that declares nothing for a
-job has no program or agent for it. For a NixOS machine, see `nixosModules.machine`, below.
-
-macOS names a background item by the file its agent starts. Where home-manager has the
-agent option `waitForNixStore`, the module turns it off, so the agent starts through
-home-manager's launcher and is shown under its own name; started at login before the Nix
-store is there, that agent fails once and runs again at its next interval. With an
-older home-manager an agent starts through `/bin/sh` and is shown as "sh", which tells a
-person nothing. `provable.namedAgents = true` has provable install its agents itself there
-(`nix/named_agents.nix`): each is `provable.<name>` in `~/Library/LaunchAgents` and starts
-`~/Library/Application Support/provable/agents/<name>`, a small file named after the agent
-that waits for the Nix store and runs the agent's program, so macOS shows `provable-look`, `provable-gate-<name>`
-and `provable-deploy-<name>`. An activation step
-(`provableAgents`) unloads and removes those no longer declared, then installs the rest
-and brings to what is declared only those that changed, through `provable machine service` (`…/provable/installed` lists what it installed); no
-`launchd.agents.provable-*` is then declared.
-
-#### Deployments
-
-A deployment puts a store path into place, wherever it runs (its places: an application
-copied to its folder, an app installed on each of some phones, a machine switched to a
-system). What it wants comes from a channel or from the configuration itself.
-
-`provable.deploy.<name>`, in both modules, asks a channel what it wants, with no flake
-input that names the channel and no lock file to move. This is also how a machine deploys
-its own configuration, which cannot name the system it is built into: the configuration's
-repository has a target for it that requires its build and offers it, and each machine of
-that configuration deploys what that target's channel names.
-
-| Option | Default | Meaning |
-|---|---|---|
-| `provable.deploy.<name>.url` | | The Git repository the channel is published in, as Git reaches it from this machine: the publisher's own, or where its gate pushes the channel (`channelRemote`). |
-| `provable.deploy.<name>.target` | `"main"` | The target whose channel says what is deployed: `refs/provable/channel/<target>`. |
-| `provable.deploy.<name>.offer` | the name | The offer's name in the channel's record, for this machine's system. |
-| `provable.deploy.<name>.signedBy` | `[ ]` | The keys the channel's commit must carry the signatures of: SSH public keys, one of which must have signed it, and co-signing keys (`mldsa65 …`), one of which must have co-signed it. Empty: any commit the ref names is deployed. |
-| `provable.deploy.<name>.binaryCache` | `null` | The binary cache the offer's path is fetched from when it is not in this machine's store, as this machine reaches it. `null`: the address the channel's record gives; with none there, the path is expected to be here. |
-| `provable.deploy.<name>.cacheAuthority` | `null` | The name of the authority that binary cache is read as, as the machine's routes file (`provable.routes`) has it. `null`: the cache is asked with no credentials of provable's giving. |
-| `provable.deploy.<name>.interval` | `30` | Seconds between looks at the channel; the machine looks at the smallest interval anything it does names. |
-| `provable.deploy.<name>.command` | | The deploy command: an executable called with the path (see `provable deploy`). |
-| `provable.deploy.<name>.timeout` | `3600` | Seconds the command may run before its processes are stopped and the attempt is failed. |
-| `provable.deploy.<name>.retryInterval` | `60` | Seconds the agent leaves between attempts at the same path and command while the deploy command does not succeed. Another path or command is attempted at once. |
-| `provable.deploy.<name>.verify` | none | The verify command: an executable called with the path once it is deployed, to prove it (see `provable deploy`). |
-| `provable.deploy.<name>.verifyDetached` | `false` | `true`: the verify command is started by the machine's service manager, apart from provable's processes (`--verify-detached`), for a verify that observes the machine: on macOS a process below provable is shown less of it (`netstat` lists no other process's sockets). macOS only: the NixOS module refuses it, as the home-manager module does on another system. |
-| `provable.deploy.<name>.verifyInterval` | `3600` | Seconds between runs of the verify command once the path is deployed. |
-| `provable.deploy.<name>.approvedBy` | `[ ]` | The public keys that may approve what the deploy command holds, each `mldsa65 <base64>` (see `provable deploy`). With none, nothing can authorize a hold. provable checks an approval's signature itself. |
-| `provable.deploy.<name>.approveAuthority` | `null` | The name of the authority whose key signs an approval or a blessing made on this machine, as the machine's routes file (`provable.routes`) has it: an `mldsa65` key the hardware holds, one of `approvedBy`. |
-| `provable.deploy.<name>.service` | `null` | The long-lived program the deployment replaces, when it is one (home-manager on macOS; the NixOS module refuses it). provable then does the replacing: before `command` it stops the program through its launch agent, after it starts it and asks its health, and it puts back the path deployed before when the program does not come back healthy. The module declares the service to the machine under the deployment's name (`<state>/provable-service/<name>.json`), which is what a check borrows (`borrows`), and loads its property list again when that changed and the service was deployed before. |
-| `provable.deploy.<name>.service.label` | | The launch agent's label, which is also what the service's turn is named for. |
-| `provable.deploy.<name>.service.agent` | | The launch agent's configuration, as launchd reads it (`ProgramArguments`, `KeepAlive`, `AssociatedBundleIdentifiers` and the rest); `Label` is `label`. The agent is the only thing that starts the program. |
-| `provable.deploy.<name>.service.program` | `null` | The program the agent runs, by its place. With it, a stop also ends a copy of it that something else opened, and a start is not confirmed while one runs beside the agent's. A copy is a process of that program started with no arguments, as opening the application starts it: the same program run with arguments (a command of its own, from a terminal) is left alone. |
-| `provable.deploy.<name>.service.mayStop` | `[ ]` | A command that says whether the service may be stopped now: status 0 when it may, 75 when not now (it is doing something a stop would cut short), anything else when that could not be told. Asked while the service still runs, before every stop for a deployment or for a check that borrows it stopped. Not now leaves the service untouched: the deployment is not yet, and is tried again after `retryInterval`; the check does not start (`service_not_ready`). Empty: it may always be stopped. |
-| `provable.deploy.<name>.service.running` | `true` | Whether the program stays running once started; `false` for one started when something asks. |
-| `provable.deploy.<name>.service.settle` | `2` | Seconds after it starts that the program must still be running as the process it started as. |
-| `provable.deploy.<name>.service.health` | `[ ]` | A command that says whether the service is healthy: status 0 when it is. Asked after every deployment, and before and after every check that borrows the service. Empty: not asked. |
-| `provable.deploy.<name>.service.healthDelay` | `0` | Seconds after a start before health is first asked. |
-| `provable.deploy.<name>.service.healthWithin` | `0` | For how many seconds health is asked again, once a second, before the service is not healthy. |
-
-Each time the machine looks it runs `provable-deploy-<name> want`: `provable deploy want
-<name> --channel …`, which asks the channel and records what it offers.
-`provable-deploy-<name> undo` is refused: going back to an earlier commit of the channel is
-not built.
-
-`provable.deployments.<name>`, in both modules, is a deployment of the configuration's own
-content: something its flake holds or builds, wanted by the configuration's own commit,
-with no channel underneath and no gate's judgement of it. What decides whether it acts is
-its command, which may hold until what it would do is approved.
-
-| Option | Default | Meaning |
-|---|---|---|
-| `provable.deployments.<name>.path` | | The store path to deploy: a folder of the flake (`"${./stacks/dns}"`) or a package it builds. |
-| `provable.deployments.<name>.commit` | `null` | The configuration's own commit, which wants the path. `null`: the commit the switch was told it switches to (`PROVABLE_DEPLOY_COMMIT`, which a deployment's command is given), and `unknown` for a switch made by hand. A configuration that names its own commit here (`self.rev`) is a different build at every commit, which a target that requires its build refuses. |
-| `provable.deployments.<name>.target` | `"main"` | What the deployment's records and approvals name as its target. |
-| `provable.deployments.<name>.command`, `timeout`, `retryInterval`, `verify`, `verifyDetached`, `verifyInterval`, `approvedBy`, `approveAuthority`, `service` | as above | As for `provable.deploy.<name>`. |
-
-Each switch runs `provable deploy want <name>` for each of these (activation entry
-`provableDeploy`, before `setupLaunchAgents`), with the path, the commit, the target, the
-command and the log. Its repository is the configuration's checkout (`provable.flake.path`),
-so `provable deploy wait --commit` asks there which commit came first.
-`provable-deploy-<name> undo` is refused: there is no channel to go back on, and going back
-is reverting the configuration's commit. A name is declared one way or the other, not both.
-
-For each deployment of either kind the module adds the program `provable-deploy-<name>` to
-the profile, which runs `provable.package` as
-`provable deploy <run|verify|status|wait|approve|bless|confirm|revoke> <name> …` (`run` when
-no word is given), with `/nix/var/nix/profiles/default/bin` after the `PATH` it is given
-(launchd's has no Nix, which a deployment that fetches its path calls), and a launchd agent
-of the same name, named as above, which runs `provable-deploy-<name> run --agent` at login
-and, while the deployment is pending (`pending` exists), again every `retryInterval`
-seconds. launchd starts the agent whenever `pending` exists (`KeepAlive.PathState`), and the
-pause is `run --agent`'s own, so that a new want and each verify start without it. With a
-verify command it also runs every `verifyInterval` seconds (`StartInterval`), when it finds
-the path deployed and only verifies it. provable itself is not added to the profile, so a
-`provable` the configuration installs does not collide with it. It logs to
-`~/Library/Logs/provable-deploy-<name>.log`, which `run` keeps under 1 MiB.
-
-There is no public binary cache for provable yet: a consumer builds `provable.package` with
-provable's toolchain on first use and on each update of its provable input.
-
-| File (under `~/.local/state/provable-deploy/<name>/`) | Written by | Meaning |
-|---|---|---|
-| `deployment.json` | `want` | What is wanted: `name`, `repository`, `target`, `commit`, `path`, `command`, `log`, `timeout`, `retry_interval`, `verify`, `qualified_authority`, `routes`, `qualified_remote`, `approved_by`, `approve_authority`, `from`, `from_authority`, and `state`, the version of this folder's files (1): every command refuses a folder with a later one, which a newer provable wrote. Replaced whole. |
-| `fetched` | `run` | For a deployment told where its path is fetched from (`--from`): a link to the wanted path's place in the Nix store, registered as a root of the garbage collector's, so the path stays while it is wanted. One for the deployment: it moves to each path that is fetched, and what it named before is let go. |
-| `pending` | `want`, `run`, `approve`, `bless`, `confirm` | Present while the wanted path is not known to be deployed and there is something to try: absent while the command holds and nothing new authorizes it. |
-| `held.json` | `run` | What the command holds for the wanted path and command: `id`, `summary`, `scope`, `within_scope`, `path`, `command`, `commit`, `since` (when it first named this id) and `record`. Replaced whole; removed when the path is deployed or another path or command is wanted. |
-| `approvals/<run id>.json` | `approve`, `bless` | One `provable.deploy_approval.v1` record: `kind` (`approval` or `blessing`), `deployment`, `target`, `path` (an approval's wanted store path; none for a blessing), `covers` (the held id, or the scope), `issued` and `expires` (seconds since 1970), `algorithm` (`mldsa65`), `public`, and `signature`: the ML-DSA-65 signature over the line `provable-deploy-approval-v1` and then the kind, deployment, target, path (`-` for none), what it covers, and the two times, each on a line. Create-only. |
-| `confirmations/<run id>.json` | `confirm` | One `provable.deploy_confirmation.v1` record: `deployment`, `id`, `by`, `at`. Create-only. |
-| `revocations/<run id>.json` | `revoke` | One `provable.deploy_revocation.v1` record: `deployment`, `at` (seconds since 1970: every approval and blessing issued up to then is void), `by`. Create-only. |
-| `attempts.json` | `run` | The current run of identical outcomes for the wanted path (as in `status`). Replaced on each attempt. `reason`, when the latest attempt said one as such: the string its command reported under `reason` in `PROVABLE_DEPLOY_REPORT`, else the last line provable itself said in the output (`provable: …`); its first line, at most 200 bytes. What the command printed otherwise is its own, and no reason. |
-| `channel.git/` | `want --channel` | For a deployment that asks a channel what it wants: a bare Git repository holding the channel's commits (each a record and its small flake, never what they name), with `refs/provable/accepted` at the commit last accepted. A move of the channel is accepted only when it comes after that one. Removing the folder starts the deployment from whatever the channel names next. |
-| `refused` | `want --channel` | Why what the channel names now was not accepted, or could not be read, in one line; removed when a `want` accepts. `status` gives it as `refused`, and `wait` ends with it when the commit it waits for is not wanted. |
-| `deployed.json` | `run` | The path and commit the command last succeeded with, and the record that says so. |
-| `records/<run id>.json` | `run` | One `provable.deploy.v2` record each time the outcome for the wanted path changes, a hold names another id (and for each `--force`): `deployment`, `commit`, `path`, `command`, `outcome` (`deployed`, `not_yet`, `held`, `failed`), `held` (what the command said it holds: `id`, `summary`, `scope`, `within_scope`), `authorized` (what authorized the id the command was given to act on, as `by` in `status`; none when it was given none), `exit` (none for a signal or a command that could not start), `stopped` (`timed_out` when its processes were stopped), `attempts` for this path so far and `first_attempt`, `started`, `finished`, `by` (`agent` or `hand`), `forced`, `places` (what the command reported, up to 16 KiB of JSON) and `places_cut` (a report over that, or not JSON, left out), `output_tail` (its last 40 lines, split at newlines and carriage returns, each cut to 400 bytes and all to 8 KiB) and `output_cut` (something was left out). Create-only. |
-| `qualification.json` | `qualify` | What the verify command last said (as in `status`). Replaced each time it runs. |
-| `qualifications/<run id>.json` | `qualify` | One `provable.qualify.v1` record each time the verify command's answer for the wanted path changes: `deployment`, `commit` (the one that wanted the path then), `path`, `command` (the verify command), `deployed_by` (the deploy record, under `records/`, that put the path into place), `outcome` (`qualified`, `not_yet`, `failed`), `exit`, `stopped`, `attempts` and `first_attempt`, `started`, `finished`, `by`, `places` and `places_cut`, `output_tail` and `output_cut`, as in a deploy record. Create-only. |
-| `runs/<run>/` | `run`, `qualify` | One attempt, as a run of one step (`deploy` for `run`, `verify` for `qualify`), laid out as a check's run: `run.json` (`provable.run.v2`, its `command` `deploy`), `logs/<step>.log` (the standard output and error of the commands called, and nothing else), `events/<step>.jsonl` (what provable did and what the commands sent on `PROVABLE_EVENTS`, as for a check), and, when it ends, `steps/01_<step>.json` (`provable.deploy_step.v1`: `name`, `deployment`, `state`, `outcome`, `exit`, `started`, `ended`, `processes` (each command called: `command`, `path`, `started`, `ended`, `exit_code`), and `output.quiet_seconds`, the longest the first command went without output, `output.usage`, what it used of the machine (as for a check, with its history in `usage/<step>.jsonl`), `output.log_cut` when the log was over 1 MiB and keeps its newest half, and, for `verify`, `output.stderr` when the first command wrote to its standard error: `lines`, `bytes`, the `first` five lines and the SHA-256 `digest` of all of it, which `provable status` says as a notice when the path qualified. A verify command is predicted to write nothing there, with nothing to declare: one that has something to say on a pass says it on its standard output). No attempt is made, and no run, when nothing is wanted, the wanted path is deployed, or the agent leaves a hold be. Of each step the newest 20 runs that succeeded and the newest 10 that did not are kept; an older one is removed when an attempt ends, with its samples. `.provable/events.jsonl` in it is the commands' channel while they run. |
-| `samples/<run>/<step>/…` | `provable sample --deployment` | The samples taken of an attempt, as of a check's step; removed with the run. |
-| `report.json` | either command | `PROVABLE_DEPLOY_REPORT` or `PROVABLE_QUALIFY_REPORT` while the command runs; removed after. |
-| `lock` | `run`, `qualify` | Held while either command runs. |
-
-#### Proving for a gate elsewhere
-
-`provable.prove.<name>` (both modules) makes the machine prove for a repository whose gate
-asks (`provable admit --only-judge --wait`): the builds for this machine's system that another machine's
-gate requires and cannot make.
-
-| Option | Default | Meaning |
-|---|---|---|
-| `provable.prove.<name>.url` | | The Git repository the requests are published in, as Git reaches it from this machine: where the target's channel is pushed. |
-| `provable.prove.<name>.target` | `main` | The target whose requests are built: `refs/provable/wanted/<target>`. |
-| `provable.prove.<name>.signedBy` | | The keys a request must be signed by: the target's channel keys. A request no named SSH key signed is refused, and, when a co-signing key (`mldsa65 …`) is named, one it did not co-sign; a list with no SSH key is an evaluation error. |
-| `provable.prove.<name>.binaryCache` | `null` | This machine's binary cache for these builds (`PROVABLE_BINARY_CACHE`), over the one the repository's flake declares. |
-| `provable.prove.<name>.interval` | `30` | Seconds between looks; the machine looks at the smallest interval anything it does names. |
-
-It adds the program `provable-prove-<name>` (`nix/prove.nix`), which is run each time
-the machine looks. The program asks the repository
-what `refs/provable/wanted/<target>` names and stops when that is a request it has
-answered. Otherwise it fetches the request into `~/.local/state/provable-prove/<name>.git`,
-refuses one `provable machine request` does not accept (not signed by a named key, not co-signed by a named co-signing key, or whose record does not name its parent), checks
-that parent out into `~/.local/state/provable-prove/<name>.checkout` (made for the build
-and removed after it), says that it took the request (`provable admit --only-judge --rev <commit> --taking
-<target>`, which the gate that asked reads while it waits), and runs `provable.package` there as `provable prove --builds --flake
-<checkout> --state ~/.local/state/provable-prove/<name>.records`, with `provable.routes`
-as `PROVABLE_AUTHORITIES`. When that succeeds it runs `provable prove --target <target>` in the same checkout and state (with the provable the commit builds, where the repository's flake says so: `provable.checkedBy`), for the checks the target requires of this machine's system, and then `provable admit --only-judge --rev <commit> --no-channel <target>`, which shares the passes it read, signed by the target's `passAuthority` as this machine has it, and moves no channel; what that gate said is in `<name>.judged`, and that it did not admit the commit is no failure. The gate runs whether or not the build and the checks succeeded, since it also answers the gate that asked. One build of a repository runs at a time (`<name>.lock`): a run that finds another building leaves it to that one. It records the request in `<name>.built`, or, when the build
-or a check failed or the request was refused, in `<name>.failed` with the reason in `<name>.refused`:
-a failed request is not tried again until another is made. Only the newest request is
-ever built.
-
-#### Gating a repository
-
-`provable.gate.<name>` (both modules) says that this machine gates a repository: its
-checkout is here, and everything the repository starts of itself is done here, by one job.
-One machine gates a repository.
-
-| Option | Default | Meaning |
-|---|---|---|
-| `provable.gate.<name>.path` | | The repository's checkout on this machine: asked for its remote and its objects, never written to. Its state folder holds the records. |
-| `provable.gate.<name>.inputs.<input>.signedBy` | `[ ]` | SSH public keys, one of which must have signed the channel commit of this flake input for it to be taken. The repository cannot say this of itself. `[ ]`: any commit the ref names is. |
-| `provable.gate.<name>.inputs.<input>.channel` | `main` | The input's target, whose channel says what its gate admitted. |
-| `provable.gate.<name>.target` | `main` | The repository's own target, which a commit that moves the lock is admitted to. |
-| `provable.gate.<name>.branch` | `main` | The branch the gate is of: a take moves the lock on it, and each target of the repository that judges it (`provable.targets.<name>.on.branch`) is admitted at each commit that lands on it. |
-| `provable.gate.<name>.remote` | `origin` | The Git remote of the checkout that has the branch. |
-| `provable.gate.<name>.binaryCache` | `null` | This machine's binary cache for the repository's gate (`PROVABLE_BINARY_CACHE`). `null`: the flake's. |
-| `provable.gate.<name>.wait` | `900` | Seconds the gate waits for what a machine of another system must make. An admission that waited in vain is asked again at a later turn. |
-| `provable.gate.<name>.interval` | `60` | Seconds between turns: how soon a channel that moved, a branch that moved or a check whose time has come is seen. A check runs no sooner than its `every`, and up to this much later. |
-
-It adds the program `provable-gate-<name>` (`nix/gate.nix`) and a job of that name. Each
-run asks for its turn among the machine's jobs, holding the checkout
-(`provable machine turn gate-<name> --holds <path>`), and then runs `provable.package` as
-`provable gate --flake <path> --remote <remote> --branch <branch> --target <target> --wait
-<wait>` with `--input`, `--channel` and `--signed-by` for each input, and `provable.routes`
-as `PROVABLE_AUTHORITIES`. What it says goes to the job's log; what became of each take,
-check and admission is in the repository's records.
-
-With any input it also adds `provable-taken [INPUT]`: `provable show taken INPUT` over the
-checkouts of the repositories gated here that take that input. `INPUT` may be left out
-when they all take one input.
-
-#### Collecting a binary cache
-
-| Option | Default | Meaning |
-|---|---|---|
-| `provable.gc.binaryCache` | `null` | A binary cache this machine collects (`provable machine gc --binary-cache`): what no gate's holds file holds and has been there for 7 days is deleted, once holds files have been seen there for 30 days. One machine collects a cache. `null`: none. |
-| `provable.gc.cacheAuthority` | `null` | The authority the cache is collected as, by its name in `provable.routes`: one the cache lets delete. `null`: no credentials. |
-| `provable.gc.interval` | `3600` | Seconds between runs of the collection's job; the cache's part is due once a day. |
-
-It adds the program `provable-gc` (`nix/gc.nix`) and a job of that name. Each run asks for
-its turn among the machine's jobs (`provable machine turn gc`), and then runs
-`provable.package` as `provable machine gc --binary-cache <binaryCache>
-[--cache-authority <cacheAuthority>] [--routes <provable.routes>]`, which collects the
-machine's store too. What it says goes to the job's log; each collection's record is in
-the cache folder (Files).
-
-### `nixosModules.root`
-
-A NixOS module (`nix/root.nix`): root on the machine through provable's root service
-(`provable root`, above), approved by its owner's presence. It writes what is declared to
-`/etc/provable/root.json`, runs the service as root (`provable-root`, a systemd service, its
-records in `/var/lib/provable-root`, mode 0700), and gives its socket,
-`/run/provable/root.sock`, to the group `provable-root`, of which `users` are members.
-
-| Option | Default | Meaning |
-|---|---|---|
-| `provable.root.enable` | `false` | Serve root here. |
-| `provable.root.package` | the flake's `provable` | The provable that serves. |
-| `provable.root.machine` | `networking.hostName` | This machine's name, as a request for it names it. |
-| `provable.root.approvedBy` | | The public keys (`mldsa65 <base64>`, from `provable authority make-key --algorithm mldsa65 --presence`) whose signatures authorize root here; any other kind is refused. |
-| `provable.root.scopes` | `{ }` | What a grant may cover, by name: command patterns, word by word (`*` any one word, a last `**` any number). Name no shell and no tool that runs what it is given. |
-| `provable.root.grantLimit` | `86400` | The longest a grant lasts here, in seconds: 1 to a day. |
-| `provable.root.users` | `[ ]` | Who may ask: members of the group that may reach the socket. Asking authorizes nothing. |
-
-### `nixosModules.collector`
-
-A NixOS module (`nix/collector.nix`): the machine's collector, which `prove --observe` asks
-to watch a run. It is a systemd service, `provable-collector`, that runs as a user of its
-own with `CAP_BPF` and `CAP_PERFMON` and no other privilege, and listens on
-`/run/provable-collector/collector.sock`, which the group `provable-collector` may reach.
-A member may have a process of their own watched, and root any. The kernel runs none of its
-programs while no run is watched. It needs a kernel that describes its own types
-(`/sys/kernel/btf/vmlinux`), as NixOS's do; on one that refuses its programs it runs, and
-tells each run why it cannot watch.
-
-| Option | Default | Meaning |
-|---|---|---|
-| `provable.collector.enable` | `false` | Run the collector here. |
-| `provable.collector.package` | the flake's `collector` | The collector that runs. |
-| `provable.collector.users` | `[ ]` | Who may ask: members of the group that may reach the socket. |
-| `provable.collector.bufferBytes` | `67108864` | The size of the buffer the kernel's records wait in, a power of two, held while the collector runs. Records that find it full are dropped, and the step they were of says so (`lost`). |
-
-The program is `provable-collector [--socket PATH] [--buffer BYTES]`, with those as its
-defaults. It holds a lock beside its socket, so a second one on the same socket does not start.
-
-### `nixosModules.machine`
-
-A NixOS module (`nix/nixos.nix`): what the home-manager module does, for a NixOS machine
-and its own configuration. It takes `provable.deploy.<name>`, `provable.deployments.<name>`,
-`provable.prove.<name>`, `provable.gate.<name>`, `provable.capacity`, `provable.routes`
-and `provable.hint.listen` as that module does (above), and these:
-
-| Option | Default | Meaning |
-|---|---|---|
-| `provable.user` | | The machine's user for all of this: runs each look and the deployments, and may run `provable-switch` as root. |
-| `provable.flake.path` | | The checkout of the flake holding this machine's configuration: the repository its own deployments (`provable.deployments`) are recorded as being of. Needed only with one. |
-
-Everything runs as `provable.user`, in systemd user units that only that user's manager
-starts (`ConditionUser`), each starting its program through `/run/current-system/sw/bin` so
-that a switch does not change the unit it runs under:
-
-| Unit | Starts | When |
-|---|---|---|
-| `provable-look.service` | `provable-look`, the machine's look (as above) | a few seconds after the user's manager starts and every `interval` seconds (`.timer`); on a hint (`.socket`) |
-| `provable-gate-<name>.service` | `provable-gate-<name>`, a turn of the repository's gate (as above) | a few seconds after the user's manager starts and every `interval` seconds of its own (`.timer`) |
-| `provable-deploy-<name>.service` | `provable-deploy-<name> run --agent` | a few seconds after the user's manager starts (`.timer`); while `~/.local/state/provable-deploy/<name>/pending` exists (`.path`); every `verifyInterval` seconds with a `verify` command (the timer) |
-| `provable-deploy-want.service` | `provable-deploy-want`: `provable deploy want` for each of `provable.deployments` | at login; a deployment's command that switches the machine runs it after the switch |
-
-A machine deploys its own system with a deployment that asks its configuration's channel
-(`provable.deploy.<name>`), whose command hands the path it is given to `provable-switch`.
-The output of each is in the user's journal (`journalctl --user --unit provable-look`, or
-the unit of a gate).
-
-`provable-switch SYSTEM` (`nix/switch.nix`) is the one command the module lets the user run
-as root, without a password (a `sudo` rule naming that program alone). It takes the store
-path of a built NixOS system, exactly as Nix names it (no link, nothing after it), with a
-`bin/switch-to-configuration`; makes it the system profile's generation; and switches to
-it in a unit of the system's own (`systemd-run`, as `nixos-rebuild` does), since a switch
-restarts and waits on the managers of the users logged in and must not be a child of one.
-A system that is already the running one is not switched to again. For the same reason no
-look or deployment is part of the user's `default.target`, which a switch waits for:
-they are started by their timers, path units and socket only. It reads no checkout and
-evaluates nothing. Whoever may run it can make the machine any system they can build: that
-is what deploying a system unattended means, and no narrower rule does it. Exit status: 2
-when it refuses its argument, else the switch's.
+On macOS a job logs to `~/Library/Logs/<its name>.log`, and on NixOS to the user's journal.

@@ -221,7 +221,7 @@ in
       type = lib.types.nullOr lib.types.str;
       default = null;
       example = "100.64.0.7:7411";
-      description = "Where this machine listens to be told to look (`HOST:PORT`, an address of its own that only machines it trusts to make it look can reach, such as a private network's): a gate elsewhere that asks for a build or moves a channel says so (`provable admit --hint`), and the machine looks at once and not at its next interval. A hint carries nothing and decides nothing. `null`: the interval alone.";
+      description = "Where this machine listens to be told to look (`HOST:PORT`, an address of its own that only machines it trusts to make it look can reach, such as a private network's): a gate elsewhere that asks for a build or moves a channel says so (`provable admit --hint`), and the machine looks at once and not at its next interval. A hint carries nothing and decides nothing. launchd binds the address when the agent is loaded, so one that is not there at login gets no hints until the agent is loaded again: give a Mac one that always is (`127.0.0.1`, with whatever the machine uses to make that port reachable). `null`: the interval alone.";
     };
     gate = import ./gate_options.nix { inherit lib; };
     prove = import ./prove_options.nix { inherit lib; };

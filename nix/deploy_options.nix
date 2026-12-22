@@ -14,7 +14,7 @@
   retryInterval = lib.mkOption {
     type = lib.types.ints.positive;
     default = 60;
-    description = "Seconds between runs while the deployment is pending.";
+    description = "Seconds between runs at the same path and command while the deployment is pending. Another path or command is tried at once.";
   };
   verify = lib.mkOption {
     type = lib.types.nullOr lib.types.str;

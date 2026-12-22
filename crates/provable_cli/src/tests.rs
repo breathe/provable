@@ -2590,6 +2590,78 @@ fn words(text: &str, prefix: &str, allowed: fn(char) -> bool) -> std::collection
     found
 }
 
+/// The names of the options a Nix file declares, those meant for no one but the module
+/// itself aside: each is described there.
+fn module_options(file: &str, nix: &str) -> std::collections::BTreeSet<String> {
+    let mut found = std::collections::BTreeSet::new();
+    let declared: Vec<(usize, &str)> = nix
+        .match_indices(" = lib.mk")
+        .filter(|(at, _)| {
+            ["Option {", "EnableOption "]
+                .iter()
+                .any(|kind| nix[at + 9..].starts_with(kind))
+        })
+        .collect();
+    for (nth, (at, _)) in declared.iter().enumerate() {
+        let name = nix[..*at].rsplit(char::is_whitespace).next().unwrap();
+        let end = declared.get(nth + 1).map_or(nix.len(), |(next, _)| *next);
+        let body = &nix[*at..end];
+        // The deployments themselves, which the modules name.
+        if name == "option" || body.contains("internal = true;") {
+            continue;
+        }
+        assert!(
+            body.contains("description = \"") || body.contains("mkEnableOption \""),
+            "{file}: {name} has no description"
+        );
+        found.insert(name.rsplit('.').next().unwrap().to_owned());
+    }
+    found
+}
+
+/// Under Modules, docs/reference.md names the options each Nix file declares, and no others.
+#[test]
+fn the_reference_names_every_option_of_the_modules() {
+    let reference = include_str!("../../../docs/reference.md");
+    let modules = &reference[reference.find("### Modules").unwrap()..];
+    for (file, nix) in [
+        ("nix/home_manager.nix", include_str!("../../../nix/home_manager.nix")),
+        ("nix/nixos.nix", include_str!("../../../nix/nixos.nix")),
+        ("nix/gate_options.nix", include_str!("../../../nix/gate_options.nix")),
+        ("nix/prove_options.nix", include_str!("../../../nix/prove_options.nix")),
+        (
+            "nix/deploy_channel_options.nix",
+            include_str!("../../../nix/deploy_channel_options.nix"),
+        ),
+        (
+            "nix/deployment_options.nix",
+            include_str!("../../../nix/deployment_options.nix"),
+        ),
+        (
+            "nix/deploy_options.nix",
+            include_str!("../../../nix/deploy_options.nix"),
+        ),
+        ("nix/gc_options.nix", include_str!("../../../nix/gc_options.nix")),
+        ("nix/root.nix", include_str!("../../../nix/root.nix")),
+        ("nix/collector.nix", include_str!("../../../nix/collector.nix")),
+    ] {
+        let row = modules
+            .lines()
+            .find(|line| line.contains(&format!("| [{file}]")))
+            .unwrap_or_else(|| panic!("no row for {file}"));
+        let named: std::collections::BTreeSet<String> = row
+            .split(" | ")
+            .nth(1)
+            .unwrap()
+            .split('`')
+            .skip(1)
+            .step_by(2)
+            .map(|name| name.rsplit('.').next().unwrap().to_owned())
+            .collect();
+        assert_eq!(module_options(file, nix), named, "{file} against docs/reference.md");
+    }
+}
+
 /// docs/reference.md lists exactly the options, `PROVABLE_` variables and check attributes
 /// the code has: one missing from either side fails.
 #[test]

@@ -12,7 +12,9 @@
 # program that loads tracing programs and reads the machine's counters (CAP_BPF and
 # CAP_PERFMON), and no other. Those two let it read anything the kernel holds; they do not
 # let it write. It listens on a socket in its own folder under /run, which `users` may reach:
-# each may have a process of their own followed, and root any.
+# each may have a process of their own followed, and root any. It needs a kernel that describes
+# its own types (`/sys/kernel/btf/vmlinux`), as NixOS's do: on one that refuses its programs
+# it runs, and tells each run why it cannot watch.
 {
   config,
   lib,

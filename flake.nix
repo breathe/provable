@@ -45,6 +45,17 @@
           # The tests hold this catalogue and the Nix helpers to the code, when they compile.
           ./docs/reference.md
           ./nix/lib.nix
+          # The options of the modules, which the catalogue names.
+          ./nix/collector.nix
+          ./nix/deploy_channel_options.nix
+          ./nix/deploy_options.nix
+          ./nix/deployment_options.nix
+          ./nix/gate_options.nix
+          ./nix/gc_options.nix
+          ./nix/home_manager.nix
+          ./nix/nixos.nix
+          ./nix/prove_options.nix
+          ./nix/root.nix
           # And the event tools' and the collector's own workspaces to this one.
           ./nix/event_tools/Cargo.toml
           ./nix/collector/Cargo.toml
