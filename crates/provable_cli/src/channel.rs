@@ -1264,8 +1264,9 @@ pub fn requested(repository: &Path, project: &str, target: &str, at: &str, keys:
     }
     let (record, wanted) = request_at(repository, at)?;
     if keys.iter().any(|key| cosigns(key)) {
-        let held = git(repository, &["show", &format!("{at}:wanted.sig")], None)
-            .ok()
+        let held = ["request.sig", "wanted.sig"]
+            .iter()
+            .find_map(|file| git(repository, &["show", &format!("{at}:{file}")], None).ok())
             .and_then(|json| provable_records::decode::<Cosignature>(json.as_bytes()).ok());
         let cosigned = held.is_some_and(|held| {
             keys.iter()
@@ -1292,11 +1293,11 @@ pub fn requested(repository: &Path, project: &str, target: &str, at: &str, keys:
 
 /// The request at `at`: its record's bytes, and what it asks for.
 fn request_at(repository: &Path, at: &str) -> Result<(Vec<u8>, Request), String> {
-    let of_checks = git(repository, &["cat-file", "-e", &format!("{at}:request.json")], None).is_ok();
-    let file = if of_checks { "request.json" } else { "wanted.json" };
+    let named = git(repository, &["cat-file", "-e", &format!("{at}:request.json")], None).is_ok();
+    let file = if named { "request.json" } else { "wanted.json" };
     let record = bytes_at(repository, at, file)?;
     let wrong = |e: provable_records::Error| format!("{at}: its record: {e}");
-    let request = match of_checks {
+    let request = match named {
         true => provable_records::decode(&record).map_err(wrong)?,
         false => provable_records::decode::<Wanted>(&record).map_err(wrong)?.into(),
     };
@@ -1469,8 +1470,7 @@ fn drop_requests(flake: &Path, over: &[&str], remote: &str) -> Result<usize, Str
     Ok(over.len())
 }
 
-/// What a machine is asked to prove of a commit: `request.json` on a request's ref. One for
-/// all a target requires is still written as [`Wanted`], which every machine reads.
+/// What a machine is asked to prove of a commit: `request.json` on a request's ref.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Request {
     /// The project that asks.
@@ -1504,27 +1504,18 @@ fn in_order(checks: &[String]) -> Vec<String> {
     checks.iter().cloned().collect::<BTreeSet<_>>().into_iter().collect()
 }
 
-/// What a gate wants built: `wanted.json` on a request's ref.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Wanted {
-    /// The project that asks, when its flake declares a name.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub project: Option<String>,
-    pub target: String,
-    /// The commit whose builds are wanted.
-    pub commit: String,
+/// A request for all a target requires, as a gate before 2026-12-23 writes it: `wanted.json`.
+/// It is read and no longer written.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+struct Wanted {
+    #[serde(default)]
+    project: Option<String>,
+    target: String,
+    commit: String,
 }
 
 impl Schema for Wanted {
     const SCHEMA: &'static str = "provable.wanted.v2";
-    const BEFORE: &'static [&'static str] = &[Self::UNNAMED];
-}
-
-impl OfProject for Wanted {
-    const UNNAMED: &'static str = "provable.wanted.v1";
-    fn project(&self) -> Option<&str> {
-        self.project.as_deref()
-    }
 }
 
 /// Say, where the channel of `target` is published, that `commit`'s builds are wanted: a
@@ -1571,11 +1562,6 @@ pub fn ask(
     // Co-signed as the channel is, where the target names a co-signing key: a request is a
     // decision too, of what a machine builds.
     let cosigner = cosigner_for(to, &reference)?;
-    let wanted = Wanted {
-        project: Some(project.to_owned()),
-        target: target.to_owned(),
-        commit: commit.to_owned(),
-    };
     let what = match checks.as_slice() {
         [] => "builds".to_owned(),
         checks => checks.join(", "),
@@ -1596,19 +1582,15 @@ pub fn ask(
     {
         return Ok(at);
     }
-    let (file, record) = match checks.is_empty() {
-        true => ("wanted.json", project::encode(&wanted)?),
-        false => {
-            let request = Request {
-                checks,
-                ..wanted.into()
-            };
-            let record = provable_records::encode(&request).map_err(|e| e.to_string())?;
-            ("request.json", record)
-        }
-    };
+    let record = provable_records::encode(&Request {
+        project: Some(project.to_owned()),
+        target: target.to_owned(),
+        commit: commit.to_owned(),
+        checks,
+    })
+    .map_err(|e| e.to_string())?;
     let blob = |bytes: &[u8]| git(flake, &["hash-object", "-w", "--stdin"], Some(bytes));
-    let mut listed = format!("100644 blob {}\t{file}\n", blob(&record)?);
+    let mut listed = format!("100644 blob {}\trequest.json\n", blob(&record)?);
     if let Some((helper, handle, public)) = &cosigner {
         let signature = helper.sign_bytes(handle, &request_cosigned(target, &record))?;
         let (algorithm, key) = public.split_once(' ').unwrap_or((public.as_str(), ""));

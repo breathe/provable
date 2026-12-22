@@ -515,7 +515,7 @@ mod tests {
             position,
             step: name.to_owned(),
             attempt: 1,
-            kind: Kind::Test,
+            kind: Kind::Computation,
             acts_as: ActsAs::Nobody,
             state: state_of,
             cause: None,
@@ -528,7 +528,7 @@ mod tests {
             ended: ended.map(str::to_owned),
         };
         let mut value = serde_json::to_value(record).expect("a record");
-        value["schema"] = json!("provable.step.v1");
+        value["schema"] = json!("provable.step.v2");
         write(
             state
                 .join("runs")

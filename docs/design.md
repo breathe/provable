@@ -31,8 +31,10 @@ outside what they declare:
 What a person declares is a **check** or a **build**, not a kind. A check is a step a
 target can require: something that can fail a change. A build is a step whose outputs
 others use. The kind follows from what each declares: a check that declares nothing of the
-world is a computation; one that declares a network, or runs on a schedule, is an
-observation; one on a device is a transaction (below).
+world is a computation; one that runs on the machine itself, declares a network, or runs on
+a schedule is an observation; one on a device is a transaction (below). What an
+observation read of the world is in no key, so its pass stands in for running it again only
+as far as the check declares.
 
 A **resource** is a named thing in the world that has state: a machine, a service, a
 channel, a repository's branch, a cache. An effect is one action on one resource:

@@ -1523,7 +1523,12 @@ fn one(
         position,
         step: spec.name.clone(),
         attempt: 1,
-        kind: Kind::Test,
+        // What it declares of the world: the machine itself, a network, or a time after which
+        // its answer is due again.
+        kind: match spec.host || spec.network || spec.on.every.is_some() {
+            true => Kind::Observation,
+            false => Kind::Computation,
+        },
         acts_as: ActsAs::Nobody,
         state: State::Failed,
         cause: None,

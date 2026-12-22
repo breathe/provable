@@ -43,9 +43,6 @@ use std::time::{Duration, Instant, SystemTime};
 pub const NOT_YET: i32 = 75;
 /// The variable naming the file a deploy or verify command may write its per-place report to.
 pub const REPORT_VARIABLE: &str = "PROVABLE_DEPLOY_REPORT";
-/// What a verify command was given it as before 2026-12-22, and is given still, until no
-/// deployment's command reads it.
-const VERIFY_REPORT_BEFORE: &str = "PROVABLE_QUALIFY_REPORT";
 /// The variable holding the commit that wants the path a deploy or verify command is given.
 pub const COMMIT_VARIABLE: &str = "PROVABLE_DEPLOY_COMMIT";
 /// A log over this size is cut to its newest half when the agent next runs.
@@ -1172,7 +1169,6 @@ fn call(
             program
                 .arg(&wanted.path)
                 .env(REPORT_VARIABLE, &report)
-                .envs((attempt.step == "verify").then_some((VERIFY_REPORT_BEFORE, &report)))
                 // The commit whose path it is called with: a command that switches to a
                 // configuration tells that configuration's own deployments which commit
                 // wants them, so the configuration need not hold its own commit.

@@ -244,7 +244,7 @@ pub fn look(nix: &dyn Nix, cache: &Path, asked: bool) -> Result<Looked, String> 
 
 /// [`look`], as a step of a run in `state` (the repository whose `provable prove --due` look made
 /// it): when it collected, failed, or could not run now, a run of one step, `gc`
-/// (`provable.step.v1`), whose output holds the collection (`collection`), or the runs that
+/// (`provable.step`), whose output holds the collection (`collection`), or the runs that
 /// held the store (`held_by`), and what the store registered and removed while it ran
 /// (`store`), as a check's step says it. A look that found nothing due leaves no run.
 pub fn step(nix: &dyn Nix, cache: &Path, state: &Path, asked: bool) -> Result<Looked, String> {
@@ -254,7 +254,7 @@ pub fn step(nix: &dyn Nix, cache: &Path, state: &Path, asked: bool) -> Result<Lo
         position: 1,
         step: "gc".into(),
         attempt: 1,
-        kind: Kind::Change,
+        kind: Kind::Effect,
         acts_as: ActsAs::Nobody,
         state: State::Succeeded,
         cause: None,

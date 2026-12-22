@@ -162,7 +162,6 @@ the deployment's `--timeout` every process of either is stopped, and it failed.
 | Variable | Meaning |
 |---|---|
 | `PROVABLE_DEPLOY_REPORT` | A file either command may write one JSON value to, describing each place: what the deploy command did there (`{"phone-1": "installed 42"}`), or what the verify command found. It is kept in the record as `places`. In an object, a `reason` says in words why it did what it did, and `provable status` shows it. |
-| `PROVABLE_QUALIFY_REPORT` | The same file, by the name a verify command had it as before; it goes when none reads it. |
 | `PROVABLE_DEPLOY_APPROVED` | The `id` of what was held and is now approved; not set otherwise, whatever the caller had. The command works out again what it would do, and acts only if that still has this id. If not, it holds for the new one. Holding for the id it was given is a failure. |
 | `PROVABLE_DEPLOY_COMMIT` | For both: the commit that wants the path. A command that switches a machine to a configuration passes it on, so that the configuration's own deployments (`provable.deployments.<name>` with no `commit`) are wanted by it, and the configuration does not hold its own commit. |
 
@@ -384,7 +383,7 @@ No branch, so no push or branch listing carries them.
 |---|---|---|---|
 | `refs/provable/channel/<target>` | The channel: `channel.json`, a generated `flake.nix`, and the co-signature `channel.sig` | `provable.channel`, `provable.cosignature` | [channel.rs](../crates/provable_cli/src/channel.rs) |
 | `refs/provable/source/<target>` | The admitted commit the channel names | | [channel.rs](../crates/provable_cli/src/channel.rs) |
-| `refs/provable/requests/<target>/<commit>` | A commit a gate asks other machines to prove | `provable.wanted` | [channel.rs](../crates/provable_cli/src/channel.rs) |
+| `refs/provable/requests/<target>/<commit>` | A commit a gate asks other machines to prove | `provable.request`; from an older gate, `provable.wanted` | [channel.rs](../crates/provable_cli/src/channel.rs) |
 | `refs/provable/requests/<target>/<commit>.<checks>` | Checks of a commit that other machines are asked to prove, by a digest of their names. What a machine says of it is kept under the request's own id in the place of `<commit>` | `provable.request` | [channel.rs](../crates/provable_cli/src/channel.rs) |
 | `refs/provable/verified/<target>/<deployment>` | What a deployment proved | `provable.verified` | [channel.rs](../crates/provable_cli/src/channel.rs) |
 | `refs/provable/taken/<input>` | What a repository says of its takes of an input | `provable.took` | [channel.rs](../crates/provable_cli/src/channel.rs) |

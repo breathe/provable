@@ -3357,7 +3357,7 @@ fn a_build_pushes_what_the_cache_lacks_and_locks_a_commit() {
     // Pushed to the cache as it is named: compressed as that cache compresses.
     assert_eq!(*nix.pushed_to.borrow(), ["file:///cache"]);
     let app = &first.report.outcomes[0].record;
-    assert_eq!(app.kind, provable_steps::Kind::Build);
+    assert_eq!(app.kind, provable_steps::Kind::Computation);
     assert_eq!(app.output["read_back"], "verified");
     assert_eq!(app.output["pushed"], true);
     let LockOutcome::Written(name) = &first.lock else {
@@ -7970,7 +7970,7 @@ fn a_due_look_collects_the_store_as_a_step_after_its_checks() {
     assert_eq!(steps.len(), 1);
     assert_eq!(
         (steps[0]["state"].as_str(), steps[0]["kind"].as_str()),
-        (Some("Succeeded"), Some("change"))
+        (Some("Succeeded"), Some("effect"))
     );
     assert_eq!(steps[0]["output"]["collection"]["why"], "first");
     assert!(steps[0]["output"]["store"]["collect"].is_object(), "{}", steps[0]);
@@ -9343,6 +9343,7 @@ fn a_host_check_runs_a_program_of_the_machine_with_the_callers_home() {
     let report = check(&nix, &options).unwrap();
     assert_eq!(states(&report), [("unit".into(), State::Succeeded)], "{report:#?}");
     let record = &report.outcomes[0].record;
+    assert_eq!(record.kind, provable_steps::Kind::Observation);
     assert_eq!(
         record.output["host"],
         serde_json::json!({ "home": home, "path": crate::check::HOST_PATH })
@@ -9946,6 +9947,7 @@ fn a_check_reaches_no_network_unless_it_declares_one() {
     let report = check(&nix, &options).unwrap();
     let record = &report.outcomes[0].record;
     let said = record.output["network"].as_str().unwrap().to_owned();
+    assert_eq!(record.kind, provable_steps::Kind::Computation);
     match (record.output["confined"].as_str().unwrap(), service.is_ok()) {
         // In namespaces of its own (Linux), a check has a loopback of its own: the test's
         // listener, on the machine's loopback, does not answer it. The service's socket is
@@ -9985,6 +9987,7 @@ fn a_check_reaches_no_network_unless_it_declares_one() {
     let report = check(&nix, &options).unwrap();
     let record = &report.outcomes[0].record;
     assert_eq!(record.output["network"], "declared");
+    assert_eq!(record.kind, provable_steps::Kind::Observation);
     if record.output["confined"] == "provable" && service.is_ok() {
         assert_eq!(record.state, State::Succeeded, "{record:#?}");
     }
@@ -12576,7 +12579,7 @@ fn a_channel_is_co_signed_by_a_post_quantum_key_the_hardware_holds() {
 /// its record says it waited and for what. Without a wait it judges at once, as before.
 #[test]
 fn the_gate_asks_for_and_waits_for_another_systems_builds() {
-    use crate::channel::{Wanted, signed_by};
+    use crate::channel::{Request, signed_by};
     use crate::gate::{GateOptions, gate};
     use crate::nix::Target;
     let store = tempfile::tempdir().unwrap();
@@ -12674,11 +12677,12 @@ fn the_gate_asks_for_and_waits_for_another_systems_builds() {
     assert!(signed_by(&remote, &asked, std::slice::from_ref(&public)).unwrap());
     let parent = run_in(&remote, "git", &["rev-parse", &format!("{asked}^")]);
     assert_eq!(parent.trim(), ids[0]);
-    let record = run_in(&remote, "git", &["show", &format!("{asked}:wanted.json")]);
-    let record: Wanted = provable_records::decode(record.as_bytes()).unwrap();
+    let record = run_in(&remote, "git", &["show", &format!("{asked}:request.json")]);
+    let record: Request = provable_records::decode(record.as_bytes()).unwrap();
+    // It names no check: all the target requires is asked for.
     assert_eq!(
-        (record.target.as_str(), record.commit.as_str()),
-        ("main", ids[0].as_str())
+        (record.target.as_str(), record.commit.as_str(), record.checks.len()),
+        ("main", ids[0].as_str(), 0)
     );
     let evidence = build(&report).evidence.unwrap();
     assert!(

@@ -7,7 +7,7 @@ fn record(state: State) -> StepRecord {
         position: 2,
         step: "unit_tests".into(),
         attempt: 1,
-        kind: Kind::Test,
+        kind: Kind::Computation,
         acts_as: ActsAs::Nobody,
         state,
         cause: None,
@@ -88,9 +88,22 @@ fn a_record_round_trips_under_its_schema_and_an_invalid_one_is_not_encoded() {
     assert!(
         std::str::from_utf8(&bytes)
             .unwrap()
-            .contains("\"schema\":\"provable.step.v1\"")
+            .contains("\"schema\":\"provable.step.v2\"")
     );
     assert_eq!(provable_records::decode::<StepRecord>(&bytes).unwrap(), failed);
+    // The version before is read, its words as the kinds they were of.
+    for (before, kind) in [
+        ("test", Kind::Unsaid),
+        ("build", Kind::Computation),
+        ("change", Kind::Effect),
+    ] {
+        let mut old: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        old["schema"] = json!("provable.step.v1");
+        old["kind"] = json!(before);
+        let read = provable_records::decode::<StepRecord>(&serde_json::to_vec(&old).unwrap()).unwrap();
+        assert_eq!(read, StepRecord { kind, ..failed.clone() });
+        assert_eq!(read.encode().is_ok(), kind != Kind::Unsaid);
+    }
 
     assert!(matches!(record(State::Failed).encode(), Err(EncodeError::Invalid(_))));
 }

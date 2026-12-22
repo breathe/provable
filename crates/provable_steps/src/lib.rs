@@ -1,4 +1,4 @@
-//! What a step leaves behind: one [`StepRecord`] (`provable.step.v1`) per attempt of each
+//! What a step leaves behind: one [`StepRecord`] (`provable.step`) per attempt of each
 //! declared step, reached or not.
 //!
 //! A step's [`State`] is one of six words. A success ([`State::Succeeded`], [`State::Reused`])
@@ -41,15 +41,21 @@ impl State {
     }
 }
 
-/// What a step does, which decides what may be reused and what must be confirmed.
+/// What a step is to the world outside what it declares (docs/design.md, The model).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Kind {
-    Build,
-    Test,
-    /// Changes something outside the run: a reference, a deployment, a published object.
-    Change,
-    Read,
+    /// It reads only what it declares.
+    #[serde(alias = "build")]
+    Computation,
+    /// It reads something of the world, and changes nothing.
+    Observation,
+    /// It changes something outside the run.
+    #[serde(alias = "change")]
+    Effect,
+    /// A check's, in `provable.step.v1`, which called every check a `test`. Never written.
+    #[serde(alias = "test")]
+    Unsaid,
 }
 
 /// Whom a step acts as.
@@ -243,7 +249,8 @@ pub struct StepRecord {
 }
 
 impl Schema for StepRecord {
-    const SCHEMA: &'static str = "provable.step.v1";
+    const SCHEMA: &'static str = "provable.step.v2";
+    const BEFORE: &'static [&'static str] = &["provable.step.v1"];
 }
 
 /// A record that breaks the state rules.
@@ -263,6 +270,9 @@ impl StepRecord {
     pub fn check(&self) -> Result<(), Invalid> {
         if self.position == 0 || self.attempt == 0 {
             return Err(Invalid("position and attempt count from 1"));
+        }
+        if self.kind == Kind::Unsaid {
+            return Err(Invalid("a step says its kind"));
         }
         match (self.state.is_success(), &self.cause) {
             (true, Some(_)) => return Err(Invalid("a success has no cause")),

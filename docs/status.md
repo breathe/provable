@@ -15,26 +15,22 @@ answer it.
 
 ## Names
 
-- Four old names are kept. A machine that proves reads `refs/provable/wanted/<target>` beside
-  `refs/provable/requests/<target>/`: removed **after** no gate asks there. A `measure` event
-  and a commit's `Measure:` line are read as `metric` and `Metric:`: **after** no project
-  sends the event. A state folder's `verdicts` is a link to its `passes`: **after** no
-  provable in use stores a pass there. A verify command is given its report's file as
-  `PROVABLE_QUALIFY_REPORT` too: **after** none reads that.
-- A request for all a target requires is still a record of its own, `provable.wanted`, beside
-  `provable.request`: **after** every machine that proves reads the second.
+- Old names are kept. A machine that proves reads `refs/provable/wanted/<target>` and a
+  `wanted.json` there, beside `refs/provable/requests/<target>/` and `request.json`: removed
+  **after** no gate asks so. A request is co-signed in `wanted.sig`, and a machine reads
+  `request.sig` too: **after** every machine that proves does. A `measure` event and a
+  commit's `Measure:` line are read as `metric` and `Metric:`: **after** no project sends the
+  event. A state folder's `verdicts` is a link to its `passes`: **after** no provable in use
+  stores a pass there.
 - The commands do not yet follow the stages as how_it_works.md says. `provable show due` does
   not look at the builds a target requires. `provable deploy NAME` is `deploy want` then
   `deploy run`.
-- A step's record says `change` and `read`. The goal is the model's names and no others:
-  each is renamed, every repository that uses it is moved to the new name, and the old name
-  is then removed, not kept beside it.
 
 ## Checks and reuse
 
 | Section | What is not built |
 |---|---|
-| The model | A step's record says its kind as `build`, `test`, `change` or `read`, not as computation, observation or effect, and names no resource. Nothing ends a measurement when an effect touches its resource. Rule 5 is held by nothing. A check's kind is not worked out from what it declares: one that declares a network, or runs on a schedule, leaves a pass as a computation does. What is done to a service is recorded as a transaction and settled when it is cut short, and a deployment or a take that was killed half way is found open and settled by the next. So is a configuration's restart of a declared service; its restart of an agent that is no declared service is not, and one that was cut short waits for the next time the configuration is put in place. |
+| The model | A step's record names no resource. Nothing ends a measurement when an effect touches its resource. Rule 5 is held by nothing. A check that is an observation leaves a pass as a computation does, and declares nowhere how long that may stand in for running it again. What is done to a service is recorded as a transaction and settled when it is cut short, and a deployment or a take that was killed half way is found open and settled by the next. So is a configuration's restart of a declared service; its restart of an agent that is no declared service is not, and one that was cut short waits for the next time the configuration is put in place. |
 | A run's subject | A pass found from another checkout is still taken here after a run of it again fails there. |
 | Checks keyed by what they consume | On Linux `lib.cargo`'s checks do not yet build with the slot shown at fixed paths, so on both systems a binary that takes a path in as text when it compiles (`env!("CARGO_MANIFEST_DIR")`) is of its checkout, and is said to be. A miss names files, not the package they are in, and says that the shell changed but not what in it. The event tools, which are provable's own build, are in the key of each Cargo test and of each check that names them: a change to them runs those again. A Rust project that depends on one of provable's crates by commit builds that commit's name into its programs, so each move of its provable runs the tests of all that use the crate, changed or not. |
 | What reuse assumes | A recheck runs behind a run that asks for it, and not on a machine that is idle between requests. A check it had no time to try is told to those that consume it as one that did not pass. |
@@ -74,7 +70,7 @@ answer it.
 |---|---|
 | Every action a step | One schedule holds a run's checks, and one the three tasks of `admit` (checks, builds, the gate) or of a look. A build's entries, a channel's move, a take and a deployment are not steps of it. A check runs on a schedule or when named, and not on a commit or a channel's move. |
 | Executors | Only a machine that proves for a gate elsewhere has the shape of a request, a taking and an answer, and a request can name checks and not builds. A gate that is told a later commit was admitted meanwhile still waits for its own. It says once that a request waits, and not for how long; one that comes while it is at another commit of the same repository is told so only when it is done with that. A machine of a target that pins no `passKeys` gives no answer, so a build that failed there is not asked for again. A hint starts a machine's look and not its gates. Root has a protocol of its own, and a machine's status is asked over SSH and not signed. No executor says what it can run or when it was last heard from. |
-| Evidence gathered later | A check of this machine's own system cannot be asked for: it is run here or not at all. A request does not say which systems it asks, so a machine that was asked shows its check as due, and not as asked for, until it says it has the request: **after** whole requests are `provable.request` too. What it then says is of its system and not of itself, is of the whole request and not of one check, and says what it waits for in words, once: **when** two machines of one system prove for a gate, or someone is misled by it. A check waiting or running in this checkout is shown as due. No machine can be reserved: **when** a lock for each command is seen to fall short. One trial on a graphics processor found it enough. |
+| Evidence gathered later | A check of this machine's own system cannot be asked for: it is run here or not at all. A request does not say which systems it asks, so a machine that was asked shows its check as due, and not as asked for, until it says it has the request. What it then says is of its system and not of itself, is of the whole request and not of one check, and says what it waits for in words, once: **when** two machines of one system prove for a gate, or someone is misled by it. A check waiting or running in this checkout is shown as due. No machine can be reserved: **when** a lock for each command is seen to fall short. One trial on a graphics processor found it enough. |
 | What a machine is for | Which inputs a gate takes is declared to the machine with their keys, and not read from the flake, so an input the flake gains is not taken until the machine's configuration names it. Nothing says that a repository has work that starts of itself and no machine gating it, nor when a gate's job last ran to its end. A machine that proves for a gate elsewhere runs three commands from its program's own text, where a gate's turn is one. |
 | Restarting a service | On macOS only. A verify does not count that the service runs the expected build. |
 | Root on a machine | An owner's machine finds a waiting request at its next look and is not told at once. |

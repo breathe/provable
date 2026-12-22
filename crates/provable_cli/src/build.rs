@@ -310,7 +310,7 @@ fn one(
         position,
         step: entry.name.clone(),
         attempt: 1,
-        kind: Kind::Build,
+        kind: Kind::Computation,
         acts_as: ActsAs::Nobody,
         state: State::Failed,
         cause: None,
