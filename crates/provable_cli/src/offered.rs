@@ -72,6 +72,48 @@ fn git(dir: &Path, arguments: &[&str]) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
 }
 
+/// Whether `wanted`, which the channel accepted into `dir` names, is `commit` or was admitted
+/// after it, as the channel's own commits say: they are the admitted commits in order. A
+/// commit no move of the channel named is not known, though a later one may hold it. `commit`
+/// may be the beginning of one's id.
+pub fn came_to(dir: &Path, commit: &str, wanted: &str) -> Result<bool, String> {
+    let holding = dir.join("channel.git");
+    if commit.len() < 7 || !holding.is_dir() {
+        return Ok(false);
+    }
+    let names = |at: &str| -> Result<String, String> {
+        let record = git(&holding, &["show", &format!("{at}:channel.json")])?;
+        Channel::decode(record.as_bytes())
+            .map(|channel| channel.commit)
+            .map_err(|e| format!("{} at {at}: {e}", holding.display()))
+    };
+    // A move is accepted a moment before what it offers is wanted: until then what is wanted
+    // is an earlier commit, of which this channel's end says nothing.
+    if git(&holding, &["rev-parse", "--verify", "--quiet", ACCEPTED]).is_err() || names(ACCEPTED)? != wanted {
+        return Ok(false);
+    }
+    // The moves whose record gained or lost the name, of which one that names it is enough.
+    let moves = git(
+        &holding,
+        &[
+            "-c",
+            "log.showRoot=true",
+            "log",
+            "--format=%H",
+            &format!("-S{commit}"),
+            ACCEPTED,
+            "--",
+            "channel.json",
+        ],
+    )?;
+    for at in moves.lines() {
+        if names(at)?.starts_with(commit) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// What `from` offers now, read into the deployment's folder `dir` and accepted: `None`
 /// when the channel has not been published there. An error is why nothing was accepted,
 /// in words for whoever reads the deployment's status.

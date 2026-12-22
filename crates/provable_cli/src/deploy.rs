@@ -1820,11 +1820,11 @@ pub fn wait(root: &Path, name: &str, options: &WaitOptions) -> Result<Result<Sta
         let commit_reached = match (&options.commit, &now.wanted) {
             (None, wanted) => wanted.is_some(),
             (Some(_), None) => false,
-            // Without the channel's repository here Git cannot say which commit came first:
-            // only the commit itself is known to have been reached.
+            // Without the repository here Git cannot say which commit came first; the channel
+            // the deployment reads says which was admitted first.
             (Some(c), Some(w)) => match &w.repository {
                 Some(repository) => is_ancestor(repository, c, &w.commit)?,
-                None => *c == w.commit,
+                None => *c == w.commit || crate::offered::came_to(&folder(root, name)?, c, &w.commit)?,
             },
         };
         if commit_reached && now.done && (!options.qualified || now.qualified) {
@@ -1880,9 +1880,12 @@ pub fn wait(root: &Path, name: &str, options: &WaitOptions) -> Result<Result<Sta
         }
         if began.elapsed() >= options.timeout {
             let why = if !commit_reached {
-                match &options.commit {
-                    Some(c) => format!("not deployed: the configuration doesn't want {c} or a later commit yet"),
-                    None => "not deployed: nothing is wanted yet".into(),
+                match (&options.commit, &now.wanted) {
+                    (Some(c), Some(w)) => format!(
+                        "not deployed: {c} or a later commit is not wanted here yet; what is wanted is of {}",
+                        w.commit
+                    ),
+                    _ => "not deployed: nothing is wanted yet".into(),
                 }
             } else if now.done {
                 "deployed, but not qualified yet: the verify command has not run for it, or could not tell".into()

@@ -11617,7 +11617,83 @@ fn a_channel_is_co_signed_by_a_post_quantum_key_the_hardware_holds() {
             store.path().join("tool-out").to_str().unwrap()
         )
     );
-    // Whoever can write the ref, and has broken or taken the first key, offers the first
+    // Whoever waits there for a commit is answered by the order of the channel's moves: the
+    // first admitted commit was reached, since what is wanted was admitted after it. One the
+    // channel never named was not. And once the channel's next move is accepted, what is
+    // still wanted is of an earlier commit, and the next is not reached until it is wanted.
+    let deployments = tempfile::tempdir().unwrap();
+    let app = deployments.path().join("app");
+    let accept = || {
+        crate::offered::read(&app, &reads(&[&public, &cosigner]))
+            .unwrap()
+            .unwrap()
+    };
+    let install = |offered: crate::offered::Offered| {
+        let wanted = crate::deploy::Deployment {
+            name: "app".into(),
+            repository: None,
+            target: "main".into(),
+            commit: offered.commit,
+            path: offered.path,
+            command: acts(store.path(), "install", &["say installed"]),
+            log: None,
+            timeout: None,
+            verify: None,
+            retry_interval: None,
+            qualified_authority: None,
+            routes: None,
+            qualified_remote: None,
+            approved_by: vec![],
+            approve_authority: None,
+            service: None,
+            from: None,
+            from_authority: None,
+            nar_hash: None,
+            verify_detached: false,
+            state: crate::deploy::STATE,
+        };
+        crate::deploy::want(deployments.path(), &wanted).unwrap();
+        crate::deploy::run(
+            deployments.path(),
+            "app",
+            &crate::deploy::RunOptions {
+                agent: false,
+                force: false,
+            },
+        )
+        .unwrap();
+    };
+    let reached = |commit: &str| {
+        let options = crate::deploy::WaitOptions {
+            commit: Some(commit.into()),
+            qualified: false,
+            timeout: std::time::Duration::ZERO,
+            poll: std::time::Duration::ZERO,
+        };
+        crate::deploy::wait(deployments.path(), "app", &options)
+            .unwrap()
+            .map(|_| ())
+            .map_err(|why| why.to_string())
+    };
+    install(accept());
+    assert_eq!(reached(&second), Ok(()));
+    assert_eq!(reached(&first), Ok(()));
+    assert_eq!(reached(&first[..10]), Ok(()));
+    let next = commits_more(repo.path(), "next");
+    let why = reached(&next).unwrap_err();
+    assert!(why.contains(&format!("what is wanted is of {second}")), "{why}");
+    let Some(Ok(Published::Moved { at: after, .. })) = gated(&next, &[&public, &cosigner], Some("channel-pq")).channel
+    else {
+        panic!()
+    };
+    let offered = accept();
+    assert!(reached(&next).is_err());
+    install(offered);
+    assert_eq!(reached(&next), Ok(()));
+    assert_eq!(reached(&second), Ok(()));
+    let at = after;
+
+    // Whoever can write the ref, and has broken or taken the first key, offers an earlier
     // move's record again, with the co-signature it had, on a commit after the newest. The
     // co-signature is a real one and the commit comes after the one accepted; the count of
     // moves it was signed with does not, and it is not accepted.
@@ -11646,7 +11722,7 @@ fn a_channel_is_co_signed_by_a_post_quantum_key_the_hardware_holds() {
     run_in(repo.path(), "git", &["update-ref", &channel_ref, again]);
     let refused = crate::offered::read(co_pinned.path(), &reads(&[&cosigner])).unwrap_err();
     assert!(
-        refused.contains("co-signed as move 1") && refused.contains("move 2 was accepted already"),
+        refused.contains("co-signed as move 2") && refused.contains("move 3 was accepted already"),
         "{refused}"
     );
     // With the first key pinned too, it is refused sooner: nobody's key signed the commit.

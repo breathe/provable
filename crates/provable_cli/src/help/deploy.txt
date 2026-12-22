@@ -18,7 +18,9 @@ deploy want`, which the machine's configuration runs.
   --agent                run, verify: for a program that calls again and again. It keeps
                          to the retry interval, does not call a command that is held,
                          prints only what is new and always exits 0
-  --commit COMMIT        wait: for this commit or a later one
+  --commit COMMIT        wait: for this commit or a later one; where a channel is asked, one
+                         its gate admitted. Default: whatever is wanted now, which can be
+                         older than a commit just admitted
   --qualified            wait: until it is verified too
   --timeout SECONDS      wait: for at most this long. Default: 900
   --id ID                approve, confirm: what is held now, as `status` says it
