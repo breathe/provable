@@ -754,6 +754,27 @@ device elsewhere, a command that needs root. Whatever runs a step for someone el
 A Nix builder is not one of these. It runs derivations for Nix, and provable records which
 machine built what.
 
+### Evidence gathered later
+
+Several people or agents may work at once, each on a branch of its own and each on the
+machine it has. One checks often what its own machine can show, and asks for the rest when
+it is worth asking. What a commit is due does not change with who works on it. What each
+chooses is when a part of it is observed, and where.
+
+- **Asking and waiting are two things.** A request may be made for any commit and for the
+  checks it names, and whoever made it goes on. It stands until it is answered or withdrawn.
+  The answer is a pass under its key, so it serves every later commit whose key is the same.
+- **What is outstanding is shown.** For a commit, each step its target requires is passed,
+  asked for (and waiting for what), or not asked for; and one not passed says how many
+  commits ago it last was. So evidence put off is a choice that can be seen.
+- **Admission is not relaxed.** Putting evidence off moves when it is gathered and never what
+  a target requires. A branch may run ahead on part of its evidence and cannot land on it.
+- **A machine may be reserved.** A lock lasts as long as one command. A reservation lasts
+  between them: it names a resource, who has it, why, and until when, and it lapses unless it
+  is renewed, so one whose owner is gone keeps nothing. It is in the machine's one schedule,
+  where anyone can see it and stand in line. What a gate waits for still has its turn between
+  the owner's commands: only a check that runs alone holds that off, for as long as it runs.
+
 ### What a machine is for
 
 A flake says what a repository's steps are and what starts each. A machine's configuration

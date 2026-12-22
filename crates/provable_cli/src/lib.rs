@@ -2,6 +2,7 @@
 //! run the same code as the binary.
 
 pub mod admit;
+pub mod answer;
 pub mod audit;
 pub mod authorities;
 pub mod brought;

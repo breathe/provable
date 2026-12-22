@@ -36,9 +36,9 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("authority", include_str!("help/authority.txt")),
     ("root", include_str!("help/root.txt")),
     ("mark", include_str!("help/mark.txt")),
+    ("machine answer", include_str!("help/machine_answer.txt")),
     ("machine gc", include_str!("help/machine_gc.txt")),
     ("machine hint", include_str!("help/machine_hint.txt")),
-    ("machine request", include_str!("help/machine_request.txt")),
     ("machine service", include_str!("help/machine_service.txt")),
     ("machine turn", include_str!("help/machine_turn.txt")),
 ];

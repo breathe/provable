@@ -48,9 +48,9 @@ every input, is an error that says to run `nix flake lock`, and the command exit
 | `provable authority` | Makes, uses and reports the keys this machine acts with | [authority.txt](../crates/provable_cli/src/help/authority.txt) |
 | `provable root` | Runs a command as root when the machine's owner approves it | [root.txt](../crates/provable_cli/src/help/root.txt) |
 | `provable mark` | Plants markers and looks for them | [mark.txt](../crates/provable_cli/src/help/mark.txt) |
+| `provable machine answer` | Proves here what a gate elsewhere asked for, and answers it | [machine_answer.txt](../crates/provable_cli/src/help/machine_answer.txt) |
 | `provable machine gc` | Collects the Nix store, and a binary cache | [machine_gc.txt](../crates/provable_cli/src/help/machine_gc.txt) |
 | `provable machine hint` | Tells another machine to look now | [machine_hint.txt](../crates/provable_cli/src/help/machine_hint.txt) |
-| `provable machine request` | Says whether a gate's request is signed by a key named for it | [machine_request.txt](../crates/provable_cli/src/help/machine_request.txt) |
 | `provable machine service` | Restarts, stops or removes a launchd agent, each stage confirmed | [machine_service.txt](../crates/provable_cli/src/help/machine_service.txt) |
 | `provable machine turn` | Runs a job when it is its turn among the machine's jobs | [machine_turn.txt](../crates/provable_cli/src/help/machine_turn.txt) |
 
@@ -368,6 +368,7 @@ holds are signed.
 | `provable/passes/<key>.json` | A pass, as the machine that made it signed it | `provable.shared_pass` | [shared.rs](../crates/provable_cli/src/shared.rs) |
 | `provable/manifests/<sha256>.json` | The manifest of its outputs, named by its own hash | | [shared.rs](../crates/provable_cli/src/shared.rs) |
 | `provable/rechecks/<key>/<run>.json` | A run of that pass again | `provable.shared_recheck` | [shared.rs](../crates/provable_cli/src/shared.rs) |
+| `provable/waiting/<target>/<commit>/<system>.json` | That a machine has the request for its system's part and waits for its turn | `provable.waiting` | [shared.rs](../crates/provable_cli/src/shared.rs) |
 | `provable/working/<target>/<commit>/<system>.json` | That a machine took the request for its system's part | `provable.working` | [shared.rs](../crates/provable_cli/src/shared.rs) |
 | `provable/answers/<target>/<commit>/<system>.json` | What that part came to. The next one after a refusal, and its taking, are `<system>.2.json` | `provable.answer` | [shared.rs](../crates/provable_cli/src/shared.rs) |
 | `provable/holds/<repository>/<target>.json` | What a channel needs kept in the cache; replaced | `provable.holds` | [holds.rs](../crates/provable_cli/src/holds.rs) |
@@ -409,6 +410,7 @@ A channel's ref is a flake that others take as an input
 | `<user>/provable-service/<label>.lock` | Who has the service's turn, or had it last | | [service.rs](../crates/provable_effect/src/service.rs) |
 | `<user>/provable-service/transactions/<name>/<time>-<pid>.began.json`, `….ended.json` | A check's stop of the service, a deployment's replacing it or a configuration's restart of it: recorded before it is done, and how it ended | `provable.transaction`, `provable.transaction_end` | [transaction.rs](../crates/provable_steps/src/transaction.rs) |
 | `<user>/provable-turns/` | The machine's jobs that want a turn or have one; replaced | `provable.turn` | [turn.rs](../crates/provable_cli/src/turn.rs) |
+| `~/.local/state/provable-prove/<name>.*` | What a machine that proves for a gate elsewhere keeps for a repository: the requests it answered and those it told to wait, and the records of what it ran | | [answer.rs](../crates/provable_cli/src/answer.rs) |
 | `~/.local/state/provable-marks/<sha256>.json` | Where a marker was planted | `provable.marker` | [marks.rs](../crates/provable_cli/src/marks.rs) |
 | `/etc/provable/root.json` | What the machine declares of root | | [root.rs](../crates/provable_cli/src/root.rs) |
 | `/var/lib/provable-root/` | Each request for root, what authorized it, and how it ran; only root reads it | `provable.root_request`, `provable.root_approval`, `provable.root_grant`, `provable.root_revocation`, `provable.root_run` | [root.rs](../crates/provable_cli/src/root.rs) |

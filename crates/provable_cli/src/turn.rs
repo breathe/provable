@@ -267,6 +267,36 @@ pub fn turn_soon(
     }
 }
 
+/// Why a request waits behind another that the same job is at.
+pub const ANOTHER: &str = "that machine is at another commit of this repository";
+
+/// Why `asked` waits, for whoever asked for it from another machine: how many jobs, and not
+/// which, since a job's name may be another project's.
+pub fn told(asked: &Asked, wait: &Wait) -> String {
+    match wait {
+        Wait::Resource { held_by, .. } if *held_by == asked.name => ANOTHER.to_owned(),
+        _ => {
+            let mut all = wanted(&asked.root, asked.now);
+            all.sort_by(|(a, _), (b, _)| in_turn(a, b));
+            let running = all.iter().filter(|(_, runs)| *runs).count();
+            let before = all
+                .iter()
+                .take_while(|(job, _)| job.name != asked.name)
+                .filter(|(_, runs)| !runs)
+                .count();
+            let runs = match running {
+                1 => "1 job runs there".to_owned(),
+                jobs => format!("{jobs} jobs run there"),
+            };
+            match before {
+                0 => format!("{runs} and it is next"),
+                1 => format!("{runs} and 1 goes before it"),
+                jobs => format!("{runs} and {jobs} go before it"),
+            }
+        }
+    }
+}
+
 /// Why `asked` waits, in a line. For want of a place it names the jobs that have one or go
 /// first, as they are when this is asked.
 pub fn said(asked: &Asked, wait: &Wait) -> String {

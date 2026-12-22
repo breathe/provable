@@ -603,10 +603,6 @@ fn nth_file(system: &str, nth: usize) -> String {
 }
 
 impl Answer {
-    fn object(target: &str, commit: &str, system: &str, nth: usize) -> String {
-        format!("provable/answers/{target}/{commit}/{}", nth_file(system, nth))
-    }
-
     /// What the signature is over: what the answer is of and when, and the SHA-256 of what
     /// it says is unmet.
     pub fn signed(&self) -> Vec<u8> {
@@ -646,33 +642,118 @@ impl Place {
     /// The `nth` answer of the machine of `system` for `commit`, when it has given it,
     /// checked as a shared pass is: signed by a key the target pins.
     pub fn answered(&self, target: &str, commit: &str, system: &str, nth: usize) -> Result<Option<Answer>, String> {
-        let object = Answer::object(target, commit, system, nth);
+        self.told(target, commit, system, nth)
+    }
+
+    /// The `nth` statement of its kind by the machine of `system` about its part of
+    /// `commit`, when it has made it, checked as a shared pass is.
+    fn told<T: OfPart>(&self, target: &str, commit: &str, system: &str, nth: usize) -> Result<Option<T>, String> {
+        let object = T::object(target, commit, system, nth);
         let Some(bytes) = self.objects.get(&object, self.reads.as_ref())? else {
             return Ok(None);
         };
         let at = self.objects.named(&object);
-        let answer: Answer = provable_records::decode(&bytes).map_err(|e| format!("{at} is not an answer: {e}"))?;
-        if (answer.target.as_str(), answer.commit.as_str(), answer.system.as_str()) != (target, commit, system) {
-            return Err(format!("{at} answers for another target, commit or system"));
+        let told: T = provable_records::decode(&bytes).map_err(|e| format!("{at} is not {}: {e}", T::WHAT))?;
+        if told.part() != (target, commit, system) {
+            return Err(format!("{at} is of another target, commit or system"));
         }
-        if let Some(why) = self.of_another(answer.project()) {
+        if let Some(why) = self.of_another(told.project()) {
             return Err(format!("{at} {why}"));
         }
-        if answer.algorithm != COSIGN || !self.pinned(&answer.public) {
+        let (algorithm, public, signature) = told.signature();
+        if algorithm != COSIGN || !self.pinned(public) {
             return Err(format!(
-                "{at} is signed by {} {}, which is not among the target's passKeys",
-                answer.algorithm,
-                short(&answer.public)
+                "{at} is signed by {algorithm} {}, which is not among the target's passKeys",
+                short(public)
             ));
         }
-        if !verifies(&answer.public, &answer.signed(), &answer.signature)? {
+        if !verifies(public, &told.signed(), signature)? {
             return Err(format!(
                 "{at}: its signature by {COSIGN} {} does not verify",
-                short(&answer.public)
+                short(public)
             ));
         }
-        Ok(Some(answer))
+        Ok(Some(told))
     }
+}
+
+/// What a machine says of its system's part of a commit, signed, in a folder of its own
+/// beside the passes.
+trait OfPart: OfProject + serde::de::DeserializeOwned {
+    /// Its folder under `provable/`.
+    const FOLDER: &'static str;
+    /// What one is called where a file is not one.
+    const WHAT: &'static str;
+
+    /// The target, the commit and the system.
+    fn part(&self) -> (&str, &str, &str);
+    /// The algorithm, the public key and the signature.
+    fn signature(&self) -> (&str, &str, &str);
+    /// What the signature is over.
+    fn signed(&self) -> Vec<u8>;
+    /// This, with its signature.
+    fn sealed(self, public: String, signature: String) -> Self;
+
+    fn object(target: &str, commit: &str, system: &str, nth: usize) -> String {
+        format!("provable/{}/{target}/{commit}/{}", Self::FOLDER, nth_file(system, nth))
+    }
+}
+
+macro_rules! of_part {
+    ($record:ty, $folder:literal, $what:literal) => {
+        impl OfPart for $record {
+            const FOLDER: &'static str = $folder;
+            const WHAT: &'static str = $what;
+            fn part(&self) -> (&str, &str, &str) {
+                (&self.target, &self.commit, &self.system)
+            }
+            fn signature(&self) -> (&str, &str, &str) {
+                (&self.algorithm, &self.public, &self.signature)
+            }
+            fn signed(&self) -> Vec<u8> {
+                <$record>::signed(self)
+            }
+            fn sealed(self, public: String, signature: String) -> Self {
+                Self {
+                    algorithm: COSIGN.into(),
+                    public,
+                    signature,
+                    ..self
+                }
+            }
+        }
+    };
+}
+of_part!(Answer, "answers", "an answer");
+of_part!(Working, "working", "a note that a request was taken");
+of_part!(Waiting, "waiting", "a note that a request waits");
+
+/// Sign `told` and keep it as the `nth` of its kind, unless one is there. Whether it was
+/// written.
+fn tell<T: OfPart>(
+    place: &Place,
+    writes: Option<&Acquired>,
+    signer: &Signer,
+    nth: usize,
+    told: T,
+) -> Result<bool, String> {
+    let (target, commit, system) = told.part();
+    let object = T::object(target, commit, system, nth);
+    if place.objects.get(&object, place.reads.as_ref())?.is_some() {
+        return Ok(false);
+    }
+    let line = signer.helper.public(&signer.handle)?;
+    let mut words = line.split_whitespace();
+    let (algorithm, public) = (words.next().unwrap_or_default(), words.next().unwrap_or_default());
+    if algorithm != COSIGN || !place.pinned(public) {
+        return Err(format!(
+            "this machine's key ({algorithm} {}) is not an {COSIGN} key among the target's passKeys, so no gate would take its word",
+            short(public)
+        ));
+    }
+    let signature = base64(&signer.helper.sign_bytes(&signer.handle, &told.signed())?);
+    let bytes = project::encode(&told.sealed(public.into(), signature))?;
+    place.objects.put(&object, &bytes, writes)
 }
 
 /// That a machine has taken a request for its system's part of a commit and is working on
@@ -709,10 +790,6 @@ impl OfProject for Working {
 }
 
 impl Working {
-    fn object(target: &str, commit: &str, system: &str, nth: usize) -> String {
-        format!("provable/working/{target}/{commit}/{}", nth_file(system, nth))
-    }
-
     /// What the signature is over: what was taken, by which system, and when.
     pub fn signed(&self) -> Vec<u8> {
         format!(
@@ -732,38 +809,90 @@ impl Place {
     /// checked as its answer is: signed by a key the target pins. The `nth` taking is the
     /// one its `nth` answer follows.
     pub fn working(&self, target: &str, commit: &str, system: &str, nth: usize) -> Result<Option<Working>, String> {
-        let object = Working::object(target, commit, system, nth);
-        let Some(bytes) = self.objects.get(&object, self.reads.as_ref())? else {
-            return Ok(None);
-        };
-        let at = self.objects.named(&object);
-        let working: Working = provable_records::decode(&bytes).map_err(|e| format!("{at} is no such note: {e}"))?;
-        if (
-            working.target.as_str(),
-            working.commit.as_str(),
-            working.system.as_str(),
-        ) != (target, commit, system)
-        {
-            return Err(format!("{at} is of another target, commit or system"));
-        }
-        if let Some(why) = self.of_another(working.project()) {
-            return Err(format!("{at} {why}"));
-        }
-        if working.algorithm != COSIGN || !self.pinned(&working.public) {
-            return Err(format!(
-                "{at} is signed by {} {}, which is not among the target's passKeys",
-                working.algorithm,
-                short(&working.public)
-            ));
-        }
-        if !verifies(&working.public, &working.signed(), &working.signature)? {
-            return Err(format!(
-                "{at}: its signature by {COSIGN} {} does not verify",
-                short(&working.public)
-            ));
-        }
-        Ok(Some(working))
+        self.told(target, commit, system, nth)
     }
+
+    /// Since when a machine of `system` has the request for `commit` and could not start on
+    /// it, when one has said so. The `nth` such note is of the `nth` taking.
+    pub fn waiting(&self, target: &str, commit: &str, system: &str, nth: usize) -> Result<Option<Waiting>, String> {
+        self.told(target, commit, system, nth)
+    }
+}
+
+/// That a machine has a request for its system's part of a commit and has not started on it,
+/// since it is not its turn: `provable/waiting/<target>/<commit>/<system>.json`, signed as
+/// the note that follows it is ([`Working`]). A machine that is busy is so told from one
+/// that is away. It says how things were when it was written, once.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Waiting {
+    /// The project whose commit it is, when its flake declares a name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+    pub target: String,
+    pub commit: String,
+    pub system: String,
+    /// When it had the request and could not start.
+    pub at: String,
+    /// What for: counts of what is before it, and no other project's name.
+    pub on: String,
+    pub algorithm: String,
+    pub public: String,
+    /// Over [`Waiting::signed`], in base64.
+    pub signature: String,
+}
+
+impl Schema for Waiting {
+    const SCHEMA: &'static str = "provable.waiting.v1";
+}
+
+impl OfProject for Waiting {
+    // Its first version may name a project already.
+    const UNNAMED: &'static str = Self::SCHEMA;
+    fn project(&self) -> Option<&str> {
+        self.project.as_deref()
+    }
+}
+
+impl Waiting {
+    /// What the signature is over: what waits, on which system, since when and for what.
+    pub fn signed(&self) -> Vec<u8> {
+        format!(
+            "{}\n{}\n{}\n{}\n{}\n{}\n",
+            heads("waiting", self.project()),
+            self.target,
+            self.commit,
+            self.system,
+            self.at,
+            hex(self.on.as_bytes())
+        )
+        .into_bytes()
+    }
+}
+
+/// Say that this machine has the request for its part of `commit` and waits for its turn:
+/// sign and keep the note, unless one is there that no answer has followed. Whether it was
+/// written.
+pub fn waiting(
+    place: &Place,
+    writes: Option<&Acquired>,
+    signer: &Signer,
+    (target, commit, system): (&str, &str, &str),
+    at: String,
+    on: String,
+) -> Result<bool, String> {
+    let nth = place.answers(target, commit, system)?.len() + 1;
+    let waiting = Waiting {
+        project: place.project.clone(),
+        target: target.into(),
+        commit: commit.into(),
+        system: system.into(),
+        at,
+        on,
+        algorithm: String::new(),
+        public: String::new(),
+        signature: String::new(),
+    };
+    tell(place, writes, signer, nth, waiting)
 }
 
 /// Say that this machine has taken the request for its part of `commit`: sign and keep the
@@ -776,33 +905,17 @@ pub fn working(
     at: String,
 ) -> Result<bool, String> {
     let nth = place.answers(target, commit, system)?.len() + 1;
-    let object = Working::object(target, commit, system, nth);
-    if place.objects.get(&object, place.reads.as_ref())?.is_some() {
-        return Ok(false);
-    }
-    let line = signer.helper.public(&signer.handle)?;
-    let mut words = line.split_whitespace();
-    let (algorithm, public) = (words.next().unwrap_or_default(), words.next().unwrap_or_default());
-    if algorithm != COSIGN || !place.pinned(public) {
-        return Err(format!(
-            "this machine's key ({algorithm} {}) is not an {COSIGN} key among the target's passKeys, so no gate would take its word",
-            short(public)
-        ));
-    }
-    let mut working = Working {
+    let working = Working {
         project: place.project.clone(),
         target: target.into(),
         commit: commit.into(),
         system: system.into(),
         at,
-        algorithm: COSIGN.into(),
-        public: public.into(),
+        algorithm: String::new(),
+        public: String::new(),
         signature: String::new(),
     };
-    working.signature = base64(&signer.helper.sign_bytes(&signer.handle, &working.signed())?);
-    let bytes = project::encode(&working)?;
-    place.objects.put(&object, &bytes, writes)?;
-    Ok(true)
+    tell(place, writes, signer, nth, working)
 }
 
 /// Say what became of this machine's part of `commit`: sign and keep the answer, after any
@@ -819,28 +932,16 @@ pub fn answer(
     if before.last().is_some_and(|answer| answer.unmet.is_empty()) {
         return Ok(false);
     }
-    let object = Answer::object(target, commit, system, before.len() + 1);
-    let line = signer.helper.public(&signer.handle)?;
-    let mut words = line.split_whitespace();
-    let (algorithm, public) = (words.next().unwrap_or_default(), words.next().unwrap_or_default());
-    if algorithm != COSIGN || !place.pinned(public) {
-        return Err(format!(
-            "this machine's key ({algorithm} {}) is not an {COSIGN} key among the target's passKeys, so no gate would take its answer",
-            short(public)
-        ));
-    }
-    let mut answer = Answer {
+    let answer = Answer {
         project: place.project.clone(),
         target: target.into(),
         commit: commit.into(),
         system: system.into(),
         at,
         unmet,
-        algorithm: COSIGN.into(),
-        public: public.into(),
+        algorithm: String::new(),
+        public: String::new(),
         signature: String::new(),
     };
-    answer.signature = base64(&signer.helper.sign_bytes(&signer.handle, &answer.signed())?);
-    let bytes = project::encode(&answer)?;
-    place.objects.put(&object, &bytes, writes)
+    tell(place, writes, signer, before.len() + 1, answer)
 }

@@ -154,6 +154,32 @@ pub struct Waited {
     /// took is no machine's work, and one that was taken and not answered is a machine
     /// still working, or one that stopped.
     pub taken: Option<String>,
+    /// When a machine of that system said it has the request and waits for its turn, and
+    /// for what, if one did.
+    pub waits: Option<(String, String)>,
+}
+
+impl Waited {
+    /// Which kind of silence it was, when no answer came.
+    pub fn silence(&self) -> String {
+        silence(&self.system, self.taken.as_deref(), self.waits.as_ref())
+    }
+}
+
+/// What is known of a machine of `system` that gave no answer: that it is at work, that it
+/// is busy, or nothing.
+fn silence(system: &str, taken: Option<&str>, waits: Option<&(String, String)>) -> String {
+    match (taken, waits) {
+        (Some(at), _) => {
+            format!("a machine of {system} took the request at {at} and had not answered when the wait ended")
+        }
+        (None, Some((at, on))) => format!(
+            "a machine of {system} has the request and had not started on it when the wait ended: at {at} it said it waits, since {on}"
+        ),
+        (None, None) => format!(
+            "no machine of {system} said it has the request: none builds for this repository, or none was reached"
+        ),
+    }
 }
 
 /// Whether this machine already refused `commit` on this very answer: an earlier admission
@@ -645,6 +671,8 @@ pub fn gate_onto(nix: &dyn Nix, options: &GateOptions, onto: Option<&crate::nix:
         };
         // When a machine of each system said it took the request: said once, as it is seen.
         let mut took: BTreeMap<String, String> = BTreeMap::new();
+        // And when one said it has the request and waits for its turn, and for what.
+        let mut queued: BTreeMap<String, (String, String)> = BTreeMap::new();
         loop {
             for system in lacking(&checked) {
                 // The first answer after those read before, and the taking it follows.
@@ -658,6 +686,17 @@ pub fn gate_onto(nix: &dyn Nix, options: &GateOptions, onto: Option<&crate::nix:
                         note.at
                     );
                     took.insert(system.clone(), note.at);
+                }
+                if !took.contains_key(&system)
+                    && !queued.contains_key(&system)
+                    && let Some(Ok(Some(note))) =
+                        place.map(|place| place.waiting(&options.target, &commit, &system, nth))
+                {
+                    eprintln!(
+                        "provable admit: a machine of {system} has the request and waits for its turn, since {} ({})",
+                        note.on, note.at
+                    );
+                    queued.insert(system.clone(), (note.at, note.on));
                 }
                 if let Some(Ok(answers)) = place.map(|place| place.answers(&options.target, &commit, &system))
                     && answers.len() >= nth
@@ -713,17 +752,13 @@ pub fn gate_onto(nix: &dyn Nix, options: &GateOptions, onto: Option<&crate::nix:
             {
                 // No answer came: whether a machine ever took the request says which kind
                 // of silence it was.
-                why.push_str(&match took.get(&requirement.system) {
-                    Some(at) => format!(
-                        "; a machine of {} took the request at {at} and had not answered when the wait ended",
-                        requirement.system
-                    ),
-                    None => format!(
-                        "; no machine of {} said it took the request: none builds for this repository, or none \
-                         was reached",
-                        requirement.system
-                    ),
-                });
+                let system = &requirement.system;
+                why.push_str("; ");
+                why.push_str(&silence(
+                    system,
+                    took.get(system).map(String::as_str),
+                    queued.get(system),
+                ));
             }
         }
         let still = lacking(&checked);
@@ -731,6 +766,7 @@ pub fn gate_onto(nix: &dyn Nix, options: &GateOptions, onto: Option<&crate::nix:
             waits.push(Waited {
                 held: !still.contains(&system),
                 taken: took.get(&system).cloned(),
+                waits: queued.get(&system).cloned(),
                 said: said.get(&system).map(crate::shared::Answer::said).or_else(|| {
                     unread
                         .get(&system)
@@ -859,6 +895,7 @@ pub fn gate_onto(nix: &dyn Nix, options: &GateOptions, onto: Option<&crate::nix:
                     passes: false,
                     said,
                     taken: None,
+                    waits: None,
                 };
                 waiting = Some(waited.clone());
                 waits.push(waited);
@@ -1423,6 +1460,23 @@ pub fn gate_onto(nix: &dyn Nix, options: &GateOptions, onto: Option<&crate::nix:
 /// written: not when one is there already, and not for a target that names no one to sign
 /// shared passes, which has no gate elsewhere reading them.
 pub fn taking(nix: &dyn Nix, options: &GateOptions) -> Result<bool, String> {
+    says(nix, options, crate::shared::working)
+}
+
+/// Say, where [`taking`] does, that this machine has the request and waits for its turn,
+/// and what it waits on.
+pub fn waiting(nix: &dyn Nix, options: &GateOptions, on: &str) -> Result<bool, String> {
+    says(nix, options, |place, writes, signer, part, at| {
+        crate::shared::waiting(place, writes, signer, part, at, on.to_owned())
+    })
+}
+
+/// Have `say` keep a signed note about this machine's part of the commit.
+fn says(
+    nix: &dyn Nix,
+    options: &GateOptions,
+    say: impl FnOnce(&Place, Option<&provable_trust::Acquired>, &Signer, (&str, &str, &str), String) -> Result<bool, String>,
+) -> Result<bool, String> {
     let resolved = nix.resolve(&options.flake)?;
     let commit = options
         .commit
@@ -1451,7 +1505,7 @@ pub fn taking(nix: &dyn Nix, options: &GateOptions) -> Result<bool, String> {
     };
     let writes = applied.cache.writes?;
     let signer = pass_signer(options, authority)?;
-    crate::shared::working(
+    say(
         &place,
         writes.as_ref(),
         &signer,

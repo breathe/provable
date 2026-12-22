@@ -15,6 +15,7 @@ from the nearest pass. A required build is met when the binary cache holds it, s
                           It never waits for another system
   --taking                Judge nothing. Say to a gate elsewhere, where passes are shared,
                           that this machine has begun its system's part
+  --waits WHY             As --taking, but that it has the request and waits for its turn
   --wait SECONDS          As for `provable admit`
   --hint HOST:PORT        As for `provable admit`
   --flake DIR             The flake, in a Git repository. Default: .
@@ -29,5 +30,5 @@ from the nearest pass. A required build is met when the binary cache holds it, s
 The channel moves only forward: a commit that is not after the one it names leaves it.
 
 Exit status: 0 admitted, and published and landed where the target says so; 1 refused, or
-not published or landed; 2 when it could not be judged. With --taking: 0, or 2 when it
-could not be said.
+not published or landed; 2 when it could not be judged. With --taking or --waits: 0,
+or 2 when it could not be said.

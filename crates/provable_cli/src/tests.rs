@@ -2700,7 +2700,7 @@ fn the_reference_names_every_record_and_where_it_is_defined() {
         };
     }
     let mut sources = sources!(
-        admit audit authorities brought build cache change channel check claims collect confine
+        admit answer audit authorities brought build cache change channel check claims collect confine
         costs deploy detached due earlier events evidence gate git help hint hold holds hook inline_tests
         keys landed machine marks measured nix objects offered old_runs passes project reach reads recheck red root roots run
         sample schedule scratch shared shell signal status stderr subject take tree turn
@@ -12728,275 +12728,256 @@ fn the_gate_asks_for_and_waits_for_another_systems_builds() {
     assert_eq!(wanted(), "");
 }
 
-/// Real Nix and Git: the program that builds what a gate elsewhere waits on. It builds the
-/// commit a signed request names, from a checkout of its own, once; builds each request
-/// that stands, one at a look; does not try again one whose build failed; and builds
-/// nothing that a key the configuration names did not ask for.
+/// Real Nix and Git: the job that answers what a gate elsewhere waits on. It proves the
+/// commit a signed request names, from a checkout of its own, once; takes each request that
+/// stands, one at a look; does not try again one that failed; proves nothing that a key it
+/// was not given asked for; and tells each request that has to wait that it does, once, so
+/// that a machine that is busy is not taken for one that is away.
 #[test]
-fn real_nix_a_builder_builds_what_a_signed_request_asks_for() {
+fn real_nix_a_machine_answers_each_signed_request() {
+    use crate::answer::{Came, Proves, answer};
     use crate::channel::{Publication, want};
-    let nixpkgs = std::env::var("PROVABLE_TEST_NIXPKGS")
-        .expect("PROVABLE_TEST_NIXPKGS names a nixpkgs source; the development shell sets it");
-    let helpers = Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("Cargo and nextest set it when a test runs"))
-        .join("../../nix")
-        .canonicalize()
-        .unwrap();
-    let system = NixCli.system().unwrap();
+    use std::collections::BTreeSet;
     let publisher = tempfile::tempdir().unwrap();
     let elsewhere = tempfile::tempdir().unwrap();
     let home = tempfile::tempdir().unwrap();
     let keys = tempfile::tempdir().unwrap();
     let stub = tempfile::tempdir().unwrap();
+    let turns = tempfile::tempdir().unwrap();
     let remote = elsewhere.path().canonicalize().unwrap().join("remote.git");
     run_in(elsewhere.path(), "git", &["init", "-q", "--bare", "remote.git"]);
     let (key, public) = ssh_key(keys.path(), "channel");
     let (other, _) = ssh_key(keys.path(), "other");
     let ids = commits(publisher.path(), &["one", "two", "three", "four", "five"]);
+    let git = |args: &[&str]| run_in(publisher.path(), "git", args).trim().to_owned();
     let pinned = [public.clone()];
-    let ask = |commit: &str, with: &Path| {
+    let ask = |commit: &str| {
         let to = Publication {
             project: Some("app"),
             remote: Some(remote.to_str().unwrap()),
-            key: Some(with),
-            keys: if with == key { &pinned } else { &[] },
+            key: Some(&key),
+            keys: &pinned,
             ..Default::default()
         };
-        // A request by a key the target does not pin is one only a forger makes: made here
-        // by hand, as whoever can write the ref could.
-        match want(publisher.path(), "main", commit, &[], &to) {
-            Ok(at) => at,
-            Err(_) => {
-                let git = |args: &[&str]| run_in(publisher.path(), "git", args).trim().to_owned();
-                let signer = format!("user.signingkey={}", with.display());
-                let tree = git(&["rev-parse", &format!("refs/provable/requests/main/{}^{{tree}}", ids[2])]);
-                let at = git(&[
-                    "-c",
-                    "user.name=test",
-                    "-c",
-                    "user.email=test@example.invalid",
-                    "-c",
-                    "gpg.format=ssh",
-                    "-c",
-                    &signer,
-                    "commit-tree",
-                    &tree,
-                    "-S",
-                    "-m",
-                    "forged",
-                    "-p",
-                    commit,
-                ]);
-                git(&[
-                    "push",
-                    "--quiet",
-                    "--force",
-                    remote.to_str().unwrap(),
-                    &format!("{at}:refs/provable/requests/main/{commit}"),
-                ]);
-                at
-            }
-        }
+        want(publisher.path(), "main", commit, &[], &to).unwrap()
     };
-
-    // What stands for provable: it says what it was asked to do and from which commit, and
-    // ends as it is told to, for all it is asked or for one command. Asked for a job's
-    // turn, it gives it: the command after `--` is run.
-    fs::create_dir(stub.path().join("bin")).unwrap();
-    let calls = stub.path().join("calls");
-    fs::write(
-        stub.path().join("bin/provable"),
-        format!(
-            "#!/bin/sh\nif [ \"$1 $2\" = \"machine request\" ]; then while [ $# -gt 0 ]; do case $1 in --repository) repo=$2;; --at) at=$2;; esac; shift; done; if [ -f {status}.request ]; then cat {status}.request >&2; exit 1; fi; git -C \"$repo\" rev-parse \"$at^\"; exit 0; fi\nif [ \"$1 $2 $3 $4\" = \"machine turn prove-app --asked\" ]; then while [ \"$1\" != -- ]; do shift; done; shift; exec \"$@\"; fi\nword=\nif [ \"$1\" = job ]; then word=\"job \"; shift; fi\ncommand=$1\nif [ \"$2\" = --only-judge ]; then word=\"$word$1 \"; shift; fi\nif [ \"$2\" = --builds ]; then word=\"$word$1 \"; command=$2; shift; fi\necho \"$word$1 $2 $(git -C \"$3\" rev-parse HEAD) $4 routes=$PROVABLE_AUTHORITIES cache=$PROVABLE_BINARY_CACHE\" >> {calls}\nshift 5\necho \"  $*\" >> {calls}\nexit \"$(cat {status}.$command 2>/dev/null || cat {status} 2>/dev/null || echo 0)\"\n",
-            calls = calls.display(),
-            status = stub.path().join("status").display()
-        ),
-    )
-    .unwrap();
-    fs::set_permissions(
-        stub.path().join("bin/provable"),
-        std::os::unix::fs::PermissionsExt::from_mode(0o755),
-    )
-    .unwrap();
-    let expression = format!(
-        r#"let pkgs = import {nixpkgs} {{ system = {system:?}; }}; in
-           import {helpers}/prove.nix {{ inherit pkgs; lib = pkgs.lib; }} {{
-             name = "app"; url = "{remote}"; project = "app"; signedBy = [ "{public} someone" ];
-             provable = "{stub}"; routes = "/routes.json"; binaryCache = "file:///cache";
-           }}"#,
-        helpers = helpers.display(),
-        remote = remote.display(),
-        stub = stub.path().display()
-    );
-    let program = run_in(
-        publisher.path(),
-        "nix",
-        &[
-            "--extra-experimental-features",
-            "nix-command flakes",
-            "build",
-            "--impure",
-            "--no-link",
-            "--print-out-paths",
-            "--expr",
-            &expression,
-        ],
-    );
-    let program = Path::new(program.trim()).join("bin/provable-prove-app");
-    let build = || {
-        let output = std::process::Command::new(&program)
-            .env("HOME", home.path())
-            .output()
-            .unwrap();
-        let said = format!(
-            "{}{}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        );
-        assert!(output.status.success(), "{said}");
-        said
-    };
-    let state = home.path().join(".local/state/provable-prove");
-    let read = |file: &str| fs::read_to_string(state.join(file)).map(|text| text.trim().to_owned());
-    let called = || fs::read_to_string(&calls).unwrap_or_default();
-
-    // Nothing asked for: nothing said, nothing built.
-    assert_eq!(build(), "");
-    assert_eq!(called(), "");
-
-    // A request is built from a checkout of its commit that is gone afterwards, as this
-    // machine (its routes, its cache).
     let withdrawn = |commit: &str| {
         let own = format!("refs/provable/requests/main/{commit}");
         run_in(&remote, "git", &["update-ref", "-d", &own]);
+        git(&["update-ref", "-d", &own]);
     };
-    let second = ask(&ids[1], &key);
-    let said = build();
-    assert!(
-        said.contains(&format!("building {}", ids[1])) && said.contains("built"),
-        "{said}"
-    );
-    // Built, then the checks the target requires of this system, then judged here to
-    // share their passes, with no channel moved: each from the commit asked for, as this
-    // machine.
-    let line = called();
-    let lines: Vec<&str> = line.lines().collect();
-    assert_eq!(lines.len(), 8, "{line}");
-    // First of all it says that it took the request, for the gate that waits on it.
-    assert!(
-        lines[0].starts_with(&format!("admit --only-judge --flake {} --state", ids[1])),
-        "{line}"
-    );
-    assert_eq!(lines[1].trim(), format!("--rev {} --taking main", ids[1]), "{line}");
-    assert!(
-        lines[2].starts_with(&format!("prove --builds --flake {} --state", ids[1])),
-        "{line}"
-    );
-    assert!(lines[2].contains("routes=/routes.json cache=file:///cache"), "{line}");
-    assert!(
-        lines[4].starts_with(&format!("prove --flake {} --state", ids[1])),
-        "{line}"
-    );
-    assert_eq!(lines[5].trim(), "--target main", "{line}");
-    assert!(
-        lines[6].starts_with(&format!("admit --only-judge --flake {} --state", ids[1])),
-        "{line}"
-    );
-    assert_eq!(lines[7].trim(), format!("--rev {} --no-channel main", ids[1]), "{line}");
-    assert!(lines[6].contains("routes=/routes.json cache=file:///cache"), "{line}");
-    assert_eq!(read("app.answered").unwrap(), second);
+
+    // What stands for provable: it says which commit it was asked about and how, and ends
+    // as it is told to for that kind of command.
+    let calls = stub.path().join("calls");
+    let stand_in = |name: &str| {
+        format!(
+            "#!/bin/sh\nall=\"$*\"\nkind=$1\nif [ \"$2\" = --builds ]; then kind=builds; fi\n\
+             while [ \"$1\" != --flake ]; do shift; done\n\
+             echo \"{name} $(git -C \"$2\" rev-parse HEAD): $all\" >> {calls}\n\
+             exit \"$(cat {folder}/$kind 2>/dev/null || echo 0)\"\n",
+            calls = calls.display(),
+            folder = stub.path().display()
+        )
+    };
+    let executable = |path: &Path, text: &str| {
+        fs::write(path, text).unwrap();
+        fs::set_permissions(path, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    };
+    let provable = stub.path().join("provable");
+    executable(&provable, &stand_in("machine's"));
+    let ends = |kind: &str, status: u32| fs::write(stub.path().join(kind), status.to_string()).unwrap();
+    let state = home.path().join("state");
+    let turn = |name: &str| crate::turn::Asked {
+        root: turns.path().into(),
+        name: name.into(),
+        asked: true,
+        holds: vec![],
+        capacity: 2,
+        interval: 30,
+        now: 1000,
+    };
+    let proves = Proves {
+        name: "app".into(),
+        url: remote.display().to_string(),
+        project: "app".into(),
+        target: "main".into(),
+        signed_by: vec![format!("{public} someone")],
+        state: state.clone(),
+        provable,
+        turn: turn("prove-app"),
+    };
+    let look = || answer(&proves, |_| {}).unwrap();
+    let read = |file: &str| {
+        let text = fs::read_to_string(state.join(file)).unwrap_or_default();
+        text.lines().map(str::to_owned).collect::<BTreeSet<String>>()
+    };
+    // What was called since this was last asked, without the folders.
+    let called = || {
+        let text = fs::read_to_string(&calls).unwrap_or_default();
+        let _ = fs::remove_file(&calls);
+        let folder = format!("{}/", state.display());
+        text.replace(&folder, "").lines().map(str::to_owned).collect::<Vec<_>>()
+    };
+    let took = |commit: &str| {
+        format!(
+            "machine's {commit}: admit --only-judge --flake app.checkout --state app.records --rev {commit} --taking main"
+        )
+    };
+    let builds = |commit: &str| format!("machine's {commit}: prove --builds --flake app.checkout --state app.records");
+    let checks =
+        |by: &str, commit: &str| format!("{by} {commit}: prove --target main --flake app.checkout --state app.records");
+    let judges = |by: &str, commit: &str| {
+        format!(
+            "{by} {commit}: admit --only-judge --flake app.checkout --state app.records --rev {commit} --no-channel main"
+        )
+    };
+    let waits = |commit: &str, on: &str| {
+        format!(
+            "machine's {commit}: admit --only-judge --flake app.waits --state app.records --rev {commit} --waits {on} main"
+        )
+    };
+    let whole = |commit: &str| {
+        vec![
+            took(commit),
+            builds(commit),
+            checks("machine's", commit),
+            judges("machine's", commit),
+        ]
+    };
+
+    // Nothing asked for: nothing done.
+    assert_eq!(look(), Came::Nothing);
+    assert_eq!(called(), Vec::<String>::new());
+
+    // First it says that it took the request, for the gate that waits on it. Then the
+    // builds, the checks the target requires of this system, and the judgement that shares
+    // their passes and moves no channel, each at the commit asked for.
+    let second = ask(&ids[1]);
+    assert_eq!(look(), Came::Proved(ids[1].clone()));
+    assert_eq!(called(), whole(&ids[1]));
+    assert_eq!(read("app.answered"), [second].into());
     assert!(!state.join("app.checkout").exists());
-    // Answered: nothing more is done for it.
-    assert_eq!(build(), "");
-    assert_eq!(called().lines().count(), 8);
+    assert_eq!(look(), Came::Nothing, "it is answered");
+    assert_eq!(called(), Vec::<String>::new());
 
-    // A build that fails is said, with where its records are, and not tried again until
-    // something else is asked for.
-    fs::write(stub.path().join("status"), "1").unwrap();
+    // A build that fails is said, with where its records are, and not tried again until it
+    // is asked for again. The commit is not checked, and is judged all the same: that
+    // answers the gate that asked, which stops waiting.
+    ends("builds", 1);
     withdrawn(&ids[1]);
-    let third = ask(&ids[2], &key);
-    let said = build();
-    assert!(said.contains("ended with 1"), "{said}");
-    // What was answered and stands no more is let go of.
-    assert_eq!(read("app.answered").unwrap(), third);
-    assert!(read("app.refused").unwrap().contains("app.records"));
-    assert_eq!(build(), "");
-    // A commit that did not build is not checked, and is judged all the same: the gate
-    // answers the one that asked, which stops waiting for this machine.
-    assert_eq!(called().lines().count(), 14);
+    let third = ask(&ids[2]);
+    let Came::Refused(why) = look() else { panic!() };
     assert!(
-        called()
-            .lines()
-            .nth(12)
-            .unwrap()
-            .starts_with("admit --only-judge --flake")
+        why.contains("its builds ended with 1") && why.contains("app.records"),
+        "{why}"
     );
-    fs::remove_file(stub.path().join("status")).unwrap();
-
-    // A request provable finds was not asked by a key named for it (another key signed it,
-    // whoever could write the ref) is not built, and why is what provable said
-    // (`channel::requested`, its own test).
-    fs::write(
-        stub.path().join("status.request"),
-        "provable machine request: it is not signed by a key named for it",
-    )
-    .unwrap();
-    ask(&ids[3], &other);
-    let said = build();
-    assert!(
-        said.contains(
-            "which provable does not build (provable machine request: it is not signed by a key named for it)"
-        ),
-        "{said}"
+    assert_eq!(read("app.refused"), [why].into());
+    assert_eq!(called(), [took(&ids[2]), builds(&ids[2]), judges("machine's", &ids[2])]);
+    assert_eq!(
+        read("app.answered"),
+        [third.clone()].into(),
+        "what stands no more is let go of"
     );
-    fs::remove_file(stub.path().join("status.request")).unwrap();
-    assert_eq!(called().lines().count(), 14);
-    // The same commit asked for by the channel's key is. That it is not admitted here is
-    // no failure: the machine that asked has passes this one has not been given yet.
-    fs::write(stub.path().join("status.admit"), "1").unwrap();
-    let fourth = ask(&ids[3], &key);
-    let said = build();
-    assert!(said.contains(&format!("built {}", ids[3])), "{said}");
-    // It stands in place of the forged one, and beside the one that failed.
-    assert_eq!(read("app.answered").unwrap(), format!("{third}\n{fourth}"));
-    assert!(read("app.refused").is_err());
-    assert_eq!(called().lines().count(), 22);
+    assert_eq!(look(), Came::Nothing);
+    fs::remove_file(stub.path().join("builds")).unwrap();
 
-    // A check that fails here is said, after what did pass was judged and shared, and the
-    // commit is not tried again.
-    fs::write(stub.path().join("status.prove"), "1").unwrap();
+    // Whoever can write the ref can put a request there, and one that no key it was given
+    // signed is not proved.
+    let signer = format!("user.signingkey={}", other.display());
+    let tree = git(&["rev-parse", &format!("{third}^{{tree}}")]);
+    let forged = git(&[
+        "-c",
+        "user.name=test",
+        "-c",
+        "user.email=test@example.invalid",
+        "-c",
+        "gpg.format=ssh",
+        "-c",
+        &signer,
+        "commit-tree",
+        &tree,
+        "-S",
+        "-m",
+        "forged",
+        "-p",
+        &ids[3],
+    ]);
+    let own = format!("refs/provable/requests/main/{}", ids[3]);
+    git(&["push", "--quiet", remote.to_str().unwrap(), &format!("{forged}:{own}")]);
+    let Came::Refused(why) = look() else { panic!() };
+    assert!(why.contains("is not a request this machine answers"), "{why}");
+    assert_eq!(called(), Vec::<String>::new());
+    // The same commit asked for by the channel's key is. That it is not admitted here (1) is
+    // no failure: the gate that asked has passes this machine was not given yet.
+    withdrawn(&ids[3]);
+    ends("admit", 1);
+    let fourth = ask(&ids[3]);
+    assert_eq!(look(), Came::Proved(ids[3].clone()));
+    assert_eq!(called(), whole(&ids[3]));
+    assert_eq!(read("app.answered"), [third, fourth].into());
+    assert!(!state.join("app.refused").exists());
+
+    // A check that fails is said after what did pass was judged and shared.
+    ends("prove", 1);
     withdrawn(&ids[2]);
     withdrawn(&ids[3]);
-    let fifth = ask(&ids[4], &key);
-    let said = build();
-    assert!(
-        said.contains(&format!("provable prove of {}", ids[4])) && said.contains("ended with 1"),
-        "{said}"
-    );
-    assert_eq!(read("app.answered").unwrap(), fifth);
-    let line = called();
-    assert_eq!(line.lines().count(), 30, "{line}");
-    assert!(
-        line.lines().nth(28).unwrap().starts_with("admit --only-judge --flake"),
-        "{line}"
-    );
-    fs::remove_file(stub.path().join("status.prove")).unwrap();
-
-    // Two gates ask at once, for commits not asked for yet or no more: neither request
-    // replaces the other, and both are built, one at each look.
+    ask(&ids[4]);
+    let Came::Refused(why) = look() else { panic!() };
+    assert!(why.contains("requires of this system ended with 1"), "{why}");
+    assert_eq!(called(), whole(&ids[4]));
+    fs::remove_file(stub.path().join("prove")).unwrap();
     withdrawn(&ids[4]);
-    let own = format!("refs/provable/requests/main/{}", ids[1]);
-    run_in(publisher.path(), "git", &["update-ref", "-d", &own]);
-    let both: Vec<String> = ids[..2].iter().map(|commit| ask(commit, &key)).collect();
-    let said = [build(), build()].concat();
-    for commit in &ids[..2] {
-        assert!(said.contains(&format!("built {commit}")), "{said}");
+
+    // The machine is busy: the request is told so, once, by how many jobs and not which.
+    let busy = ["prove-one", "prove-two"].map(|name| crate::turn::turn(&turn(name)).unwrap().unwrap());
+    ask(&ids[0]);
+    fs::remove_file(stub.path().join("admit")).unwrap();
+    assert_eq!(look(), Came::Waits { told: 1 });
+    assert_eq!(called(), [waits(&ids[0], "2 jobs run there and it is next")]);
+    assert_eq!(look(), Came::Waits { told: 0 }, "told once");
+    assert_eq!(called(), Vec::<String>::new());
+    assert!(!state.join("app.waits").exists());
+    // Another gate asks too: neither request replaces the other. In its turn the machine
+    // takes one, and tells the other, unless it was told already.
+    ask(&ids[1]);
+    busy.into_iter().for_each(crate::turn::Turn::end);
+    let (Came::Proved(first), told) = (look(), called()) else {
+        panic!()
+    };
+    let mut expected = whole(&first);
+    if first == ids[0] {
+        expected.insert(0, waits(&ids[1], crate::turn::ANOTHER));
     }
-    let answered = read("app.answered").unwrap();
-    assert!(
-        answered.lines().count() == 2 && both.iter().all(|at| answered.contains(at)),
-        "{answered}"
+    assert_eq!(told, expected);
+    let Came::Proved(then) = look() else { panic!() };
+    assert_eq!(BTreeSet::from([first, then]), ids[..2].iter().cloned().collect());
+    assert_eq!(look(), Came::Nothing, "both are answered");
+    called();
+
+    // A repository checked by a provable it builds itself: that one runs the checks and
+    // judges, once it is built.
+    fs::create_dir_all(publisher.path().join("own/bin")).unwrap();
+    executable(&publisher.path().join("own/bin/provable"), &stand_in("own"));
+    let system = NixCli.system().unwrap();
+    fs::write(
+        publisher.path().join("flake.nix"),
+        format!(r#"{{ outputs = _: {{ provable = {{ checkedBy = "own"; builds.{system}.own = ./own; }}; }}; }}"#),
+    )
+    .unwrap();
+    git(&["add", "flake.nix", "own"]);
+    let sixth = commits(publisher.path(), &["six"]).remove(0);
+    ask(&sixth);
+    assert_eq!(look(), Came::Proved(sixth.clone()));
+    assert_eq!(
+        called(),
+        [
+            took(&sixth),
+            builds(&sixth),
+            checks("own", &sixth),
+            judges("own", &sixth)
+        ]
     );
-    assert_eq!(build(), "", "both are answered");
 }
 
 /// A deployment with a key publishes what its verify command proved: a signed ref of its
@@ -16086,9 +16067,7 @@ in {{
         "{gate}"
     );
     assert!(
-        prove.contains("machine turn prove-tool --asked")
-            && prove.find("ls-remote") < prove.find("machine turn prove-tool --asked")
-            && prove.find("machine turn prove-tool --asked") < prove.find("prove --builds"),
+        prove.contains("machine answer tool --url ") && prove.contains(" --capacity 2 --interval "),
         "{prove}"
     );
     // It does nothing the gate did not ask of it: nothing of the repository runs of itself
@@ -19817,7 +19796,7 @@ fn the_gate_waits_for_another_systems_passes() {
     assert_eq!(report.waited[0].taken, None);
     let why = report.admission.requirements[0].why.clone().unwrap();
     assert!(
-        why.contains("no machine of other-system said it took the request"),
+        why.contains("no machine of other-system said it has the request"),
         "{why}"
     );
     // The machine that builds for it says so when it takes the request, signed where its
@@ -19839,6 +19818,23 @@ fn the_gate_waits_for_another_systems_passes() {
         publish: false,
         hints: vec![],
     };
+    // Before that, when it has the request and it is not its turn, it says so, once: a busy
+    // machine is not taken for one that is away.
+    let on = "2 jobs run there and it is next";
+    *nix.system.borrow_mut() = "other-system".into();
+    assert_eq!(crate::gate::waiting(&nix, &taking, on), Ok(true));
+    assert_eq!(crate::gate::waiting(&nix, &taking, "another reason"), Ok(false));
+    *nix.system.borrow_mut() = "test-system".into();
+    let report = gated(state.path(), here.path(), &gating_routes, 50);
+    assert_eq!(report.waited[0].taken, None);
+    assert_eq!(report.waited[0].waits.clone().expect("it said it waits").1, on);
+    let why = report.admission.requirements[0].why.clone().unwrap();
+    assert!(
+        why.contains("a machine of other-system has the request and had not started on it")
+            && why.contains(on)
+            && why.contains(&report.waited[0].silence()),
+        "{why}"
+    );
     *nix.system.borrow_mut() = "other-system".into();
     assert_eq!(crate::gate::taking(&nix, &taking), Ok(true));
     assert_eq!(crate::gate::taking(&nix, &taking), Ok(false), "said once");

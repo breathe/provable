@@ -76,7 +76,7 @@ const SHOWN: &[&str] = &["taken", "costs", "keys", "signal", "evidence"];
 const JOB: &str = "machine";
 
 /// The commands under [`JOB`], read only after it.
-const JOBS: &[&str] = &["gc", "hint", "request", "service", "turn"];
+const JOBS: &[&str] = &["answer", "gc", "hint", "service", "turn"];
 
 /// What was typed, with [`JOB`] taken from its front when one of its commands follows it.
 /// One typed by its bare name, or after the word `job` that came before, is refused with
@@ -129,7 +129,7 @@ every command and its options; most are run by the jobs a machine keeps, and sel
        provable shell-hook bash|fish|zsh [--cache DIR] DIR ...
        provable shell [--flake DIR] [--cache DIR] [SHELL] [-- COMMAND ...]
        provable prove --builds [--flake DIR] [--state DIR] [--staged | --rev REV] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [ENTRY ...]
-       provable admit --only-judge [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--rev COMMIT] [--no-channel] [--taking] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--wait SECONDS] [--hint HOST:PORT ...] TARGET
+       provable admit --only-judge [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--rev COMMIT] [--no-channel] [--taking | --waits WHY] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--wait SECONDS] [--hint HOST:PORT ...] TARGET
        provable take [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--branch BRANCH] [--remote REMOTE] [--channel TARGET] --project PROJECT [--signed-by KEY ...] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--wait SECONDS] [--hint HOST:PORT ...] [--jobs N] INPUT TARGET
        provable gate [--flake DIR] [--remote REMOTE] [--branch BRANCH] [--target TARGET] [--wait SECONDS] [--input INPUT --project PROJECT [--channel TARGET] [--signed-by KEY ...]] ...
        provable show taken [--json] INPUT [DIR ...]
@@ -167,7 +167,7 @@ every command and its options; most are run by the jobs a machine keeps, and sel
        provable authority endorse NAME --by AUTHORITY [--flake DIR] [--routes FILE]
        provable machine hint send HOST:PORT ...
        provable machine hint drain
-       provable machine request --repository DIR --project PROJECT --target TARGET --at COMMIT [--signed-by KEY ...]
+       provable machine answer NAME --url URL --project PROJECT --target TARGET [--signed-by KEY ...] [--capacity COUNT] [--interval SECONDS] [--state DIR] [--turns DIR]
        provable machine turn NAME [--asked] [--holds NAME ...] [--capacity COUNT] [--interval SECONDS] [--turns DIR] -- COMMAND ...
        provable mark new [--marks DIR] [--planted WORDS]
        provable mark plant [--marks DIR] [--planted WORDS] FILE
@@ -234,15 +234,8 @@ enum Request {
     Landed(provable_cli::landed::Options, AdmitOptions),
     /// Root on a machine, approved by its owner's presence.
     Root(RootAsked),
-    /// Whether a request to prove was asked by a key named for it, and the commit it asks
-    /// for (`provable machine request`).
-    Requested {
-        repository: PathBuf,
-        project: String,
-        target: String,
-        at: String,
-        signed_by: Vec<String>,
-    },
+    /// Answer what a gate elsewhere asked of this machine (`provable machine answer`).
+    Answer(provable_cli::answer::Proves),
     /// Collect the store now, unless a run of provable's holds it; and a binary cache, when
     /// one is given and its collection is due.
     Gc {
@@ -283,7 +276,8 @@ enum Request {
     Take(provable_cli::take::TakeOptions, AdmitOptions),
     Judge(GateOptions),
     /// Say only that this machine has taken a request for its part of a commit.
-    Taking(GateOptions),
+    /// Or, given what it waits on, that it has the request and has not begun.
+    Taking(GateOptions, Option<String>),
     /// The records behind a commit, read together; and a file to write the chain to as a
     /// Lean term.
     /// The options, the file Lean is given the chain in, and whether it is said as JSON.
@@ -1421,30 +1415,68 @@ fn parse_as(mut args: impl Iterator<Item = String>, shown: bool) -> Result<Reque
                 _ => Err(wrong()),
             };
         }
-        Some(c) if c == "request" => {
-            let wrong = |what: &str| format!("provable machine request: {what}\n{USAGE}");
-            let (mut repository, mut project, mut target, mut at) = (None, None, None, None);
-            let mut signed_by = vec![];
+        Some(c) if c == "answer" => {
+            let wrong = |what: &str| format!("provable machine answer: {what}\n{USAGE}");
+            let (mut name, mut url, mut project, mut target) = (None, None, None, None);
+            let (mut signed_by, mut capacity, mut interval) = (vec![], 2usize, 60u64);
+            let (mut state, mut root) = (None, None);
             let mut args = args;
             while let Some(arg) = args.next() {
                 let mut value = || args.next().ok_or_else(|| wrong(&format!("{arg} needs a value")));
                 match arg.as_str() {
-                    "--repository" => repository = Some(PathBuf::from(value()?)),
+                    "--url" => url = Some(value()?),
                     "--project" => project = Some(value()?),
                     "--target" => target = Some(value()?),
-                    "--at" => at = Some(value()?),
                     "--signed-by" => signed_by.push(value()?),
-                    other => return Err(wrong(&format!("unexpected {other:?}"))),
+                    "--capacity" => {
+                        capacity = value()?
+                            .parse()
+                            .ok()
+                            .filter(|count| *count > 0)
+                            .ok_or_else(|| wrong("--capacity is a count of at least 1"))?
+                    }
+                    "--interval" => {
+                        interval = value()?
+                            .parse()
+                            .map_err(|_| wrong("--interval is a number of seconds"))?
+                    }
+                    "--state" => state = Some(PathBuf::from(value()?)),
+                    "--turns" => root = Some(PathBuf::from(value()?)),
+                    other if other.starts_with('-') || name.is_some() => {
+                        return Err(wrong(&format!("unexpected {other:?}")));
+                    }
+                    _ => name = Some(arg),
                 }
             }
-            let needs = |flag: &str| wrong(&format!("it needs {flag}"));
-            return Ok(Request::Requested {
-                repository: repository.ok_or_else(|| needs("--repository"))?,
+            let needs = |what: &str| wrong(&format!("it needs {what}"));
+            let name: String = name.ok_or_else(|| needs("a name"))?;
+            if name.contains(['/', '.']) || name.is_empty() {
+                return Err(wrong("a name has no / and no ."));
+            }
+            return Ok(Request::Answer(provable_cli::answer::Proves {
+                url: url.ok_or_else(|| needs("--url"))?,
                 project: project.ok_or_else(|| needs("--project"))?,
                 target: target.ok_or_else(|| needs("--target"))?,
-                at: at.ok_or_else(|| needs("--at"))?,
                 signed_by,
-            });
+                state: state
+                    .or_else(provable_cli::answer::default_state)
+                    .ok_or_else(|| wrong("HOME is not set"))?,
+                provable: std::env::current_exe().map_err(|error| wrong(&error.to_string()))?,
+                turn: provable_cli::turn::Asked {
+                    root: root
+                        .or_else(provable_cli::turn::default_root)
+                        .ok_or_else(|| wrong("HOME is not set"))?,
+                    name: format!("prove-{name}"),
+                    asked: true,
+                    holds: vec![],
+                    capacity,
+                    interval,
+                    now: std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map_or(0, |since| since.as_secs()),
+                },
+                name,
+            }));
         }
         Some(c) if c == "turn" => {
             let wrong = |what: &str| format!("provable machine turn: {what}\n{USAGE}");
@@ -1572,6 +1604,7 @@ fn parse_as(mut args: impl Iterator<Item = String>, shown: bool) -> Result<Reque
     // `--staged`: what the run is of is the index, exactly.
     let mut staged = false;
     let mut taking = false;
+    let mut waits: Option<String> = None;
     let mut shared = false;
     let mut evidence_json = false;
     let mut given_routes: Vec<String> = vec![];
@@ -1599,6 +1632,7 @@ fn parse_as(mut args: impl Iterator<Item = String>, shown: bool) -> Result<Reque
             }
             "--no-channel" if command == "judge" => publish = false,
             "--taking" if command == "judge" => taking = true,
+            "--waits" if command == "judge" => waits = Some(args.next().ok_or("--waits needs what it waits on")?),
             "--rev"
                 if matches!(
                     command.as_str(),
@@ -1866,10 +1900,11 @@ fn parse_as(mut args: impl Iterator<Item = String>, shown: bool) -> Result<Reque
                     publish,
                     hints,
                 };
-                Ok(match taking {
-                    true => Request::Taking(options),
-                    false => Request::Judge(options),
-                })
+                match (taking, waits) {
+                    (true, Some(_)) => Err(format!("a request is taken or waits, not both\n{USAGE}")),
+                    (false, None) => Ok(Request::Judge(options)),
+                    (_, waits) => Ok(Request::Taking(options, waits)),
+                }
             }
             Err(_) => Err(format!("provable admit --only-judge takes one target\n{USAGE}")),
         },
@@ -3079,17 +3114,7 @@ fn say_gated(report: &provable_cli::gate::GateReport, state: &std::path::Path) -
             }
             // No answer, and what was waited for did not come: whether a machine ever took
             // the request says which kind of silence that was.
-            None if !waited.held && waited.passes => match &waited.taken {
-                Some(at) => println!(
-                    "waited: a machine of {} took the request at {at} and had not answered when the wait ended",
-                    waited.system
-                ),
-                None => println!(
-                    "waited: no machine of {} said it took the request: none builds for this repository, or none \
-                     was reached",
-                    waited.system
-                ),
-            },
+            None if !waited.held && waited.passes => println!("waited: {}", waited.silence()),
             None => {}
         }
     }
@@ -3646,22 +3671,34 @@ fn main() -> ExitCode {
             }
             ExitCode::from(worst)
         }
-        Request::Requested {
-            repository,
-            project,
-            target,
-            at,
-            signed_by,
-        } => match provable_cli::channel::requested(&repository, &project, &target, &at, &signed_by) {
-            Ok(commit) => {
-                println!("{commit}");
-                ExitCode::SUCCESS
+        Request::Answer(proves) => {
+            use provable_cli::answer::Came;
+            let say = |what: &str| {
+                let now = provable_steps::timestamp(std::time::SystemTime::now());
+                println!("{now} provable machine answer {}: {what}", proves.name);
+            };
+            // What a request came to is said to the gate that made it, and here: it is no
+            // failure of this job.
+            match provable_cli::answer::answer(&proves, say) {
+                Ok(Came::Nothing | Came::Waits { .. }) => ExitCode::SUCCESS,
+                Ok(Came::Proved(commit)) => {
+                    say(&format!("proved {commit}"));
+                    ExitCode::SUCCESS
+                }
+                Ok(Came::Refused(why)) => {
+                    say(&why);
+                    ExitCode::SUCCESS
+                }
+                Ok(Came::Later(why)) => {
+                    say(&format!("{why}; next time"));
+                    ExitCode::SUCCESS
+                }
+                Err(why) => {
+                    eprintln!("provable machine answer: {why}");
+                    ExitCode::from(2)
+                }
             }
-            Err(why) => {
-                eprintln!("provable machine request: {why}");
-                ExitCode::from(1)
-            }
-        },
+        }
         Request::Turn(asked, command) => match provable_cli::turn::turn_soon(
             &asked,
             |asked, wait| {
@@ -4191,20 +4228,31 @@ fn main() -> ExitCode {
                 ExitCode::from(2)
             }
         },
-        Request::Taking(options) => match provable_cli::gate::taking(&NixCli, &options) {
-            Ok(true) => {
-                println!("provable admit: said that this machine took the request, for the gate that asked");
-                ExitCode::SUCCESS
+        Request::Taking(options, waits) => {
+            let (told, what) = match &waits {
+                None => (provable_cli::gate::taking(&NixCli, &options), "took the request"),
+                Some(on) => (
+                    provable_cli::gate::waiting(&NixCli, &options, on),
+                    "has the request and waits for its turn",
+                ),
+            };
+            match told {
+                Ok(true) => {
+                    println!("provable admit: said that this machine {what}, for the gate that asked");
+                    ExitCode::SUCCESS
+                }
+                Ok(false) => {
+                    println!(
+                        "provable admit: nothing to say: it was said already, or the target names no one to sign it"
+                    );
+                    ExitCode::SUCCESS
+                }
+                Err(message) => {
+                    eprintln!("provable admit: it could not be said that this machine {what}: {message}");
+                    ExitCode::from(2)
+                }
             }
-            Ok(false) => {
-                println!("provable admit: nothing to say: it was said already, or the target names no one to sign it");
-                ExitCode::SUCCESS
-            }
-            Err(message) => {
-                eprintln!("provable admit: it could not be said that this machine took the request: {message}");
-                ExitCode::from(2)
-            }
-        },
+        }
         Request::Judge(options) => match gate(&NixCli, &options) {
             Ok(report) => say_gated(&report, &options.state),
             Err(message) => {
