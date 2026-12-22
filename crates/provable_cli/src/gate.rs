@@ -1265,9 +1265,14 @@ pub fn gate_onto(nix: &dyn Nix, options: &GateOptions, onto: Option<&crate::nix:
         publish(nix, &options.flake, &options.cache_root, &channel, &message, &to)
     });
     // What the channel holds in the binary cache is said there each time it is published,
-    // so the cache's collection keeps it (docs/design.md, What the binary cache keeps).
+    // so the cache's collection keeps it (docs/design.md, What the binary cache keeps). A
+    // channel that offers no build has nothing there, and needs no cache.
+    let nothing_there = || {
+        crate::channel::held(&options.flake, &options.target)
+            .is_ok_and(|held| held.is_some_and(|(_, paths)| paths.is_empty()))
+    };
     let holds = match &channel {
-        Some(Ok(Published::Moved { .. } | Published::Unchanged { .. })) => {
+        Some(Ok(Published::Moved { .. } | Published::Unchanged { .. })) if !nothing_there() => {
             let wrote = (|| {
                 let declared = builds_of(&local_system).ok().and_then(|builds| builds.binary_cache);
                 let applied = options.cache.apply(declared, nix)?;
@@ -1520,9 +1525,12 @@ fn pass_signer(options: &GateOptions, authority: &str) -> Result<Signer, String>
             "the authority that signs shared passes, {authority:?}, is {:?} on this machine: only a key the hardware holds signs one, through the routes' helper",
             had.form
         )),
-        (Err(refusal), _) => Err(format!(
-            "the authority that signs shared passes: {refusal}; name the machine's routes with PROVABLE_AUTHORITIES"
+        // Another machine may be the one meant to share: this one is then as it should be.
+        (Err(refusal @ provable_trust::Refusal::NoRoute { .. }), _) => Err(format!(
+            "{refusal}, which signs them. That is as it should be where only another machine shares passes; if this \
+             one is to, name its routes with PROVABLE_AUTHORITIES"
         )),
+        (Err(refusal), _) => Err(format!("the authority that signs shared passes: {refusal}")),
     }
 }
 

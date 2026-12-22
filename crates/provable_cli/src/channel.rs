@@ -1624,18 +1624,23 @@ fn hold(
 }
 
 /// What `target`'s channel needs kept in a binary cache (docs/design.md, What the binary
-/// cache keeps): every store path it names now and named before its last move, on every
-/// system, and the newest path each deployment that publishes what it qualified proved,
-/// as the repository holding `flake` has them. The channel's commit, and the paths in
-/// order; none when the target has no channel yet.
+/// cache keeps): every build it names now and named before its last move, on every system,
+/// and the newest path each deployment that publishes what it qualified proved, as the
+/// repository holding `flake` has them. The channel's commit, and the paths in order; none
+/// when the target has no channel yet. A check's outputs are left out: they are put in no
+/// binary cache, and so there is nothing there to keep.
 pub fn held(flake: &Path, target: &str) -> Result<Option<(String, Vec<String>)>, String> {
     let Some((at, now)) = current(flake, target)? else {
         return Ok(None);
     };
     let mut paths = BTreeSet::new();
-    let every = |channel: &Channel, paths: &mut BTreeSet<String>| {
-        for system in channel.systems.values() {
-            paths.extend(system.offers.values().map(|offer| offer.path().clone()));
+    let mut of_checks = BTreeSet::new();
+    let mut every = |channel: &Channel, paths: &mut BTreeSet<String>| {
+        for offer in channel.systems.values().flat_map(|system| system.offers.values()) {
+            match offer {
+                Offer::Build { path, .. } => paths.insert(path.clone()),
+                Offer::Check { path, .. } => of_checks.insert(path.clone()),
+            };
         }
     };
     every(&now, &mut paths);
@@ -1659,7 +1664,9 @@ pub fn held(flake: &Path, target: &str) -> Result<Option<(String, Vec<String>)>,
         let record = git(flake, &["show", &format!("{at}:qualification.json")], None)?;
         let proved: Qualified =
             provable_records::decode(record.as_bytes()).map_err(|e| format!("a qualified ref at {at}: {e}"))?;
-        paths.insert(proved.path);
+        if !of_checks.contains(&proved.path) {
+            paths.insert(proved.path);
+        }
     }
     Ok(Some((at, paths.into_iter().collect())))
 }

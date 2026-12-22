@@ -10156,40 +10156,13 @@ fn an_admitted_commit_moves_the_targets_channel_forward() {
         ]
     );
     assert!(Path::new(&v1.path()).exists());
-    // What the channel needs kept in a binary cache is the same two, on every system, and
-    // a gate with no binary cache says why it said nothing there.
-    let (at, held) = crate::channel::held(repo.path(), "main").unwrap().unwrap();
-    let mut both = vec![v1.path().clone(), v2.path().clone()];
-    both.sort();
-    assert_eq!(held, both);
+    // They are a check's outputs, which no binary cache is given: the channel needs nothing
+    // kept there, and a gate asks for no cache and says nothing of one.
+    let (_, held) = crate::channel::held(repo.path(), "main").unwrap().unwrap();
+    assert_eq!(held, Vec::<String>::new());
     let report = gated(&ids[1]);
-    let not_said = report.holds.clone().unwrap();
-    assert!(
-        not_said.object.is_none()
-            && not_said
-                .why
-                .as_deref()
-                .is_some_and(|why| why.contains("no binary cache")),
-        "{not_said:?}"
-    );
-    // And that is recorded beside the admission, where a reader of the change finds it.
-    assert_eq!(report.holds_unrecorded, None);
-    assert_eq!(crate::holds::newest(state.path(), "main", &ids[1]), Some(not_said));
-    // Written to a cache, it says the channel's commit and those paths, under the
-    // repository and target.
-    let folder = tempfile::tempdir().unwrap();
-    let objects = crate::objects::Objects::Folder(folder.path().into());
-    let (name, holds) = crate::holds::write(repo.path(), "git+https://example.invalid/app", "main", &objects, None)
-        .unwrap()
-        .unwrap();
-    let said = crate::holds::HoldsSaid::of("main", &ids[1], Ok((objects.named(&name), holds))).said();
-    assert!(said.contains("(2 paths)") && said.contains(&name), "{said}");
-    assert_eq!(name, crate::holds::object("git+https://example.invalid/app", "main"));
-    let written: crate::holds::Holds = serde_json::from_slice(&objects.get(&name, None).unwrap().unwrap()).unwrap();
-    assert_eq!(
-        (written.at, written.paths, written.target),
-        (at, both, "main".to_owned())
-    );
+    assert_eq!((report.holds, report.holds_unrecorded), (None, None));
+    assert_eq!(crate::holds::newest(state.path(), "main", &ids[1]), None);
 
     // A commit the channel's is not an ancestor of, and an earlier one: it stays.
     for behind in [&side, &ids[0]] {
@@ -10379,6 +10352,30 @@ fn a_channel_offers_a_build_entry_the_target_requires() {
             .borrow()
             .iter()
             .any(|link| link.ends_with("current-test-system-tool") && fs::read_link(link).unwrap() == Path::new(&out))
+    );
+    // A build is fetched from the binary cache, so the channel needs it kept there. The gate
+    // could not write to that cache, says so, and records it beside the admission, where a
+    // reader of the change finds it.
+    let (at, held) = crate::channel::held(repo.path(), "main").unwrap().unwrap();
+    assert_eq!(held, std::slice::from_ref(&out));
+    let not_said = report.holds.clone().unwrap();
+    assert!(not_said.object.is_none() && not_said.why.is_some(), "{not_said:?}");
+    assert_eq!(report.holds_unrecorded, None);
+    assert_eq!(crate::holds::newest(state.path(), "main", &ids[0]), Some(not_said));
+    // Written to a cache, it says the channel's commit and that path, under the repository
+    // and target.
+    let folder = tempfile::tempdir().unwrap();
+    let objects = crate::objects::Objects::Folder(folder.path().into());
+    let (name, holds) = crate::holds::write(repo.path(), "git+https://example.invalid/app", "main", &objects, None)
+        .unwrap()
+        .unwrap();
+    let said = crate::holds::HoldsSaid::of("main", &ids[0], Ok((objects.named(&name), holds))).said();
+    assert!(said.contains("(1 path)") && said.contains(&name), "{said}");
+    assert_eq!(name, crate::holds::object("git+https://example.invalid/app", "main"));
+    let written: crate::holds::Holds = serde_json::from_slice(&objects.get(&name, None).unwrap().unwrap()).unwrap();
+    assert_eq!(
+        (written.at, written.paths, written.target),
+        (at, held, "main".to_owned())
     );
     assert!(nix.built.borrow().is_empty(), "the gate builds nothing");
 }
@@ -13860,11 +13857,17 @@ fn a_change_admitted_elsewhere_is_read_where_its_channel_is_published() {
             "refs/provable/channel/main:refs/provable/channel/main",
         ],
     );
+    let published_said = |found: &Change| {
+        let stage = found.stages.iter().find(|stage| stage.stage == "published").unwrap();
+        stage.said.clone()
+    };
+    let alone = "that is this checkout's own channel, and origin has not its last move";
+    assert!(!published_said(&asked(&ids[2], &published(repo.path()))).contains(alone));
     moves(repo.path(), &ids[3]);
-    assert_eq!(
-        stages(&asked(&ids[3], &published(repo.path()))),
-        (State::Done, State::Done, State::Done)
-    );
+    let ahead = asked(&ids[3], &published(repo.path()));
+    assert_eq!(stages(&ahead), (State::Done, State::Done, State::Done));
+    // And it says that nobody else has it.
+    assert!(published_said(&ahead).ends_with(alone), "{}", published_said(&ahead));
     run_in(repo.path(), "git", &["update-ref", "refs/provable/channel/main", &own]);
 
     // The remote does not answer: what the checkout has says of the first, and of another

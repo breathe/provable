@@ -184,6 +184,23 @@ fn furthest(repository: &Path, target: &str, channels: &[Published]) -> String {
     furthest
 }
 
+/// The remotes that have a channel of `target` and have not the move this checkout's own is
+/// at: what that move says is known here alone.
+fn only_here<'a>(repository: &Path, target: &str, channels: &'a [Published]) -> Vec<&'a str> {
+    let own = crate::channel::reference(target);
+    channels
+        .iter()
+        .filter(|published| {
+            published.channels.as_ref().is_ok_and(|channels| {
+                channels.iter().any(|(of, theirs)| {
+                    of == target && git(repository, &["merge-base", "--is-ancestor", &own, theirs]).is_err()
+                })
+            })
+        })
+        .map(|published| published.remote.as_str())
+        .collect()
+}
+
 fn git(dir: &Path, arguments: &[&str]) -> Result<String, String> {
     let output = std::process::Command::new("git")
         .arg("-C")
@@ -342,11 +359,12 @@ pub fn change(asked: &Asked) -> Change {
         .filter_map(|file| json(file))
         .collect();
     let newest = admissions.last();
-    let moves = moves(
-        asked.repository,
-        asked.target,
-        &furthest(asked.repository, asked.target, asked.channels),
-    );
+    let read = furthest(asked.repository, asked.target, asked.channels);
+    let without = match read == crate::channel::reference(asked.target) {
+        true => only_here(asked.repository, asked.target, asked.channels),
+        false => vec![],
+    };
+    let moves = moves(asked.repository, asked.target, &read);
     let mut order: Vec<&str> = moves
         .as_ref()
         .map(|moves| moves.iter().map(|(_, _, admitted)| admitted.as_str()).collect())
@@ -590,6 +608,15 @@ pub fn change(asked: &Asked) -> Change {
             }
         },
     };
+
+    // A move made in this checkout and pushed nowhere is no word to anyone who follows.
+    if moves.is_ok() && !without.is_empty() {
+        published.said = format!(
+            "{}; that is this checkout's own channel, and {} has not its last move",
+            published.said,
+            without.join(" and ")
+        );
+    }
 
     // Until every remote has said what its channel is, one not seen to name it may.
     if published.state != State::Done {

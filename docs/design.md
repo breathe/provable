@@ -375,7 +375,8 @@ The four kinds of record (The model) impose rules:
 Every record says its schema and kind, what it is about, which provable made it, where and
 when, and which records it rests on, so a chain can be walked without knowing each kind.
 Records are JSON files written once and never edited. A database or an index only mirrors
-them and can be deleted and made again.
+them and can be deleted and made again. Whoever reads a record takes a new version of its
+form before whoever writes it: a gate before the machines whose passes it reads.
 
 **A measurement stands without what it was made from.** What an observer sent is a
 **recording**: large, kept for a time, then deleted. A **projection** is a versioned
@@ -925,9 +926,10 @@ Every machine that builds writes to a binary cache, so no one machine knows what
 still wanted. The rule is the store's: what something holds is kept, and the rest is
 collected.
 
-- **A gate says what it holds when it publishes**: what its channel names now and named
+- **A gate says what it holds when it publishes**: the builds its channel names now and named
   before, and what each deployment last verified, with all they need. Not said again for 30
-  days, it lapses.
+  days, it lapses. A channel that offers only a check's outputs holds nothing there, since
+  no binary cache is given those.
 - **What nothing holds goes after 7 days.** The wait is for a build no channel names yet, and
   it stands in for a lock that the machines would otherwise have to share.
 - **Nothing goes until holds have been said for 30 days**, or a channel that has not moved
