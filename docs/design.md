@@ -584,7 +584,7 @@ branch stays. Either way it is recorded within minutes, with the checks that fai
 
 - **A refusal holds until something moves**: the channel, or the branch. Only a finding
   holds. A take that was interrupted, or was admitted and could not be pushed, learnt nothing
-  against the commit, and is tried again.
+  against the commit, and is tried again; it wants a person once that happens twice running.
 - **One commit takes the input whole.** Where a repository names the input elsewhere too (a
   second lock file), it declares the command that moves that, and both are in one commit.
 - **Nobody's work is touched.** The checkout someone works in is never written to.

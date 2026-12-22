@@ -305,6 +305,11 @@ impl TakeEnded {
         }
     }
 
+    /// Whether it ended with nothing learnt of the two commits, and so is tried again.
+    pub fn learnt_nothing(&self) -> bool {
+        !self.holds() && !matches!(self, TakeEnded::Admitted { .. })
+    }
+
     /// The commit that was made, where the take got that far.
     pub fn made(&self) -> Option<&Made> {
         match self {

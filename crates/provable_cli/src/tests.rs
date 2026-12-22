@@ -10769,9 +10769,68 @@ fn a_channel_moves_with_its_branch_or_not_at_all() {
         // One the branch has already: the channel stays, and the branch does not go back.
         let report = gated(&taken);
         assert!(matches!(&report.channel, Some(Ok(Published::NotAfter { .. }))));
+        // Whoever records how it ended has the reason, and not only that there is one.
+        assert_eq!(
+            report.unpublished(),
+            Some(format!(
+                "refs/provable/channel/main names {merged}, which this commit is not after"
+            ))
+        );
         assert_eq!((channel(), branch()), (Some(at.clone()), merged.clone()));
         assert_eq!(report.landed.is_some_and(|landed| landed.is_err()), !by_a_take);
     }
+}
+
+/// A take that learnt nothing is tried again, and wants a person once that happens twice
+/// running (docs/design.md, A repository takes what an input's gate admitted). The sequence
+/// is the race it came from: a person's commit lands while the take waits for another
+/// machine, and the next take, on that commit, is admitted.
+#[test]
+fn a_take_that_is_tried_again_wants_a_person_only_the_second_time() {
+    use crate::status::{Level, status};
+    use crate::take::{Made, TakeEnded, TakeRecord};
+    let folder = tempfile::tempdir().unwrap();
+    let repository = folder.path().to_path_buf();
+    let records = provable_records::DirectoryStore::new(repository.join(".provable"));
+    let commit = || Made {
+        made: "e".repeat(40),
+        moved: vec!["flake.lock".into()],
+        run: None,
+    };
+    let mut times = 0;
+    let mut ends = |ended: TakeEnded| {
+        times += 1;
+        let at = format!("20261209T00000{times}000Z");
+        let record = TakeRecord {
+            input: "dep".into(),
+            commit: "c".repeat(40),
+            channel_commit: "d".repeat(40),
+            from: "a".repeat(40),
+            branch: "main".into(),
+            branch_at: "b".repeat(40),
+            at: format!("2026-12-09T00:00:0{times}.000Z"),
+            said: "how it ended".into(),
+            span: None,
+            span_unread: None,
+            differed: vec![],
+            ended,
+        };
+        let name = provable_records::Name::new(format!("takes/dep/{at}-cccccccccccc.json")).unwrap();
+        provable_records::create(&records, &name, &record).unwrap();
+        let seen = status(std::slice::from_ref(&repository), None, 1_797_000_000);
+        (seen.repositories[0].takes[0].level, seen.level)
+    };
+    let ok = (Level::Ok, Level::Ok);
+    let attention = (Level::Attention, Level::Attention);
+    assert_eq!(ends(TakeEnded::ChannelNotPublished { commit: commit() }), ok);
+    assert_eq!(ends(TakeEnded::Admitted { commit: commit() }), ok);
+    // Another kind of the same: it is the second running that counts, not its name.
+    assert_eq!(ends(TakeEnded::Interrupted { commit: commit() }), ok);
+    assert_eq!(ends(TakeEnded::AdmittedNotPushed { commit: commit() }), attention);
+    assert_eq!(ends(TakeEnded::Error), attention);
+    // A finding wants a person at once, and what comes after one is a first again.
+    assert_eq!(ends(TakeEnded::GateRefused { commit: commit() }), attention);
+    assert_eq!(ends(TakeEnded::Error), ok);
 }
 
 /// What could not be published is said before anything runs (docs/design.md, The gate): a
@@ -25047,7 +25106,7 @@ fn a_pass_that_wrote_to_standard_error_is_a_notice_until_a_run_writes_none() {
 }
 
 /// `provable status` judges where each repository stands from its records alone: a check
-/// whose newest outcome failed is failing; a take that did not end admitted, a scheduled
+/// whose newest outcome failed is failing; a take that was refused, a scheduled
 /// check not passed for more than an interval past due, and a folder that is not there
 /// want attention; a "not now" is no failure; what a take's own runs found is the take's,
 /// not the branch's; and the machine's notes say who holds it.

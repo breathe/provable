@@ -824,10 +824,11 @@ pub fn store(cache: &Path, holder: &str) -> io::Result<Store> {
         Ok(()) => {}
         Err(fs::TryLockError::Error(error)) => return Err(error),
         Err(fs::TryLockError::WouldBlock) => {
-            eprintln!(
-                "provable: waiting for the store's garbage collection to end ({})",
-                store_held(cache).join("; ")
-            );
+            let by = match store_held(cache) {
+                held if held.is_empty() => "it has not said which it is".to_owned(),
+                held => held.join("; "),
+            };
+            eprintln!("provable: waiting for the store's garbage collection to end ({by})");
             lock.lock_shared()?;
         }
     }

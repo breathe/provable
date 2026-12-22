@@ -119,6 +119,22 @@ pub struct GateReport {
     pub earlier: Option<crate::earlier::Earlier>,
 }
 
+impl GateReport {
+    /// Why an admitted commit's channel or branch is not at it, when that is so: the channel
+    /// could not be published, or names a commit this one is not after, or the branch was
+    /// not moved.
+    pub fn unpublished(&self) -> Option<String> {
+        match (&self.channel, &self.landed) {
+            (Some(Err(why)), _) => Some(why.clone()),
+            (Some(Ok(Published::NotAfter { reference, names })), _) => {
+                Some(format!("{reference} names {names}, which this commit is not after"))
+            }
+            (_, Some(Err(why))) => Some(why.clone()),
+            _ => None,
+        }
+    }
+}
+
 /// A wait for the builds of a system this machine is not.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Waited {

@@ -1168,9 +1168,17 @@ fn takes(state: &Path) -> Vec<Take> {
     inputs
         .into_iter()
         .filter_map(|input| {
-            let record = crate::take::takes(state, &input).pop()?;
-            let level = match record.ended {
+            let mut records = crate::take::takes(state, &input);
+            let record = records.pop()?;
+            let level = match &record.ended {
                 crate::take::TakeEnded::Admitted { .. } => Level::Ok,
+                // It learnt nothing and is tried again unasked. Twice running, it does not
+                // get past what stopped it by itself.
+                ended
+                    if ended.learnt_nothing() && !records.pop().is_some_and(|before| before.ended.learnt_nothing()) =>
+                {
+                    Level::Ok
+                }
                 _ => Level::Attention,
             };
             Some(Take {

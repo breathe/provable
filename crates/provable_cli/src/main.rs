@@ -4166,7 +4166,7 @@ fn main() -> ExitCode {
                         let _ = say_built(built, &state);
                     }
                     Step::Gated(report) => {
-                        unpublished = report.channel.as_ref().and_then(|channel| channel.clone().err());
+                        unpublished = report.unpublished();
                         let _ = say_gated(report, &state);
                     }
                 };
