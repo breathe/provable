@@ -77,7 +77,13 @@
         pkgs: machine:
         self.lib.check {
           inputs = pkgs.testers.runNixOSTest (
-            import ./nix/collector/machine.nix ({ module = self.nixosModules.collector; } // machine)
+            import ./nix/collector/machine.nix (
+              {
+                module = self.nixosModules.collector;
+                tool = (collector pkgs).machineTool;
+              }
+              // machine
+            )
           );
           command = [ "${pkgs.coreutils}/bin/true" ];
         };

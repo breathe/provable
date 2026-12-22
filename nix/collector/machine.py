@@ -43,11 +43,12 @@ with subtest("a second collector does not start"):
     machine.succeed("systemctl is-active provable-collector")
 
 with subtest("one who may not ask cannot"):
-    said = machine.fail("su stranger -c 'python3 /etc/ask.py observe $$ /tmp/stranger.jsonl 2>&1 < /dev/null'")
-    assert "PermissionError" in said, said
+    machine.succeed("su stranger -c 'collector_machine ask observe $$ /tmp/stranger.jsonl < /dev/null'")
+    told = lines_of("/tmp/stranger.jsonl")
+    assert len(told) == 1 and told[0]["ready"] is False and "Permission denied" in told[0]["why"], told
 
 with subtest("one who may ask cannot have another's process followed"):
-    machine.succeed("su asker -c 'python3 /etc/ask.py observe 1 /tmp/other.jsonl < /dev/null'")
+    machine.succeed("su asker -c 'collector_machine ask observe 1 /tmp/other.jsonl < /dev/null'")
     told = lines_of("/tmp/other.jsonl")
     assert len(told) == 1 and told[0]["ready"] is False and "not the asker's own" in told[0]["why"], told
 
@@ -60,7 +61,7 @@ with subtest("a file copied without a byte of it being read is still seen to be 
     )
     machine.succeed(
         "su - asker -c 'cd /mnt/shared && echo data > source && "
-        "(sleep 4 | python3 /etc/ask.py observe $$ /tmp/copied.jsonl &) ; "
+        "(sleep 4 | collector_machine ask observe $$ /tmp/copied.jsonl &) ; "
         "until grep -q ready /tmp/copied.jsonl 2>/dev/null; do sleep 0.1; done; "
         "cp --reflink=always source cloned && cp --reflink=never source copied && "
         "until test -e /tmp/copied.jsonl.whole; do sleep 0.1; done'"
@@ -79,7 +80,7 @@ with subtest("a watch that asks what the tree uses is told how long it ran"):
     # one. The lease is held a little longer than both.
     machine.succeed(
         "su - asker -c '"
-        "(sleep 5 | python3 /etc/ask.py observe+usage $$ /tmp/used.jsonl &) ; "
+        "(sleep 5 | collector_machine ask observe+usage $$ /tmp/used.jsonl &) ; "
         "until grep -q ready /tmp/used.jsonl 2>/dev/null; do sleep 0.1; done; "
         "timeout 2 sh -c \"while :; do :; done\" & timeout 1 sh -c \"while :; do :; done\" ; wait; "
         "until test -e /tmp/used.jsonl.whole; do sleep 0.1; done'"
@@ -130,14 +131,14 @@ with subtest("what a tree has from another machine and gives it is counted to th
         " && ip -n other addr add 10.99.0.2/24 dev there && ip -n other addr add fd99::2/64 dev there nodad"
         " && ip -n other link set there up"
         # By its whole name: a unit has not the PATH of who starts it.
-        " && systemd-run --unit=moved ip netns exec other $(command -v python3) -u /etc/moved.py serve 10.99.0.2 fd99::2"
+        " && systemd-run --unit=moved ip netns exec other $(command -v collector_machine) serve 10.99.0.2 fd99::2"
     )
     machine.wait_until_succeeds("journalctl -u moved --no-pager | grep -w serving", timeout=60)
     said = machine.succeed(
         "su - asker -c '"
-        "(sleep 6 | python3 /etc/ask.py observe+usage $$ /tmp/moved.jsonl &) ; "
+        "(sleep 6 | collector_machine ask observe+usage $$ /tmp/moved.jsonl &) ; "
         "until grep -q ready /tmp/moved.jsonl 2>/dev/null; do sleep 0.1; done; "
-        "python3 /etc/moved.py use 10.99.0.2 fd99::2; "
+        "collector_machine move 10.99.0.2 fd99::2; "
         "until test -e /tmp/moved.jsonl.whole; do sleep 0.1; done'"
     )
     moved = lines_of("/tmp/moved.jsonl")

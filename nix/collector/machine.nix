@@ -15,6 +15,9 @@
 {
   kernel,
   module,
+  # What asks the collector as a run does, for what no run asks yet, and moves known numbers
+  # of bytes over the network (crates/provable_observe/examples/collector_machine.rs).
+  tool,
   provable ? null,
 }:
 {
@@ -35,13 +38,9 @@
       environment.systemPackages = [
         pkgs.bpftools
         pkgs.btrfs-progs
-        pkgs.python3
+        tool
       ]
       ++ lib.optional (provable != null) provable;
-      # What asks the collector as a run does, for what no run asks yet.
-      environment.etc."ask.py".source = ./ask.py;
-      # What moves known numbers of bytes over the network.
-      environment.etc."moved.py".source = ./moved.py;
       environment.etc."observed_fixture".source = ./fixture;
       nix.settings.experimental-features = [
         "nix-command"
