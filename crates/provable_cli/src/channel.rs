@@ -1942,7 +1942,20 @@ pub fn taken_commits(repository: &Path, reference: &str) -> Vec<(String, Took)> 
 /// into `repository`, under a name made from the address, and name each ref brought with
 /// the input it is of. What they say is that repository's word, read as it was fetched.
 pub fn taken_of(repository: &Path, address: &str) -> Result<Vec<(String, String)>, String> {
-    let seen = format!("refs/provable/seen/{}", digest(address));
+    seen_of(repository, address, "taken", "seen")
+        .map_err(|error| format!("its taken refs could not be fetched: {error}"))
+}
+
+/// Bring the channels published in the repository at `address` into `repository`, beside its
+/// own and never over them, and name each ref brought with the target it is of.
+pub fn channels_of(repository: &Path, address: &str) -> Result<Vec<(String, String)>, String> {
+    seen_of(repository, address, "channel", "seen_channel")
+        .map_err(|error| format!("its channels could not be fetched: {error}"))
+}
+
+/// Fetch `refs/provable/<what>/*` of `address` to `refs/provable/<under>/<its digest>/*`.
+fn seen_of(repository: &Path, address: &str, what: &str, under: &str) -> Result<Vec<(String, String)>, String> {
+    let seen = format!("refs/provable/{under}/{}", digest(address));
     git(
         repository,
         &[
@@ -1950,11 +1963,10 @@ pub fn taken_of(repository: &Path, address: &str) -> Result<Vec<(String, String)
             "--quiet",
             "--prune",
             address,
-            &format!("+refs/provable/taken/*:{seen}/*"),
+            &format!("+refs/provable/{what}/*:{seen}/*"),
         ],
         None,
-    )
-    .map_err(|error| format!("its taken refs could not be fetched: {error}"))?;
+    )?;
     let listed = git(
         repository,
         &["for-each-ref", "--format=%(refname)", &format!("{seen}/")],

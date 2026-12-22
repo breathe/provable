@@ -621,6 +621,8 @@ one commit, across repositories and machines, and `show board` does so for the n
 - **"Not seen" and "could not look" are different answers.** The first is about the change,
   the second about the looking. A change with a part that could not be looked at is never
   said to be done.
+- **The channel is read where it is published**, each time. The gate may be on another
+  machine, and a checkout's own copy says only what it last heard.
 - **A machine that runs another repository's commit is read through that commit's lock**,
   which says what it brings of ours.
 - **Who takes a repository is not published by it**, since takers may be private. The

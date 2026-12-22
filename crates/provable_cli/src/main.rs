@@ -3869,23 +3869,28 @@ fn main() -> ExitCode {
                 _ => return fail(format!("{commit:?} names no commit of {}", flake.display())),
             };
             let state = state.unwrap_or_else(|| flake.join(".provable"));
-            // The target, when not said: the one this state folder has admissions of.
+            let mut channels = provable_cli::change::published(&flake);
+            // The target, when not said: the one judged here or published by a remote.
             let target = match target {
                 Some(target) => target,
                 None => {
-                    let mut targets: Vec<String> = std::fs::read_dir(state.join("admissions"))
+                    let judged = std::fs::read_dir(state.join("admissions"))
                         .into_iter()
                         .flatten()
                         .flatten()
-                        .filter_map(|entry| entry.file_name().into_string().ok())
-                        .collect();
-                    targets.sort();
+                        .filter_map(|entry| entry.file_name().into_string().ok());
+                    let published = channels
+                        .iter()
+                        .filter_map(|published| published.channels.as_ref().ok())
+                        .flatten()
+                        .map(|(target, _)| target.clone());
+                    let mut targets: std::collections::BTreeSet<String> = judged.chain(published).collect();
                     match targets.len() {
-                        0 | 1 => targets.pop().unwrap_or_else(|| "main".into()),
+                        0 | 1 => targets.pop_first().unwrap_or_else(|| "main".into()),
                         _ => {
                             return fail(format!(
-                                "gates here have judged {}: say which with --target",
-                                targets.join(", ")
+                                "this repository's targets are {}: say which with --target",
+                                targets.into_iter().collect::<Vec<_>>().join(", ")
                             ));
                         }
                     }
@@ -3937,6 +3942,7 @@ fn main() -> ExitCode {
                             takers: &takers,
                             signed_by: &signed_by,
                             declared: &declared,
+                            channels: &channels,
                             fetched: &fetched,
                         })
                     })
@@ -3974,6 +3980,7 @@ fn main() -> ExitCode {
                     takers: &takers,
                     signed_by: &signed_by,
                     declared: &declared,
+                    channels: &channels,
                     fetched: &Default::default(),
                 });
                 // A change that waits may yet move, and one that could not be looked at may
@@ -3993,6 +4000,7 @@ fn main() -> ExitCode {
                 }
                 before = Some(found);
                 std::thread::sleep(std::time::Duration::from_secs(5));
+                channels = provable_cli::change::published(&flake);
             };
             match json {
                 true => println!("{}", serde_json::to_string_pretty(&found).expect("plain data")),

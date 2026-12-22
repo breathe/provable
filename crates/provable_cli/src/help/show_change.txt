@@ -1,6 +1,7 @@
 Says where one commit stands, from what was recorded of it: whether it is proved, admitted,
 published on the target's channel, taken by the repositories that use this one, and
-deployed. It runs nothing and judges nothing again.
+deployed. It runs nothing and judges nothing again. The channel is read from each of the
+repository's Git remotes, as well as here.
 
 Each stage is `done`, `waiting`, `held` (something refused it, and why), `not seen` (what
 was asked answered, and has no record of it) or `could not look` (something asked gave no
@@ -8,7 +9,8 @@ answer, which says nothing of the commit). With --json the last two are `not_see
 `unread`.
 
   COMMIT               The commit. Default: HEAD
-  --target TARGET      The target. Default: the only one the state folder has records of
+  --target TARGET      The target. Default: the only one judged here or published by a
+                       remote
   --machine HOST       Also ask this machine, over ssh, what it deploys and takes. Without
                        it only this machine's deployments are seen. Repeatable
   --taker REPOSITORY   Also ask this repository, a folder or an address Git fetches, how

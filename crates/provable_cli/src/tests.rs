@@ -12922,6 +12922,7 @@ fn a_change_says_where_it_stands_stage_by_stage() {
             takers: &[],
             signed_by: &[],
             declared: &[],
+            channels: &[],
             fetched: &Default::default(),
         })
     };
@@ -13083,6 +13084,7 @@ fn a_change_says_where_it_stands_stage_by_stage() {
             takers,
             signed_by: &[],
             declared: &[],
+            channels: &[],
             fetched: &Default::default(),
         })
     };
@@ -13134,6 +13136,7 @@ fn a_change_says_where_it_stands_stage_by_stage() {
             takers: &asked_of[..1],
             signed_by: keys,
             declared: &[],
+            channels: &[],
             fetched: &Default::default(),
         })
     };
@@ -13237,6 +13240,7 @@ fn a_change_says_where_it_stands_stage_by_stage() {
         takers: &[],
         signed_by: &[],
         declared: &declared,
+        channels: &[],
         fetched: &Default::default(),
     });
     let taken = stage(&by_the_file, "taken");
@@ -13256,6 +13260,157 @@ fn a_change_says_where_it_stands_stage_by_stage() {
         .map(|part| part.who.split(", as it says").next().unwrap())
         .collect();
     assert_eq!(taken.said, format!("repositories: {} done", names.len()), "{taken:?}");
+}
+
+/// A change that a gate elsewhere admitted is read where that gate published it: a checkout
+/// that has not heard of it since says so of it all the same, and one whose remote does not
+/// answer says that, and never that the change waits or is held.
+#[test]
+fn a_change_admitted_elsewhere_is_read_where_its_channel_is_published() {
+    use crate::change::{Asked, Change, Published, State, change, published};
+    let repo = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let ids = commits(repo.path(), &["one", "two", "three", "four"]);
+    let origin = tempfile::tempdir().unwrap();
+    let origin = origin.path().join("origin.git");
+    let address = origin.display().to_string();
+    run_in(repo.path(), "git", &["clone", "--quiet", "--bare", ".", &address]);
+    run_in(repo.path(), "git", &["remote", "add", "origin", &address]);
+    // A move of the channel in the repository at `at`, as a gate there makes one.
+    let moves = |at: &Path, commit: &str| {
+        let tip = std::process::Command::new("git")
+            .arg("-C")
+            .arg(at)
+            .args(["rev-parse", "--verify", "--quiet", "refs/provable/channel/main"])
+            .output()
+            .unwrap();
+        let tip = String::from_utf8(tip.stdout).unwrap().trim().to_owned();
+        let (tree, said) = (format!("{commit}^{{tree}}"), format!("main at {commit}"));
+        let mut make = vec![
+            "-c",
+            "user.name=test",
+            "-c",
+            "user.email=test@example.invalid",
+            "commit-tree",
+            &tree,
+            "-m",
+            &said,
+        ];
+        if !tip.is_empty() {
+            make.extend(["-p", &tip]);
+        }
+        let made = run_in(at, "git", &make).trim().to_owned();
+        run_in(at, "git", &["update-ref", "refs/provable/channel/main", &made]);
+        made
+    };
+    // The checkout has the channel's first move; the gate elsewhere then admitted the third
+    // commit, passing over the second.
+    let own = moves(&origin, &ids[0]);
+    run_in(
+        repo.path(),
+        "git",
+        &[
+            "fetch",
+            "--quiet",
+            "origin",
+            "refs/provable/channel/main:refs/provable/channel/main",
+        ],
+    );
+    moves(&origin, &ids[2]);
+    let asked = |commit: &str, channels: &[Published]| {
+        change(&Asked {
+            repository: repo.path(),
+            state: state.path(),
+            target: "main",
+            commit,
+            cache: None,
+            deploy: None,
+            machines: &[],
+            takers: &[],
+            signed_by: &[],
+            declared: &[],
+            channels,
+            fetched: &Default::default(),
+        })
+    };
+    let stages = |found: &Change| -> (State, State, State) {
+        let state = |name: &str| found.stages.iter().find(|stage| stage.stage == name).unwrap().state;
+        (state("admitted"), state("published"), found.stands)
+    };
+    // From its own refs alone the checkout does not know.
+    assert_eq!(
+        stages(&asked(&ids[2], &[])),
+        (State::Waiting, State::Waiting, State::Waiting)
+    );
+    let channels = published(repo.path());
+    assert_eq!(channels.len(), 1);
+    assert_eq!(
+        stages(&asked(&ids[2], &channels)),
+        (State::Done, State::Done, State::Done)
+    );
+    // The one passed over will not be admitted, and nothing waits for it: what runs a later
+    // commit has what it brings, and what runs an earlier one does not.
+    assert_eq!(
+        stages(&asked(&ids[1], &channels)),
+        (State::NotSeen, State::Done, State::Done)
+    );
+    let deploy = tempfile::tempdir().unwrap();
+    let deploy = deploy.path().join("provable-deploy");
+    deploys(&deploy, "tool", None, "main", &ids[2], "exit 0");
+    let runs = |commit: &str| {
+        let found = change(&Asked {
+            repository: repo.path(),
+            state: state.path(),
+            target: "main",
+            commit,
+            cache: None,
+            deploy: Some(&deploy),
+            machines: &[],
+            takers: &[],
+            signed_by: &[],
+            declared: &[],
+            channels: &channels,
+            fetched: &Default::default(),
+        });
+        found.stages.last().unwrap().parts[0].said.clone()
+    };
+    assert_eq!(runs(&ids[1]), format!("runs a later commit, {}", &ids[2][..12]));
+    assert_eq!(runs(&ids[3]), format!("still wants {}", &ids[2][..12]));
+    assert_eq!(
+        stages(&asked(&ids[3], &channels)),
+        (State::Waiting, State::Waiting, State::Waiting)
+    );
+    // Reading a remote's channel moved nothing of the checkout's own.
+    let still = run_in(repo.path(), "git", &["rev-parse", "refs/provable/channel/main"]);
+    assert_eq!(still.trim(), own);
+    // A channel published from here and not there yet is ahead of the remote's.
+    run_in(
+        repo.path(),
+        "git",
+        &[
+            "fetch",
+            "--quiet",
+            "origin",
+            "refs/provable/channel/main:refs/provable/channel/main",
+        ],
+    );
+    moves(repo.path(), &ids[3]);
+    assert_eq!(
+        stages(&asked(&ids[3], &published(repo.path()))),
+        (State::Done, State::Done, State::Done)
+    );
+    run_in(repo.path(), "git", &["update-ref", "refs/provable/channel/main", &own]);
+
+    // The remote does not answer: what the checkout has says of the first, and of another
+    // it is not known. That is no word that it waits, nor that the channel will not come.
+    fs::rename(&origin, origin.with_extension("away")).unwrap();
+    let away = published(repo.path());
+    assert!(away[0].channels.is_err());
+    assert_eq!(stages(&asked(&ids[0], &away)), (State::Done, State::Done, State::Done));
+    let unknown = asked(&ids[2], &away);
+    let stage = unknown.stages.iter().find(|stage| stage.stage == "published").unwrap();
+    assert_eq!(stage.state, State::Unread, "{stage:?}");
+    assert!(stage.said.contains("origin may name it, but"), "{stage:?}");
 }
 
 /// A machine's deployment that wants another repository's commit stands by the commit of
@@ -13340,6 +13495,7 @@ fn a_deployment_stands_by_the_commit_another_repository_brings_it() {
             takers: &[],
             signed_by: &[],
             declared: &[],
+            channels: &[],
             fetched: &Default::default(),
         })
     };

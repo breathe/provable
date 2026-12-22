@@ -139,8 +139,49 @@ pub struct Asked<'a> {
     /// The repositories this machine's file says follow this one, each asked as one of
     /// `takers` is, and each by the keys the file gives for it.
     pub declared: &'a [crate::machine::Taker],
+    /// What each of the repository's Git remotes says its channels are ([`published`]). The
+    /// checkout's own refs say only what was published from here, or fetched since.
+    pub channels: &'a [Published],
     /// The checkouts already asked to fetch in this look.
     pub fetched: &'a Fetched,
+}
+
+/// The channels a Git remote of the repository has.
+pub struct Published {
+    /// The remote's name.
+    pub remote: String,
+    /// Each target with the ref here that its channel was read into, or why none was read.
+    pub channels: Result<Vec<(String, String)>, String>,
+}
+
+/// Ask each Git remote of `repository` for its channels.
+pub fn published(repository: &Path) -> Vec<Published> {
+    git(repository, &["remote"])
+        .unwrap_or_default()
+        .lines()
+        .map(|remote| Published {
+            remote: remote.to_owned(),
+            channels: crate::channel::channels_of(repository, remote),
+        })
+        .collect()
+}
+
+/// The ref whose moves say what `target`'s channel is: the checkout's own, or a remote's
+/// unless that is behind it.
+fn furthest(repository: &Path, target: &str, channels: &[Published]) -> String {
+    let own = crate::channel::reference(target);
+    let mut furthest = own.clone();
+    for (_, theirs) in channels
+        .iter()
+        .filter_map(|published| published.channels.as_ref().ok())
+        .flatten()
+        .filter(|(of, _)| of == target)
+    {
+        if git(repository, &["merge-base", "--is-ancestor", theirs, &furthest]).is_err() {
+            furthest = theirs.clone();
+        }
+    }
+    furthest
 }
 
 fn git(dir: &Path, arguments: &[&str]) -> Result<String, String> {
@@ -177,14 +218,14 @@ fn sorted(folder: &Path) -> Vec<PathBuf> {
     files
 }
 
-/// The channel's moves, newest first: each move's commit, when it was made, and the commit
-/// it names as admitted. A gate writes a move's subject as `<target> at <commit>`.
-fn moves(repository: &Path, target: &str) -> Result<Vec<(String, String, String)>, String> {
-    let reference = format!("refs/provable/channel/{target}");
+/// The moves `reference`, a channel of `target`, holds, newest first: each move's commit,
+/// when it was made, and the commit it names as admitted. A gate writes a move's subject as
+/// `<target> at <commit>`.
+fn moves(repository: &Path, target: &str, reference: &str) -> Result<Vec<(String, String, String)>, String> {
     let limit = CHANNEL_MOVES.to_string();
     let log = git(
         repository,
-        &["log", "-n", &limit, "--format=%H%x09%cI%x09%s", &reference, "--"],
+        &["log", "-n", &limit, "--format=%H%x09%cI%x09%s", reference, "--"],
     )?;
     let prefix = format!("{target} at ");
     Ok(log
@@ -301,6 +342,31 @@ pub fn change(asked: &Asked) -> Change {
         .filter_map(|file| json(file))
         .collect();
     let newest = admissions.last();
+    let moves = moves(
+        asked.repository,
+        asked.target,
+        &furthest(asked.repository, asked.target, asked.channels),
+    );
+    let mut order: Vec<&str> = moves
+        .as_ref()
+        .map(|moves| moves.iter().map(|(_, _, admitted)| admitted.as_str()).collect())
+        .unwrap_or_default();
+    // Whether Git says `one` is `other` or comes before it; none when it has not both, which
+    // is no answer.
+    let before = |one: &str, other: &str| match git(asked.repository, &["merge-base", "--is-ancestor", one, other]) {
+        Ok(_) => Some(true),
+        Err(why) if why.is_empty() => Some(false),
+        Err(_) => None,
+    };
+    let named = order.contains(&commit);
+    let passed_over = !named && order.first().is_some_and(|names| before(commit, names) == Some(true));
+    // One passed over has its place all the same: whoever runs a commit named after it has
+    // what it brings.
+    if passed_over {
+        let after = order.iter().take_while(|names| before(commit, names) == Some(true));
+        let place = after.count();
+        order.insert(place, commit);
+    }
 
     // Proved: each system's checks, as the newest admission found them, with what any
     // gate of this commit waited for from that system.
@@ -365,7 +431,10 @@ pub fn change(asked: &Asked) -> Change {
         None => Stage {
             stage: "proved",
             state: State::NotSeen,
-            said: "no gate here has judged this commit".into(),
+            said: match named {
+                true => "the gate that admitted it is elsewhere, and its record with it".into(),
+                false => "no gate here has judged this commit".into(),
+            },
             parts: vec![],
         },
         Some(_) if proved.is_empty() => Stage {
@@ -402,6 +471,19 @@ pub fn change(asked: &Asked) -> Change {
             (!said.is_empty()).then(|| format!("claims: {}", said.join(", ")))
         });
     let admitted = match newest {
+        // The channel names only what a gate admitted.
+        None if named => Stage {
+            stage: "admitted",
+            state: State::Done,
+            said: "by a gate elsewhere, since the channel names it".into(),
+            parts: vec![],
+        },
+        None if passed_over => Stage {
+            stage: "admitted",
+            state: State::NotSeen,
+            said: "not judged here, and the channel is past it".into(),
+            parts: vec![],
+        },
         None => Stage {
             stage: "admitted",
             state: State::Waiting,
@@ -454,12 +536,7 @@ pub fn change(asked: &Asked) -> Change {
     };
 
     // Published: the move of the target's channel that names it.
-    let moves = moves(asked.repository, asked.target);
-    let order: Vec<&str> = moves
-        .as_ref()
-        .map(|moves| moves.iter().map(|(_, _, admitted)| admitted.as_str()).collect())
-        .unwrap_or_default();
-    let published = match &moves {
+    let mut published = match &moves {
         Err(_) => Stage {
             stage: "published",
             state: State::NotSeen,
@@ -481,19 +558,9 @@ pub fn change(asked: &Asked) -> Change {
                 parts: vec![],
             },
             None => {
-                // Whether Git says `one` is `other` or comes before it; none when it has not
-                // both, which is no answer.
-                let before = |one: &str, other: &str| match git(
-                    asked.repository,
-                    &["merge-base", "--is-ancestor", one, other],
-                ) {
-                    Ok(_) => Some(true),
-                    Err(why) if why.is_empty() => Some(false),
-                    Err(_) => None,
-                };
                 let (state, said) = match moves.first() {
                     None => (State::Waiting, "the channel has named nothing".into()),
-                    Some((_, _, names)) if before(commit, names) == Some(true) => (
+                    Some((_, _, names)) if passed_over => (
                         State::Done,
                         format!(
                             "the channel names a later commit, {}, and passed over this one",
@@ -523,6 +590,18 @@ pub fn change(asked: &Asked) -> Change {
             }
         },
     };
+
+    // Until every remote has said what its channel is, one not seen to name it may.
+    if published.state != State::Done {
+        for (remote, why) in asked
+            .channels
+            .iter()
+            .filter_map(|published| Some((&published.remote, published.channels.as_ref().err()?)))
+        {
+            published.state = State::Unread;
+            published.said = format!("{}; {remote} may name it, but {why}", published.said);
+        }
+    }
 
     // Taken: each repository that has run on this machine and takes this one's commits,
     // by its own records; and those another machine says it has.

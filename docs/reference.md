@@ -376,6 +376,7 @@ No branch, so no push or branch listing carries them.
 | `refs/provable/qualified/<target>/<deployment>` | What a deployment proved | `provable.qualified` | [channel.rs](../crates/provable_cli/src/channel.rs) |
 | `refs/provable/taken/<input>` | What a repository says of its takes of an input | `provable.took` | [channel.rs](../crates/provable_cli/src/channel.rs) |
 | `refs/provable/seen/<digest>/<input>` | Another repository's taken ref, as last fetched | | [change.rs](../crates/provable_cli/src/change.rs) |
+| `refs/provable/seen_channel/<digest>/<target>` | A remote's channel, as last fetched | | [change.rs](../crates/provable_cli/src/change.rs) |
 
 A channel's ref is a flake that others take as an input
 (`git+https://host/repository?ref=refs/provable/channel/<target>`):
