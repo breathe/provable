@@ -58,6 +58,7 @@
           ./nix/root.nix
           # And the event tools' and the collector's own workspaces to this one.
           ./nix/event_tools/Cargo.toml
+          ./nix/event_tools/Cargo.lock
           ./nix/collector/Cargo.toml
         ];
       };

@@ -147,7 +147,10 @@ rec {
   # package of their own, built from the two small crates alone in a workspace of their own
   # (nix/event_tools), so it is built again only when they change. `cargo` below uses the
   # first; a check whose script sends events has this package in its shell, or names
-  # `${provable.lib.eventTools pkgs}/bin/provable-event` in its command.
+  # `${provable.lib.eventTools pkgs}/bin/provable-event` in its command. Either way its path
+  # is in the check's key: a change to the two crates, whatever it is, runs every Cargo test
+  # of every project again, once each has taken it. A test holds them to what they were, so
+  # that one is meant; what only provable needs goes in provable.
   eventTools =
     pkgs:
     let

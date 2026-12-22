@@ -130,6 +130,13 @@ pub fn tests(entries: &[Entry]) -> Option<Tests> {
 /// (`file`); a test that ended twice is said to have ended as it did when it did not pass.
 pub fn outcomes(events: &str) -> std::collections::BTreeMap<String, String> {
     use provable_events::testing::{Outcome, TestEvent};
+    // Said here and not by the type: its crate is part of the event tools, and a change to
+    // them runs every Cargo test of every project again (nix/lib.nix, `eventTools`).
+    let said = |outcome| match outcome {
+        Outcome::Passed => "passed",
+        Outcome::Failed => "failed",
+        Outcome::Ignored => "ignored",
+    };
     let mut ended = std::collections::BTreeMap::new();
     for line in events.lines() {
         let Ok(mut sent) = serde_json::from_str::<Value>(line) else {
@@ -138,9 +145,9 @@ pub fn outcomes(events: &str) -> std::collections::BTreeMap<String, String> {
         let Ok(TestEvent::Test { name, outcome, .. }) = serde_json::from_value(sent["event"].take()) else {
             continue;
         };
-        let kept = ended.entry(name).or_insert_with(|| outcome.said().to_owned());
+        let kept = ended.entry(name).or_insert_with(|| said(outcome).to_owned());
         if outcome != Outcome::Passed {
-            *kept = outcome.said().to_owned();
+            *kept = said(outcome).to_owned();
         }
     }
     ended

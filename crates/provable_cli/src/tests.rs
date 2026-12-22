@@ -21898,6 +21898,33 @@ fn a_command_sends_events_on_its_channel_and_they_are_placed_in_its_output() {
     );
 }
 
+/// provable's own build is in no check's key, so taking a new provable runs no test again
+/// that sees nothing new (docs/design.md, Checks keyed by what they consume). The event
+/// tools are the exception: a Cargo test's command names them by their store path. Eleven
+/// lines only provable used, added to a crate of theirs, ran 84 checks of another project
+/// again, graphics processor tests among them. A change to them is made here too, once it
+/// is worth that.
+#[test]
+fn the_event_tools_change_only_when_it_is_meant() {
+    let sources = [
+        include_str!("../../../nix/event_tools/Cargo.toml"),
+        include_str!("../../../nix/event_tools/Cargo.lock"),
+        include_str!("../../provable_events/Cargo.toml"),
+        include_str!("../../provable_events/src/lib.rs"),
+        include_str!("../../provable_event_tools/Cargo.toml"),
+        include_str!("../../provable_event_tools/src/lib.rs"),
+        include_str!("../../provable_event_tools/src/bin/provable-event.rs"),
+        include_str!("../../provable_event_tools/src/bin/provable-nextest-events.rs"),
+        include_str!("../../provable_event_tools/tests/programs.rs"),
+    ];
+    assert_eq!(
+        crate::roots::digest(&sources.join("\0")),
+        "1016669281ad939d",
+        "the event tools changed: every Cargo test of every project that takes this runs again. If that is worth it, \
+         write the new digest here; if only provable needs the change, make it in provable"
+    );
+}
+
 /// The event tools, and the collector, are each built as a package in a workspace of its
 /// own, whose manifest says of the workspace what the repository's says: every line of it
 /// but its members is a line of the repository's `Cargo.toml`, and its members are the two
