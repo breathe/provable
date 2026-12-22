@@ -582,11 +582,13 @@ fn nothing_here_starts_a_process_or_opens_a_connection() {
         ("lib.rs", include_str!("lib.rs")),
         ("admission.rs", include_str!("admission.rs")),
         ("claims.rs", include_str!("claims.rs")),
+        ("deploying.rs", include_str!("deploying.rs")),
         ("explain.rs", include_str!("explain.rs")),
         ("manifest.rs", include_str!("manifest.rs")),
         ("metrics.rs", include_str!("metrics.rs")),
         ("standing.rs", include_str!("standing.rs")),
         ("stopping.rs", include_str!("stopping.rs")),
+        ("taking.rs", include_str!("taking.rs")),
         ("target.rs", include_str!("target.rs")),
     ];
     // Every module the crate declares is read: one added and not listed above fails here.

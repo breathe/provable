@@ -27,6 +27,7 @@
 
 use crate::admit::Ended;
 use crate::nix::{Land, Nix, Turn};
+use provable_judgement::{Fetched, MayLand, NotTaken, Offer};
 use provable_records::{DirectoryStore, Name, Schema, Store};
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -55,6 +56,8 @@ pub struct TakeOptions {
 /// What became of the commit made for a take, as whoever admits says it.
 pub struct Taken {
     pub ended: Ended,
+    /// The judgement that it may land, when it was admitted.
+    pub may_land: Option<MayLand>,
     /// The run of the checks, and the checks that did not pass.
     pub run: Option<String>,
     pub failed: Vec<String>,
@@ -813,19 +816,22 @@ pub fn take(
         .as_str()
         .ok_or(format!("channel.json of {channel_commit} names no commit"))?
         .to_owned();
-    // An input may be locked to the publisher's branch, or to its channel.
-    if from == commit || from == channel_commit {
-        return Ok(Took::Current { commit });
-    }
-
     let store = DirectoryStore::new(&options.state);
-    if let Some(before) = tried(&store, &options.input, &commit)
+    let refused = tried(&store, &options.input, &commit)
         .into_iter()
         .rfind(|before| before.branch == options.branch)
-        && before.ended.holds()
-        && before.branch_at == branch_at
-    {
-        return Ok(Took::Held(before));
+        .filter(|before| before.ended.holds());
+    let offer = Offer {
+        commit: &commit,
+        channel_commit: &channel_commit,
+        locked: &from,
+        branch_at: &branch_at,
+        refused_at: refused.as_ref().map(|before| before.branch_at.as_str()),
+    };
+    match (offer.judge(), &refused) {
+        (Ok(()), _) => {}
+        (Err(NotTaken::Held), Some(before)) => return Ok(Took::Held(before.clone())),
+        (Err(NotTaken::Current | NotTaken::Held), _) => return Ok(Took::Current { commit }),
     }
 
     // What the take brings, with what each commit of it claims: read before anything is
@@ -896,20 +902,22 @@ pub fn take(
         let before = |earlier: &str, later: &str| {
             earlier != later && git(&holding, &["merge-base", "--is-ancestor", earlier, later]).is_ok()
         };
-        let lags = got == from || before(&got, &commit) || before(&got, &channel_commit);
-        if lags && got != commit && got != channel_commit {
-            not_yet.set(true);
-            return Err(String::new());
-        }
-        if got != commit && got != channel_commit {
-            return Ok((
-                TakeEnded::LockNotMoved,
-                format!(
-                    "{reference} of {url} says {commit} is admitted, and the input {} fetches {got}: what the input \
-                     names is not what the channel admitted",
-                    options.input
-                ),
-            ));
+        match offer.judge_fetched(&got, before(&got, &commit) || before(&got, &channel_commit)) {
+            Fetched::Admitted => {}
+            Fetched::NotYet => {
+                not_yet.set(true);
+                return Err(String::new());
+            }
+            Fetched::Another => {
+                return Ok((
+                    TakeEnded::LockNotMoved,
+                    format!(
+                        "{reference} of {url} says {commit} is admitted, and the input {} fetches {got}: what the \
+                         input names is not what the channel admitted",
+                        options.input
+                    ),
+                ));
+            }
         }
         // A repository may name the input's commit in more than its lock file (another
         // lock that pins the same source). Its own command moves those, in the same
@@ -1005,7 +1013,11 @@ pub fn take(
                     branch: options.branch.clone(),
                     turn: Some(turn.clone()),
                 };
-                match crate::channel::land(&checkout, &moved, &to) {
+                let landed = match taken.may_land.filter(|may| may.commit() == moved) {
+                    Some(may) => crate::channel::land(&checkout, may, &to),
+                    None => Err(format!("nothing judged that {moved} may land")),
+                };
+                match landed {
                     Ok(_) => (
                         TakeEnded::Admitted { commit: commit_made },
                         format!(

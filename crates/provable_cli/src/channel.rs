@@ -17,6 +17,7 @@
 use crate::nix::{Land, Nix, Turn};
 use crate::project::{self, OfProject};
 use crate::roots::{Released, digest, mark_used};
+use provable_judgement::MayLand;
 use provable_records::Schema;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -1041,13 +1042,17 @@ pub fn signed_by(repository: &Path, commit: &str, keys: &[String]) -> Result<boo
     Ok(verified.is_ok())
 }
 
-/// Push the admitted `commit` where `to` says, never forced: a branch that has moved to
+/// Push the commit that may land where `to` says, never forced: a branch that has moved to
 /// something the commit is not after refuses it. The ref it now names.
-pub fn land(flake: &Path, commit: &str, to: &Land) -> Result<String, String> {
+pub fn land(flake: &Path, may: MayLand, to: &Land) -> Result<String, String> {
     let (reference, remote) = (format!("refs/heads/{}", to.branch), &to.remote);
-    git_push(flake, &[remote, &format!("{commit}:{reference}")], to.turn.as_ref())
-        .map(|_| format!("{reference} of {remote}"))
-        .map_err(|error| format!("{reference} could not be pushed to {remote}: {error}"))
+    git_push(
+        flake,
+        &[remote, &format!("{}:{reference}", may.commit())],
+        to.turn.as_ref(),
+    )
+    .map(|_| format!("{reference} of {remote}"))
+    .map_err(|error| format!("{reference} could not be pushed to {remote}: {error}"))
 }
 
 /// Move this checkout's `reference` forward to what `remote` names, when that is ahead of

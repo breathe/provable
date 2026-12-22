@@ -18,7 +18,7 @@ use crate::shared::{Place, Shared, Sharing, Signer, share};
 use provable_judgement::{
     Admission, BuildOffer, CheckOffer, Found, HeldBuild, Manifest, Missing, Refusal, Requirement, SharedFrom,
     WaitedFor, admits, explain, find_pass, judge_authorities, judge_build, judge_build_offer, judge_check_offer,
-    judge_claims, judge_lock, judge_missing, judge_pass, pass_name, since,
+    judge_claims, judge_landing, judge_lock, judge_missing, judge_pass, pass_name, since,
 };
 use provable_records::Name;
 use provable_steps::timestamp;
@@ -1496,15 +1496,16 @@ fn gate_of(
     };
     // An admitted commit lands where the target says. Where the channel moved, the branch
     // moved with it and this finds it there; a target with no channel lands here.
-    let landed = match (&target.land, admitted && options.publish, &channel) {
+    let may_land = judge_landing(&commit, &admission.requirements).filter(|_| admitted && options.publish);
+    let landed = match (&target.land, may_land, &channel) {
         // Where the channel cannot follow, the branch does not go.
-        (Some(land), true, Some(Ok(Published::NotAfter { reference, names }))) => Some(Err(format!(
+        (Some(land), Some(_), Some(Ok(Published::NotAfter { reference, names }))) => Some(Err(format!(
             "refs/heads/{} of {} is left where it is: {reference} names {names}, which {commit} is not after, so the channel could not follow",
             land.branch, land.remote
         ))),
-        (Some(land), true, None | Some(Ok(_))) => Some(crate::channel::land(
+        (Some(land), Some(may), None | Some(Ok(_))) => Some(crate::channel::land(
             &options.flake,
-            &commit,
+            may,
             &crate::nix::Land {
                 turn: onto.and_then(|onto| onto.turn.clone()),
                 ..land.clone()

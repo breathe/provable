@@ -16,7 +16,7 @@
 //! State, under `<root>/<name>/` (`root` is `~/.local/state/provable-deploy`):
 //! `deployment.json` (what is wanted; written by `want` alone), `pending` (present until the
 //! wanted path is deployed), `deployed.json`, `attempts.json` (the current run of identical
-//! outcomes), `lock`, and `records/`, one create-only `provable.deploy.v2` record each time the
+//! outcomes), `lock`, and `records/`, one create-only `provable.deploy.v3` record each time the
 //! outcome for the wanted path changes, never one per retry.
 //!
 //! A deployment may declare a verify command: `verify` calls it with the deployed path to prove
@@ -29,7 +29,9 @@
 //! with what was approved.
 
 use provable_effect::service::{self, Away};
-use provable_judgement::{MayNotStop, judge_going_back};
+use provable_judgement::{
+    Because, Came, MayDeploy, MayNotDeploy, MayNotStop, NotDue, Place, judge_due, judge_going_back, judge_putting_back,
+};
 use provable_records::{DirectoryStore, Name, Schema};
 use provable_steps::timestamp;
 use provable_steps::transaction::End;
@@ -205,6 +207,9 @@ pub struct DeployRecord {
     pub commit: String,
     pub path: String,
     pub command: String,
+    /// Why it was judged due; none in a record before `v3`.
+    #[serde(default)]
+    pub due: Option<Because>,
     pub outcome: Outcome,
     /// The command's exit status; none when a signal ended it or it could not start.
     pub exit: Option<i32>,
@@ -234,7 +239,8 @@ pub struct DeployRecord {
 }
 
 impl Schema for DeployRecord {
-    const SCHEMA: &'static str = "provable.deploy.v2";
+    const SCHEMA: &'static str = "provable.deploy.v3";
+    const BEFORE: &'static [&'static str] = &["provable.deploy.v2"];
 }
 
 /// The current run of identical outcomes, updated in place on each attempt.
@@ -644,36 +650,40 @@ pub fn run_fetching(root: &Path, name: &str, options: &RunOptions, fetch: Fetch)
     // authorizes it (judged now, as the command is started). Without that the agent leaves
     // it be; a person's run calls the command again, which says afresh what it would do.
     let holding = crate::hold::current(&dir, &wanted)?;
-    let mut authorized = None;
-    if let Some(held) = &holding {
-        let found = crate::hold::authorization(&dir, &wanted, held, SystemTime::now(), &crate::shared::verifies);
-        if found.by.is_none() && options.agent && !options.force {
+    let crate::hold::Authorization { by: authorized, not } = holding.as_ref().map_or_else(Default::default, |held| {
+        crate::hold::authorization(&dir, &wanted, held, SystemTime::now(), &crate::shared::verifies)
+    });
+    let judged = judge_due(&Place {
+        wanted: &wanted.path,
+        deployed: deployed.as_ref().map(|deployed| deployed.path.as_str()),
+        pending,
+        cut_short: left.as_ref().map(|left| left.run.as_str()),
+        held: holding.as_ref().map(|held| held.hold.id.as_str()),
+        authorized: authorized.is_some(),
+        by_machine: options.agent,
+        forced: options.force,
+    });
+    let due = match (judged, &holding) {
+        (Ok(due), _) => due,
+        (Err(NotDue::Held), Some(held)) => {
             let _ = fs::remove_file(dir.join("pending"));
-            return Ok(Ran::Held(Box::new(held.clone()), found.not));
+            return Ok(Ran::Held(Box::new(held.clone()), not));
         }
-        authorized = found.by;
-    } else if !options.force && !pending && left.is_none() && deployed.as_ref().is_some_and(|d| d.path == wanted.path) {
-        return Ok(Ran::AlreadyDeployed);
-    }
-    let approved = authorized
-        .as_ref()
-        .and(holding.as_ref())
-        .map(|held| held.hold.id.clone());
+        (Err(NotDue::Deployed | NotDue::Held), _) => return Ok(Ran::AlreadyDeployed),
+    };
+    let because = due.because().clone();
+    let approved = match &because {
+        Because::Approved { id } => Some(id.clone()),
+        _ => None,
+    };
 
     // The attempt, as a run of one step that can be read while it lasts.
     let attempt = Attempt::begin(&dir, name, "deploy");
+    attempt.say(serde_json::json!({ "kind": "due", "why": because }));
     if let Some(left) = &left {
         attempt.say(serde_json::json!({ "kind": "settles", "run": left.run }));
     }
-    let Called {
-        started,
-        finished,
-        exit,
-        stopped,
-        output,
-        places,
-        places_cut,
-    } = match wanted.from.as_deref().map(|from| {
+    let fetched = wanted.from.as_deref().map(|from| {
         let began = Instant::now();
         let fetched = fetch(from, &wanted.path, &dir);
         attempt.say(serde_json::json!({
@@ -685,44 +695,32 @@ pub fn run_fetching(root: &Path, name: &str, options: &RunOptions, fetch: Fetch)
             "why": fetched.as_ref().err(),
         }));
         fetched
-    }) {
-        // What came is not what the channel's record names: whoever made the cache say it
-        // was is not to be deployed, and fetching again brings the same. Failed, with
-        // nothing called.
-        Some(Ok(held)) if wanted.nar_hash.as_ref().is_some_and(|named| *named != held) => Called {
-            started: SystemTime::now(),
-            finished: SystemTime::now(),
-            exit: Some(1),
-            stopped: None,
-            output: format!(
-                "provable: {} holds {held}, not {}, the hash the channel's record names for it; not deploying it\n",
-                wanted.path,
-                wanted.nar_hash.as_deref().unwrap_or_default()
-            ),
-            places: None,
-            places_cut: false,
-        },
-        // The path is not here and could not be brought: not yet, as a command that found
-        // its far side unready would say, with nothing called and nothing touched. The
-        // store it comes from may answer on the next attempt.
-        Some(Err(why)) => Called {
-            started: SystemTime::now(),
-            finished: SystemTime::now(),
-            exit: Some(NOT_YET),
-            stopped: None,
-            output: format!("provable: {why}\n"),
-            places: None,
-            places_cut: false,
-        },
-        _ => replace(
+    });
+    let came = match &fetched {
+        None => Came::Brought,
+        Some(Ok(holds)) => Came::Holds(holds),
+        Some(Err(why)) => Came::Not(why),
+    };
+    let Called {
+        started,
+        finished,
+        exit,
+        stopped,
+        mut output,
+        places,
+        places_cut,
+    } = match due.arrived(came, wanted.nar_hash.as_deref()) {
+        Ok(may) => replace(
             &attempt,
             &turn,
             &wanted,
-            approved.as_deref(),
+            may,
             deployed.as_ref().map(|deployed| deployed.path.as_str()),
         ),
+        // As a command that found its far side unready would say, and one that failed.
+        Err(MayNotDeploy::NotYet(why)) => Called::refused(NOT_YET, &why),
+        Err(MayNotDeploy::Another(why)) => Called::refused(1, &why),
     };
-    let mut output = output;
     let mut outcome = if stopped.is_some() {
         Outcome::Failed
     } else {
@@ -786,6 +784,7 @@ pub fn run_fetching(root: &Path, name: &str, options: &RunOptions, fetch: Fetch)
             commit: wanted.commit.clone(),
             path: wanted.path.clone(),
             command: wanted.command.clone(),
+            due: Some(because),
             outcome,
             exit,
             stopped,
@@ -942,6 +941,22 @@ struct Called {
     output: String,
     places: Option<serde_json::Value>,
     places_cut: bool,
+}
+
+impl Called {
+    /// What provable itself has to say when it did not call the command, with the status the
+    /// command would have said it by.
+    fn refused(exit: i32, why: &str) -> Called {
+        Called {
+            started: SystemTime::now(),
+            finished: SystemTime::now(),
+            exit: Some(exit),
+            stopped: None,
+            output: format!("provable: {why}\n"),
+            places: None,
+            places_cut: false,
+        }
+    }
 }
 
 /// How many of a deployment's attempts keep their run (log, events, step record, samples):
@@ -1311,6 +1326,16 @@ fn call(
     }
 }
 
+/// Call the deploy command with what it was judged that it may deploy, and only that: a
+/// second call needs a second judgement.
+fn deploy(attempt: &Attempt, turn: &InHand, wanted: &Deployment, may: MayDeploy) -> Called {
+    let judged = Deployment {
+        path: may.path().to_owned(),
+        ..wanted.clone()
+    };
+    call(attempt, Some(turn), &wanted.command, &judged, may.approved())
+}
+
 /// Call the deploy command, and for a deployment that names a service of the machine, do
 /// what replacing a running service takes around it, as `proofs/service.lean` states it:
 /// hold the service's turn; stop it; run the command while nothing runs; start it; ask its
@@ -1330,11 +1355,11 @@ fn replace(
     attempt: &Attempt,
     own: &InHand,
     wanted: &Deployment,
-    approved: Option<&str>,
+    may_deploy: MayDeploy,
     before: Option<&str>,
 ) -> Called {
     let Some(name) = &wanted.service else {
-        return call(attempt, Some(own), &wanted.command, wanted, approved);
+        return deploy(attempt, own, wanted, may_deploy);
     };
     // What became of the service at each part, among the attempt's events as it happens.
     let service_said = |phase: &str, more: serde_json::Value| {
@@ -1354,16 +1379,7 @@ fn replace(
             }),
         )
     };
-    // What provable itself has to say, as a command that failed would say it.
-    let refused = |why: String| Called {
-        started: SystemTime::now(),
-        finished: SystemTime::now(),
-        exit: Some(1),
-        stopped: None,
-        output: format!("provable: {why}\n"),
-        places: None,
-        places_cut: false,
-    };
+    let refused = |why: String| Called::refused(1, &why);
     let service = match service::registered(name) {
         Ok(Some(service)) => service,
         Ok(None) => {
@@ -1408,12 +1424,10 @@ fn replace(
     let may = match may {
         Ok(may) => may,
         Err(MayNotStop::NotNow(said)) => {
-            return Called {
-                exit: Some(NOT_YET),
-                ..refused(format!(
-                    "the service {name} may not be stopped now, so nothing was replaced: {said}"
-                ))
-            };
+            return Called::refused(
+                NOT_YET,
+                &format!("the service {name} may not be stopped now, so nothing was replaced: {said}"),
+            );
         }
         Err(MayNotStop::Unknown(why)) => {
             return refused(format!(
@@ -1469,7 +1483,7 @@ fn replace(
         ));
     }
     let began = std::time::Instant::now();
-    let mut called = call(attempt, Some(&turn), &wanted.command, wanted, approved);
+    let mut called = deploy(attempt, &turn, wanted, may_deploy);
     timed("command", began);
     let say = |called: &mut Called, line: String| called.output.push_str(&format!("provable: {line}\n"));
     // Started and asked its health: what is wrong with it, when something is.
@@ -1523,7 +1537,7 @@ fn replace(
         format!("the service {name} did not come back healthy on the new version: {unhealthy}"),
     );
     // Back to what was deployed before, the same way.
-    match before.filter(|before| *before != wanted.path) {
+    match judge_putting_back(before, &wanted.path) {
         None => {
             say(&mut called, "nothing was deployed before to go back to".to_owned());
             ended(
@@ -1531,18 +1545,15 @@ fn replace(
                 format!("it was replaced by {}; {unhealthy}", wanted.path),
             );
         }
-        Some(before) => {
-            let previous = Deployment {
-                path: before.to_owned(),
-                ..wanted.clone()
-            };
+        Some(may_put_back) => {
+            let before = may_put_back.path().to_owned();
             let began = Instant::now();
             let stopped = match judge_going_back(name, Err(&unhealthy.to_string())) {
                 Ok(may) => service.stopped(may),
                 Err(MayNotStop::NotNow(why) | MayNotStop::Unknown(why)) => Err(why),
             };
             let went = stopped.map_err(Away::NotStarted).and_then(|()| {
-                let again = call(attempt, Some(&turn), &previous.command, &previous, None);
+                let again = deploy(attempt, &turn, wanted, may_put_back);
                 match again.exit {
                     Some(0) => back_up(&service),
                     status => Err(Away::NotStarted(format!(

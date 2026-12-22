@@ -673,7 +673,7 @@ admitted path in place, and one that verifies it. What a place is, and how to te
 runs the commit, only those commands know.
 
 - **The command answers** done, not yet, failed, or held. provable retries the middle two and
-  records each change of answer, not each try.
+  records each change of answer, not each try, with why the command was called.
 - **A command says what may be done when it was cut short.** It is taken to be one that can
   be called again, doing no more than once, unless it says that it is not. It says too
   whether what it did can be undone. Settling does by itself only what was said; an act that

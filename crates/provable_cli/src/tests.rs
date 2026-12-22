@@ -18875,9 +18875,15 @@ fn a_held_deployment_waits_for_an_approval_a_pinned_key_signed() {
     let record: serde_json::Value =
         serde_json::from_slice(&fs::read(dir.join("records").join(&first)).unwrap()).unwrap();
     assert_eq!(
-        (&record["schema"], &record["outcome"], &record["held"]["id"]),
         (
-            &serde_json::json!("provable.deploy.v2"),
+            &record["schema"],
+            &record["due"]["because"],
+            &record["outcome"],
+            &record["held"]["id"]
+        ),
+        (
+            &serde_json::json!("provable.deploy.v3"),
+            &serde_json::json!("not_in_place"),
             &serde_json::json!("held"),
             &serde_json::json!("plan-1")
         )
@@ -24078,6 +24084,7 @@ fn a_deployments_attempt_is_sampled_as_a_checks_step_is() {
     assert_eq!(
         kinds,
         [
+            "provable due",
             "provable step started",
             "command progress",
             "command progress",
@@ -24086,7 +24093,7 @@ fn a_deployments_attempt_is_sampled_as_a_checks_step_is() {
         ],
         "{sampled}"
     );
-    let ended = &sampled["events"][4]["event"];
+    let ended = &sampled["events"][5]["event"];
     assert_eq!(
         (&ended["outcome"], &ended["exit"]),
         (&"deployed".into(), &0.into()),
@@ -25045,7 +25052,8 @@ fn provables_git_runs_no_hook_and_no_monitor_of_the_repository() {
         branch: "main".into(),
         turn: None,
     };
-    crate::channel::land(&work, "HEAD", &to).unwrap();
+    let may = provable_judgement::judge_landing("HEAD", &[]).unwrap();
+    crate::channel::land(&work, may, &to).unwrap();
     assert_eq!(
         git(&origin, &["rev-parse", "main"]),
         crate::channel::commit_of(&work, "HEAD").unwrap()
@@ -25071,7 +25079,8 @@ fn a_push_made_in_a_turn() {
         branch: "main".into(),
         turn: Some(crate::nix::Turn(std::sync::Arc::new(held))),
     };
-    crate::channel::land(Path::new("work"), "HEAD", &to).unwrap();
+    let may = provable_judgement::judge_landing("HEAD", &[]).unwrap();
+    crate::channel::land(Path::new("work"), may, &to).unwrap();
 }
 
 /// A take killed while it pushes leaves a push that goes on. The take's turn is not free
@@ -25255,8 +25264,10 @@ fn a_repository_takes_what_an_inputs_gate_admitted_through_its_own_gate() {
             let lock = fs::read_to_string(checkout.join("flake.lock")).unwrap();
             assert!(lock.contains(&second), "{lock}");
             assert_eq!(run_in(checkout, "git", &["status", "--porcelain"]), "");
+            let made = run_in(checkout, "git", &["rev-parse", "HEAD"]).trim().to_owned();
             Ok(Taken {
                 ended,
+                may_land: provable_judgement::judge_landing(&made, &[]).filter(|_| matches!(ended, Ended::Admitted)),
                 run: Some("run-1".into()),
                 failed: failed.clone(),
                 unpublished: None,

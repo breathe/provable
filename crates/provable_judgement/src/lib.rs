@@ -20,17 +20,21 @@
 
 mod admission;
 mod claims;
+mod deploying;
 mod explain;
 mod manifest;
 mod metrics;
 mod standing;
 mod stopping;
+mod taking;
 mod target;
 
 pub use claims::{AgainstParent, Changed, JudgedClaim, Observed, TestSeen, TestsSeen, judge_claim, names_test};
+pub use deploying::{Because, Came, Due, MayDeploy, MayNotDeploy, NotDue, Place, judge_due, judge_putting_back};
 pub use metrics::{How, Measured, MetricSeen, Moved, READINGS, Read, Readings, Series, series};
 pub use standing::{Found, Missing, Since, judge_build, judge_missing, judge_pass, short, since};
 pub use stopping::{Answer, MayNotStop, MayStop, judge_going_back, judge_stop};
+pub use taking::{Fetched, MayLand, NotTaken, Offer, judge_landing};
 pub use target::{
     Bearing, BuildOffer, CheckOffer, ClaimsRequired, HeldBuild, LockedAuthority, Verifies, endorsed, judge_authorities,
     judge_build_offer, judge_check_offer, judge_claims, judge_lock,
