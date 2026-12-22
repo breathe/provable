@@ -4345,12 +4345,11 @@ fn main() -> ExitCode {
         Request::Ask(options, checks, withdraws) => say_asked(&options, &checks, withdraws),
         Request::Outstanding(options) => match provable_cli::outstanding::outstanding(&NixCli, &options) {
             Ok(outstanding) => {
-                use provable_cli::outstanding::{State, said};
+                use provable_cli::outstanding::{passed, said};
                 for line in said(&options.target, &outstanding) {
                     println!("{line}");
                 }
-                let passed = outstanding.steps.iter().all(|step| step.state == State::Passed);
-                ExitCode::from(u8::from(!passed))
+                ExitCode::from(passed(&outstanding).map_or(2, |passed| u8::from(!passed)))
             }
             Err(message) => {
                 eprintln!("provable show due: {message}");

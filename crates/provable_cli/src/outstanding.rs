@@ -44,6 +44,8 @@ pub enum State {
     },
     /// Of another system, and nobody has asked for it.
     NotAsked,
+    /// Of another system, with no pass read here, and what would say more could not be read.
+    Unknown,
 }
 
 /// One required check.
@@ -112,6 +114,9 @@ pub fn outstanding(nix: &dyn Nix, options: &GateOptions) -> Result<Outstanding, 
             State::Passed
         } else if system == local {
             State::Here
+        } else if !unread.is_empty() {
+            // A look that failed saw nothing, which is not that nothing is there.
+            State::Unknown
         } else {
             // Of several requests for it, the newest.
             let newest = requests
@@ -260,6 +265,15 @@ fn here(state: &Path, target: &str, commit: &str) -> BTreeSet<(String, String)> 
     met
 }
 
+/// Whether every check has passed. None when none is known not to have, and one is unknown.
+pub fn passed(outstanding: &Outstanding) -> Option<bool> {
+    let any = |of: fn(&State) -> bool| outstanding.steps.iter().any(|step| of(&step.state));
+    if any(|state| !matches!(state, State::Passed | State::Unknown)) {
+        return Some(false);
+    }
+    (!any(|state| *state == State::Unknown)).then_some(true)
+}
+
 /// What a person reads: a line for all that passed, and one for each check that has not.
 pub fn said(target: &str, outstanding: &Outstanding) -> Vec<String> {
     let steps = &outstanding.steps;
@@ -274,6 +288,7 @@ pub fn said(target: &str, outstanding: &Outstanding) -> Vec<String> {
             State::Passed => continue,
             State::Here => ("due here", String::new()),
             State::NotAsked => ("not asked", String::new()),
+            State::Unknown => ("not known", String::new()),
             State::Asked { since } => (
                 "asked",
                 format!(" at {since}, and no machine has said it has the request"),

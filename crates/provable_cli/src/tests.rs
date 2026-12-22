@@ -19661,6 +19661,21 @@ fn a_check_asked_for_is_told_apart_from_one_put_off() {
     assert_eq!(withdraw(&nix, &mine, &["slow".into()]), Ok((second.clone(), true)));
     assert_eq!(states(), [false, false]);
     assert_eq!(withdraw(&nix, &mine, &["slow".into()]), Ok((second, false)));
+
+    // What is asked for cannot be read: that nobody has asked is then not said.
+    let gone = elsewhere.path().join("gone.git").display().to_string();
+    nix.targets.borrow_mut().get_mut("main").unwrap().channel_remote = Some(gone);
+    let lines = said("main", &outstanding(&nix, &mine).unwrap());
+    assert!(!lines.iter().any(|line| line.starts_with("not asked")), "{lines:#?}");
+    assert_eq!(
+        lines.iter().filter(|line| line.starts_with("not known: ")).count(),
+        2,
+        "{lines:#?}"
+    );
+    assert!(
+        lines.last().unwrap().starts_with("could not look: what is asked for: "),
+        "{lines:#?}"
+    );
 }
 
 /// Reuse claims that a check with a pass under its key would pass if it ran. `--recheck`

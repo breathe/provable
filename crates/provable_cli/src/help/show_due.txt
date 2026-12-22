@@ -6,6 +6,8 @@ Those that have passed are counted. Each other is:
 
   due here    of this machine's system: `provable prove` runs it
   not asked   of another system, and nobody has asked for it (`provable ask`)
+  not known   of another system, and what would say more could not be read: why is at
+              the end
   asked       and no machine has said it has the request
   waits       a machine has the request and it is not its turn there
   taken       a machine is working on it, or stopped before it answered
