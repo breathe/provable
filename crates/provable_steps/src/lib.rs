@@ -127,6 +127,8 @@ pub struct StepRecord {
     /// - `evaluation_seconds`: the run's evaluation of the flake, before any step.
     /// - `waited_for_run_seconds`: how long the run waited for another in the same checkout;
     ///   `run_lock_error`: why that lock could not be taken.
+    /// - `waited_for_collection_seconds`: how long it waited, before its evaluation, for a
+    ///   garbage collection of the store to end.
     ///
     /// Why it ran or did not, and when:
     /// - `reuse`: what was found under its key, and when nothing was, what moved it

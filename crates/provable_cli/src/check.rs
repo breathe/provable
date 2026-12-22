@@ -794,7 +794,8 @@ fn check_run(nix: &dyn Nix, options: &Options, manner: Manner) -> Result<Report,
         &format!("run {run} in {}", roots::named(&options.flake)),
     );
     let mut publishing = None;
-    let report = check_begun(nix, options, manner, &state, &run, &mut publishing);
+    let collected = store.as_ref().and_then(|store| store.waited);
+    let report = check_begun(nix, options, manner, (&state, &run), collected, &mut publishing);
     if let Err(why) = &report {
         crate::sample::stopped(&state, &run, why);
     }
@@ -847,12 +848,14 @@ pub fn publish_status(cache: &Path, state: &Path) {
     }
 }
 
+/// The run named by its state folder and name, once it has begun and holds the store.
+/// `collected` is how long it waited for a collection to let it.
 fn check_begun(
     nix: &dyn Nix,
     options: &Options,
     manner: Manner,
-    state: &Path,
-    run: &str,
+    (state, run): (&Path, &str),
+    collected: Option<f64>,
     publishing: &mut Option<std::thread::JoinHandle<()>>,
 ) -> Result<Report, String> {
     let Manner { until, observer, kept } = manner;
@@ -1397,6 +1400,11 @@ fn check_begun(
             }
             // Once for the run, before any step; each step names it so a record read alone shows it.
             record.output.insert("evaluation_seconds".into(), evaluated.into());
+            if let Some(seconds) = collected {
+                record
+                    .output
+                    .insert("waited_for_collection_seconds".into(), seconds.into());
+            }
             // How long the run waited for another run in this checkout, when it did.
             match &waited {
                 Some(Ok((_, Some(seconds)))) => {
@@ -1802,11 +1810,8 @@ fn one(
     let realised = realise(nix, spec, phases);
     gained.mark(nix, "realise", &mut record);
     if let Err(refused) = realised {
-        return finish(
-            record,
-            State::Failed,
-            cause(refused.code, refused.summary, refused.details, vec![]),
-        );
+        let (state, cause) = not_begun(&spec.name, refused, interrupted.load(Ordering::SeqCst));
+        return finish(record, state, cause);
     }
     let manifest = match phases.time("manifest", || Manifest::of(Path::new(&spec.inputs))) {
         Ok(manifest) => manifest,
@@ -1892,11 +1897,8 @@ fn one(
     ) {
         Ok(prepared) => prepared,
         Err(refused) => {
-            return finish(
-                record,
-                State::Failed,
-                cause(refused.code, refused.summary, refused.details, vec![]),
-            );
+            let (state, cause) = not_begun(&spec.name, refused, interrupted.load(Ordering::SeqCst));
+            return finish(record, state, cause);
         }
     };
     // What a host check was given of the machine: evidence, since the key holds only that
@@ -2909,6 +2911,20 @@ pub struct Refused {
     pub code: &'static str,
     pub summary: String,
     pub details: serde_json::Value,
+}
+
+/// How the step `name` ends when `refused` kept its command from starting. In a run that was
+/// `interrupted` that says nothing of the commit, since what stopped the run stops what it
+/// was building too: the step did not start, and what was refused is kept as
+/// `details.stopped`.
+fn not_begun(name: &str, refused: Refused, interrupted: bool) -> (State, Option<Cause>) {
+    let Refused { code, summary, details } = refused;
+    if !interrupted {
+        return (State::Failed, cause(code, summary, details, vec![]));
+    }
+    let stopped = json!({ "stopped": { "code": code, "summary": summary, "details": details } });
+    let summary = format!("{name} did not start: the run was interrupted while what it needs was made");
+    (State::NotStarted, cause("interrupted", summary, stopped, vec![]))
 }
 
 /// When `error`, reading `from` (in a store path), was that the store path is gone: what

@@ -115,6 +115,9 @@ struct FakeNix {
     collects: Shared<std::collections::VecDeque<Vec<String>>>,
     /// A store path deleted when the first is realised, by something other than provable.
     vanishes: Shared<Option<(String, PathBuf)>>,
+    /// Raised as something is realised, which then stops: an interrupt reaches the run and
+    /// the Nix it called alike.
+    interrupts: Shared<Option<std::sync::Arc<std::sync::atomic::AtomicBool>>>,
     /// The cache folder whose roots a garbage collection keeps ([`collect`]).
     collected_under: Shared<Option<PathBuf>>,
     /// A collection asked for of this cache folder as a run realises what it needs, and
@@ -164,6 +167,7 @@ impl FakeNix {
             registers: Default::default(),
             collects: Default::default(),
             vanishes: Default::default(),
+            interrupts: Default::default(),
             collected_under: Default::default(),
             collects_while_realising: Default::default(),
             looked: Default::default(),
@@ -261,6 +265,10 @@ impl Nix for FakeNix {
     }
     fn realise(&self, installables: &[String]) -> Result<(), String> {
         self.realised.borrow_mut().extend(installables.iter().cloned());
+        if let Some(raised) = self.interrupts.borrow().as_ref() {
+            raised.store(true, std::sync::atomic::Ordering::SeqCst);
+            return Err("error: interrupted by the user".into());
+        }
         // Something of the machine's, not provable, deletes a path from the store as this is
         // realised: the moment a step that reads the path starts.
         if let Some((on, path)) = self.vanishes.borrow().as_ref()
@@ -9848,6 +9856,127 @@ fn one_run_at_a_time_makes_or_reads_outputs_in_a_checkout() {
     let report = check(&nix, &options(&["make"])).unwrap();
     assert_eq!(states(&report), [("make".into(), State::Reused)], "{report:#?}");
     assert!(!report.outcomes[0].record.output.contains_key("waited_for_run_seconds"));
+}
+
+/// Options for a run of every check of `.`, with its state and cache folders in `state` and
+/// `cache`.
+fn plain_options(state: &Path, cache: &Path) -> Options {
+    Options {
+        flake: PathBuf::from("."),
+        state: state.into(),
+        only: vec![],
+        cache: CacheConfig {
+            root: cache.into(),
+            budget: Some(1 << 30),
+            slot_limit: crate::cache::DEFAULT_SLOT_LIMIT,
+        },
+        interrupted: Default::default(),
+        recheck: false,
+        jobs: 1,
+        select: Default::default(),
+        of: Default::default(),
+    }
+}
+
+/// A run and a build that begin while a garbage collection holds the store wait for it, and
+/// each step says for how long, apart from the evaluation, which had not begun.
+#[test]
+fn a_wait_for_a_collection_is_no_part_of_the_evaluation() {
+    use crate::build::{BuildOptions, build};
+    let store = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    let src = store.path().join("src");
+    fs::create_dir(&src).unwrap();
+    let tool = acts(store.path(), "tool", &["say fine"]);
+    let nix = FakeNix::new(store.path(), vec![spec("look", &tool, &src)]);
+    // A collection that ends a while after the next run in the state folder has begun.
+    let collecting = || {
+        let held = crate::roots::collecting(cache.path(), "a collection").unwrap().unwrap();
+        let runs = state.path().join("runs");
+        let begun = move || fs::read_dir(&runs).map(|runs| runs.count()).unwrap_or(0);
+        let before = begun();
+        std::thread::spawn(move || {
+            while begun() == before {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            std::thread::sleep(std::time::Duration::from_secs(1));
+            drop(held);
+        })
+    };
+    let waited = |record: &provable_steps::StepRecord| {
+        let said = |name: &str| record.output.get(name).and_then(serde_json::Value::as_f64);
+        (
+            said("waited_for_collection_seconds"),
+            said("evaluation_seconds").unwrap(),
+        )
+    };
+
+    let options = plain_options(state.path(), cache.path());
+    let collection = collecting();
+    let report = check(&nix, &options).unwrap();
+    collection.join().unwrap();
+    let (collected, evaluated) = waited(&report.outcomes[0].record);
+    assert!(collected.unwrap() > 0.0);
+    assert!(evaluated < collected.unwrap(), "{evaluated} {collected:?}");
+    // With no collection there is no wait to say.
+    let report = check(&nix, &options).unwrap();
+    assert_eq!(waited(&report.outcomes[0].record).0, None);
+
+    let key = state.path().join("signing.key");
+    fs::write(&key, "test-1:secret").unwrap();
+    *nix.builds.borrow_mut() = Some(builds(Some("c0ffee"), vec![entry("app", false)]));
+    let collection = collecting();
+    let built = build(
+        &nix,
+        &BuildOptions {
+            flake: PathBuf::from("."),
+            state: state.path().into(),
+            only: vec![],
+            cache: signing(&key),
+            roots: Some(cache.path().into()),
+            of: Default::default(),
+        },
+    )
+    .unwrap();
+    collection.join().unwrap();
+    let (collected, evaluated) = waited(&built.report.outcomes[0].record);
+    assert!(collected.unwrap() > 0.0);
+    assert!(evaluated < collected.unwrap(), "{evaluated} {collected:?}");
+}
+
+/// An interrupt while what a check needs is being built stops the build too. The check did
+/// not start: nothing is said to have failed to build. The same refusal in a run nobody
+/// interrupted is the check's failure.
+#[test]
+fn a_build_the_interrupt_stopped_is_no_failure_to_build() {
+    let store = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    let src = store.path().join("src");
+    fs::create_dir(&src).unwrap();
+    let tool = acts(store.path(), "tool", &["say fine"]);
+    let nix = FakeNix::new(store.path(), vec![spec("look", &tool, &src)]);
+    let options = plain_options(state.path(), cache.path());
+    *nix.interrupts.borrow_mut() = Some(options.interrupted.clone());
+    let report = check(&nix, &options).unwrap();
+    assert!(report.interrupted);
+    assert_eq!(states(&report), [("look".into(), State::NotStarted)], "{report:#?}");
+    let cause = report.outcomes[0].record.cause.clone().unwrap();
+    assert_eq!(cause.code, "interrupted");
+    // What the build said is kept.
+    assert_eq!(cause.details["stopped"]["code"], "realise_failed");
+    assert_eq!(
+        cause.details["stopped"]["details"]["error"],
+        "error: interrupted by the user"
+    );
+
+    // Raised for another run, not this one: here it is a build that failed.
+    *nix.interrupts.borrow_mut() = Some(Default::default());
+    let options = plain_options(state.path(), cache.path());
+    let report = check(&nix, &options).unwrap();
+    assert_eq!(states(&report), [("look".into(), State::Failed)], "{report:#?}");
+    assert_eq!(report.outcomes[0].record.cause.as_ref().unwrap().code, "realise_failed");
 }
 
 /// A check that names a machine-wide lock holds it while its command runs: a second check

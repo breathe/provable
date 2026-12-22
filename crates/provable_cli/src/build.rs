@@ -91,12 +91,12 @@ pub fn build(nix: &dyn Nix, options: &BuildOptions) -> Result<BuildReport, Strin
 }
 
 fn build_begun(nix: &dyn Nix, options: &BuildOptions, state: &Path, run: String) -> Result<BuildReport, String> {
-    let evaluation = Instant::now();
     // The store, held shared from the evaluation until the lock's outputs are held, where
     // they are: no collection runs meanwhile.
-    let _store = options.roots.as_deref().and_then(|cache| {
+    let held = options.roots.as_deref().and_then(|cache| {
         crate::check::held_store(cache, &format!("build in {}", crate::roots::named(&options.flake)))
     });
+    let evaluation = Instant::now();
     let system = nix.system()?;
     // What the build is of, taken once: it is evaluated as that commit, and only a commit
     // of the repository's history may have a lock (docs/design.md, A run's subject).
@@ -186,6 +186,11 @@ fn build_begun(nix: &dyn Nix, options: &BuildOptions, state: &Path, run: String)
             .output
             .insert("phases".into(), serde_json::to_value(&phases).expect("plain data"));
         record.output.insert("evaluation_seconds".into(), evaluated.into());
+        if let Some(seconds) = held.as_ref().and_then(|store| store.waited) {
+            record
+                .output
+                .insert("waited_for_collection_seconds".into(), seconds.into());
+        }
         // The step's end, among its events before its record, as a check's.
         said(json!({
             "kind": "step",

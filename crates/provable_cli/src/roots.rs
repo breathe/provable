@@ -783,6 +783,8 @@ pub fn machine(
 /// deleting it. Held until dropped; its note goes with it.
 #[derive(Debug)]
 pub struct Store {
+    /// How long it was waited for, in seconds, when a collection held it.
+    pub waited: Option<f64>,
     /// Dropped first: the note goes before what it says is held.
     _note: Note,
     _lock: fs::File,
@@ -820,6 +822,7 @@ pub fn store_held(cache: &Path) -> Vec<String> {
 /// a collection holds it alone; while one runs, this waits for it, and says so.
 pub fn store(cache: &Path, holder: &str) -> io::Result<Store> {
     let lock = store_lock(cache)?;
+    let mut waited = None;
     match lock.try_lock_shared() {
         Ok(()) => {}
         Err(fs::TryLockError::Error(error)) => return Err(error),
@@ -831,13 +834,13 @@ pub fn store(cache: &Path, holder: &str) -> io::Result<Store> {
             eprintln!("provable: waiting for the store's garbage collection to end ({by})");
             let since = std::time::Instant::now();
             lock.lock_shared()?;
-            eprintln!(
-                "provable: the garbage collection ended; waited {:.0}s for it",
-                since.elapsed().as_secs_f64()
-            );
+            let seconds = since.elapsed().as_secs_f64();
+            eprintln!("provable: the garbage collection ended; waited {seconds:.0}s for it");
+            waited = Some(seconds);
         }
     }
     Ok(Store {
+        waited,
         _note: store_note(cache, holder)?,
         _lock: lock,
     })
@@ -850,6 +853,7 @@ pub fn collecting(cache: &Path, holder: &str) -> io::Result<Result<Store, Vec<St
     let lock = store_lock(cache)?;
     match lock.try_lock() {
         Ok(()) => Ok(Ok(Store {
+            waited: None,
             _note: store_note(cache, holder)?,
             _lock: lock,
         })),

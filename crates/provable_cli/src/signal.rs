@@ -4,7 +4,8 @@
 //!
 //! A run's signal is the end of its first step that failed, or, when none did, of its last
 //! step. It is measured from the run's beginning. The time is split into the evaluation of
-//! the flake, waiting (for another run, and the `exclusive` phase, for a machine-wide lock),
+//! the flake, waiting (for another run or a garbage collection, and the `exclusive` phase,
+//! for a machine-wide lock),
 //! the checks' commands (the `command` phase), provable's part (every other phase), and what
 //! no record accounts for. Runs are reported by class, so that one kind does not hide
 //! another: runs that ran something, runs where every step was reused, runs cut short (whose
@@ -124,9 +125,11 @@ fn run_signal(folder: &Path, run: &str) -> Option<RunSignal> {
         .unwrap_or_default();
     let ended = |step: &StepRecord| step.ended.as_deref().and_then(millis);
     steps.sort_by_key(|step| (ended(step).unwrap_or(i64::MAX), step.position));
+    // A command the run's interruption stopped has failed, and says nothing of the change.
+    let interrupted = |step: &StepRecord| matches!(&step.cause, Some(cause) if cause.code == "interrupted");
     let failed = steps
         .iter()
-        .find(|step| step.state == State::Failed && ended(step).is_some());
+        .find(|step| step.state == State::Failed && ended(step).is_some() && !interrupted(step));
     let (said, at) = match failed {
         Some(step) => (
             Some(Said::Failed {
@@ -142,9 +145,9 @@ fn run_signal(folder: &Path, run: &str) -> Option<RunSignal> {
     let cut_short = folder.join("stopped.json").exists()
         || steps.is_empty()
         || (failed.is_none()
-            && steps
-                .iter()
-                .any(|step| matches!(step.state, State::NotStarted | State::Uncertain) || ended(step).is_none()));
+            && steps.iter().any(|step| {
+                matches!(step.state, State::NotStarted | State::Uncertain) || ended(step).is_none() || interrupted(step)
+            }));
     let class = if command == "recheck" {
         Class::Behind
     } else if cut_short {
@@ -156,6 +159,8 @@ fn run_signal(folder: &Path, run: &str) -> Option<RunSignal> {
     };
     let seconds = at.map(|at| (at - began) as f64 / 1000.0);
     let mut split = Split::default();
+    // What the run itself waited for, apart from what each of its steps did.
+    let mut waited: f64 = 0.0;
     let mut commands = BTreeMap::new();
     let mut phases = BTreeMap::new();
     let mut tests = BTreeMap::new();
@@ -172,7 +177,7 @@ fn run_signal(folder: &Path, run: &str) -> Option<RunSignal> {
         let output = |name: &str| step.output.get(name).and_then(Value::as_f64).unwrap_or(0.0);
         // The run's own, said alike by each of its steps.
         split.evaluation = split.evaluation.max(output("evaluation_seconds"));
-        split.waited = split.waited.max(output("waited_for_run_seconds"));
+        waited = waited.max(output("waited_for_run_seconds") + output("waited_for_collection_seconds"));
         let timed = step
             .output
             .get("phases")
@@ -196,6 +201,7 @@ fn run_signal(folder: &Path, run: &str) -> Option<RunSignal> {
             }
         }
     }
+    split.waited += waited;
     if let Some(seconds) = seconds {
         let rest = seconds - split.evaluation - split.waited - split.command - split.provable;
         // Steps that ran at once each count their own time, so the parts can add up to more
@@ -710,6 +716,73 @@ mod tests {
         assert_eq!(build["ran"]["split"]["unaccounted"], json!(29.5));
         // The newest two only.
         assert_eq!(runs(s, 2).expect("read").len(), 2);
+    }
+
+    /// Add `value` to what the step file `name` of `run` says, at its top or in its output.
+    fn say(state: &Path, run: &str, name: &str, change: impl Fn(&mut Value)) {
+        let path = state.join("runs").join(run).join("steps").join(name);
+        let mut record: Value = serde_json::from_slice(&fs::read(&path).expect("a step")).expect("JSON");
+        change(&mut record);
+        write(path, &record);
+    }
+
+    /// What a run waited for before its steps is waiting, and neither its evaluation nor
+    /// time no record explains.
+    #[test]
+    fn a_wait_for_a_collection_is_said_as_waiting() {
+        let state = tempfile::tempdir().expect("a folder");
+        let s = state.path();
+        begin(s, "r1", "admit", "2026-12-08T10:00:00.000Z");
+        let ended = Some("2026-12-08T10:01:00.000Z");
+        let phases = [("exclusive", 2.0), ("command", 7.5)];
+        step(s, "r1", 1, "tests", State::Succeeded, ended, &phases);
+        step(s, "r1", 2, "lint", State::Reused, ended, &[]);
+        let files: Vec<String> = fs::read_dir(s.join("runs/r1/steps"))
+            .expect("steps")
+            .map(|file| file.expect("a file").file_name().into_string().expect("a name"))
+            .collect();
+        for file in &files {
+            say(s, "r1", file, |record| {
+                record["output"]["waited_for_collection_seconds"] = json!(40.0);
+                record["output"]["waited_for_run_seconds"] = json!(10.0);
+            });
+        }
+        let signals = runs(s, RUNS).expect("read");
+        assert_eq!(signals[0].split.waited, 52.0);
+        assert_eq!(signals[0].split.evaluation, 0.5);
+        assert_eq!(signals[0].split.unaccounted, 0.0);
+    }
+
+    /// A command stopped by the run's interruption has failed, and says nothing of the
+    /// change: the run was cut short, and no step of it is the failure it said.
+    #[test]
+    fn a_run_that_was_interrupted_is_cut_short_and_said_no_failure() {
+        let state = tempfile::tempdir().expect("a folder");
+        let s = state.path();
+        begin(s, "r1", "prove", "2026-12-08T10:00:00.000Z");
+        let ended = Some("2026-12-08T10:00:10.000Z");
+        step(s, "r1", 1, "tests", State::Failed, ended, &[("command", 9.0)]);
+        let file = fs::read_dir(s.join("runs/r1/steps")).expect("steps").next();
+        let file = file
+            .expect("one")
+            .expect("a file")
+            .file_name()
+            .into_string()
+            .expect("a name");
+        let because = |code: &str| {
+            say(s, "r1", &file, |record| {
+                record["cause"] = json!({ "code": code, "summary": "why", "details": {} });
+            });
+            runs(s, RUNS).expect("read").remove(0)
+        };
+        let failed = because("command_failed");
+        assert_eq!(
+            (failed.class, failed.said),
+            (Class::Ran, Some(Said::Failed { step: "tests".into() }))
+        );
+        let stopped = because("interrupted");
+        assert_eq!(stopped.class, Class::CutShort);
+        assert!(!matches!(stopped.said, Some(Said::Failed { .. })), "{:?}", stopped.said);
     }
 
     /// Steps that ran at once each count their own time, so their parts add up to more than
