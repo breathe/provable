@@ -1,0 +1,25 @@
+Reads together the records behind an admitted commit, as they are now, and says whether the
+chain is complete: the admission, the pass each required check rests on, how that pass has
+fared in rechecks since, and the signed move of the channel that named the commit. It runs
+nothing and evaluates nothing.
+
+  TARGET        The target the commit was admitted to
+  --rev COMMIT  The commit. Default: HEAD
+  --shared      Also read the passes other machines made, from where they are shared, and
+                check their signatures here. Without it they are said to have been taken
+                signed, on the admission's word
+  --flake DIR   A folder of the repository. Default: .
+  --state DIR   Where the records are. Default: .provable in the flake
+  --json        Print one JSON document (provable.evidence.v1)
+  --lean FILE   Also write the chain to FILE as a term of proofs/evidence.lean, with what
+                was judged of it as a statement Lean decides
+
+Builds, the lock and what the channel offers are the admission's word: they are not read
+again. A marker planted with `provable mark` that a step let out is said, and does not
+break the chain.
+
+An admission older than provable.admission.v4 names no passes. To write one that does,
+running nothing: provable admit --only-judge --rev COMMIT TARGET
+
+Exit status: 0 when the chain is complete; 1 when a link does not hold; 2 when it could not
+be read, or there is no admission of the commit.

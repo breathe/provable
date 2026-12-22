@@ -1,0 +1,20 @@
+Does once everything a repository starts of itself, in this order:
+1. takes each input named, when its channel moved (`provable take`);
+2. proves the checks whose time has come (`provable prove --due`);
+3. admits what its branch brings (`provable admit --due`).
+A part that fails does not stop the next. The machine that gates a repository runs this at
+an interval (`provable.gate`); typed in a checkout, it does what the repository waits for.
+
+  --flake DIR        The repository's checkout. Default: .
+  --remote REMOTE    The Git remote that has the branch. Default: origin
+  --branch BRANCH    The branch. Default: main
+  --target TARGET    The repository's target that a take must meet. Default: main
+  --wait SECONDS     How long an admission waits for another system. Default: as each
+                     command's own
+  --input INPUT      A flake input to take. Repeatable. Without it nothing is taken
+  --channel TARGET   After an --input: the input's target whose channel is read.
+                     Default: main
+  --signed-by KEY    After an --input: a key its channel must be signed by. Repeatable
+
+Exit status: 0 when each part was done or had nothing to do; 1 when a take is held, a check
+did not pass or a target was not admitted; 2 when a part could not be tried.

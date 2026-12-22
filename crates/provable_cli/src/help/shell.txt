@@ -1,0 +1,12 @@
+Starts a command, or your own shell, with a development shell's variables set over your
+environment: the project's tools without `nix develop`. It records nothing.
+
+  SHELL          The shell's attribute in the flake. Default: devShells.<system>.default
+  -- COMMAND     The command to start. Default: $SHELL, or /bin/sh
+  --flake DIR    The flake. Default: .
+  --cache DIR    As for `provable prove`; what holds the shell in the Nix store is there
+
+A shell with a `shellHook` is refused, since checks could not have the same environment.
+
+Exit status: the command's, 128 and the signal's number when a signal ended it; 2 when the
+shell cannot be used or the command cannot start.

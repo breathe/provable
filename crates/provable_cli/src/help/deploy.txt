@@ -1,0 +1,39 @@
+Runs, checks and approves this machine's deployments. What each wants is said by `provable
+deploy want`, which the machine's configuration runs.
+
+  run       Calls the deploy command with the wanted path, unless it is in place, then does
+            what `verify` does. A failed verify is recorded and undoes nothing
+  verify    Calls the verify command and records what it said
+  status    Prints one JSON line: `wanted`, `deployed`, `pending`, `attempts`, `held`, and
+            `done` (the wanted path is in place) and `qualified` (and was verified)
+  wait      Returns when the wanted path is in place, or when it cannot be: the command
+            failed, or holds for an approval
+  approve   Signs that a held deployment may do the one thing it is held for
+  bless     Signs that it may do whatever its command says is within a scope, for a time.
+            Each thing it would do must still be confirmed
+  confirm   Records that someone looked at what it would do. Alone it allows nothing
+  revoke    Voids every approval and blessing signed so far
+
+  --force                run: call the command though the path is in place
+  --agent                run, verify: for a program that calls again and again. It keeps
+                         to the retry interval, does not call a command that is held,
+                         prints only what is new and always exits 0
+  --commit COMMIT        wait: for this commit or a later one
+  --qualified            wait: until it is verified too
+  --timeout SECONDS      wait: for at most this long. Default: 900
+  --id ID                approve, confirm: what is held now, as `status` says it
+  --scope SCOPE          bless: the scope, as the command names it
+  --for SECONDS          approve, bless: how long it is good for. Default, and at most: a
+                         day to approve, a week to bless
+  --authority NAME       approve, bless: whose key signs. Default: --approve-authority of
+                         `deploy want`
+  --routes FILE          approve, bless: how this machine has that authority
+  --by WHO               confirm, revoke: who did. Default: $USER
+
+Exit status:
+  run              0 in place, or nothing is wanted; 1 not yet, held or failed. It does not
+                   say whether the verify passed: `wait --qualified` does
+  verify           0 when it qualifies; 1 when not, or nothing was verified
+  status, wait     0 in place (--qualified: and verified); 1 when not
+  the others       0 when it was recorded
+  any              2 when it could not be done

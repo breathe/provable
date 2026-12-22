@@ -3,7 +3,7 @@
 A short map: what a change goes through, what a person types, how machines exchange
 information, and where things are kept. [design.md](design.md) opens with the model this
 page stands on and says why each part is as it is; [reference.md](reference.md) lists every
-command, option and file; [status.md](status.md) says where the code falls short of what
+command and file; [status.md](status.md) says where the code falls short of what
 is described here.
 
 provable is one command-line program. It has no server and no database: what it knows is

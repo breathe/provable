@@ -1,0 +1,11 @@
+Runs the checks that generate files (`generates`) and writes what they generated into the
+working tree, at the same places. It prints each file and whether it changed. It records
+nothing: commit what it wrote, and `provable prove` judges it.
+
+  CHECK ...      The checks to update from. Default: every one that declares `generates`
+  --flake DIR    The flake, whose working tree is written to. Default: .
+  --state DIR    As for `provable run`. Default: .provable in the flake
+  --cache DIR    As for `provable prove`
+
+Exit status: 0; 2 when a check could not be run, failed or generated nothing, and then
+nothing of that check's is written.

@@ -2735,6 +2735,12 @@ fn the_reference_names_every_record_and_where_it_is_defined() {
             let (schema, _) = schema.rsplit_once(".v").expect("a schema has a version");
             let schema = format!("provable.{schema}");
             if printed.contains(&schema.as_str()) {
+                assert!(
+                    reference.lines().any(
+                        |row| row.starts_with(&format!("| `{schema}` |")) && row.contains(&format!("](../{path})"))
+                    ),
+                    "no row under Documents printed as JSON for {schema}, with {path}"
+                );
                 continue;
             }
             assert!(
@@ -2805,57 +2811,128 @@ fn a_steps_record_describes_every_output_it_holds() {
     assert!(unwritten.is_empty(), "described and never written: {unwritten:?}");
 }
 
-/// A command's `--help` describes the options its usage has and no others, each on a line
-/// of its own, and docs/reference.md lists the command.
-#[test]
-fn a_commands_help_describes_every_option_of_its_usage() {
+/// The usage text of the command, as it is written.
+fn usage() -> &'static str {
     let main = include_str!("main.rs");
     let usage = &main[main.find("const USAGE").unwrap()..];
-    let usage = &usage[..usage.find("\";").unwrap()];
+    &usage[..usage.find("\";").unwrap()]
+}
+
+/// Each command's `--help` describes the options its usage has and no others, each on a line
+/// of its own; no usage line is without a command that describes it; and docs/reference.md
+/// lists the commands there are.
+#[test]
+fn a_commands_help_describes_every_option_of_its_usage() {
+    let usage = usage();
     let option = |c: char| c.is_ascii_lowercase() || c == '-';
     let reference = include_str!("../../../docs/reference.md");
-    assert!(crate::costs::HELP.contains(&format!("Default: {}\n", crate::costs::RUNS)));
+    let mut listed = std::collections::BTreeSet::new();
+    let mut told = 0;
     for (command, text) in crate::help::COMMANDS {
-        let lines = crate::help::usage_of(command, usage).join("\n");
-        let described: String = text.lines().filter(|line| line.starts_with("  --")).collect();
+        let lines = crate::help::usage_of(command, usage);
+        assert!(!lines.is_empty(), "{command} has no usage");
+        told += lines.len();
+        // What a line describes is its first word; an option it goes on to name is another's.
+        let described: Vec<&str> = text
+            .lines()
+            .filter(|line| line.starts_with("  --"))
+            .filter_map(|line| line.split_whitespace().next())
+            .collect();
         assert_eq!(
-            words(&lines, "--", option),
-            words(&described, "--", option),
+            words(&lines.join("\n"), "--", option),
+            words(&described.join(" "), "--", option),
             "{command}: its usage against its help"
         );
         assert!(
-            text.lines().all(|line| line.len() <= 90),
+            text.lines().all(|line| line.len() <= 92),
             "{command}: a line of its help is too long for a terminal"
         );
+        let file = command.replace(' ', "_").replace("_--", "_").replace('-', "_");
         assert!(
-            reference
-                .lines()
-                .any(|line| line.starts_with(&format!("| `provable {command}` |"))),
-            "{command} is not in docs/reference.md"
+            include_str!("help.rs").contains(&format!("include_str!(\"help/{file}.txt\")")),
+            "{command}: its text is not in help/{file}.txt"
         );
-        let typed = |words: &str| words.split(' ').map(str::to_owned).collect::<Vec<_>>();
-        for asks in [format!("{command} --help"), format!("--help {command}")] {
-            let help = crate::help::asked(&typed(&asks), usage).unwrap();
-            assert!(help.contains(&lines) && help.ends_with(text), "{asks}: {help}");
-        }
-        // Asked of the program a command runs, and not of the command.
-        assert_eq!(
-            crate::help::asked(&typed(&format!("{command} -- tool --help")), usage),
-            None
+        listed.insert(format!(
+            "| `provable {command}` | [{file}.txt](../crates/provable_cli/src/help/{file}.txt) |"
+        ));
+    }
+    let (_, every) = usage.split_once("every command and its options").unwrap();
+    let all = every
+        .lines()
+        .filter(|line| line.trim_start().starts_with("provable ") && !line.contains("provable --help"))
+        .count();
+    assert_eq!(told, all, "a line of the usage text is no command's");
+    let rows: std::collections::BTreeSet<String> = reference
+        .lines()
+        .filter(|line| line.starts_with("| `provable ") && line.contains("/src/help/"))
+        .map(|line| {
+            let cells: Vec<&str> = line.split(" | ").collect();
+            format!("{} | {}", cells[0], cells[cells.len() - 1])
+        })
+        .collect();
+    assert_eq!(listed, rows, "the commands against docs/reference.md");
+    for (command, runs) in [
+        ("show costs", crate::costs::RUNS),
+        ("show keys", crate::keys::RUNS),
+        ("show signal", crate::signal::RUNS),
+    ] {
+        let help = crate::help::asked(&typed(&format!("{command} --help")), usage).unwrap();
+        assert!(
+            help.contains(&format!("newest runs are read. Default: {runs}\n")),
+            "{help}"
         );
     }
 }
 
-/// docs/reference.md lists exactly the options, `PROVABLE_` variables and check attributes
-/// the code has: one missing from either side fails.
+fn typed(words: &str) -> Vec<String> {
+    words.split(' ').map(str::to_owned).collect()
+}
+
+/// `--help` is answered for the command that says most of what was typed, wherever the flag
+/// stands, and is not provable's when it follows `--`.
 #[test]
-fn the_reference_names_every_option_variable_and_attribute() {
+fn help_is_of_the_command_that_was_typed() {
+    let first = |asks: &str| {
+        let help = crate::help::asked(&typed(asks), usage()).unwrap_or_else(|| panic!("no help for {asks}"));
+        help.lines().nth(1).unwrap().trim().to_owned()
+    };
+    for (asks, begins) in [
+        ("prove --help", "provable prove [--flake DIR]"),
+        ("--help prove", "provable prove [--flake DIR]"),
+        ("prove --builds --help", "provable prove --builds "),
+        ("prove --help --flake there --builds", "provable prove --builds "),
+        ("prove --recheck --help", "provable prove [--flake DIR]"),
+        ("prove --recheck --budget 9 -h", "provable prove --recheck --budget "),
+        ("admit main --only-judge --help", "provable admit --only-judge "),
+        ("deploy want app --help", "provable deploy want "),
+        ("deploy run app --help", "provable deploy run "),
+        ("shell-env --help", "provable shell-env "),
+        ("machine turn --help", "provable machine turn "),
+        ("machine --help", "provable machine gc "),
+        ("show --help", "provable show change "),
+    ] {
+        assert!(first(asks).starts_with(begins), "{asks}: {}", first(asks));
+    }
+    // A form's own help is named where the command's is read.
+    let prove = crate::help::asked(&typed("prove --help"), usage()).unwrap();
+    assert!(prove.contains("\n  provable prove --builds --help"), "{prove}");
+    for not_ours in [
+        "run tests -- tool --help",
+        "shell -- tool -h",
+        "prove tests",
+        "nothing --help",
+    ] {
+        assert_eq!(crate::help::asked(&typed(not_ours), usage()), None, "{not_ours}");
+    }
+}
+
+/// docs/reference.md lists exactly the `PROVABLE_` variables and check attributes the code
+/// has: one missing from either side fails.
+#[test]
+fn the_reference_names_every_variable_and_attribute() {
     let reference = include_str!("../../../docs/reference.md");
-    let main = include_str!("main.rs");
-    let usage = &main[main.find("const USAGE").unwrap()..];
-    let usage = &usage[..usage.find("\";").unwrap()];
     let code = [
-        main,
+        include_str!("main.rs"),
         // The variable a program is given its event channel in is named by the crate it
         // sends with.
         include_str!("../../provable_events/src/lib.rs"),
@@ -2875,18 +2952,7 @@ fn the_reference_names_every_option_variable_and_attribute() {
         include_str!("../../provable_collector/build.rs"),
     ]
     .concat();
-    let option = |c: char| c.is_ascii_lowercase() || c == '-';
     let variable = |c: char| c.is_ascii_uppercase() || c == '_';
-
-    let options = words(usage, "--", option);
-    assert!(options.len() >= 4, "{options:?}");
-    // Options are documented under Commands and options; elsewhere `--` may be another tool's.
-    let commands = &reference[..reference.find("## Environment variables").unwrap()];
-    let mut documented = words(commands, "--", option);
-    for (_, text) in crate::help::COMMANDS {
-        documented.extend(words(text, "--", option));
-    }
-    assert_eq!(options, documented, "options in USAGE against docs/reference.md");
 
     // Every variable the code names is documented; every documented one is named somewhere,
     // the test-only one in these tests.

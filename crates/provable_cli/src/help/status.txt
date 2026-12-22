@@ -1,0 +1,23 @@
+Says where repositories stand and what this machine is doing, from records on this machine.
+It runs nothing and asks no remote, so a program may call it often.
+
+  DIR ...       The repositories' folders. Default: .
+  --cache DIR   The machine's cache folder, which says who holds the machine.
+                Default: as for `provable prove`
+  --json        Print one JSON document (provable.status.v3)
+
+For each repository: how each check last ended, when a scheduled one is due, how the takes
+of each input ended, what is running, and whether each target's newest admitted commit is
+deployed here. For the machine: what holds it, its deployments, its store's collection, and
+requests for root that wait.
+
+Each has a level, and the whole has the highest:
+  failing     a check's newest outcome is a failure
+  attention   nothing failed, but something wants a person: a take that was refused, a
+              scheduled check that is overdue, a deployment that is held
+  ok          neither
+
+The same document, of every repository that has run here, is kept in status.json in the
+cache folder for a program that watches a file. It is replaced whole at each change.
+
+Exit status: 0 ok, 75 attention, 1 failing; 2 when the options are wrong.

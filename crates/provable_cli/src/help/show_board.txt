@@ -1,0 +1,17 @@
+Prints a web page of where each of the repository's newest changes stands: a row for each
+change, and the stages of `provable show change` in columns. The page is one HTML file
+that loads nothing.
+
+  --changes N          How many changes, from the commit checked out. Default: 10
+  --json               Print a list of provable.change.v2 documents in place of the page
+  --target TARGET      As for `provable show change`, as are the rest
+  --machine HOST       A machine to ask what it deploys and takes. Repeatable
+  --taker REPOSITORY   A repository to ask how its takes ended. Repeatable
+  --signed-by KEY      A key that what it says must be signed by. Repeatable
+  --flake DIR          The repository. Default: .
+  --state DIR          The state folder
+  --cache DIR          The cache folder
+
+  provable show board > board.html
+
+Exit status: 0; 2 when the target cannot be told.

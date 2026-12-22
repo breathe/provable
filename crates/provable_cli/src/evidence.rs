@@ -566,8 +566,6 @@ pub fn lean_term(chain: &Chain, name: &str) -> String {
     out
 }
 
-/// A Lean file of one gathered chain: see [`lean_term`]. It imports the model, so it is
-/// checked with `proofs/evidence.lean` compiled where Lean looks.
 /// What `provable show evidence --json` writes: the chain as it was read, whether it is
 /// complete, and each gap, for a program to read as the lines are for a person.
 pub fn json(chain: &Chain) -> serde_json::Value {
@@ -579,6 +577,8 @@ pub fn json(chain: &Chain) -> serde_json::Value {
     })
 }
 
+/// A Lean file of one gathered chain: see [`lean_term`]. It imports the model, so it is
+/// checked with `proofs/evidence.lean` compiled where Lean looks.
 pub fn lean(chain: &Chain) -> String {
     format!(
         "/-\nThe records behind {} at {}, as provable show evidence gathered them from\n{}.\nLean decides whether the \

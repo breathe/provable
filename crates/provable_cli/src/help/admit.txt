@@ -1,0 +1,46 @@
+Takes one commit through everything a target requires, and says whether it is admitted:
+1. proves the checks the target requires on this machine's system;
+2. builds and pushes the flake's build entries, when it requires one on this system;
+3. judges the commit from the passes and builds there are.
+The first that does not succeed ends it. An admitted commit is then published on the
+target's channel, when it has one, and pushed to the branch where the target says it lands
+(`land`), never forced.
+
+The commit is the one HEAD names when this starts, or --rev. What is not committed is no
+part of it, and you may go on editing. A snapshot of a working tree is refused.
+
+What the target requires on another system is not made here. The gate asks the machines
+that prove for this repository, and waits for them as --wait or the target says.
+
+  TARGET                  A name in the flake's `provable.targets`
+  --rev REV               The commit to admit. Default: HEAD
+  --wait SECONDS          How long to wait for another system's checks and builds.
+                          Default: the target's `wait`, or not at all
+  --hint HOST:PORT        A machine to tell to look at once, when something is asked of it
+                          or the channel moves. Repeatable. Default: $PROVABLE_HINTS
+  --flake DIR             The flake, in a Git repository. Default: .
+  --state DIR             Where passes are read and what happens is recorded.
+                          Default: .provable in the flake
+  --binary-cache URL      As for `provable prove --builds`, as are the next two
+  --public-key KEY        A key that what is in the cache may be signed by
+  --authority NAME=FILE   How this machine has an authority
+  --jobs N                As for `provable prove`. Above 1, the checks and the builds are
+                          made at the same time
+  --then-recheck          As for `provable prove`
+  --brief                 Say only what did not pass or is not met, and the answer
+  --cache DIR             As for `provable prove`, as are the next two
+  --cache-budget SIZE     The most that kept folders and outputs may take together
+  --cache-slot-limit SIZE The most one kept folder may hold
+
+A commit that claims something in its trailers (`Change:`, `Test:`, `Measure:`) has each
+claim judged from the records. For a `fix`, its test is also run on the parent's code, to
+see it fail there. A claim refuses a commit only when the target says so (`claims`).
+
+A commit that is not admitted may still have left builds in the binary cache.
+
+Exit status:
+  0    admitted, and published and landed where the target says so
+  1    a check or a build failed, the gate refused it, or it could not be published or
+       landed
+  2    it could not be tried: the options, the flake or the target is wrong
+  130  interrupted

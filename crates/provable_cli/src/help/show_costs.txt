@@ -1,0 +1,19 @@
+Ranks a repository's checks by the time their commands took in all over its newest runs,
+then its slowest tests. It reads the records on this machine and runs nothing. A check
+that was reused in every one of those runs is left out.
+
+  --state DIR   The state folder whose runs are read. Default: .provable
+  --runs N      How many of the newest runs are read. Default: 50
+  --json        Print one JSON document (provable.costs.v1). It has every test; the lines
+                for a person have the 20 slowest, and say nothing of the tests and the
+                machine use of a check whose command takes less than a second
+
+Tests run beside one another, so a check's tests can take longer in all than its command
+does. Tests are ranked by their mean. What a check used of the machine is a mean over the
+runs that recorded it, except memory, which is the most any of them held. Energy is an
+estimate on Linux.
+
+Where the time of the newest run went:
+  provable show costs --runs 1 --json
+
+Exit status: 0; 2 when the options are wrong.

@@ -2,9 +2,9 @@
 //!
 //! What a target requires on this machine's system is made, then judged: its checks run
 //! (or their passes are reused), the flake's build entries are built and pushed (or found in
-//! the binary cache), and the gate judges the repository's HEAD. Each step is the command of
-//! its name, with the same records; the first that does not succeed ends the run. The
-//! working tree must be exactly the commit, since the gate judges a commit.
+//! the binary cache), and the gate judges. All three are of one commit, named once at the
+//! start, whatever the checkout does meanwhile. Each step is the command of its name, with
+//! the same records; the first that does not succeed ends the run.
 //!
 //! What the target requires on another system is not made here: a machine of that system
 //! runs its checks and builds, and the gate says what is missing.

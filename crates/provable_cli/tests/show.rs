@@ -64,7 +64,7 @@ fn show_is_each_report_under_one_name() {
         assert!(!error.contains("provable machine gc"), "{error}");
     }
     // Asked for help, it says what a person types, and how to see every command.
-    let (_, help) = said(&run(&["--help"]));
+    let (help, _) = said(&run(&["--help"]));
     assert!(
         help.starts_with("usage, what a person types:") && help.contains("provable --help all"),
         "{help}"
@@ -138,9 +138,32 @@ fn show_is_each_report_under_one_name() {
     let old = run(&["check"]);
     assert_eq!(old.status.code(), Some(2), "{old:?}");
     assert!(said(&old).1.contains("unknown command \"check\""), "{old:?}");
-    let (_, all) = said(&run(&["--help", "all"]));
+    let (all, _) = said(&run(&["--help", "all"]));
     assert!(
         all.contains("provable prove --builds") && all.contains("provable machine hint drain"),
         "{all}"
     );
+}
+
+/// Asked for help, every command says it on its standard output, succeeds and does nothing:
+/// it is asked in an empty folder, with an empty home, and both stay so.
+#[test]
+fn every_commands_help_is_said_and_nothing_is_done() {
+    let empty = tempfile::tempdir().unwrap();
+    for (command, _) in provable_cli::help::COMMANDS {
+        let words = command.split(' ').chain(["--help"]);
+        let asked = Command::new(provable())
+            .args(words)
+            .current_dir(&empty)
+            .env("HOME", empty.path())
+            .env_remove("XDG_CACHE_HOME")
+            .env_remove("XDG_STATE_HOME")
+            .output()
+            .unwrap();
+        assert!(asked.status.success(), "{command}: {asked:?}");
+        let (help, problems) = said(&asked);
+        assert!(help.starts_with("usage:\n"), "{command}: {help}");
+        assert_eq!(problems, "", "{command}");
+        assert_eq!(empty.path().read_dir().unwrap().count(), 0, "{command} left something");
+    }
 }

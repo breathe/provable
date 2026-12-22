@@ -1,0 +1,14 @@
+Says how far each repository is with a flake input, from the records of its takes on this
+machine. It asks no remote and reads no lock file.
+
+  INPUT     The flake input
+  DIR ...   The repositories' folders. Default: .
+  --json    Print one JSON document (provable.taken.v1)
+
+It names the newest commit of the input that any of them tried, then says of each
+repository that it is at that commit, holds it (refused, and why), is not yet at it (the
+take did not finish, and is tried again) or has no take of it. A lock moved by hand is no
+take, and is not seen.
+
+Exit status: 0 when every repository is at that commit; 1 when one is not; 2 when the
+options are wrong.

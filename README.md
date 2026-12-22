@@ -62,8 +62,9 @@ per crate, and one task model for integration and production.
 what a person types, and how machines exchange information. [docs/design.md](docs/design.md)
 is the target, and [docs/status.md](docs/status.md) says where the code falls short of
 it. [docs/theory.md](docs/theory.md) sets it beside the published account of build systems.
-[docs/reference.md](docs/reference.md) lists every option, environment variable, flake
-attribute and file, and [SECURITY.md](SECURITY.md) says what provable protects against and what it does not.
+`provable COMMAND --help` describes a command, and
+[docs/reference.md](docs/reference.md) lists every command, environment variable, flake
+attribute and file. [SECURITY.md](SECURITY.md) says what provable protects against and what it does not.
 
 ## In your project
 

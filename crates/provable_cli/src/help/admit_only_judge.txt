@@ -1,0 +1,33 @@
+Judges whether a commit meets a target from the evidence there is. It runs no check and
+builds nothing. It is the last step of `provable admit`, and does all that the step does:
+it records its answer, shares the passes it read with other machines, writes the commit's
+build lock, publishes the channel and lands the commit.
+
+A required check is met by a pass under the key the check has at this commit, made at any
+time and from any tree with the same content. For one that is missing it says what differs
+from the nearest pass. A required build is met when the binary cache holds it, signed.
+
+  TARGET                  A name in the flake's `provable.targets`
+  --only-judge            This form
+  --rev COMMIT            The commit to judge. Default: HEAD
+  --no-channel            Judge, record and share passes, but do not publish or land: for a
+                          machine that proves its own system's part for a gate elsewhere.
+                          It never waits for another system
+  --taking                Judge nothing. Say to a gate elsewhere, where passes are shared,
+                          that this machine has begun its system's part
+  --wait SECONDS          As for `provable admit`
+  --hint HOST:PORT        As for `provable admit`
+  --flake DIR             The flake, in a Git repository. Default: .
+  --state DIR             Where passes are read and the answer is recorded.
+                          Default: .provable in the flake
+  --cache DIR             As for `provable prove`
+  --binary-cache URL      As for `provable prove --builds`, as are the next two
+  --public-key KEY        A key that what is in the cache may be signed by
+  --authority NAME=FILE   How this machine has an authority
+  --brief                 Say only what is not met, and the answer
+
+The channel moves only forward: a commit that is not after the one it names leaves it.
+
+Exit status: 0 admitted, and published and landed where the target says so; 1 refused, or
+not published or landed; 2 when it could not be judged. With --taking: 0, or 2 when it
+could not be said.

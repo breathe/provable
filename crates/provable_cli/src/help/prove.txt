@@ -1,0 +1,52 @@
+Runs the flake's checks for this machine's system, each as one recorded step, and reuses a
+stored pass when nothing the check's key holds has changed.
+
+A run takes its source once, at its start: the tracked files of the working tree, or what
+--staged or --rev names. Editing, staging or committing while it runs does not reach it,
+and an untracked file is no part of it. A commit of what was proven reuses its passes.
+
+  CHECK ...               Only these checks, and those whose outputs they need. A family's
+                          name is all its members, and CHECK.ITEM is one. A check named
+                          here makes its outputs again when the Nix store has lost them.
+                          Without names: every check but those that run on a schedule or
+                          only when named (`on`)
+  --target TARGET         Only the checks this target requires on this system, as `admit`
+                          runs them. When it requires none, nothing runs. Not with CHECK
+  --staged                Prove the index exactly, a partly staged file as it is staged
+  --rev REV               Prove the commit REV names now
+  --flake DIR             The flake. Default: .
+  --state DIR             Where passes, step records and logs are kept.
+                          Default: .provable in the flake
+  --cache DIR             Where checks' kept folders are, and what holds their outputs in
+                          the Nix store. Default: $XDG_CACHE_HOME/provable, or
+                          ~/.cache/provable
+  --jobs N                How many steps may run at once. Default: the machine's
+                          processors, at most 4. One at a time when the run is observed
+  --brief                 Say only what did not pass, with the end of its log, and how many
+                          did
+  --recheck               Run a check though a pass is stored, and record whether it ends
+                          as the pass did. One that fails contradicts its pass, which
+                          `prove` and `admit` then refuse until the check passes again
+  --then-recheck          When the run is over, start rechecking passes behind it, for a
+                          tenth of the time it took and at least 30 seconds
+  --cache-budget SIZE     The most that kept folders and checks' outputs may take together;
+                          past it the least recently used are deleted. Bytes, or a number
+                          with K, M, G or T. Default: 20G, or a quarter of the free space
+                          when that is less
+  --cache-slot-limit SIZE A kept folder larger than this is emptied before its next use.
+                          Default: 8G
+  --observe               Have this machine's collector (`provable.collector`) record what
+                          the checks' processes read and used. Linux only
+  --observer PROGRAM      Have PROGRAM do so instead. What it is told and must write is in
+                          crates/provable_observe/src/run.rs
+
+A run that cannot be observed says why and goes on unobserved.
+
+The checks that the commit's claims name run first, then those that failed last.
+
+Exit status:
+  0    every check passed or was reused
+  1    a check did not
+  75   none failed, but one said that it cannot observe now (`notNow`)
+  2    nothing could be run: the options, the flake or a check's name is wrong
+  130  interrupted

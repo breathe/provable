@@ -1,62 +1,6 @@
-//! `provable`: the command.
-//!
-//! ```text
-//! provable prove [--flake DIR] [--state DIR] [--cache DIR] [--staged | --rev REV] [--brief] [--cache-budget SIZE] [--cache-slot-limit SIZE] [--recheck] [--then-recheck] [--observe | --observer PROGRAM] [--jobs N] [--target TARGET | CHECK ...]
-//! provable prove --due [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--jobs N]
-//! provable prove --recheck --budget SECONDS [--flake DIR] [--state DIR] [--cache DIR] [--brief]
-//! provable run [--flake DIR] [--state DIR] [--cache DIR] CHECK [-- COMMAND ...]
-//! provable update [--flake DIR] [--state DIR] [--cache DIR] [CHECK ...]
-//! provable shell-env [--flake DIR] [--cache DIR] [--format FORMAT] [--within DIR ...] [--deferred] [SHELL]
-//! provable shell-hook bash|fish|zsh [--cache DIR] DIR ...
-//! provable shell [--flake DIR] [--cache DIR] [SHELL] [-- COMMAND ...]
-//! provable prove --builds [--flake DIR] [--state DIR] [--staged | --rev REV] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [ENTRY ...]
-//! provable admit --only-judge [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--rev COMMIT] [--no-channel] [--taking] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--wait SECONDS] [--hint HOST:PORT ...] TARGET
-//! provable admit [--flake DIR] [--state DIR] [--cache DIR] [--rev REV] [--brief] [--cache-budget SIZE] [--cache-slot-limit SIZE] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--wait SECONDS] [--hint HOST:PORT ...] [--jobs N] [--then-recheck] TARGET
-//! provable show evidence [--flake DIR] [--state DIR] [--rev COMMIT] [--shared] [--lean FILE] [--json] TARGET
-//! provable show signal [--flake DIR] [--state DIR] [--runs N] [--json]
-//! provable admit --due [--remote REMOTE] [--branch BRANCH] [the options of admit]
-//! provable deploy want NAME [--repository DIR] --target TARGET --commit COMMIT --path PATH --command PROGRAM [--verify PROGRAM [--verify-detached]] [--qualified-authority NAME] [--routes FILE] [--qualified-remote REMOTE] [--approved-by KEY ...] [--approve-authority NAME] [--service NAME] [--from STORE] [--cache-authority NAME] [--log FILE] [--timeout SECONDS] [--retry-interval SECONDS]
-//! provable deploy want NAME --channel URL --target TARGET --offer OFFER --system SYSTEM [--signed-by KEY ...] --command PROGRAM [the rest as above, but --commit and --path]
-//! provable deploy run NAME [--force] [--agent]
-//! provable deploy approve NAME --id ID [--for SECONDS] [--authority NAME] [--routes FILE]
-//! provable deploy bless NAME --scope SCOPE [--for SECONDS] [--authority NAME] [--routes FILE]
-//! provable deploy confirm NAME --id ID [--by WHO]
-//! provable deploy revoke NAME [--by WHO]
-//! provable deploy verify NAME [--agent]
-//! provable deploy status NAME
-//! provable deploy wait NAME [--commit COMMIT] [--qualified] [--timeout SECONDS]
-//! provable authority seal|make-key [--helper PROGRAM] [--algorithm NAME [--presence]] --out FILE
-//! provable authority with NAME [--routes FILE] -- COMMAND ...
-//! provable authority audit [--routes FILE] [--flake DIR] [--state DIR] [--check]
-//! provable authority jwk NAME [--routes FILE]
-//! provable machine hint send HOST:PORT ...
-//! provable machine hint drain
-//! provable gate [--flake DIR] [--remote REMOTE] [--branch BRANCH] [--target TARGET] [--wait SECONDS] [--input INPUT [--channel TARGET] [--signed-by KEY ...]] ...
-//! provable machine request --repository DIR --target TARGET --at COMMIT [--signed-by KEY ...]
-//! provable machine turn NAME [--asked] [--holds NAME ...] [--capacity COUNT] [--interval SECONDS] [--turns DIR] -- COMMAND ...
-//! provable mark new|plant|list|scan [--marks DIR] [--planted WORDS] [FILE ...]
-//! provable machine service restart launchd LABEL --plist FILE [--installed FILE] [--domain DOMAIN] [--running] [--settle SECONDS] [--if-running] [--program PATH] [--within SECONDS] [-- COMMAND ...]
-//! provable machine service remove launchd LABEL [--installed FILE] [--domain DOMAIN] [--within SECONDS]
-//! provable machine service stop launchd LABEL [--domain DOMAIN] [--program PATH] [--within SECONDS] [--holding]
-//! ```
-//!
-//! `check` exits 0 when every check Succeeded or was Reused, 1 when any did not, 2 when the
-//! checks could not be run at all, 130 when it was interrupted. `due` exits as `check`, and
-//! 0 when nothing was due. `run` exits with the command's status, or 2 when it could
-//! not start. `shell-env` exits 0, or 2 when the shell cannot be used (with `--within`, always 0);
-//! `shell-hook` exits 0, or 2 when it cannot write its lines; `shell` exits with its
-//! command's status, or 2 when the shell cannot be used. `build` exits as
-//! `check` does, for its entries. `gate` exits 0 when the commit is admitted, 1 when it is
-//! refused, 2 when it could not be judged. `admit` exits 0 when the commit is admitted, 1 when
-//! a check, a build or the gate did not let it be, 2 when it could not be tried, 130 when it
-//! was interrupted. `evidence` exits 0 when the chain behind the commit is complete, 1 when a
-//! link of it does not hold, 2 when it could not be gathered. `signal` exits 0, or 2 when the
-//! runs could not be read. `deploy run` exits 0 when the wanted path is
-//! deployed (or nothing is wanted), 1 when not yet, held or failed (with `--agent`, always 0);
-//! `deploy approve`, `bless`, `confirm` and `revoke` exit 0 when their record was written;
-//! `deploy verify` exits 0 when the verify command says the deployed path qualifies, 1 when
-//! not (with `--agent`, always 0); `deploy status` and `deploy wait` exit 0 when deployed (with
-//! `--qualified`: and qualified), 1 when not; `authority seal` and `make-key` exit 0 when the file was made, 2 when not; `authority with` exits with its command's status, or 2 when the authority is not had; every `deploy` exits 2 when it could not be done.
+//! `provable`: the command. It reads what was typed into a `Request` and carries it out
+//! with the library. `USAGE` lists every command and its options; what each does and how it
+//! exits is its help (`provable_cli::help`).
 
 use provable_cli::admit::{AdmitOptions, Ended, Step, admit};
 use provable_cli::build::{BuildOptions, LockOutcome, build};
@@ -158,61 +102,11 @@ fn without_job(mut typed: Vec<String>) -> Result<Vec<String>, String> {
             typed.remove(0);
             Ok(typed)
         }
-        Some("-h" | "--help") | None => Err(USAGE.into()),
+        None => Err(USAGE.into()),
         Some(other) => Err(format!(
             "provable machine: {other:?} is not one of {}\n{USAGE}",
             JOBS.join(", ")
         )),
-    }
-}
-
-/// As much of the usage text as bears on what was `typed`, its first two words: the
-/// commands a person types, for `--help` or no command that is known; every command, for
-/// `--help all`; and for a command given wrongly, that command's own lines. Most commands
-/// are run by the jobs a machine keeps, and sixty lines of them answer no one's question.
-fn usage_for(typed: &[String]) -> String {
-    let (person, _) = USAGE
-        .split_once("every command and its options")
-        .expect("the usage text has both parts");
-    let word = |at: usize| typed.get(at).map(String::as_str);
-    let asks = matches!(word(0), Some("-h" | "--help" | "help"));
-    if asks && word(1) == Some("all") {
-        return USAGE.to_owned();
-    }
-    // The command asked about: the word after `--help`, or the one typed; and for a job's
-    // command, the word after `machine`. A job's command typed by its bare name is found too.
-    let command = match (asks, word(0), word(1)) {
-        (true, _, about) => about,
-        (false, Some(JOB), which) => which.filter(|which| JOBS.contains(which)).or(Some(JOB)),
-        (false, typed, _) => typed,
-    };
-    let own: Vec<&str> = command
-        .map(|command| {
-            USAGE
-                .lines()
-                .filter(|line| {
-                    let mut words = line
-                        .trim_start()
-                        .strip_prefix("provable ")
-                        .unwrap_or("")
-                        .split_whitespace();
-                    match words.next() {
-                        // Asked about the word itself: every job's command.
-                        Some(JOB) => command == JOB || words.next() == Some(command),
-                        first => first == Some(command),
-                    }
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    match own.is_empty() {
-        false => format!("usage:\n{}\nprovable --help all lists every command", own.join("\n")),
-        true => {
-            format!(
-                "{person}what a machine's jobs run: provable machine --help\n\
-                 every command and its options: provable --help all, or provable COMMAND --help for one"
-            )
-        }
     }
 }
 
@@ -531,7 +425,6 @@ fn parse_authority(mut args: impl Iterator<Item = String>) -> Result<Request, St
                     "--machine" if word == "sync" => machine = Some(value("a name")?),
                     "--keys-only" if word == "sync" => keys_only = true,
                     "--by" if word == "endorse" => by = Some(value("an authority")?),
-                    "-h" | "--help" => return Err(USAGE.into()),
                     other if !other.starts_with('-') && word == "endorse" && name.is_none() => name = Some(arg),
                     other => return Err(format!("provable authority {word}: unexpected {other:?}\n{USAGE}")),
                 }
@@ -560,7 +453,6 @@ fn parse_authority(mut args: impl Iterator<Item = String>) -> Result<Request, St
                     "--routes" => routes = Some(value("a file")?),
                     "--flake" => flake = value("a folder")?,
                     "--state" => state = Some(value("a folder")?),
-                    "-h" | "--help" => return Err(USAGE.into()),
                     other => return Err(format!("provable authority audit: unexpected {other:?}\n{USAGE}")),
                 }
             }
@@ -607,7 +499,6 @@ fn parse_authority(mut args: impl Iterator<Item = String>) -> Result<Request, St
             "--out" => out = Some(PathBuf::from(args.next().ok_or("--out needs a file")?)),
             "--algorithm" if make_key => algorithm = Some(args.next().ok_or("--algorithm needs a name")?),
             "--presence" if make_key => presence = true,
-            "-h" | "--help" => return Err(USAGE.into()),
             other => return Err(format!("provable authority: unexpected {other:?}\n{USAGE}")),
         }
     }
@@ -863,7 +754,6 @@ fn parse_deploy(mut args: impl Iterator<Item = String>) -> Result<Request, Strin
             ("want", "--verify-detached") => verify_detached = true,
             ("run" | "verify", "--agent") => agent = true,
             ("wait", "--qualified") => qualified = true,
-            (_, "-h" | "--help") => return Err(USAGE.into()),
             (_, other) => return Err(format!("provable deploy {sub}: unexpected {other:?}\n{USAGE}")),
         }
     }
@@ -1088,7 +978,6 @@ fn parse_gate(mut args: impl Iterator<Item = String>) -> Result<Request, String>
                     .2
                     .push(key);
             }
-            "-h" | "--help" => return Err(USAGE.into()),
             other => return Err(wrong(&format!("unexpected {other:?}"))),
         }
     }
@@ -1159,7 +1048,6 @@ fn parse_as(mut args: impl Iterator<Item = String>, shown: bool) -> Result<Reque
                                 .parse()
                                 .map_err(|_| wrong(&format!("--wait takes a number of seconds, not {given:?}")))?;
                         }
-                        "-h" | "--help" => return Err(USAGE.into()),
                         other if other.starts_with('-') => return Err(wrong(&format!("unexpected {other:?}"))),
                         other if commit.is_none() => commit = Some(other.to_owned()),
                         other => return Err(wrong(&format!("one commit at a time, and {other:?} is a second"))),
@@ -1232,7 +1120,6 @@ fn parse_as(mut args: impl Iterator<Item = String>, shown: bool) -> Result<Reque
                         }
                         while_stopped = Some(command);
                     }
-                    "-h" | "--help" => return Err(USAGE.into()),
                     other => return Err(wrong(&format!("unexpected {other:?}"))),
                 }
             }
@@ -1285,7 +1172,6 @@ fn parse_as(mut args: impl Iterator<Item = String>, shown: bool) -> Result<Reque
                             .ok_or_else(|| wrong(&format!("--runs takes a number above 0, not {given:?}")))?;
                     }
                     "--json" => json = true,
-                    "-h" | "--help" => return Err(USAGE.into()),
                     other => return Err(wrong(&format!("unexpected {other:?}"))),
                 }
             }
@@ -1299,7 +1185,6 @@ fn parse_as(mut args: impl Iterator<Item = String>, shown: bool) -> Result<Reque
             for arg in args {
                 match arg.as_str() {
                     "--json" => json = true,
-                    "-h" | "--help" => return Err(USAGE.into()),
                     other if other.starts_with('-') => return Err(wrong(&format!("unexpected {other:?}"))),
                     _ => words.push(arg),
                 }
@@ -1324,7 +1209,6 @@ fn parse_as(mut args: impl Iterator<Item = String>, shown: bool) -> Result<Reque
                     "--binary-cache" => binary_cache = Some(value()?),
                     "--cache-authority" => authority = Some(value()?),
                     "--routes" => routes = Some(value()?),
-                    "-h" | "--help" => return Err(USAGE.into()),
                     other => return Err(wrong(&format!("unexpected {other:?}"))),
                 }
             }
@@ -1368,7 +1252,6 @@ fn parse_as(mut args: impl Iterator<Item = String>, shown: bool) -> Result<Reque
                             .filter(|runs| *runs > 0)
                             .ok_or_else(|| wrong(&format!("--runs takes a number above 0, not {given:?}")))?;
                     }
-                    "-h" | "--help" => return Err(USAGE.into()),
                     other => return Err(wrong(&format!("unexpected {other:?}"))),
                 }
             }
@@ -1389,7 +1272,6 @@ fn parse_as(mut args: impl Iterator<Item = String>, shown: bool) -> Result<Reque
                             args.next().ok_or_else(|| wrong("--cache needs a folder"))?,
                         ))
                     }
-                    "-h" | "--help" => return Err(USAGE.into()),
                     other if other.starts_with('-') => return Err(wrong(&format!("unexpected {other:?}"))),
                     _ => folders.push(PathBuf::from(arg)),
                 }
@@ -1431,7 +1313,6 @@ fn parse_as(mut args: impl Iterator<Item = String>, shown: bool) -> Result<Reque
                     "--lines" => selector.lines = number(value("a number of lines")?, "--lines")? as usize,
                     "--wait" => selector.wait = Some(number(value("a number of seconds")?, "--wait")?),
                     "--report" => report = true,
-                    "-h" | "--help" => return Err(USAGE.into()),
                     other if other.starts_with('-') => return Err(wrong(&format!("unexpected {other:?}"))),
                     other if check.is_none() => check = Some(other.to_owned()),
                     other => return Err(wrong(&format!("one check, not also {other:?}"))),
@@ -1508,7 +1389,6 @@ fn parse_as(mut args: impl Iterator<Item = String>, shown: bool) -> Result<Reque
                     "--target" => target = Some(value()?),
                     "--at" => at = Some(value()?),
                     "--signed-by" => signed_by.push(value()?),
-                    "-h" | "--help" => return Err(USAGE.into()),
                     other => return Err(wrong(&format!("unexpected {other:?}"))),
                 }
             }
@@ -1547,7 +1427,6 @@ fn parse_as(mut args: impl Iterator<Item = String>, shown: bool) -> Result<Reque
                             .map_err(|_| wrong("--interval is a number of seconds"))?
                     }
                     "--turns" => root = Some(PathBuf::from(value("--turns")?)),
-                    "-h" | "--help" => return Err(USAGE.into()),
                     other if other.starts_with('-') => return Err(wrong(&format!("unexpected {other:?}"))),
                     other if name.is_none() => name = Some(other.to_owned()),
                     other => return Err(wrong(&format!("one job, not also {other:?}"))),
@@ -1619,7 +1498,6 @@ fn parse_as(mut args: impl Iterator<Item = String>, shown: bool) -> Result<Reque
                 files,
             });
         }
-        Some(c) if c == "-h" || c == "--help" => return Err(USAGE.into()),
         None => return Err(USAGE.into()),
         Some(other) => return Err(format!("unknown command {other:?}\n{USAGE}")),
     };
@@ -1789,7 +1667,6 @@ fn parse_as(mut args: impl Iterator<Item = String>, shown: bool) -> Result<Reque
                     return Err(format!("-- needs a command\n{USAGE}"));
                 }
             }
-            "-h" | "--help" => return Err(USAGE.into()),
             flag if flag.starts_with('-') => return Err(format!("unknown option {flag:?}\n{USAGE}")),
             word => words.push(word.to_owned()),
         }
@@ -2308,7 +2185,6 @@ fn parse_root(args: Vec<String>) -> Result<RootAsked, String> {
             }
             "--authority" => authority = value("a name")?,
             "--routes" => routes = Some(value("a file")?),
-            "-h" | "--help" => return Err(USAGE.into()),
             other if other.starts_with('-') => return Err(wrong(&format!("unexpected {other:?}"))),
             _ => words.push(arg),
         }
@@ -3196,14 +3072,13 @@ fn main() -> ExitCode {
         println!("{help}");
         return ExitCode::SUCCESS;
     }
-    let request = match without_job(typed).and_then(|typed| parse(typed.into_iter())) {
+    let request = match without_job(typed.clone()).and_then(|typed| parse(typed.into_iter())) {
         Ok(request) => request,
         Err(message) => {
             // A refusal ends with the usage text: said as much of it as bears on what was
             // typed.
-            let typed: Vec<String> = std::env::args().skip(1).take(2).collect();
             match message.strip_suffix(USAGE) {
-                Some(said) => eprintln!("{said}{}", usage_for(&typed)),
+                Some(said) => eprintln!("{said}{}", provable_cli::help::refused(&typed, USAGE)),
                 None => eprintln!("{message}"),
             }
             return ExitCode::from(2);
