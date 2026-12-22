@@ -27,6 +27,7 @@
 //! What asks launchd is a trait, so the tests can stand in a launchd that is slow to let a
 //! job go, which is the case the steps exist for.
 
+use provable_steps::transaction::{Began, End, Open, Transactions};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io::{Read as _, Seek as _, SeekFrom, Write as _};
@@ -610,12 +611,7 @@ pub struct Turn {
 
 /// `<state>/provable-service/<label>.lock`, its folder made.
 fn lock_path(label: &str) -> Result<PathBuf, String> {
-    let state = std::env::var_os("XDG_STATE_HOME")
-        .filter(|folder| !folder.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/state")))
-        .ok_or("no state folder: set HOME or XDG_STATE_HOME")?;
-    let folder = state.join("provable-service");
+    let folder = folder()?;
     fs::create_dir_all(&folder).map_err(|error| format!("{}: {error}", folder.display()))?;
     let name: String = label
         .chars()
@@ -642,12 +638,7 @@ fn read_holder(path: &Path) -> Option<Holder> {
 /// it waits.
 pub fn locked(label: &str, purpose: &str, on_wait: &mut dyn FnMut(Option<&Holder>)) -> Result<fs::File, String> {
     let path = lock_path(label)?;
-    let mut lock = fs::File::options()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(&path)
-        .map_err(|error| format!("{}: {error}", path.display()))?;
+    let lock = lock_file(&path)?;
     match lock.try_lock() {
         Ok(()) => {}
         Err(fs::TryLockError::WouldBlock) => {
@@ -664,6 +655,31 @@ pub fn locked(label: &str, purpose: &str, on_wait: &mut dyn FnMut(Option<&Holder
         }
         Err(fs::TryLockError::Error(error)) => return Err(format!("{}: {error}", path.display())),
     }
+    held_for(lock, &path, purpose)
+}
+
+/// The lock of `label` as `locked` has it, when nobody has it now; none when somebody has.
+fn locked_if_free(label: &str, purpose: &str) -> Result<Option<fs::File>, String> {
+    let path = lock_path(label)?;
+    let lock = lock_file(&path)?;
+    match lock.try_lock() {
+        Ok(()) => held_for(lock, &path, purpose).map(Some),
+        Err(fs::TryLockError::WouldBlock) => Ok(None),
+        Err(fs::TryLockError::Error(error)) => Err(format!("{}: {error}", path.display())),
+    }
+}
+
+fn lock_file(path: &Path) -> Result<fs::File, String> {
+    fs::File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(path)
+        .map_err(|error| format!("{}: {error}", path.display()))
+}
+
+/// `lock`, which this process has, with who has it and what for written in it.
+fn held_for(mut lock: fs::File, path: &Path, purpose: &str) -> Result<fs::File, String> {
     let me = Holder {
         pid: std::process::id(),
         purpose: purpose.to_owned(),
@@ -874,8 +890,9 @@ pub struct Borrowed {
     pub mode: Mode,
     /// What this machine declares of it; none when it declares none, and nothing is held.
     service: Option<Registered>,
-    /// What starts it again if this process ends first; only of one that was stopped.
-    keeper: Option<Keeper>,
+    /// Only of one that was stopped: that it is, on record, and what starts it again if this
+    /// process ends first.
+    stopped: Option<(Open, Keeper)>,
     _turn: Option<fs::File>,
 }
 
@@ -887,6 +904,9 @@ const RETURNED: &str = "returned";
 /// service is stopped, holds the service's turn with its borrower, and waits for its standard
 /// input to end, which the end of the borrower brings about however it comes. So the turn
 /// is not free before the service was started, and no deployment comes between.
+///
+/// It makes that sooner, and nothing depends on it: were it killed too, the transaction is
+/// open and the turn free, and whoever next has the turn settles it.
 struct Keeper(std::process::Child);
 
 impl Keeper {
@@ -934,27 +954,138 @@ fn provable() -> Result<PathBuf, String> {
         .ok_or_else(|| format!("no provable command is beside {}", this.display()))
 }
 
-/// Wait for standard input to end, then start the service `name` as the machine declares it
-/// by then, unless what was read says that it was given back (`provable machine service
-/// return`). `holding`: whoever started this shares the service's turn with it. Whether it
-/// started the service.
-pub fn return_when_left(name: &str, holding: bool) -> Result<bool, String> {
+/// Wait for standard input to end, then settle what was done to the service `name`, unless
+/// what was read says that it was given back (`provable machine service return`). `holding`:
+/// whoever started this shares the service's turn with it. What was settled, if anything.
+pub fn return_when_left(name: &str, holding: bool) -> Result<Option<Settled>, String> {
     let mut said = vec![];
     // What cannot be read is no word that the service was given back.
     let _ = std::io::stdin().read_to_end(&mut said);
     if said == RETURNED.as_bytes() {
-        return Ok(false);
+        return Ok(None);
     }
     let service = registered(name)?.ok_or_else(|| format!("this machine declares no service {name}"))?;
-    let _turn = turn(&service.label, holding, &format!("return of {name}"))?;
-    service.started()?;
-    healthy(&service, true)?;
-    Ok(true)
+    let by = format!("return of {name}");
+    let _turn = turn(&service.label, holding, &by)?;
+    settle(&service, &by)
 }
 
-/// Borrow `name` for a check: take its turn, ask its health, and stop it when the check
-/// wants it stopped. An error is why the check must not start: the machine is not as the
-/// check needs it, which is no fault of the commit.
+/// The effect of a check that borrows a service: it is stopped, until it is given back.
+const STOPPED: &str = "stopped";
+/// The effect of a deployment on a service: it is stopped, and what it runs is replaced.
+pub const REPLACED: &str = "replaced";
+
+/// What is done to the service `name`, each a transaction: `<folder>/transactions/<name>/`.
+pub fn transactions(name: &str) -> Result<Transactions, String> {
+    Transactions::new(folder()?.join("transactions"), name)
+}
+
+/// Why a service is not back as it should be.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Away {
+    /// It could not be started: it does not run, and starting it is still to be done.
+    NotStarted(String),
+    /// It was started, and does not say that it is healthy.
+    Unhealthy(String),
+}
+
+impl std::fmt::Display for Away {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Away::NotStarted(why) => write!(f, "it could not be started: {why}"),
+            Away::Unhealthy(why) => write!(f, "it was started and is not healthy: {why}"),
+        }
+    }
+}
+
+/// What was cut short on a service, and what became of it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Settled {
+    pub began: Began,
+    pub end: End,
+    pub said: String,
+}
+
+impl std::fmt::Display for Settled {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "the service {} was {} by {} at {}, which was cut short; now {}",
+            self.began.resource, self.began.effect, self.began.by, self.began.began, self.said
+        )
+    }
+}
+
+/// Settle what was cut short on `service`: what has begun and has no end, when whoever began
+/// it no longer has the turn. Whoever calls has it, and calls this before anything else. The
+/// service is looked at first, and started only when it does not say that it is healthy. The
+/// newest of what was settled; none when nothing was open.
+///
+/// An error is that it could not be started: it stays open, and whoever next has the turn
+/// tries again.
+pub fn settle(service: &Registered, by: &str) -> Result<Option<Settled>, String> {
+    let open = transactions(&service.name)?.open()?;
+    if open.is_empty() {
+        return Ok(None);
+    }
+    let (healthy, seen) = match runs_again(service) {
+        Ok(seen) => (true, seen.to_owned()),
+        Err(Away::NotStarted(why)) => {
+            return Err(format!(
+                "the service {} could not be started again: {why}",
+                service.name
+            ));
+        }
+        Err(unhealthy) => (false, unhealthy.to_string()),
+    };
+    let mut settled = None;
+    for open in open {
+        let (end, said) = match healthy {
+            false => (End::Uncertain, seen.clone()),
+            true if open.began.effect == STOPPED => (End::Undone, seen.clone()),
+            // Whether the command had replaced it is not seen from here. The deployment asks
+            // that itself, since its path is not recorded as deployed.
+            true => (
+                End::Uncertain,
+                format!("{seen}; which version it runs was not looked at"),
+            ),
+        };
+        let began = open.began.clone();
+        open.end(end, &said, Some(by))?;
+        settled = Some(Settled { began, end, said });
+    }
+    Ok(settled)
+}
+
+/// Settle what was cut short on the service `name`, when nobody has its turn: what a job that
+/// comes anyway does of it. Nothing is waited for: whoever has the turn settles it.
+pub fn settle_if_left(name: &str, by: &str) -> Result<Option<Settled>, String> {
+    let Some(service) = registered(name)? else {
+        return Ok(None);
+    };
+    if transactions(name)?.open()?.is_empty() {
+        return Ok(None);
+    }
+    match locked_if_free(&service.label, by)? {
+        Some(_turn) => settle(&service, by),
+        None => Ok(None),
+    }
+}
+
+/// See that a service that may have been stopped runs: looked at first, and started, then
+/// asked its health, only when it does not say that it is healthy. What was seen.
+pub fn runs_again(service: &Registered) -> Result<&'static str, Away> {
+    if !service.health.is_empty() && commanded(&service.health).is_ok() {
+        return Ok("it runs, and is healthy");
+    }
+    service.started().map_err(Away::NotStarted)?;
+    healthy(service, true).map_err(Away::Unhealthy)?;
+    Ok("it was started again")
+}
+
+/// Borrow `name` for a check: take its turn, settle what was cut short, ask its health, and
+/// stop it when the check wants it stopped. An error is why the check must not start: the
+/// machine is not as the check needs it, which is no fault of the commit.
 pub fn borrow(
     name: &str,
     mode: Mode,
@@ -966,13 +1097,16 @@ pub fn borrow(
             name: name.into(),
             mode,
             service: None,
-            keeper: None,
+            stopped: None,
             _turn: None,
         });
     };
-    let mut keeper = None;
     let turn = locked(&service.label, purpose, on_wait)?;
+    if let Some(settled) = settle(&service, purpose)? {
+        eprintln!("provable: {settled}");
+    }
     healthy(&service, false).map_err(|why| format!("the service {name} was not healthy before the check: {why}"))?;
+    let mut stopped = None;
     if mode == Mode::Stopped {
         // What a stop would cut short is asked while the service still runs.
         match service.may_stop() {
@@ -988,19 +1122,30 @@ pub fn borrow(
                 ));
             }
         }
-        // Before the stop, so that there is no moment at which the service is stopped and
-        // nothing would start it. A stop that fails half way is put right by it too.
-        keeper = Some(Keeper::start(name, &turn).map_err(|why| {
-            format!("the service {name} was not stopped, since nothing could be left to start it again: {why}")
-        })?);
+        // Both before the stop, so that there is no moment at which the service is stopped
+        // and nothing says so, or nothing would start it. A stop that fails half way is put
+        // right by the keeper, which is let go without the word.
+        let open = transactions(name)?
+            .begin(STOPPED, purpose)
+            .map_err(|why| format!("the service {name} was not stopped, since that could not be recorded: {why}"))?;
+        let keeper = match Keeper::start(name, &turn) {
+            Ok(keeper) => keeper,
+            Err(why) => {
+                open.end(End::Undone, "it was not stopped", None)?;
+                return Err(format!(
+                    "the service {name} was not stopped, since nothing could be left to start it again: {why}"
+                ));
+            }
+        };
         commanded(&service.stop)
             .map_err(|why| format!("the service {name} could not be stopped for the check: {why}"))?;
+        stopped = Some((open, keeper));
     }
     Ok(Borrowed {
         name: name.into(),
         mode,
         service: Some(service),
-        keeper,
+        stopped,
         _turn: Some(turn),
     })
 }
@@ -1021,17 +1166,30 @@ impl Borrowed {
         // As the machine declares it now: its configuration may have changed meanwhile, and
         // what is started is the version it has, not the one it had.
         let service = registered(name).ok().flatten().unwrap_or(taken);
-        if self.mode == Mode::Stopped {
-            let started = service.started();
-            // Only one that was started is given back. Otherwise the keeper is let go without
-            // the word, and tries as well before the turn is free.
-            if let (Ok(()), Some(keeper)) = (&started, self.keeper.take()) {
-                keeper.dismiss();
-            }
-            started.map_err(|why| format!("the service {name} could not be started again after the check: {why}"))?;
+        let unhealthy = |why: String| format!("the service {name} is not healthy after the check: {why}");
+        let Some((open, keeper)) = self.stopped.take() else {
+            return healthy(&service, false).map_err(unhealthy);
+        };
+        // Only one that was started is given back. Otherwise the keeper is let go without the
+        // word, and tries as well before the turn is free.
+        service
+            .started()
+            .map_err(|why| format!("the service {name} could not be started again after the check: {why}"))?;
+        keeper.dismiss();
+        let health = healthy(&service, true);
+        let ended = match &health {
+            Ok(()) => open.end(End::Undone, "it was started again", None),
+            Err(why) => open.end(
+                End::Uncertain,
+                &format!("it was started and is not healthy: {why}"),
+                None,
+            ),
+        };
+        // It is back whether or not that could be written, and is then settled again.
+        if let Err(why) = ended {
+            eprintln!("provable: that the service {name} is back could not be recorded: {why}");
         }
-        healthy(&service, self.mode == Mode::Stopped)
-            .map_err(|why| format!("the service {name} is not healthy after the check: {why}"))
+        health.map_err(unhealthy)
     }
 }
 

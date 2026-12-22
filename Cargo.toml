@@ -8,6 +8,7 @@ members = [
   "crates/provable_supervise",
   "crates/provable_trust",
   "crates/provable_judgement",
+  "crates/provable_effect",
   "crates/provable_observe",
   "crates/provable_collector",
   "crates/provable_cli",
@@ -28,6 +29,7 @@ provable-steps = { path = "crates/provable_steps" }
 provable-supervise = { path = "crates/provable_supervise" }
 provable-trust = { path = "crates/provable_trust" }
 provable-judgement = { path = "crates/provable_judgement" }
+provable-effect = { path = "crates/provable_effect" }
 provable-observe = { path = "crates/provable_observe" }
 sha2 = "0.10"
 serde = { version = "1", features = ["derive"] }

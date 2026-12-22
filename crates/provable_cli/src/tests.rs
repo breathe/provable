@@ -2695,7 +2695,7 @@ fn the_reference_names_every_record_and_where_it_is_defined() {
         admit audit authorities brought build cache change channel check claims collect confine
         costs deploy detached due earlier events evidence gate help hint hold holds hook inline_tests
         keys landed machine marks nix objects offered project reach reads recheck red root roots run
-        sample schedule scratch service shared shell signal status stderr subject take tree turn
+        sample schedule scratch shared shell signal status stderr subject take tree turn
         usage
     );
     let modules: BTreeSet<String> = include_str!("lib.rs")
@@ -2731,6 +2731,14 @@ fn the_reference_names_every_record_and_where_it_is_defined() {
         (
             "crates/provable_steps/src/lib.rs",
             include_str!("../../provable_steps/src/lib.rs"),
+        ),
+        (
+            "crates/provable_steps/src/transaction.rs",
+            include_str!("../../provable_steps/src/transaction.rs"),
+        ),
+        (
+            "crates/provable_effect/src/service.rs",
+            include_str!("../../provable_effect/src/service.rs"),
         ),
     ]);
     // Documents a command prints, which no file holds: its `--json` describes them.
@@ -2959,7 +2967,7 @@ fn the_reference_names_every_variable_and_attribute() {
         include_str!("confine.rs"),
         include_str!("machine.rs"),
         include_str!("recheck.rs"),
-        include_str!("service.rs"),
+        include_str!("../../provable_effect/src/service.rs"),
         // The variables the collector's programs for the kernel are compiled with.
         include_str!("../../provable_collector/build.rs"),
     ]
@@ -19722,7 +19730,7 @@ impl SlowLaunchd {
     }
 }
 
-impl crate::service::Launchd for SlowLaunchd {
+impl provable_effect::service::Launchd for SlowLaunchd {
     fn print(&self, _: &str) -> Option<String> {
         if self.leaving.get() > 0 {
             self.leaving.set(self.leaving.get() - 1);
@@ -19781,7 +19789,7 @@ impl Contended<'_> {
     }
 }
 
-impl crate::service::Launchd for Contended<'_> {
+impl provable_effect::service::Launchd for Contended<'_> {
     fn print(&self, _: &str) -> Option<String> {
         self.loaded.get().then(|| match self.process.get() {
             Some(process) => {
@@ -19811,7 +19819,7 @@ impl crate::service::Launchd for Contended<'_> {
 /// started once more. One that appears again then is a failure to confirm, not a loop.
 #[test]
 fn a_stopped_service_comes_back_though_something_else_opened_its_program() {
-    use crate::service::{Agent, Hands, Stage, restart};
+    use provable_effect::service::{Agent, Hands, Stage, restart};
     let folder = tempfile::tempdir().unwrap();
     let plist = folder.path().join("app.plist");
     fs::write(&plist, "the same").unwrap();
@@ -19872,7 +19880,7 @@ fn a_stopped_service_comes_back_though_something_else_opened_its_program() {
 /// while it is stopped; and an agent that is idle may be left idle.
 #[test]
 fn a_service_is_restarted_in_stages_that_are_each_confirmed() {
-    use crate::service::{Agent, Did, Hands, Stage, remove, restart};
+    use provable_effect::service::{Agent, Did, Hands, Stage, remove, restart};
     let folder = tempfile::tempdir().unwrap();
     let plist = folder.path().join("declared.plist");
     let installed = folder.path().join("agents/app.plist");
@@ -20076,7 +20084,7 @@ fn a_service_is_restarted_in_stages_that_are_each_confirmed() {
     assert!(!installed.exists());
     assert!(!remove(&launchd, "gui/501", "app", &installed, within, &pause).unwrap());
     assert_eq!(
-        crate::service::pid("\tstate = running\n\tpid = 4242\n\tprogram = /bin/x\n"),
+        provable_effect::service::pid("\tstate = running\n\tpid = 4242\n\tprogram = /bin/x\n"),
         Some(4242)
     );
 }
@@ -21084,7 +21092,8 @@ fn a_borrower_that_never_gives_back() {
     let Ok(name) = std::env::var(BORROWS) else {
         return;
     };
-    let borrowed = crate::service::borrow(&name, crate::service::Mode::Stopped, "a test", &mut |_| {});
+    let borrowed =
+        provable_effect::service::borrow(&name, provable_effect::service::Mode::Stopped, "a test", &mut |_| {});
     std::thread::sleep(std::time::Duration::from_secs(100));
     drop(borrowed);
 }
@@ -21153,6 +21162,142 @@ fn a_service_comes_back_though_its_borrower_is_killed() {
     fs::write(&go, "").unwrap();
     until("its turn is free", &|| turn.try_lock().is_ok());
     assert_eq!(said(), "stop\nstarting\nnew\n");
+    let ends = ends_of(&folder, "app");
+    assert_eq!(
+        (ends.len(), &ends[0]["end"], &ends[0]["settled_by"]),
+        (1, &"undone".into(), &"return of app".into())
+    );
+}
+
+/// How each transaction on the service `name` ended, oldest first.
+fn ends_of(folder: &Path, name: &str) -> Vec<serde_json::Value> {
+    let mut ended: Vec<PathBuf> = fs::read_dir(folder.join("transactions").join(name))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.to_string_lossy().ends_with(".ended.json"))
+        .collect();
+    ended.sort();
+    ended
+        .iter()
+        .map(|path| serde_json::from_slice(&fs::read(path).unwrap()).unwrap())
+        .collect()
+}
+
+/// A service stopped by one that was killed, with whatever waited beside it killed too, as
+/// when the machine lost power: the record of the stop is all that is left. Whoever next has
+/// the turn settles it before anything else, once; it is not touched while somebody has the
+/// turn; and one that cannot be started stays open for the next.
+#[test]
+fn what_was_cut_short_on_a_service_is_settled_by_whoever_next_has_its_turn() {
+    use provable_effect::service::{self, Mode};
+    use provable_steps::transaction::End;
+    let work = tempfile::tempdir().unwrap();
+    let (log, runs) = (work.path().join("log"), work.path().join("runs"));
+    let says = |word: &str| format!("append {} {word}", log.display());
+    let stop = acts(
+        work.path(),
+        "stop",
+        &[&says("stop"), &format!("write {} no", runs.display())],
+    );
+    let start = acts(
+        work.path(),
+        "start",
+        &[&says("start"), &format!("write {} yes", runs.display())],
+    );
+    let broken = acts(work.path(), "broken", &[&says("broken"), "fail 1 no such program"]);
+    let health = acts(work.path(), "health", &[&format!("file {} holds yes", runs.display())]);
+    let name = format!("provable-test-settle-{}", std::process::id());
+    let folder = service::folder().unwrap();
+    fs::create_dir_all(&folder).unwrap();
+    let declared = folder.join(format!("{name}.json"));
+    let declare = |start: &str| {
+        let service = serde_json::json!({
+            "schema": "provable.service.v1",
+            "name": name,
+            "label": name,
+            "stop": [stop],
+            "start": [start],
+            "health": [health],
+        });
+        fs::write(&declared, service.to_string()).unwrap();
+    };
+    declare(&start);
+    let said = || {
+        let said = fs::read_to_string(&log).unwrap_or_default();
+        let _ = fs::remove_file(&log);
+        said.split_whitespace().map(str::to_owned).collect::<Vec<_>>()
+    };
+    let cut_short = || {
+        drop(
+            service::transactions(&name)
+                .unwrap()
+                .begin("stopped", "check unit in run R")
+                .unwrap(),
+        );
+        fs::write(&runs, "no\n").unwrap();
+    };
+    let settle = || service::settle_if_left(&name, "a job");
+
+    // Nothing was begun: nothing is done.
+    fs::write(&runs, "yes\n").unwrap();
+    assert_eq!(settle(), Ok(None));
+
+    // Somebody has the turn: it is theirs, under way or to settle.
+    cut_short();
+    let turn = service::locked(&name, "another", &mut |_| {}).unwrap();
+    assert_eq!(settle(), Ok(None));
+    assert!(said().is_empty());
+    drop(turn);
+
+    // Nobody has: it is started, once, and says for whom it had been stopped.
+    let settled = settle().unwrap().expect("it was open");
+    assert_eq!(
+        (settled.end, settled.began.by.as_str()),
+        (End::Undone, "check unit in run R")
+    );
+    assert_eq!(settle(), Ok(None));
+    assert_eq!(said(), ["start"]);
+
+    // It ran after all: seen, and not started again.
+    cut_short();
+    fs::write(&runs, "yes\n").unwrap();
+    assert_eq!(settle().unwrap().unwrap().end, End::Undone);
+    assert!(said().is_empty());
+
+    // It cannot be started: that is said, and it stays open for the next.
+    cut_short();
+    declare(&broken);
+    assert!(settle().unwrap_err().contains("no such program"));
+    assert_eq!(said(), ["broken"]);
+    declare(&start);
+    assert_eq!(settle().unwrap().unwrap().end, End::Undone);
+    assert_eq!(said(), ["start"]);
+
+    // The next to borrow it settles it first, and then borrows a service that runs.
+    cut_short();
+    let borrowed = service::borrow(&name, Mode::Stopped, "check next in run S", &mut |_| {}).unwrap();
+    assert_eq!(said(), ["start", "stop"]);
+    borrowed.give_back().unwrap();
+    assert_eq!(said(), ["start"]);
+    assert!(service::transactions(&name).unwrap().open().unwrap().is_empty());
+    let settled_by: Vec<_> = ends_of(&folder, &name)
+        .iter()
+        .map(|end| end.get("settled_by").and_then(|by| by.as_str()).map(str::to_owned))
+        .collect();
+    let job = Some("a job".to_owned());
+    assert_eq!(
+        settled_by,
+        [
+            job.clone(),
+            job.clone(),
+            job,
+            Some("check next in run S".to_owned()),
+            None
+        ]
+    );
+    let _ = fs::remove_dir_all(folder.join("transactions").join(&name));
+    let _ = fs::remove_file(&declared);
+    let _ = fs::remove_file(folder.join(format!("{name}.lock")));
 }
 
 /// A check borrows a service of the machine instead of touching it. provable takes the
@@ -21192,7 +21337,7 @@ fn a_check_borrows_a_service_and_it_is_given_back_whatever_happens() {
         ],
     );
     let name = format!("provable-test-{}", std::process::id());
-    let folder = crate::service::folder().unwrap();
+    let folder = provable_effect::service::folder().unwrap();
     fs::create_dir_all(&folder).unwrap();
     let declared = folder.join(format!("{name}.json"));
     let declare = |start: &str| {
@@ -21254,7 +21399,7 @@ fn a_check_borrows_a_service_and_it_is_given_back_whatever_happens() {
     // log says so while it waits, naming who holds it, before the step's start (case 29).
     // The turn is let go once the check has said that it waits, in a run that was not there
     // before: the order is the test's, however slow the machine is.
-    let turn = crate::service::locked(&name, "deployment in the test", &mut |_| {}).unwrap();
+    let turn = provable_effect::service::locked(&name, "deployment in the test", &mut |_| {}).unwrap();
     let runs = state.path().join("runs");
     let listed = move || -> Vec<PathBuf> {
         fs::read_dir(&runs)
@@ -21391,10 +21536,10 @@ fn a_check_borrows_a_service_and_it_is_given_back_whatever_happens() {
             .output()
             .is_ok_and(|output| output.status.success());
     let began = std::time::Instant::now();
-    let mut copies = crate::service::running_as(&program);
+    let mut copies = provable_effect::service::running_as(&program);
     while asked && copies.is_empty() && began.elapsed() < std::time::Duration::from_secs(10) {
         std::thread::sleep(std::time::Duration::from_millis(50));
-        copies = crate::service::running_as(&program);
+        copies = provable_effect::service::running_as(&program);
     }
     let _ = (bare.kill(), told.kill());
     let _ = (bare.wait(), told.wait());
@@ -21406,10 +21551,12 @@ fn a_check_borrows_a_service_and_it_is_given_back_whatever_happens() {
     // A service command told that its caller holds the turn does not ask for the lock: the
     // caller has it, and would wait for the command, which would wait for the lock. The
     // real command, while this test holds the turn: it ends, whatever it then finds.
-    let held = crate::service::locked(&name, "a test", &mut |_| {}).unwrap();
+    let held = provable_effect::service::locked(&name, "a test", &mut |_| {}).unwrap();
     let (answered, answer) = std::sync::mpsc::channel();
     let label = name.clone();
-    std::thread::spawn(move || answered.send(crate::service::turn(&label, true, "a test").map(|turn| turn.is_none())));
+    std::thread::spawn(move || {
+        answered.send(provable_effect::service::turn(&label, true, "a test").map(|turn| turn.is_none()))
+    });
     assert_eq!(
         answer.recv_timeout(std::time::Duration::from_secs(10)),
         Ok(Ok(true)),
@@ -21463,6 +21610,7 @@ fn a_check_borrows_a_service_and_it_is_given_back_whatever_happens() {
     // Borrowed some other way: refused.
     let record = ran(borrowing(&passes, &name, "paused"));
     assert_eq!(record.cause.as_ref().unwrap().code, "borrows_refused");
+    let _ = fs::remove_dir_all(folder.join("transactions").join(&name));
     let _ = fs::remove_file(&declared);
     let _ = fs::remove_file(folder.join(format!("{name}.lock")));
 }
@@ -21503,7 +21651,7 @@ fn a_deployment_replaces_a_service_while_it_is_stopped_and_goes_back_when_it_is_
         ],
     );
     let name = format!("provable-test-deploy-{}", std::process::id());
-    let folder = crate::service::folder().unwrap();
+    let folder = provable_effect::service::folder().unwrap();
     fs::create_dir_all(&folder).unwrap();
     let declared = folder.join(format!("{name}.json"));
     let declare = |stop: &str| {
@@ -21664,16 +21812,40 @@ fn a_deployment_replaces_a_service_while_it_is_stopped_and_goes_back_when_it_is_
     declare(&stuck);
     let (outcome, output) = deploy("/nix/store/four", &name);
     assert_eq!(outcome, Outcome::Failed, "{output}");
-    assert!(said().is_empty());
+    assert_eq!(said(), ["health"], "whether it still runs is looked at");
     assert!(
         output.contains("could not be stopped, so nothing was replaced"),
         "{output}"
     );
 
+    // How each of these left the service is on record, and nothing is open.
+    let transactions = provable_effect::service::transactions(&name).unwrap();
+    let ends: Vec<serde_json::Value> = ends_of(&folder, &name);
+    let words: Vec<_> = ends.iter().map(|end| end["end"].as_str().unwrap()).collect();
+    assert_eq!(words, ["kept", "undone", "undone", "kept", "undone"], "{ends:#?}");
+    assert!(ends.iter().all(|end| end.get("settled_by").is_none()), "{ends:#?}");
+    assert!(transactions.open().unwrap().is_empty());
+
+    // A run killed while the service was stopped, here by its record: the next run starts
+    // it, though there is nothing it would deploy.
+    declare(&stop);
+    let (outcome, output) = deploy("/nix/store/one", &name);
+    assert_eq!(outcome, Outcome::Deployed, "{output}");
+    fs::write(&current, "nothing runs\n").unwrap();
+    said();
+    drop(transactions.begin("replaced", "deployment app").unwrap());
+    let status = crate::deploy::status(&root, "app").unwrap();
+    assert_eq!(status.cut_short.unwrap().by, "deployment app");
+    assert!(matches!(run(&root, "app", &by_hand).unwrap(), Ran::AlreadyDeployed));
+    assert_eq!(said()[..2], ["health", "start"]);
+    assert_eq!(ends_of(&folder, &name).last().unwrap()["settled_by"], "deployment app");
+    assert!(crate::deploy::status(&root, "app").unwrap().cut_short.is_none());
+
     // And a machine that declares no such service says so.
     let (outcome, output) = deploy("/nix/store/five", "no-such-service-here");
     assert_eq!(outcome, Outcome::Failed, "{output}");
     assert!(output.contains("declares no service"), "{output}");
+    let _ = fs::remove_dir_all(folder.join("transactions").join(&name));
     let _ = fs::remove_file(&declared);
     let _ = fs::remove_file(folder.join(format!("{name}.lock")));
 }

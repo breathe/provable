@@ -1727,7 +1727,7 @@ fn one(
         }
         let asked = Instant::now();
         let purpose = format!("check {} in run {run}", spec.name);
-        let mut waiting = |holder: Option<&crate::service::Holder>| {
+        let mut waiting = |holder: Option<&provable_effect::service::Holder>| {
             let who = holder.map_or("another run".to_owned(), |holder| {
                 format!("{} (process {})", holder.purpose, holder.pid)
             });
@@ -2065,12 +2065,12 @@ fn one(
     // turn, asked its health, and stopped when the check wants it stopped. What is wrong
     // with one before the command is the machine's, not the commit's: the check does not
     // start, and says so.
-    let mut borrowed: Vec<crate::service::Borrowed> = vec![];
+    let mut borrowed: Vec<provable_effect::service::Borrowed> = vec![];
     let mut held = vec![];
     for (name, mode) in &spec.borrows {
         let how = match mode.as_str() {
-            "stopped" => crate::service::Mode::Stopped,
-            "running" => crate::service::Mode::Running,
+            "stopped" => provable_effect::service::Mode::Stopped,
+            "running" => provable_effect::service::Mode::Running,
             other => {
                 let summary = format!(
                     "{}: borrows.{name} is {other:?}; a service is borrowed \"stopped\" or \"running\"",
@@ -2086,7 +2086,7 @@ fn one(
         // A wait for the service's turn is said among the step's events while it lasts,
         // with who holds it, before the command starts (time to explain, case 29).
         let purpose = format!("check {} in run {run}", spec.name);
-        let mut waiting = |holder: Option<&crate::service::Holder>| {
+        let mut waiting = |holder: Option<&provable_effect::service::Holder>| {
             let event = json!({
                 "kind": "wait",
                 "check": spec.name,
@@ -2096,7 +2096,9 @@ fn one(
             });
             let _ = crate::events::say(run_dir, &spec.name, event);
         };
-        match phases.time("borrow", || crate::service::borrow(name, how, &purpose, &mut waiting)) {
+        match phases.time("borrow", || {
+            provable_effect::service::borrow(name, how, &purpose, &mut waiting)
+        }) {
             Ok(service) => {
                 held.push(json!({ "service": name, "mode": mode, "here": service.here() }));
                 borrowed.push(service);

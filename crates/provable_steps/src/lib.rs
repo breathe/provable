@@ -7,7 +7,9 @@
 //! rules, and a record that breaks them is never written.
 //!
 //! The sequence runner that declares steps and writes these records comes next; this crate
-//! starts with the record it writes.
+//! starts with the record it writes. An effect is recorded as a [`transaction`].
+
+pub mod transaction;
 
 use provable_records::Schema;
 use serde::{Deserialize, Serialize};

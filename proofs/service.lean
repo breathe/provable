@@ -209,6 +209,58 @@ theorem the_lease_is_free_only_when_it_runs {borrowing : Borrowing} (reached : b
   · exact runs
   · simp [keeper_gone] at kept
 
+/-! And when the keeper is killed too, or the machine loses power, or a deployment is
+killed, which has no keeper. The transaction is recorded as open before the service is
+stopped, and its end only once it was started. So a service that was left stopped is always
+found: whoever next has the lease settles it. What is taken and not proved: that somebody
+comes, which a job at an interval does, and that a start that is asked for happens. -/
+
+/-- Whether the service runs, whether what was begun on it is open, and whether anyone has
+the lease. -/
+structure Transaction where
+  runs : Bool
+  opened : Bool
+  held : Bool
+
+/-- What may happen next, whoever has the lease: the one who began it, or one who settles. -/
+inductive Transaction.Next : Transaction → Transaction → Prop where
+  | begins (runs opened : Bool) : Next ⟨runs, opened, true⟩ ⟨runs, true, true⟩
+  /-- It is stopped only once that is on record. -/
+  | stop (runs : Bool) : Next ⟨runs, true, true⟩ ⟨false, true, true⟩
+  | start (runs opened : Bool) : Next ⟨runs, opened, true⟩ ⟨true, opened, true⟩
+  /-- The end is recorded only of a service that was started. -/
+  | ends (opened : Bool) : Next ⟨true, opened, true⟩ ⟨true, false, true⟩
+  /-- Everyone who had the lease is gone, killed at any moment whatever. -/
+  | left (runs opened : Bool) : Next ⟨runs, opened, true⟩ ⟨runs, opened, false⟩
+  | taken (runs opened : Bool) : Next ⟨runs, opened, false⟩ ⟨runs, opened, true⟩
+
+inductive Transaction.Reached : Transaction → Prop where
+  | first : Reached ⟨true, false, false⟩
+  | next {before after : Transaction} : Reached before → Next before after → Reached after
+
+/-- A service that does not run is one whose transaction is open. -/
+theorem it_runs_or_is_open {transaction : Transaction} (reached : transaction.Reached) :
+    transaction.runs = true ∨ transaction.opened = true := by
+  induction reached with
+  | first => exact .inl rfl
+  | next _ step known => cases step <;> simp_all
+
+/-- Settle: an open one is started, and its end recorded; nothing is done of another. -/
+def Transaction.settled (transaction : Transaction) : Transaction :=
+  if transaction.opened then { transaction with runs := true, opened := false } else transaction
+
+/-- So wherever everyone was killed, settling leaves the service running and nothing open. -/
+theorem settled_it_runs {transaction : Transaction} (reached : transaction.Reached) :
+    transaction.settled.runs = true ∧ transaction.settled.opened = false := by
+  rcases it_runs_or_is_open reached with runs | opened
+  · cases opened : transaction.opened <;> simp [Transaction.settled, opened, runs]
+  · simp [Transaction.settled, opened]
+
+/-- And settling twice does no more than settling once. -/
+theorem settling_twice_is_settling_once (transaction : Transaction) :
+    transaction.settled.settled = transaction.settled := by
+  cases opened : transaction.opened <;> simp [Transaction.settled, opened]
+
 /-! A deployment replaces the copy at the place while nothing runs it. It may stop at any
 stage; where it stops decides what it leaves. -/
 

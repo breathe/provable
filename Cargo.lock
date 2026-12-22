@@ -457,6 +457,7 @@ version = "0.0.0"
 dependencies = [
  "ml-dsa",
  "proptest",
+ "provable-effect",
  "provable-events",
  "provable-judgement",
  "provable-observe",
@@ -481,6 +482,16 @@ dependencies = [
  "provable-observe",
  "serde_json",
  "tempfile",
+]
+
+[[package]]
+name = "provable-effect"
+version = "0.0.0"
+dependencies = [
+ "provable-records",
+ "provable-steps",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

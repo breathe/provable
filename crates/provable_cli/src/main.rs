@@ -3284,20 +3284,20 @@ fn main() -> ExitCode {
         Request::ServiceReturn { name, holding } => {
             use std::io::Write as _;
             let mut said = std::io::stderr();
-            match provable_cli::service::return_when_left(&name, holding) {
-                Ok(false) => ExitCode::SUCCESS,
-                Ok(true) => {
-                    let _ = writeln!(said, "provable machine service: {name} was started again");
+            match provable_effect::service::return_when_left(&name, holding) {
+                Ok(None) => ExitCode::SUCCESS,
+                Ok(Some(settled)) => {
+                    let _ = writeln!(said, "provable machine service: {settled}");
                     ExitCode::SUCCESS
                 }
                 Err(why) => {
-                    let _ = writeln!(said, "provable machine service: {name} was not started again: {why}");
+                    let _ = writeln!(said, "provable machine service: {why}");
                     ExitCode::from(1)
                 }
             }
         }
         Request::Service(request) => {
-            use provable_cli::service::{Agent, Did, Hands, Launchctl, remove, restart};
+            use provable_effect::service::{Agent, Did, Hands, Launchctl, remove, restart};
             // A person's agents are loaded into their own session, and kept where launchd
             // looks for them.
             let own = |domain: Option<String>| {
@@ -3332,7 +3332,7 @@ fn main() -> ExitCode {
             let hands = Hands {
                 pause: &pause,
                 run: &run,
-                running: &provable_cli::service::running_as,
+                running: &provable_effect::service::running_as,
                 end: &end,
             };
             // One restart of a label at a time, unless whoever calls already holds its turn
@@ -3343,7 +3343,7 @@ fn main() -> ExitCode {
                 | ServiceRequest::Remove { label, .. }
                 | ServiceRequest::Stop { label, .. } => label.clone(),
             };
-            let _turn = match provable_cli::service::turn(&name, holding, "provable machine service") {
+            let _turn = match provable_effect::service::turn(&name, holding, "provable machine service") {
                 Ok(turn) => turn,
                 Err(why) => {
                     eprintln!("provable machine service: {why}");
@@ -3406,13 +3406,17 @@ fn main() -> ExitCode {
                     domain,
                     program,
                     within,
-                } => provable_cli::service::stop(&Launchctl, &own(domain), &label, program.as_deref(), within, &hands)
-                    .map(|outside| match outside.as_slice() {
-                        [] => format!("{label}: stopped"),
-                        outside => {
-                            format!("{label}: stopped, and process {outside:?}, which ran it outside its agent, ended")
-                        }
-                    }),
+                } => {
+                    provable_effect::service::stop(&Launchctl, &own(domain), &label, program.as_deref(), within, &hands)
+                        .map(|outside| match outside.as_slice() {
+                            [] => format!("{label}: stopped"),
+                            outside => {
+                                format!(
+                                    "{label}: stopped, and process {outside:?}, which ran it outside its agent, ended"
+                                )
+                            }
+                        })
+                }
                 ServiceRequest::Remove {
                     label,
                     installed,

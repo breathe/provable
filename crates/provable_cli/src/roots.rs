@@ -862,7 +862,7 @@ pub struct KeyTurn {
     /// How long the step waited for it, when another held it.
     pub waited: Option<f64>,
     /// Who held it then, as the holder wrote it.
-    pub holder: Option<crate::service::Holder>,
+    pub holder: Option<provable_effect::service::Holder>,
     path: PathBuf,
     _lock: fs::File,
 }
@@ -881,7 +881,7 @@ pub fn key_turn(
     state: &Path,
     key: &str,
     purpose: &str,
-    waiting: &mut dyn FnMut(Option<&crate::service::Holder>),
+    waiting: &mut dyn FnMut(Option<&provable_effect::service::Holder>),
     interrupted: &std::sync::atomic::AtomicBool,
 ) -> io::Result<Option<KeyTurn>> {
     use std::io::Write;
@@ -890,7 +890,7 @@ pub fn key_turn(
     fs::create_dir_all(&folder)?;
     let path = folder.join(key);
     let started = std::time::Instant::now();
-    let mut waited_for: Option<Option<crate::service::Holder>> = None;
+    let mut waited_for: Option<Option<provable_effect::service::Holder>> = None;
     loop {
         let mut lock = fs::File::options()
             .create(true)
@@ -907,7 +907,7 @@ pub fn key_turn(
                 if here != Some((held.dev(), held.ino())) {
                     continue;
                 }
-                let holder = crate::service::Holder {
+                let holder = provable_effect::service::Holder {
                     pid: std::process::id(),
                     purpose: purpose.to_owned(),
                     since: provable_steps::timestamp(SystemTime::now()),

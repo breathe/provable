@@ -1,0 +1,18 @@
+[package]
+name = "provable-effect"
+description = "Changes to named resources, each a transaction that is settled when it is cut short"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+repository.workspace = true
+license.workspace = true
+
+[dependencies]
+provable-records.workspace = true
+provable-steps.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

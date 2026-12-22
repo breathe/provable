@@ -28,8 +28,10 @@
 //! then waits for an approval of exactly that ([`crate::hold`]), and the command is called
 //! with what was approved.
 
+use provable_effect::service::{self, Away};
 use provable_records::{DirectoryStore, Name, Schema};
 use provable_steps::timestamp;
+use provable_steps::transaction::End;
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File};
 use std::io::{Read as _, Seek as _, SeekFrom, Write as _};
@@ -611,6 +613,16 @@ pub fn run_fetching(root: &Path, name: &str, options: &RunOptions, fetch: Fetch)
         let _ = fs::remove_file(dir.join("pending"));
         return Ok(Ran::NothingWanted);
     };
+    // What was cut short on the service it replaces, by an earlier run killed half way or by
+    // a check that borrowed it, is settled whether or not there is anything to deploy: the
+    // deployment's agent comes at its interval and at the machine's start.
+    if let Some(service) = &wanted.service {
+        match service::settle_if_left(service, &format!("deployment {name}")) {
+            Ok(None) => {}
+            Ok(Some(settled)) => eprintln!("provable deploy {name}: {settled}"),
+            Err(why) => eprintln!("provable deploy {name}: {why}"),
+        }
+    }
     // A log that cannot be cut is no reason not to deploy.
     if let Some(log) = &wanted.log
         && let Err(why) = bound_log(Path::new(log), LOG_LIMIT)
@@ -1269,7 +1281,7 @@ fn replace(attempt: &Attempt, wanted: &Deployment, approved: Option<&str>, befor
         places: None,
         places_cut: false,
     };
-    let service = match crate::service::registered(name) {
+    let service = match service::registered(name) {
         Ok(Some(service)) => service,
         Ok(None) => {
             return refused(format!(
@@ -1279,7 +1291,7 @@ fn replace(attempt: &Attempt, wanted: &Deployment, approved: Option<&str>, befor
         Err(why) => return refused(why),
     };
     // A wait for the service's turn is said while it lasts, with who holds it.
-    let mut waiting = |holder: Option<&crate::service::Holder>| {
+    let mut waiting = |holder: Option<&service::Holder>| {
         attempt.say(serde_json::json!({
             "kind": "wait",
             "check": attempt.step,
@@ -1288,24 +1300,31 @@ fn replace(attempt: &Attempt, wanted: &Deployment, approved: Option<&str>, befor
             "holder": holder,
         }))
     };
-    let _turn = match crate::service::locked(&service.label, &format!("deployment {}", wanted.name), &mut waiting) {
+    let _turn = match service::locked(&service.label, &format!("deployment {}", wanted.name), &mut waiting) {
         Ok(turn) => turn,
         Err(why) => return refused(why),
     };
+    // What was cut short is settled first. That it cannot be is no reason not to deploy: a
+    // service that does not start may be what the deployment puts right.
+    match service::settle(&service, &format!("deployment {}", wanted.name)) {
+        Ok(None) => {}
+        Ok(Some(settled)) => service_said("settled", serde_json::json!({ "said": settled.to_string() })),
+        Err(why) => service_said("settled", serde_json::json!({ "ok": false, "why": why })),
+    }
     // What a stop would cut short is asked while the service still runs: not now is the
     // command's own "not yet", with nothing touched, and it is tried again as that is.
     let may = service.may_stop();
     service_said(
         "may_stop",
         match &may {
-            crate::service::MayStop::Yes => serde_json::json!({ "answer": "yes" }),
-            crate::service::MayStop::NotNow(said) => serde_json::json!({ "answer": "not_now", "said": said }),
-            crate::service::MayStop::Unknown(why) => serde_json::json!({ "answer": "unknown", "why": why }),
+            service::MayStop::Yes => serde_json::json!({ "answer": "yes" }),
+            service::MayStop::NotNow(said) => serde_json::json!({ "answer": "not_now", "said": said }),
+            service::MayStop::Unknown(why) => serde_json::json!({ "answer": "unknown", "why": why }),
         },
     );
     match may {
-        crate::service::MayStop::Yes => {}
-        crate::service::MayStop::NotNow(said) => {
+        service::MayStop::Yes => {}
+        service::MayStop::NotNow(said) => {
             return Called {
                 exit: Some(NOT_YET),
                 ..refused(format!(
@@ -1313,7 +1332,7 @@ fn replace(attempt: &Attempt, wanted: &Deployment, approved: Option<&str>, befor
                 ))
             };
         }
-        crate::service::MayStop::Unknown(why) => {
+        service::MayStop::Unknown(why) => {
             return refused(format!(
                 "whether the service {name} may be stopped now could not be told, so nothing was replaced: {why}"
             ));
@@ -1326,13 +1345,44 @@ fn replace(attempt: &Attempt, wanted: &Deployment, approved: Option<&str>, befor
         took.borrow_mut()
             .push(format!("{part} {:.1}s", began.elapsed().as_secs_f64()));
     };
+    // On record before the service is touched, so that a run killed from here on is settled
+    // by the next: this deployment's own, or whoever has the turn before it.
+    let open = match service::transactions(name)
+        .and_then(|on| on.begin(service::REPLACED, &format!("deployment {}", wanted.name)))
+    {
+        Ok(open) => open,
+        Err(why) => {
+            return refused(format!(
+                "the service {name} was not stopped, since that could not be recorded: {why}"
+            ));
+        }
+    };
+    // How it ended, once that was seen. A service that is not back yet leaves it open, and
+    // the next run starts it.
+    let ended = |back: Result<End, &Away>, said: String| {
+        let end = match back {
+            Ok(end) => end,
+            Err(Away::Unhealthy(_)) => End::Uncertain,
+            Err(Away::NotStarted(_)) => return,
+        };
+        if let Err(why) = open.end(end, &said, None) {
+            eprintln!("provable: how the service {name} was left could not be recorded: {why}");
+        }
+    };
     let began = std::time::Instant::now();
     let stopped = service.stopped();
     timed("stop", began);
     became("stopped", began, &stopped);
     if let Err(why) = stopped {
+        // It may be half stopped.
+        let now = service::runs_again(&service);
+        let seen = now.as_ref().map_or_else(Away::to_string, |seen| (*seen).to_owned());
+        ended(
+            now.as_ref().map(|_| End::Undone),
+            format!("it could not be stopped, so nothing was replaced; {seen}"),
+        );
         return refused(format!(
-            "the service {name} could not be stopped, so nothing was replaced: {why}"
+            "the service {name} could not be stopped, so nothing was replaced: {why}; now {seen}"
         ));
     }
     let began = std::time::Instant::now();
@@ -1340,23 +1390,31 @@ fn replace(attempt: &Attempt, wanted: &Deployment, approved: Option<&str>, befor
     timed("command", began);
     let say = |called: &mut Called, line: String| called.output.push_str(&format!("provable: {line}\n"));
     // Started and asked its health: what is wrong with it, when something is.
-    let back_up = |service: &crate::service::Registered| {
+    let back_up = |service: &service::Registered| {
         let began = std::time::Instant::now();
         let started = service.started();
         timed("start", began);
         became("started", began, &started);
-        started.and_then(|()| {
+        started.map_err(Away::NotStarted).and_then(|()| {
             let began = std::time::Instant::now();
-            let healthy = crate::service::healthy(service, true);
+            let healthy = service::healthy(service, true);
             timed("health", began);
             became("health", began, &healthy);
-            healthy
+            healthy.map_err(Away::Unhealthy)
         })
     };
     let times = || format!(" ({})", took.borrow().join(", "));
     if called.exit != Some(0) || called.stopped.is_some() {
         // Nothing was replaced: it runs again as it was.
-        match back_up(&service) {
+        let back = back_up(&service);
+        ended(
+            back.as_ref().map(|()| End::Undone),
+            match &back {
+                Ok(()) => "the command did not succeed; it runs again as it was".to_owned(),
+                Err(why) => format!("the command did not succeed; {why}"),
+            },
+        );
+        match back {
             Ok(()) => say(
                 &mut called,
                 format!("the service {name} runs again as it was{}", times()),
@@ -1369,6 +1427,7 @@ fn replace(attempt: &Attempt, wanted: &Deployment, approved: Option<&str>, befor
         return called;
     }
     let Err(unhealthy) = back_up(&service) else {
+        ended(Ok(End::Kept), format!("it runs {}, and is healthy", wanted.path));
         say(
             &mut called,
             format!("the service {name} runs the new version, and is healthy{}", times()),
@@ -1382,21 +1441,36 @@ fn replace(attempt: &Attempt, wanted: &Deployment, approved: Option<&str>, befor
     );
     // Back to what was deployed before, the same way.
     match before.filter(|before| *before != wanted.path) {
-        None => say(&mut called, "nothing was deployed before to go back to".to_owned()),
+        None => {
+            say(&mut called, "nothing was deployed before to go back to".to_owned());
+            ended(
+                Err(&unhealthy),
+                format!("it was replaced by {}; {unhealthy}", wanted.path),
+            );
+        }
         Some(before) => {
             let previous = Deployment {
                 path: before.to_owned(),
                 ..wanted.clone()
             };
             let began = Instant::now();
-            let went = service.stopped().and_then(|()| {
+            let went = service.stopped().map_err(Away::NotStarted).and_then(|()| {
                 let again = call(attempt, &previous.command, &previous, REPORT_VARIABLE, None);
                 match again.exit {
                     Some(0) => back_up(&service),
-                    status => Err(format!("the command for {before} ended with {status:?}")),
+                    status => Err(Away::NotStarted(format!(
+                        "the command for {before} ended with {status:?}"
+                    ))),
                 }
             });
-            became("went_back", began, &went);
+            became("went_back", began, &went.clone().map_err(|why| why.to_string()));
+            ended(
+                went.as_ref().map(|()| End::Undone),
+                match &went {
+                    Ok(()) => format!("{} was not healthy; it runs {before} again", wanted.path),
+                    Err(why) => format!("{} was not healthy, nor {before} after it: {why}", wanted.path),
+                },
+            );
             match went {
                 Ok(()) => say(&mut called, format!("it went back to {before}, which is healthy")),
                 Err(why) => say(&mut called, format!("it could not go back to {before}: {why}")),
@@ -1715,7 +1789,11 @@ pub struct Status {
     /// The turn of the service the deployment replaces, when another holds it now, and who:
     /// a deployment waiting for it says so here rather than nothing.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub turn: Option<crate::service::Turn>,
+    pub turn: Option<service::Turn>,
+    /// What was begun on that service and has no end, though nobody holds its turn: it was
+    /// cut short, and the service may be stopped. The next `provable deploy run` settles it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cut_short: Option<provable_steps::transaction::Began>,
     /// Why what the deployment's channel names now was not accepted, when it reads what it
     /// wants from one and would not: what is wanted is then what was accepted before.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1747,19 +1825,30 @@ pub fn status(root: &Path, name: &str) -> Result<Status, String> {
     let qualification: Option<Qualification> = read_json(&dir.join("qualification.json"))?;
     let qualified = done
         && matches!((&wanted, &qualification), (Some(w), Some(q)) if q.path == w.path && q.outcome == Proof::Qualified);
-    let turn = wanted.as_ref().and_then(|w| w.service.as_ref()).and_then(|service| {
-        match crate::service::registered(service) {
-            Ok(Some(registered)) => crate::service::held(&registered.label),
-            Ok(None) => None,
-            Err(why) => Some(crate::service::Turn {
-                label: service.clone(),
-                holder: None,
-                error: Some(why),
-            }),
-        }
-    });
+    // Open before the turn was seen free and still open after it: nobody had it in hand then.
+    let open = || {
+        let service = wanted.as_ref()?.service.as_ref()?;
+        let open = service::transactions(service).ok()?.open().ok()?.pop()?;
+        Some(open.began)
+    };
+    let open_before = open();
+    let turn =
+        wanted
+            .as_ref()
+            .and_then(|w| w.service.as_ref())
+            .and_then(|service| match service::registered(service) {
+                Ok(Some(registered)) => service::held(&registered.label),
+                Ok(None) => None,
+                Err(why) => Some(service::Turn {
+                    label: service.clone(),
+                    holder: None,
+                    error: Some(why),
+                }),
+            });
+    let cut_short = open_before.filter(|began| turn.is_none() && open().as_ref() == Some(began));
     Ok(Status {
         turn,
+        cut_short,
         refused: fs::read_to_string(dir.join("refused"))
             .ok()
             .map(|why| why.trim().to_owned()),
