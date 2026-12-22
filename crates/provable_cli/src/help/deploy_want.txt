@@ -18,6 +18,8 @@ to repeat. docs/reference.md, Set for a deploy command, says all it is given.
   --path PATH                 The store path
   --repository DIR            The repository, when it is on this machine
   --channel URL               The Git repository that has the channel
+  --project PROJECT           The project it must be of, by the name that project's flake
+                              declares (`provable.project`). Without it any is believed
   --offer OFFER               What the channel offers under this name
   --system SYSTEM             ... for this system
   --signed-by KEY             A key the channel must be signed by. Repeatable: one of the

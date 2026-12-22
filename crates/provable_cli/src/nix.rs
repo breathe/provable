@@ -516,6 +516,12 @@ pub struct Resolved {
 /// What a target requires, by system: `provable.targets.<name>`.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
 pub struct Target {
+    /// The name of the project it is a target of: the flake's `provable.project`, said once
+    /// for all its targets. What is signed of the target names it, and what follows the
+    /// project names it too and refuses another's (docs/design.md, A machine signs as
+    /// itself). `None`: the flake declares none, and what is signed names none.
+    #[serde(default)]
+    pub project: Option<String>,
     /// Check names that must have passed, by system.
     #[serde(default)]
     pub checks: BTreeMap<String, Vec<String>>,
@@ -1484,9 +1490,10 @@ impl Nix for NixCli {
 
     fn targets(&self, reference: &str) -> Result<BTreeMap<String, Target>, String> {
         // The attribute itself, by getFlake: `<flake>#provable` would find a package named
-        // provable first.
+        // provable first. Each target is given the project's name, which the flake says once.
         let expression = format!(
-            "((builtins.getFlake {}).provable or {{ }}).targets or {{ }}",
+            "let provable = (builtins.getFlake {}).provable or {{ }}; in \
+             builtins.mapAttrs (_: target: target // {{ project = provable.project or null; }}) (provable.targets or {{ }})",
             nix_string(reference)
         );
         let json = run(nix().args([
@@ -1499,7 +1506,15 @@ impl Nix for NixCli {
             "--expr",
             &expression,
         ]))?;
-        serde_json::from_str(&json).map_err(|e| format!("the targets of {reference} evaluated to: {e}"))
+        let targets: BTreeMap<String, Target> =
+            serde_json::from_str(&json).map_err(|e| format!("the targets of {reference} evaluated to: {e}"))?;
+        match targets
+            .values()
+            .find_map(|target| crate::project::misnamed(target.project.as_deref()?))
+        {
+            Some(why) => Err(format!("{reference}: {why}")),
+            None => Ok(targets),
+        }
     }
 
     fn outputs_at(&self, reference: &str) -> Result<Outputs, String> {

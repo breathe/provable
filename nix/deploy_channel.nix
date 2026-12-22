@@ -39,6 +39,10 @@ let
     "--retry-interval"
     (toString deployment.retryInterval)
   ]
+  ++ lib.optionals (deployment.project != null) [
+    "--project"
+    deployment.project
+  ]
   ++ lib.concatMap (key: [
     "--signed-by"
     key

@@ -9,6 +9,8 @@ checkout made for it. The one you work in is not touched.
   INPUT                   The flake input
   TARGET                  This repository's target that the new commit must meet
   --channel TARGET        The input's target, whose channel is read. Default: main
+  --project PROJECT       The project that channel must be of, by the name the input's flake
+                          declares (`provable.project`). Without it any is believed
   --signed-by KEY         A key the input's channel must be signed by. Repeatable: one of
                           the SSH keys given, and every co-signing key (`mldsa65 ...`).
                           Without any, whoever can write the channel is believed
@@ -37,4 +39,4 @@ Exit status:
      take yet
   1  it was tried, now or before, and was not admitted and pushed
   2  it could not be tried: a remote, the lock or the channel could not be read, or the
-     channel is not signed by a key given
+     channel is not signed by a key given or is another project's

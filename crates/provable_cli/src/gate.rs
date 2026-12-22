@@ -402,6 +402,7 @@ pub fn gate_onto(nix: &dyn Nix, options: &GateOptions, onto: Option<&crate::nix:
             url: applied.cache.url.clone(),
             reads: applied.cache.reads.clone(),
             keys: target.pass_keys.clone(),
+            project: target.project.clone(),
         };
         Ok::<_, String>((place, applied.cache.writes))
     });
@@ -945,6 +946,7 @@ pub fn gate_onto(nix: &dyn Nix, options: &GateOptions, onto: Option<&crate::nix:
     // and it is in the store: the channel names exact bytes.
     let local = nix.system()?;
     let mut channel = Channel {
+        project: target.project.clone(),
         target: options.target.clone(),
         commit: commit.clone(),
         systems: BTreeMap::new(),
@@ -1429,6 +1431,7 @@ pub fn taking(nix: &dyn Nix, options: &GateOptions) -> Result<bool, String> {
         url: applied.cache.url.clone(),
         reads: applied.cache.reads.clone(),
         keys: target.pass_keys.clone(),
+        project: target.project.clone(),
     };
     let writes = applied.cache.writes?;
     let signer = pass_signer(options, authority)?;
@@ -1452,6 +1455,7 @@ struct Signers {
 impl Signers {
     fn publication<'a>(&'a self, target: &'a crate::nix::Target) -> Publication<'a> {
         Publication {
+            project: target.project.as_deref(),
             remote: target.channel_remote.as_deref(),
             key: self.held.as_ref().and_then(|held| held.key.as_deref()),
             hardware: self

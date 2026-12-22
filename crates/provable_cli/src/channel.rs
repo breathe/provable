@@ -15,6 +15,7 @@
 //! lets go is deleted from the store unless something else holds it.
 
 use crate::nix::Nix;
+use crate::project::{self, OfProject};
 use crate::roots::{Released, digest, mark_used};
 use provable_records::Schema;
 use serde::{Deserialize, Serialize};
@@ -28,6 +29,8 @@ use std::process::{Command, Stdio};
 /// same commit gives the same record, so publishing it again changes nothing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Channel {
+    /// The project whose target it is, when its flake declares a name (`crate::project`).
+    pub project: Option<String>,
     pub target: String,
     /// The admitted commit.
     pub commit: String,
@@ -60,11 +63,14 @@ pub struct Source {
     pub packages: BTreeMap<String, BTreeMap<String, String>>,
 }
 
-/// The record as it is written: a build's offer names the hash of its path's archive, and a
-/// binary cache only when the flake declares one for those who follow; the source is there
-/// when the target gives one.
+/// The record as it is written: it names its project; a build's offer names the hash of its
+/// path's archive, and a binary cache only when the flake declares one for those who
+/// follow; the source is there when the target gives one. Version 5 named no project, and
+/// version 4 no hash of a build's either.
 #[derive(Serialize, Deserialize)]
-struct ChannelV5 {
+struct ChannelV6 {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    project: Option<String>,
     target: String,
     commit: String,
     systems: BTreeMap<String, System>,
@@ -72,22 +78,16 @@ struct ChannelV5 {
     source: Option<Source>,
 }
 
-impl Schema for ChannelV5 {
-    const SCHEMA: &'static str = "provable.channel.v5";
+impl Schema for ChannelV6 {
+    const SCHEMA: &'static str = "provable.channel.v6";
+    const BEFORE: &'static [&'static str] = &[Self::UNNAMED, "provable.channel.v4"];
 }
 
-/// The record as it was written when a build's offer named no hash.
-#[derive(Serialize, Deserialize)]
-struct ChannelV4 {
-    target: String,
-    commit: String,
-    systems: BTreeMap<String, System>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    source: Option<Source>,
-}
-
-impl Schema for ChannelV4 {
-    const SCHEMA: &'static str = "provable.channel.v4";
+impl OfProject for ChannelV6 {
+    const UNNAMED: &'static str = "provable.channel.v5";
+    fn project(&self) -> Option<&str> {
+        self.project.as_deref()
+    }
 }
 
 /// The record with a source, as it was written when every build's offer named the cache its
@@ -148,41 +148,33 @@ impl Channel {
     /// The record's bytes, as `channel.json` holds them.
     pub fn encode(&self) -> Result<Vec<u8>, String> {
         let Channel {
+            project,
             target,
             commit,
             systems,
             source,
         } = self.clone();
-        provable_records::encode(&ChannelV5 {
+        project::encode(&ChannelV6 {
+            project,
             target,
             commit,
             systems,
             source,
         })
-        .map_err(|e| e.to_string())
     }
 
     /// The channel `bytes` record, in any version a channel was published as.
     pub fn decode(bytes: &[u8]) -> Result<Channel, String> {
-        let newest = provable_records::decode::<ChannelV5>(bytes)
-            .map(|record| Channel {
-                target: record.target,
-                commit: record.commit,
-                systems: record.systems,
-                source: record.source,
-            })
-            .or_else(|error| {
-                provable_records::decode::<ChannelV4>(bytes)
-                    .map(|record| Channel {
-                        target: record.target,
-                        commit: record.commit,
-                        systems: record.systems,
-                        source: record.source,
-                    })
-                    .map_err(|_| error)
-            });
+        let newest = provable_records::decode::<ChannelV6>(bytes).map(|record| Channel {
+            project: record.project,
+            target: record.target,
+            commit: record.commit,
+            systems: record.systems,
+            source: record.source,
+        });
         let sourced = |_| {
             provable_records::decode::<ChannelV3>(bytes).map(|record| Channel {
+                project: None,
                 target: record.target,
                 commit: record.commit,
                 systems: record.systems,
@@ -191,6 +183,7 @@ impl Channel {
         };
         let earlier = |_| {
             provable_records::decode::<ChannelV2>(bytes).map(|record| Channel {
+                project: None,
                 target: record.target,
                 commit: record.commit,
                 systems: record.systems,
@@ -312,6 +305,7 @@ impl From<ChannelV1> for Channel {
             (name, System { offers })
         };
         Channel {
+            project: None,
             target: old.target,
             commit: old.commit,
             systems: old.systems.into_iter().map(system).collect(),
@@ -741,6 +735,9 @@ pub fn root(cache: &Path, repository: &str, target: &str) -> PathBuf {
 /// How a channel is published beyond the repository's own ref.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Publication<'a> {
+    /// The project that says it, by the name its flake declares: what a request and a take
+    /// are said to be of. A channel names its own, and what is qualified its channel's.
+    pub project: Option<&'a str>,
     /// The Git remote, by name or URL, the ref is pushed to first.
     pub remote: Option<&'a str>,
     /// The SSH secret key that signs the channel's commit.
@@ -1233,8 +1230,14 @@ pub fn request_cosigned(target: &str, record: &[u8]) -> Vec<u8> {
 /// proven, when one of `keys` asked: the request's commit is signed by one of its SSH keys,
 /// and, where a co-signing key is named, its record is co-signed by that key
 /// (`wanted.sig`), as a channel's is; and the record names the request's parent, the
-/// commit. Why not, otherwise.
-pub fn requested(repository: &Path, target: &str, at: &str, keys: &[String]) -> Result<String, String> {
+/// commit, and `project` when one is given. Why not, otherwise.
+pub fn requested(
+    repository: &Path,
+    project: Option<&str>,
+    target: &str,
+    at: &str,
+    keys: &[String],
+) -> Result<String, String> {
     let pinned: Vec<String> = keys.iter().filter(|key| !cosigns(key)).cloned().collect();
     if pinned.is_empty() || !signed_by(repository, at, &pinned)? {
         return Err(format!("{at} is not signed by a key named for it"));
@@ -1255,6 +1258,9 @@ pub fn requested(repository: &Path, target: &str, at: &str, keys: &[String]) -> 
         }
     }
     let wanted: Wanted = provable_records::decode(&record).map_err(|e| format!("{at}: its record: {e}"))?;
+    if let Some(why) = project::refused(project, wanted.project.as_deref()) {
+        return Err(format!("{at} {why}"));
+    }
     let parent = git(repository, &["rev-parse", &format!("{at}^")], None)?;
     if wanted.target != target || wanted.commit != parent {
         return Err(format!(
@@ -1272,13 +1278,24 @@ pub fn wanted_reference(target: &str) -> String {
 /// What a gate wants built: `wanted.json` on the wanted ref.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Wanted {
+    /// The project that asks, when its flake declares a name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
     pub target: String,
     /// The commit whose builds are wanted.
     pub commit: String,
 }
 
 impl Schema for Wanted {
-    const SCHEMA: &'static str = "provable.wanted.v1";
+    const SCHEMA: &'static str = "provable.wanted.v2";
+    const BEFORE: &'static [&'static str] = &[Self::UNNAMED];
+}
+
+impl OfProject for Wanted {
+    const UNNAMED: &'static str = "provable.wanted.v1";
+    fn project(&self) -> Option<&str> {
+        self.project.as_deref()
+    }
 }
 
 /// Say, where the channel of `target` is published, that `commit`'s builds are wanted: a
@@ -1307,6 +1324,7 @@ pub fn want(flake: &Path, target: &str, commit: &str, after: &[String], to: &Pub
     // decision too, of what a machine builds.
     let cosigner = cosigner_for(to, &reference)?;
     let wanted = Wanted {
+        project: to.project.map(str::to_owned),
         target: target.to_owned(),
         commit: commit.to_owned(),
     };
@@ -1322,12 +1340,12 @@ pub fn want(flake: &Path, target: &str, commit: &str, after: &[String], to: &Pub
     if let Ok(at) = git(flake, &["rev-parse", "--verify", "--quiet", &reference], None)
         && let Ok(standing) = git(flake, &["show", &format!("{at}:wanted.json")], None)
         && provable_records::decode::<Wanted>(standing.as_bytes()).is_ok_and(|standing| standing == wanted)
-        && requested(flake, target, &at, to.keys).is_ok()
+        && requested(flake, to.project, target, &at, to.keys).is_ok()
         && (after.is_empty() || says(&at).trim() == message)
     {
         return Ok(at);
     }
-    let record = provable_records::encode(&wanted).map_err(|e| e.to_string())?;
+    let record = project::encode(&wanted)?;
     let blob = |bytes: &[u8]| git(flake, &["hash-object", "-w", "--stdin"], Some(bytes));
     let mut listed = format!("100644 blob {}\twanted.json\n", blob(&record)?);
     if let Some((helper, handle, public)) = &cosigner {
@@ -1650,6 +1668,9 @@ pub fn held(flake: &Path, target: &str) -> Result<Option<(String, Vec<String>)>,
 /// the proof. Published beside the channel's own record on the deployment's qualified ref.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Qualified {
+    /// The project whose target it is, as the channel that offered the path names it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
     pub target: String,
     /// The admitted commit whose offer was proven.
     pub commit: String,
@@ -1664,7 +1685,15 @@ pub struct Qualified {
 }
 
 impl Schema for Qualified {
-    const SCHEMA: &'static str = "provable.qualified.v1";
+    const SCHEMA: &'static str = "provable.qualified.v2";
+    const BEFORE: &'static [&'static str] = &[Self::UNNAMED];
+}
+
+impl OfProject for Qualified {
+    const UNNAMED: &'static str = "provable.qualified.v1";
+    fn project(&self) -> Option<&str> {
+        self.project.as_deref()
+    }
 }
 
 /// The ref a deployment publishes what it qualified to: a channel of its own, for those who
@@ -1741,12 +1770,12 @@ pub fn publish_qualified(repository: &Path, proved: &Proved, to: &Publication) -
         if named.commit == commit {
             let offers = named.systems.values().flat_map(|system| system.offers.values());
             if offers.into_iter().any(|offer| offer.path() == path) {
-                offered = Some(at.to_owned());
+                offered = Some((at.to_owned(), named.project.clone()));
                 break;
             }
         }
     }
-    let Some(offered) = offered else {
+    let Some((offered, project)) = offered else {
         return Err(format!(
             "none of the last {QUALIFIED_SEARCH} moves of {channel} offers {path} at {commit}, so it cannot be published as qualified"
         ));
@@ -1784,6 +1813,7 @@ pub fn publish_qualified(repository: &Path, proved: &Proved, to: &Publication) -
     }
 
     let qualified = Qualified {
+        project,
         target: target.to_owned(),
         commit: commit.to_owned(),
         path: path.to_owned(),
@@ -1791,7 +1821,7 @@ pub fn publish_qualified(repository: &Path, proved: &Proved, to: &Publication) -
         record: record.to_owned(),
         channel: offered.clone(),
     };
-    let json = provable_records::encode(&qualified).map_err(|e| e.to_string())?;
+    let json = project::encode(&qualified)?;
     let blob = git(repository, &["hash-object", "-w", "--stdin"], Some(&json))?;
     let listed = git(repository, &["ls-tree", &offered], None)?;
     let tree = format!("{listed}\n100644 blob {blob}\tqualification.json\n");
@@ -1821,6 +1851,9 @@ pub fn publish_qualified(repository: &Path, proved: &Proved, to: &Publication) -
 /// claim; those are the input's words and a machine's, and are not published.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Took {
+    /// The project that took, when its flake declares a name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
     pub input: String,
     /// The commit the input's gate admitted, the commit of its channel that says so, and
     /// the commit the lock named before.
@@ -1845,7 +1878,15 @@ pub struct Took {
 }
 
 impl Schema for Took {
-    const SCHEMA: &'static str = "provable.took.v1";
+    const SCHEMA: &'static str = "provable.took.v2";
+    const BEFORE: &'static [&'static str] = &[Self::UNNAMED];
+}
+
+impl OfProject for Took {
+    const UNNAMED: &'static str = "provable.took.v1";
+    fn project(&self) -> Option<&str> {
+        self.project.as_deref()
+    }
 }
 
 /// The ref a repository says its takes of `input` on: one commit for each take, newest
@@ -1868,6 +1909,10 @@ pub struct TookSaid {
 /// with, and pushed to `to.remote` first when there is one, as a channel is. The same take
 /// said twice is said once.
 pub fn publish_taken(repository: &Path, took: &Took, to: &Publication) -> Result<TookSaid, String> {
+    let took = &Took {
+        project: to.project.map(str::to_owned),
+        ..took.clone()
+    };
     let reference = taken_reference(&took.input);
     let signing = signer_for(to, &reference)?;
     let before = git(repository, &["rev-parse", "--verify", "--quiet", &reference], None)
@@ -1886,7 +1931,7 @@ pub fn publish_taken(repository: &Path, took: &Took, to: &Publication) -> Result
             signed: signing.is_some(),
         });
     }
-    let json = provable_records::encode(took).map_err(|e| e.to_string())?;
+    let json = project::encode(took)?;
     let blob = git(repository, &["hash-object", "-w", "--stdin"], Some(&json))?;
     let tree = format!("100644 blob {}\ttook.json\n", blob.trim());
     let tree = git(repository, &["mktree"], Some(tree.as_bytes()))?;

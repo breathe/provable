@@ -72,6 +72,10 @@ pkgs.writeShellScriptBin "provable-gate-${name}" ''
             "--channel"
             of.channel
           ]
+          ++ lib.optionals (of.project != null) [
+            "--project"
+            of.project
+          ]
           ++ lib.concatMap (key: [
             "--signed-by"
             key

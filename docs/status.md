@@ -73,6 +73,7 @@ as the design says.
 | Section | What is not built |
 |---|---|
 | Trust | `nix` is started with the caller's own Git and SSH credentials, which fetching a flake's inputs uses. Removing what a rule says may go, and one audit over every project of a machine. |
+| A machine signs as itself | A project may declare no name, and what follows one need not name it: such a follower believes any project's record, and is warned when its configuration is built, not refused. Who reads another repository's takes does not say whose they must be. |
 | Chains, roots and domains | Of the credentials to be minted, only a vault's secret is: not a cloud role, nor a hosted runner's from its job's token. A route may still be a key file. A secret reaches a tool by a private file, never by a descriptor. A key a vault holds and signs with. |
 | Declared authorities | A new key's lock entry is committed on the machine that holds it, then endorsed from the endorser's checkout: nothing carries it between them. |
 | Algorithms do not last | A sealed box is sealed to a classical hardware key (an agreement over P-256 on a Mac), so a copy of one, in a backup say, is open to a quantum computer. The keys co-sign with ML-DSA-65, where CNSA 2.0 names ML-DSA-87. Refusal is not built, nor an algorithm's standing recorded on each admission. |

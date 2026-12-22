@@ -375,6 +375,8 @@ pub fn gather_at(options: &Options, commit: String) -> Result<Chain, String> {
                 None => None,
             },
             keys: shared.keys.clone(),
+            // Only passes are read here, and they name none.
+            project: None,
         }),
         _ => None,
     };

@@ -31,6 +31,7 @@ fn git(dir: &Path, arguments: &[&str]) -> String {
 /// says `admitted` offers the system `path` as `system`, signed with `key` when one is given.
 fn channel_commit(repository: &Path, parent: Option<&str>, admitted: &str, path: &str, key: Option<&Path>) -> String {
     let channel = Channel {
+        project: None,
         target: "machine".into(),
         commit: admitted.into(),
         source: None,

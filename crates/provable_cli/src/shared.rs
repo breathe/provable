@@ -19,6 +19,7 @@
 //! from its own.
 
 use crate::objects::Objects;
+use crate::project::{self, OfProject};
 use provable_judgement::Pass;
 use provable_records::{Created, Error, Name, Schema, Store};
 use provable_trust::Acquired;
@@ -109,6 +110,9 @@ pub struct Place {
     pub reads: Option<Acquired>,
     /// The keys a shared pass must be signed by, one of them: `mldsa65 <base64>` lines.
     pub keys: Vec<String>,
+    /// The project that shares there, when its flake declares a name: what an answer and a
+    /// taking say they are of. A pass names none, since its key says all that was run.
+    pub project: Option<String>,
 }
 
 impl Place {
@@ -492,6 +496,9 @@ type Taken = (Vec<u8>, Option<String>);
 /// `<system>.3.json`: each refusal stays where it was written.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Answer {
+    /// The project whose commit it is, when its flake declares a name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
     pub target: String,
     pub commit: String,
     pub system: String,
@@ -513,7 +520,24 @@ pub struct Unmet {
 }
 
 impl Schema for Answer {
-    const SCHEMA: &'static str = "provable.answer.v1";
+    const SCHEMA: &'static str = "provable.answer.v2";
+    const BEFORE: &'static [&'static str] = &[Self::UNNAMED];
+}
+
+impl OfProject for Answer {
+    const UNNAMED: &'static str = "provable.answer.v1";
+    fn project(&self) -> Option<&str> {
+        self.project.as_deref()
+    }
+}
+
+/// The first line or two of what is signed of a machine's part of a commit: what kind of
+/// statement it is, and the project, when it names one.
+fn heads(kind: &str, project: Option<&str>) -> String {
+    match project {
+        Some(project) => format!("provable-{kind}-v2\n{project}"),
+        None => format!("provable-{kind}-v1"),
+    }
 }
 
 /// The file of a system's `nth` answer or taking for a commit, counted from one.
@@ -534,7 +558,8 @@ impl Answer {
     pub fn signed(&self) -> Vec<u8> {
         let unmet = serde_json::to_vec(&self.unmet).expect("plain data");
         format!(
-            "provable-answer-v1\n{}\n{}\n{}\n{}\n{}\n",
+            "{}\n{}\n{}\n{}\n{}\n{}\n",
+            heads("answer", self.project()),
             self.target,
             self.commit,
             self.system,
@@ -576,6 +601,9 @@ impl Place {
         if (answer.target.as_str(), answer.commit.as_str(), answer.system.as_str()) != (target, commit, system) {
             return Err(format!("{at} answers for another target, commit or system"));
         }
+        if let Some(why) = project::refused(self.project.as_deref(), answer.project()) {
+            return Err(format!("{at} {why}"));
+        }
         if answer.algorithm != COSIGN || !self.pinned(&answer.public) {
             return Err(format!(
                 "{at} is signed by {} {}, which is not among the target's passKeys",
@@ -600,6 +628,9 @@ impl Place {
 /// is still working on, where both were only "no answer yet".
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Working {
+    /// The project whose commit it is, when its flake declares a name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
     pub target: String,
     pub commit: String,
     pub system: String,
@@ -612,7 +643,15 @@ pub struct Working {
 }
 
 impl Schema for Working {
-    const SCHEMA: &'static str = "provable.working.v1";
+    const SCHEMA: &'static str = "provable.working.v2";
+    const BEFORE: &'static [&'static str] = &[Self::UNNAMED];
+}
+
+impl OfProject for Working {
+    const UNNAMED: &'static str = "provable.working.v1";
+    fn project(&self) -> Option<&str> {
+        self.project.as_deref()
+    }
 }
 
 impl Working {
@@ -623,8 +662,12 @@ impl Working {
     /// What the signature is over: what was taken, by which system, and when.
     pub fn signed(&self) -> Vec<u8> {
         format!(
-            "provable-working-v1\n{}\n{}\n{}\n{}\n",
-            self.target, self.commit, self.system, self.at
+            "{}\n{}\n{}\n{}\n{}\n",
+            heads("working", self.project()),
+            self.target,
+            self.commit,
+            self.system,
+            self.at
         )
         .into_bytes()
     }
@@ -648,6 +691,9 @@ impl Place {
         ) != (target, commit, system)
         {
             return Err(format!("{at} is of another target, commit or system"));
+        }
+        if let Some(why) = project::refused(self.project.as_deref(), working.project()) {
+            return Err(format!("{at} {why}"));
         }
         if working.algorithm != COSIGN || !self.pinned(&working.public) {
             return Err(format!(
@@ -690,6 +736,7 @@ pub fn working(
         ));
     }
     let mut working = Working {
+        project: place.project.clone(),
         target: target.into(),
         commit: commit.into(),
         system: system.into(),
@@ -699,7 +746,7 @@ pub fn working(
         signature: String::new(),
     };
     working.signature = base64(&signer.helper.sign_bytes(&signer.handle, &working.signed())?);
-    let bytes = provable_records::encode(&working).map_err(|e| e.to_string())?;
+    let bytes = project::encode(&working)?;
     place.objects.put(&object, &bytes, writes)?;
     Ok(true)
 }
@@ -729,6 +776,7 @@ pub fn answer(
         ));
     }
     let mut answer = Answer {
+        project: place.project.clone(),
         target: target.into(),
         commit: commit.into(),
         system: system.into(),
@@ -739,6 +787,6 @@ pub fn answer(
         signature: String::new(),
     };
     answer.signature = base64(&signer.helper.sign_bytes(&signer.handle, &answer.signed())?);
-    let bytes = provable_records::encode(&answer).map_err(|e| e.to_string())?;
+    let bytes = project::encode(&answer)?;
     place.objects.put(&object, &bytes, writes)
 }

@@ -24,6 +24,8 @@
   name,
   # The repository the requests are published in: where the target's channel is pushed.
   url,
+  # The project a request must be of; null: any.
+  project ? null,
   target ? "main",
   # SSH public keys, one of which must have signed a request for it to be built.
   signedBy,
@@ -103,6 +105,10 @@ pkgs.writeShellScriptBin "provable-prove-${name}" ''
         "request"
         "--target"
         target
+      ]
+      ++ lib.optionals (project != null) [
+        "--project"
+        project
       ]
       ++ lib.concatMap (key: [
         "--signed-by"

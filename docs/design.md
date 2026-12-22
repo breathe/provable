@@ -416,7 +416,7 @@ commit.
 |---|---|
 | [reuse](../proofs/reuse.lean), [rebuild](../proofs/rebuild.lean) | When a reused pass is right; that a run is correct and minimal |
 | [admission](../proofs/admission.lean) | An admitted commit meets each requirement; a refusal names one that is not met |
-| [channel](../proofs/channel.lean) | Whatever is offered, in any order, by whoever can write the ref, a channel never goes back and names only what was good |
+| [channel](../proofs/channel.lean) | Whatever is offered, in any order, by whoever can write the ref, a channel never goes back and names only what was good; and one key that signs for every project leads nobody to another project's commit |
 | [hold](../proofs/hold.lean) | A held act is released only by a pinned key, for exactly what was approved, within its time |
 | [service](../proofs/service.lean) | A borrowed service comes back, and at most one instance runs |
 | [evidence](../proofs/evidence.lean) | What follows from a complete chain of records behind an admission |

@@ -4,6 +4,7 @@
 #   imports = [ provable.homeManagerModules.machine ];
 #   provable.deploy.app = {
 #     url = "https://host/owner/app";
+#     project = "app";   # the name its flake declares (`provable.project`)
 #     signedBy = [ "ssh-ed25519 AAAA…" ];
 #     command = lib.getExe install;   # `install <path>`: exit 0 deployed, 75 not yet, else failed
 #   };
@@ -77,6 +78,7 @@ let
       inherit name;
       inherit (prove)
         url
+        project
         target
         signedBy
         binaryCache
@@ -232,6 +234,7 @@ in
     lib.mkIf
       (cfg.gate != { } || cfg.prove != { } || cfg.deployments != { } || cfg.deploy != { } || collects)
       {
+        warnings = import ./unnamed.nix { inherit lib; } cfg;
         assertions = [
           (own.clash deployments cfg.deploy)
         ]

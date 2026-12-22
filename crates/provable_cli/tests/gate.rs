@@ -37,6 +37,8 @@ fn real_nix_a_turn_of_the_gate_tries_each_part_in_order_whatever_became_of_the_o
         "other",
         "--channel",
         "release",
+        "--project",
+        "other",
     ]);
     let said = String::from_utf8(output.stderr).unwrap();
     assert_eq!(output.status.code(), Some(2), "{said}");
@@ -60,6 +62,10 @@ fn a_turn_of_the_gate_is_refused_when_what_it_is_told_cannot_be_read() {
         (
             &["gate", "--channel", "release"][..],
             "--channel says of an input, and follows --input",
+        ),
+        (
+            &["gate", "--project", "dep"][..],
+            "--project says of an input, and follows --input",
         ),
         (&["gate", "main"][..], "unexpected \"main\""),
         (&["gate", "--input"][..], "--input needs a value"),

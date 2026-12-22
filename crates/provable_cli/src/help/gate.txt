@@ -14,6 +14,8 @@ an interval (`provable.gate`); typed in a checkout, it does what the repository 
   --input INPUT      A flake input to take. Repeatable. Without it nothing is taken
   --channel TARGET   After an --input: the input's target whose channel is read.
                      Default: main
+  --project PROJECT  After an --input: the project its channel must be of, by the name that
+                     project's flake declares (`provable.project`)
   --signed-by KEY    After an --input: a key its channel must be signed by. Repeatable
 
 Exit status: 0 when each part was done or had nothing to do; 1 when a take is held, a check

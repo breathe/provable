@@ -5,6 +5,7 @@
 #   provable.user = "me";
 #   provable.deploy.system = {
 #     url = "https://host/owner/configuration";
+#     project = "configuration";   # the name its flake declares (`provable.project`)
 #     target = "this-machine";
 #     signedBy = [ "ssh-ed25519 AAAA…" ];
 #     command = lib.getExe switchToSystem;   # runs `sudo provable-switch <path>`
@@ -55,6 +56,7 @@ let
       inherit name;
       inherit (prove)
         url
+        project
         target
         signedBy
         binaryCache
@@ -218,6 +220,7 @@ in
     lib.mkIf
       (cfg.gate != { } || cfg.prove != { } || cfg.deployments != { } || cfg.deploy != { } || collects)
       {
+        warnings = import ./unnamed.nix { inherit lib; } cfg;
         assertions = [
           (own.clash deployments cfg.deploy)
         ]

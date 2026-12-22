@@ -3,6 +3,8 @@ given for it, and prints the commit it asks for. A machine that proves for that 
 this before it builds anything.
 
   --repository DIR   The Git repository that has the request
+  --project PROJECT  The project it must be of, by the name that project's flake declares
+                     (`provable.project`). Without it any is accepted
   --target TARGET    The target it must be for
   --at COMMIT        The request's own commit
   --signed-by KEY    A key it must be signed by. Repeatable: one of the SSH keys given, and

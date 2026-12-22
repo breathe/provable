@@ -24,6 +24,8 @@ use std::path::Path;
 pub struct From {
     /// The Git repository the channel is published in, as Git fetches it.
     pub url: String,
+    /// The project whose channel it is, which the record must name; none: any is believed.
+    pub project: Option<String>,
     pub target: String,
     /// The offer's name in the channel's record.
     pub offer: String,
@@ -164,6 +166,9 @@ pub fn read(dir: &Path, from: &From) -> Result<Option<Offered>, String> {
     }
     let record = git(&holding, &["show", &format!("{at}:channel.json")])?;
     let channel = Channel::decode(record.as_bytes()).map_err(|e| format!("{reference} at {at}: {e}"))?;
+    if let Some(why) = crate::project::refused(from.project.as_deref(), channel.project.as_deref()) {
+        return Err(format!("{names}, which {why} (project); not deploying it"));
+    }
     let offers = channel.systems.get(&from.system).map(|system| &system.offers);
     let Some(offer) = offers.and_then(|offers| offers.get(&from.offer)) else {
         let there: Vec<&str> = offers

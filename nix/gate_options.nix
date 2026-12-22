@@ -22,6 +22,11 @@ lib.mkOption {
                   default = [ ];
                   description = "SSH public keys, one of which must have signed the input's channel commit for it to be taken. `[ ]`: any commit the ref names is. The repository cannot say this of itself: whoever can write to it could then widen whom it trusts.";
                 };
+                project = lib.mkOption {
+                  type = lib.types.nullOr lib.types.str;
+                  default = null;
+                  description = "The input's project, by the name its flake declares (`provable.project`): a channel of another project, or of none, is not taken, though a key of `signedBy` signed it. `null`: any project's is, which is safe only while no key of `signedBy` signs for another project, and is warned of.";
+                };
                 channel = lib.mkOption {
                   type = lib.types.str;
                   default = "main";

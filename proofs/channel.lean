@@ -111,4 +111,33 @@ theorem a_consumer_takes_only_what_was_admitted (ancestry : Ancestry Commit)
     cases ends
     exact signs_only_admitted offer among good
 
+/-- What one machine signs for its projects: whose it is, and the commit. -/
+structure Said (Project Commit : Type) where
+  project : Project
+  commit : Commit
+
+/-- What a consumer that follows `followed` makes of what is signed: an offer that is good
+when the record names that project. The signature is good in every case, since one key signs
+them all. -/
+def Said.offer {Project : Type} [DecidableEq Project] (followed : Project)
+    (said : Said Project Commit) : Offer Commit :=
+  { commit := said.commit, good := decide (said.project = followed) }
+
+/-- One key for every project moves no consumer to another project's commit. A machine signs
+what its gates admitted, each for its own project; whatever of it is offered, in whatever
+order, and to a consumer that has taken nothing yet, what is taken was admitted for the
+project followed. -/
+theorem one_key_leads_no_consumer_to_another_project {Project : Type} [DecidableEq Project]
+    (ancestry : Ancestry Commit) (admitted : Project → Commit → Prop) (followed : Project)
+    (signed : List (Said Project Commit))
+    (signs_what_was_admitted : ∀ said, said ∈ signed → admitted said.project said.commit)
+    (taken : Commit)
+    (ends : ancestry.after none (signed.map (Said.offer followed)) = some taken) :
+    admitted followed taken := by
+  refine a_consumer_takes_only_what_was_admitted ancestry (admitted followed) _ ?_ taken ends
+  intro offer among good
+  obtain ⟨said, was_signed, rfl⟩ := List.mem_map.mp among
+  have same : said.project = followed := of_decide_eq_true good
+  exact same ▸ signs_what_was_admitted said was_signed
+
 end Provable

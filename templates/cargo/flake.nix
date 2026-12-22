@@ -64,6 +64,10 @@
       # own, so nothing in ~/.cargo reaches it.
       provable.homes = [ "CARGO_HOME" ];
 
+      # This project's name: what is signed of its targets says it, and what follows the
+      # project names it. Change it before anything does.
+      provable.project = "example";
+
       provable.targets.main.checks = nixpkgs.lib.genAttrs mainSystems (_: [
         "fmt"
         "clippy"
