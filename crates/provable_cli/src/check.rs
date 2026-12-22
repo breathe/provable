@@ -193,9 +193,76 @@ pub struct Report {
     /// What the run was of (docs/design.md, A run's subject); none for a folder in no Git
     /// repository.
     pub subject: Option<crate::subject::Subject>,
+    /// The files that were in the working tree when the run began and are no part of it
+    /// (`crate::subject::left_out`).
+    pub left_out: Vec<String>,
+}
+
+/// Why a step ran, each part by itself, from the `reuse` of its record: a file that changed
+/// wherever its key holds it, and otherwise the part of the key.
+fn reasons(reuse: &serde_json::Value) -> BTreeSet<String> {
+    let words = |value: &serde_json::Value| -> Vec<String> {
+        value
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|word| word.as_str().map(str::to_owned))
+            .collect()
+    };
+    match reuse["outcome"].as_str() {
+        Some("miss") => {}
+        Some("first_run") => return BTreeSet::from(["no earlier pass".to_owned()]),
+        Some(other) => return BTreeSet::from([other.replace('_', " ")]),
+        None => return BTreeSet::new(),
+    }
+    let mut found = BTreeSet::new();
+    let consumed = reuse["consumed"].as_array().map(Vec::as_slice).unwrap_or_default();
+    // The parts of a key that hold files, each with the lists of those that changed.
+    let held: [(&str, Vec<&serde_json::Value>); 3] = [
+        ("inputs", vec![&reuse["files"]]),
+        ("item", vec![&reuse["item"]["files"]]),
+        ("consumes", consumed.iter().map(|one| &one["files"]).collect()),
+    ];
+    for part in words(&reuse["changed"]) {
+        let lists = held.iter().find(|(name, _)| *name == part).map(|(_, lists)| lists);
+        let files: Vec<String> = lists
+            .into_iter()
+            .flatten()
+            .flat_map(|files| ["added", "removed", "changed"].map(|how| words(&files[how])))
+            .flatten()
+            // An input that is one file has no name of its own.
+            .filter(|file| file != ".")
+            .collect();
+        let moved = if files.is_empty() { vec![part] } else { files };
+        found.extend(moved.into_iter().map(|what| format!("{what} changed")));
+    }
+    found
 }
 
 impl Report {
+    /// What most of the checks that ran have in common as the reason, in one line, when at
+    /// least half of them share one: one changed file in every key is a different thing to
+    /// look at from many changes. None when nothing ran.
+    pub fn ran_for(&self) -> Option<String> {
+        let ran: Vec<&serde_json::Value> = self
+            .outcomes
+            .iter()
+            .filter(|o| o.record.state != State::Reused)
+            .filter_map(|o| o.record.output.get("reuse"))
+            .collect();
+        let mut shared: BTreeMap<String, usize> = BTreeMap::new();
+        for reuse in &ran {
+            for reason in reasons(reuse) {
+                *shared.entry(reason).or_default() += 1;
+            }
+        }
+        // Of two as common, the first by name, so that the same run says the same.
+        let (reason, count) = shared
+            .into_iter()
+            .max_by(|(a, m), (b, n)| m.cmp(n).then_with(|| b.cmp(a)))?;
+        (count * 2 >= ran.len()).then(|| format!("{count} of the {} that ran: {reason}", ran.len()))
+    }
+
     pub fn all_passed(&self) -> bool {
         self.outcomes.iter().all(|o| o.record.state.is_success())
     }
@@ -776,6 +843,10 @@ fn check_begun(
     // nothing the checkout does from here reaches it (docs/design.md, A run's subject). A
     // folder in no Git repository is evaluated as it is.
     let subject = nix.subject(&options.flake, &options.of)?;
+    let left_out = subject
+        .as_ref()
+        .map(|subject| crate::subject::left_out(&options.flake, subject))
+        .unwrap_or_default();
     let mut specs = match &subject {
         Some(subject) => nix.checks_of(subject, &system)?,
         None => nix.checks(&options.flake, &system)?,
@@ -1368,6 +1439,7 @@ fn check_begun(
         run_dir,
         system,
         outcomes,
+        left_out,
         interrupted: options.interrupted.load(Ordering::SeqCst),
         evaluated: Some(evaluated),
         rechecked: options.recheck.then(|| (now, tally(&state))),

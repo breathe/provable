@@ -11005,6 +11005,92 @@ fn what_fell_short_is_named_in_one_line() {
     assert_eq!(check(&nix, &options).unwrap().short_of(), None);
 }
 
+/// Why much of a run ran is said in its one line, when most of it ran for the same thing:
+/// one generated file in every key made a whole run of a repository, and what was said of it
+/// was only that nothing was reused.
+#[test]
+fn a_run_says_what_most_of_what_ran_ran_for() {
+    let store = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let source = |name: &str, files: &[(&str, &str)]| {
+        let folder = store.path().join(name);
+        fs::create_dir(&folder).unwrap();
+        for (file, text) in files {
+            fs::write(folder.join(file), text).unwrap();
+        }
+        folder
+    };
+    let pass = acts(store.path(), "pass", &[]);
+    let nix = FakeNix::new(store.path(), vec![]);
+    let options = Options {
+        flake: PathBuf::from("."),
+        state: state.path().into(),
+        only: vec![],
+        cache: no_cache(),
+        interrupted: Default::default(),
+        recheck: false,
+        jobs: 1,
+        select: Default::default(),
+        of: Default::default(),
+    };
+    let run = |sources: [&PathBuf; 3]| {
+        *nix.specs.borrow_mut() = ["one", "three", "two"]
+            .iter()
+            .zip(sources)
+            .map(|(name, src)| spec(name, &pass, src))
+            .collect();
+        check(&nix, &options).unwrap().ran_for()
+    };
+    let one = source("one", &[("a.rs", "1"), ("all.json", "1")]);
+    let two = source("two", &[("b.rs", "1"), ("all.json", "1")]);
+    let three = source("three", &[("c.rs", "1"), ("all.json", "1")]);
+    assert_eq!(
+        run([&one, &three, &two]).as_deref(),
+        Some("3 of the 3 that ran: no earlier pass")
+    );
+    assert_eq!(run([&one, &three, &two]), None, "nothing ran");
+    // The generated file moves for each of them, and one's own source moves too.
+    let one = source("one-2", &[("a.rs", "2"), ("all.json", "2")]);
+    let two = source("two-2", &[("b.rs", "1"), ("all.json", "2")]);
+    assert_eq!(
+        run([&one, &three, &two]).as_deref(),
+        Some("2 of the 2 that ran: all.json changed")
+    );
+    // Each for a file of its own: no one reason is most of it, and none is said.
+    let one = source("one-3", &[("a.rs", "3"), ("all.json", "2")]);
+    let two = source("two-3", &[("b.rs", "3"), ("all.json", "2")]);
+    let three = source("three-3", &[("c.rs", "3"), ("all.json", "1")]);
+    assert_eq!(run([&one, &three, &two]), None);
+}
+
+/// A run of the working tree is of its tracked files, and says which files it leaves out
+/// for not being tracked (docs/design.md, A run's subject): a new file not yet added made a
+/// run that was not of what its author saw, and nothing said so.
+#[test]
+fn a_run_of_the_working_tree_says_what_it_leaves_out() {
+    use crate::subject::{Of, left_out, take};
+    let folder = tempfile::tempdir().unwrap();
+    let repo = folder.path();
+    commits(repo, &["one"]);
+    let out = |flake: &Path, of: Of| left_out(flake, &take(flake, &of).unwrap().unwrap());
+    fs::write(repo.join(".gitignore"), "made\n").unwrap();
+    run_in(repo, "git", &["add", ".gitignore"]);
+    assert!(out(repo, Of::WorkingTree).is_empty());
+    fs::write(repo.join("made"), "").unwrap();
+    fs::create_dir(repo.join("a folder")).unwrap();
+    fs::write(repo.join("a folder/new.rs"), "").unwrap();
+    // Asked from a folder inside, it is the whole tree's: the run evaluates all of it.
+    fs::create_dir(repo.join("inside")).unwrap();
+    for flake in [repo.to_path_buf(), repo.join("inside")] {
+        assert_eq!(out(&flake, Of::WorkingTree), ["a folder/new.rs"]);
+    }
+    // The index and a commit are what they are, whatever lies beside them.
+    assert!(out(repo, Of::Staged).is_empty());
+    assert!(out(repo, Of::Rev("HEAD".into())).is_empty());
+    run_in(repo, "git", &["add", "a folder/new.rs"]);
+    assert!(out(repo, Of::WorkingTree).is_empty());
+}
+
 /// A fresh SSH key pair without a passphrase in `dir`, named `name`: the secret key's path
 /// and the public key as `<type> <base64>`.
 fn ssh_key(dir: &Path, name: &str) -> (PathBuf, String) {

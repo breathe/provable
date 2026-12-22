@@ -146,6 +146,26 @@ fn git(dir: &Path, index: Option<&Path>, arguments: &[&str]) -> Result<String, S
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
 }
 
+/// The files of the working tree that `subject` leaves out, since Git neither tracks nor
+/// ignores them: a new file not yet added is the usual one, and a run without it is not of
+/// what its author sees. None for a run that was not asked of the working tree, and none
+/// when Git cannot say.
+pub fn left_out(flake: &Path, subject: &Subject) -> Vec<String> {
+    if subject.asked != Asked::WorkingTree {
+        return vec![];
+    }
+    let listed = git(flake, None, &["rev-parse", "--show-toplevel"]).and_then(|top| {
+        let others = ["ls-files", "--others", "--exclude-standard", "-z"];
+        git(Path::new(&top), None, &others)
+    });
+    listed
+        .unwrap_or_default()
+        .split('\0')
+        .filter(|path| !path.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
 /// The subject `of` names for the flake in the folder `flake`, taken now; none when the
 /// folder is in no Git repository, which is then evaluated as a path.
 pub fn take(flake: &Path, of: &Of) -> Result<Option<Subject>, String> {

@@ -2,8 +2,9 @@ Runs the flake's checks for this machine's system, each as one recorded step, an
 stored pass when nothing the check's key holds has changed.
 
 A run takes its source once, at its start: the tracked files of the working tree, or what
---staged or --rev names. Editing, staging or committing while it runs does not reach it,
-and an untracked file is no part of it. A commit of what was proven reuses its passes.
+--staged or --rev names. Editing, staging or committing while it runs does not reach it. An
+untracked file is no part of it, and is named. A commit of what was proven reuses its
+passes.
 
   CHECK ...               Only these checks, and those whose outputs they need. A family's
                           name is all its members, and CHECK.ITEM is one. A check named
@@ -23,8 +24,8 @@ and an untracked file is no part of it. A commit of what was proven reuses its p
   --jobs N                How many steps may run at once. Default: the machine's
                           processors, at most 4. One at a time when the run is observed
   --brief                 Say only what did not pass, with the end of its log, and how many
-                          did
-  --recheck               Run a check though a pass is stored, and record whether it ends
+                          did, with the reason most of those that ran have in common
+  --recheck              Run a check though a pass is stored, and record whether it ends
                           as the pass did. One that fails contradicts its pass, which
                           `prove` and `admit` then refuse until the check passes again
   --then-recheck          When the run is over, start rechecking passes behind it, for a

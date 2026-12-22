@@ -2038,7 +2038,16 @@ fn print(report: &Report, command: &str, what: &str) {
             for line in lines.iter().rev().take(5).rev().filter_map(|l| l.as_str()) {
                 println!("    | {line}");
             }
+            let log = report.run_dir.join(format!("logs/{}.log", outcome.name));
+            println!("    all of it: {}", log.display());
         }
+    }
+    if let [first, rest @ ..] = report.left_out.as_slice() {
+        let more = match rest.len() {
+            0 => String::new(),
+            more => format!(" and {more} more"),
+        };
+        println!("left out, since Git does not track it: {first}{more}");
     }
     if brief() {
         let reused = report
@@ -2048,8 +2057,9 @@ fn print(report: &Report, command: &str, what: &str) {
             .count();
         let passed = report.outcomes.iter().filter(|o| o.record.state.is_success()).count();
         println!(
-            "  {passed} passed ({reused} reused), {} did not",
-            report.outcomes.len() - passed
+            "  {passed} passed ({reused} reused), {} did not{}",
+            report.outcomes.len() - passed,
+            report.ran_for().map(|why| format!("; {why}")).unwrap_or_default()
         );
     }
     // Reuse claims a check with a pass would pass again: how often that was tried, and held.
