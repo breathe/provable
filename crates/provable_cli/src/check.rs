@@ -105,7 +105,7 @@ pub struct Phase {
     pub seconds: f64,
 }
 
-/// What the Nix store gained while a step ran, phase by phase: an observation, read from
+/// What the Nix store gained while a step ran, phase by phase: a measurement, read from
 /// the store's own numbering of what it registered, and no part of the step's key or its
 /// pass. Nix fetched or built those paths for whoever asked while the phase ran: the
 /// step, or anything else on the machine then, which this cannot tell apart. A path the
@@ -297,7 +297,7 @@ pub struct Tally {
 }
 
 /// A pass run again: `rechecks/<key>/<run>.json`. Reuse claims that a check with a pass
-/// under its key would pass if it ran; this is one observation of that claim.
+/// under its key would pass if it ran; this is one test of that.
 #[derive(Debug, Clone, PartialEq, Serialize, serde::Deserialize)]
 pub struct Recheck {
     pub key: String,
@@ -343,12 +343,12 @@ pub struct Observed {
 /// What `rechecks/<key>/` holds, read in the order the runs began. A record that cannot be
 /// read is not counted.
 pub fn observed(store: &dyn Store, key: &str) -> Observed {
-    summed(observations(store, key).into_iter().map(|(_, recheck)| recheck))
+    summed(rechecks(store, key).into_iter().map(|(_, recheck)| recheck))
 }
 
 /// Each run of a pass again that `rechecks/<key>/` holds, with its record's name, in the
 /// order the runs began.
-pub fn observations(store: &dyn Store, key: &str) -> Vec<(Name, Recheck)> {
+pub fn rechecks(store: &dyn Store, key: &str) -> Vec<(Name, Recheck)> {
     let Ok(prefix) = Name::new(format!("rechecks/{key}")) else {
         return vec![];
     };
@@ -967,7 +967,7 @@ fn check_begun(
     // failed last, then the quickest, by what earlier runs here recorded.
     let names: Vec<String> = specs.iter().map(|spec| spec.name.clone()).collect();
     let mut ranked = ranks(&state, &names);
-    let observations: Vec<String> = match &source {
+    let claimed: Vec<String> = match &source {
         Some(source) if !source.dirty => {
             let message =
                 crate::red::git(&flake_dir, &[], &["log", "-1", "--format=%B", &source.revision]).unwrap_or_default();
@@ -983,7 +983,7 @@ fn check_begun(
         }
         _ => vec![],
     };
-    let mut predicted = predicting(&state, &names, &observations);
+    let mut predicted = predicting(&state, &names, &claimed);
     // And what those follow, so nothing holds them back.
     let mut next: Vec<String> = predicted.iter().cloned().collect();
     while let Some(name) = next.pop() {
@@ -1668,7 +1668,7 @@ fn one(
         let earlier_run = found.as_ref().map(|found| found.run.clone());
         let earlier_step = found.as_ref().map(|found| found.step_record.clone());
         let earlier_outputs = found.as_ref().and_then(|found| found.outputs.clone());
-        // The newest observation of the key decides: a pass whose latest run failed is not
+        // The newest run under the key decides: a pass whose latest run failed is not
         // taken, and one that has passed since is.
         let contradicted = earlier_run
             .as_ref()
@@ -4053,20 +4053,16 @@ pub struct Rank {
 }
 
 /// Of the checks named in `names` (a family by its own name), those whose newest
-/// [`RANK_RUNS`] runs in `state` observed one of `observations`: a test of that name (its
+/// [`RANK_RUNS`] runs in `state` observed one of what is `claimed`: a test of that name (its
 /// full name, or one that ends `::name` or `$name`), or a metric of that name; and a check
 /// named itself, as a metric's claim may name the check that sends it.
-pub fn predicting(state: &Path, names: &[String], observations: &[String]) -> BTreeSet<String> {
+pub fn predicting(state: &Path, names: &[String], claimed: &[String]) -> BTreeSet<String> {
     let mut found: BTreeSet<String> = names
         .iter()
-        .filter(|name| {
-            observations
-                .iter()
-                .any(|o| o == *name || o.starts_with(&format!("{name}.")))
-        })
+        .filter(|name| claimed.iter().any(|o| o == *name || o.starts_with(&format!("{name}."))))
         .cloned()
         .collect();
-    if observations.is_empty() {
+    if claimed.is_empty() {
         return found;
     }
     let runs = state.join("runs");
@@ -4078,7 +4074,7 @@ pub fn predicting(state: &Path, names: &[String], observations: &[String]) -> BT
         .collect();
     folders.sort();
     let matches = |seen: &str| {
-        observations.iter().any(|o| {
+        claimed.iter().any(|o| {
             // A metric's claim may be `<check>.<metric>`: its metric's part is the name.
             let o = o.rsplit('.').next().unwrap_or(o);
             seen == o || seen.ends_with(&format!("::{o}")) || seen.ends_with(&format!("${o}"))

@@ -455,7 +455,7 @@ pub fn share_rechecks(
     let mut written = 0;
     for pass in passes {
         let Some((_, true, key)) = object(pass) else { continue };
-        for (name, recheck) in crate::check::observations(local, &key) {
+        for (name, recheck) in crate::check::rechecks(local, &key) {
             let mark = Name::new(format!("shared/{name}")).map_err(|e| e.to_string())?;
             if local.read(&mark).map_err(|e| format!("{mark}: {e}"))?.is_some() {
                 continue;

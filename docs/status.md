@@ -7,11 +7,9 @@ as the design says.
 
 ## Names
 
-- The model's words are not yet the words everywhere. The text and the
-  code still say *observation* for a measurement in places. Two old names are still read: a
-  `measure` event and a commit's `Measure:` line, as `metric` and `Metric:`, until no project
-  sends the event; and a state folder's `verdicts`, a link to its `passes`, until no
-  provable in use stores a pass there.
+- Two old names are still read: a `measure` event and a commit's `Measure:` line, as `metric`
+  and `Metric:`, until no project sends the event; and a state folder's `verdicts`, a link to
+  its `passes`, until no provable in use stores a pass there.
 - The commands do not yet follow the stages as how_it_works.md says. Nothing shows what
   is due (`show due`). `provable deploy NAME` is `deploy want` then `deploy run`.
 - What a deployment's verify proved is recorded and waited for as *qualified*

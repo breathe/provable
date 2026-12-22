@@ -480,7 +480,7 @@ pub fn gate_onto(nix: &dyn Nix, options: &GateOptions, onto: Option<&crate::nix:
                     // again elsewhere, so this machine's own state says nothing of it. Each
                     // run once, in the order they began (a run's id begins with its time).
                     let mut runs: BTreeMap<String, crate::check::Recheck> =
-                        crate::check::observations(&store, &key.to_string())
+                        crate::check::rechecks(&store, &key.to_string())
                             .into_iter()
                             .map(|(_, recheck)| (recheck.run.clone(), recheck))
                             .collect();

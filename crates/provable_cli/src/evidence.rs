@@ -18,7 +18,7 @@
 //! ([`lean`]).
 
 use crate::channel;
-use crate::check::{observations, summed};
+use crate::check::{rechecks, summed};
 use provable_judgement::{Admission, Pass};
 use provable_records::{DirectoryStore, Name, Schema, Store};
 use serde::{Deserialize, Serialize};
@@ -396,7 +396,7 @@ pub fn gather_at(options: &Options, commit: String) -> Result<Chain, String> {
                 // What was seen of it since: this machine's runs of it again, and, asked to,
                 // those other machines shared signed; each run once, in the order they
                 // began (a run's id begins with its time).
-                let mut runs: std::collections::BTreeMap<String, crate::check::Recheck> = observations(&store, key)
+                let mut runs: std::collections::BTreeMap<String, crate::check::Recheck> = rechecks(&store, key)
                     .into_iter()
                     .map(|(_, recheck)| (recheck.run.clone(), recheck))
                     .collect();
