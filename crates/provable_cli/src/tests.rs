@@ -14705,6 +14705,7 @@ fn real_nix_the_nixos_module_runs_as_one_user_with_one_root_command() {
           inputs.other = {{ channel = "release"; }};
           wait = 120;
         }};
+        provable.prove.far = {{ url = "/srv/git/far"; signedBy = [ "ssh-ed25519 AAAA" ]; }};
         provable.hint.listen = "100.64.0.7:7411";
       }})
     ];
@@ -14795,6 +14796,7 @@ in {{
             "provable-switch",
             "provable-deploy-want",
             "provable-look",
+            "provable-prove-far",
             "provable-gate-tool",
             "provable-deploy-stack",
             "provable-deploy-app"
@@ -14807,6 +14809,18 @@ in {{
     assert!(
         !all.contains("provable-gate-") && !all.contains("provable-deploy-stack"),
         "{all}"
+    );
+    // Nor does it prove what another machine asked for, which can take an hour: it starts
+    // the unit that does and goes on. Nothing else starts that unit.
+    assert!(
+        all.contains("/bin/systemctl --user start --no-block provable-prove-far.service || true")
+            && !all.contains("/bin/provable-prove-far"),
+        "{all}"
+    );
+    assert!(
+        declared["timers"].get("provable-prove-far").is_none(),
+        "{:#}",
+        declared["timers"]
     );
     // A repository gated here is one job, which asks for its turn among the machine's jobs
     // before its work and holds the repository's checkout: at most the machine's capacity
@@ -14841,6 +14855,7 @@ in {{
     for (name, start) in [
         ("provable-look", format!("{bin}/provable-look")),
         ("provable-gate-tool", format!("{bin}/provable-gate-tool")),
+        ("provable-prove-far", format!("{bin}/provable-prove-far")),
         ("provable-deploy-app", format!("{bin}/provable-deploy-app run --agent")),
         (
             "provable-deploy-stack",
@@ -14851,7 +14866,7 @@ in {{
         assert_eq!(services[name]["start"], start, "{name}");
         assert_eq!(services[name]["condition"], "me", "{name}");
     }
-    assert_eq!(services.as_object().unwrap().len(), 5, "{services:#}");
+    assert_eq!(services.as_object().unwrap().len(), 6, "{services:#}");
     // Each job runs once the user's manager has started and on its own interval, by a
     // timer, and watches no folder: none of them, and no deployment, is part of the user's
     // default target, which a switch waits for.
@@ -15524,6 +15539,7 @@ in {{
   prove = builtins.readFile "${{pkgs.lib.findFirst (package: package.name == "provable-prove-tool") null
     home.config.home.packages}}/bin/provable-prove-tool";
   gateAgent = home.config.launchd.agents.provable-gate-one.config;
+  proveAgent = home.config.launchd.agents.provable-prove-tool.config;
   gc = builtins.readFile "${{pkgs.lib.findFirst (package: package.name == "provable-gc") null
     home.config.home.packages}}/bin/provable-gc";
   taken = builtins.readFile "${{pkgs.lib.findFirst (package: package.name == "provable-taken") null
@@ -15639,13 +15655,24 @@ in {{
         !prove.contains("prove --due") && !prove.contains("admit --due"),
         "{prove}"
     );
-    // The look proves what is asked and asks the channels, at their interval, and runs no
-    // turn of a gate: what a gate elsewhere waits for does not wait behind a repository's
-    // checks.
+    // The look asks the channels, at their interval, and runs no turn of a gate and proves
+    // nothing itself: it has launchd start the agent that proves, by the name launchd has
+    // it by, and goes on. Nothing else starts that agent.
     let look = home["look"].as_str().unwrap();
+    let label = home["proveAgent"]["Label"].as_str().unwrap();
     assert!(
-        look.contains("provable-prove-tool || true") && !look.contains("provable-gate-"),
+        look.contains(&format!("-provable-start {label} || true"))
+            && !look.contains("bin/provable-prove-")
+            && !look.contains("provable-gate-"),
         "{look}"
+    );
+    assert_eq!(
+        home["proveAgent"]["ProgramArguments"],
+        serde_json::json!(["/Users/me/.nix-profile/bin/provable-prove-tool"])
+    );
+    assert!(
+        home["proveAgent"]["RunAtLoad"] == false && home["proveAgent"]["StartInterval"].is_null(),
+        "{home}"
     );
     assert_eq!(home["interval"], 30);
     assert!(home["gateAgent"]["Sockets"].is_null(), "{home}");
@@ -15675,7 +15702,8 @@ in {{
             "provable-gate-three",
             "provable-gate-two",
             "provable-gc",
-            "provable-look"
+            "provable-look",
+            "provable-prove-tool"
         ])
     );
     // The collection asks for its turn, then collects the store and the cache as that authority.

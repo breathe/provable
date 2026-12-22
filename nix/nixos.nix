@@ -12,15 +12,16 @@
 #   };
 #
 # Everything runs as `provable.user`, in that user's systemd units: the look asks the
-# channels and proves what is asked of the machine (`look.nix`), and each repository the
-# machine gates is a job of its own (`gate.nix`), none
+# channels (`look.nix`), and each repository the machine proves for (`prove.nix`) or gates
+# (`gate.nix`) is a job of its own, none
 # of which needs root. Switching does. The user is allowed, without a password, exactly one
 # command as root: `provable-switch <built system>` (`switch.nix`), which is given a store
 # path and switches to it. That user can therefore make the machine any system they can
 # build; nothing narrower deploys a system unattended, and the rule names no other command.
 #
-# Each job runs every `interval` seconds of its own (a timer), and the look at once when the
-# machine is told to (`provable.hint.listen`, a socket). Proving for a gate
+# The look and each gate run every `interval` seconds of their own (a timer), and the look
+# at once when the machine is told to (`provable.hint.listen`, a socket). Each look starts
+# what proves for a gate elsewhere, and does not wait for it. Proving for a gate
 # elsewhere and a turn of a gate here each ask for a turn before their work (`turn.nix`):
 # at most `provable.capacity` run at a time, and what a gate elsewhere waits for goes first.
 # Deployments are as in `home_manager.nix`: `provable deploy
@@ -96,9 +97,22 @@ let
   look = import ./look.nix { inherit pkgs lib; } {
     hinted = if cfg.hint.listen != null then cfg.package else null;
     deploys = lib.mapAttrsToList (name: _: "${current}/provable-deploy-${name}") cfg.deploy;
-    provers = lib.mapAttrsToList (name: _: "${current}/provable-prove-${name}") cfg.prove;
+    provers = lib.mapAttrsToList (name: _: [
+      "${pkgs.systemd}/bin/systemctl"
+      "--user"
+      "start"
+      "--no-block"
+      "provable-prove-${name}.service"
+    ]) cfg.prove;
   };
   smallest = lib.foldl' lib.min 86400;
+  # Each repository proven for, as a job of its own that a look starts.
+  proving = lib.mapAttrs' (
+    name: prove:
+    lib.nameValuePair "provable-prove-${name}" {
+      description = "Prove what the gate of ${prove.url} asks for";
+    }
+  ) cfg.prove;
   # Each repository gated, as a job of its own: its program's name, what it is, and its
   # interval.
   jobs =
@@ -266,7 +280,7 @@ in
         systemd.user.services =
           lib.optionalAttrs looks {
             provable-look = unit // {
-              description = "Ask each channel this machine deploys from, and build what is asked of it";
+              description = "Ask each channel this machine deploys from, and start what proves for a gate elsewhere";
               # The socket that starts this unit cannot itself be started while the unit runs
               # (systemd refuses it: "already active"). So each run ends by starting it, when
               # the unit is no longer active: a socket that is listening is left as it is.
@@ -299,7 +313,7 @@ in
                 IOSchedulingClass = "idle";
               };
             }
-          ) jobs
+          ) (jobs // proving)
           // lib.mapAttrs' (
             name: _:
             lib.nameValuePair "provable-deploy-${name}" (

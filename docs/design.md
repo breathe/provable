@@ -751,7 +751,9 @@ does not repeat that. It says which of three things the machine is for:
 repository with work that starts of itself and no machine to gate it, or a gate whose job has
 stopped, is said by `status` and is not left to look like a quiet branch.
 
-A machine notices by looking on an interval. A gate elsewhere may hint that it should look
+A machine notices by looking on an interval. Looking only asks: what it finds to do is a job
+of its own, so one repository's long proving holds back neither another's request nor a
+deployment. A gate elsewhere may hint that it should look
 now. A hint carries nothing and decides nothing, so it needs no credential, and a lost one
 costs an interval. These jobs yield to whoever is using the machine.
 

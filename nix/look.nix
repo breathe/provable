@@ -1,17 +1,18 @@
 # The program a machine looks with, `provable-look`: it asks the channel of each deployment,
-# and proves what a gate elsewhere asked this machine for.
+# and starts what proves for each gate elsewhere (`prove.nix`).
 #
 # The machine's service manager runs it on an interval, and at once when the machine is
-# told to look (`provable.hint.listen`), one run at a time. Its parts are what someone waits
-# for. A turn of each gate the machine has is started apart, on its own interval, so this
-# never waits for one; proving for a gate elsewhere asks for its turn among them and goes
-# first (`turn.nix`). A part that fails says so in its own records and does
-# not hold the others back.
+# told to look (`provable.hint.listen`), one run at a time. So it does no long work itself:
+# what it finds to do is a job of its own, and a repository that takes an hour to prove
+# holds back neither another's request nor a deployment. The jobs share the machine by
+# asking for their turns (`turn.nix`), where proving for a gate elsewhere goes first. A
+# part that fails says so in its own records and does not hold the others back.
 { pkgs, lib }:
 {
   # Each program of a deployment that asks a channel what it wants (`deploy_channel.nix`).
   deploys ? [ ],
-  # Each program that proves what a gate elsewhere asked for (`prove.nix`).
+  # The command, as a list, that starts each job that proves for a gate elsewhere and
+  # returns at once. One that is already running is left to run.
   provers ? [ ],
   # The provable command, when this program may be started by a hint: by a connection to
   # a socket the service manager owns and hands it (`provable.hint.listen`).
@@ -47,9 +48,9 @@ pkgs.writeShellScriptBin "provable-look" ''
     '') deploys}
   ''}
   ${lib.optionalString (provers != [ ]) ''
-    # What a gate elsewhere asked of this machine is proved.
-    ${lib.concatMapStrings (prover: ''
-      ${lib.escapeShellArg prover} || true
+    # What a gate elsewhere asked of this machine is proved, each repository in its own job.
+    ${lib.concatMapStrings (start: ''
+      ${lib.escapeShellArgs start} || true
     '') provers}
   ''}
 ''

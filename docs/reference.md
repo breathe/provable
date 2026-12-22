@@ -530,7 +530,8 @@ agent or a systemd user unit:
 
 | Program | What it does | Described in |
 |---|---|---|
-| `provable-look` | Asks each deployment's channel, and proves what a gate elsewhere asked for | [nix/look.nix](../nix/look.nix), [nix/prove.nix](../nix/prove.nix) |
+| `provable-look` | Asks each deployment's channel, and starts each `provable-prove-<name>` | [nix/look.nix](../nix/look.nix) |
+| `provable-prove-<name>` | Proves for a repository what its gate elsewhere asked for | [nix/prove.nix](../nix/prove.nix) |
 | `provable-gate-<name>` | One turn of a repository's gate | [nix/gate.nix](../nix/gate.nix) |
 | `provable-deploy-<name>` | `provable deploy` for that deployment | [nix/deploy_program.nix](../nix/deploy_program.nix), [nix/deploy_channel.nix](../nix/deploy_channel.nix) |
 | `provable-gc` | The collection of the store and of a binary cache | [nix/gc.nix](../nix/gc.nix) |

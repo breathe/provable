@@ -9,11 +9,11 @@
 #     command = lib.getExe install;   # `install <path>`: exit 0 deployed, 75 not yet, else failed
 #   };
 #
-# The machine's jobs are launchd agents, each started every `interval` seconds of its own.
-# `provable-look` (`look.nix`) also runs at once when the machine is told to look
-# (`provable.hint.listen`): it asks the channel of each deployment (`provable.deploy`) and
-# proves what a gate elsewhere asked this machine for (`provable.prove`). Each repository
-# the machine gates is a job (`provable.gate`, `provable-gate-<name>`): a turn of its gate
+# The machine's jobs are launchd agents. `provable-look` (`look.nix`) runs every `interval`
+# seconds, and at once when the machine is told to look (`provable.hint.listen`): it asks
+# the channel of each deployment (`provable.deploy`) and starts what proves for a gate
+# elsewhere (`provable.prove`, `provable-prove-<name>`), without waiting for it. Each
+# repository the machine gates is a job (`provable.gate`, `provable-gate-<name>`): a turn of its gate
 # takes its inputs, runs its checks that are due and admits what its branch brings. They
 # are one schedule: proving for a gate elsewhere and a turn of a gate here each ask for a
 # turn before their work (`turn.nix`), at most `provable.capacity` run at a time, what a
@@ -158,8 +158,13 @@ let
     deploys = lib.mapAttrsToList (
       name: _: "${home}/.nix-profile/bin/provable-deploy-${name}"
     ) cfg.deploy;
-    provers = lib.mapAttrsToList (name: _: "${home}/.nix-profile/bin/provable-prove-${name}") cfg.prove;
+    provers = lib.mapAttrsToList (name: _: [
+      "${pkgs.writeShellScript "provable-start" ''exec /bin/launchctl kickstart "gui/$(/usr/bin/id -u)/$1"''}"
+      (label "provable-prove-${name}")
+    ]) cfg.prove;
   };
+  # The name launchd has an agent of this module by.
+  label = name: if ownAgents then "provable.${name}" else config.launchd.agents.${name}.config.Label;
   # One of the machine's jobs as a launchd agent: started at login and every `interval` seconds.
   #
   # It works behind whoever is at the machine: a channel that moves makes every repository
@@ -296,6 +301,22 @@ in
                   };
               };
           }
+          # Each repository proven for is a job of its own, which a look starts and nothing
+          # else does.
+          // lib.mapAttrs' (
+            name: _:
+            let
+              agent = looking "provable-prove-${name}" null;
+            in
+            lib.nameValuePair "provable-prove-${name}" (
+              agent
+              // {
+                config = removeAttrs agent.config [ "StartInterval" ] // {
+                  RunAtLoad = false;
+                };
+              }
+            )
+          ) cfg.prove
           # Each repository gated is a job of its own, at its own interval.
           // lib.mapAttrs' (
             name: gate:
