@@ -5,7 +5,7 @@
 //! nothing, asks no remote and evaluates no flake, so it is cheap to ask often and is the
 //! same whenever it is asked of the same records. It reads each repository's state folder
 //! (`<dir>/.provable`) and the machine's lock notes (`<cache>/machine/`), and says, as a
-//! versioned schema (`provable.status.v3`) a program can rely on:
+//! versioned schema (`provable.status.v4`) a program can rely on:
 //! - each check's newest outcome outside a take's runs, and for a check that runs of itself,
 //!   when it last passed and when it is next due;
 //! - each input's newest take, and what it brought;
@@ -18,7 +18,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-pub const SCHEMA: &str = "provable.status.v3";
+pub const SCHEMA: &str = "provable.status.v4";
 /// The newest runs of a repository that are read for its checks' outcomes. A check that
 /// none of them ran (one since removed, say) is not shown.
 pub const RUNS: usize = 200;
@@ -40,15 +40,65 @@ pub struct Status {
     pub schema: &'static str,
     pub at: String,
     pub level: Level,
-    /// Why the level is what it is: one line for each thing that is not `ok`.
-    pub reasons: Vec<String>,
-    /// What is worth knowing and wants nobody now, one line each: a step that passed and
-    /// wrote to its standard error where it was predicted to write nothing. Never part of
-    /// the level.
+    /// Why the level is what it is: one for each thing that is not `ok`.
+    pub reasons: Vec<Reason>,
+    /// What is worth knowing and wants nobody now: a step that passed and wrote to its
+    /// standard error where it was predicted to write nothing. Never part of the level.
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub notices: Vec<String>,
+    pub notices: Vec<Notice>,
     pub machine: Machine,
     pub repositories: Vec<Repository>,
+}
+
+/// One thing that is not `ok`: a program tells them apart by `kind` and shows `text`, a line.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Reason {
+    pub kind: Kind,
+    pub text: String,
+}
+
+/// What a reason is about, which says where in the status the rest of it is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Kind {
+    /// `machine.root_pending`: a request for root waits for this machine's approval.
+    RootPending,
+    /// `machine.outside_collectors`: something not provable's collects the store.
+    OutsideCollector,
+    /// `machine.authority_drift`: a key held here is not the one a repository's lock has.
+    AuthorityDrift,
+    /// `machine.collection`: provable's newest garbage collection failed.
+    Collection,
+    /// `machine.waiting`: an exclusive check waits, and every step that starts waits behind it.
+    ExclusiveWaiting,
+    /// A repository's `unread`: its folder could not be read.
+    Repository,
+    /// One of a repository's `checks`.
+    Check,
+    /// One of a repository's `takes`.
+    Take,
+    /// One of a repository's `targets`.
+    Target,
+}
+
+impl Kind {
+    fn of_machine(self) -> bool {
+        match self {
+            Kind::RootPending
+            | Kind::OutsideCollector
+            | Kind::AuthorityDrift
+            | Kind::Collection
+            | Kind::ExclusiveWaiting => true,
+            Kind::Repository | Kind::Check | Kind::Take | Kind::Target => false,
+        }
+    }
+}
+
+/// A line worth knowing, and the log that holds all of what it is about.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Notice {
+    pub text: String,
+    pub log: String,
 }
 
 /// What a step that passed wrote to its standard error, where it was predicted to write
@@ -111,10 +161,7 @@ impl Noise {
                 }
             })
             .unwrap_or_default();
-        format!(
-            "passed and wrote {lines} to standard error{runs}{first} (see {})",
-            self.log
-        )
+        format!("passed and wrote {lines} to standard error{runs}{first}")
     }
 }
 
@@ -447,46 +494,54 @@ pub fn status_of(
         machine.deploying = deploying;
     }
     let mut reasons = vec![];
-    for outside in machine.outside_collectors.iter().chain(&machine.authority_drift) {
-        reasons.push(format!("machine: {outside}"));
+    let mut wants = |kind: Kind, text: String| reasons.push(Reason { kind, text });
+    for outside in &machine.outside_collectors {
+        wants(Kind::OutsideCollector, format!("machine: {outside}"));
+    }
+    for drift in &machine.authority_drift {
+        wants(Kind::AuthorityDrift, format!("machine: {drift}"));
     }
     if let Some(error) = machine.collection.as_ref().and_then(|c| c.error.as_ref()) {
-        reasons.push(format!("machine: the newest garbage collection failed: {error}"));
+        wants(
+            Kind::Collection,
+            format!("machine: the newest garbage collection failed: {error}"),
+        );
     }
     // An exclusive check that waits holds every step that starts after it, on the whole machine,
     // for as long as what it waits for runs: the one state in which nothing of provable's
     // starts, and it looks like nothing at all. It wants a look while it lasts.
     for waiting in &machine.waiting {
-        reasons.push(format!(
-            "machine: an exclusive check waits for the machine, and every step that starts now waits behind it: {waiting}; it waits for {}",
-            match machine.held.is_empty() {
-                true => "nothing that says so".to_owned(),
-                false => machine.held.join("; "),
-            }
-        ));
+        wants(
+            Kind::ExclusiveWaiting,
+            format!(
+                "machine: an exclusive check waits for the machine, and every step that starts now waits behind it: {waiting}; it waits for {}",
+                match machine.held.is_empty() {
+                    true => "nothing that says so".to_owned(),
+                    false => machine.held.join("; "),
+                }
+            ),
+        );
     }
     for pending in &machine.root_pending {
-        reasons.push(format!(
-            "machine: root on {}: `{}`, asked by {}, waits for approval until {} ({})",
-            pending.host, pending.command, pending.asked_by, pending.expires, pending.approve
-        ));
+        wants(
+            Kind::RootPending,
+            format!(
+                "machine: root on {}: `{}`, asked by {}, waits for approval until {} ({})",
+                pending.host, pending.command, pending.asked_by, pending.expires, pending.approve
+            ),
+        );
     }
-    // Something else collecting, provable's collection failing, or a request for root that
-    // waits, wants a person; none is a check's failure.
-    let machine_level = match reasons.is_empty() {
-        true => Level::Ok,
-        false => Level::Attention,
-    };
     // What passed and wrote to its standard error: said, and never judged.
-    let mut notices: Vec<String> = machine
+    let mut notices: Vec<Notice> = machine
         .noise
         .iter()
-        .map(|noise| {
-            format!(
+        .map(|noise| Notice {
+            text: format!(
                 "{}: verify {}",
                 noise.deployment.as_deref().unwrap_or_default(),
                 noise.said()
-            )
+            ),
+            log: noise.log.clone(),
         })
         .collect();
     for repository in &repositories {
@@ -496,30 +551,32 @@ pub fn status_of(
             .unwrap_or_else(|| repository.folder.clone());
         for check in &repository.checks {
             if let Some(noise) = &check.noise {
-                notices.push(format!("{name}: {} {}", check.check, noise.said()));
+                notices.push(Notice {
+                    text: format!("{name}: {} {}", check.check, noise.said()),
+                    log: noise.log.clone(),
+                });
             }
         }
         if let Some(why) = &repository.unread {
-            reasons.push(format!("{name}: {why}"));
+            wants(Kind::Repository, format!("{name}: {why}"));
         }
         for check in repository.checks.iter().filter(|c| c.level != Level::Ok) {
-            reasons.push(format!(
-                "{name}: {} {}",
-                check.check,
-                check.why.as_deref().unwrap_or_default()
-            ));
+            let why = check.why.as_deref().unwrap_or_default();
+            wants(Kind::Check, format!("{name}: {} {why}", check.check));
         }
         for take in repository.takes.iter().filter(|t| t.level != Level::Ok) {
-            reasons.push(format!("{name}: take of {} {}", take.input, take.ended));
+            wants(Kind::Take, format!("{name}: take of {} {}", take.input, take.ended));
         }
         for target in repository.targets.iter().filter(|t| t.level != Level::Ok) {
-            reasons.push(format!(
-                "{name}: {} {}",
-                target.target,
-                target.why.as_deref().unwrap_or_default()
-            ));
+            let why = target.why.as_deref().unwrap_or_default();
+            wants(Kind::Target, format!("{name}: {} {why}", target.target));
         }
     }
+    // What the machine itself wants of a person is attention, and never a check's failure.
+    let machine_level = match reasons.iter().any(|reason| reason.kind.of_machine()) {
+        true => Level::Attention,
+        false => Level::Ok,
+    };
     Status {
         schema: SCHEMA,
         at: provable_steps::timestamp(std::time::UNIX_EPOCH + std::time::Duration::from_millis(now.max(0) as u64)),
@@ -1227,7 +1284,7 @@ pub fn said(status: &Status) -> Vec<String> {
         lines.push(format!("attention: {outside}"));
     }
     for notice in &status.notices {
-        lines.push(format!("notice: {notice}"));
+        lines.push(format!("notice: {} (see {})", notice.text, notice.log));
     }
     lines
 }

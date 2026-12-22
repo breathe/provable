@@ -17397,7 +17397,12 @@ fn status_says_the_requests_for_root_that_wait_for_this_machines_approval() {
         ("box", "systemctl restart web", "agent-1")
     );
     assert_eq!(pending.approve, format!("provable root approve box {}", waits.id));
-    assert!(seen.reasons[0].starts_with("machine: root on box: `systemctl restart web`, asked by agent-1"));
+    assert_eq!(seen.reasons[0].kind, crate::status::Kind::RootPending);
+    assert!(
+        seen.reasons[0]
+            .text
+            .starts_with("machine: root on box: `systemctl restart web`, asked by agent-1")
+    );
     assert!(
         crate::status::said(&seen)
             .iter()
@@ -24630,11 +24635,13 @@ fn a_pass_that_wrote_to_standard_error_is_a_notice_until_a_run_writes_none() {
         "{log}"
     );
     assert!(noise(&stood, "plain").is_none());
-    let notice = stood.notices.iter().find(|n| n.starts_with("app: loud ")).unwrap();
+    let notice = stood.notices.iter().find(|n| n.text.starts_with("app: loud ")).unwrap();
     assert!(
-        notice.contains("passed and wrote 2 lines to standard error") && notice.contains("Directory loop detected: a"),
-        "{notice}"
+        notice.text.contains("passed and wrote 2 lines to standard error")
+            && notice.text.contains("Directory loop detected: a"),
+        "{notice:?}"
     );
+    assert_eq!(notice.log, heard.log);
     assert!(
         crate::status::said(&stood)
             .iter()
@@ -24660,7 +24667,12 @@ fn a_pass_that_wrote_to_standard_error_is_a_notice_until_a_run_writes_none() {
     assert_eq!(stood.notices.len(), 2, "{:?}", stood.notices);
     let heard = noise(&stood, "loud").unwrap();
     assert_eq!(heard.runs, 2);
-    assert!(stood.notices.iter().any(|n| n.contains("the same in its last 2 runs")));
+    assert!(
+        stood
+            .notices
+            .iter()
+            .any(|n| n.text.contains("the same in its last 2 runs"))
+    );
     let reused = noise(&stood, "kept").expect("the pass reused wrote to its standard error");
     assert_eq!((reused.lines, reused.runs), (1, 1));
 
@@ -24673,10 +24685,10 @@ fn a_pass_that_wrote_to_standard_error_is_a_notice_until_a_run_writes_none() {
     let heard = noise(&stood, "loud").unwrap();
     assert_eq!((heard.lines, heard.runs), (1, 1));
     assert_eq!(heard.first, std::slice::from_ref(&long));
-    let notice = stood.notices.iter().find(|n| n.starts_with("app: loud ")).unwrap();
+    let notice = stood.notices.iter().find(|n| n.text.starts_with("app: loud ")).unwrap();
     assert!(
-        notice.contains(&format!("{}…", &long[..100])) && !notice.contains(&long),
-        "{notice}"
+        notice.text.contains(&format!("{}…", &long[..100])) && !notice.text.contains(&long),
+        "{notice:?}"
     );
 
     // It fails: what it wrote there is why, and no notice.
@@ -24693,7 +24705,7 @@ fn a_pass_that_wrote_to_standard_error_is_a_notice_until_a_run_writes_none() {
     assert_eq!(stood.level, Level::Ok);
     assert!(noise(&stood, "loud").is_none());
     assert_eq!(stood.notices.len(), 1, "{:?}", stood.notices);
-    assert!(stood.notices[0].starts_with("app: kept "), "{:?}", stood.notices);
+    assert!(stood.notices[0].text.starts_with("app: kept "), "{:?}", stood.notices);
 
     // A deployment's verify command is watched without declaring anything.
     let root = all.path().join("state/provable-deploy");
@@ -24754,7 +24766,9 @@ fn a_pass_that_wrote_to_standard_error_is_a_notice_until_a_run_writes_none() {
         (Some("phone"), 1, 2)
     );
     assert!(
-        stood.notices[0].starts_with("phone: verify passed and wrote 1 line to standard error"),
+        stood.notices[0]
+            .text
+            .starts_with("phone: verify passed and wrote 1 line to standard error"),
         "{:?}",
         stood.notices
     );
@@ -24781,7 +24795,7 @@ fn a_pass_that_wrote_to_standard_error_is_a_notice_until_a_run_writes_none() {
 /// not the branch's; and the machine's notes say who holds it.
 #[test]
 fn status_says_where_each_repository_stands_from_its_records() {
-    use crate::status::{Level, status};
+    use crate::status::{Kind, Level, status};
     use crate::take::{Made, TakeEnded, TakeRecord};
     let store = tempfile::tempdir().unwrap();
     let all = tempfile::tempdir().unwrap();
@@ -24908,7 +24922,7 @@ fn status_says_where_each_repository_stands_from_its_records() {
         missing.clone(),
     ];
     let seen = status(&folders, Some(&cache), now());
-    assert_eq!(seen.schema, "provable.status.v3");
+    assert_eq!(seen.schema, "provable.status.v4");
     assert_eq!(seen.level, Level::Failing);
     let levels: Vec<Level> = seen.repositories.iter().map(|r| r.level).collect();
     assert_eq!(
@@ -24962,12 +24976,28 @@ fn status_says_where_each_repository_stands_from_its_records() {
     let stops = seen
         .reasons
         .iter()
-        .find(|reason| reason.contains("an exclusive check waits for the machine"))
+        .find(|reason| reason.kind == Kind::ExclusiveWaiting)
         .unwrap_or_else(|| panic!("{:#?}", seen.reasons));
     assert!(
-        stops.contains("every step that starts now waits behind it: run r2 check idle in /b")
-            && stops.ends_with("it waits for run r1 check compile in /a"),
-        "{stops}"
+        stops
+            .text
+            .contains("every step that starts now waits behind it: run r2 check idle in /b")
+            && stops.text.ends_with("it waits for run r1 check compile in /a"),
+        "{stops:?}"
+    );
+    // Each reason says which kind of thing it is about, so a program matches no words.
+    let kinds: Vec<Kind> = seen.reasons.iter().map(|reason| reason.kind).collect();
+    assert_eq!(
+        kinds,
+        [
+            Kind::ExclusiveWaiting,
+            Kind::Check,
+            Kind::Take,
+            Kind::Check,
+            Kind::Repository
+        ],
+        "{:#?}",
+        seen.reasons
     );
     let lines = crate::status::said(&seen);
     let at = lines
@@ -25003,7 +25033,7 @@ fn status_says_where_each_repository_stands_from_its_records() {
             .as_array()
             .unwrap()
             .iter()
-            .any(|reason| reason.as_str().unwrap().starts_with("broken: lint ")),
+            .any(|reason| reason["kind"] == "check" && reason["text"].as_str().unwrap().starts_with("broken: lint ")),
         "{}",
         json["reasons"]
     );
@@ -25033,7 +25063,7 @@ fn status_says_where_each_repository_stands_from_its_records() {
         serde_json::from_slice(&fs::read(crate::status::file(&published)).unwrap()).unwrap()
     };
     let document = read();
-    assert_eq!(document["schema"], "provable.status.v3");
+    assert_eq!(document["schema"], "provable.status.v4");
     let named: Vec<&str> = document["repositories"]
         .as_array()
         .unwrap()
@@ -25311,7 +25341,9 @@ fn status_finds_the_repository_of_a_deployment_that_asks_a_channel_by_what_it_ad
         "{target:?}"
     );
     assert!(
-        seen.reasons.iter().any(|r| r.starts_with("app: main ")),
+        seen.reasons
+            .iter()
+            .any(|r| r.kind == crate::status::Kind::Target && r.text.starts_with("app: main ")),
         "{:?}",
         seen.reasons
     );

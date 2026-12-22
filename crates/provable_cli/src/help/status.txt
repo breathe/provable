@@ -4,7 +4,7 @@ It runs nothing and asks no remote, so a program may call it often.
   DIR ...       The repositories' folders. Default: .
   --cache DIR   The machine's cache folder, which says who holds the machine.
                 Default: as for `provable prove`
-  --json        Print one JSON document (provable.status.v3)
+  --json        Print one JSON document (provable.status.v4)
 
 For each repository: how each check last ended, when a scheduled one is due, how the takes
 of each input ended, what is running, and whether each target's newest admitted commit is
