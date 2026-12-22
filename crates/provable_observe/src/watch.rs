@@ -10,7 +10,7 @@
 //! - records the kernel dropped are a `lost` line, and counted in the last line;
 //! - a record that cannot be read is counted as lost too: it is not left out in silence.
 
-use crate::line::why;
+use crate::line::{Came, why};
 use crate::record::{self, Record};
 use crate::{line, path};
 
@@ -20,6 +20,8 @@ pub struct Watch {
     lost: u64,
     /// How many records the kernel had dropped when this watch began.
     dropped_before: u64,
+    /// When that was last counted.
+    counted_ms: i64,
 }
 
 /// How a file was opened, from the flags of the open.
@@ -39,6 +41,7 @@ impl Watch {
             events: 0,
             lost: 0,
             dropped_before: dropped,
+            counted_ms: from_ms,
         }
     }
 
@@ -52,7 +55,7 @@ impl Watch {
     pub fn record(&mut self, out: &mut Vec<u8>, at_ms: i64, bytes: &[u8]) {
         let Some(record) = record::read(bytes) else {
             self.lost += 1;
-            line::lost(out, at_ms, 1);
+            line::lost(out, at_ms, at_ms, 1);
             return;
         };
         self.events += 1;
@@ -60,48 +63,48 @@ impl Watch {
             record::FORK => line::fork(out, at_ms, record.pid, record.other),
             record::EXEC => line::exec(out, at_ms, record.pid, &program(&record)),
             record::EXIT => line::exit(out, at_ms, record.pid),
-            record::OPEN => {
+            record::OPEN | record::OPEN_UNNAMED => {
                 let (path, not_whole) = opened(&record);
-                line::open(out, at_ms, record.pid, &path, mode(record.other), None, not_whole);
+                line::open(out, at_ms, record.pid, &path, mode(record.other), Came::Well, not_whole);
             }
-            record::OPEN_FAILED => {
+            record::OPEN_FAILED | record::OPEN_UNSEEN => {
                 let (path, not_whole) = asked_for(&record);
-                let errno = record.result.checked_neg().unwrap_or(0);
                 line::open(
                     out,
                     at_ms,
                     record.pid,
                     &path,
                     mode(record.other),
-                    Some(errno),
+                    came(&record),
                     not_whole,
                 );
             }
             record::LOOK => {
                 let (path, not_whole) = opened(&record);
-                line::look(out, at_ms, record.pid, &path, None, not_whole);
+                line::look(out, at_ms, record.pid, &path, Came::Well, not_whole);
             }
-            record::LOOK_FAILED => {
+            record::LOOK_FAILED | record::LOOK_UNSEEN => {
                 let (path, not_whole) = asked_for(&record);
-                let errno = record.result.checked_neg().unwrap_or(0);
-                line::look(out, at_ms, record.pid, &path, Some(errno), not_whole);
+                line::look(out, at_ms, record.pid, &path, came(&record), not_whole);
             }
             _ => {
                 self.events -= 1;
                 self.lost += 1;
-                line::lost(out, at_ms, 1);
+                line::lost(out, at_ms, at_ms, 1);
             }
         }
     }
 
-    /// Say what the kernel dropped, when it has dropped `dropped` records in all.
+    /// Say what the kernel dropped, when it has dropped `dropped` records in all as counted
+    /// at `at_ms` or later. It was dropped at some time since it was last counted.
     pub fn dropped(&mut self, out: &mut Vec<u8>, at_ms: i64, dropped: u64) {
         let more = dropped.saturating_sub(self.dropped_before);
         if more > 0 {
             self.dropped_before = dropped;
             self.lost += more;
-            line::lost(out, at_ms, more);
+            line::lost(out, self.counted_ms, at_ms, more);
         }
+        self.counted_ms = at_ms;
     }
 
     /// The last line, with why the watch ended.
@@ -148,6 +151,14 @@ fn opened(record: &Record<'_>) -> (Vec<u8>, Option<&'static str>) {
     }
     // A walk that did not arrive: the names it passed, which start nowhere.
     (walked[1..].to_vec(), Some(why::WALK_CUT))
+}
+
+/// How what is written by the name it was asked for came out.
+fn came(record: &Record<'_>) -> Came {
+    match record.kind {
+        record::OPEN_UNSEEN | record::LOOK_UNSEEN => Came::Unseen,
+        _ => Came::Failed(record.result.checked_neg().unwrap_or(0)),
+    }
 }
 
 /// The file that was asked for and not opened or not found, and why its path is not whole
@@ -295,6 +306,9 @@ mod tests {
             sent(record::OPEN_FAILED, 10, 0, -2, 0, b"rel/name", b"somewhere\0"),
             // No name could be read.
             sent(record::OPEN_FAILED, 10, 0, -2, 0, b"", b""),
+            // How it came out was not seen: it may be there, and may not.
+            sent(record::OPEN_UNSEEN, 10, 2, 0, 0, b"/etc/either", b""),
+            sent(record::LOOK_UNSEEN, 10, 0, 0, record::WHOLE, b"name", b"scratch\0"),
         ] {
             watch.record(&mut out, 5, &bytes);
         }
@@ -305,6 +319,8 @@ mod tests {
                 json!({"kind":"open","at_ms":5,"pid":10,"path":"/scratch/rel/name","mode":"w","ok":false,"errno":13,"as_asked":true}),
                 json!({"kind":"open","at_ms":5,"pid":10,"path":"rel/name","mode":"r","ok":false,"errno":2,"resolved":false,"why":"folder_unknown"}),
                 json!({"kind":"open","at_ms":5,"pid":10,"path":"","mode":"r","ok":false,"errno":2,"resolved":false,"why":"no_name"}),
+                json!({"kind":"open","at_ms":5,"pid":10,"path":"/etc/either","mode":"rw","as_asked":true}),
+                json!({"kind":"look","at_ms":5,"pid":10,"path":"/scratch/name","as_asked":true}),
             ]
         );
     }
@@ -323,9 +339,10 @@ mod tests {
         assert_eq!(
             lines(&out),
             [
-                json!({"kind":"lost","at_ms":2,"records":4}),
-                json!({"kind":"lost","at_ms":4,"records":1}),
-                json!({"kind":"lost","at_ms":5,"records":1}),
+                // At some time since the count before it.
+                json!({"kind":"lost","from_ms":1,"at_ms":2,"records":4}),
+                json!({"kind":"lost","from_ms":4,"at_ms":4,"records":1}),
+                json!({"kind":"lost","from_ms":5,"at_ms":5,"records":1}),
                 json!({"kind":"observed","from_ms":0,"to_ms":6,"events":0,"lost":6,"ended":"backstop"}),
             ]
         );

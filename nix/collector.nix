@@ -86,7 +86,10 @@ in
         ProtectClock = true;
         ProtectHostname = true;
         RestrictNamespaces = true;
-        RestrictRealtime = true;
+        # It may ask not to be put off its processor by an ordinary task, and does while it
+        # reads its counts: the kernel passes over the programs that see a file asked for on
+        # that processor until it is through.
+        LimitRTPRIO = 1;
         RestrictSUIDSGID = true;
         LockPersonality = true;
         MemoryDenyWriteExecute = true;

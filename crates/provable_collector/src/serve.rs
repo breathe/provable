@@ -392,10 +392,14 @@ fn heard(asker: &mut Asker, backstop: Duration) -> Result<(), Ended> {
 fn written<S: Source>(asker: &mut Asker, source: &mut S, mark: bool) -> Result<(), Ended> {
     let clock = Clock::read();
     let looked_ms = now_ms();
-    let mut out = vec![];
+    let mut said = vec![];
     let watch = &mut asker.watch;
-    let records = source.read(&mut |bytes| watch.record(&mut out, clock.at_ms(bytes), bytes));
+    let records = source.read(&mut |bytes| watch.record(&mut said, clock.at_ms(bytes), bytes));
+    // What was dropped is said before the records read with it: a reader stops at the first
+    // thing later than what it reads for, and must have met this by then.
+    let mut out = vec![];
     watch.dropped(&mut out, now_ms(), source.dropped());
+    out.extend(said);
     if records > 0 || !out.is_empty() {
         asker.marks = 0;
     } else if mark && (asker.marks == 0 || (asker.marks == 1 && asker.marked.elapsed() >= MARK_AGAIN)) {

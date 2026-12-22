@@ -47,7 +47,7 @@ answer it.
 |---|---|
 | One evidence model | Its rules are not held by tests, and records do not share the fields it names. A measurement does not say which build or deployment it is of, only which check. A number that moved is said of a commit that claims it moves, and of no other. A contradiction found after a commit was admitted is not recorded against that commit. A pass of a later form than this provable reads fails its check, where it is only one that cannot be reused. A brief run says nothing until it ends, and a check whose time went to fetching what it needs is shown by its total alone. |
 | What a step used | A build entry's step does not say, since Nix's daemon starts what it runs. The network is not counted on macOS. A check cannot declare a bound, and no schedule reads what a step's earlier runs held. |
-| An observer of what a step's processes do | On macOS there is no collector of provable's: the observer there is a program outside provable. Two runs that ask one observer do not take turns on macOS. |
+| An observer of what a step's processes do | On macOS there is no collector of provable's: the observer there is a program outside provable. Two runs that ask one observer do not take turns on macOS. On Linux a file opened only to be named (`O_PATH`) is not said. Where processes take processors from each other, some files are said to be asked for and not how that came out; a step's record lists those and does not count them. |
 | Marked data | What a build made and what a deployment's command left are not searched. |
 | Sampling a run | A gate's wait for another machine, a machine's interval and a shell's loading are not compared with earlier ones. |
 

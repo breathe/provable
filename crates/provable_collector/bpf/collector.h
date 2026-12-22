@@ -13,6 +13,20 @@
 #define COLLECTOR_OPEN_FAILED 5
 #define COLLECTOR_LOOK 6
 #define COLLECTOR_LOOK_FAILED 7
+/* Asked for by a name, and how that came out was not seen. */
+#define COLLECTOR_OPEN_UNSEEN 8
+#define COLLECTOR_LOOK_UNSEEN 9
+/* Opened by no name. */
+#define COLLECTOR_OPEN_UNNAMED 10
+/* One more than the last. */
+#define COLLECTOR_KINDS 11
+
+/* Why a record was lost (`dropped`): the ring buffer did not take it; a task asked for a file,
+ * and neither how that came out nor its end was seen; or there was no room for the note. */
+#define COLLECTOR_LOST_REFUSED 0
+#define COLLECTOR_LOST_AFTER 1
+#define COLLECTOR_LOST_NO_ROOM 2
+#define COLLECTOR_LOSSES 3
 
 /* The places of a processor's two counts of time (`busy`). */
 #define COLLECTOR_BUSY_ALL 0

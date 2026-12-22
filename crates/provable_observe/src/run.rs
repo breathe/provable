@@ -31,8 +31,12 @@
 //!     `"resolved":false` for a path it could not make whole, and `"as_asked":true` for a
 //!     path that is only the name as the program gave it, links along it not followed;
 //!   - `{"kind":"look","at_ms":…,"pid":…,"path":…}`, with the same three, for a file
-//!     asked about and not opened (`stat`, `access`), where it covers that;
-//!   - `{"kind":"lost","at_ms":…}` when the kernel says events were dropped;
+//!     asked about and not opened (`stat`, `access`), where it covers that. An open or a
+//!     look with `"as_asked":true` and no `"ok":false` was asked for, and how that came out
+//!     was not seen: it is taken to be both;
+//!   - `{"kind":"lost","at_ms":…}` when the kernel says events were dropped, with
+//!     `"from_ms"` where that is known only to have been at some time since then: a step
+//!     that ran in any part of that time lost them;
 //!   - `{"kind":"mark","at_ms":…}` when everything before that time has been written, for
 //!     one that writes only the events of the tree it follows: a step is read once
 //!     something later than its end is written, and a quiet tree writes nothing later;
@@ -176,6 +180,9 @@ pub enum Line {
     },
     Lost {
         at_ms: i64,
+        /// The first time it may have been, when that is not `at_ms`.
+        #[serde(default)]
+        from_ms: Option<i64>,
     },
     /// Everything that happened before `at_ms` has been written: said by an observer that
     /// writes only one tree's events, where nothing later may come to show a reader that a
@@ -291,7 +298,8 @@ pub struct Observed {
     /// devices: how many by the folder the file is in (its first two parts), and each path
     /// once with how it was opened or asked about (`r`, `w`; `s` for one asked about and
     /// there; `-` for one looked for and not there, or `?` when its path is only the name
-    /// as the program asked for it, links not followed), in order of path, up to a limit.
+    /// as the program asked for it, links not followed; and both for one whose outcome was
+    /// not seen), in order of path, up to a limit.
     pub outside: BTreeMap<String, usize>,
     pub paths: Vec<(String, String)>,
     /// The opens of files the operating system shipped, where it keeps those apart: not
@@ -647,7 +655,7 @@ impl Observer {
                     Line::Fork { at_ms, .. }
                     | Line::Open { at_ms, .. }
                     | Line::Look { at_ms, .. }
-                    | Line::Lost { at_ms }
+                    | Line::Lost { at_ms, .. }
                     | Line::Mark { at_ms },
                 ) => *at_ms > ended_ms,
                 Ok(Line::Observed { .. }) => true,
@@ -983,9 +991,13 @@ pub fn attributed(
         whole: true,
     };
     // An open or a look of the step's, placed inside the folder its command works in, or
-    // said to be one that may have been and cannot be told.
-    let mut placed = |path: &str, resolved: bool| {
+    // said to be one that may have been and cannot be told. One whose outcome was not seen
+    // (`unseen`) may have been found through a link, and what it led to is not told either.
+    let mut placed = |path: &str, resolved: bool, unseen: bool| {
         let Some(inputs) = inputs else { return };
+        if unseen && Path::new(path).starts_with(inputs) {
+            within.whole = false;
+        }
         match (resolved, Path::new(path).strip_prefix(inputs)) {
             (true, Ok(inside)) => {
                 if let Some(inside) = inside.to_str().filter(|inside| !inside.is_empty()) {
@@ -1053,7 +1065,7 @@ pub fn attributed(
                 as_asked,
                 ..
             } if processes.contains(pid) => {
-                placed(path, *resolved);
+                placed(path, *resolved, *ok && *as_asked);
                 observed.opens += 1;
                 if path.len() > proven {
                     observed.longer += 1;
@@ -1089,14 +1101,13 @@ pub fn attributed(
                 *observed.outside.entry(folder(path)).or_default() += 1;
                 // One that was looked for and not there is listed as that (`-`): make the
                 // file and what the step does may change, as with one it read.
-                match ok {
-                    true => paths
-                        .entry(path.clone())
-                        .or_default()
-                        .extend(mode.chars().filter(|c| "rw".contains(*c))),
-                    false => {
-                        paths.entry(path.clone()).or_default().insert(absent(*as_asked));
-                    }
+                // One whose outcome was not seen may be either, and is listed as both.
+                let listed = paths.entry(path.clone()).or_default();
+                if *ok {
+                    listed.extend(mode.chars().filter(|c| "rw".contains(*c)));
+                }
+                if !ok || *as_asked {
+                    listed.insert(absent(*as_asked));
                 }
             }
             // A file asked about and not opened. Listed as an open is, where it is outside
@@ -1110,7 +1121,7 @@ pub fn attributed(
                 as_asked,
                 ..
             } if processes.contains(pid) => {
-                placed(path, *resolved);
+                placed(path, *resolved, *ok && *as_asked);
                 observed.looks += 1;
                 if !resolved {
                     observed.unresolved += 1;
@@ -1130,15 +1141,20 @@ pub fn attributed(
                     observed.refused += 1;
                     continue;
                 }
-                paths.entry(path.clone()).or_default().insert(match ok {
-                    true => 's',
-                    false => absent(*as_asked),
-                });
+                let listed = paths.entry(path.clone()).or_default();
+                if *ok {
+                    listed.insert('s');
+                }
+                if !ok || *as_asked {
+                    listed.insert(absent(*as_asked));
+                }
             }
             Line::Exec { pid, path } if processes.contains(pid) && !path.is_empty() => {
                 programs.insert(*pid, path.clone());
             }
-            Line::Lost { at_ms } if (started_ms..=ended_ms).contains(at_ms) => observed.lost = true,
+            Line::Lost { at_ms, from_ms } if from_ms.unwrap_or(*at_ms) <= ended_ms && started_ms <= *at_ms => {
+                observed.lost = true;
+            }
             _ => {}
         }
     }
@@ -1252,6 +1268,30 @@ not a line
         assert_eq!(after.paths, [("/etc/after".to_owned(), "r".to_owned())]);
     }
 
+    /// What was dropped is known to have been at some time between two counts: a step that ran
+    /// in any part of it may have lost it, and one that ran before or after did not.
+    #[test]
+    fn a_step_lost_what_was_dropped_in_any_part_of_its_time() {
+        let said = lines(
+            r#"{"kind":"fork","at_ms":100,"pid":10,"ppid":1}
+{"kind":"lost","from_ms":190,"at_ms":210,"records":1}
+"#,
+        );
+        let places = Places {
+            own: &[],
+            system: &[],
+            not_system: &[],
+            hidden: None,
+        };
+        let lost = |from, to| attribute(&said, 1, from, to, &places, 0).lost;
+        for (from, to) in [(100, 190), (100, 200), (195, 205), (210, 300), (100, 300)] {
+            assert!(lost(from, to), "{from} to {to}");
+        }
+        for (from, to) in [(100, 189), (211, 300)] {
+            assert!(!lost(from, to), "{from} to {to}");
+        }
+    }
+
     /// A file asked about and not opened (`look`) is counted apart from the opens and
     /// listed as `s`; one looked for and not there is `-`, or `?` when its path is only the
     /// name as the program asked for it; a `mark` is no event of the step's. A look in the
@@ -1270,6 +1310,7 @@ not a line
 {"kind":"look","at_ms":108,"pid":10,"path":"/usr/share/zoneinfo"}
 {"kind":"look","at_ms":109,"pid":10,"path":"rel/name","resolved":false,"ok":false}
 {"kind":"look","at_ms":110,"pid":99,"path":"/etc/another"}
+{"kind":"look","at_ms":111,"pid":10,"path":"/etc/unseen.conf","as_asked":true}
 {"kind":"mark","at_ms":150}
 "#,
         );
@@ -1283,7 +1324,7 @@ not a line
         let observed = attribute(&said, 1, 100, 200, &places, 400);
         assert_eq!(
             (observed.opens, observed.looks, observed.unresolved, observed.unread),
-            (2, 6, 1, 0)
+            (2, 7, 1, 0)
         );
         assert_eq!(
             observed.paths,
@@ -1293,6 +1334,8 @@ not a line
                 ("/etc/through/a-link".to_owned(), "?".to_owned()),
                 // Asked about, and then read.
                 ("/etc/tool.conf".to_owned(), "rs".to_owned()),
+                // It may have been there, and may not.
+                ("/etc/unseen.conf".to_owned(), "?s".to_owned()),
             ]
         );
         // Only opens are counted by folder, and what the system shipped only by its opens.

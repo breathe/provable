@@ -319,6 +319,33 @@ fn a_lease_that_is_not_renewed_ends_at_the_backstop_and_one_that_is_does_not() {
     drop(lease);
 }
 
+/// A reader stops at the first thing later than what it reads for. What was dropped before a
+/// thing was sent is therefore written before that thing, though both are read at once.
+#[test]
+fn what_was_dropped_is_said_before_what_was_sent_after_it() {
+    let daemon = Daemon::start("lost-before", LONG, Some(Ok(())));
+    let (lease, asker) = daemon.ask("observed.jsonl", std::process::id());
+    until("the first line", || !daemon.lines("observed.jsonl").is_empty());
+    for number in 1..=50 {
+        daemon.stood.dropped.fetch_add(1, Ordering::Relaxed);
+        daemon.send(record::EXIT, number, 0, b"");
+        until("its line", || {
+            daemon.lines("observed.jsonl").iter().any(|line| line["pid"] == number)
+        });
+    }
+    drop(lease);
+    asker.join().unwrap().unwrap();
+    let mut said = 0;
+    for line in daemon.lines("observed.jsonl") {
+        match line["kind"].as_str() {
+            Some("lost") => said += line["records"].as_u64().unwrap(),
+            Some("exit") => assert!(line["pid"].as_u64().unwrap() <= said, "{line} after {said}"),
+            _ => {}
+        }
+    }
+    assert_eq!(said, 50);
+}
+
 #[test]
 fn what_the_kernel_dropped_is_said_as_lost() {
     let daemon = Daemon::start("lost", LONG, Some(Ok(())));

@@ -17,6 +17,12 @@ with subtest("the kernel takes the programs from a daemon with two capabilities 
     assert held["Uid"].split()[0] != "0", held["Uid"]
 
 
+def complained():
+    """What the collector's log says it could not do, or lost."""
+    log = machine.succeed("journalctl -u provable-collector --no-pager -o cat")
+    return [line for line in log.splitlines() if "could not" in line or "lost" in line]
+
+
 def attached():
     """The tracing programs attached in the kernel now, whoever attached them."""
     links = json.loads(machine.succeed("bpftool -j link show"))
@@ -74,6 +80,44 @@ with subtest("a file copied without a byte of it being read is still seen to be 
     assert copied[-1]["ended"] == "lease", copied[-1]
     # It says which build of it this is: the name of its store path.
     assert copied[0]["version"] in program and "provable-collector" in copied[0]["version"], copied[0]
+
+PREEMPT = "/sys/kernel/debug/sched/preempt"
+PROCESSES, EACH = 24, 2000
+
+
+def crowd(mode, what):
+    """What is not as it was in what is told of many processes that ask for files all at
+    once, on a kernel that takes processors from them as `mode` says, asked for `what`."""
+    machine.succeed(f"echo {mode} > {PREEMPT}")
+    folder, out = f"/tmp/crowd/{mode}/{what}/some/depth", f"/tmp/crowd-{mode}-{what}.jsonl"
+    machine.succeed(f"install -d -o asker {folder}")
+    machine.succeed(
+        f"su - asker -c 'cd {folder} && "
+        f"(until test -e {out}.over; do sleep 0.2; done | collector_machine ask {what} $$ {out} &) ; "
+        f"until grep -q ready {out} 2>/dev/null; do sleep 0.1; done; "
+        f"collector_machine crowd {PROCESSES} {EACH} && touch {out}.over && "
+        f"until test -e {out}.whole; do sleep 0.1; done'"
+    )
+    told = json.loads(machine.succeed(f"collector_machine told {out} {folder} {PROCESSES} {EACH}"))
+    print(f"crowd, {mode}, {what}: {told}", complained())
+    return told
+
+
+with subtest("what many processes at once ask for is all seen, whoever loses a processor"):
+    # The kernel can take a processor from a task in the middle of the collector's own
+    # programs, and passes over them for the task that has it then. How readily it does is
+    # its preemption's mode, of which a kernel has some or all.
+    modes = machine.succeed(f"cat {PREEMPT}").replace("(", "").replace(")", "").split()
+    found = {(mode, what): crowd(mode, what) for mode in modes for what in ("observe", "observe+usage")}
+    for mode, told in found.items():
+        # None is another's, none is there twice, and one that is missing was said to be.
+        assert told["wrong"] == 0 and told["twice"] == 0 and told["missing"] <= told["lost"], (mode, told)
+        # Hardly any is, if any: a run that lost one is no evidence of what a step opened.
+        assert told["lost"] <= told["events"] / 10_000, (mode, told)
+        # The programs the crowd ran, itself among them, and the processes, with the few of
+        # the shell beside them.
+        kinds, least = told["kinds"], told["programs"] - told["lost"]
+        assert min(kinds["exec"], kinds["fork"], kinds["exit"]) >= least, (mode, told)
 
 with subtest("a watch that asks what the tree uses is told how long it ran"):
     # A loop that holds a processor for two seconds, and a second that runs beside it for
@@ -154,6 +198,9 @@ with subtest("what a tree has from another machine and gives it is counted to th
 with subtest("a watch that does not ask is told nothing of it"):
     assert "usage" not in copied[0]["covers"] and "usage" not in copied[0], copied[0]
     assert not [line for line in copied if line["kind"] == "usage"]
+
+with subtest("the collector could do all it asked to"):
+    assert not [line for line in complained() if "could not" in line], complained()
 
 with subtest("nothing is followed once a watch is over"):
     machine.succeed("systemctl is-active provable-collector")

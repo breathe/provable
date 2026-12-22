@@ -7,24 +7,36 @@
 //! is one, is what an asker is told.
 
 use crate::energy::Energy;
-use aya::maps::{HashMap, MapData, PerCpuArray, PerCpuValues, RingBuf};
+use aya::maps::{HashMap, Map, MapData, PerCpuArray, PerCpuValues, RingBuf};
 use aya::programs::fexit::FExitLinkId;
+use aya::programs::kprobe::KProbeLinkId;
 use aya::programs::tp_btf::BtfTracePointLinkId;
-use aya::programs::{BtfTracePoint, FExit};
+use aya::programs::{BtfTracePoint, FExit, KProbe};
 use aya::{Btf, Ebpf, EbpfLoader};
 use provable_observe::usage::{Counts, Ran};
 use std::collections::BTreeMap;
-use std::os::fd::{AsRawFd, RawFd};
+use std::fs::File;
+use std::os::fd::{AsFd, AsRawFd, RawFd};
+use std::os::unix::fs::FileExt;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// The object build.rs compiled.
 static PROGRAMS: &[u8] = aya::include_bytes_aligned!(concat!(env!("OUT_DIR"), "/collector.bpf.o"));
 
-/// The tracepoints, by program.
-const TRACEPOINTS: [(&str, &str); 3] = [
-    ("on_fork", "sched_process_fork"),
-    ("on_exec", "sched_process_exec"),
-    ("on_exit", "sched_process_exit"),
+/// The programs that run at a function's start, by the function: none of these is passed
+/// over. What each function is, is said where its program is. In the order they are attached:
+/// a file must be seen to be asked for before how that came out is.
+const STARTS: [(&str, &str); 6] = [
+    ("on_fork", "wake_up_new_task"),
+    ("on_exec", "security_bprm_committed_creds"),
+    ("on_exit", "exit_fs"),
+    ("on_unseen", "putname"),
+    ("on_look_asked", "filename_lookup"),
+    ("on_open_begun", "security_file_open"),
 ];
+/// The one that runs at the start of whichever function every open goes through
+/// ([`OPENS_FAILED`]).
+const OPEN_ASKED: &str = "on_open_asked";
 /// How many times the counts of time are read at most, for a reading during which no task
 /// switched.
 const READINGS: usize = 4;
@@ -72,7 +84,19 @@ struct Running {
 // SAFETY: three numbers, with no bytes between or after them.
 unsafe impl aya::Pod for Running {}
 
+/// Why the programs lose a record, in the order of `COLLECTOR_LOST_*`.
+const LOSSES: [&str; 3] = [
+    "the buffer did not take it",
+    "neither how an asking came out nor its end was seen",
+    "no room to note an asking",
+];
+
+/// The programs that may be passed over with nothing lost: how the asking for a file came out
+/// is then not known, and that it was asked for is written all the same (`on_unseen`).
+const COVERED: [&str; 4] = ["on_open", "on_look", OPENS_FAILED[0].0, OPENS_FAILED[1].0];
+
 enum Link {
+    Start(&'static str, KProbeLinkId),
     Function(&'static str, FExitLinkId),
     Tracepoint(&'static str, BtfTracePointLinkId),
 }
@@ -80,15 +104,21 @@ enum Link {
 pub struct Kernel {
     programs: Ebpf,
     followed: HashMap<MapData, u32, u8>,
+    /// What each task asks for now (`struct note`): only taken away here, never read.
+    notes: HashMap<MapData, u64, [u8; 24]>,
     records: RingBuf<MapData>,
-    dropped: PerCpuArray<MapData, u64>,
+    dropped: Dropped,
+    /// What the kernel says of each program, read again each time.
+    said: Vec<(String, File)>,
+    /// How many had been lost in each way when the watch began.
+    lost_before: Vec<u64>,
     /// How long each process of the tree ran, each processor's two counts of time, and
     /// when each processor last switched (`bpf/collector.bpf.c`).
     ran: HashMap<MapData, u32, RanFor>,
     busy: PerCpuArray<MapData, u64>,
     since: PerCpuArray<MapData, Running>,
-    /// The program for opens that failed which this kernel took.
-    open_failed: &'static str,
+    /// The program for opens that failed which this kernel took, and the function.
+    open_failed: (&'static str, &'static str),
     /// Whether it took the programs that count what is sent and received.
     network: bool,
     links: Vec<Link>,
@@ -109,11 +139,15 @@ impl Kernel {
             .map_max_entries("events", buffer_bytes)
             .load(PROGRAMS)
             .map_err(|error| format!("the kernel did not take the programs: {}", whole(&error)))?;
-        for (program, tracepoint) in TRACEPOINTS.into_iter().chain([SWITCH]) {
-            tracepoint_of(&mut programs, program)?
-                .load(tracepoint, &types)
-                .map_err(|error| format!("the kernel did not take {program} ({tracepoint}): {}", whole(&error)))?;
+        for program in STARTS.map(|(program, _)| program).into_iter().chain([OPEN_ASKED]) {
+            start_of(&mut programs, program)?
+                .load()
+                .map_err(|error| format!("the kernel did not take {program}: {}", whole(&error)))?;
         }
+        let (program, tracepoint) = SWITCH;
+        tracepoint_of(&mut programs, program)?
+            .load(tracepoint, &types)
+            .map_err(|error| format!("the kernel did not take {program} ({tracepoint}): {}", whole(&error)))?;
         function_of(&mut programs, "on_open")?
             .load("security_file_open", &types)
             .map_err(|error| {
@@ -130,7 +164,7 @@ impl Kernel {
         for (program, function) in OPENS_FAILED {
             match function_of(&mut programs, program)?.load(function, &types) {
                 Ok(()) => {
-                    open_failed = Some(program);
+                    open_failed = Some((program, function));
                     break;
                 }
                 Err(error) => refused.push(format!("{program} ({function}): {}", whole(&error))),
@@ -159,14 +193,18 @@ impl Kernel {
                 .ok_or_else(|| format!("the programs have no map {name}"))
         };
         let followed = HashMap::try_from(map(&mut programs, "followed")?).map_err(|error| whole(&error))?;
+        let notes = HashMap::try_from(map(&mut programs, "notes")?).map_err(|error| whole(&error))?;
         let records = RingBuf::try_from(map(&mut programs, "events")?).map_err(|error| whole(&error))?;
-        let dropped = PerCpuArray::try_from(map(&mut programs, "dropped")?).map_err(|error| whole(&error))?;
+        let dropped = Dropped::of(map(&mut programs, "dropped")?)?;
         let ran = HashMap::try_from(map(&mut programs, "ran")?).map_err(|error| whole(&error))?;
         let busy = PerCpuArray::try_from(map(&mut programs, "busy")?).map_err(|error| whole(&error))?;
         let since = PerCpuArray::try_from(map(&mut programs, "since")?).map_err(|error| whole(&error))?;
         Ok(Kernel {
+            said: said_of(&programs)?,
+            lost_before: vec![],
             programs,
             followed,
+            notes,
             records,
             dropped,
             ran,
@@ -187,6 +225,7 @@ impl Kernel {
     /// opened.
     pub fn follow(&mut self, root: u32, usage: bool) -> Result<Vec<(u32, u32)>, String> {
         self.release();
+        self.lost_before = self.losses().map(|(_, count)| count).collect();
         self.followed
             .insert(root, 1, 0)
             .map_err(|error| format!("the process {root} could not be followed: {}", whole(&error)))?;
@@ -235,6 +274,10 @@ impl Kernel {
 
     /// The counters now, for a watch that asked what the tree uses.
     pub fn counts(&mut self) -> Option<Counts> {
+        undisturbed(|| self.counts_read())
+    }
+
+    fn counts_read(&mut self) -> Option<Counts> {
         let energy = self.energy.as_mut()?;
         let (cores, package) = energy.read();
         // The counts are several, and are not read in one instant. They change only when
@@ -312,7 +355,13 @@ impl Kernel {
     }
 
     fn attach(&mut self, usage: bool) -> Result<(), String> {
-        for (program, tracepoint) in TRACEPOINTS.into_iter().chain(usage.then_some(SWITCH)) {
+        for (program, function) in STARTS.into_iter().chain([(OPEN_ASKED, self.open_failed.1)]) {
+            let link = start_of(&mut self.programs, program)?
+                .attach(function, 0)
+                .map_err(|error| format!("{program} could not be attached to {function}: {}", whole(&error)))?;
+            self.links.push(Link::Start(program, link));
+        }
+        if let Some((program, tracepoint)) = usage.then_some(SWITCH) {
             let link = tracepoint_of(&mut self.programs, program)?
                 .attach()
                 .map_err(|error| format!("{program} could not be attached to {tracepoint}: {}", whole(&error)))?;
@@ -322,7 +371,7 @@ impl Kernel {
             .into_iter()
             .filter(|_| usage && self.network)
             .map(|(program, _)| program);
-        for program in ["on_open", "on_look", self.open_failed].into_iter().chain(network) {
+        for program in ["on_open", "on_look", self.open_failed.0].into_iter().chain(network) {
             let link = function_of(&mut self.programs, program)?
                 .attach()
                 .map_err(|error| format!("{program} could not be attached: {}", whole(&error)))?;
@@ -337,6 +386,11 @@ impl Kernel {
         self.energy = None;
         for link in std::mem::take(&mut self.links) {
             match link {
+                Link::Start(program, link) => {
+                    if let Ok(program) = start_of(&mut self.programs, program) {
+                        let _ = program.detach(link);
+                    }
+                }
                 Link::Function(program, link) => {
                     if let Ok(program) = function_of(&mut self.programs, program) {
                         let _ = program.detach(link);
@@ -349,9 +403,25 @@ impl Kernel {
                 }
             }
         }
+        // The lines say how many a run lost. Which way they were lost is for whoever reads
+        // the collector's own log.
+        let lost: Vec<String> = self
+            .losses()
+            .zip(&self.lost_before)
+            .filter(|((_, now), before)| now > before)
+            .map(|((why, now), before)| format!("{why}: {}", now - before))
+            .collect();
+        if !lost.is_empty() {
+            eprintln!("provable-collector: a watch lost records ({})", lost.join(", "));
+        }
+        self.lost_before = vec![];
         let held: Vec<u32> = self.followed.keys().filter_map(Result::ok).collect();
         for process in held {
             let _ = self.followed.remove(&process);
+        }
+        let held: Vec<u64> = self.notes.keys().filter_map(Result::ok).collect();
+        for task in held {
+            let _ = self.notes.remove(&task);
         }
     }
 
@@ -371,10 +441,117 @@ impl Kernel {
         count
     }
 
-    /// How many records the kernel has dropped since the programs were loaded.
+    /// How many records the kernel has dropped since the programs were loaded: those it did
+    /// not take into the buffer, those that were asked for by a name nothing was seen of
+    /// after, and each time it passed over a program with nothing to make up for it
+    /// ([`COVERED`]). It does not say for whom it passed over one, so what is counted may be
+    /// another tree's.
     pub fn dropped(&self) -> u64 {
-        self.dropped.get(&0, 0).map_or(0, |each| each.iter().sum())
+        self.losses().map(|(_, count)| count).sum()
     }
+
+    /// Each way a record is lost, with how many have been.
+    fn losses(&self) -> impl Iterator<Item = (&str, u64)> {
+        let counted = LOSSES.into_iter().zip(self.dropped.read());
+        let passed_over = self
+            .said
+            .iter()
+            .map(|(program, said)| (program.as_str(), passed_over(said)));
+        counted.chain(passed_over)
+    }
+}
+
+/// The kernel's count of what was lost in each way (`dropped`), where it lies in memory.
+struct Dropped {
+    counts: std::ptr::NonNull<AtomicU64>,
+}
+
+impl Dropped {
+    const BYTES: usize = LOSSES.len() * size_of::<AtomicU64>();
+
+    fn of(map: Map) -> Result<Dropped, String> {
+        let Map::Array(map) = map else {
+            return Err("the count of what is lost is no array".into());
+        };
+        // SAFETY: a new place in memory is asked for, that can only be read. It stays after
+        // the map's own handle is closed.
+        let at = unsafe {
+            libc::mmap(
+                std::ptr::null_mut(),
+                Self::BYTES,
+                libc::PROT_READ,
+                libc::MAP_SHARED,
+                map.fd().as_fd().as_raw_fd(),
+                0,
+            )
+        };
+        match std::ptr::NonNull::new(at.cast()) {
+            Some(counts) if at != libc::MAP_FAILED => Ok(Dropped { counts }),
+            _ => Err(format!(
+                "the count of what is lost could not be read: {}",
+                std::io::Error::last_os_error()
+            )),
+        }
+    }
+
+    fn read(&self) -> [u64; LOSSES.len()] {
+        std::array::from_fn(|place| {
+            // SAFETY: the kernel keeps this many counts here, each of 8 bytes, and they are
+            // there until this is dropped.
+            unsafe { self.counts.add(place).as_ref() }.load(Ordering::Relaxed)
+        })
+    }
+}
+
+impl Drop for Dropped {
+    fn drop(&mut self) {
+        // SAFETY: the place `of` was given, which nothing refers to any more.
+        unsafe { libc::munmap(self.counts.as_ptr().cast(), Self::BYTES) };
+    }
+}
+
+/// What the kernel says of each program that loses something when it is passed over.
+fn said_of(programs: &Ebpf) -> Result<Vec<(String, File)>, String> {
+    programs
+        .programs()
+        .filter(|(name, _)| !COVERED.contains(name))
+        // One that the kernel did not take is not loaded.
+        .filter_map(|(name, program)| Some((name, program.fd().ok()?)))
+        .map(|(name, program)| {
+            let path = format!("/proc/self/fdinfo/{}", program.as_fd().as_raw_fd());
+            let said = File::open(&path).map_err(|error| format!("{path}: {error}"))?;
+            passed_over_in(&text_of(&said))
+                .map(|_| (format!("{name} was passed over"), said))
+                .ok_or_else(|| format!("{path} does not say how often the kernel passed over a program"))
+        })
+        .collect()
+}
+
+fn text_of(said: &File) -> String {
+    let mut text = [0u8; 1024];
+    let read = said.read_at(&mut text, 0).unwrap_or(0);
+    String::from_utf8_lossy(&text[..read]).into_owned()
+}
+
+fn passed_over(said: &File) -> u64 {
+    passed_over_in(&text_of(said)).unwrap_or(0)
+}
+
+/// How often the kernel passed over a program, in what it says of it.
+fn passed_over_in(said: &str) -> Option<u64> {
+    said.lines()
+        .find_map(|line| line.strip_prefix("recursion_misses:"))?
+        .trim()
+        .parse()
+        .ok()
+}
+
+fn start_of<'a>(programs: &'a mut Ebpf, name: &str) -> Result<&'a mut KProbe, String> {
+    programs
+        .program_mut(name)
+        .ok_or_else(|| format!("the programs have no {name}"))?
+        .try_into()
+        .map_err(|error: aya::programs::ProgramError| format!("{name}: {error}"))
 }
 
 fn tracepoint_of<'a>(programs: &'a mut Ebpf, name: &str) -> Result<&'a mut BtfTracePoint, String> {
@@ -421,6 +598,32 @@ fn kernel_ns() -> u64 {
     // SAFETY: `time` is a timespec of this function's own.
     unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut time) };
     time.tv_sec as u64 * 1_000_000_000 + time.tv_nsec as u64
+}
+
+/// Do `read` without losing the processor to an ordinary task. While the kernel answers a
+/// call that reads a map, it passes over the programs at a function's start on that
+/// processor: a moment when the call is let run, and as long as others have the processor
+/// when it is not. Where this may not be asked, `read` is done all the same, and what is
+/// passed over is counted.
+fn undisturbed<T>(read: impl FnOnce() -> T) -> T {
+    static SAID: std::sync::Once = std::sync::Once::new();
+    let scheduled = |policy, sched_priority| {
+        let asked = libc::sched_param { sched_priority };
+        // SAFETY: `asked` is this function's own; 0 is this thread.
+        match unsafe { libc::sched_setscheduler(0, policy, &asked) } {
+            0 => Ok(()),
+            _ => Err(std::io::Error::last_os_error()),
+        }
+    };
+    let first = scheduled(libc::SCHED_FIFO, 1);
+    let done = read();
+    let after = first.and_then(|()| scheduled(libc::SCHED_OTHER, 0));
+    if let Err(error) = after {
+        SAID.call_once(|| {
+            eprintln!("provable-collector: it could not ask to keep its processor while it reads its counts: {error}");
+        });
+    }
+    done
 }
 
 /// Run for a moment on each processor this thread may run on, and then where it might
@@ -509,6 +712,13 @@ mod tests {
         assert_eq!(parent_in("41 (a (b) c) d) R 12 41 41 0 -1"), Some(12));
         assert_eq!(parent_in("41 (tool"), None);
         assert_eq!(parent_in(""), None);
+    }
+
+    #[test]
+    fn how_often_a_program_was_passed_over_is_read_from_what_the_kernel_says() {
+        let said = "pos:\t0\nprog_type:\t26\nrun_cnt:\t0\nrecursion_misses:\t41\nverified_insns:\t7\n";
+        assert_eq!(passed_over_in(said), Some(41));
+        assert_eq!(passed_over_in("pos:\t0\n"), None);
     }
 
     #[test]

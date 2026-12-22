@@ -8,6 +8,11 @@ pub const OPEN: u32 = 4;
 pub const OPEN_FAILED: u32 = 5;
 pub const LOOK: u32 = 6;
 pub const LOOK_FAILED: u32 = 7;
+/// Asked for by a name, and how that came out was not seen.
+pub const OPEN_UNSEEN: u32 = 8;
+pub const LOOK_UNSEEN: u32 = 9;
+/// Opened by no name.
+pub const OPEN_UNNAMED: u32 = 10;
 
 /// The path is whole: the kernel's own, or a walk that arrived at the process's root.
 pub const WHOLE: u32 = 1;
@@ -118,6 +123,9 @@ mod tests {
             ("COLLECTOR_OPEN_FAILED", OPEN_FAILED),
             ("COLLECTOR_LOOK", LOOK),
             ("COLLECTOR_LOOK_FAILED", LOOK_FAILED),
+            ("COLLECTOR_OPEN_UNSEEN", OPEN_UNSEEN),
+            ("COLLECTOR_LOOK_UNSEEN", LOOK_UNSEEN),
+            ("COLLECTOR_OPEN_UNNAMED", OPEN_UNNAMED),
             ("COLLECTOR_WHOLE", WHOLE),
             ("COLLECTOR_ELSEWHERE", ELSEWHERE),
         ] {

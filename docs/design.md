@@ -500,8 +500,9 @@ The lines are the contract, so a program outside provable may answer as an obser
   looks for that open, whole. An observer that cuts it short or misses it observes nothing
   for the run.
 - **What it could not see is said**: events lost, an observer that fell behind or stopped,
-  an open it could not place, a kind it does not cover. A step in which it saw no process
-  was not observed, since the command was one. None of these ever reads as "opened nothing".
+  an open it could not place, a file asked for whose outcome it missed, a kind it does not
+  cover. A step in which it saw no process was not observed, since the command was one. None
+  of these ever reads as "opened nothing".
 - **It lives no longer than the run.** The run holds a pipe, and when that closes the
   observer stops.
 - **It costs something**, so a run somebody waits for is watched only when they ask. A

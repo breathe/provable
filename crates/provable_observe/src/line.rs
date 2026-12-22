@@ -9,10 +9,13 @@
 //!   open that failed and `"resolved":false` for a path that is not whole;
 //! - `{"kind":"look","at_ms","pid","path"}` for a file asked about and not opened, with the
 //!   same three; a path that was not there is the name as it was asked for, and says so
-//!   (`"as_asked":true`), as the path of an open that failed does;
+//!   (`"as_asked":true`), as the path of an open that failed does. Either with
+//!   `"as_asked":true` and no `"ok":false` was asked for, and the kernel did not say how that
+//!   came out;
 //! - `{"kind":"usage","at_ms","over_ms",…}` for a watch that asked what the tree uses
 //!   ([`usage`]);
-//! - `{"kind":"lost","at_ms","records"}` when the kernel dropped records;
+//! - `{"kind":"lost","at_ms","from_ms","records"}` when the kernel dropped records, at some
+//!   time between the two;
 //! - `{"kind":"mark","at_ms"}` when everything before that time has been written;
 //! - `{"kind":"expiring","at_ms","in_s"}` when it will stop of its own accord soon;
 //! - last, `{"kind":"observed","from_ms","to_ms","events","lost","ended"}`.
@@ -138,22 +141,33 @@ pub mod why {
     pub const NOT_TEXT: &str = "not_text";
 }
 
+/// How the asking for a file came out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Came {
+    /// It was opened, or was there.
+    Well,
+    /// It was not, for this error.
+    Failed(i32),
+    /// The kernel did not say.
+    Unseen,
+}
+
 /// What is said of a path: the path, then `"ok":false` and the error for a file that was
-/// not opened or not found, `"as_asked":true` when the path is then the name as it was
-/// asked for (no file was there to ask the kernel about, so a link along the name was not
-/// followed), and `"resolved":false` with `"why"` when the path is not whole (`not_whole`
-/// is why). A path that is not text is not whole, whatever was said.
-fn path_said(line: &mut String, path: &[u8], errno: Option<i32>, not_whole: Option<&str>) {
+/// not opened or not found, `"as_asked":true` when the path is the name as it was asked for
+/// (no file was there to ask the kernel about, or it did not say, so a link along the name
+/// was not followed), and `"resolved":false` with `"why"` when the path is not whole
+/// (`not_whole` is why). A path that is not text is not whole, whatever was said.
+fn path_said(line: &mut String, path: &[u8], came: Came, not_whole: Option<&str>) {
     let text = String::from_utf8_lossy(path);
     let not_whole = not_whole.or(matches!(text, std::borrow::Cow::Owned(_)).then_some(why::NOT_TEXT));
     let resolved = not_whole.is_none();
     line.push_str(",\"path\":");
     quoted(line, &text);
-    if let Some(errno) = errno {
+    if let Came::Failed(errno) = came {
         let _ = write!(line, ",\"ok\":false,\"errno\":{errno}");
-        if resolved {
-            line.push_str(",\"as_asked\":true");
-        }
+    }
+    if resolved && came != Came::Well {
+        line.push_str(",\"as_asked\":true");
     }
     if let Some(why) = not_whole {
         line.push_str(",\"resolved\":false,\"why\":");
@@ -161,30 +175,21 @@ fn path_said(line: &mut String, path: &[u8], errno: Option<i32>, not_whole: Opti
     }
 }
 
-/// An open: of `path`, to read or write (`mode`), which failed with `errno` when that is
-/// given, and whose path is not whole for the reason `not_whole`, when that is given.
-pub fn open(
-    out: &mut Vec<u8>,
-    at_ms: i64,
-    pid: u32,
-    path: &[u8],
-    mode: &str,
-    errno: Option<i32>,
-    not_whole: Option<&str>,
-) {
+/// An open: of `path`, to read or write (`mode`), with how it came out, and whose path is
+/// not whole for the reason `not_whole`, when that is given.
+pub fn open(out: &mut Vec<u8>, at_ms: i64, pid: u32, path: &[u8], mode: &str, came: Came, not_whole: Option<&str>) {
     let mut line = begin("open", at_ms);
     let _ = write!(line, ",\"pid\":{pid},\"mode\":");
     quoted(&mut line, mode);
-    path_said(&mut line, path, errno, not_whole);
+    path_said(&mut line, path, came, not_whole);
     end(out, line);
 }
 
-/// A file asked about and not opened: of `path`, which was not there (or could not be
-/// asked about) with `errno` when that is given.
-pub fn look(out: &mut Vec<u8>, at_ms: i64, pid: u32, path: &[u8], errno: Option<i32>, not_whole: Option<&str>) {
+/// A file asked about and not opened: of `path`, with how that came out.
+pub fn look(out: &mut Vec<u8>, at_ms: i64, pid: u32, path: &[u8], came: Came, not_whole: Option<&str>) {
     let mut line = begin("look", at_ms);
     let _ = write!(line, ",\"pid\":{pid}");
-    path_said(&mut line, path, errno, not_whole);
+    path_said(&mut line, path, came, not_whole);
     end(out, line);
 }
 
@@ -193,9 +198,10 @@ pub fn mark(out: &mut Vec<u8>, at_ms: i64) {
     end(out, begin("mark", at_ms));
 }
 
-pub fn lost(out: &mut Vec<u8>, at_ms: i64, records: u64) {
+/// The kernel dropped `records` at some time from `from_ms` to `at_ms`.
+pub fn lost(out: &mut Vec<u8>, from_ms: i64, at_ms: i64, records: u64) {
     let mut line = begin("lost", at_ms);
-    let _ = write!(line, ",\"records\":{records}");
+    let _ = write!(line, ",\"from_ms\":{from_ms},\"records\":{records}");
     end(out, line);
 }
 
@@ -276,14 +282,15 @@ mod tests {
         ready(&mut out, "7", None);
         fork(&mut out, 100, 10, 1);
         exec(&mut out, 101, 10, b"/nix/store/abc/bin/tool");
-        open(&mut out, 102, 10, b"/etc/hosts", "r", None, None);
-        open(&mut out, 103, 10, b"/etc/absent", "r", Some(2), None);
-        open(&mut out, 104, 10, b"rel/name", "w", None, Some(why::WALK_CUT));
-        look(&mut out, 104, 10, b"/etc/passwd", None, None);
-        look(&mut out, 104, 10, b"/etc/nowhere", Some(2), None);
-        look(&mut out, 104, 10, b"rel", Some(2), Some(why::FOLDER_UNKNOWN));
+        open(&mut out, 102, 10, b"/etc/hosts", "r", Came::Well, None);
+        open(&mut out, 103, 10, b"/etc/absent", "r", Came::Failed(2), None);
+        open(&mut out, 103, 10, b"/etc/either", "r", Came::Unseen, None);
+        open(&mut out, 104, 10, b"rel/name", "w", Came::Well, Some(why::WALK_CUT));
+        look(&mut out, 104, 10, b"/etc/passwd", Came::Well, None);
+        look(&mut out, 104, 10, b"/etc/nowhere", Came::Failed(2), None);
+        look(&mut out, 104, 10, b"rel", Came::Failed(2), Some(why::FOLDER_UNKNOWN));
         mark(&mut out, 104);
-        lost(&mut out, 105, 3);
+        lost(&mut out, 104, 105, 3);
         exit(&mut out, 106, 10);
         expiring(&mut out, 107, 30);
         observed(&mut out, 100, 108, 6, 3, "lease");
@@ -296,12 +303,13 @@ mod tests {
                 json!({"kind":"exec","at_ms":101,"pid":10,"path":"/nix/store/abc/bin/tool"}),
                 json!({"kind":"open","at_ms":102,"pid":10,"path":"/etc/hosts","mode":"r"}),
                 json!({"kind":"open","at_ms":103,"pid":10,"path":"/etc/absent","mode":"r","ok":false,"errno":2,"as_asked":true}),
+                json!({"kind":"open","at_ms":103,"pid":10,"path":"/etc/either","mode":"r","as_asked":true}),
                 json!({"kind":"open","at_ms":104,"pid":10,"path":"rel/name","mode":"w","resolved":false,"why":"walk_cut"}),
                 json!({"kind":"look","at_ms":104,"pid":10,"path":"/etc/passwd"}),
                 json!({"kind":"look","at_ms":104,"pid":10,"path":"/etc/nowhere","ok":false,"errno":2,"as_asked":true}),
                 json!({"kind":"look","at_ms":104,"pid":10,"path":"rel","ok":false,"errno":2,"resolved":false,"why":"folder_unknown"}),
                 json!({"kind":"mark","at_ms":104}),
-                json!({"kind":"lost","at_ms":105,"records":3}),
+                json!({"kind":"lost","from_ms":104,"at_ms":105,"records":3}),
                 json!({"kind":"exit","at_ms":106,"pid":10}),
                 json!({"kind":"expiring","at_ms":107,"in_s":30}),
                 json!({"kind":"observed","from_ms":100,"to_ms":108,"events":6,"lost":3,"ended":"lease"}),
@@ -329,7 +337,7 @@ mod tests {
         paths.push(b"/with \"quotes\" and \\ and \n".to_vec());
         for path in paths {
             let mut out = vec![];
-            open(&mut out, 1, 2, &path, "r", None, None);
+            open(&mut out, 1, 2, &path, "r", Came::Well, None);
             assert_eq!(out.iter().filter(|byte| **byte == b'\n').count(), 1, "{path:?}");
             assert_eq!(out.last(), Some(&b'\n'));
             let line = &lines(&out)[0];

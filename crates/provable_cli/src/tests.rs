@@ -21704,7 +21704,7 @@ fn whatever_an_observer_writes_is_read_and_nothing_of_the_steps_own_is_listed() 
             })
         ),
         (0i64..100).prop_map(|at_ms| Ok(Line::Mark { at_ms })),
-        (0i64..100).prop_map(|at_ms| Ok(Line::Lost { at_ms })),
+        (0i64..100, proptest::option::of(0i64..100)).prop_map(|(at_ms, from_ms)| Ok(Line::Lost { at_ms, from_ms })),
         Just(Err(())),
     ];
     crate::properties::holds(

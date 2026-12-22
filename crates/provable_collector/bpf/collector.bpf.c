@@ -9,15 +9,24 @@
 // - A record that does not fit in the ring buffer is counted (`dropped`), and the daemon
 //   says so (`lost`).
 // - The path of a file that was opened is the kernel's own (`bpf_d_path`), taken at the
-//   open. Where that helper is not allowed (an open that failed has no file; a program
-//   being started is seen from a tracepoint), the path is walked here from the entry to
-//   the process's root, one name to a step, and the daemon puts the names together.
+//   open. Where there is no file (an open that failed), and where that helper is not allowed
+//   (at a function's start), the path is walked here from the entry to the process's root, one name to a step, and the daemon puts the names together.
+//
+// The kernel can take a processor from a task half way through a program that follows a
+// function to its end (`fexit`), and in newer kernels one at a tracepoint. Until the task has
+// a processor again, the kernel passes over that program for every other task on that one. A
+// program at a function's start (`kprobe`) is not taken off its processor, so it is not
+// passed over. What must not be missed is therefore seen at a start: that a process is made,
+// what it runs, that it ends, and that a file is asked for. How the asking came out is known
+// only at its end; one whose end was passed over is written as it was asked for, with a note
+// made at its start (`notes`).
 //
 // The structures below name only the fields read. Their places are found in the running
 // kernel's type information when the programs are loaded (CO-RE), so one build serves
 // every kernel that has the fields.
 
 #include <linux/bpf.h>
+#include <linux/ptrace.h>
 #include <bpf/bpf_helpers.h>
 #include <bpf/bpf_tracing.h>
 #include <bpf/bpf_core_read.h>
@@ -123,10 +132,13 @@ struct {
 	__uint(max_entries, 1 << 24);
 } events SEC(".maps");
 
-// How many records did not fit in the ring buffer.
+// How many records were lost, by why (COLLECTOR_LOST_*). The daemon reads it where it lies in
+// memory: while the kernel answers a call that reads a map, it passes over every program at
+// a function's start on that processor, and the daemon asks for this many times a second.
 struct {
-	__uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
-	__uint(max_entries, 1);
+	__uint(type, BPF_MAP_TYPE_ARRAY);
+	__uint(map_flags, BPF_F_MMAPABLE);
+	__uint(max_entries, COLLECTOR_LOSSES);
 	__type(key, __u32);
 	__type(value, __u64);
 } dropped SEC(".maps");
@@ -136,10 +148,34 @@ struct scratch {
 	char data[COLLECTOR_DATA];
 };
 
-// Where a record is made before it is sent: too large for a program's stack.
+// A file a task has asked for by a name, until how that came out is sent. `name` is the
+// kernel's own copy of the name, which it lets go of (`putname`) when the asking is over: a
+// note that is still here then is of one whose end was passed over.
+struct note {
+	__u64 name;
+	__u32 kind;
+	__u32 flags;
+	__s32 dfd;
+	// Whether a file was opened that has a place among someone's mounts.
+	__u32 placed;
+};
+
+// By task: the process and the thread.
+struct {
+	__uint(type, BPF_MAP_TYPE_HASH);
+	__uint(max_entries, 262144);
+	__type(key, __u64);
+	__type(value, struct note);
+} notes SEC(".maps");
+
+// Where a record is made before it is sent: too large for a program's stack. Each kind has a
+// place of its own on each processor. A program can lose its processor half way to a task
+// that starts another of these programs there, which would write over what the first had
+// made. The same program is not started there again until the first is through. So two
+// programs may make records of one kind only if neither can lose its processor.
 struct {
 	__uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
-	__uint(max_entries, 1);
+	__uint(max_entries, COLLECTOR_KINDS);
 	__type(key, __u32);
 	__type(value, struct scratch);
 } scratches SEC(".maps");
@@ -185,8 +221,7 @@ static __always_inline int is_followed(__u32 process)
 
 static __always_inline struct scratch *start(__u32 kind, __u32 process)
 {
-	__u32 zero = 0;
-	struct scratch *s = bpf_map_lookup_elem(&scratches, &zero);
+	struct scratch *s = bpf_map_lookup_elem(&scratches, &kind);
 
 	if (!s)
 		return 0;
@@ -207,11 +242,17 @@ static __always_inline struct scratch *start(__u32 kind, __u32 process)
 // virtual machine's processor can lose to a busy host while it holds that lock.
 #define OFFERS 3
 
+static __always_inline void one_lost(__u32 why)
+{
+	__u64 *count = bpf_map_lookup_elem(&dropped, &why);
+
+	if (count)
+		__sync_fetch_and_add(count, 1);
+}
+
 static __always_inline void send(struct scratch *s)
 {
 	__u32 bytes = sizeof(s->record) + s->record.name_bytes + s->record.walk_bytes;
-	__u32 zero = 0;
-	__u64 *count;
 
 	if (bytes > sizeof(*s))
 		bytes = sizeof(*s);
@@ -219,9 +260,7 @@ static __always_inline void send(struct scratch *s)
 		if (!bpf_ringbuf_output(&events, s, bytes, 0))
 			return;
 	}
-	count = bpf_map_lookup_elem(&dropped, &zero);
-	if (count)
-		*count += 1;
+	one_lost(COLLECTOR_LOST_REFUSED);
 }
 
 // A walk from a file up to a process's root, one step to a call: where it is, where it
@@ -230,6 +269,7 @@ struct walking {
 	struct dentry *dentry;
 	struct vfsmount *mnt;
 	struct path root;
+	__u32 kind;
 	__u32 at;
 	__u32 whole;
 };
@@ -244,7 +284,7 @@ static long walk_step(__u64 step, void *given)
 	struct dentry *mount_root;
 	struct dentry *parent;
 	struct scratch *s;
-	__u32 zero = 0;
+	__u32 kind = w->kind;
 	__u32 at = w->at;
 	long wrote;
 
@@ -267,7 +307,7 @@ static long walk_step(__u64 step, void *given)
 	parent = BPF_CORE_READ(dentry, d_parent);
 	if (dentry == parent)
 		return 1;
-	s = bpf_map_lookup_elem(&scratches, &zero);
+	s = bpf_map_lookup_elem(&scratches, &kind);
 	if (!s || at > COLLECTOR_DATA - COLLECTOR_PART)
 		return 1;
 	wrote = bpf_probe_read_kernel_str(&s->data[at], COLLECTOR_PART, BPF_CORE_READ(dentry, d_name.name));
@@ -293,6 +333,7 @@ static __always_inline void walk(struct scratch *s, struct task_struct *task, st
 		return;
 	w.dentry = from->dentry;
 	w.mnt = from->mnt;
+	w.kind = s->record.kind;
 	w.at = began;
 	bpf_loop(COLLECTOR_STEPS, walk_step, &w, 0);
 	if (w.at < began || w.at > COLLECTOR_DATA)
@@ -302,16 +343,17 @@ static __always_inline void walk(struct scratch *s, struct task_struct *task, st
 	s->record.walk_bytes = w.at - began;
 }
 
-SEC("tp_btf/sched_process_fork")
-int BPF_PROG(on_fork, struct task_struct *parent, struct task_struct *child)
+// A task is made, and has not run yet: `wake_up_new_task`, which the one that made it calls.
+SEC("kprobe")
+int BPF_KPROBE(on_fork, struct task_struct *child)
 {
-	__u32 from = parent->tgid;
-	__u32 made = child->tgid;
+	__u32 from = this_process();
+	__u32 made = BPF_CORE_READ(child, tgid);
 	__u8 yes = 1;
 	struct scratch *s;
 
 	// A new thread of a process is not a new process.
-	if (child->pid != child->tgid)
+	if (BPF_CORE_READ(child, pid) != made)
 		return 0;
 	// A number that a process of the tree had before, and whose time the daemon has not
 	// yet taken away, starts from nothing: the time is not the new process's.
@@ -327,10 +369,13 @@ int BPF_PROG(on_fork, struct task_struct *parent, struct task_struct *child)
 	return 0;
 }
 
-SEC("tp_btf/sched_process_exec")
-int BPF_PROG(on_exec, struct task_struct *task, int old_pid, struct linux_binprm *bprm)
+// A process has become another program: `security_bprm_committed_creds`, once there is no way
+// back to what it ran before.
+SEC("kprobe")
+int BPF_KPROBE(on_exec, struct linux_binprm *bprm)
 {
-	__u32 process = task->tgid;
+	__u32 process = this_process();
+	struct task_struct *task = (struct task_struct *)bpf_get_current_task();
 	struct scratch *s;
 	struct file *file;
 	struct path path;
@@ -352,14 +397,19 @@ int BPF_PROG(on_exec, struct task_struct *task, int old_pid, struct linux_binprm
 	return 0;
 }
 
-SEC("tp_btf/sched_process_exit")
-int BPF_PROG(on_exit, struct task_struct *task)
+// A task has closed its files and ends: `exit_fs`, which nothing else calls.
+SEC("kprobe")
+int BPF_KPROBE(on_exit, struct task_struct *task)
 {
-	__u32 process = task->tgid;
+	__u64 id = bpf_get_current_pid_tgid();
+	__u32 process = id >> 32;
 	struct scratch *s;
 
 	if (!is_followed(process))
 		return 0;
+	// The kernel let go of a name elsewhere than in the task that asked by it.
+	if (!bpf_map_delete_elem(&notes, &id))
+		one_lost(COLLECTOR_LOST_AFTER);
 	// A thread's end is the process's end when no thread of it is left.
 	if (BPF_CORE_READ(task, signal, live.counter) != 0)
 		return 0;
@@ -536,11 +586,101 @@ static __always_inline int where(struct task_struct *task, struct vfsmount *mnt)
 	return among == BPF_CORE_READ(task, nsproxy, mnt_ns) ? PLACED : ELSEWHERE;
 }
 
+static __always_inline int asked(__u32 kind, int dfd, void *pathname, __u32 flags, long result);
+
+// Write what a task asked for whose outcome was passed over, while the name is there.
+static __always_inline void unseen(struct note *note)
+{
+	asked(note->kind == COLLECTOR_LOOK_UNSEEN ? COLLECTOR_LOOK_UNSEEN : COLLECTOR_OPEN_UNSEEN, note->dfd,
+	      (void *)note->name, note->flags, 0);
+}
+
+// A task begins to ask for a file by a name.
+static __always_inline int asks(__u32 kind, int dfd, void *name, __u32 flags)
+{
+	__u64 id = bpf_get_current_pid_tgid();
+	struct note note = { .name = (unsigned long)name, .kind = kind, .flags = flags, .dfd = dfd };
+	struct note *before;
+
+	if (!is_followed(id >> 32))
+		return 0;
+	// One asked for before it, whose name the kernel still holds: a program that is started
+	// keeps its name while what it is run with is opened.
+	before = bpf_map_lookup_elem(&notes, &id);
+	if (before)
+		unseen(before);
+	if (bpf_map_update_elem(&notes, &id, &note, BPF_ANY))
+		one_lost(COLLECTOR_LOST_NO_ROOM);
+	return 0;
+}
+
+// `do_file_open`, or `do_filp_open` in kernels before it.
+SEC("kprobe")
+int BPF_KPROBE(on_open_asked, int dfd, void *name, const struct open_flags *op)
+{
+	return asks(COLLECTOR_OPEN_UNSEEN, dfd, name, BPF_CORE_READ(op, open_flag));
+}
+
+// `filename_lookup`.
+SEC("kprobe")
+int BPF_KPROBE(on_look_asked, int dfd, void *name)
+{
+	return asks(COLLECTOR_LOOK_UNSEEN, dfd, name, 0);
+}
+
+// How it came out was sent, or is nothing to send.
+static __always_inline void came_out(void)
+{
+	__u64 id = bpf_get_current_pid_tgid();
+
+	bpf_map_delete_elem(&notes, &id);
+}
+
+// A file is about to be opened: `security_file_open`. One by no name, as by a handle, is sent
+// here; of one by a name it is noted that there is an outcome to see.
+SEC("kprobe")
+int BPF_KPROBE(on_open_begun, struct file *file)
+{
+	__u64 id = bpf_get_current_pid_tgid();
+	struct task_struct *task;
+	struct scratch *s;
+	struct note *note;
+	struct path path;
+	int placed;
+
+	if (!is_followed(id >> 32))
+		return 0;
+	task = (struct task_struct *)bpf_get_current_task();
+	if (BPF_CORE_READ_INTO(&path, file, f_path))
+		return 0;
+	placed = where(task, path.mnt);
+	// The open underneath one that is seen too, or of what has no place at all, as a pipe.
+	if (placed == NOWHERE)
+		return 0;
+	note = bpf_map_lookup_elem(&notes, &id);
+	if (note) {
+		note->placed = 1;
+		return 0;
+	}
+	s = start(COLLECTOR_OPEN_UNNAMED, id >> 32);
+	if (!s)
+		return 0;
+	s->record.other = BPF_CORE_READ(file, f_flags);
+	walk(s, task, &path);
+	if (placed != PLACED) {
+		s->record.flags &= ~COLLECTOR_WHOLE;
+		s->record.flags |= COLLECTOR_ELSEWHERE;
+	}
+	send(s);
+	return 0;
+}
+
 // Every file that is opened passes here, however it was asked for.
 SEC("fexit/security_file_open")
 int BPF_PROG(on_open, struct file *file, int refused)
 {
-	__u32 process = this_process();
+	__u64 id = bpf_get_current_pid_tgid();
+	__u32 process = id >> 32;
 	struct task_struct *task;
 	struct scratch *s;
 	int placed;
@@ -548,9 +688,11 @@ int BPF_PROG(on_open, struct file *file, int refused)
 
 	if (refused || !is_followed(process))
 		return 0;
+	// One with no note was sent as it began.
+	if (!bpf_map_lookup_elem(&notes, &id))
+		return 0;
 	task = (struct task_struct *)bpf_get_current_task();
 	placed = where(task, file->f_path.mnt);
-	// The open underneath one already seen.
 	if (placed == NOWHERE)
 		return 0;
 	s = start(COLLECTOR_OPEN, process);
@@ -572,12 +714,13 @@ int BPF_PROG(on_open, struct file *file, int refused)
 			walk(s, task, &path);
 	}
 	send(s);
+	came_out();
 	return 0;
 }
 
-// A file that was asked for and not found, or not opened: the name as it was asked for,
-// and the folder it was asked from. No file was opened, so the kernel has no path of one
-// to give: a link along the name is not followed here.
+// A file that was asked for and not found, or not opened, or whose outcome was not seen: the
+// name as it was asked for, and the folder it was asked from. The kernel has no file to give
+// the path of: a link along the name is not followed here.
 static __always_inline int asked(__u32 kind, int dfd, void *pathname, __u32 flags, long result)
 {
 	__u32 process = this_process();
@@ -624,11 +767,40 @@ static __always_inline int asked(__u32 kind, int dfd, void *pathname, __u32 flag
 	return 0;
 }
 
+// The kernel lets go of a name (`putname`). When how it came out was passed over, the note is
+// still there, and the name, and the folder it was asked from.
+SEC("kprobe")
+int BPF_KPROBE(on_unseen, void *name)
+{
+	__u64 id = bpf_get_current_pid_tgid();
+	struct note *note = bpf_map_lookup_elem(&notes, &id);
+
+	if (!note || note->name != (unsigned long)name)
+		return 0;
+	unseen(note);
+	came_out();
+	return 0;
+}
+
+#define O_PATH 010000000
+
 static __always_inline int open_failed(int dfd, void *pathname, const struct open_flags *op, long result)
 {
-	if ((unsigned long)result < (unsigned long)-4095)
+	__u32 flags = BPF_CORE_READ(op, open_flag);
+
+	if ((unsigned long)result < (unsigned long)-4095) {
+		// `on_open` said how it came out, or was passed over and the note is left; but of
+		// what is opened to be named only, or has no place, there is nothing it says.
+		__u64 id = bpf_get_current_pid_tgid();
+		struct note *note = bpf_map_lookup_elem(&notes, &id);
+
+		if (note && (!note->placed || flags & O_PATH))
+			came_out();
 		return 0;
-	return asked(COLLECTOR_OPEN_FAILED, dfd, pathname, BPF_CORE_READ(op, open_flag), result);
+	}
+	asked(COLLECTOR_OPEN_FAILED, dfd, pathname, flags, result);
+	came_out();
+	return 0;
 }
 
 // The function every open goes through, under the name each kernel gives it.
@@ -656,8 +828,11 @@ int BPF_PROG(on_look, int dfd, void *pathname, unsigned int flags, struct path *
 	struct scratch *s;
 	struct path path;
 
-	if (result)
-		return asked(COLLECTOR_LOOK_FAILED, dfd, pathname, 0, result);
+	if (result) {
+		asked(COLLECTOR_LOOK_FAILED, dfd, pathname, 0, result);
+		came_out();
+		return 0;
+	}
 	if (!is_followed(process))
 		return 0;
 	s = start(COLLECTOR_LOOK, process);
@@ -673,5 +848,6 @@ int BPF_PROG(on_look, int dfd, void *pathname, unsigned int flags, struct path *
 		}
 	}
 	send(s);
+	came_out();
 	return 0;
 }
