@@ -560,6 +560,8 @@ paths, with the hash of what each holds.
 
 - **Signed.** Being able to write the ref is not authority to move it. A consumer pins the
   keys it accepts and takes nothing else, wherever it read the ref.
+- **It says whose it is.** The record names its project, and a consumer names the project it
+  follows. One of another project is refused, though the same key signed it.
 - **Forward only.** It moves only to a descendant of the commit it names. Admitting an older
   commit, or one on another line of history, leaves it where it is. Going back is the
   consumer's act.
@@ -787,19 +789,36 @@ Sealing protects the disk and its backups. It does not protect against a process
 user while the secret is open; only a separate user does. Lost hardware means new keys, listed
 beside the old until everything has moved.
 
+### A machine signs as itself
+
+A machine has one signing pair for each party it works for, a classical key and a
+post-quantum one, and signs with it everything it says for that party's projects. A key for
+each project would look like more and protect no more: whatever can use one of a machine's
+keys can use them all. Two parties have two pairs, since cutting one off must not touch the
+other.
+
+- **A statement says what it is**: its kind (admitted, passed here, asked for, ran here), its
+  project, and what it is about. So one stands for no other, whichever key made it. A pass
+  names no project: its key already says all that was run.
+- **A project says which machine it believes for what.** One pinned for passes moves no
+  channel. Ending a machine's part in a project is taking it off the project's list.
+- **A project's name is declared**, once, in its flake, and is not its address or its
+  history: a repository moves, and its history can be rewritten. The names have to differ
+  only among the projects one party's machines sign for.
+- **A new project makes no key.** A new machine makes one pair.
+
 ### Who is trusted with what
 
-Each credential says one thing, is held where that thing is done, and is useless for the
-others. None means "may deploy".
+Each credential is held where what it says is done. None means "may deploy".
 
 | Credential | Held by | It says or allows | Alone, a thief can |
 |---|---|---|---|
 | Cache read | Each machine that fetches | Fetch | Read the builds |
 | Cache write | Each machine that builds | Add paths | Add paths nobody trusts |
 | Build key | Each machine that builds | "I built this path" | Sign a path, which a gate must still admit |
-| Pass key | Each machine whose checks others rely on | "This check passed here" | Have a gate that pins it admit what did not pass |
-| Channel key | The machine that gates | "This gate admitted this commit" | Move the channel, to paths a build key signed; or to any source, where consumers take the source |
-| Qualified key | A deployment | "This ran here and verified" | Pass an admitted commit as proven |
+| Machine pair, where pinned for passes | Each machine whose checks others rely on | "This check passed here" | Have a gate that pins it admit what did not pass |
+| The same, where pinned for a channel | The machine that gates | "This gate admitted this commit of this project" | Move the channel of each project the machine gates, to paths a build key signed; or to any source, where consumers take the source |
+| The same, where pinned for a deployment | The machine that deploys | "This ran here and verified" | Pass an admitted commit as proven |
 | Approval key | A person | "Do exactly this" | Release what that deployment's command would do |
 | Root approval key | A person | "Run this as root, once" | Nothing without the person's touch |
 | Write access to the remote | Whoever may push | Carry the refs | Withhold a move, or offer an old one to a machine that never took the channel |
