@@ -19,6 +19,13 @@ and `show` to read. What a machine's jobs run are these with options a person se
 is left is a machine's upkeep, under the word `machine`: `gc`, `hint`, `service` and `turn`.
 `provable machine` with a word that is none of them exits 2.
 
+Each command below is described, with its options, by `provable COMMAND --help`. Those not
+in this table yet are described in the sections that follow it.
+
+| Command | Does | Described in |
+|---|---|---|
+| `provable show costs` | Says where the time of a repository's checks goes | [costs.rs](../crates/provable_cli/src/costs.rs) |
+
 ### `provable prove [--flake DIR] [--state DIR] [--cache DIR] [--staged | --rev REV] [--brief] [--cache-budget SIZE] [--cache-slot-limit SIZE] [--recheck] [--then-recheck] [--observe | --observer PROGRAM] [--jobs N] [--target TARGET | CHECK ...]`
 
 A run takes its source once, at its start, and is of that subject to its end: the tracked working tree by default, the index with `--staged`, or a commit with `--rev`. The working tree and the index are made a commit as they are taken (a copy of the index is brought up to the tracked files, written as a tree, and given a commit on `HEAD` with a fixed author, committer and date, so the same tree on the same parent is the same commit; the checkout's own index is not touched), and a tree that is `HEAD`'s is `HEAD`. Every evaluation of the run is of that commit (`git+file:…?rev=<commit>`), so an edit, a change to the index, a commit or a branch that moves while it runs does not reach it. A tree whose tracked files changed while they were being read is taken again, up to three times. The run's first line says what it is of: "of commit 9f8e…", or "of the working tree, as snapshot 1a2b… on 9f8e…". A snapshot's passes are kept as any run's, under their keys, so a commit of the same tree reuses them; its step records say it is of its parent, changed (`source`: `revision` the parent, `dirty` true), and the run's own record says what was asked for and what that came to (`run.json`, `subject`). An index that holds just what `HEAD` does is said as "the index, which is commit 9f8e…".
@@ -631,9 +638,9 @@ and nowhere else: by its bare name it is no command. Asked for another view, or 
 `shell`)
 and how to see the rest. `provable --help all` lists every command with its options: most
 of those are run by the jobs a machine keeps (its look, a gate, a deployment) and
-by provable itself, and are seldom typed. `provable --help COMMAND`, `provable COMMAND
---help` and a command given wrongly print that command's own lines, after what was wrong.
-Each exits 2.
+by provable itself, and are seldom typed. `provable COMMAND --help` and `provable --help
+COMMAND` describe one command and exit 0, for those in the table above; for the others they
+print its usage lines and exit 2, as a command given wrongly does after what was wrong.
 
 ### `provable show change [--flake DIR] [--state DIR] [--cache DIR] [--target TARGET] [--machine HOST ...] [--wait SECONDS] [--json] [COMMIT]`
 
@@ -738,29 +745,6 @@ dark as the reader's system is. `provable show board > board.html`, and open it.
 
 The other options are those of `show change`. Exit status: 0; 2 when the target cannot be
 told.
-
-### `provable show costs [--state DIR] [--runs N] [--json]`
-
-Says where the time of a repository's checks goes, from its records: it runs nothing and
-measures nothing anew. It reads the newest runs of the state folder and says each check
-whose command ran in them, the one that took most in all first: how many runs it ran in
-and how many a pass stood in for it, and its command's seconds in all, on the mean and at
-most, with the processor time of a run, its energy and what it received and sent where a
-record says them, and the most memory one held. For a check whose
-command says how each of its tests ended (a `test` event with
-`seconds`, as `lib.cargo` and `lib.pytest` send), it says how many tests a run of it runs,
-what they take in all, and the longest of them: tests run beside one another, so the sum
-is the work and the longest is what no run of the check is shorter than. Then the slowest
-tests, by their mean over the runs that ran them, with their most and how many runs that
-was: the slowest 20 for a person, all of them with `--json`.
-
-| Option | Default | Meaning |
-|---|---|---|
-| `--state DIR` | `.provable` | The state folder whose runs are read. |
-| `--runs N` | 50 | How many of the newest runs are read. |
-| `--json` | off | One document (`provable.costs.v1`): `runs`, how many were read; `checks`, each with `check`, `ran`, `reused`, `seconds`, `mean_seconds`, `max_seconds`, `processor_seconds` (the processor time of one run, as a mean) and `memory_peak_bytes` (the most any run held) and `energy_joules` (the processor's for one run, as a mean: the system's own count on macOS, and on Linux what the machine's collector reckoned in a run it watched), `received_bytes` and `sent_bytes` (what one run had from other machines and gave them, as a mean, from runs whose observer counted it), each over the runs whose records say it, and, when its command said its tests, `tests` (`count`, `seconds`, `longest`, `longest_seconds`, each the mean of a run's); and `tests`, each with `test`, `check`, `ran`, `mean_seconds`, `max_seconds`. |
-
-Exit status: 0; 2 when the options are wrong.
 
 ### `provable show keys [--state DIR] [--runs N] [--json]`
 

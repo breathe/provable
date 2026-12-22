@@ -16,6 +16,24 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
+/// What `provable show costs --help` says (`crate::help`).
+pub const HELP: &str = "\
+Where the time of a repository's checks goes, read from its records. Nothing is run and
+nothing is measured anew.
+
+Each check whose command ran is listed, the one that took most in all first: how often it
+ran and how often a pass stood in for it, its seconds in all, on the mean and at most, and
+what a run of it used of the machine, where the records say. When a check's command says
+how its tests ended, two sums are given for them. Tests run beside one another, so what
+they take in all is the work, and the longest is what no run of the check is shorter than.
+The 20 slowest tests follow, by their mean.
+
+  --state DIR   The state folder whose runs are read. Default: .provable
+  --runs N      How many of the newest runs are read. Default: 50
+  --json        Print one JSON document (provable.costs.v1), with every test
+
+Exit status: 0; 2 when the options are wrong.";
+
 /// How many of the newest runs are read when none is said.
 pub const RUNS: usize = 50;
 /// How many of the slowest tests the lines for a person list.

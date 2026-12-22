@@ -3191,7 +3191,12 @@ fn say_gated(report: &provable_cli::gate::GateReport, state: &std::path::Path) -
 fn main() -> ExitCode {
     // What else collects this machine's store is said by its own files, read from here.
     let _ = provable_cli::status::SYSTEM_ROOT.set(PathBuf::from("/"));
-    let request = match without_job(std::env::args().skip(1).collect()).and_then(|typed| parse(typed.into_iter())) {
+    let typed: Vec<String> = std::env::args().skip(1).collect();
+    if let Some(help) = provable_cli::help::asked(&typed, USAGE) {
+        println!("{help}");
+        return ExitCode::SUCCESS;
+    }
+    let request = match without_job(typed).and_then(|typed| parse(typed.into_iter())) {
         Ok(request) => request,
         Err(message) => {
             // A refusal ends with the usage text: said as much of it as bears on what was

@@ -2681,7 +2681,7 @@ fn the_reference_names_every_record_and_where_it_is_defined() {
     }
     let mut sources = sources!(
         admit audit authorities brought build cache change channel check claims collect confine
-        costs deploy detached due earlier events evidence gate hint hold holds hook inline_tests
+        costs deploy detached due earlier events evidence gate help hint hold holds hook inline_tests
         keys landed machine marks nix objects offered reach reads recheck red root roots run
         sample schedule scratch service shared shell signal status stderr subject take tree turn
         usage
@@ -2805,6 +2805,47 @@ fn a_steps_record_describes_every_output_it_holds() {
     assert!(unwritten.is_empty(), "described and never written: {unwritten:?}");
 }
 
+/// A command's `--help` describes the options its usage has and no others, each on a line
+/// of its own, and docs/reference.md lists the command.
+#[test]
+fn a_commands_help_describes_every_option_of_its_usage() {
+    let main = include_str!("main.rs");
+    let usage = &main[main.find("const USAGE").unwrap()..];
+    let usage = &usage[..usage.find("\";").unwrap()];
+    let option = |c: char| c.is_ascii_lowercase() || c == '-';
+    let reference = include_str!("../../../docs/reference.md");
+    assert!(crate::costs::HELP.contains(&format!("Default: {}\n", crate::costs::RUNS)));
+    for (command, text) in crate::help::COMMANDS {
+        let lines = crate::help::usage_of(command, usage).join("\n");
+        let described: String = text.lines().filter(|line| line.starts_with("  --")).collect();
+        assert_eq!(
+            words(&lines, "--", option),
+            words(&described, "--", option),
+            "{command}: its usage against its help"
+        );
+        assert!(
+            text.lines().all(|line| line.len() <= 90),
+            "{command}: a line of its help is too long for a terminal"
+        );
+        assert!(
+            reference
+                .lines()
+                .any(|line| line.starts_with(&format!("| `provable {command}` |"))),
+            "{command} is not in docs/reference.md"
+        );
+        let typed = |words: &str| words.split(' ').map(str::to_owned).collect::<Vec<_>>();
+        for asks in [format!("{command} --help"), format!("--help {command}")] {
+            let help = crate::help::asked(&typed(&asks), usage).unwrap();
+            assert!(help.contains(&lines) && help.ends_with(text), "{asks}: {help}");
+        }
+        // Asked of the program a command runs, and not of the command.
+        assert_eq!(
+            crate::help::asked(&typed(&format!("{command} -- tool --help")), usage),
+            None
+        );
+    }
+}
+
 /// docs/reference.md lists exactly the options, `PROVABLE_` variables and check attributes
 /// the code has: one missing from either side fails.
 #[test]
@@ -2841,7 +2882,10 @@ fn the_reference_names_every_option_variable_and_attribute() {
     assert!(options.len() >= 4, "{options:?}");
     // Options are documented under Commands and options; elsewhere `--` may be another tool's.
     let commands = &reference[..reference.find("## Environment variables").unwrap()];
-    let documented = words(commands, "--", option);
+    let mut documented = words(commands, "--", option);
+    for (_, text) in crate::help::COMMANDS {
+        documented.extend(words(text, "--", option));
+    }
     assert_eq!(options, documented, "options in USAGE against docs/reference.md");
 
     // Every variable the code names is documented; every documented one is named somewhere,
