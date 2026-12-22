@@ -252,8 +252,8 @@ folder. A test binary runs again only when its own bytes or the data the tests r
 change, so editing one crate runs the binaries built from it and reuses the rest, and
 editing this README reuses everything. A fifth check, `proofs`, has Lean check what that
 reuse is stated to rest on, what a run of checks promises, and what admission, a channel
-and a held deployment are stated to do (`proofs/`; docs/design.md, What reuse assumes and What the decisions are
-stated to do).
+and a held deployment are stated to do (`proofs/`; docs/design.md, What reuse assumes and What is
+proved).
 
 ```bash
 nix develop --command cargo run --bin provable -- prove

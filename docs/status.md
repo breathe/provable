@@ -5,11 +5,8 @@ code, each by the section of the design it belongs to. An entry is removed when 
 catches up, and the page is meant to shrink to nothing. What is not listed here is built
 as the design says.
 
-## The documents themselves
+## Names
 
-- design.md still says what is and is not built in the body of many sections (about
-  seventy remarks), and its Crates table has a status column. Each is moved here, or
-  dropped, as its section is reworked.
 - The model's words are not yet the words everywhere. *Verdict* remains where it is a name
   that is read back: the folder passes are kept in (`verdicts/<key>.json`, in a state
   folder and beside the builds a machine shares), the cause `verdicts_unreadable`, and the
@@ -19,52 +16,72 @@ as the design says.
   them).
 - The commands do not yet follow the stages as how_it_works.md says. Nothing shows what
   is due (`show due`). `provable deploy NAME` is `deploy want` then `deploy run`.
-- The names a person types and declares are not yet the model's either: what a
-  deployment's verify proved
-  is recorded and waited for as *qualified* (`refs/provable/qualified/`, `--qualified`),
-  and a step's record says `change` and `read`.
+- What a deployment's verify proved is recorded and waited for as *qualified*
+  (`refs/provable/qualified/`, `--qualified`), and a step's record says `change` and `read`.
   The goal is the model's names and no others: each is renamed, every repository that uses
   it is moved to the new name, and the old name is then removed, not kept beside it.
 
-## Gaps, by section of the design
+## Checks and reuse
 
 | Section | What is not built |
 |---|---|
-| The model | A step's record says its kind as `build`, `test`, `change` or `read`, not as computation, observation or effect, and names no resource. An observation leaves no measurement record of its own kind, and nothing ends a measurement when an effect touches its resource. Rule 5 is held by nothing, and a check's kind is not worked out from what it declares: one that declares a network, or runs on a schedule, leaves a pass as a computation does. No record is a transaction's: a take records how it ended and a deployment what it qualified, each in its own form. A deploy whose verify fails is not undone by itself: `provable deploy undo` goes back to the last commit that qualified when someone asks, and the design does not yet say when a deploy should do so unasked. |
-| Crates | `provable-computation`, `provable-observation`, `provable-effect`, `provable-broker`, `provable-custody` and `provable-control` do not exist. `provable-judgement` holds keys, passes, reuse, explain, the admission record with its decision, and what each of a target's requirements comes to from the facts found (a pass given the runs since, a build held, a channel's offer, a lock, authorities, claims); everything else the four are to hold is in `provable-cli`, where one function may judge, observe and change: the gate there evaluates, waits, reads the cache, finds the facts, publishes and shares in one function. How each claim of a commit bears out is still judged there (`claims`), from Git and the state folder as it reads them. An effect takes no judgement as a value, `provable-records` knows no kinds, and `provable-steps` knows no transaction and no graph. |
-| What a machine is for | Built: a machine gates a repository with one declaration and one job (`provable.gate.<name>`, `provable gate`), and proves for one gated elsewhere (`provable.prove.<name>`). Not built: which inputs a gate takes is declared to the machine with their keys, and not read from the repository's flake, so an input the flake gains is not taken until the machine's configuration names it. Nothing says that a repository has work that starts of itself and no machine gating it, nor when a gate's job last ran to its end, so a gate that has stopped looks like a branch with nothing new. A machine that proves for a gate elsewhere runs `prove --builds`, `prove --target` and `admit --only-judge` from its program's own text, where a gate's turn is one command. |
-| A configuration several machines share | Built: a machine's deployment asks a channel what it wants and deploys that, with no lock file moved (`provable.deploy.<name>`), and a target that judges a branch is admitted at each commit that lands there (`on.branch`, `provable admit --due`). Not built: going back to the last path a deployment verified (`deploy undo`); a `deploy wait --commit` that is met by a later commit than the one named, for a deployment that asks a channel; a deployment declared in the modules that publishes what it verified, or asks what another deployment verified. What the binary cache keeps is built, and a cache collected deletes nothing for its first 30 days: holds files for tagged releases, and more than one path to go back to for a deployment, are not. |
-| Converging | None of it. What exists: `provable show change --machine … --taker … --wait` reads where a change stands and waits, `provable deploy wait` waits for one deployment, and a hint tells a machine to look. Nothing reads every consumer in the order they depend on one another, says for what is held what is needed to fix it, or asks every consumer at once to look. |
-| Executors | Built: a machine's jobs take turns in one schedule, where what another machine waits for goes first (`provable machine turn`). Only a machine that proves for a gate elsewhere has the shape of a request, a taking and an answer, and only for what a target requires of a system: a request cannot name one step. It says that it took a request only once it has its turn, and never that it waits or for what or for how long, so a gate elsewhere still cannot tell a machine that is busy from one that is away. A hint starts a machine's look and not its gates, which find a channel's move at their own interval. Asking a deployment's channel waits for a proving the look has begun, and one proving for another. Root has a protocol of its own (`provable root ask`, `approve`, a socket, and SSH to reach it from elsewhere), and a machine's status is asked over SSH and its answer is not signed. No executor says what it can run or when it was last heard from: a step goes to a machine by its system and nothing else, and one that is away is found by a wait running out. |
-| Trust: Chains, roots and domains | All of it. |
-| Trust (`provable-trust`) | Minted credentials, the broker and the audit's events. Built: an authority had by name through a machine's route, delivered to one child. |
-| Trust: Algorithms do not last | A sealed box is sealed to a classical hardware key (an agreement over P-256 on a Mac), so a copy of one, in a backup say, is open to a quantum computer. The keys co-sign with ML-DSA-65, where CNSA 2.0 names ML-DSA-87. Refusal is not built, nor an algorithm's standing recorded on each admission. |
-| A check started by the machine, not by provable | Built on macOS only. |
-| A graphics processor's shader cache | Built on macOS only. On Linux a driver's shader cache is under the check's home in its scratch folder, so a check compiles its shaders on every run. |
-| A check on a device | None of it. A test on a device today is a host check that holds a named lock (`exclusive`): it leaves a pass, reused by its key like any other, that names no device; a machine declares no devices and a target requires a check of a system only. |
-| Marked data | Built: markers, the scan of a step, and the evidence line. The rest is not. |
+| The model | A step's record says its kind as `build`, `test`, `change` or `read`, not as computation, observation or effect, and names no resource. An observation leaves no measurement record of its own kind, and nothing ends a measurement when an effect touches its resource. Rule 5 is held by nothing. A check's kind is not worked out from what it declares: one that declares a network, or runs on a schedule, leaves a pass as a computation does. No record is a transaction's: a take records how it ended and a deployment what it qualified, each in its own form. |
+| A run's subject | Passes made in one checkout are not found from another of the same repository on the same machine. |
+| Checks keyed by what they consume | On Linux `lib.cargo`'s checks do not yet build with the slot shown at fixed paths, so on both systems a binary that takes a path in as text when it compiles (`env!("CARGO_MANIFEST_DIR")`) is of its checkout, and is said to be. A miss names files, not the package they are in, and says that the shell changed but not what in it. |
+| What reuse assumes | A recheck runs behind a run that asks for it, and not on a machine that is idle between requests. |
+| How far a key is from the narrowest that would do | Reads of what a check consumes, and of a family's item, are not recorded. No real cached build has been read by an observer yet. |
+| A graphics processor's shader cache | Built on macOS only. On Linux a check compiles its shaders on every run. |
+| Checks of the machine and of the world | A check is started by the system on macOS only. A check on a device is not built: such a test is a host check that holds a named lock, and leaves a pass that names no device. |
+| Assets outside the repository | Only what is pinned into the store. |
+| Stopping a check | On Linux a process that leaves the group is not followed: control groups are not used. |
+| A session has the shell its project has now | A shell loaded another way (`provable shell`, or inherited) is warned about and not loaded again. |
+
+## Evidence
+
+| Section | What is not built |
+|---|---|
+| One evidence model | Its rules are not held by tests, and records do not share the fields it names. A contradiction found after a commit was admitted is not recorded against that commit. A build's step times no phases. |
 | What a step used | A build entry's step does not say, since Nix's daemon starts what it runs. The network is not counted on macOS. A check cannot declare a bound, and no schedule reads what a step's earlier runs held. |
-| An observer of what a step's processes do | On macOS there is no collector of provable's: the observer there is a program outside provable. Reads outside a check's key are seen and not refused. |
-| A repository takes what an input's gate admitted | Built for an input that publishes a channel, and for no other. A take is made for every move of the channel: one that gives the repository nothing new (A target's channel, What a move changes) is not left out. |
-| Checks keyed by what they consume | Built, but on Linux `lib.cargo`'s checks do not yet build with the slot shown at fixed paths, so a binary that takes a path in as text when it compiles (`env!("CARGO_MANIFEST_DIR")`) is of its checkout there too, and is said to be as on macOS. |
-| Root on a machine, approved by its owner's presence | Built in part; the section says which. |
-| Resources and cleanup | `.provable/` grows without bound, a scratch folder counts toward no budget, and there is no free-space floor. |
-| One evidence model, for faster feedback | Not built except where the section says. Its rules are not held by tests. |
-| Every action a step, a pipeline declared, run on change | Not built except where the section says. |
-| A change says what it is, and points in history gather it | Not built except where the section says. |
-| One task model for CI and production | Not built. |
-| Observable tasks | Not built. |
+| An observer of what a step's processes do | On macOS there is no collector of provable's: the observer there is a program outside provable. Two runs that ask one observer do not take turns on macOS. |
+| Marked data | What a build made and what a deployment's command left are not searched. |
+| Sampling a run | A gate's wait for another machine, a machine's interval and a shell's loading are not compared with earlier ones. |
 
-## Gaps in how repositories and machines chain
+## A change on its way
 
-What [how_it_works.md](how_it_works.md) describes and the code does not do:
+| Section | What is not built |
+|---|---|
+| A change says what it is | A `declaration` claim is read and not judged. A fix's test inside a nested test module, or beside its code in a language other than Rust, is not run on the parent alone. A refused take is told to an input on the same machine only. Releases as points, with notes from claims. |
+| Builds | The stamp for each deployment, and a lock for each: there is one lock for a commit and system. |
+| A target's channel | A check's outputs are not pushed to a binary cache, so an offer of them installs only where the check ran. |
+| A repository takes what an input's gate admitted | An input that publishes no channel. A take is made for every move of the channel: one that gives the repository nothing new is not left out. |
+| Deployments | `provable deploy undo`. An approval is made on the machine that deploys, and cannot be carried from another. A deployment declared in the modules neither publishes what it verified nor follows what another did. |
+| Where one change stands | A board that stays current as records change, or covers several repositories. Who takes what is written twice, in each lock file and in the machine's own file. A machine is asked over SSH, and one that cannot be reached so shares no signed note of where a change stands there. |
+| Converging | None of it. `provable show change --wait`, `deploy wait` and a hint each do a part. |
 
-- A board that stays current as records change, or covers several repositories.
-- Who takes what is written twice: in each taking repository's lock file, and in the
-  machine's file that lists who takes what and the key each signs by. Gathering it from the
-  lock files is not built.
-- What a machine has taken and deployed is read by asking it over SSH. A signed note of
-  where a change stands there, shared beside its passes, for a machine that cannot be
-  asked, is not built.
-- A channel is started again by removing the state of whoever took it. A recorded, signed
-  step that restarts one is not built.
+## Machines
+
+| Section | What is not built |
+|---|---|
+| Every action a step | One schedule holds a run's checks, and one the three tasks of `admit` (checks, builds, the gate) or of a look. A build's entries, a channel's move, a take and a deployment are not steps of it. A check runs on a schedule or when named, and not on a commit or a channel's move. |
+| Executors | Only a machine that proves for a gate elsewhere has the shape of a request, a taking and an answer, and only for all that a target requires of a system: a request cannot name one step. It says that it took a request only once it has its turn, and never that it waits, for what or for how long, so a gate elsewhere cannot tell a busy machine from one that is away. A hint starts a machine's look and not its gates. Asking a deployment's channel waits for a proving the look has begun, and one proving for another. Root has a protocol of its own, and a machine's status is asked over SSH and not signed. No executor says what it can run or when it was last heard from. |
+| What a machine is for | Which inputs a gate takes is declared to the machine with their keys, and not read from the flake, so an input the flake gains is not taken until the machine's configuration names it. Nothing says that a repository has work that starts of itself and no machine gating it, nor when a gate's job last ran to its end. A machine that proves for a gate elsewhere runs three commands from its program's own text, where a gate's turn is one. |
+| A configuration several machines share | `deploy wait --commit` is not met by a later commit than the one named, for a deployment that asks a channel. |
+| Restarting a service | On macOS only. A verify does not count that the service runs the expected build. |
+| Root on a machine | An owner's machine finds a waiting request at its next look and is not told at once. |
+
+## Trust, resources, crates
+
+| Section | What is not built |
+|---|---|
+| Trust | `nix` is started with the caller's own Git and SSH credentials, which fetching a flake's inputs uses. Removing what a rule says may go, and one audit over every project of a machine. |
+| Chains, roots and domains | Of the credentials to be minted, only a vault's secret is: not a cloud role, nor a hosted runner's from its job's token. A route may still be a key file. A secret reaches a tool by a private file, never by a descriptor. A key a vault holds and signs with. |
+| Declared authorities | A new key's lock entry is committed on the machine that holds it, then endorsed from the endorser's checkout: nothing carries it between them. |
+| Algorithms do not last | A sealed box is sealed to a classical hardware key (an agreement over P-256 on a Mac), so a copy of one, in a backup say, is open to a quantum computer. The keys co-sign with ML-DSA-65, where CNSA 2.0 names ML-DSA-87. Refusal is not built, nor an algorithm's standing recorded on each admission. |
+| Resources and cleanup | `.provable/` grows without bound, logs among it; a scratch folder counts toward no budget; and there is no free-space floor. |
+| What the binary cache keeps | Holds for tagged releases, and more than one path to go back to for a deployment. |
+| Crates | `provable-computation`, `provable-observation`, `provable-effect`, `provable-broker`, `provable-custody` and `provable-control` do not exist. `provable-judgement` holds keys, passes, reuse, explain, the admission record with its decision, and what each of a target's requirements comes to from the facts found; everything else the four are to hold is in `provable-cli`, where one function may judge, observe and change. How each claim bears out is still judged there. An effect takes no judgement as a value, `provable-records` knows no kinds, and `provable-steps` knows no transaction and no graph. |
+| Where it leads | None of it. |
+
+A channel is started again by removing the state of whoever took it: a recorded, signed step
+that restarts one is neither built nor designed. Nor does the design say when a deployment
+whose verify fails should go back unasked.
