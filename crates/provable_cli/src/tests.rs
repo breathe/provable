@@ -18415,7 +18415,7 @@ fn a_run_says_what_the_machines_observer_saw_of_each_step() {
         store.path(),
         "observer",
         &[
-            r#"append $4 {"kind":"observer","name":"scripted","version":"3","ready":true,"covers":["fork","open","look","usage"],"usage":{"every_ms":1000,"energy":"package"}}"#,
+            r#"append $4 {"kind":"observer","name":"scripted","version":"3","ready":true,"covers":["fork","open","look","usage"],"usage":{"every_ms":1000,"energy":"package","network":true}}"#,
             "parent logs $4",
             &proves,
             "await $logs/logs/unit.log",
@@ -18438,7 +18438,7 @@ fn a_run_says_what_the_machines_observer_saw_of_each_step() {
             // And what the tree used up to now: 3 of its 4 s were the step's, and 1 this
             // process's. The step waits for it, though its events are all written.
             "sleep 0.2",
-            r#"append $4 {"kind":"usage","at_ms":$NOW_MS,"over_ms":1000,"cpu_us":4000000,"machine_cpu_us":8000000,"energy_uj":20000000,"package_uj":40000000,"pids":[[$2,1000000],[4242,2000000],[777,1000000]]}"#,
+            r#"append $4 {"kind":"usage","at_ms":$NOW_MS,"over_ms":1000,"cpu_us":4000000,"machine_cpu_us":8000000,"energy_uj":20000000,"package_uj":40000000,"pids":[[$2,1000000],[4242,2000000],[777,1000000]],"network":[[$2,50,60],[4242,3000000,40],[777,0,2]]}"#,
             "await-input",
             r#"append $4 {"kind":"observed","from_ms":0,"to_ms":$NOW_MS,"events":5}"#,
         ],
@@ -18484,6 +18484,8 @@ fn a_run_says_what_the_machines_observer_saw_of_each_step() {
         (used.drawn_joules, used.energy_by.as_str(), used.whole),
         (Some(40.0), "package", true)
     );
+    // And the bytes that were its own.
+    assert_eq!((used.received_bytes, used.sent_bytes), (Some(3_000_000), Some(42)));
     // `provable show costs` says it where the system says none of its own.
     let costs = crate::costs::costs(state.path(), 10);
     let unit_costs = costs.checks.iter().find(|check| check.check == "unit").unwrap();
@@ -18494,6 +18496,10 @@ fn a_run_says_what_the_machines_observer_saw_of_each_step() {
                 true => joules < 15.0,
                 false => joules == 15.0,
             })
+    );
+    assert_eq!(
+        (unit_costs.received_bytes, unit_costs.sent_bytes),
+        (Some(3_000_000), Some(42))
     );
     // What the step read of its inputs is what the observer saw it open or ask about in
     // the folder its command worked in, in place of what access times showed (nothing: the
@@ -18809,8 +18815,10 @@ fn a_run_asks_the_machines_collector_and_goes_on_without_one() {
         ("provable-collector", "7", 1, 1),
         "{seen:?}"
     );
-    // The step's part of what was counted. This machine counts no energy, and none is said.
+    // The step's part of what was counted. This machine counts no energy and its collector
+    // no bytes, and none is said: not that there were none.
     let used = seen.used.unwrap();
+    assert_eq!((used.received_bytes, used.sent_bytes), (None, None));
     assert_eq!((used.cpu_seconds, used.energy_joules, used.whole), (0.25, None, true));
     assert_eq!(seen.paths, [("/etc/hosts".to_owned(), "r".to_owned())]);
     let said = fs::read_to_string(ran.run_dir.join("observed.jsonl")).unwrap();

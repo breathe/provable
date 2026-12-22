@@ -57,6 +57,12 @@ pub struct CheckCost {
     /// system said it, or as the machine's observer reckoned it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub energy_joules: Option<f64>,
+    /// The bytes one run had from other machines, and gave them, as a mean over the runs
+    /// whose observer counted them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub received_bytes: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sent_bytes: Option<u64>,
     /// Its tests, when its command said how each ended.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tests: Option<TestsCost>,
@@ -126,6 +132,8 @@ pub fn costs(state: &Path, runs: usize) -> Costs {
     let mut tests: BTreeMap<(String, String), Sum> = BTreeMap::new();
     let mut used: BTreeMap<String, (Sum, u64)> = BTreeMap::new();
     let mut energy: BTreeMap<String, Sum> = BTreeMap::new();
+    // By check: what a run received, and what it sent.
+    let mut network: BTreeMap<String, (Sum, Sum)> = BTreeMap::new();
     for run in &newest {
         let run_dir = folder.join(run);
         let Ok(steps) = fs::read_dir(run_dir.join("steps")) else {
@@ -166,6 +174,15 @@ pub fn costs(state: &Path, runs: usize) -> Costs {
                 .or_else(|| reckoned["energy_joules"].as_f64().filter(|_| reckoned["whole"] == true))
             {
                 energy.entry(check.to_owned()).or_default().add(joules);
+            }
+            if let (Some(received), Some(sent), true) = (
+                reckoned["received_bytes"].as_f64(),
+                reckoned["sent_bytes"].as_f64(),
+                reckoned["whole"] == true,
+            ) {
+                let sums = network.entry(check.to_owned()).or_default();
+                sums.0.add(received);
+                sums.1.add(sent);
             }
             let Ok(events) = fs::read_to_string(crate::events::file(&run_dir, check)) else {
                 continue;
@@ -231,6 +248,8 @@ pub fn costs(state: &Path, runs: usize) -> Costs {
                 processor_seconds: used.get(&check).map(|(processor, _)| processor.mean()),
                 memory_peak_bytes: used.get(&check).map(|(_, memory)| *memory),
                 energy_joules: energy.get(&check).map(Sum::mean),
+                received_bytes: network.get(&check).map(|(received, _)| received.mean() as u64),
+                sent_bytes: network.get(&check).map(|(_, sent)| sent.mean() as u64),
                 tests,
                 check,
             }
@@ -269,8 +288,17 @@ pub fn said(costs: &Costs, state: &Path) -> Vec<String> {
                 .energy_joules
                 .map(|joules| format!(" and {joules:.0} J"))
                 .unwrap_or_default();
+            // Most checks have no network, and nothing is said of it.
+            let network = match (check.received_bytes, check.sent_bytes) {
+                (Some(received), Some(sent)) if received + sent > 0 => format!(
+                    ", {} received and {} sent",
+                    crate::usage::size(received),
+                    crate::usage::size(sent)
+                ),
+                _ => String::new(),
+            };
             lines.push(format!(
-                "            {processor:.1}s of processor time{energy} a run, {} of memory at most",
+                "            {processor:.1}s of processor time{energy}{network} a run, {} of memory at most",
                 crate::usage::size(memory)
             ));
         }

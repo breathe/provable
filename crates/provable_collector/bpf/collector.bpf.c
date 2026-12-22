@@ -85,6 +85,26 @@ struct linux_binprm {
 struct open_flags {
 	int open_flag;
 };
+struct in6_addr {
+	union {
+		__u8 u6_addr8[16];
+	} in6_u;
+};
+struct sock_common {
+	__be32 skc_daddr;
+	unsigned short skc_family;
+	struct in6_addr skc_v6_daddr;
+};
+struct sock {
+	struct sock_common __sk_common;
+};
+struct socket {
+	struct sock *sk;
+};
+struct msghdr {
+	void *msg_name;
+	int msg_namelen;
+};
 #pragma clang attribute pop
 
 char LICENSE[] SEC("license") = "Dual MIT/GPL";
@@ -125,8 +145,8 @@ struct {
 } scratches SEC(".maps");
 
 // How long each process of the tree has run on a processor since the watch began, as far
-// as the last time one of its tasks left a processor. A process stays here after its end
-// until the daemon has read it.
+// as the last time one of its tasks left a processor, and what it moved over the network. A
+// process stays here after its end until the daemon has read it.
 struct {
 	__uint(type, BPF_MAP_TYPE_HASH);
 	__uint(max_entries, 262144);
@@ -389,6 +409,105 @@ int BPF_PROG(on_switch, int preempt, struct task_struct *prev, struct task_struc
 	if (count)
 		*count += spent;
 	return 0;
+}
+
+#define AF_INET 2
+#define AF_INET6 10
+#define MSG_PEEK 0x2
+#define MSG_ERRQUEUE 0x2000
+
+// Whether an address is this machine's own loopback: 127.0.0.0/8, ::1, or the first written
+// as an address of the second kind (::ffff:127.0.0.0/104).
+static __always_inline int loopback(const __u8 *address, int family)
+{
+	int at;
+
+	if (family == AF_INET)
+		return address[0] == 127;
+	for (at = 0; at < 10; at++)
+		if (address[at])
+			return 0;
+	if (address[10] == 0xff && address[11] == 0xff)
+		return address[12] == 127;
+	return !address[10] && !address[11] && !address[12] && !address[13] && !address[14] && address[15] == 1;
+}
+
+// Whether what was sent or received was to or from this machine's loopback: by the address
+// given with the message, which a socket that is not connected has, or else by the one the
+// socket is connected to. Where neither says, it is not taken to be.
+static __always_inline int stayed(struct socket *sock, struct msghdr *msg)
+{
+	struct sock *sk = BPF_CORE_READ(sock, sk);
+	void *name = BPF_CORE_READ(msg, msg_name);
+	__u8 address[16] = {};
+	__u16 family = 0;
+
+	// A `struct sockaddr` as a program writes it: the family, and the address 4 bytes in
+	// (AF_INET) or 8 (AF_INET6).
+	if (name && BPF_CORE_READ(msg, msg_namelen) > 0) {
+		bpf_probe_read_kernel(&family, sizeof(family), name);
+		if (family == AF_INET)
+			bpf_probe_read_kernel(address, 4, name + 4);
+		else if (family == AF_INET6)
+			bpf_probe_read_kernel(address, 16, name + 8);
+		else
+			return 0;
+		return loopback(address, family);
+	}
+	family = BPF_CORE_READ(sk, __sk_common.skc_family);
+	if (family == AF_INET)
+		bpf_core_read(address, 4, &sk->__sk_common.skc_daddr);
+	else
+		bpf_core_read(address, 16, &sk->__sk_common.skc_v6_daddr);
+	return loopback(address, family);
+}
+
+// Bytes a process gave to a socket of the internet's kinds, or took from one: what the
+// program sent and was sent, without what the protocol adds or sends again. Attached only for
+// a watch that asked what the tree uses.
+static __always_inline int moved(struct socket *sock, struct msghdr *msg, int bytes, int out)
+{
+	__u32 process = this_process();
+	struct collector_ran *of, new = {};
+
+	if (bytes <= 0 || !is_followed(process) || stayed(sock, msg))
+		return 0;
+	of = bpf_map_lookup_elem(&ran, &process);
+	if (!of) {
+		new.born_ns = bpf_ktime_get_ns();
+		bpf_map_update_elem(&ran, &process, &new, BPF_NOEXIST);
+		of = bpf_map_lookup_elem(&ran, &process);
+		if (!of)
+			return 0;
+	}
+	__sync_fetch_and_add(out ? &of->sent : &of->received, bytes);
+	return 0;
+}
+
+SEC("fexit/inet_sendmsg")
+int BPF_PROG(on_send, struct socket *sock, struct msghdr *msg, unsigned long size, int bytes)
+{
+	return moved(sock, msg, bytes, 1);
+}
+
+SEC("fexit/inet6_sendmsg")
+int BPF_PROG(on_send_6, struct socket *sock, struct msghdr *msg, unsigned long size, int bytes)
+{
+	return moved(sock, msg, bytes, 1);
+}
+
+// What is only looked at is received by a later call, and what is read of the errors is
+// what was sent.
+SEC("fexit/inet_recvmsg")
+int BPF_PROG(on_receive, struct socket *sock, struct msghdr *msg, unsigned long size, int flags, int bytes)
+{
+	return flags & (MSG_PEEK | MSG_ERRQUEUE) ? 0 : moved(sock, msg, bytes, 0);
+}
+
+SEC("fexit/inet6_recvmsg")
+int BPF_PROG(on_receive_6, struct socket *sock, struct msghdr *msg, unsigned long size, int flags, int bytes)
+{
+	return flags & (MSG_PEEK | MSG_ERRQUEUE) ? 0 : moved(sock, msg, bytes, 0);
 }
 
 // Where a mount is, for a process: among the mounts the process has (PLACED), among

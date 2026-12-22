@@ -119,6 +119,10 @@ pub enum Line {
         package_uj: Option<u64>,
         #[serde(default)]
         pids: Vec<(i64, u64)>,
+        /// Each process that had bytes from another machine or gave it some: how many it
+        /// received, and sent.
+        #[serde(default)]
+        network: Vec<(i64, u64, u64)>,
     },
     Fork {
         at_ms: i64,
@@ -189,13 +193,16 @@ pub enum Line {
     },
 }
 
-/// How an observer that covers `usage` reckons the tree's energy, as its first line says.
+/// How an observer that covers `usage` counts what the tree uses, as its first line says.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct Reckoned {
     /// What the energy is divided from: `cores`, `package`, or `none` where the processor
     /// counts none.
     #[serde(default)]
     pub energy: String,
+    /// Whether it counts what is sent and received.
+    #[serde(default)]
+    pub network: bool,
 }
 
 /// What a step's processes used, as an observer that covers `usage` counted it.
@@ -214,6 +221,13 @@ pub struct Used {
     pub drawn_joules: Option<f64>,
     /// `none` where the machine's processor counts no energy, and so none is said.
     pub energy_by: String,
+    /// The bytes they had from other machines and gave them, where the observer counts
+    /// them: what the programs were sent and sent, not what went over the machine's own
+    /// loopback nor what the network's protocols add.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub received_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sent_bytes: Option<u64>,
     /// Whether it is all of it: counted up to the step's end, with nothing lost.
     pub whole: bool,
 }
@@ -488,8 +502,8 @@ pub struct Observer {
     pub version: String,
     pub covers: Vec<String>,
     pub follows: Vec<String>,
-    /// What it reckons the tree's energy from, when it covers `usage`.
-    energy_by: Option<String>,
+    /// How it counts what the tree uses, when it covers `usage`.
+    counts: Option<Reckoned>,
     /// The length of the path it reported whole before any step.
     pub proven_path_bytes: usize,
     /// How long it took to say it was ready: a part of the run with a measured length.
@@ -558,10 +572,12 @@ impl Observer {
                     read_to: std::cell::Cell::new(0),
                     name,
                     version,
-                    energy_by: covers
-                        .iter()
-                        .any(|kind| kind == crate::line::USAGE)
-                        .then(|| usage.map_or_else(|| crate::usage::BY_NOTHING.into(), |usage| usage.energy)),
+                    counts: covers.iter().any(|kind| kind == crate::line::USAGE).then(|| {
+                        usage.unwrap_or_else(|| Reckoned {
+                            energy: crate::usage::BY_NOTHING.into(),
+                            network: false,
+                        })
+                    }),
                     covers,
                     follows,
                     proven_path_bytes,
@@ -608,12 +624,12 @@ impl Observer {
         let from = self.read_to.get();
         // What the step used is counted now, and not at the observer's next second: the
         // count that says it is the first made after the step's end.
-        if let (Some(_), Some(lease)) = (&self.energy_by, &self.lease) {
+        if let (Some(_), Some(lease)) = (&self.counts, &self.lease) {
             lease.count();
         }
         let (lines, behind, counted) = loop {
             let (lines, places) = read_from(&self.out, from);
-            let counted = self.energy_by.is_none()
+            let counted = self.counts.is_none()
                 || lines
                     .iter()
                     .any(|line| matches!(line, Ok(Line::Usage { at_ms, .. }) if *at_ms >= ended_ms));
@@ -683,20 +699,19 @@ impl Observer {
         observed.covers = self.covers.clone();
         observed.follows = self.follows.clone();
         observed.behind = behind;
-        match (&self.energy_by, &mut observed.used) {
-            (Some(by), Some(used)) => {
-                used.energy_by = by.clone();
-                used.whole = counted && !observed.lost && !behind && observed.unread == 0;
+        // One that does not say it covers this is not read as though it did.
+        observed.used = self.counts.as_ref().map(|counts| {
+            // Where no count holds any of the step's processes, nothing is known to be whole.
+            let whole = observed.used.is_some() && counted && !observed.lost && !behind && observed.unread == 0;
+            let used = observed.used.take().unwrap_or_default();
+            Used {
+                energy_by: counts.energy.clone(),
+                received_bytes: counts.network.then(|| used.received_bytes.unwrap_or(0)),
+                sent_bytes: counts.network.then(|| used.sent_bytes.unwrap_or(0)),
+                whole,
+                ..used
             }
-            // One that does not say it covers this is not read as though it did.
-            (None, _) => observed.used = None,
-            (Some(by), None) => {
-                observed.used = Some(Used {
-                    energy_by: by.clone(),
-                    ..Used::default()
-                });
-            }
-        }
+        });
         // What it opened or asked about in the folder its command works in is all of it
         // only when nothing of the step's was lost, late or unplaced there.
         let within = (inputs.is_some() && within.whole && !observed.lost && !behind && observed.unread == 0)
@@ -891,11 +906,18 @@ fn used_by(lines: &[Result<Line, ()>], processes: &BTreeSet<i64>) -> Option<Used
             cores_uj,
             package_uj,
             pids,
+            network,
             ..
         } = line
         else {
             continue;
         };
+        // What was sent and received is each process's own, and nothing is divided.
+        for (_, received, sent) in network.iter().filter(|(pid, ..)| processes.contains(pid)) {
+            let used = all.get_or_insert_default();
+            *used.received_bytes.get_or_insert(0) += received;
+            *used.sent_bytes.get_or_insert(0) += sent;
+        }
         let own: u64 = pids
             .iter()
             .filter(|(pid, _)| processes.contains(pid))
@@ -1446,6 +1468,29 @@ not a line
             (used.cpu_seconds, used.energy_joules, used.drawn_joules),
             (1.0, None, None)
         );
+    }
+
+    /// What a step sent and received is what its own processes did, whoever else's bytes
+    /// the same count holds, and in a stretch in which none of them ran long enough to say.
+    #[test]
+    fn a_steps_bytes_are_its_own_processes() {
+        let said = lines(
+            r#"{"kind":"fork","at_ms":50,"pid":7,"ppid":1}
+{"kind":"fork","at_ms":100,"pid":10,"ppid":1}
+{"kind":"fork","at_ms":110,"pid":11,"ppid":10}
+{"kind":"usage","at_ms":150,"cpu_us":3000,"machine_cpu_us":4000,"pids":[[7,1000],[10,2000]],"network":[[7,900,90],[10,500,20],[11,0,7]]}
+{"kind":"usage","at_ms":160,"cpu_us":1000,"machine_cpu_us":4000,"pids":[[7,1000]],"network":[[1,8,8],[11,1000,1]]}
+"#,
+        );
+        let places = Places {
+            own: &[],
+            system: &[],
+            not_system: &[],
+            hidden: None,
+        };
+        let used = attribute(&said, 1, 100, 200, &places, 400).used.unwrap();
+        assert_eq!((used.received_bytes, used.sent_bytes), (Some(1_500), Some(28)));
+        assert_eq!((used.cpu_seconds, used.machine_cpu_seconds), (0.002, 0.004));
     }
 
     /// A count is asked for at once, and asking for counts does not put a renewal off.

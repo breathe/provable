@@ -18,10 +18,13 @@
 #define COLLECTOR_BUSY_ALL 0
 #define COLLECTOR_BUSY_TREE 1
 
-/* How long a process of the tree has run, and when it was first seen to. */
+/* How long a process of the tree has run, when it was first seen to run or to use the
+ * network, and how many bytes it had from other machines and gave them. */
 struct collector_ran {
 	__u64 ns;
 	__u64 born_ns;
+	__u64 received;
+	__u64 sent;
 };
 
 /* What runs on a processor now: since when, which process, and whether it is the

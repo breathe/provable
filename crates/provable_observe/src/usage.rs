@@ -1,8 +1,12 @@
-//! What the tree uses: how long its processes ran on the machine's processors, and how much
-//! of the energy the processors drew is the tree's.
+//! What the tree uses: how long its processes ran on the machine's processors, how much of
+//! the energy the processors drew is the tree's, and how many bytes it had from other
+//! machines and gave them.
 //!
-//! A collector has the kernel count time and the processor count energy. Both are totals. This takes them every so often and writes what was
-//! added since the last time.
+//! A collector has the kernel count time and bytes and the processor count energy. All are
+//! totals. This takes them every so often and writes what was added since the last time.
+//!
+//! Bytes are measured, by process: what a program gave a socket or took from one, without
+//! what went over the machine's own loopback.
 //!
 //! Time is measured: each moment a task of the tree held a processor. Energy is not: a
 //! processor says how much it drew, never for whom. The tree's part is reckoned from its
@@ -33,10 +37,12 @@ pub struct Counts {
     pub cores: Vec<(Vec<u32>, u64)>,
     /// The package's energy, in microjoules, where it is counted.
     pub package: Option<u64>,
+    /// Whether what is sent and received is counted: when not, `ran` says none of it.
+    pub network: bool,
 }
 
-/// How long one process of the tree has run.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// How long one process of the tree has run, and what it sent and received.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Ran {
     pub process: u32,
     /// When it was first seen to run, by the kernel's clock: a number given to another
@@ -44,6 +50,9 @@ pub struct Ran {
     pub born_ns: u64,
     /// How long, in nanoseconds.
     pub ns: u64,
+    /// The bytes it had from other machines, and gave them.
+    pub received: u64,
+    pub sent: u64,
 }
 
 /// How the tree's energy is reckoned, as the first line says it.
@@ -79,6 +88,9 @@ pub struct Used {
     pub package_uj: Option<u64>,
     /// Each process that ran, with how long, in microseconds.
     pub pids: Vec<(u32, u64)>,
+    /// Each process that had bytes from another machine or gave it some: how many it
+    /// received, and sent.
+    pub network: Vec<(u32, u64, u64)>,
 }
 
 /// `part` of `whole`, of `amount`. Nothing of nothing.
@@ -110,17 +122,23 @@ pub fn used(before: &Counts, now: &Counts) -> Used {
     };
     let [all_ns, tree_ns] = over(&mut (0..busy.len()));
     // A process is the same one as before when its number and its first moment are.
-    let was: BTreeMap<(u32, u64), u64> = before
-        .ran
-        .iter()
-        .map(|ran| ((ran.process, ran.born_ns), ran.ns))
-        .collect();
+    let was: BTreeMap<(u32, u64), &Ran> = before.ran.iter().map(|ran| ((ran.process, ran.born_ns), ran)).collect();
     let mut pids: BTreeMap<u32, u64> = BTreeMap::new();
+    let mut network: BTreeMap<u32, (u64, u64)> = BTreeMap::new();
     for ran in &now.ran {
-        let before = was.get(&(ran.process, ran.born_ns)).copied().unwrap_or(0);
-        *pids.entry(ran.process).or_default() += added(before, ran.ns) / 1000;
+        let nothing = Ran::default();
+        let before = was.get(&(ran.process, ran.born_ns)).copied().unwrap_or(&nothing);
+        *pids.entry(ran.process).or_default() += added(before.ns, ran.ns) / 1000;
+        let (received, sent) = network.entry(ran.process).or_default();
+        *received += added(before.received, ran.received);
+        *sent += added(before.sent, ran.sent);
     }
     let pids: Vec<(u32, u64)> = pids.into_iter().filter(|(_, ran)| *ran > 0).collect();
+    let network = network
+        .into_iter()
+        .filter(|(_, (received, sent))| received + sent > 0)
+        .map(|(process, (received, sent))| (process, received, sent))
+        .collect();
     let core_was: BTreeMap<&[u32], u64> = before
         .cores
         .iter()
@@ -157,6 +175,7 @@ pub fn used(before: &Counts, now: &Counts) -> Used {
         cores_uj,
         package_uj,
         pids,
+        network,
     }
 }
 
@@ -182,7 +201,7 @@ impl Usage {
     /// count was `asked` for: whoever asked waits for the answer.
     pub fn take(&mut self, out: &mut Vec<u8>, counts: Counts, at_ms: i64, asked: bool) {
         let used = used(&self.before, &counts);
-        if asked || used.cpu_us > 0 || !used.pids.is_empty() {
+        if asked || used.cpu_us > 0 || !used.pids.is_empty() || !used.network.is_empty() {
             line::usage(out, at_ms, at_ms - self.at_ms, &used);
         }
         self.before = counts;
@@ -202,6 +221,7 @@ mod tests {
                     process: *process,
                     born_ns: 1,
                     ns: *ns,
+                    ..Ran::default()
                 })
                 .collect(),
             busy: busy.to_vec(),
@@ -230,6 +250,33 @@ mod tests {
         let mut now = counts(&[(7, 2_000_000)], &[[11_000_000, 11_000_000]]);
         now.ran[0].born_ns = 50;
         assert_eq!(used(&before, &now).pids, [(7, 2_000)]);
+    }
+
+    /// Bytes are what each process added since the last taking, and a process that added
+    /// none is not listed. A number given to a new process brings none of the old one's.
+    #[test]
+    fn bytes_are_what_each_process_added() {
+        let moved = |process, born_ns, received, sent| Ran {
+            process,
+            born_ns,
+            ns: 0,
+            received,
+            sent,
+        };
+        let before = Counts {
+            ran: vec![moved(7, 1, 1_000, 10), moved(8, 1, 500, 500), moved(9, 1, 70, 7)],
+            ..Counts::default()
+        };
+        let now = Counts {
+            ran: vec![moved(7, 1, 4_000, 10), moved(8, 1, 500, 500), moved(9, 2, 5, 6)],
+            ..Counts::default()
+        };
+        assert_eq!(used(&before, &now).network, [(7, 3_000, 0), (9, 5, 6)]);
+        // It is said though none of them ran for as much as a microsecond.
+        let mut out = vec![];
+        Usage::begin(before, 1_000).take(&mut out, now, 2_000, false);
+        let said: serde_json::Value = serde_json::from_slice(&out).unwrap();
+        assert_eq!(said["network"], serde_json::json!([[7, 3_000, 0], [9, 5, 6]]));
     }
 
     #[test]

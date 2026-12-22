@@ -325,7 +325,7 @@ fn begin<S: Source>(mut stream: UnixStream, source: &mut Result<S, String>, opti
         &options.version,
         usage
             .as_ref()
-            .map(|counts| (USAGE_EVERY.as_millis() as u64, counts.energy_by())),
+            .map(|counts| (USAGE_EVERY.as_millis() as u64, counts.energy_by(), counts.network)),
     );
     for (process, parent) in already {
         watch.already(&mut out, from_ms, process, parent);

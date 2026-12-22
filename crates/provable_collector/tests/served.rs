@@ -445,21 +445,25 @@ fn a_watch_asked_what_the_tree_uses_says_it_as_it_goes_and_at_its_end() {
                 process: me,
                 born_ns: 1,
                 ns: ran,
+                received: ran / 1_000,
+                sent: 5,
             }],
             busy: vec![[2 * ran, ran]],
             cores: vec![],
             package: Some(package),
+            network: true,
         };
     };
     set(0, 1_000);
     let (lease, asker) = daemon.ask_with("observed.jsonl", me, true);
     until("the first line", || !daemon.lines("observed.jsonl").is_empty());
-    // The first line says the kind is covered, how often, and how energy is reckoned.
+    // The first line says the kind is covered, how often, how energy is reckoned, and that
+    // bytes are counted.
     assert_eq!(
         daemon.lines("observed.jsonl")[0],
         json!({"kind":"observer","name":"provable-collector","version":"7","ready":true,
             "covers":["fork","exec","exit","open","look","usage"],"follows":["descendants"],
-            "usage":{"every_ms":1000,"energy":"package"}})
+            "usage":{"every_ms":1000,"energy":"package","network":true}})
     );
     // The tree runs 4 ms of the 8 ms anything ran, while the package draws 6000 µJ.
     set(4_000_000, 7_000);
@@ -478,6 +482,8 @@ fn a_watch_asked_what_the_tree_uses_says_it_as_it_goes_and_at_its_end() {
         (&json!(4_000), &json!(8_000), &json!(3_000), &json!(6_000))
     );
     assert_eq!(first["pids"], json!([[me, 4_000]]));
+    // What it had sent before the watch began is not this watch's.
+    assert_eq!(first["network"], json!([[me, 4_000, 0]]));
     assert!(first.get("cores_uj").is_none());
     // What it used after that is said when the watch ends, however soon that is.
     set(5_000_000, 7_500);
@@ -527,6 +533,7 @@ fn a_watch_that_did_not_ask_what_the_tree_uses_is_told_nothing_of_it() {
             process: me,
             born_ns: 1,
             ns: 9_000_000,
+            ..Ran::default()
         }],
         busy: vec![[9_000_000, 9_000_000]],
         ..Counts::default()

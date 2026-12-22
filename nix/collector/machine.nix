@@ -6,7 +6,8 @@
 # - the kernel takes the programs from a daemon that is not root and holds CAP_BPF and
 #   CAP_PERFMON alone;
 # - a second collector does not start, and one who may not ask cannot;
-# - a file copied with no byte of it read is seen, and what a tree uses is said;
+# - a file copied with no byte of it read is seen, and what a tree uses is said, to the byte
+#   for what it had from another machine and gave it;
 # - the watch ends when its lease closes, and nothing is followed after;
 # - with `provable`: provable's own proof of an observer passes, the step's record says what
 #   the step opened outside its own folders, with a file looked for and not there among
@@ -39,6 +40,8 @@
       ++ lib.optional (provable != null) provable;
       # What asks the collector as a run does, for what no run asks yet.
       environment.etc."ask.py".source = ./ask.py;
+      # What moves known numbers of bytes over the network.
+      environment.etc."moved.py".source = ./moved.py;
       environment.etc."observed_fixture".source = ./fixture;
       nix.settings.experimental-features = [
         "nix-command"

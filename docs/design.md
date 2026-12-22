@@ -1670,6 +1670,13 @@ addresses) is the observer's, below, and is asked for.
   be judged. The run asks for a count as each step's command ends, so a step's last part
   of a second is its own and nothing waits a second for it. Where no counter is, the time
   is said and the energy is not.
+- **The network is counted by the observer, and only what leaves the machine.** No system
+  tells a user how many bytes a process of theirs moved, so this too is said only in a run
+  that is observed, and the collector counts it. It is exact, and each process's own: what
+  its programs were sent and sent, in bytes, without what the protocols add. What goes
+  over the machine's loopback is left out, since a test that talks to a server it started
+  costs nobody a network. A step whose network was counted and that used none says 0; one
+  whose network was not counted says nothing of it.
 - **The same while it runs and after.** A command that runs for a second or more leaves a
   history as it goes: a line a second, then further apart, each a sixtieth of the run from
   the last, so an hour leaves some three hundred lines and nothing has to be cut. `provable
@@ -1680,7 +1687,8 @@ addresses) is the observer's, below, and is asked for.
   so it is in no key, and a pass does not hold it. `provable show costs` adds it up by
   check.
 - **What it does not say.** Work done for the step by a process that is not below it: a
-  build Nix makes, which its daemon starts; a service the step asks; the graphics
+  build Nix makes, which its daemon starts; a service the step asks, and what that service
+  has from the network for it; the graphics
   processor's time and energy, though on macOS the memory a process asked of it is in the
   memory. Memory that two processes share is counted for each, and pages of files that the
   system can drop are not counted.

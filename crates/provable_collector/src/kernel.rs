@@ -31,6 +31,16 @@ const READINGS: usize = 4;
 /// The one that counts time, attached only for a watch that asked what the tree uses: it
 /// runs at every switch of tasks on the machine.
 const SWITCH: (&str, &str) = ("on_switch", "sched_switch");
+/// The ones that count what is sent and received, by the kernel's function each follows: for
+/// both kinds of address the internet has. Attached for the same watches. A kernel that does
+/// not have them all in itself (one built without the second kind, or with it as a module)
+/// has nothing counted, and a watch says so.
+const NETWORK: [(&str, &str); 4] = [
+    ("on_send", "inet_sendmsg"),
+    ("on_send_6", "inet6_sendmsg"),
+    ("on_receive", "inet_recvmsg"),
+    ("on_receive_6", "inet6_recvmsg"),
+];
 /// The function every open goes through, by the program for the name a kernel gives it:
 /// the first that the running kernel has is used.
 const OPENS_FAILED: [(&str, &str); 2] = [
@@ -38,14 +48,17 @@ const OPENS_FAILED: [(&str, &str); 2] = [
     ("on_open_failed_before", "do_filp_open"),
 ];
 
-/// How long a process has run, as the kernel keeps it (`struct collector_ran`).
+/// How long a process has run and what it moved over the network, as the kernel keeps it
+/// (`struct collector_ran`).
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 struct RanFor {
     ns: u64,
     born_ns: u64,
+    received: u64,
+    sent: u64,
 }
-// SAFETY: two numbers, with no bytes between or after them.
+// SAFETY: four numbers, with no bytes between or after them.
 unsafe impl aya::Pod for RanFor {}
 
 /// What runs on a processor now, as the kernel keeps it (`struct collector_running`).
@@ -76,6 +89,8 @@ pub struct Kernel {
     since: PerCpuArray<MapData, Running>,
     /// The program for opens that failed which this kernel took.
     open_failed: &'static str,
+    /// Whether it took the programs that count what is sent and received.
+    network: bool,
     links: Vec<Link>,
     /// The energy counters, open while a watch asks what the tree uses.
     energy: Option<Energy>,
@@ -127,6 +142,17 @@ impl Kernel {
                 refused.join("; ")
             )
         })?;
+        let mut network = true;
+        for (program, function) in NETWORK {
+            if let Err(error) = function_of(&mut programs, program)?.load(function, &types) {
+                eprintln!(
+                    "provable-collector: what is sent and received is not counted: the kernel did not take {program} ({function}): {}",
+                    whole(&error)
+                );
+                network = false;
+                break;
+            }
+        }
         let map = |programs: &mut Ebpf, name: &str| {
             programs
                 .take_map(name)
@@ -147,6 +173,7 @@ impl Kernel {
             busy,
             since,
             open_failed,
+            network,
             links: vec![],
             energy: None,
             ended: Default::default(),
@@ -156,7 +183,8 @@ impl Kernel {
     /// Follow `root` and every process that descends from it, from now. What is given back
     /// is each process that already descended from it, with the one that made it, in the
     /// order they were made: those are followed too. With `usage`, the time the tree runs
-    /// is counted from now, and the energy counters are opened.
+    /// and what it sends and receives are counted from now, and the energy counters are
+    /// opened.
     pub fn follow(&mut self, root: u32, usage: bool) -> Result<Vec<(u32, u32)>, String> {
         self.release();
         self.followed
@@ -248,8 +276,8 @@ impl Kernel {
             }
             busy[1] += so_far;
             let of = ran.entry(running.process).or_insert(RanFor {
-                ns: 0,
                 born_ns: running.began_ns,
+                ..RanFor::default()
             });
             of.ns += so_far;
         }
@@ -270,6 +298,8 @@ impl Kernel {
                 process,
                 born_ns: of.born_ns,
                 ns: of.ns,
+                received: of.received,
+                sent: of.sent,
             })
             .collect();
         Some(Counts {
@@ -277,6 +307,7 @@ impl Kernel {
             busy,
             cores,
             package,
+            network: self.network,
         })
     }
 
@@ -287,7 +318,11 @@ impl Kernel {
                 .map_err(|error| format!("{program} could not be attached to {tracepoint}: {}", whole(&error)))?;
             self.links.push(Link::Tracepoint(program, link));
         }
-        for program in ["on_open", "on_look", self.open_failed] {
+        let network = NETWORK
+            .into_iter()
+            .filter(|_| usage && self.network)
+            .map(|(program, _)| program);
+        for program in ["on_open", "on_look", self.open_failed].into_iter().chain(network) {
             let link = function_of(&mut self.programs, program)?
                 .attach()
                 .map_err(|error| format!("{program} could not be attached: {}", whole(&error)))?;

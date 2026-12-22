@@ -53,6 +53,8 @@ with subtest("a real run of provable is observed"):
         assert "energy_joules" not in used and "drawn_joules" not in used, used
     else:
         assert used["energy_joules"] <= used["drawn_joules"], used
+    # Its network is cut, and it used none: that is counted, and not left unsaid.
+    assert used["received_bytes"] == 0 and used["sent_bytes"] == 0, used
     # What it read of its inputs is known from what was seen, a file only asked about too.
     assert step["output"]["inputs_read"]["by"] == "observer", step["output"]["inputs_read"]
 

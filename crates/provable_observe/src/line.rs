@@ -10,6 +10,8 @@
 //! - `{"kind":"look","at_ms","pid","path"}` for a file asked about and not opened, with the
 //!   same three; a path that was not there is the name as it was asked for, and says so
 //!   (`"as_asked":true`), as the path of an open that failed does;
+//! - `{"kind":"usage","at_ms","over_ms",…}` for a watch that asked what the tree uses
+//!   ([`usage`]);
 //! - `{"kind":"lost","at_ms","records"}` when the kernel dropped records;
 //! - `{"kind":"mark","at_ms"}` when everything before that time has been written;
 //! - `{"kind":"expiring","at_ms","in_s"}` when it will stop of its own accord soon;
@@ -66,9 +68,9 @@ fn end(out: &mut Vec<u8>, mut line: String) {
 }
 
 /// The first line of an observer that watches, of the version `version`. `usage`, for a
-/// watch that was asked what the tree uses: how often it says, and how the tree's energy is
-/// reckoned.
-pub fn ready(out: &mut Vec<u8>, version: &str, usage: Option<(u64, &str)>) {
+/// watch that was asked what the tree uses: how often it says, how the tree's energy is
+/// reckoned, and whether what it sends and receives is counted.
+pub fn ready(out: &mut Vec<u8>, version: &str, usage: Option<(u64, &str, bool)>) {
     let mut line = String::from("{\"kind\":\"observer\",\"name\":");
     quoted(&mut line, crate::NAME);
     line.push_str(",\"version\":");
@@ -81,10 +83,10 @@ pub fn ready(out: &mut Vec<u8>, version: &str, usage: Option<(u64, &str)>) {
     list(&mut line, &covers);
     line.push_str(",\"follows\":");
     list(&mut line, &FOLLOWS);
-    if let Some((every_ms, energy)) = usage {
+    if let Some((every_ms, energy, network)) = usage {
         let _ = write!(line, ",\"usage\":{{\"every_ms\":{every_ms},\"energy\":");
         quoted(&mut line, energy);
-        line.push('}');
+        let _ = write!(line, ",\"network\":{network}}}");
     }
     end(out, line);
 }
@@ -204,7 +206,8 @@ pub fn expiring(out: &mut Vec<u8>, at_ms: i64, in_s: u64) {
 }
 
 /// What the tree used in the `over_ms` before `at_ms` (see `usage`): time in microseconds,
-/// energy in microjoules where it is counted, and each process that ran with its time.
+/// energy in microjoules where it is counted, each process that ran with its time, and each
+/// that had bytes from another machine or gave it some, with how many of both.
 pub fn usage(out: &mut Vec<u8>, at_ms: i64, over_ms: i64, used: &crate::usage::Used) {
     let mut line = begin("usage", at_ms);
     let _ = write!(
@@ -226,6 +229,13 @@ pub fn usage(out: &mut Vec<u8>, at_ms: i64, over_ms: i64, used: &crate::usage::U
         let _ = write!(line, "{}[{process},{ran}]", if at > 0 { "," } else { "" });
     }
     line.push(']');
+    if !used.network.is_empty() {
+        line.push_str(",\"network\":[");
+        for (at, (process, received, sent)) in used.network.iter().enumerate() {
+            let _ = write!(line, "{}[{process},{received},{sent}]", if at > 0 { "," } else { "" });
+        }
+        line.push(']');
+    }
     end(out, line);
 }
 

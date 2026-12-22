@@ -119,6 +119,35 @@ with subtest("a watch that asks what the tree uses is told how long it ran"):
         assert all(line["energy_uj"] <= line.get("cores_uj", line.get("package_uj")) for line in lines), lines
     assert used[-1]["ended"] == "lease", used[-1]
 
+with subtest("what a tree has from another machine and gives it is counted to the byte"):
+    # Another network of this machine's, joined to its own by a wire: what goes to an address
+    # there leaves by it, as it would to another machine.
+    machine.succeed(
+        "ip netns add other && ip link add here type veth peer name there netns other"
+        " && ip addr add 10.99.0.1/24 dev here && ip addr add fd99::1/64 dev here nodad && ip link set here up"
+        " && ip -n other addr add 10.99.0.2/24 dev there && ip -n other addr add fd99::2/64 dev there nodad"
+        " && ip -n other link set there up"
+        # By its whole name: a unit has not the PATH of who starts it.
+        " && systemd-run --unit=moved ip netns exec other $(command -v python3) -u /etc/moved.py serve 10.99.0.2 fd99::2"
+    )
+    machine.wait_until_succeeds("journalctl -u moved --no-pager | grep -w serving", timeout=60)
+    said = machine.succeed(
+        "su - asker -c '"
+        "(sleep 6 | python3 /etc/ask.py observe+usage $$ /tmp/moved.jsonl &) ; "
+        "until grep -q ready /tmp/moved.jsonl 2>/dev/null; do sleep 0.1; done; "
+        "python3 /etc/moved.py use 10.99.0.2 fd99::2; "
+        "until grep -q observed /tmp/moved.jsonl; do sleep 0.1; done'"
+    )
+    moved = lines_of("/tmp/moved.jsonl")
+    print(said, [line for line in moved if line["kind"] in ("observer", "usage", "observed")])
+    assert moved[0]["usage"]["network"] is True, moved[0]
+    each = [part for line in moved if line["kind"] == "usage" for part in line.get("network", [])]
+    # One process did it all, and none of what it moved over the loopback is there.
+    assert len({process for process, _, _ in each}) == 1, each
+    counted = [sum(received for _, received, _ in each), sum(sent for _, _, sent in each)]
+    assert counted == json.loads(said), (counted, said)
+    machine.succeed("systemctl stop moved")
+
 with subtest("a watch that does not ask is told nothing of it"):
     assert "usage" not in copied[0]["covers"] and "usage" not in copied[0], copied[0]
     assert not [line for line in copied if line["kind"] == "usage"]
