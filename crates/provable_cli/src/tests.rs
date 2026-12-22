@@ -12588,7 +12588,7 @@ fn the_gate_asks_for_and_waits_for_another_systems_builds() {
     let remote = elsewhere.path().join("remote.git");
     run_in(elsewhere.path(), "git", &["init", "-q", "--bare", "remote.git"]);
     let (key, public) = ssh_key(keys.path(), "channel");
-    let ids = commits(repo.path(), &["one", "two"]);
+    let ids = commits(repo.path(), &["one", "two", "three"]);
     let nix = FakeNix::new(store.path(), vec![]);
     let tool = entry("tool", false);
     let out = tool.outputs["out"].clone();
@@ -12628,11 +12628,17 @@ fn the_gate_asks_for_and_waits_for_another_systems_builds() {
         let output = std::process::Command::new("git")
             .arg("-C")
             .arg(&remote)
-            .args(["rev-parse", "--verify", "--quiet", "refs/provable/wanted/main"])
+            .args([
+                "for-each-ref",
+                "--format=%(objectname) %(refname:lstrip=4)",
+                "refs/provable/requests/main",
+            ])
             .output()
             .unwrap();
         String::from_utf8(output.stdout).unwrap().trim().to_owned()
     };
+    // The request that stands alone: its commit, by the name of the commit it asks for.
+    let standing = |asked: &str, commit: &str| assert_eq!(wanted(), format!("{asked} {commit}"));
     let build = |report: &crate::gate::GateReport| {
         report
             .admission
@@ -12659,7 +12665,12 @@ fn the_gate_asks_for_and_waits_for_another_systems_builds() {
     };
     assert!(waited.held && waited.system == "other-system", "{waited:?}");
     let asked = waited.asked.clone().unwrap();
-    assert_eq!(wanted(), asked);
+    // Admitted, it is waited for no more, and the request is withdrawn on both sides.
+    assert_eq!(wanted(), "");
+    assert_eq!(
+        run_in(repo.path(), "git", &["for-each-ref", "refs/provable/requests"]),
+        ""
+    );
     assert!(signed_by(&remote, &asked, std::slice::from_ref(&public)).unwrap());
     let parent = run_in(&remote, "git", &["rev-parse", &format!("{asked}^")]);
     assert_eq!(parent.trim(), ids[0]);
@@ -12677,24 +12688,30 @@ fn the_gate_asks_for_and_waits_for_another_systems_builds() {
     // Held now: the same gate again waits for nothing.
     assert!(gated(&ids[0], &[&public], 30_000).waited.is_empty());
 
-    // The next commit's build never arrives: the wait ends, the commit is refused, and the
-    // newest request has taken the place of the one before.
+    // The next commit's build never arrives: the wait ends, the commit is refused, and its
+    // request still stands.
     nix.cached.borrow_mut().clear();
     let report = gated(&ids[1], &[&public], 60);
     assert!(!report.admission.admitted);
     assert!(!report.waited[0].held);
     let why = build(&report).why.unwrap();
     assert!(why.contains("lacks") && why.contains("after waiting"), "{why}");
-    assert_ne!(wanted(), asked);
-    let parent = run_in(&remote, "git", &["rev-parse", &format!("{}^", wanted())]);
-    assert_eq!(parent.trim(), ids[1]);
+    let second = report.waited[0].asked.clone().unwrap();
+    assert_ne!(second, asked);
+    standing(&second, &ids[1]);
     // The same gate looks again, the build still not there: the request it made stands,
     // and it makes no other.
-    let standing = wanted();
     let report = gated(&ids[1], &[&public], 60);
     assert!(!report.admission.admitted);
-    assert_eq!(report.waited[0].asked.clone().unwrap(), standing);
-    assert_eq!(wanted(), standing);
+    assert_eq!(report.waited[0].asked.clone().unwrap(), second);
+    standing(&second, &ids[1]);
+    // Another gate asks for another commit meanwhile: neither request replaces the other.
+    let third = gated(&ids[2], &[&public], 60).waited[0].asked.clone().unwrap();
+    let both = wanted();
+    assert!(
+        both.lines().count() == 2 && both.contains(&second) && both.contains(&third),
+        "{both}"
+    );
 
     // A target that pins no key asks no one: nothing would tell a builder who asked. It
     // still waits, for a machine told another way, and says no request was made.
@@ -12704,12 +12721,17 @@ fn the_gate_asks_for_and_waits_for_another_systems_builds() {
     assert!(refused.contains("is not asked unsigned"), "{refused}");
     assert_eq!(wanted(), before);
     assert!(build(&report).why.unwrap().contains("none was asked"));
+
+    // The newest commit is admitted: nobody waits for it or for the one before it.
+    nix.arrives.set(Some((3, out)));
+    assert!(gated(&ids[2], &[&public], 30_000).admission.admitted);
+    assert_eq!(wanted(), "");
 }
 
 /// Real Nix and Git: the program that builds what a gate elsewhere waits on. It builds the
-/// commit a signed request names, from a checkout of its own, once; builds only the newest
-/// request; does not try again one whose build failed; and builds nothing that a key the
-/// configuration names did not ask for.
+/// commit a signed request names, from a checkout of its own, once; builds each request
+/// that stands, one at a look; does not try again one whose build failed; and builds
+/// nothing that a key the configuration names did not ask for.
 #[test]
 fn real_nix_a_builder_builds_what_a_signed_request_asks_for() {
     use crate::channel::{Publication, want};
@@ -12746,7 +12768,7 @@ fn real_nix_a_builder_builds_what_a_signed_request_asks_for() {
             Err(_) => {
                 let git = |args: &[&str]| run_in(publisher.path(), "git", args).trim().to_owned();
                 let signer = format!("user.signingkey={}", with.display());
-                let tree = git(&["rev-parse", "refs/provable/wanted/main^{tree}"]);
+                let tree = git(&["rev-parse", &format!("refs/provable/requests/main/{}^{{tree}}", ids[2])]);
                 let at = git(&[
                     "-c",
                     "user.name=test",
@@ -12769,7 +12791,7 @@ fn real_nix_a_builder_builds_what_a_signed_request_asks_for() {
                     "--quiet",
                     "--force",
                     remote.to_str().unwrap(),
-                    &format!("{at}:refs/provable/wanted/main"),
+                    &format!("{at}:refs/provable/requests/main/{commit}"),
                 ]);
                 at
             }
@@ -12841,9 +12863,12 @@ fn real_nix_a_builder_builds_what_a_signed_request_asks_for() {
     assert_eq!(build(), "");
     assert_eq!(called(), "");
 
-    // Two requests before the builder looks: only the newest is built, from a checkout of
-    // that commit that is gone afterwards, as this machine (its routes, its cache).
-    ask(&ids[0], &key);
+    // A request is built from a checkout of its commit that is gone afterwards, as this
+    // machine (its routes, its cache).
+    let withdrawn = |commit: &str| {
+        let own = format!("refs/provable/requests/main/{commit}");
+        run_in(&remote, "git", &["update-ref", "-d", &own]);
+    };
     let second = ask(&ids[1], &key);
     let said = build();
     assert!(
@@ -12887,6 +12912,7 @@ fn real_nix_a_builder_builds_what_a_signed_request_asks_for() {
     // A build that fails is said, with where its records are, and not tried again until
     // something else is asked for.
     fs::write(stub.path().join("status"), "1").unwrap();
+    withdrawn(&ids[1]);
     let third = ask(&ids[2], &key);
     let said = build();
     assert!(said.contains("ended with 1"), "{said}");
@@ -12930,13 +12956,16 @@ fn real_nix_a_builder_builds_what_a_signed_request_asks_for() {
     let fourth = ask(&ids[3], &key);
     let said = build();
     assert!(said.contains(&format!("built {}", ids[3])), "{said}");
-    assert_eq!(read("app.answered").unwrap(), fourth);
+    // It stands in place of the forged one, and beside the one that failed.
+    assert_eq!(read("app.answered").unwrap(), format!("{third}\n{fourth}"));
     assert!(read("app.refused").is_err());
     assert_eq!(called().lines().count(), 22);
 
     // A check that fails here is said, after what did pass was judged and shared, and the
     // commit is not tried again.
     fs::write(stub.path().join("status.prove"), "1").unwrap();
+    withdrawn(&ids[2]);
+    withdrawn(&ids[3]);
     let fifth = ask(&ids[4], &key);
     let said = build();
     assert!(
@@ -12952,20 +12981,12 @@ fn real_nix_a_builder_builds_what_a_signed_request_asks_for() {
     );
     fs::remove_file(stub.path().join("status.prove")).unwrap();
 
-    // Two gates ask at once, each by a ref of its own: neither request replaces the other,
-    // and both are built, one at each look.
-    let mut both = vec![];
-    for commit in &ids[..2] {
-        let at = ask(commit, &key);
-        let own = format!("{at}:refs/provable/requests/main/{commit}");
-        run_in(
-            publisher.path(),
-            "git",
-            &["push", "--quiet", remote.to_str().unwrap(), &own],
-        );
-        both.push(at);
-    }
-    run_in(&remote, "git", &["update-ref", "-d", "refs/provable/wanted/main"]);
+    // Two gates ask at once, for commits not asked for yet or no more: neither request
+    // replaces the other, and both are built, one at each look.
+    withdrawn(&ids[4]);
+    let own = format!("refs/provable/requests/main/{}", ids[1]);
+    run_in(publisher.path(), "git", &["update-ref", "-d", &own]);
+    let both: Vec<String> = ids[..2].iter().map(|commit| ask(commit, &key)).collect();
     let said = [build(), build()].concat();
     for commit in &ids[..2] {
         assert!(said.contains(&format!("built {commit}")), "{said}");
@@ -19323,7 +19344,8 @@ fn a_refusal_read_once_is_asked_again_and_stays_on_record() {
             *nix.system.borrow_mut() = "test-system".into();
         };
         let asked = || {
-            let listed = run_in(repo.path(), "git", &["ls-remote", &remote, "refs/provable/wanted/main"]);
+            let own = format!("refs/provable/requests/main/{commit}");
+            let listed = run_in(repo.path(), "git", &["ls-remote", &remote, &own]);
             listed.split_whitespace().next().map(str::to_owned)
         };
         let answers = || {
@@ -19386,7 +19408,7 @@ fn a_refusal_read_once_is_asked_again_and_stays_on_record() {
         its_turn();
         let report = gated(60_000);
         assert!(report.admission.admitted, "{:#?}", report.admission);
-        assert_eq!(asked().unwrap(), third);
+        assert_eq!(asked(), None, "nobody waits any more, so it is withdrawn");
         let recorded: serde_json::Value =
             serde_json::from_slice(&fs::read(here.path().join(report.record.as_str())).unwrap()).unwrap();
         assert_eq!(recorded["refusals"].as_array().unwrap().len(), 2, "{recorded:#}");

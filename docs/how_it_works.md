@@ -150,7 +150,7 @@ sequenceDiagram
   Note over D: check runs each check confined and records a pass under its key
   Note over D: git commit
   D->>B: build puts built outputs there, signed
-  D->>G: gate says what it still needs (refs/provable/wanted)
+  D->>G: gate says what it still needs (refs/provable/requests)
   D-->>O: hint, look now
   O->>G: fetches the commit that is wanted, and checks who asked
   O->>B: a signed note that it took the request: running, or waiting and for what
@@ -227,7 +227,7 @@ not branches: a plain clone does not bring them and a Git host's pages do not li
 |---|---|---|
 | `refs/provable/channel/<target>` | The repository's gate | The newest admitted commit and what is offered, one commit for each move, forward only. Signed, and co-signed with a count of its moves. What a taker names as its input. |
 | `refs/provable/source/<target>` | The repository's gate | The admitted source itself, so it can be fetched whether or not its branch was pushed. Pinned by its hash in the channel's signed record. |
-| `refs/provable/wanted/<target>` | The repository's gate | "Prove this commit for the systems I cannot." Signed as the channel is; a machine that builds checks the signature before it acts. |
+| `refs/provable/requests/<target>/<commit>` | The repository's gate | "Prove this commit for the systems I cannot." One ref for each request, removed once it or a later commit is admitted. Signed as the channel is; a machine that builds checks the signature before it acts. |
 | `refs/provable/taken/<input>` | A repository that takes `<input>` | How each of its takes ended: commits and the names of its checks, nothing else. Signed as its channel is when it has a key. |
 | `refs/provable/verified/<target>/<deployment>` | A deployment | What it proved in place. Signed. |
 

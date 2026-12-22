@@ -1291,11 +1291,55 @@ pub fn requested(repository: &Path, project: &str, target: &str, at: &str, keys:
     Ok(parent)
 }
 
-pub fn wanted_reference(target: &str) -> String {
-    format!("refs/provable/wanted/{target}")
+/// Where the request to prove `commit` for `target` stands: a ref of its own, so that of two
+/// gates that ask at once neither replaces the other's.
+pub fn request_reference(target: &str, commit: &str) -> String {
+    format!("refs/provable/requests/{target}/{commit}")
 }
 
-/// What a gate wants built: `wanted.json` on the wanted ref.
+/// How long a request stands whose commit was never admitted, nor one after it.
+const REQUEST_STANDS_SECONDS: i64 = 7 * 24 * 60 * 60;
+
+/// Withdraw the requests this repository made for `target` that nobody waits for now that
+/// `admitted` is: those for it and for each commit before it, and any a week old. One that
+/// could not be withdrawn is, at the next admission. How many were.
+pub fn withdraw(flake: &Path, target: &str, admitted: &str, remote: &str) -> Result<usize, String> {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs() as i64);
+    let listed = git(
+        flake,
+        &[
+            "for-each-ref",
+            "--format=%(refname) %(committerdate:unix)",
+            &format!("refs/provable/requests/{target}/"),
+        ],
+        None,
+    )?;
+    let over: Vec<&str> = listed
+        .lines()
+        .filter_map(|line| line.split_once(' '))
+        .filter(|(reference, made)| {
+            let commit = reference.rsplit('/').next().unwrap_or_default();
+            made.parse::<i64>()
+                .is_ok_and(|made| now - made > REQUEST_STANDS_SECONDS)
+                || git(flake, &["merge-base", "--is-ancestor", commit, admitted], None).is_ok()
+        })
+        .map(|(reference, _)| reference)
+        .collect();
+    if over.is_empty() {
+        return Ok(0);
+    }
+    let mut push = vec!["push", "--quiet", remote, "--delete"];
+    push.extend(&over);
+    git(flake, &push, None).map_err(|error| format!("requests could not be withdrawn from {remote}: {error}"))?;
+    for reference in &over {
+        git(flake, &["update-ref", "-d", reference], None)?;
+    }
+    Ok(over.len())
+}
+
+/// What a gate wants built: `wanted.json` on a request's ref.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Wanted {
     /// The project that asks, when its flake declares a name.
@@ -1319,16 +1363,16 @@ impl OfProject for Wanted {
 }
 
 /// Say, where the channel of `target` is published, that `commit`'s builds are wanted: a
-/// commit on `refs/provable/wanted/<target>` that holds the record, has `commit` as its
-/// parent (so pushing it carries the source), and is signed as the channel's commits are.
-/// A machine that builds for a system this one cannot is thereby asked, by whoever may
-/// sign the channel and by no one else, to build that commit and no other; the newest
-/// request replaces the one before. The ref moves here too. Its commit.
+/// commit on [`request_reference`] that holds the record, has `commit` as its parent (so
+/// pushing it carries the source), and is signed as the channel's commits are. A machine
+/// that builds for a system this one cannot is thereby asked, by whoever may sign the
+/// channel and by no one else, to build that commit and no other. It stands until
+/// [`withdraw`]. The ref moves here too. Its commit.
 ///
 /// `after` says each refusal the commit is asked again after: such a request is another
 /// one, for the same commit, which a machine that answered the one before has not seen.
 pub fn want(flake: &Path, target: &str, commit: &str, after: &[String], to: &Publication) -> Result<String, String> {
-    let reference = wanted_reference(target);
+    let reference = request_reference(target, commit);
     let Some(remote) = to.remote else {
         return Err(format!(
             "{reference} has nowhere to be asked: the target names no channelRemote"
@@ -1388,7 +1432,7 @@ pub fn want(flake: &Path, target: &str, commit: &str, after: &[String], to: &Pub
     }
     let tree = git(flake, &["mktree"], Some(listed.as_bytes()))?;
     let at = commit_signed(flake, &tree, &message, &[commit], &signing)?;
-    // The newest request stands in place of the one before: this ref is no history.
+    // One made after a refusal stands in place of the one refused: this ref is no history.
     git(
         flake,
         &["push", "--quiet", "--force", remote, &format!("{at}:{reference}")],

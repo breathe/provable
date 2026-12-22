@@ -3065,7 +3065,10 @@ fn say_gated(report: &provable_cli::gate::GateReport, state: &std::path::Path) -
                 (false, false) => "it still lacks it",
             },
             match &waited.asked {
-                Ok(at) => format!(" (asked by refs/provable/wanted/{} at {at})", report.admission.target),
+                Ok(at) => format!(
+                    " (asked by {} at {at})",
+                    provable_cli::channel::request_reference(&report.admission.target, &report.admission.commit)
+                ),
                 Err(why) => format!(" (no machine was asked: {why})"),
             }
         );

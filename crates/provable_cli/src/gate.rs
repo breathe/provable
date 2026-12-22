@@ -626,7 +626,7 @@ pub fn gate_onto(nix: &dyn Nix, options: &GateOptions, onto: Option<&crate::nix:
             match &asked {
                 Ok(at) => format!(
                     "asked for it ({} at {at})",
-                    crate::channel::wanted_reference(&options.target)
+                    crate::channel::request_reference(&options.target, &commit)
                 ),
                 Err(why) => format!("no machine was asked ({why})"),
             },
@@ -824,7 +824,7 @@ pub fn gate_onto(nix: &dyn Nix, options: &GateOptions, onto: Option<&crate::nix:
                     match &asked {
                         Ok(at) => format!(
                             "asked for it ({} at {at})",
-                            crate::channel::wanted_reference(&options.target)
+                            crate::channel::request_reference(&options.target, &commit)
                         ),
                         Err(why) => format!("no machine was asked ({why})"),
                     },
@@ -1292,6 +1292,15 @@ pub fn gate_onto(nix: &dyn Nix, options: &GateOptions, onto: Option<&crate::nix:
             .and_then(|name| provable_records::create(&store, &name, said).map_err(|e| format!("{name}: {e}")))
             .err()
     });
+    // Nobody waits any more for what this admission answers. A request left standing asks
+    // for what is already answered, so not withdrawing one is said and undoes nothing.
+    if admitted
+        && options.publish
+        && let Some(remote) = target.channel_remote.as_deref()
+        && let Err(why) = crate::channel::withdraw(&options.flake, &options.target, &commit, remote)
+    {
+        eprintln!("provable admit: {why}");
+    }
     // A channel that moved has machines to tell.
     if matches!(&channel, Some(Ok(Published::Moved { .. }))) {
         hinted.extend(crate::hint::send(&options.hints));
