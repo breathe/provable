@@ -375,7 +375,7 @@ fn a_miss_names_the_fields_that_moved_and_the_files_that_changed_from_records_al
         let key = key.repeat(64);
         records
             .create(
-                &provable_records::Name::new(format!("verdicts/{key}.json")).unwrap(),
+                &provable_records::Name::new(format!("passes/{key}.json")).unwrap(),
                 unread.as_bytes(),
             )
             .unwrap();
@@ -879,8 +879,8 @@ fn a_check_s_outputs_are_offered_only_when_every_fact_holds() {
     ];
     let passes = [
         None,
-        Some(("verdicts/k.json", None)),
-        Some(("verdicts/k.json", Some("/store/out"))),
+        Some(("passes/k.json", None)),
+        Some(("passes/k.json", Some("/store/out"))),
     ];
     for required in [false, true] {
         for pass in passes {
@@ -913,12 +913,12 @@ fn a_check_s_outputs_are_offered_only_when_every_fact_holds() {
             check: "build",
             system: "s",
             required: true,
-            pass: Some(("verdicts/k.json", Some("/store/out"))),
+            pass: Some(("passes/k.json", Some("/store/out"))),
             in_store: true,
             hashed: Some(&Ok("sha256-x".into())),
         },
     );
-    assert_eq!(met.evidence.as_deref(), Some("/store/out (verdicts/k.json)"));
+    assert_eq!(met.evidence.as_deref(), Some("/store/out (passes/k.json)"));
 }
 
 /// A channel offers a build entry the target requires and a cache holds, with an output

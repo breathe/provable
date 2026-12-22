@@ -769,7 +769,7 @@ fn a_pass_is_reused_a_failure_runs_again_and_a_changed_input_is_named() {
         &fs::read(
             state
                 .path()
-                .join(format!("verdicts/{}.json", stored.key.as_ref().unwrap())),
+                .join(format!("passes/{}.json", stored.key.as_ref().unwrap())),
         )
         .unwrap(),
     )
@@ -796,7 +796,7 @@ fn a_pass_is_reused_a_failure_runs_again_and_a_changed_input_is_named() {
     assert!(unit.processes.is_empty());
     assert_eq!(
         unit.reused_from.as_deref(),
-        Some(format!("verdicts/{}.json", unit.key.as_ref().unwrap()).as_str())
+        Some(format!("passes/{}.json", unit.key.as_ref().unwrap()).as_str())
     );
     assert_eq!(nix.realised.borrow().len(), 1, "only the failing check was realised");
 
@@ -2702,7 +2702,7 @@ fn the_reference_names_every_record_and_where_it_is_defined() {
     let mut sources = sources!(
         admit audit authorities brought build cache change channel check claims collect confine
         costs deploy detached due earlier events evidence gate git help hint hold holds hook inline_tests
-        keys landed machine marks measured nix objects offered old_runs project reach reads recheck red root roots run
+        keys landed machine marks measured nix objects offered old_runs passes project reach reads recheck red root roots run
         sample schedule scratch shared shell signal status stderr subject take tree turn
         usage
     );
@@ -6273,7 +6273,7 @@ fn a_checks_latest_outputs_are_held_and_the_ones_it_lets_go_are_deleted() {
     assert_eq!(outputs(&first, 0)["root"], root.display().to_string().as_str());
     assert_eq!(fs::read_link(root.join("outputs")).unwrap(), made);
     let stored_pass = |key: &str| -> serde_json::Value {
-        serde_json::from_slice(&fs::read(state.path().join(format!("verdicts/{key}.json"))).unwrap()).unwrap()
+        serde_json::from_slice(&fs::read(state.path().join(format!("passes/{key}.json"))).unwrap()).unwrap()
     };
     let pass = stored_pass(&key);
     assert_eq!(pass["schema"], "provable.pass.v12");
@@ -6380,7 +6380,7 @@ fn a_checks_latest_outputs_are_held_and_the_ones_it_lets_go_are_deleted() {
     assert_ne!(path(&remade, 1), stamped);
     assert!(path(&remade, 1).join("where.txt").exists());
     assert_eq!(differs["path"], stamped.to_str().unwrap());
-    assert_eq!(differs["pass"], format!("verdicts/{stamp_key}.json").as_str());
+    assert_eq!(differs["pass"], format!("passes/{stamp_key}.json").as_str());
     assert_eq!(
         differs["files"]["changed"],
         serde_json::json!(["where.txt"]),
@@ -6553,7 +6553,7 @@ fn outputs_that_cannot_be_stored_and_held_make_no_pass() {
         !state
             .path()
             .join(format!(
-                "verdicts/{}.json",
+                "passes/{}.json",
                 report.outcomes[0].record.key.as_ref().unwrap()
             ))
             .exists()
@@ -6579,7 +6579,7 @@ fn outputs_that_cannot_be_stored_and_held_make_no_pass() {
     assert!(
         !options
             .state
-            .join(format!("verdicts/{}.json", record.key.as_ref().unwrap()))
+            .join(format!("passes/{}.json", record.key.as_ref().unwrap()))
             .exists()
     );
 
@@ -6807,7 +6807,7 @@ fn a_check_consumes_another_checks_outputs_and_runs_again_only_when_they_differ(
     assert_eq!(consumed["step"], first.outcomes[0].record_name.as_str());
     let key = first.outcomes[1].record.key.clone().unwrap();
     let pass: serde_json::Value =
-        serde_json::from_slice(&fs::read(state.path().join(format!("verdicts/{key}.json"))).unwrap()).unwrap();
+        serde_json::from_slice(&fs::read(state.path().join(format!("passes/{key}.json"))).unwrap()).unwrap();
     assert_eq!(pass["schema"], "provable.pass.v12");
     assert_eq!(pass["key_inputs"]["consumes"]["OBJECTS"]["path"], made["path"]);
 
@@ -8510,7 +8510,7 @@ fn a_family_is_one_step_for_each_item_and_each_runs_again_only_when_its_item_dif
     assert_eq!(item["step"], first.outcomes[0].record_name.as_str());
     let key_a = member.record.key.clone().unwrap();
     let pass: serde_json::Value =
-        serde_json::from_slice(&fs::read(state.path().join(format!("verdicts/{key_a}.json"))).unwrap()).unwrap();
+        serde_json::from_slice(&fs::read(state.path().join(format!("passes/{key_a}.json"))).unwrap()).unwrap();
     assert_eq!(pass["schema"], "provable.pass.v12");
     assert_eq!(pass["key_inputs"]["check"], "a_tests.a");
     assert_eq!(pass["key_inputs"]["item"]["manifest"], item["manifest"]);
@@ -9177,7 +9177,7 @@ fn generated_content_must_be_what_is_committed_and_update_writes_it() {
     assert_eq!(pin.output["generated"], serde_json::json!({ "files": ["pin.txt"] }));
     let key = pin.key.clone().unwrap();
     let pass: serde_json::Value =
-        serde_json::from_slice(&fs::read(state.path().join(format!("verdicts/{key}.json"))).unwrap()).unwrap();
+        serde_json::from_slice(&fs::read(state.path().join(format!("passes/{key}.json"))).unwrap()).unwrap();
     assert_eq!(pass["schema"], "provable.pass.v12");
     assert_eq!(pass["key_inputs"]["generates"], "GENERATED");
 
@@ -9349,7 +9349,7 @@ fn a_host_check_runs_a_program_of_the_machine_with_the_callers_home() {
     );
     let key = record.key.clone().unwrap();
     let pass: serde_json::Value =
-        serde_json::from_slice(&fs::read(state.path().join(format!("verdicts/{key}.json"))).unwrap()).unwrap();
+        serde_json::from_slice(&fs::read(state.path().join(format!("passes/{key}.json"))).unwrap()).unwrap();
     assert_eq!(pass["key_inputs"]["host"], true);
     assert_eq!(check(&nix, &options).unwrap().outcomes[0].record.state, State::Reused);
 
@@ -9435,7 +9435,7 @@ fn a_consumer_may_take_a_writable_copy_of_what_it_consumes() {
     assert!(!made.join("result").exists());
     let key = consumer.key.clone().unwrap();
     let pass: serde_json::Value =
-        serde_json::from_slice(&fs::read(state.path().join(format!("verdicts/{key}.json"))).unwrap()).unwrap();
+        serde_json::from_slice(&fs::read(state.path().join(format!("passes/{key}.json"))).unwrap()).unwrap();
     assert_eq!(pass["key_inputs"]["copies"], serde_json::json!(["BUILD"]));
 
     // Taking a copy or not is a key field, and a variable it does not consume is refused.
@@ -10476,7 +10476,7 @@ fn an_admitted_commit_moves_the_targets_channel_forward() {
         fs::read_to_string(Path::new(v1.path()).join("app.txt")).unwrap(),
         "v1\n"
     );
-    assert!(nar_hash.starts_with("sha256-") && pass.starts_with("verdicts/"));
+    assert!(nar_hash.starts_with("sha256-") && pass.starts_with("passes/"));
     let flake = run_in(repo.path(), "git", &["show", "refs/provable/channel/main:flake.nix"]);
     assert_eq!(flake, crate::channel::FLAKE);
     // No branch: only a ref of provable's own.
@@ -10825,7 +10825,7 @@ fn a_channel_published_with_the_earlier_record_is_read_and_moved() {
         "target": "main",
         "commit": ids[0],
         "systems": { "test-system": { "offers": { "app": {
-            "check": "release", "path": old, "nar_hash": "sha256-old", "pass": "verdicts/0.json",
+            "check": "release", "path": old, "nar_hash": "sha256-old", "pass": "passes/0.json",
         } } } },
     });
     fs::write(repo.path().join("channel.json"), record.to_string()).unwrap();
@@ -10843,7 +10843,7 @@ fn a_channel_published_with_the_earlier_record_is_read_and_moved() {
         check: "release".into(),
         path: path.display().to_string(),
         nar_hash: "sha256-old".into(),
-        pass: "verdicts/0.json".into(),
+        pass: "passes/0.json".into(),
     };
     assert_eq!(named.systems["test-system"].offers["app"], offer(&old));
 
@@ -12979,7 +12979,7 @@ fn what_a_deployment_qualifies_is_published_signed() {
             check: "release".into(),
             path: path.clone(),
             nar_hash: "sha256-x".into(),
-            pass: "verdicts/0.json".into(),
+            pass: "passes/0.json".into(),
         };
         let channel = Channel {
             project: None,
@@ -14742,7 +14742,7 @@ fn real_nix_a_channels_offer_is_the_admitted_store_path() {
                         check: "release".into(),
                         nar_hash: NixCli.nar_hash(&path).unwrap(),
                         path: path.clone(),
-                        pass: "verdicts/0.json".into(),
+                        pass: "passes/0.json".into(),
                     },
                 )]
                 .into(),
@@ -17652,7 +17652,7 @@ fn a_gate_takes_the_passes_another_machine_shared_signed() {
             rechecks: 0,
         }))
     );
-    assert!(!second.path().join("verdicts").exists());
+    assert!(!second.path().join("passes").exists());
     // What the first machine's tests did is known here, where they never ran, so what a
     // commit claims of them can be judged here.
     let named = ["reads_one".to_owned(), "reads_two".to_owned(), "reads_three".to_owned()];
@@ -17772,7 +17772,7 @@ fn a_gate_takes_the_passes_another_machine_shared_signed() {
         keys: vec![first_key.clone(), second_key.clone()],
         project: None,
     };
-    let pass_name = provable_records::Name::new(format!("verdicts/{compiled}.json")).unwrap();
+    let pass_name = provable_records::Name::new(format!("passes/{compiled}.json")).unwrap();
     let written = crate::shared::share_rechecks(
         &DirectoryStore::new(first.path()),
         &place,
@@ -20045,7 +20045,7 @@ fn a_recheck_that_holds_its_lock() {
 
 /// The pass of the check `name` in `state`, if it has one.
 fn find_pass_of(state: &Path, name: &str) -> Option<PathBuf> {
-    fs::read_dir(state.join("verdicts"))
+    fs::read_dir(state.join("passes"))
         .ok()?
         .flatten()
         .map(|entry| entry.path())
@@ -20790,7 +20790,7 @@ fn a_step_says_which_marked_data_was_in_what_its_command_left() {
     assert_eq!(made.scanned, ["log", "events", "outputs"]);
     let places: Vec<(&str, usize)> = made.seen.iter().map(|seen| (seen.within.as_str(), seen.line)).collect();
     assert_eq!(places, [("outputs/config.txt", 2)], "{made:?}");
-    let passes: Vec<provable_judgement::Pass> = fs::read_dir(state.path().join("verdicts"))
+    let passes: Vec<provable_judgement::Pass> = fs::read_dir(state.path().join("passes"))
         .unwrap()
         .map(|entry| provable_records::decode(&fs::read(entry.unwrap().path()).unwrap()).unwrap())
         .collect();
@@ -22607,7 +22607,7 @@ fn a_reused_step_says_so_and_where_its_evidence_is() {
     assert_eq!(kinds, ["reused", "step"], "{events:?}");
     let said = events[0].value.as_ref().unwrap();
     assert_eq!(said["run"], ran.run.as_str());
-    assert!(said["pass"].as_str().unwrap().starts_with("verdicts/"), "{said}");
+    assert!(said["pass"].as_str().unwrap().starts_with("passes/"), "{said}");
     assert_eq!(events[1].value.as_ref().unwrap()["state"], "Reused");
     assert!(!again.run_dir.join("logs/unit.log").exists(), "nothing ran here");
 
@@ -24094,7 +24094,7 @@ fn the_records_behind_an_admitted_commit_are_read_as_one_chain() {
     assert!(unnamed.names == ids[1] && !unnamed.signed, "{unnamed:?}");
 
     // The pass record goes: the admission still names it, and nothing stands behind that.
-    fs::remove_file(state.path().join(format!("verdicts/{}.json", link.named))).unwrap();
+    fs::remove_file(state.path().join(format!("passes/{}.json", link.named))).unwrap();
     let gone = chain(&ids[0]).unwrap();
     assert!(!complete(&gone), "{gone:#?}");
     assert!(
@@ -26697,7 +26697,7 @@ fn a_key_moved_by_files_the_last_pass_never_read_predicts_the_same_end() {
     };
     let only = tempfile::tempdir().unwrap();
     assert_eq!(
-        predicted(only.path(), "unit", &moved("verdicts/p.json", &["b.txt"], &[])),
+        predicted(only.path(), "unit", &moved("passes/p.json", &["b.txt"], &[])),
         None
     );
     let seen = Seen {
@@ -26707,7 +26707,7 @@ fn a_key_moved_by_files_the_last_pass_never_read_predicts_the_same_end() {
     keep(
         only.path(),
         "unit",
-        "verdicts/p.json",
+        "passes/p.json",
         "r1",
         &seen,
         "reads_without_a_cache",
@@ -26717,31 +26717,31 @@ fn a_key_moved_by_files_the_last_pass_never_read_predicts_the_same_end() {
         predicted(
             only.path(),
             "unit",
-            &moved("verdicts/p.json", &["b.txt", "sub/c.txt"], &[])
+            &moved("passes/p.json", &["b.txt", "sub/c.txt"], &[])
         ),
         Some(Predicted {
             ends: "same".into(),
             basis: "reads_without_a_cache".into(),
-            pass: "verdicts/p.json".into(),
+            pass: "passes/p.json".into(),
             run: "r1".into(),
             unread: vec!["b.txt".into(), "sub/c.txt".into()],
         })
     );
     // One of them was read; a file was added; the reads are of another pass; another check.
     assert_eq!(
-        predicted(only.path(), "unit", &moved("verdicts/p.json", &["a.txt", "b.txt"], &[])),
+        predicted(only.path(), "unit", &moved("passes/p.json", &["a.txt", "b.txt"], &[])),
         None
     );
     assert_eq!(
-        predicted(only.path(), "unit", &moved("verdicts/p.json", &["b.txt"], &["d.txt"])),
+        predicted(only.path(), "unit", &moved("passes/p.json", &["b.txt"], &["d.txt"])),
         None
     );
     assert_eq!(
-        predicted(only.path(), "unit", &moved("verdicts/q.json", &["b.txt"], &[])),
+        predicted(only.path(), "unit", &moved("passes/q.json", &["b.txt"], &[])),
         None
     );
     assert_eq!(
-        predicted(only.path(), "lint", &moved("verdicts/p.json", &["b.txt"], &[])),
+        predicted(only.path(), "lint", &moved("passes/p.json", &["b.txt"], &[])),
         None
     );
     assert_eq!(predicted(only.path(), "unit", &Reuse::FirstRun), None);
@@ -28034,8 +28034,8 @@ fn an_admitted_commits_claims_are_judged_from_its_and_its_parents_passes() {
                 fs::write(events.join("tests.jsonl"), &lines).unwrap();
                 encoded(&pass).replace("provable.pass.v12", "provable.pass.v11")
             };
-            fs::create_dir_all(state.join("verdicts")).unwrap();
-            fs::write(state.join("verdicts").join(format!("{key}.json")), written).unwrap();
+            fs::create_dir_all(state.join("passes")).unwrap();
+            fs::write(state.join("passes").join(format!("{key}.json")), written).unwrap();
             let admitted = state.join("admissions/main").join(&id);
             fs::create_dir_all(&admitted).unwrap();
             fs::write(
@@ -28143,6 +28143,76 @@ fn an_admitted_commits_claims_are_judged_from_its_and_its_parents_passes() {
     assert_eq!(said(&orphan)[0].1, Bearing::Unobserved);
     let unadmitted = commit(&[("app.rs", "12")], "Tidy\n\nChange: refactor", None);
     assert!(judge(&state, repo.path(), "main", &unadmitted).is_err());
+}
+
+/// A state folder's passes were in `verdicts/`, and provables that say so and this one use
+/// one folder by turns: each reuses what the other stored, a record that names a pass by
+/// the old name names it still, and under one key the first pass stays.
+#[test]
+fn passes_stored_under_the_folders_old_name_are_reused_and_an_older_provable_finds_the_new() {
+    let store = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let src = store.path().join("src");
+    fs::create_dir(&src).unwrap();
+    let says = |name: &str| spec(name, &acts(store.path(), name, &["say done"]), &src);
+    let nix = FakeNix::new(store.path(), vec![says("one")]);
+    let options = Options {
+        flake: ".".into(),
+        state: state.path().into(),
+        only: vec![],
+        cache: no_cache(),
+        interrupted: Default::default(),
+        recheck: false,
+        jobs: 1,
+        select: Default::default(),
+        of: Default::default(),
+    };
+    let (old, new) = (state.path().join("verdicts"), state.path().join("passes"));
+    let pass = |outcome: &crate::check::Outcome| format!("{}.json", outcome.record.key.as_ref().unwrap());
+    let first = check(&nix, &options).unwrap();
+    assert_eq!(states(&first), [("one".into(), State::Succeeded)]);
+    assert!(!old.exists(), "a new folder has no old name");
+    let one = pass(&first.outcomes[0]);
+
+    // As an older provable left it.
+    fs::rename(&new, &old).unwrap();
+    let again = check(&nix, &options).unwrap();
+    assert_eq!(states(&again), [("one".into(), State::Reused)]);
+    assert_eq!(again.outcomes[0].record.reused_from, Some(format!("passes/{one}")));
+    assert_eq!(fs::read_link(&old).unwrap(), Path::new("passes"));
+
+    // The older one stores a pass by the old name, and reads this one's.
+    *nix.specs.borrow_mut() = vec![says("one"), says("two")];
+    let both = check(&nix, &options).unwrap();
+    let two = pass(&both.outcomes[1]);
+    let written = fs::read(new.join(&two)).unwrap();
+    let records = DirectoryStore::new(state.path());
+    let named = provable_records::Name::new(format!("verdicts/{two}")).unwrap();
+    use provable_records::Store as _;
+    assert_eq!(records.read(&named).unwrap(), Some(written.clone()));
+    fs::remove_file(new.join(&two)).unwrap();
+    records.create(&named, &written).unwrap();
+    assert_eq!(
+        states(&check(&nix, &options).unwrap()),
+        [("one".into(), State::Reused), ("two".into(), State::Reused)]
+    );
+
+    // It stored one between the move and the link, so both folders are there: what the old
+    // one has is moved, but for a key that has its pass, and a record still being written.
+    fs::remove_file(&old).unwrap();
+    fs::create_dir(&old).unwrap();
+    fs::rename(new.join(&two), old.join(&two)).unwrap();
+    fs::write(old.join(&one), "a later pass").unwrap();
+    fs::write(old.join(".three.json.1.0.tmp"), "").unwrap();
+    assert_eq!(
+        states(&check(&nix, &options).unwrap()),
+        [("one".into(), State::Reused), ("two".into(), State::Reused)]
+    );
+    assert!(old.join(".three.json.1.0.tmp").exists() && !old.join(&one).exists());
+    fs::remove_file(old.join(".three.json.1.0.tmp")).unwrap();
+    crate::passes::settle(state.path()).unwrap();
+    assert_eq!(fs::read_link(&old).unwrap(), Path::new("passes"));
+    assert_eq!(fs::read_dir(&new).unwrap().count(), 2);
 }
 
 /// A claim that a metric moves is judged by the readings a measuring check sends: its runs

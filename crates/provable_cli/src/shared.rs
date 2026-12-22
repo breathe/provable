@@ -61,7 +61,7 @@ pub fn signed(key: &str, record: &[u8]) -> Vec<u8> {
 }
 
 /// The object a record of this folder is shared as, when it is one that is shared: a pass
-/// (`verdicts/<key>.json`) or a manifest (`manifests/<sha256>.json`).
+/// (`passes/<key>.json`) or a manifest (`manifests/<sha256>.json`).
 fn object(name: &Name) -> Option<(String, bool, String)> {
     let text = name.to_string();
     let hash = |rest: &str| {
@@ -69,7 +69,7 @@ fn object(name: &Name) -> Option<(String, bool, String)> {
             .filter(|h| h.len() == 64 && h.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()))
             .map(str::to_owned)
     };
-    if let Some(key) = text.strip_prefix("verdicts/").and_then(hash) {
+    if let Some(key) = text.strip_prefix("passes/").and_then(hash) {
         return Some((format!("provable/passes/{key}.json"), true, key));
     }
     let digest = text.strip_prefix("manifests/").and_then(hash)?;
@@ -194,7 +194,7 @@ pub struct Shared<'a> {
 }
 
 /// Where a machine keeps a pass it took from another, as that machine signed it: never among
-/// its own (`verdicts/`), which it shares as its own and reuses.
+/// its own (`passes/`), which it shares as its own and reuses.
 fn kept(key: &str) -> Result<Name, String> {
     Name::new(format!("shared/passes/{key}.json")).map_err(|e| e.to_string())
 }
@@ -202,8 +202,9 @@ fn kept(key: &str) -> Result<Name, String> {
 /// The pass under `key` in the records at `state`: this machine's own, else one an admission
 /// here took from another machine and kept. None when neither is there.
 pub fn held(state: &std::path::Path, key: &str) -> Result<Option<Pass>, String> {
+    crate::passes::settle(state)?;
     let store = provable_records::DirectoryStore::new(state);
-    let own = Name::new(format!("verdicts/{key}.json")).map_err(|e| e.to_string())?;
+    let own = Name::new(format!("passes/{key}.json")).map_err(|e| e.to_string())?;
     if let Some(pass) = provable_records::read::<Pass>(&store, &own).map_err(|e| format!("{own}: {e}"))? {
         return Ok(Some(pass));
     }
@@ -266,7 +267,7 @@ impl Store for Shared<'_> {
 
     fn read(&self, name: &Name) -> Result<Option<Vec<u8>>, Error> {
         if let Some(bytes) = self.local.read(name)? {
-            if name.to_string().starts_with("verdicts/") {
+            if name.to_string().starts_with("passes/") {
                 self.own.borrow_mut().push(name.clone());
             }
             return Ok(Some(bytes));

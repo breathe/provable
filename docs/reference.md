@@ -286,7 +286,8 @@ is in [design.md](design.md), Resources and cleanup.
 
 | Path | Holds | Schema | Described in |
 |---|---|---|---|
-| `verdicts/<key>.json` | A pass, under its key | `provable.pass`, with its `provable.key` | [provable_judgement](../crates/provable_judgement/src/lib.rs) |
+| `passes/<key>.json` | A pass, under its key | `provable.pass`, with its `provable.key` | [provable_judgement](../crates/provable_judgement/src/lib.rs) |
+| `verdicts` | A link to `passes`, which had that name | | [passes.rs](../crates/provable_cli/src/passes.rs) |
 | `remade/<key>/<run>.json` | The outputs that stand for a pass's from that run on | `provable.remade` | [provable_judgement](../crates/provable_judgement/src/lib.rs) |
 | `manifests/<sha256>.json` | What a tree of inputs or outputs holds, shared by the passes that name it | `provable.manifest` | [manifest.rs](../crates/provable_judgement/src/manifest.rs) |
 | `rechecks/<key>/<run>.json` | A pass run again, and whether it agreed | `provable.recheck` | [check.rs](../crates/provable_cli/src/check.rs) |

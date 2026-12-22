@@ -9,7 +9,7 @@
 //! reads, through Nix, rather than through a list of files someone keeps. A bare program
 //! name is allowed only with a shell, whose `PATH` (bound by the shell's path) resolves it.
 //!
-//! When a check passes, a [`Pass`] is created under its key (`verdicts/<key>.json`), naming
+//! When a check passes, a [`Pass`] is created under its key (`passes/<key>.json`), naming
 //! the [`Manifest`] of its inputs, the outputs it made (their store path and manifest), the
 //! source revision it was run from and the provable that ran it. A later run with the same
 //! key reuses the pass instead of running the check. When the key misses, [`explain`]
@@ -324,11 +324,11 @@ fn another_pass_schema(error: &provable_records::Error) -> bool {
     }
 }
 
-const VERDICTS: &str = "verdicts";
+const PASSES: &str = "passes";
 
 /// The name a pass under `key` is stored at.
 pub fn pass_name(key: &Key) -> Name {
-    Name::new(format!("{VERDICTS}/{key}.json")).expect("a key is lower-case hex")
+    Name::new(format!("{PASSES}/{key}.json")).expect("a key is lower-case hex")
 }
 
 /// The pass stored under `key`, if any. A stored record that is not a pass for that key is
@@ -399,7 +399,7 @@ pub fn record_pass(store: &dyn Store, pass: &Pass) -> Result<Created, provable_r
 /// The newest stored pass of `check`, by its `at`, of those this provable reads.
 pub fn newest_pass(store: &dyn Store, check: &str) -> Result<Option<Pass>, provable_records::Error> {
     let mut newest: Option<Pass> = None;
-    for name in store.list(&Name::new(VERDICTS).expect("a plain name"))? {
+    for name in store.list(&Name::new(PASSES).expect("a plain name"))? {
         let pass = match provable_records::read::<Pass>(store, &name) {
             Ok(Some(pass)) => pass,
             Ok(None) => continue,

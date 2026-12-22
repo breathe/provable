@@ -317,6 +317,7 @@ pub fn gather(options: &Options) -> Result<Chain, String> {
 
 /// As [`gather`], of the commit `commit` as an admission names it.
 pub fn gather_at(options: &Options, commit: String) -> Result<Chain, String> {
+    crate::passes::settle(&options.state)?;
     let store = DirectoryStore::new(&options.state);
     let prefix = Name::new(format!("admissions/{}/{commit}", options.target)).map_err(|e| e.to_string())?;
     let mut names = store.list(&prefix).map_err(|e| format!("{prefix}: {e}"))?;
@@ -388,7 +389,7 @@ pub fn gather_at(options: &Options, commit: String) -> Result<Chain, String> {
         .into_iter()
         .map(|mut required| {
             let pass = required.pass.as_ref().map(|key| {
-                let name = Name::new(format!("verdicts/{key}.json")).map_err(|e| e.to_string());
+                let name = Name::new(format!("passes/{key}.json")).map_err(|e| e.to_string());
                 let record = name
                     .clone()
                     .and_then(|record| provable_records::read::<Pass>(&store, &record).map_err(|e| e.to_string()));

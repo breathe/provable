@@ -374,6 +374,7 @@ pub fn gate_onto(nix: &dyn Nix, options: &GateOptions, onto: Option<&crate::nix:
     if !ignore.exists() {
         fs::write(&ignore, "*\n").map_err(|e| format!("{}: {e}", ignore.display()))?;
     }
+    crate::passes::settle(&state)?;
     let store = DirectoryStore::new(&state);
 
     let mut requirements = vec![];

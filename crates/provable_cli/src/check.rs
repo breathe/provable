@@ -398,7 +398,7 @@ fn observed_reads(
     passed: bool,
 ) {
     let Some(key) = record.key.clone() else { return };
-    let pass = format!("verdicts/{key}.json");
+    let pass = format!("passes/{key}.json");
     // The inputs' files, from the manifest the pass names: only a pass is compared with.
     let files: Option<BTreeSet<String>> = fs::read(store.root().join(&pass))
         .ok()
@@ -1011,6 +1011,7 @@ fn check_begun(
         }
     }
 
+    crate::passes::settle(&state)?;
     let store = DirectoryStore::new(&state);
     let run_dir = state.join("runs").join(&run);
     // Before anything names the run, so nothing can take the folder before it is held.
@@ -1647,7 +1648,7 @@ fn one(
                 return finish(
                     record,
                     State::Failed,
-                    cause("verdicts_unreadable", summary, json!({}), vec![]),
+                    cause("passes_unreadable", summary, json!({}), vec![]),
                 );
             }
         };
@@ -1858,7 +1859,7 @@ fn one(
                 return finish(
                     record,
                     State::Failed,
-                    cause("verdicts_unreadable", summary, json!({}), vec![]),
+                    cause("passes_unreadable", summary, json!({}), vec![]),
                 );
             }
         },
@@ -3968,7 +3969,7 @@ pub fn members(
     let (variable, producer) = family.each.iter().next().expect("a family has each");
     let name = &family.name;
     let unreadable = |error: provable_records::Error| Refused {
-        code: "verdicts_unreadable",
+        code: "passes_unreadable",
         summary: format!(
             "the manifest of the outputs of {producer}, whose items {name} runs on, cannot be read: {error}"
         ),
