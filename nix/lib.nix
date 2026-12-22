@@ -368,13 +368,16 @@ rec {
         # Both said at the fixed paths, as the binaries are: nextest is told where each really
         # is when it runs (`--target-dir-remap`, `--workspace-remap`). Once for them all, and
         # not by the shell's own replacement, which copies the whole text for each match: a
-        # large workspace's description took it minutes.
+        # large workspace's description took it minutes. The resolved path first, since the
+        # path as given may be the end of it (`/var/x` of `/private/var/x`).
+        target_real=$(${core}/realpath "$target")
+        source_real=$(${core}/pwd -P)
         for said in binaries cargo; do
           ${jq} -Rrs 'def placed($at; $from): reduce $from[] as $path (.; split($path) | join($at));
             rtrimstr("\n")
             | placed("${placed.target}"; $ARGS.positional[:2])
             | placed("${placed.source}"; $ARGS.positional[2:])' "$TMPDIR/$said.json" \
-            --args "$target" "$(${core}/realpath "$target")" "$PWD" "$(${core}/pwd -P)" \
+            --args "$target_real" "$target" "$source_real" "$PWD" \
             > "$TMPDIR/$said.placed.json"
         done
         ${jq} -r '."rust-binaries" | keys[]' "$TMPDIR/binaries.json" | while IFS= read -r id; do
@@ -391,13 +394,13 @@ rec {
             ${core}/mkdir -p "$item/target/$(${core}/dirname "$path")"
             ${core}/cp -R "$target/$path" "$item/target/$path"
           done
-          ${jq} --arg id "$id" '."rust-binaries" |= with_entries(select(.key == $id))' \
+          ${jq} --arg id "$id" '."rust-binaries" |= {($id): .[$id]}' \
             "$TMPDIR/binaries.placed.json" > "$item/binaries.json"
           ${core}/cp "$TMPDIR/cargo.placed.json" "$item/cargo.json"
           # A binary that still names a folder of the slot (a path taken in as text when it
           # compiled, `env!("CARGO_MANIFEST_DIR")`) is of this checkout, and no other
           # checkout's build of the same source has its key. Said, not refused.
-          for from in "$target" "$(${core}/realpath "$target")" "$PWD" "$(${core}/pwd -P)"; do
+          for from in "$target" "$target_real" "$PWD" "$source_real"; do
             if ${pkgs.gnugrep}/bin/grep -aFq -- "$from" "$item/target/''${binary#"$target"/}"; then
               echo "provable: test binary $name names $from, a folder of this checkout's slot:" \
                 "its tests are of this checkout, and another's build of the same source has" \

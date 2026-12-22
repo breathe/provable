@@ -5203,8 +5203,27 @@ fn real_nix_a_large_workspaces_description_is_placed_at_once() {
         },
     )
     .unwrap();
-    // The tests ran from what was laid out, so nextest read it.
+    // Each binary's own test ran from what was laid out, so nextest read it.
     assert!(report.all_passed(), "{report:#?}");
+    for (binary, test) in [("sample", "it_is_built"), ("sample.apart", "it_is_built_too")] {
+        let events = fs::read_to_string(report.run_dir.join(format!("events/tests.{binary}.jsonl"))).unwrap();
+        let ran: Vec<serde_json::Value> = events
+            .lines()
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap()["event"].clone())
+            .filter(|event| event["kind"] == "test")
+            .collect();
+        assert!(
+            ran.len() == 1
+                && ran[0]["outcome"] == "passed"
+                && ran[0]["name"]
+                    .as_str()
+                    .unwrap()
+                    .rsplit(['$', ':'])
+                    .next()
+                    .is_some_and(|name| name == test),
+            "{binary}: {events}"
+        );
+    }
     let compile = &report.outcomes.iter().find(|o| o.name == "compile").unwrap().record;
     let outputs = Path::new(compile.output["outputs"]["path"].as_str().unwrap());
     let mut items = 0;
