@@ -32,6 +32,19 @@ pub struct Requirement {
     pub host: bool,
 }
 
+impl Admission {
+    /// What was not met, each by its kind, system and name, in one line; none when all was.
+    pub fn short_of(&self) -> Option<String> {
+        let short: Vec<String> = self
+            .requirements
+            .iter()
+            .filter(|r| !r.met)
+            .map(|r| format!("{} {}/{}", r.kind, r.system, r.name))
+            .collect();
+        (!short.is_empty()).then(|| format!("{} of {}: {}", short.len(), self.requirements.len(), short.join(", ")))
+    }
+}
+
 /// The gate's answer for one target and commit.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Admission {

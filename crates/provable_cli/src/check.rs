@@ -200,6 +200,18 @@ impl Report {
         self.outcomes.iter().all(|o| o.record.state.is_success())
     }
 
+    /// What did not pass, each by its name and how it ended, in one line; none when all did.
+    /// A run ends by saying it, since the end is what is read of a long output.
+    pub fn short_of(&self) -> Option<String> {
+        let short: Vec<String> = self
+            .outcomes
+            .iter()
+            .filter(|o| !o.record.state.is_success())
+            .map(|o| format!("{} ({:?})", o.name, o.record.state))
+            .collect();
+        (!short.is_empty()).then(|| format!("{} of {}: {}", short.len(), self.outcomes.len(), short.join(", ")))
+    }
+
     /// Whether every check that did not pass said it could not observe now (`notNow`), and
     /// one at least did: nothing failed, and something is left for the next look.
     pub fn only_not_now(&self) -> bool {

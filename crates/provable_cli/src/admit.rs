@@ -40,6 +40,12 @@ pub struct AdmitOptions {
 
 /// One step, done: said as it ends, so a long run shows where it is.
 pub enum Step<'a> {
+    /// The commit is off the line of what it is to move, found before anything ran, and
+    /// whether that ends the run.
+    OffLine {
+        off: &'a crate::channel::OffLine,
+        ends: bool,
+    },
     Checked(&'a Report),
     Built(&'a BuildReport),
     Gated(&'a GateReport),
@@ -48,6 +54,8 @@ pub enum Step<'a> {
 /// Where the run ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Ended {
+    /// The commit is to land and is off the line of its channel or its branch: nothing ran.
+    OffLine,
     /// A check did not pass; nothing was built or judged.
     Checks {
         interrupted: bool,
@@ -185,6 +193,18 @@ pub fn admit_onto(
         ));
     };
     let system = nix.system()?;
+
+    // Before anything runs: a commit off the line of its channel or its branch cannot be
+    // published however its checks end (docs/design.md, The gate). Where it is to land, that
+    // is the answer; where it lands nowhere, the judgement is still worth having.
+    let onto = onto.or(target.land.as_ref());
+    if let Some(off) = crate::channel::off_line(&options.flake, &options.target, target, onto, &head) {
+        let ends = onto.is_some();
+        said(Step::OffLine { off: &off, ends });
+        if ends {
+            return Ok(Ended::OffLine);
+        }
+    }
 
     // Three steps, as the scheduler runs them: the checks and the builds need nothing of each
     // other, and the gate follows both. With more than one job they run at once; a build

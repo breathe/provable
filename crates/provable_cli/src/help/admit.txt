@@ -9,6 +9,10 @@ target's channel, when it has one, and pushed to the branch where the target say
 The commit is the one HEAD names when this starts, or --rev. What is not committed is no
 part of it, and you may go on editing. A snapshot of a working tree is refused.
 
+A commit that is neither before nor after what the channel or that branch names could not be
+published. Where it is to land, nothing is run, and the commit to merge first is named.
+Where the target names no branch, that is a warning, and the commit is judged.
+
 What the target requires on another system is not made here. The gate asks the machines
 that prove for this repository, and waits for them as --wait or the target says. One that
 refuses the commit ends the wait. Run again, this asks that machine anew, since what failed

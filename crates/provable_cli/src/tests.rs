@@ -4270,6 +4270,7 @@ fn admit_checks_builds_and_gates_in_one_step() {
                 Step::Checked(report) => format!("checked {}", report.outcomes.len()),
                 Step::Built(built) => format!("built {}", built.report.outcomes.len()),
                 Step::Gated(report) => format!("gated {}", report.admission.admitted),
+                Step::OffLine { .. } => "off its line".to_owned(),
             })
         });
         (ended, steps)
@@ -4327,6 +4328,7 @@ fn admit_checks_builds_and_gates_in_one_step() {
             Step::Checked(_) => "checked",
             Step::Built(_) => "built",
             Step::Gated(_) => "gated",
+            Step::OffLine { .. } => "off its line",
         })
     });
     assert_eq!(ended, Ok(Ended::Checks { interrupted: false }));
@@ -4339,6 +4341,7 @@ fn admit_checks_builds_and_gates_in_one_step() {
             Step::Checked(_) => "checked",
             Step::Built(_) => "built",
             Step::Gated(_) => "gated",
+            Step::OffLine { .. } => "off its line",
         })
     });
     assert_eq!(ended, Ok(Ended::Admitted));
@@ -6950,7 +6953,7 @@ fn a_required_checks_outputs_are_made_again_only_when_something_needs_them() {
                     .into();
             }
             Step::Gated(report) => admitted = Some(report.admission.admitted),
-            Step::Built(_) => {}
+            Step::Built(_) | Step::OffLine { .. } => {}
         });
         // What the channel is published to is another test's subject.
         assert!(
@@ -10737,6 +10740,178 @@ fn a_channel_moves_with_its_branch_or_not_at_all() {
         assert_eq!((channel(), branch()), (Some(at.clone()), merged.clone()));
         assert_eq!(report.landed.is_some_and(|landed| landed.is_err()), !by_a_take);
     }
+}
+
+/// What could not be published is said before anything runs (docs/design.md, The gate): a
+/// commit off the line of its channel or of the branch it lands on ends the run at its start,
+/// naming what to merge, and nothing is checked, built or judged. That was found only after
+/// every check had run and another machine had been waited for. A commit that lands nowhere
+/// is warned of and judged; an older one, and a remote that cannot be asked, are not refused.
+#[test]
+fn a_commit_that_could_not_land_is_refused_before_anything_runs() {
+    use crate::admit::{AdmitOptions, Ended, Step, admit};
+    use crate::nix::{Land, Offered, Target};
+    let store = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    let repo = tempfile::tempdir().unwrap();
+    let elsewhere = tempfile::tempdir().unwrap();
+    let remote = elsewhere.path().join("remote.git");
+    run_in(
+        elsewhere.path(),
+        "git",
+        &["init", "-q", "--bare", "-b", "main", "remote.git"],
+    );
+    let git = |args: &[&str]| run_in(repo.path(), "git", args).trim().to_owned();
+    let one = commits(repo.path(), &["one"]).remove(0);
+    git(&["remote", "add", "origin", remote.to_str().unwrap()]);
+    git(&["push", "-q", "origin", "main"]);
+    let landed = commits_more(repo.path(), "landed");
+    git(&["reset", "-q", "--hard", &one]);
+    let aside = commits_more(repo.path(), "aside");
+    git(&[
+        "-c",
+        "user.name=test",
+        "-c",
+        "user.email=test@example.invalid",
+        "merge",
+        "-q",
+        "--no-ff",
+        "-m",
+        "both",
+        &landed,
+    ]);
+    let merged = git(&["rev-parse", "HEAD"]);
+    let pushed = commits_more(repo.path(), "pushed");
+    git(&["reset", "-q", "--hard", &merged]);
+    let beside = commits_more(repo.path(), "beside");
+
+    let key = state.path().join("signing.key");
+    fs::write(&key, "test-1:secret").unwrap();
+    let nix = FakeNix::new(store.path(), vec![]);
+    let out = store.path().join("tool-out").display().to_string();
+    fs::create_dir(&out).unwrap();
+    nix.cached.borrow_mut().insert(out.clone());
+    let tool = crate::nix::Entry {
+        outputs: [("out".to_owned(), out)].into(),
+        ..entry("tool", false)
+    };
+    let land = |to: Option<&str>| {
+        let target = Target {
+            builds: [("test-system".to_owned(), vec!["tool".to_owned()])].into(),
+            channel: [(
+                "test-system".to_owned(),
+                [("tool".to_owned(), Offered::Build { build: "tool".into() })].into(),
+            )]
+            .into(),
+            channel_remote: Some("origin".into()),
+            land: to.map(|remote| Land {
+                remote: remote.into(),
+                branch: "main".into(),
+            }),
+            ..Default::default()
+        };
+        nix.targets.borrow_mut().insert("main".into(), target);
+    };
+    // How it ended, the steps it said, and what it said to merge.
+    let run = |commit: &str| {
+        *nix.head.borrow_mut() = Some(commit.into());
+        *nix.builds.borrow_mut() = Some(builds(Some(commit), vec![tool.clone()]));
+        let (mut steps, mut merge) = (vec![], vec![]);
+        let ended = admit(
+            &nix,
+            &AdmitOptions {
+                flake: repo.path().into(),
+                state: state.path().into(),
+                target: "main".into(),
+                cache: CacheConfig {
+                    root: cache.path().into(),
+                    ..no_cache()
+                },
+                binary_cache: signing(&key),
+                wait: Default::default(),
+                hints: vec![],
+                interrupted: Default::default(),
+                jobs: 1,
+                of: Default::default(),
+            },
+            &mut |step| match step {
+                Step::OffLine { off, ends } => {
+                    steps.push(if ends { "ends" } else { "warned" });
+                    merge = off.merge.clone();
+                    for commit in &off.merge {
+                        assert!(off.said().contains(&format!("merge {commit} first")), "{}", off.said());
+                    }
+                }
+                Step::Checked(_) => steps.push("checked"),
+                Step::Built(_) => steps.push("built"),
+                Step::Gated(_) => steps.push("gated"),
+            },
+        )
+        .unwrap();
+        (ended, steps, merge)
+    };
+    let judged = vec!["built", "gated"];
+
+    land(Some("origin"));
+    assert_eq!(run(&landed), (Ended::Admitted, judged.clone(), vec![]));
+    // Off both lines, which name one commit: that one is to be merged, and nothing ran.
+    assert_eq!(run(&aside), (Ended::OffLine, vec!["ends"], vec![landed.clone()]));
+    // Landing nowhere, the same commit is judged, with a warning.
+    land(None);
+    let (ended, steps, merge) = run(&aside);
+    assert_eq!(steps, ["warned", "built", "gated"]);
+    assert_eq!((ended, merge), (Ended::Admitted, vec![landed.clone()]));
+    // Merged, as was said: it lands.
+    land(Some("origin"));
+    assert_eq!(run(&merged), (Ended::Admitted, judged.clone(), vec![]));
+    // The branch goes on without its channel: off the branch's line alone.
+    git(&["push", "-q", "origin", &format!("{pushed}:refs/heads/main")]);
+    assert_eq!(run(&beside), (Ended::OffLine, vec!["ends"], vec![pushed.clone()]));
+    // An older commit is on the line, and is judged.
+    assert_eq!(run(&landed).1, judged);
+    // A branch that cannot be asked about refuses nothing at the start: the landing says it.
+    land(Some("nowhere"));
+    let (ended, steps, _) = run(&beside);
+    assert_eq!((ended, steps), (Ended::NotPublished, judged));
+}
+
+/// The end of a long output is what is read of it, so the last line names what fell short:
+/// the checks that did not pass, or the requirements the gate found not met.
+#[test]
+fn what_fell_short_is_named_in_one_line() {
+    let store = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let src = store.path().join("src");
+    fs::create_dir(&src).unwrap();
+    let pass = acts(store.path(), "pass", &[]);
+    let fail = acts(store.path(), "fail", &["exit 1"]);
+    let nix = FakeNix::new(
+        store.path(),
+        vec![
+            spec("lint", &fail, &src),
+            spec("unit", &pass, &src),
+            spec("zeta", &fail, &src),
+        ],
+    );
+    let options = Options {
+        flake: PathBuf::from("."),
+        state: state.path().into(),
+        only: vec![],
+        cache: no_cache(),
+        interrupted: Default::default(),
+        recheck: false,
+        jobs: 1,
+        select: Default::default(),
+        of: Default::default(),
+    };
+    let report = check(&nix, &options).unwrap();
+    assert_eq!(
+        report.short_of().as_deref(),
+        Some("2 of 3: lint (Failed), zeta (Failed)")
+    );
+    *nix.specs.borrow_mut() = vec![spec("unit", &pass, &src)];
+    assert_eq!(check(&nix, &options).unwrap().short_of(), None);
 }
 
 /// A fresh SSH key pair without a passphrase in `dir`, named `name`: the secret key's path

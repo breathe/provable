@@ -2103,6 +2103,14 @@ fn print(report: &Report, command: &str, what: &str) {
     println!("records: {}", report.run_dir.display());
 }
 
+/// End a command's output with what did not pass, by name: the end is what is read of a long
+/// output, and a last line that says only where the records are reads as success.
+fn say_short(report: &Report, command: &str) {
+    if let Some(short) = report.short_of() {
+        println!("provable {command}: did not pass: {short}");
+    }
+}
+
 /// Warn, on standard error, when the session's shell is not the flake's current one.
 fn warn_if_stale(nix: &dyn Nix) {
     let loaded = std::env::var(SHELL_VARIABLE).ok();
@@ -2595,6 +2603,7 @@ fn say_built(built: &provable_cli::build::BuildReport, state: &std::path::Path) 
         None => {}
     }
     let lock_ok = !matches!(built.lock, LockOutcome::Conflict(_));
+    say_short(&built.report, "prove --builds");
     if built.report.all_passed() && lock_ok {
         ExitCode::SUCCESS
     } else {
@@ -3732,6 +3741,7 @@ fn main() -> ExitCode {
                     {
                         recheck_behind(&of_the_run(&options, report.subject.as_ref()), began.elapsed());
                     }
+                    say_short(&report, "prove");
                     if report.interrupted {
                         ExitCode::from(130)
                     } else if report.all_passed() {
@@ -3808,6 +3818,7 @@ fn main() -> ExitCode {
                 }
                 Ok(provable_cli::due::Due::Ran(report)) => {
                     print(&report, "due", "checks");
+                    say_short(&report, "prove --due");
                     if report.interrupted {
                         ExitCode::from(130)
                     } else if report.all_passed() || report.only_not_now() {
@@ -4132,6 +4143,7 @@ fn main() -> ExitCode {
                 let mut failed = vec![];
                 let mut unpublished = None;
                 let mut said = |step: Step| match step {
+                    Step::OffLine { off, .. } => unpublished = Some(off.said()),
                     Step::Checked(report) => {
                         run = Some(report.run.clone());
                         failed = report
@@ -4324,6 +4336,7 @@ fn main() -> ExitCode {
                 // and asking again would end the same.
                 let mut elsewhere = false;
                 let mut said = |step: Step| match step {
+                    Step::OffLine { off, .. } => eprintln!("provable admit --due: {target}: {}", off.said()),
                     Step::Checked(report) => print(report, "prove", "checks"),
                     Step::Built(built) => {
                         let _ = say_built(built, &state);
@@ -4343,6 +4356,8 @@ fn main() -> ExitCode {
                 };
                 let ended = admit(&NixCli, &there, &mut said)?;
                 let again = match ended {
+                    // Off its line until the branch or the channel moves, which a new look sees.
+                    Ended::OffLine => false,
                     Ended::Admitted | Ended::Builds | Ended::Checks { interrupted: false } => false,
                     Ended::NotPublished | Ended::Checks { interrupted: true } => true,
                     Ended::Refused => elsewhere,
@@ -4381,6 +4396,9 @@ fn main() -> ExitCode {
                     for (target, judged) in &targets {
                         let came = match judged {
                             Ok(judged) if judged.ended == Ended::Admitted => "admitted".to_owned(),
+                            Ok(judged) if judged.ended == Ended::OffLine => {
+                                "not judged: it could not land, as said above".to_owned()
+                            }
                             Ok(judged) if judged.again => "not admitted yet; asked again at the next look".to_owned(),
                             Ok(_) => "not admitted; its record says why".to_owned(),
                             Err(why) => format!("could not be judged: {why}"),
@@ -4437,12 +4455,26 @@ fn main() -> ExitCode {
             // What the gate spent waiting for another machine is none of this run's work: the
             // recheck's time is a share of the work.
             let waited = std::cell::Cell::new(0u64);
+            // What the run fell short of, by name, for the last line to say.
+            let short = std::cell::RefCell::new(None::<String>);
             let mut said = |step: Step| match step {
-                Step::Checked(report) => print(report, "prove", "checks"),
+                Step::OffLine { off, ends: true } => *short.borrow_mut() = Some(off.said()),
+                Step::OffLine { off, ends: false } => eprintln!(
+                    "provable admit: warning: {}, or the channel stays where it is",
+                    off.said()
+                ),
+                Step::Checked(report) => {
+                    print(report, "prove", "checks");
+                    *short.borrow_mut() = report.short_of();
+                }
                 Step::Built(built) => {
                     let _ = say_built(built, &state);
+                    if let Some(entries) = built.report.short_of() {
+                        short.borrow_mut().get_or_insert(entries);
+                    }
                 }
                 Step::Gated(report) => {
+                    *short.borrow_mut() = report.admission.short_of();
                     asked.set(asked.get() || report.recheck_after);
                     waited.set(report.waited.iter().map(|wait| wait.seconds).max().unwrap_or(0));
                     let _ = say_gated(report, &state);
@@ -4452,7 +4484,7 @@ fn main() -> ExitCode {
             // The machine's status says what the gate decided, after the checks' run said
             // what they found.
             provable_cli::check::publish_status(&options.cache.root, &options.state);
-            if !matches!(ended, Ok(Ended::Checks { interrupted: true }) | Err(_))
+            if !matches!(ended, Ok(Ended::OffLine | Ended::Checks { interrupted: true }) | Err(_))
                 && (asked.get() || flake_rechecks(&options.flake, Some(&subject)))
             {
                 let checked = Options {
@@ -4476,6 +4508,7 @@ fn main() -> ExitCode {
                 Ok(Ended::Checks { interrupted: true }) => ExitCode::from(130),
                 Ok(ended) => {
                     let at = match ended {
+                        Ended::OffLine => "the commit could not land, so nothing was run",
                         Ended::Checks { .. } => "a check did not pass, so nothing was built or judged",
                         Ended::Builds => "the build did not succeed, so nothing was judged",
                         Ended::NotPublished => {
@@ -4483,7 +4516,8 @@ fn main() -> ExitCode {
                         }
                         Ended::Refused | Ended::Admitted => "the gate did not admit the commit",
                     };
-                    println!("provable admit: {at}");
+                    let short = short.take().map(|short| format!(": {short}")).unwrap_or_default();
+                    println!("provable admit: {at}{short}");
                     ExitCode::from(1)
                 }
                 Err(message) => {

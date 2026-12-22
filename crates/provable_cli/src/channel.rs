@@ -785,6 +785,84 @@ fn to_land(flake: &Path, land: &crate::nix::Land, commit: &str) -> Result<bool, 
     }
 }
 
+/// A commit off the line of what it is to move: of its channel, or of the branch it lands on.
+/// However it is judged, neither could then name it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OffLine {
+    /// Each ref the commit is off the line of, and the commit it names.
+    pub refs: Vec<(String, String)>,
+    /// The commits to merge, after which it is on every line: one, where a ref's commit is
+    /// already in another's.
+    pub merge: Vec<String>,
+}
+
+impl OffLine {
+    pub fn said(&self) -> String {
+        let refs: Vec<String> = self.refs.iter().map(|(at, tip)| format!("{at} is at {tip}")).collect();
+        format!(
+            "{}, and this commit is on another line: merge {} first",
+            refs.join(", "),
+            self.merge.join(" and ")
+        )
+    }
+}
+
+/// Whether `commit` is off the line of the channel `target` moves, or of the branch it lands
+/// on, as they are now: asked before anything is run for it. Off a line is neither before nor
+/// after what the ref names. An older commit is not: it leaves the ref where it is. What
+/// cannot be asked, or names a commit that cannot be read here, is not said to be anything;
+/// the publishing that follows the judgement asks again and says what is wrong.
+pub fn off_line(
+    flake: &Path,
+    name: &str,
+    target: &crate::nix::Target,
+    onto: Option<&crate::nix::Land>,
+    commit: &str,
+) -> Option<OffLine> {
+    let has = |commit: &str| git(flake, &["cat-file", "-e", &format!("{commit}^{{commit}}")], None).is_ok();
+    let after = |old: &str, new: &str| git(flake, &["merge-base", "--is-ancestor", old, new], None).is_ok();
+    if !has(commit) {
+        return None;
+    }
+    let mut refs: Vec<(String, String)> = vec![];
+    let mut look = |at: String, tip: &str, remote: Option<&str>, wanted: &str| {
+        if let (false, Some(remote)) = (has(tip), remote) {
+            let _ = git(flake, &["fetch", "--quiet", remote, wanted], None);
+        }
+        if has(tip) && !after(tip, commit) && !after(commit, tip) {
+            refs.push((at, tip.to_owned()));
+        }
+    };
+    if let Some(land) = onto {
+        let branch = format!("refs/heads/{}", land.branch);
+        let listed = git(flake, &["ls-remote", &land.remote, &branch], None).unwrap_or_default();
+        if let Some(tip) = listed.split_whitespace().next() {
+            look(format!("{branch} of {}", land.remote), tip, Some(&land.remote), &branch);
+        }
+    }
+    if target.has_channel() {
+        let remote = target.channel_remote.as_deref();
+        let channel = reference(name);
+        if let Some(remote) = remote {
+            catch_up(flake, remote, &channel, &target.channel_keys);
+        }
+        if let Ok(Some((_, named))) = current(flake, name) {
+            look(channel, &named.commit, remote, &named.commit);
+        }
+    }
+    if refs.is_empty() {
+        return None;
+    }
+    let mut merge: Vec<String> = vec![];
+    for (_, tip) in &refs {
+        if !merge.iter().any(|kept| after(tip, kept)) {
+            merge.retain(|kept| !after(kept, tip));
+            merge.push(tip.clone());
+        }
+    }
+    Some(OffLine { refs, merge })
+}
+
 /// A channel's second signature, by a post-quantum key: `channel.sig` beside the record. It
 /// is over [`cosigned`], so over the record, the generated flake, and how many times the
 /// channel has moved. A commit's own signature is by an SSH key, which today is of an

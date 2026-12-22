@@ -890,6 +890,17 @@ pub fn take(
                     said,
                 )
             }
+            // A branch that moved during the take, or a channel off the branch's line: nothing
+            // was learnt of the two commits, and the next take asks again.
+            Ended::OffLine => (
+                TakeEnded::ChannelNotPublished { commit: commit_made },
+                format!(
+                    "with {} at {} the commit could not land, so nothing was run{}",
+                    options.input,
+                    short(&commit),
+                    taken.unpublished.map(|why| format!(": {why}")).unwrap_or_default()
+                ),
+            ),
             Ended::NotPublished => (
                 TakeEnded::ChannelNotPublished { commit: commit_made },
                 format!(
