@@ -829,7 +829,12 @@ pub fn store(cache: &Path, holder: &str) -> io::Result<Store> {
                 held => held.join("; "),
             };
             eprintln!("provable: waiting for the store's garbage collection to end ({by})");
+            let since = std::time::Instant::now();
             lock.lock_shared()?;
+            eprintln!(
+                "provable: the garbage collection ended; waited {:.0}s for it",
+                since.elapsed().as_secs_f64()
+            );
         }
     }
     Ok(Store {
