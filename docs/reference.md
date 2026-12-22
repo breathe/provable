@@ -316,6 +316,7 @@ is in [design.md](design.md), Resources and cleanup.
 | `landed/` | What `admit --due` found at each branch (`<branch>.json`, replaced; a `/` in the name is `%2F`), its lock, and its checkout while it looks | | [landed.rs](../crates/provable_cli/src/landed.rs) |
 | `takes/<input>/<at>-<commit>.json` | One take of an input, as it ended | `provable.take` | [take.rs](../crates/provable_cli/src/take.rs) |
 | `take/<input>.git`, `.checkout`, `.lock` | The input's channel as it was read, the checkout a take is made in, and the lock that keeps takes to one at a time | | [take.rs](../crates/provable_cli/src/take.rs) |
+| `take/<input>.begun.json` | The take that has begun and has not ended, as it is recorded if nothing more comes of it; removed at its end | `provable.take` | [take.rs](../crates/provable_cli/src/take.rs) |
 | `taken_by/<target>/<commit>/<at>-<consumer>.json` | How another repository's take of this one's commit ended | `provable.taken_by` | [take.rs](../crates/provable_cli/src/take.rs) |
 | `takers/<digest>.json` | The key first seen to sign another repository's word of its takes. Remove it to trust the key it signs with now | `provable.taker` | [change.rs](../crates/provable_cli/src/change.rs) |
 | `recheck.log` | What the newest recheck behind a run said; replaced | | [recheck.rs](../crates/provable_cli/src/recheck.rs) |

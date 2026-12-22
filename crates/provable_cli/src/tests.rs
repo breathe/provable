@@ -24015,8 +24015,21 @@ fn a_repository_takes_what_an_inputs_gate_admitted_through_its_own_gate() {
     git(&work, &["commit", "-q", "-m", "work"]);
     git(&work, &["push", "-q", "origin", "main"]);
     let pushed = git(&work, &["rev-parse", "HEAD"]);
+    // A take killed before its commit was pushed (a panic here: nothing after it is run)
+    // has begun and not ended.
+    let killed = |nix: &FakeNix, options: &TakeOptions, admit: &mut dyn FnMut(&Path)| {
+        let mut dies = |checkout: &Path| -> Result<Taken, String> {
+            admit(checkout);
+            panic!("killed")
+        };
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| take(nix, options, &mut dies))).unwrap_err();
+    };
+    let begun = state.path().join("take/dep.begun.json");
+    killed(&nix, &options, &mut |_| ());
+    assert_eq!((takes(state.path(), "dep").len(), begun.is_file()), (1, true));
     // A take stopped from outside while its checks ran learnt nothing of the commit: it
     // is written down as that, holds nothing, and the next take tries the same commit.
+    // Before it, this one settles the one that was killed: the branch has not its commit.
     let Took::Tried(record) = take(&nix, &options, &mut ends(Ended::Checks { interrupted: true }, &[])).unwrap() else {
         panic!("not tried");
     };
@@ -24024,6 +24037,13 @@ fn a_repository_takes_what_an_inputs_gate_admitted_through_its_own_gate() {
         matches!(record.ended, TakeEnded::Interrupted { .. }) && !record.ended.holds(),
         "{record:?}"
     );
+    let settled = takes(state.path(), "dep")[1].clone();
+    assert!(
+        matches!(&settled.ended, TakeEnded::Interrupted { commit } if commit.run.is_none())
+            && settled.said.contains("main does not have its commit"),
+        "{settled:?}"
+    );
+    assert!(!begun.exists());
     let Took::Tried(record) = take(
         &nix,
         &options,
@@ -24184,7 +24204,16 @@ fn a_repository_takes_what_an_inputs_gate_admitted_through_its_own_gate() {
         .iter()
         .map(|take| take.ended.name())
         .collect();
-    assert_eq!(ended, ["lock_not_moved", "interrupted", "checks_failed", "admitted"]);
+    assert_eq!(
+        ended,
+        [
+            "lock_not_moved",
+            "interrupted",
+            "interrupted",
+            "checks_failed",
+            "admitted"
+        ]
+    );
     assert_ne!(began, made);
     // The record says its ending under `ended`, with what there was by then beside it.
     let written = fs::read_dir(state.path().join("takes/dep"))
@@ -24306,6 +24335,35 @@ fn a_repository_takes_what_an_inputs_gate_admitted_through_its_own_gate() {
     // With no take anywhere there is no newest commit, and nobody is at it.
     let (newest, stands) = crate::take::taken("other", &asked);
     assert!(newest.is_none() && stands.iter().all(|(_, stands)| stands == &Stands::Behind(None)));
+
+    // A take killed after its commit was pushed, and before it said so: the lock names what
+    // the channel admitted, so no later take would have anything to do, and the next one
+    // says first how that one ended. It admits nothing.
+    let third = publish("three");
+    *nix.updates_to.borrow_mut() = Some(third.clone());
+    let mut beginning = vec![];
+    killed(&nix, &options, &mut |checkout| {
+        beginning = fs::read(&begun).unwrap();
+        git(checkout, &["push", "-q", "origin", "HEAD:refs/heads/main"]);
+    });
+    let count = takes(state.path(), "dep").len();
+    let mut nothing = |_: &Path| -> Result<Taken, String> { panic!("it admits nothing") };
+    let Took::Tried(record) = take(&nix, &options, &mut nothing).unwrap() else {
+        panic!("not settled");
+    };
+    assert!(
+        matches!(&record.ended, TakeEnded::Admitted { commit } if commit.made == remote_main()),
+        "{record:?}"
+    );
+    assert_eq!(record.commit, third);
+    // Settling that is itself cut short, after it wrote the record, is done again and
+    // writes nothing more.
+    fs::write(&begun, beginning).unwrap();
+    assert_eq!(
+        take(&nix, &options, &mut nothing).unwrap(),
+        Took::Current { commit: third }
+    );
+    assert_eq!((takes(state.path(), "dep").len(), begun.exists()), (count + 1, false));
 
     // Nor is one that does not say it is of the project followed: this one's flake declares
     // no name, so its record names none.

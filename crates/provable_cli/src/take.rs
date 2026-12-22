@@ -17,6 +17,11 @@
 //! refused is not tried again until the channel names another, or the repository's branch
 //! moves: one of the two has to change for the answer to.
 //!
+//! A take is a transaction on the branch (docs/design.md, The model). Its beginning is on
+//! the disk before its commit is judged, since the branch moves with that, and its record
+//! is its end. One that was cut short between the two is settled by the next take of the
+//! input, before anything else: what the branch has says how it ended.
+//!
 //! The checkout a person works in is never written to. The work is done in a checkout of
 //! this command's, made for the run and removed after it.
 
@@ -669,6 +674,77 @@ fn span_of(holding: &Path, url: &str, from: &str, to: &str) -> Result<crate::cla
     crate::claims::span(holding, &from, &to)
 }
 
+/// The name a take's record has.
+fn recorded_as(record: &TakeRecord) -> Result<Name, String> {
+    Name::new(format!(
+        "takes/{}/{}-{}.json",
+        record.input,
+        record.at.replace([':', '.'], ""),
+        short(&record.commit)
+    ))
+    .map_err(|e| e.to_string())
+}
+
+/// The take of `input` that has begun and has no end yet: what would be recorded of it if
+/// nothing more came of it, an interruption, with the commit it made.
+fn begun(input: &str) -> Result<Name, String> {
+    Name::new(format!("take/{input}.begun.json")).map_err(|e| e.to_string())
+}
+
+fn end(state: &Path, input: &str) -> Result<(), String> {
+    let path = state.join(begun(input)?.as_str());
+    match fs::remove_file(&path) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(format!("{}: {error}", path.display())),
+        _ => Ok(()),
+    }
+}
+
+/// Whether `branch` of `remote` has `commit`, asked of the remote.
+fn on_branch(flake: &Path, remote: &str, branch: &str, commit: &str) -> Result<bool, String> {
+    git(flake, &["fetch", "--quiet", remote, branch])?;
+    let tip = git(flake, &["rev-parse", "FETCH_HEAD"])?;
+    // One the branch had would have come with it.
+    if git(flake, &["cat-file", "-e", &format!("{commit}^{{commit}}")]).is_err() {
+        return Ok(false);
+    }
+    Ok(git(flake, &["merge-base", "--is-ancestor", commit, &tip]).is_ok())
+}
+
+/// Settle the take of the input that was cut short, if one was: record how it ended, by
+/// what the branch has now. The caller has the input's turn, so nobody is carrying it out.
+/// Settling is itself safe to cut short: what is recorded is not recorded again.
+fn settle(options: &TakeOptions) -> Result<Option<TakeRecord>, String> {
+    let store = DirectoryStore::new(&options.state);
+    let name = begun(&options.input)?;
+    let Some(mut record) = provable_records::read::<TakeRecord>(&store, &name).map_err(|e| format!("{name}: {e}"))?
+    else {
+        return Ok(None);
+    };
+    let recorded = recorded_as(&record)?;
+    let known = provable_records::read::<TakeRecord>(&store, &recorded).map_err(|e| format!("{recorded}: {e}"))?;
+    if known.is_none() {
+        let made = record
+            .ended
+            .made()
+            .cloned()
+            .ok_or(format!("{name} names no commit made"))?;
+        if on_branch(&options.flake, &options.remote, &record.branch, &made.made)? {
+            record.said = format!(
+                "{} is at {}: the take was cut short before it said how it ended, and {} of {} has its commit, which \
+                 only an admitted one is pushed to",
+                record.input,
+                short(&record.commit),
+                record.branch,
+                options.remote
+            );
+            record.ended = TakeEnded::Admitted { commit: made };
+        }
+        provable_records::create(&store, &recorded, &record).map_err(|e| format!("{recorded}: {e}"))?;
+    }
+    end(&options.state, &options.input)?;
+    Ok(known.is_none().then_some(record))
+}
+
 pub fn take(
     nix: &dyn Nix,
     options: &TakeOptions,
@@ -682,6 +758,14 @@ pub fn take(
     let held =
         fs::File::create(folder.join(format!("{}.lock", options.input))).map_err(|e| format!("take lock: {e}"))?;
     held.lock().map_err(|e| format!("take lock: {e}"))?;
+    if let Some(settled) = settle(options)? {
+        // One that was taken after all is this take's answer. One that was not is tried
+        // again now, as after any interruption.
+        if matches!(settled.ended, TakeEnded::Admitted { .. }) {
+            return Ok(Took::Tried(settled));
+        }
+        eprintln!("provable take: the one begun {}: {}", settled.at, settled.said);
+    }
 
     // The branch as its remote has it: what is taken is committed on top of that, whatever
     // the checkout holds.
@@ -777,6 +861,21 @@ pub fn take(
     )?;
     let at = provable_steps::timestamp(SystemTime::now());
     let not_yet = std::cell::Cell::new(false);
+    // What is known of the take before anything is done.
+    let begins = TakeRecord {
+        input: options.input.clone(),
+        commit: commit.clone(),
+        channel_commit: channel_commit.clone(),
+        from: from.clone(),
+        branch: options.branch.clone(),
+        branch_at: branch_at.clone(),
+        at,
+        said: String::new(),
+        span: span.clone(),
+        span_unread,
+        differed: vec![],
+        ended: TakeEnded::Error,
+    };
     let worked = (|| -> Result<(TakeEnded, String), String> {
         // What else the repository says moves with this input (`provable.takes`), read
         // from the branch as it is, before anything is changed.
@@ -843,11 +942,52 @@ pub fn take(
             ],
         )?;
         let moved = git(&checkout, &["rev-parse", "HEAD"])?;
-        let changed = git(&checkout, &["show", "--name-only", "--format=", &moved])?
+        let changed: Vec<String> = git(&checkout, &["show", "--name-only", "--format=", &moved])?
             .lines()
             .map(str::to_owned)
             .collect();
-        let taken = admit(&checkout)?;
+        // On the disk before the branch can move.
+        let beginning = TakeRecord {
+            said: format!(
+                "it was cut short before it said how it ended, and {} does not have its commit",
+                options.branch
+            ),
+            ended: TakeEnded::Interrupted {
+                commit: Made {
+                    made: moved.clone(),
+                    moved: changed.clone(),
+                    run: None,
+                },
+            },
+            ..begins.clone()
+        };
+        let name = begun(&options.input)?;
+        provable_records::create(&store, &name, &beginning).map_err(|e| format!("{name}: {e}"))?;
+        let taken = match admit(&checkout) {
+            Ok(taken) => taken,
+            // It may have failed after the branch moved.
+            Err(why) => {
+                return match on_branch(flake, &options.remote, &options.branch, &moved) {
+                    Ok(true) => Ok((
+                        TakeEnded::Admitted {
+                            commit: Made {
+                                made: moved,
+                                moved: changed,
+                                run: None,
+                            },
+                        },
+                        format!(
+                            "{} is at {} and pushed to {} of {}; then: {why}",
+                            options.input,
+                            short(&commit),
+                            options.branch,
+                            options.remote
+                        ),
+                    )),
+                    _ => Err(why),
+                };
+            }
+        };
         let failed = taken.failed;
         let commit_made = Made {
             made: moved.clone(),
@@ -967,17 +1107,9 @@ pub fn take(
     };
     let record = TakeRecord {
         differed,
-        input: options.input.clone(),
-        commit: commit.clone(),
-        channel_commit,
-        from,
-        branch: options.branch.clone(),
-        branch_at,
-        at: at.clone(),
         said,
-        span,
-        span_unread,
         ended,
+        ..begins
     };
     // An error is tried again, and one that comes back word for word is not written
     // again: the record of the first says it, and none accrues for each look.
@@ -986,16 +1118,12 @@ pub fn take(
             before.ended == TakeEnded::Error && before.said == record.said && before.branch_at == record.branch_at
         })
     {
+        end(&options.state, &options.input)?;
         return Ok(Took::Tried(record));
     }
-    let name = Name::new(format!(
-        "takes/{}/{}-{}.json",
-        options.input,
-        at.replace([':', '.'], ""),
-        short(&commit)
-    ))
-    .map_err(|e| e.to_string())?;
+    let name = recorded_as(&record)?;
     provable_records::create(&store, &name, &record).map_err(|e| format!("{name}: {e}"))?;
+    end(&options.state, &options.input)?;
     Ok(Took::Tried(record))
 }
 
