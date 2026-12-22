@@ -16,14 +16,14 @@ use crate::check::{consumed_from_passes, member_spec, members_from_passes, named
 use crate::nix::{CacheOverride, Nix, Offered, at_commit};
 use crate::shared::{Place, Shared, Sharing, Signer, share};
 use provable_judgement::{
-    Admission, BuildOffer, CheckOffer, Found, HeldBuild, Manifest, Missing, Requirement, SharedFrom, WaitedFor, admits,
-    explain, find_pass, judge_authorities, judge_build, judge_build_offer, judge_check_offer, judge_claims, judge_lock,
-    judge_missing, judge_pass, pass_name, since,
+    Admission, BuildOffer, CheckOffer, Found, HeldBuild, Manifest, Missing, Refusal, Requirement, SharedFrom,
+    WaitedFor, admits, explain, find_pass, judge_authorities, judge_build, judge_build_offer, judge_check_offer,
+    judge_claims, judge_lock, judge_missing, judge_pass, pass_name, since,
 };
 use provable_records::{DirectoryStore, Name};
 use provable_steps::timestamp;
 use provable_trust::algorithms::{Surface, migration};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -137,6 +137,27 @@ pub struct Waited {
     /// took is no machine's work, and one that was taken and not answered is a machine
     /// still working, or one that stopped.
     pub taken: Option<String>,
+}
+
+/// Whether this machine already refused `commit` on this very answer: an earlier admission
+/// here ended a wait on what the answer says, and lists it by its time (two refusals can
+/// say the same words).
+fn refused_here(state: &Path, target: &str, commit: &str, answer: &crate::shared::Answer) -> bool {
+    let said = answer.said();
+    let any = |admission: &serde_json::Value, field: &str, key: &str, value: &str| {
+        admission[field]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|entry| entry["system"] == answer.system.as_str() && entry[key] == value)
+    };
+    !answer.unmet.is_empty()
+        && fs::read_dir(state.join("admissions").join(target).join(commit))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|record| serde_json::from_slice::<serde_json::Value>(&fs::read(record.path()).ok()?).ok())
+            .any(|admission| any(&admission, "waited", "said", &said) && any(&admission, "refusals", "at", &answer.at))
 }
 
 /// How the newest run of the check `name` in this state folder ended, when it failed: its
@@ -539,11 +560,51 @@ pub fn gate_onto(nix: &dyn Nix, options: &GateOptions, onto: Option<&crate::nix:
         systems
     };
     let lacked = lacking(&checked);
+    // Each system whose machine refused the commit in an answer this machine has already
+    // refused it on, with how many answers there are: whoever runs the gate once more has
+    // read that, and asks for another (docs/design.md, Executors). One not read yet is read.
+    let mut again: BTreeMap<String, (usize, crate::shared::Answer)> = BTreeMap::new();
+    let ask = |again: &BTreeMap<String, (usize, crate::shared::Answer)>| {
+        let after: Vec<String> = again
+            .iter()
+            .map(|(system, (_, refusal))| format!("{system} refused it at {}", refusal.at))
+            .collect();
+        signers(options, target).and_then(|signers| {
+            want(
+                &options.flake,
+                &options.target,
+                &commit,
+                &after,
+                &signers.publication(target),
+            )
+        })
+    };
+    let read_before = |system: &String| -> Option<(usize, crate::shared::Answer)> {
+        let answers = place?.answers(&options.target, &commit, system).ok()?;
+        let last = answers.last()?;
+        refused_here(&state, &options.target, &commit, last).then(|| (answers.len(), last.clone()))
+    };
+    let say_again = |system: &String, refusal: &crate::shared::Answer| {
+        eprintln!(
+            "provable admit: the machine of {system} refused this commit at {}, which this machine has read; asked \
+             again: {}",
+            refusal.at,
+            refusal.said()
+        );
+    };
     if !wait.is_zero() && !lacked.is_empty() && place.is_some() {
-        let asked = signers(options, target)
-            .and_then(|signers| want(&options.flake, &options.target, &commit, &signers.publication(target)));
+        for system in &lacked {
+            again.extend(read_before(system).map(|read| (system.clone(), read)));
+        }
+        let asked = ask(&again);
         if asked.is_ok() {
             hinted.extend(crate::hint::send(&options.hints));
+            for (system, (_, refusal)) in &again {
+                say_again(system, refusal);
+            }
+        } else {
+            // Nobody was asked, so no other answer is coming: the one there is what is read.
+            again.clear();
         }
         eprintln!(
             "provable admit: no pass is shared for a check of {}; {}; waiting up to {}s",
@@ -572,8 +633,11 @@ pub fn gate_onto(nix: &dyn Nix, options: &GateOptions, onto: Option<&crate::nix:
         let mut took: BTreeMap<String, String> = BTreeMap::new();
         loop {
             for system in lacking(&checked) {
+                // The first answer after those read before, and the taking it follows.
+                let nth = again.get(&system).map_or(0, |(read, _)| *read) + 1;
                 if !took.contains_key(&system)
-                    && let Some(Ok(Some(note))) = place.map(|place| place.working(&options.target, &commit, &system))
+                    && let Some(Ok(Some(note))) =
+                        place.map(|place| place.working(&options.target, &commit, &system, nth))
                 {
                     eprintln!(
                         "provable admit: a machine of {system} took the request at {} and is working on it",
@@ -581,10 +645,12 @@ pub fn gate_onto(nix: &dyn Nix, options: &GateOptions, onto: Option<&crate::nix:
                     );
                     took.insert(system.clone(), note.at);
                 }
-                if let Some(Ok(Some(answer))) = place.map(|place| place.answered(&options.target, &commit, &system))
+                if let Some(Ok(answers)) = place.map(|place| place.answers(&options.target, &commit, &system))
+                    && answers.len() >= nth
+                    && let Some(answer) = answers.last()
                     && !answer.unmet.is_empty()
                 {
-                    said.insert(system, answer);
+                    said.insert(system, answer.clone());
                 }
             }
             let cannot: BTreeMap<String, String> = checked
@@ -720,12 +786,22 @@ pub fn gate_onto(nix: &dyn Nix, options: &GateOptions, onto: Option<&crate::nix:
                     .is_ok_and(|missing| !missing.is_empty())
             };
             if lacks() {
-                let asked = signers(options, target)
-                    .and_then(|signers| want(&options.flake, &options.target, &commit, &signers.publication(target)));
+                // Asked again here too, when only a build is lacking.
+                let anew = match again.contains_key(system) {
+                    true => None,
+                    false => read_before(system),
+                };
+                again.extend(anew.clone().map(|read| (system.clone(), read)));
+                let asked = ask(&again);
                 // Whoever builds is told to look now; it would look by itself within its
                 // interval.
                 if asked.is_ok() {
                     hinted.extend(crate::hint::send(&options.hints));
+                    if let Some((_, refusal)) = &anew {
+                        say_again(system, refusal);
+                    }
+                } else if anew.is_some() {
+                    again.remove(system);
                 }
                 // Said when the wait begins, on standard error: a gate that says nothing for
                 // minutes looks stuck.
@@ -742,21 +818,32 @@ pub fn gate_onto(nix: &dyn Nix, options: &GateOptions, onto: Option<&crate::nix:
                 );
                 let began = std::time::Instant::now();
                 let mut held = false;
+                // As for passes: what that machine says is unmet there is not coming. Its
+                // answer follows its builds, so they are looked for once more after it.
+                let nth = again.get(system).map_or(0, |(read, _)| *read) + 1;
+                let refusal = || {
+                    let answers = place?.answers(&options.target, &commit, system).ok()?;
+                    let last = answers.last().filter(|_| answers.len() >= nth)?;
+                    (!last.unmet.is_empty()).then(|| last.said())
+                };
+                let mut said = None;
                 // One wait's length for the whole gate: what waiting for passes used is gone.
-                while waits_began.elapsed() < wait {
+                while said.is_none() && waits_began.elapsed() < wait {
                     std::thread::sleep(options.wait_poll.min(wait));
+                    said = refusal();
                     if !lacks() {
                         held = true;
                         break;
                     }
                 }
+                let said = said.filter(|_| !held);
                 let waited = Waited {
                     system: system.clone(),
                     seconds: began.elapsed().as_secs(),
                     asked,
                     held,
                     passes: false,
-                    said: None,
+                    said,
                     taken: None,
                 };
                 waiting = Some(waited.clone());
@@ -768,9 +855,10 @@ pub fn gate_onto(nix: &dyn Nix, options: &GateOptions, onto: Option<&crate::nix:
                 "{said}, after waiting {}s for a machine of {} to build it{}",
                 waited.seconds,
                 waited.system,
-                match &waited.asked {
-                    Ok(_) => String::new(),
-                    Err(why) => format!(" (none was asked: {why})"),
+                match (&waited.asked, &waited.said) {
+                    (Err(why), _) => format!(" (none was asked: {why})"),
+                    (Ok(_), Some(unmet)) => format!(", which says it does not meet: {unmet}"),
+                    (Ok(_), None) => String::new(),
                 }
             ),
             None => said,
@@ -1011,7 +1099,40 @@ pub fn gate_onto(nix: &dyn Nix, options: &GateOptions, onto: Option<&crate::nix:
         requirements.push(judge_authorities(crate::authorities::LOCK, judged));
     }
     let record = Name::new(format!("admissions/{}/{commit}/{run}.json", options.target)).map_err(|e| e.to_string())?;
+    // Read once the waits are over, so whatever this gate decides, what was refused before
+    // it decided is on its record.
+    let mut refusals = vec![];
+    let elsewhere: BTreeSet<&String> = target
+        .checks
+        .keys()
+        .chain(target.builds.keys())
+        .filter(|system| **system != local_system)
+        .collect();
+    for (place, system) in place
+        .iter()
+        .flat_map(|place| elsewhere.iter().map(move |system| (place, *system)))
+    {
+        match place.answers(&options.target, &commit, system) {
+            Ok(answers) => {
+                refusals.extend(
+                    answers
+                        .iter()
+                        .filter(|answer| !answer.unmet.is_empty())
+                        .map(|answer| Refusal {
+                            system: system.clone(),
+                            at: answer.at.clone(),
+                            said: answer.said(),
+                        }),
+                )
+            }
+            Err(why) => eprintln!(
+                "provable admit: whether a machine of {system} refused this commit is not on this admission's \
+                 record: its answers cannot be read: {why}"
+            ),
+        }
+    }
     let admission_of = |requirements: Vec<Requirement>| Admission {
+        refusals: refusals.clone(),
         target: options.target.clone(),
         commit: commit.clone(),
         evaluated: at.clone(),

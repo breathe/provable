@@ -1209,7 +1209,10 @@ impl Schema for Wanted {
 /// A machine that builds for a system this one cannot is thereby asked, by whoever may
 /// sign the channel and by no one else, to build that commit and no other; the newest
 /// request replaces the one before. The ref moves here too. Its commit.
-pub fn want(flake: &Path, target: &str, commit: &str, to: &Publication) -> Result<String, String> {
+///
+/// `after` says each refusal the commit is asked again after: such a request is another
+/// one, for the same commit, which a machine that answered the one before has not seen.
+pub fn want(flake: &Path, target: &str, commit: &str, after: &[String], to: &Publication) -> Result<String, String> {
     let reference = wanted_reference(target);
     let Some(remote) = to.remote else {
         return Err(format!(
@@ -1229,6 +1232,11 @@ pub fn want(flake: &Path, target: &str, commit: &str, to: &Publication) -> Resul
         target: target.to_owned(),
         commit: commit.to_owned(),
     };
+    let message = match after {
+        [] => format!("{target}: builds wanted for {commit}"),
+        after => format!("{target}: builds wanted for {commit} again: {}", after.join("; ")),
+    };
+    let says = |at: &str| git(flake, &["log", "-1", "--format=%B", at], None).unwrap_or_default();
     // Asked already: the ref here moves only once a request was pushed, so one that names
     // this commit, asked as a builder requires, is the request standing where the channel is
     // published. A gate that asks again for the same commit (one that waited in vain and
@@ -1237,6 +1245,7 @@ pub fn want(flake: &Path, target: &str, commit: &str, to: &Publication) -> Resul
         && let Ok(standing) = git(flake, &["show", &format!("{at}:wanted.json")], None)
         && provable_records::decode::<Wanted>(standing.as_bytes()).is_ok_and(|standing| standing == wanted)
         && requested(flake, target, &at, to.keys).is_ok()
+        && (after.is_empty() || says(&at).trim() == message)
     {
         return Ok(at);
     }
@@ -1257,7 +1266,6 @@ pub fn want(flake: &Path, target: &str, commit: &str, to: &Publication) -> Resul
         listed.push_str(&format!("100644 blob {}\twanted.sig\n", blob(&json)?));
     }
     let tree = git(flake, &["mktree"], Some(listed.as_bytes()))?;
-    let message = format!("{target}: builds wanted for {commit}");
     let at = commit_signed(flake, &tree, &message, &[commit], &signing)?;
     // The newest request stands in place of the one before: this ref is no history.
     git(

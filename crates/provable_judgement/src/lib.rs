@@ -30,7 +30,7 @@ pub use target::{
     judge_build_offer, judge_check_offer, judge_claims, judge_lock,
 };
 
-pub use admission::{Admission, Requirement, SharedFrom, WaitedFor, admits};
+pub use admission::{Admission, Refusal, Requirement, SharedFrom, WaitedFor, admits};
 pub use explain::{ConsumedChange, FILE_LIMIT, FileChanges, ItemChange, Reuse, compare, explain};
 pub use manifest::{Entry, Manifest, read_manifest, record_manifest};
 

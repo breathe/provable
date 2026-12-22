@@ -10,7 +10,9 @@ The commit is the one HEAD names when this starts, or --rev. What is not committ
 part of it, and you may go on editing. A snapshot of a working tree is refused.
 
 What the target requires on another system is not made here. The gate asks the machines
-that prove for this repository, and waits for them as --wait or the target says.
+that prove for this repository, and waits for them as --wait or the target says. One that
+refuses the commit ends the wait. Run again, this asks that machine anew, since what failed
+may have been the machine; the refusal stays on record, and the admission lists it.
 
   TARGET                  A name in the flake's `provable.targets`
   --rev REV               The commit to admit. Default: HEAD

@@ -59,6 +59,9 @@ pub struct Admission {
     /// long the answer took is part of the answer, and was only printed.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub waited: Vec<WaitedFor>,
+    /// Each refusal of this commit by a machine of another system, the first first.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub refusals: Vec<Refusal>,
 }
 
 /// One wait, as an admission records it.
@@ -83,6 +86,16 @@ pub struct WaitedFor {
     pub said: Option<String>,
 }
 
+/// An answer by which a machine of another system refused the commit. One that is admitted
+/// with any was admitted on a later answer, which someone asked for.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, serde::Deserialize)]
+pub struct Refusal {
+    pub system: String,
+    pub at: String,
+    /// What was unmet there, and why.
+    pub said: String,
+}
+
 /// Where shared passes are, and whose are taken, as an admission records it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, serde::Deserialize)]
 pub struct SharedFrom {
@@ -105,5 +118,5 @@ pub fn admits(requirements: &[Requirement]) -> bool {
 }
 
 impl Schema for Admission {
-    const SCHEMA: &'static str = "provable.admission.v7";
+    const SCHEMA: &'static str = "provable.admission.v8";
 }

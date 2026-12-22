@@ -361,7 +361,7 @@ holds are signed.
 | `provable/manifests/<sha256>.json` | The manifest of its outputs, named by its own hash | | [shared.rs](../crates/provable_cli/src/shared.rs) |
 | `provable/rechecks/<key>/<run>.json` | A run of that pass again | `provable.shared_recheck` | [shared.rs](../crates/provable_cli/src/shared.rs) |
 | `provable/working/<target>/<commit>/<system>.json` | That a machine took the request for its system's part | `provable.working` | [shared.rs](../crates/provable_cli/src/shared.rs) |
-| `provable/answers/<target>/<commit>/<system>.json` | What that part came to | `provable.answer` | [shared.rs](../crates/provable_cli/src/shared.rs) |
+| `provable/answers/<target>/<commit>/<system>.json` | What that part came to. The next one after a refusal, and its taking, are `<system>.2.json` | `provable.answer` | [shared.rs](../crates/provable_cli/src/shared.rs) |
 | `provable/holds/<repository>/<target>.json` | What a channel needs kept in the cache; replaced | `provable.holds` | [holds.rs](../crates/provable_cli/src/holds.rs) |
 
 ### Git refs

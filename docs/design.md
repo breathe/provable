@@ -670,6 +670,10 @@ device elsewhere, a command that needs root. Whatever runs a step for someone el
 - **Taking it is said**, then whether it runs or what it waits for and for how long at most.
   So whoever asked can tell a request nobody has seen from one in hand.
 - **The answer** is records, signed by the executor. That it could not do it is an answer too.
+- **A refusal can be asked again, by a person.** What failed may have been the machine and not
+  the commit. Running `admit` again, once it has read a refusal, asks anew. The next answer is
+  kept beside the refusal and never in place of it, and the admission says it came second.
+  Nothing asks again of itself: that would turn a test that fails sometimes into a pass.
 - **The transport carries no trust.** A Git ref, SSH, a socket: each moves bytes, and the
   signature is what counts. A new way to reach a machine changes no step, and a machine that
   only asks outward needs no way in.

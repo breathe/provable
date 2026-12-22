@@ -487,8 +487,9 @@ type Taken = (Vec<u8>, Option<String>);
 /// elsewhere that waits on that part: `provable/answers/<target>/<commit>/<system>.json`
 /// beside the passes, signed as a shared pass is. With nothing unmet, its passes and builds
 /// are there to be taken. With something unmet, waiting longer gets nothing: the gate that
-/// asked stops, and says what this says. The first answer for a commit stands, as the
-/// machine that gave it does not try the commit again.
+/// asked stops, and says what this says. An answer with nothing unmet stands. One that
+/// refuses may be asked again (`gate`), and the next answer is `<system>.2.json`, then
+/// `<system>.3.json`: each refusal stays where it was written.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Answer {
     pub target: String,
@@ -515,9 +516,17 @@ impl Schema for Answer {
     const SCHEMA: &'static str = "provable.answer.v1";
 }
 
+/// The file of a system's `nth` answer or taking for a commit, counted from one.
+fn nth_file(system: &str, nth: usize) -> String {
+    match nth {
+        0 | 1 => format!("{system}.json"),
+        _ => format!("{system}.{nth}.json"),
+    }
+}
+
 impl Answer {
-    fn object(target: &str, commit: &str, system: &str) -> String {
-        format!("provable/answers/{target}/{commit}/{system}.json")
+    fn object(target: &str, commit: &str, system: &str, nth: usize) -> String {
+        format!("provable/answers/{target}/{commit}/{}", nth_file(system, nth))
     }
 
     /// What the signature is over: what the answer is of and when, and the SHA-256 of what
@@ -546,10 +555,19 @@ impl Answer {
 }
 
 impl Place {
-    /// What the machine of `system` answered for `commit`, when it has, checked as a shared
-    /// pass is: signed by a key the target pins.
-    pub fn answered(&self, target: &str, commit: &str, system: &str) -> Result<Option<Answer>, String> {
-        let object = Answer::object(target, commit, system);
+    /// Every answer the machine of `system` gave for `commit`, the first first.
+    pub fn answers(&self, target: &str, commit: &str, system: &str) -> Result<Vec<Answer>, String> {
+        let mut answers = vec![];
+        while let Some(answer) = self.answered(target, commit, system, answers.len() + 1)? {
+            answers.push(answer);
+        }
+        Ok(answers)
+    }
+
+    /// The `nth` answer of the machine of `system` for `commit`, when it has given it,
+    /// checked as a shared pass is: signed by a key the target pins.
+    pub fn answered(&self, target: &str, commit: &str, system: &str, nth: usize) -> Result<Option<Answer>, String> {
+        let object = Answer::object(target, commit, system, nth);
         let Some(bytes) = self.objects.get(&object, self.reads.as_ref())? else {
             return Ok(None);
         };
@@ -598,8 +616,8 @@ impl Schema for Working {
 }
 
 impl Working {
-    fn object(target: &str, commit: &str, system: &str) -> String {
-        format!("provable/working/{target}/{commit}/{system}.json")
+    fn object(target: &str, commit: &str, system: &str, nth: usize) -> String {
+        format!("provable/working/{target}/{commit}/{}", nth_file(system, nth))
     }
 
     /// What the signature is over: what was taken, by which system, and when.
@@ -614,9 +632,10 @@ impl Working {
 
 impl Place {
     /// When a machine of `system` took the request for `commit`, when one has said so,
-    /// checked as its answer is: signed by a key the target pins.
-    pub fn working(&self, target: &str, commit: &str, system: &str) -> Result<Option<Working>, String> {
-        let object = Working::object(target, commit, system);
+    /// checked as its answer is: signed by a key the target pins. The `nth` taking is the
+    /// one its `nth` answer follows.
+    pub fn working(&self, target: &str, commit: &str, system: &str, nth: usize) -> Result<Option<Working>, String> {
+        let object = Working::object(target, commit, system, nth);
         let Some(bytes) = self.objects.get(&object, self.reads.as_ref())? else {
             return Ok(None);
         };
@@ -648,7 +667,7 @@ impl Place {
 }
 
 /// Say that this machine has taken the request for its part of `commit`: sign and keep the
-/// note, unless one is there. Whether it was written.
+/// note, unless one is there that no answer has followed. Whether it was written.
 pub fn working(
     place: &Place,
     writes: Option<&Acquired>,
@@ -656,7 +675,8 @@ pub fn working(
     (target, commit, system): (&str, &str, &str),
     at: String,
 ) -> Result<bool, String> {
-    let object = Working::object(target, commit, system);
+    let nth = place.answers(target, commit, system)?.len() + 1;
+    let object = Working::object(target, commit, system, nth);
     if place.objects.get(&object, place.reads.as_ref())?.is_some() {
         return Ok(false);
     }
@@ -684,8 +704,8 @@ pub fn working(
     Ok(true)
 }
 
-/// Say what became of this machine's part of `commit`: sign and keep the answer, unless one
-/// is there. Whether it was written.
+/// Say what became of this machine's part of `commit`: sign and keep the answer, after any
+/// that refused, unless one is there with nothing unmet. Whether it was written.
 pub fn answer(
     place: &Place,
     writes: Option<&Acquired>,
@@ -694,10 +714,11 @@ pub fn answer(
     at: String,
     unmet: Vec<Unmet>,
 ) -> Result<bool, String> {
-    let object = Answer::object(target, commit, system);
-    if place.objects.get(&object, place.reads.as_ref())?.is_some() {
+    let before = place.answers(target, commit, system)?;
+    if before.last().is_some_and(|answer| answer.unmet.is_empty()) {
         return Ok(false);
     }
+    let object = Answer::object(target, commit, system, before.len() + 1);
     let line = signer.helper.public(&signer.handle)?;
     let mut words = line.split_whitespace();
     let (algorithm, public) = (words.next().unwrap_or_default(), words.next().unwrap_or_default());

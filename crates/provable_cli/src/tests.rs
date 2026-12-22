@@ -4111,7 +4111,7 @@ fn the_gate_admits_a_commit_on_evidence_alone() {
     assert_eq!(first.locks, [("test-system".to_owned(), LockOutcome::Incomplete)]);
     let recorded: serde_json::Value =
         serde_json::from_slice(&fs::read(state.path().join(first.record.as_str())).unwrap()).unwrap();
-    assert_eq!(recorded["schema"], "provable.admission.v7");
+    assert_eq!(recorded["schema"], "provable.admission.v8");
     // A gate that waited for nothing says nothing of waiting.
     assert!(recorded.get("waited").is_none());
     assert_eq!(recorded["admitted"], false);
@@ -11145,11 +11145,12 @@ fn a_request_to_prove_is_co_signed_as_its_channel_is() {
     let both = [public.clone(), cosigner.clone()];
     let classical = [public.clone()];
     let remote = remote.to_str().unwrap();
-    let ask = |commit: &str, with: &Path, keys: &[String], cosign: bool| {
+    let ask_after = |commit: &str, after: &[String], with: &Path, keys: &[String], cosign: bool| {
         want(
             repo.path(),
             "main",
             commit,
+            after,
             &Publication {
                 remote: Some(remote),
                 key: Some(with),
@@ -11159,6 +11160,7 @@ fn a_request_to_prove_is_co_signed_as_its_channel_is() {
             },
         )
     };
+    let ask = |commit: &str, with: &Path, keys: &[String], cosign: bool| ask_after(commit, &[], with, keys, cosign);
 
     // Asked with both keys: a machine that names both builds the commit asked for, and so
     // does one that names only the SSH key.
@@ -11167,6 +11169,14 @@ fn a_request_to_prove_is_co_signed_as_its_channel_is() {
     assert_eq!(requested(repo.path(), "main", &at, &classical), Ok(ids[0].clone()));
     // Asked as the same request again: nothing is signed, nothing moves.
     assert_eq!(ask(&ids[0], &key, &both, true).unwrap(), at);
+    // Asked again after a refusal: another request, for the same commit, that a machine
+    // which answered the first has not seen; and once, however often the gate looks.
+    let after = ["there refused it at 2026-12-22T00:00:00.000Z".to_owned()];
+    let again = ask_after(&ids[0], &after, &key, &both, true).unwrap();
+    assert_ne!(again, at);
+    assert_eq!(requested(repo.path(), "main", &again, &both), Ok(ids[0].clone()));
+    assert_eq!(ask_after(&ids[0], &after, &key, &both, true).unwrap(), again);
+    assert_eq!(ask(&ids[0], &key, &both, true).unwrap(), again);
     // Of another target, the co-signature is not over it, and the record names another.
     assert!(requested(repo.path(), "other", &at, &both).is_err());
 
@@ -11646,7 +11656,7 @@ fn real_nix_a_builder_builds_what_a_signed_request_asks_for() {
         };
         // A request by a key the target does not pin is one only a forger makes: made here
         // by hand, as whoever can write the ref could.
-        match want(publisher.path(), "main", commit, &to) {
+        match want(publisher.path(), "main", commit, &[], &to) {
             Ok(at) => at,
             Err(_) => {
                 let git = |args: &[&str]| run_in(publisher.path(), "git", args).trim().to_owned();
@@ -17708,6 +17718,227 @@ fn the_holds_decision_is_a_function_of_the_records() {
     assert!(refused(ask(&["KEY"], &elsewhere, &confirmed, &blessing)));
 }
 
+/// What failed on another machine may have been the machine. The gate reads a refusal once,
+/// and run again asks anew, whether a check or only a build was refused; asked while no new
+/// answer has come, it is the same request; the next answer is kept beside the refusal, and
+/// the admission that stands on it lists the refusal. Nothing asks again of itself.
+#[test]
+fn a_refusal_read_once_is_asked_again_and_stays_on_record() {
+    use crate::gate::{GateOptions, gate};
+    use crate::nix::{CacheOverride, Target};
+    for by_a_build in [false, true] {
+        let store = tempfile::tempdir().unwrap();
+        let cache = tempfile::tempdir().unwrap();
+        let shared = tempfile::tempdir().unwrap();
+        let keys = tempfile::tempdir().unwrap();
+        let repo = tempfile::tempdir().unwrap();
+        let elsewhere = tempfile::tempdir().unwrap();
+        run_in(elsewhere.path(), "git", &["init", "-q", "--bare", "remote.git"]);
+        let remote = elsewhere.path().join("remote.git").display().to_string();
+        let commit = commits(repo.path(), &["one"]).remove(0);
+        let (channel_key, channel_public) = ssh_key(keys.path(), "channel");
+        let helper = post_quantum_helper(keys.path());
+        let (handle, passes_public) = provable_trust::hardware::Helper {
+            program: helper.clone(),
+        }
+        .make_key_of("mldsa65")
+        .unwrap();
+        let kept = keys.path().join("passes.handle");
+        fs::write(&kept, handle).unwrap();
+        fs::set_permissions(&kept, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
+        let written = keys.path().join("routes.json");
+        fs::write(
+            &written,
+            serde_json::json!({
+                "schema": "provable.routes.v1",
+                "helper": helper,
+                "authorities": {
+                    "channel": { "domain": "home", "form": "file", "source": channel_key },
+                    "passes": { "domain": "home", "form": "hardware", "source": kept },
+                },
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let routes = provable_trust::Routes::read(&written).unwrap();
+
+        // A check that fails while the flag is there, which its key does not hold: the
+        // machine's fault and not the commit's.
+        let src = store.path().join("src");
+        fs::create_dir(&src).unwrap();
+        fs::write(src.join("a.txt"), "one\n").unwrap();
+        let flag = store.path().join("flag");
+        fs::write(&flag, "").unwrap();
+        let tool = acts(store.path(), "tool", &["file $1 absent"]);
+        let nix = FakeNix::new(
+            store.path(),
+            vec![Spec {
+                command: vec![tool.clone(), flag.display().to_string()],
+                realise: vec![],
+                ..spec("unit", &tool, &src)
+            }],
+        );
+        *nix.head.borrow_mut() = Some(commit.clone());
+        let out = store.path().join("built-out").display().to_string();
+        fs::create_dir(&out).unwrap();
+        *nix.builds.borrow_mut() = Some(builds(
+            Some(&commit),
+            vec![crate::nix::Entry {
+                outputs: [("out".to_owned(), out.clone())].into(),
+                ..entry("built", false)
+            }],
+        ));
+        let required = |name: &str| [("other-system".to_owned(), vec![name.to_owned()])].into();
+        let target = Target {
+            checks: if by_a_build {
+                Default::default()
+            } else {
+                required("unit")
+            },
+            builds: if by_a_build {
+                required("built")
+            } else {
+                Default::default()
+            },
+            channel_keys: vec![channel_public.clone()],
+            channel_authority: Some("channel".into()),
+            channel_remote: Some(remote.clone()),
+            pass_keys: vec![passes_public.clone()],
+            pass_authority: Some("passes".into()),
+            ..Default::default()
+        };
+        nix.targets.borrow_mut().insert("main".into(), target);
+
+        let here = tempfile::tempdir().unwrap();
+        let there = tempfile::tempdir().unwrap();
+        let options = |state: &Path, wait: u64, publish: bool| GateOptions {
+            flake: repo.path().into(),
+            state: state.into(),
+            target: "main".into(),
+            commit: Some(commit.clone()),
+            cache: CacheOverride {
+                url: Some(format!("file://{}", shared.path().display())),
+                public_keys: vec!["test-1:key".into()],
+                routes: routes.clone(),
+            },
+            cache_root: cache.path().into(),
+            wait: std::time::Duration::from_millis(wait),
+            wait_poll: std::time::Duration::from_millis(10),
+            publish,
+            hints: vec![],
+        };
+        // The gate here, with a wait that a refusal ends long before its time.
+        let gated = |wait: u64| {
+            let began = std::time::Instant::now();
+            let report = gate(&nix, &options(here.path(), wait, true)).unwrap();
+            assert!(began.elapsed() < std::time::Duration::from_secs(20));
+            report
+        };
+        // The machine asked: it says it took the request, does its part, and answers.
+        let its_turn = || {
+            *nix.system.borrow_mut() = "other-system".into();
+            assert_eq!(
+                crate::gate::taking(&nix, &options(there.path(), 0, false)),
+                Ok(true),
+                "each asking is taken"
+            );
+            if !by_a_build {
+                check(
+                    &nix,
+                    &Options {
+                        flake: repo.path().into(),
+                        state: there.path().into(),
+                        only: vec![],
+                        cache: no_cache(),
+                        interrupted: Default::default(),
+                        recheck: false,
+                        jobs: 1,
+                        select: Default::default(),
+                        of: Default::default(),
+                    },
+                )
+                .unwrap();
+            }
+            let judged = gate(&nix, &options(there.path(), 0, false)).unwrap();
+            assert_eq!(judged.answered, Some(Ok(true)), "{:#?}", judged.admission);
+            *nix.system.borrow_mut() = "test-system".into();
+        };
+        let asked = || {
+            let listed = run_in(repo.path(), "git", &["ls-remote", &remote, "refs/provable/wanted/main"]);
+            listed.split_whitespace().next().map(str::to_owned)
+        };
+        let answers = || {
+            let folder = shared.path().join(format!("provable/answers/main/{commit}"));
+            let mut names: Vec<String> = fs::read_dir(folder)
+                .unwrap()
+                .map(|file| file.unwrap().file_name().into_string().unwrap())
+                .collect();
+            names.sort();
+            names
+        };
+
+        // Asked, and refused there after the wait: the next run reads that and asks nothing.
+        assert!(!gated(50).admission.admitted);
+        let first = asked().expect("it was asked");
+        its_turn();
+        let report = gated(60_000);
+        assert!(!report.admission.admitted);
+        let refused = report.waited[0].said.clone().expect("the refusal ended the wait");
+        assert_eq!(
+            asked(),
+            Some(first.clone()),
+            "a refusal not read yet is read, not asked over"
+        );
+        assert_eq!(report.admission.refusals.len(), 1);
+        assert_eq!(report.admission.refusals[0].said, refused);
+
+        // Run again, now that it was read: another request, which the refusal does not end.
+        let report = gated(50);
+        assert!(
+            !report.admission.admitted && report.waited[0].said.is_none(),
+            "{:?}",
+            report.waited
+        );
+        let second = asked().unwrap();
+        assert_ne!(second, first);
+        // And again before any answer: the same request stands.
+        assert!(!gated(50).admission.admitted);
+        assert_eq!(asked().unwrap(), second);
+
+        // It refuses again, in the same words: that is another refusal, read before it is
+        // asked over.
+        its_turn();
+        let report = gated(60_000);
+        assert!(
+            !report.admission.admitted && report.waited[0].said.is_some(),
+            "{:?}",
+            report.waited
+        );
+        assert_eq!(asked().unwrap(), second);
+        assert_eq!(report.admission.refusals.len(), 2);
+        gated(50);
+        let third = asked().unwrap();
+        assert_ne!(third, second);
+
+        // What was wrong there is mended, and it answers that all is met. Admitted, with
+        // both refusals on the record and every answer kept.
+        fs::remove_file(&flag).unwrap();
+        nix.cached.borrow_mut().insert(out);
+        its_turn();
+        let report = gated(60_000);
+        assert!(report.admission.admitted, "{:#?}", report.admission);
+        assert_eq!(asked().unwrap(), third);
+        let recorded: serde_json::Value =
+            serde_json::from_slice(&fs::read(here.path().join(report.record.as_str())).unwrap()).unwrap();
+        assert_eq!(recorded["refusals"].as_array().unwrap().len(), 2, "{recorded:#}");
+        assert_eq!(recorded["refusals"][0]["said"], refused.as_str());
+        assert_eq!(
+            answers(),
+            ["other-system.2.json", "other-system.3.json", "other-system.json"]
+        );
+    }
+}
+
 /// Reuse claims that a check with a pass under its key would pass if it ran. `--recheck`
 /// tries the claim: the check runs though it has a pass, and what it observed is recorded.
 /// A command that reads what its key does not hold passes, is reused while that changes,
@@ -18002,7 +18233,7 @@ fn the_gate_waits_for_another_systems_passes() {
     // that it was met. How long an answer took is read from the record afterwards.
     let recorded: serde_json::Value =
         serde_json::from_slice(&fs::read(state.path().join(report.record.as_str())).unwrap()).unwrap();
-    assert_eq!(recorded["schema"], "provable.admission.v7");
+    assert_eq!(recorded["schema"], "provable.admission.v8");
     let kept = &recorded["waited"][0];
     assert_eq!(
         (&kept["system"], &kept["what"], &kept["met"]),

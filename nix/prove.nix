@@ -169,13 +169,13 @@ pkgs.writeShellScriptBin "provable-prove-${name}" ''
   rm -rf "$checkout"
   git -C "$holding" worktree prune
   if ((status != 0)); then
-    refuse "provable prove --builds of $commit ended with $status; its records are in $state/${name}.records. Not tried again until another commit is asked for"
+    refuse "provable prove --builds of $commit ended with $status; its records are in $state/${name}.records. Not tried again until it is asked for again"
   fi
   if ((checked != 0)); then
-    refuse "provable prove of $commit, for what ${target} requires of this system, ended with $checked; its records are in $state/${name}.records. Not tried again until another commit is asked for"
+    refuse "provable prove of $commit, for what ${target} requires of this system, ended with $checked; its records are in $state/${name}.records. Not tried again until it is asked for again"
   fi
   if ((shared > 1)); then
-    refuse "the passes of $commit could not be judged and shared (provable admit --only-judge ended with $shared); what it said is in $state/${name}.judged. Not tried again until another commit is asked for"
+    refuse "the passes of $commit could not be judged and shared (provable admit --only-judge ended with $shared); what it said is in $state/${name}.judged. Not tried again until it is asked for again"
   fi
   rm -f "$state/${name}.refused" "$state/${name}.failed"
   echo "$wanted" > "$state/${name}.built"

@@ -3004,6 +3004,13 @@ fn say_gated(report: &provable_cli::gate::GateReport, state: &std::path::Path) -
             None => {}
         }
     }
+    // An admission on a second answer says what the first was.
+    for refusal in admission.refusals.iter().filter(|_| admission.admitted) {
+        println!(
+            "refused before: the machine of {} refused this commit at {}, and was asked again: {}",
+            refusal.system, refusal.at, refusal.said
+        );
+    }
     match &report.answered {
         None => {}
         Some(Ok(true)) => println!("answer: said what became of this machine's part, for the gate that asked"),
