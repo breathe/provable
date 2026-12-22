@@ -86,6 +86,12 @@ pub struct KeyInputs {
     /// so a key made before there was a choice is the same key.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub gpu: bool,
+    /// The services of the machine the check borrows, each with whether it is `stopped` or
+    /// `running` meanwhile: the command can tell. Which version of one it finds is outside
+    /// the key. Absent when it borrows none, so a key made before there was a choice is the
+    /// same key.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub borrows: BTreeMap<String, String>,
     /// The tests the command was told to run, when it was told to run only some
     /// (`selectTests`): a pass of them is not a pass of the check. Empty, and absent from
     /// the record, for a run of them all, so a key made before there was a choice is the

@@ -2639,6 +2639,7 @@ pub fn key_inputs(spec: &Spec, system: &str, consumes: BTreeMap<String, Consumed
         host: spec.host,
         network: spec.network,
         gpu: spec.gpu,
+        borrows: spec.borrows.clone(),
         selected: spec.selected.clone(),
         runner: RUNNER,
     }

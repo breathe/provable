@@ -29,7 +29,7 @@
 
 use serde::{Deserialize, Serialize};
 use std::fs;
-use std::io::{Seek as _, SeekFrom, Write as _};
+use std::io::{Read as _, Seek as _, SeekFrom, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
@@ -266,25 +266,13 @@ pub fn restart(launchd: &dyn Launchd, agent: &Agent, hands: &Hands) -> Result<Re
         took.push((Stage::Stop, began.elapsed()));
     }
     // A copy of the program that something else started is not the agent's to stop, and is
-    // still running: it is asked to end, and waited for, before anything is swapped.
+    // still running: it is asked to end, and waited for, before anything is swapped. And
+    // before an agent that is not loaded is started, whoever stopped it: what the agent
+    // starts may see the copy and exit.
     let mut outside: Vec<u32> = vec![];
-    if let (true, Some(program)) = (stops, &agent.program) {
+    if !loaded {
         let began = Instant::now();
-        outside = (hands.running)(program);
-        for process in &outside {
-            (hands.end)(*process);
-        }
-        if !outside.is_empty() && !until(agent.within, pause, || (hands.running)(program).is_empty()) {
-            return Err(failed(
-                Stage::Stop,
-                format!(
-                    "{} still runs as process {:?}, started outside its agent, {}s after it was asked to end",
-                    program.display(),
-                    (hands.running)(program),
-                    agent.within.as_secs()
-                ),
-            ));
-        }
+        outside = clear(agent, hands, None)?;
         // One stop, however much of it was the agent's and however much the copy's.
         if !outside.is_empty() {
             match took.last_mut() {
@@ -333,9 +321,75 @@ pub fn restart(launchd: &dyn Launchd, agent: &Agent, hands: &Hands) -> Result<Re
     }
     took.push((Stage::Start, began.elapsed()));
 
-    // Confirmed: launchd has it; and one that should be running runs as a new process, and
-    // still does a while later.
     let began = Instant::now();
+    let now = match confirmed(launchd, agent, hands, before) {
+        Ok(now) => now,
+        // Something else may have opened the program after it was looked for and before the
+        // agent started it (the system, which opens an application again to show what a
+        // copy of it showed). Once that copy has ended the agent is started once more; a
+        // second time is a failure.
+        Err(first) => {
+            let current = launchd.print(&target).as_deref().and_then(pid);
+            match clear(agent, hands, current) {
+                Ok(late) if !late.is_empty() => outside.extend(late),
+                _ => return Err(first),
+            }
+            launchd.kickstart(&target).map_err(|why| failed(Stage::Start, why))?;
+            confirmed(launchd, agent, hands, current)?
+        }
+    };
+    took.push((Stage::Confirm, began.elapsed()));
+    Ok(Restarted {
+        outside,
+        did: match (stops, was_loaded) {
+            (true, _) => Did::Replaced,
+            (false, true) => Did::Restarted,
+            (false, false) => Did::Loaded,
+        },
+        was_loaded,
+        before,
+        now,
+        took,
+    })
+}
+
+/// End each process that runs the agent's program and is not `own`, the agent's: those that
+/// were ended, once they are gone. None when the agent does not say its program's place.
+fn clear(agent: &Agent, hands: &Hands, own: Option<u32>) -> Result<Vec<u32>, Failed> {
+    let Some(program) = &agent.program else {
+        return Ok(vec![]);
+    };
+    let outside = || -> Vec<u32> {
+        (hands.running)(program)
+            .into_iter()
+            .filter(|process| Some(*process) != own)
+            .collect()
+    };
+    let found = outside();
+    for process in &found {
+        (hands.end)(*process);
+    }
+    if !found.is_empty() && !until(agent.within, hands.pause, || outside().is_empty()) {
+        return Err(Failed {
+            stage: Stage::Stop,
+            why: format!(
+                "{} still runs as process {:?}, started outside its agent, {}s after it was asked to end",
+                program.display(),
+                outside(),
+                agent.within.as_secs()
+            ),
+        });
+    }
+    Ok(found)
+}
+
+/// See that an agent that was started is there: launchd has it; one that should be running
+/// runs as a process other than `before`, and still does a while later; and that process is
+/// the only one that runs its program. The process.
+fn confirmed(launchd: &dyn Launchd, agent: &Agent, hands: &Hands, before: Option<u32>) -> Result<Option<u32>, Failed> {
+    let pause = hands.pause;
+    let target = format!("{}/{}", agent.domain, agent.label);
+    let failed = |stage: Stage, why: String| Failed { stage, why };
     let mut now = None;
     let there = until(agent.within, pause, || match launchd.print(&target) {
         None => false,
@@ -383,19 +437,7 @@ pub fn restart(launchd: &dyn Launchd, agent: &Agent, hands: &Hands) -> Result<Re
             ));
         }
     }
-    took.push((Stage::Confirm, began.elapsed()));
-    Ok(Restarted {
-        outside,
-        did: match (stops, was_loaded) {
-            (true, _) => Did::Replaced,
-            (false, true) => Did::Restarted,
-            (false, false) => Did::Loaded,
-        },
-        was_loaded,
-        before,
-        now,
-        took,
-    })
+    Ok(now)
 }
 
 /// Unload `label` from `domain` and wait until launchd no longer has it, then remove the
@@ -832,7 +874,82 @@ pub struct Borrowed {
     pub mode: Mode,
     /// What this machine declares of it; none when it declares none, and nothing is held.
     service: Option<Registered>,
+    /// What starts it again if this process ends first; only of one that was stopped.
+    keeper: Option<Keeper>,
     _turn: Option<fs::File>,
+}
+
+/// What a borrower tells its keeper once it has given the service back itself.
+const RETURNED: &str = "returned";
+
+/// The process that starts a stopped service again when its borrower does not: killed
+/// outright, say, where nothing of the borrower's own runs any more. It is started before the
+/// service is stopped, holds the service's turn with its borrower, and waits for its standard
+/// input to end, which the end of the borrower brings about however it comes. So the turn
+/// is not free before the service was started, and no deployment comes between.
+struct Keeper(std::process::Child);
+
+impl Keeper {
+    fn start(name: &str, turn: &fs::File) -> Result<Keeper, String> {
+        use std::os::unix::process::CommandExt as _;
+        let turn = turn.try_clone().map_err(|error| format!("its turn: {error}"))?;
+        let provable = provable()?;
+        Command::new(&provable)
+            .args(["machine", "service", "return", name, "--holding"])
+            .stdin(std::process::Stdio::piped())
+            // The turn is held by whoever has its file open. The keeper has it as its
+            // standard output, where it writes nothing.
+            .stdout(turn)
+            // Its own group: what stops the borrower's (an interrupt typed at it) is not
+            // for the keeper.
+            .process_group(0)
+            .spawn()
+            .map(Keeper)
+            .map_err(|error| format!("{}: {error}", provable.display()))
+    }
+
+    /// The borrower has given the service back: there is nothing left to do.
+    fn dismiss(mut self) {
+        if let Some(said) = &mut self.0.stdin {
+            let _ = said.write_all(RETURNED.as_bytes());
+        }
+    }
+}
+
+impl Drop for Keeper {
+    /// Its input ends, and it is waited for: one that was not dismissed starts the service.
+    fn drop(&mut self) {
+        drop(self.0.stdin.take());
+        let _ = self.0.wait();
+    }
+}
+
+/// The `provable` command: this program, or the one built beside a program that uses this
+/// library, as a test does.
+fn provable() -> Result<PathBuf, String> {
+    let this = std::env::current_exe().map_err(|error| format!("provable's own executable: {error}"))?;
+    this.ancestors()
+        .map(|folder| folder.join("provable"))
+        .find(|provable| provable.is_file())
+        .ok_or_else(|| format!("no provable command is beside {}", this.display()))
+}
+
+/// Wait for standard input to end, then start the service `name` as the machine declares it
+/// by then, unless what was read says that it was given back (`provable machine service
+/// return`). `holding`: whoever started this shares the service's turn with it. Whether it
+/// started the service.
+pub fn return_when_left(name: &str, holding: bool) -> Result<bool, String> {
+    let mut said = vec![];
+    // What cannot be read is no word that the service was given back.
+    let _ = std::io::stdin().read_to_end(&mut said);
+    if said == RETURNED.as_bytes() {
+        return Ok(false);
+    }
+    let service = registered(name)?.ok_or_else(|| format!("this machine declares no service {name}"))?;
+    let _turn = turn(&service.label, holding, &format!("return of {name}"))?;
+    service.started()?;
+    healthy(&service, true)?;
+    Ok(true)
 }
 
 /// Borrow `name` for a check: take its turn, ask its health, and stop it when the check
@@ -849,9 +966,11 @@ pub fn borrow(
             name: name.into(),
             mode,
             service: None,
+            keeper: None,
             _turn: None,
         });
     };
+    let mut keeper = None;
     let turn = locked(&service.label, purpose, on_wait)?;
     healthy(&service, false).map_err(|why| format!("the service {name} was not healthy before the check: {why}"))?;
     if mode == Mode::Stopped {
@@ -869,6 +988,11 @@ pub fn borrow(
                 ));
             }
         }
+        // Before the stop, so that there is no moment at which the service is stopped and
+        // nothing would start it. A stop that fails half way is put right by it too.
+        keeper = Some(Keeper::start(name, &turn).map_err(|why| {
+            format!("the service {name} was not stopped, since nothing could be left to start it again: {why}")
+        })?);
         commanded(&service.stop)
             .map_err(|why| format!("the service {name} could not be stopped for the check: {why}"))?;
     }
@@ -876,6 +1000,7 @@ pub fn borrow(
         name: name.into(),
         mode,
         service: Some(service),
+        keeper,
         _turn: Some(turn),
     })
 }
@@ -888,16 +1013,24 @@ impl Borrowed {
 
     /// Give the service back, whatever became of the check: start it when it was stopped,
     /// and ask its health. An error is what is wrong with the service now.
-    pub fn give_back(self) -> Result<(), String> {
-        let Some(service) = &self.service else {
+    pub fn give_back(mut self) -> Result<(), String> {
+        let Some(taken) = self.service.take() else {
             return Ok(());
         };
         let name = &self.name;
+        // As the machine declares it now: its configuration may have changed meanwhile, and
+        // what is started is the version it has, not the one it had.
+        let service = registered(name).ok().flatten().unwrap_or(taken);
         if self.mode == Mode::Stopped {
-            commanded(&service.start)
-                .map_err(|why| format!("the service {name} could not be started again after the check: {why}"))?;
+            let started = service.started();
+            // Only one that was started is given back. Otherwise the keeper is let go without
+            // the word, and tries as well before the turn is free.
+            if let (Ok(()), Some(keeper)) = (&started, self.keeper.take()) {
+                keeper.dismiss();
+            }
+            started.map_err(|why| format!("the service {name} could not be started again after the check: {why}"))?;
         }
-        healthy(service, self.mode == Mode::Stopped)
+        healthy(&service, self.mode == Mode::Stopped)
             .map_err(|why| format!("the service {name} is not healthy after the check: {why}"))
     }
 }

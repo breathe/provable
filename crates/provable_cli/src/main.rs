@@ -176,6 +176,7 @@ every command and its options; most are run by the jobs a machine keeps, and sel
        provable machine service restart launchd LABEL --plist FILE [--installed FILE] [--domain DOMAIN] [--running] [--settle SECONDS] [--if-running] [--program PATH] [--within SECONDS] [-- COMMAND ...]
        provable machine service remove launchd LABEL [--installed FILE] [--domain DOMAIN] [--within SECONDS]
        provable machine service stop launchd LABEL [--domain DOMAIN] [--program PATH] [--within SECONDS] [--holding]
+       provable machine service return NAME [--holding]
        provable --help [all|COMMAND]";
 
 enum Request {
@@ -361,6 +362,11 @@ enum Request {
     },
     /// Bring a service to what is declared of it, or take one away: see `service`.
     Service(ServiceAsked),
+    /// Start a borrowed service once its borrower has gone: see `service::return_when_left`.
+    ServiceReturn {
+        name: String,
+        holding: bool,
+    },
 }
 
 /// A service request, and whether whoever asks already holds the service's turn.
@@ -1084,11 +1090,23 @@ fn parse_as(mut args: impl Iterator<Item = String>, shown: bool) -> Result<Reque
         Some(c) if c == "service" => {
             let wrong = |what: &str| format!("provable machine service: {what}\n{USAGE}");
             let action = args.next().unwrap_or_default();
+            if action == "return" {
+                let name = args
+                    .next()
+                    .filter(|name| !name.starts_with('-'))
+                    .ok_or_else(|| wrong("return takes the name of a service"))?;
+                let holding = match args.next().as_deref() {
+                    None => false,
+                    Some("--holding") => true,
+                    Some(other) => return Err(wrong(&format!("unexpected {other:?}"))),
+                };
+                return Ok(Request::ServiceReturn { name, holding });
+            }
             let manager = args.next().unwrap_or_default();
             let name = args
                 .next()
                 .filter(|name| !name.starts_with('-'))
-                .ok_or_else(|| wrong("it takes restart, stop or remove, launchd, and a label"))?;
+                .ok_or_else(|| wrong("it takes restart, stop or remove, launchd, and a label; or return and a name"))?;
             let (mut plist, mut installed, mut domain) = (None, None, None);
             let mut program: Option<PathBuf> = None;
             let (mut running, mut if_running) = (false, false);
@@ -3229,6 +3247,23 @@ fn main() -> ExitCode {
                 }
             }
             if reached { ExitCode::SUCCESS } else { ExitCode::from(1) }
+        }
+        // Nothing on standard output, which may be the turn's file; and whoever would read
+        // standard error may be gone, which is no reason to stop.
+        Request::ServiceReturn { name, holding } => {
+            use std::io::Write as _;
+            let mut said = std::io::stderr();
+            match provable_cli::service::return_when_left(&name, holding) {
+                Ok(false) => ExitCode::SUCCESS,
+                Ok(true) => {
+                    let _ = writeln!(said, "provable machine service: {name} was started again");
+                    ExitCode::SUCCESS
+                }
+                Err(why) => {
+                    let _ = writeln!(said, "provable machine service: {name} was not started again: {why}");
+                    ExitCode::from(1)
+                }
+            }
         }
         Request::Service(request) => {
             use provable_cli::service::{Agent, Did, Hands, Launchctl, remove, restart};

@@ -33,7 +33,7 @@ pub enum Reuse {
         compared_with: String,
         /// The key fields that differ: `system`, `command`, `inputs`, `shell`, `env`,
         /// `outputs`, `consumes`, `item`, `copies`, `generates`, `host`, `network`, `gpu`,
-        /// `selected`, `runner`.
+        /// `borrows`, `selected`, `runner`.
         changed: Vec<&'static str>,
         /// For `inputs`, the files that differ, from the two passes' manifests.
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -300,6 +300,9 @@ pub fn explain(store: &dyn Store, inputs: &KeyInputs, manifest: &Manifest) -> Re
     }
     if old.gpu != inputs.gpu {
         changed.push("gpu");
+    }
+    if old.borrows != inputs.borrows {
+        changed.push("borrows");
     }
     if old.selected != inputs.selected {
         changed.push("selected");

@@ -19455,6 +19455,110 @@ impl crate::service::Launchd for SlowLaunchd {
     }
 }
 
+/// A launchd whose program exits when a copy of it runs outside the agent, and a system that
+/// opens such a copy just as the agent is started: `opens` holds the copy that appears at
+/// each start that is still to come.
+struct Contended<'a> {
+    copies: &'a RefCell<Vec<u32>>,
+    opens: RefCell<Vec<u32>>,
+    process: std::cell::Cell<Option<u32>>,
+    loaded: std::cell::Cell<bool>,
+    starts: std::cell::Cell<u32>,
+}
+
+impl Contended<'_> {
+    fn start(&self) -> Result<(), String> {
+        self.loaded.set(true);
+        self.starts.set(self.starts.get() + 1);
+        self.process.set(Some(100 + self.starts.get()));
+        self.copies.borrow_mut().extend(self.opens.borrow_mut().pop());
+        Ok(())
+    }
+}
+
+impl crate::service::Launchd for Contended<'_> {
+    fn print(&self, _: &str) -> Option<String> {
+        self.loaded.get().then(|| match self.process.get() {
+            Some(process) => {
+                // It is seen once, then has found the copy and exited.
+                if !self.copies.borrow().is_empty() {
+                    self.process.set(None);
+                }
+                format!("state = running\n\tpid = {process}\n")
+            }
+            None => "state = not running\n\tlast exit code = 0\n".into(),
+        })
+    }
+    fn bootout(&self, _: &str) -> Result<(), String> {
+        panic!("nothing is loaded")
+    }
+    fn bootstrap(&self, _: &str, _: &Path) -> Result<(), String> {
+        self.start()
+    }
+    fn kickstart(&self, _: &str) -> Result<(), String> {
+        self.start()
+    }
+}
+
+/// A service that was stopped comes back as its agent's though something else opened its
+/// program meanwhile: a copy that is there is ended before the start, though nothing was to
+/// be stopped or swapped, and one that appears during the start is ended and the agent
+/// started once more. One that appears again then is a failure to confirm, not a loop.
+#[test]
+fn a_stopped_service_comes_back_though_something_else_opened_its_program() {
+    use crate::service::{Agent, Hands, Stage, restart};
+    let folder = tempfile::tempdir().unwrap();
+    let plist = folder.path().join("app.plist");
+    fs::write(&plist, "the same").unwrap();
+    let agent = Agent {
+        label: "app".into(),
+        domain: "gui/501".into(),
+        plist: plist.clone(),
+        installed: plist,
+        running: Some(std::time::Duration::from_secs(2)),
+        if_running: false,
+        while_stopped: None,
+        program: Some(PathBuf::from("/Applications/app.app/Contents/MacOS/app")),
+        within: std::time::Duration::from_secs(10),
+    };
+    // The copies there before the start, those that appear at each start, how often the
+    // agent was started, and those ended or the stage that failed.
+    type Case<'a> = (&'a [u32], &'a [u32], u32, Result<&'a [u32], Stage>);
+    let cases: [Case; 4] = [
+        (&[], &[], 1, Ok(&[])),
+        (&[777], &[], 1, Ok(&[777])),
+        (&[], &[778], 2, Ok(&[778])),
+        (&[], &[778, 779], 2, Err(Stage::Confirm)),
+    ];
+    for (there, appear, starts, ends) in cases {
+        let copies = RefCell::new(there.to_vec());
+        let launchd = Contended {
+            copies: &copies,
+            opens: RefCell::new(appear.to_vec()),
+            process: Default::default(),
+            loaded: Default::default(),
+            starts: Default::default(),
+        };
+        let hands = Hands {
+            pause: &|_| {},
+            run: &|_| panic!("there is nothing to run"),
+            running: &|_| copies.borrow().clone(),
+            end: &|process| copies.borrow_mut().retain(|copy| *copy != process),
+        };
+        let did = restart(&launchd, &agent, &hands);
+        let case = format!("{there:?} there, {appear:?} appear: {did:?}");
+        assert_eq!(launchd.starts.get(), starts, "{case}");
+        match ends {
+            Ok(outside) => {
+                let did = did.expect(&case);
+                assert_eq!(did.outside, outside, "{case}");
+                assert_eq!(did.now, Some(100 + starts), "{case}");
+            }
+            Err(stage) => assert_eq!(did.unwrap_err().stage, stage, "{case}"),
+        }
+    }
+}
+
 /// A service is restarted in stages that are each confirmed. A job that is slow to go is
 /// waited out before it is loaded again, where loading it at once fails and leaves it
 /// unloaded; one that never goes is a failure at that stage, with its property list as it
@@ -20662,6 +20766,88 @@ fn a_check_that_reads_the_home_folder_fails_saying_it_is_hidden() {
             );
         }
     }
+}
+
+/// The variable that makes this test binary, run again, borrow a service and never give it
+/// back: the service's name.
+const BORROWS: &str = "PROVABLE_TEST_BORROWS";
+
+/// No test of its own: what this binary does when a test started it to be killed while it
+/// has a service borrowed. Without the variable it does nothing.
+#[test]
+fn a_borrower_that_never_gives_back() {
+    let Ok(name) = std::env::var(BORROWS) else {
+        return;
+    };
+    let borrowed = crate::service::borrow(&name, crate::service::Mode::Stopped, "a test", &mut |_| {});
+    std::thread::sleep(std::time::Duration::from_secs(100));
+    drop(borrowed);
+}
+
+/// A service borrowed stopped comes back though its borrower is killed outright, when none
+/// of the borrower's own code runs any more. Until it was started nobody else has its turn,
+/// and what is started is what the machine declares by then, not what it did when the
+/// service was stopped.
+#[test]
+fn a_service_comes_back_though_its_borrower_is_killed() {
+    let work = tempfile::tempdir().unwrap();
+    let folder = work.path().join("provable-service");
+    fs::create_dir(&folder).unwrap();
+    let (log, go) = (work.path().join("log"), work.path().join("go"));
+    let says = |word: &str| format!("append {} {word}", log.display());
+    let stop = acts(work.path(), "stop", &[&says("stop")]);
+    let old = acts(work.path(), "old", &[&says("old")]);
+    let new = acts(
+        work.path(),
+        "new",
+        &[&says("starting"), &format!("await {}", go.display()), &says("new")],
+    );
+    let declare = |start: &str| {
+        let service = serde_json::json!({
+            "schema": "provable.service.v1",
+            "name": "app",
+            "label": "app",
+            "stop": [stop],
+            "start": [start],
+        });
+        fs::write(folder.join("app.json"), service.to_string()).unwrap();
+    };
+    let said = || fs::read_to_string(&log).unwrap_or_default();
+    let within = std::time::Duration::from_secs(30);
+    let until = |what: &str, there: &dyn Fn() -> bool| {
+        let began = std::time::Instant::now();
+        while !there() {
+            assert!(
+                began.elapsed() < within,
+                "not in time: {what}; the log says {:?}",
+                said()
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    };
+
+    declare(&old);
+    let mut borrower = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "tests::a_borrower_that_never_gives_back", "--nocapture"])
+        .env(BORROWS, "app")
+        .env("XDG_STATE_HOME", work.path())
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    until("the service is stopped", &|| said() == "stop\n");
+    declare(&new);
+    borrower.kill().unwrap();
+    borrower.wait().unwrap();
+
+    until("the service is being started", &|| said() == "stop\nstarting\n");
+    let turn = File::options().write(true).open(folder.join("app.lock")).unwrap();
+    assert!(
+        matches!(turn.try_lock(), Err(fs::TryLockError::WouldBlock)),
+        "its turn was free before it was started"
+    );
+    fs::write(&go, "").unwrap();
+    until("its turn is free", &|| turn.try_lock().is_ok());
+    assert_eq!(said(), "stop\nstarting\nnew\n");
 }
 
 /// A check borrows a service of the machine instead of touching it. provable takes the

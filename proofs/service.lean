@@ -132,7 +132,9 @@ inductive Ended where
 def Service.borrowed (service : Service Version) : Option (Service Version) :=
   (service.taken .check).map Service.stopped
 
-/-- Return: start the service and let the lease go, however the check ended. -/
+/-- Return: start the service and let the lease go, however the check ended. That someone is
+there to do it when the borrower itself was killed is `the_lease_is_free_only_when_it_runs`,
+below. -/
 def Service.returned (service : Service Version) (_ : Ended) : Service Version :=
   service.started.released
 
@@ -159,6 +161,53 @@ theorem a_borrowed_service_is_stopped_and_held (service : Service Version) (owne
     simp only [Service.borrowed, Service.taken, lease, Option.map_some, Option.some.injEq] at borrowed
     subst borrowed
     rcases owned with none | one <;> simp [Service.borrowed, Service.taken, Service.returned, Service.released, Service.started, Service.stopped, *]
+
+/-! Who returns it. The borrower may be killed at any moment, so a second process, the
+keeper, shares the lease and starts the service when the borrower is gone. What is taken
+and not proved: that the keeper itself is not killed, that it learns of the borrower's end
+(its input ends), and that a start that is asked for happens. -/
+
+/-- A borrow as it goes: whether the service runs, and which of the two are there. Each that
+is there holds the lease. -/
+structure Borrowing where
+  runs : Bool
+  borrower : Bool
+  keeper : Bool
+
+/-- What may happen next. -/
+inductive Borrowing.Next : Borrowing → Borrowing → Prop where
+  /-- The borrower starts the keeper. -/
+  | keep (runs keeper : Bool) : Next ⟨runs, true, keeper⟩ ⟨runs, true, true⟩
+  /-- The borrower stops the service, which it does only once there is a keeper. -/
+  | stop (runs : Bool) : Next ⟨runs, true, true⟩ ⟨false, true, true⟩
+  /-- The borrower starts it again. -/
+  | start (runs keeper : Bool) : Next ⟨runs, true, keeper⟩ ⟨true, true, keeper⟩
+  /-- The borrower, having started it, tells the keeper to go. -/
+  | dismiss (keeper : Bool) : Next ⟨true, true, keeper⟩ ⟨true, true, false⟩
+  /-- The borrower ends, by itself or killed, at any moment whatever. -/
+  | ends (runs keeper : Bool) : Next ⟨runs, true, keeper⟩ ⟨runs, false, keeper⟩
+  /-- The keeper, left alone, starts the service and goes. -/
+  | keeper_returns (runs : Bool) : Next ⟨runs, false, true⟩ ⟨true, false, false⟩
+
+/-- What a borrow comes to from a service that runs and a borrower that has its lease. -/
+inductive Borrowing.Reached : Borrowing → Prop where
+  | taken : Reached ⟨true, true, false⟩
+  | next {before after : Borrowing} : Reached before → Next before after → Reached after
+
+/-- At every moment of a borrow the service runs or its keeper is there. -/
+theorem it_runs_or_is_kept {borrowing : Borrowing} (reached : borrowing.Reached) :
+    borrowing.runs = true ∨ borrowing.keeper = true := by
+  induction reached with
+  | taken => exact .inl rfl
+  | next _ step kept => cases step <;> simp_all
+
+/-- So when neither holds the lease any more the service runs, wherever in the borrow the
+borrower was killed: nobody else has the lease while it is stopped. -/
+theorem the_lease_is_free_only_when_it_runs {borrowing : Borrowing} (reached : borrowing.Reached)
+    (keeper_gone : borrowing.keeper = false) : borrowing.runs = true := by
+  rcases it_runs_or_is_kept reached with runs | kept
+  · exact runs
+  · simp [keeper_gone] at kept
 
 /-! A deployment replaces the copy at the place while nothing runs it. It may stop at any
 stage; where it stops decides what it leaves. -/

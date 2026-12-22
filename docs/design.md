@@ -71,7 +71,25 @@ infrastructure applied, a service restarted.
 
 A take and a deploy are each a **transaction**: an effect, the observation that confirms
 it, and how it ended, which is one of kept, undone, or uncertain. An effect alone promises
-nothing of the kind, since it can end half done.
+nothing of the kind, since it can end half done. Borrowing a service is one too: it is
+stopped, and the transaction ends when it is seen to run again.
+
+A transaction is **open** from its beginning, recorded before the effect, until its end is
+recorded. What carries it out may be killed anywhere between, or the machine may lose
+power, so an end is never left to that process alone. An open transaction whose turn nobody
+holds was cut short, and to **settle** it is due:
+
+- **Before anything else.** Whoever next has the turn on that resource settles it first, so
+  nothing new is done on top of something half done.
+- **By a run that comes anyway.** The machine's regular jobs, and its start, look for what
+  is open. A process that waits beside the effect, and settles it at once when the other is
+  gone, makes this sooner; nothing depends on it.
+- **By looking first.** What was done is observed, never assumed. Then the deployment's own
+  way to settle is followed: a service is started; an infrastructure change is planned
+  again, and neither repeated nor undone without a decision. What cannot be told stays
+  uncertain, and is held for a person.
+- **Again, if need be.** Settling can be cut short as well. The transaction is then still
+  open, so settling twice must do no more than settling once.
 
 **What the shape is for.** Feedback that is fast, since only what is due is waited for, and a
 failure that explains itself, since each record answers one question. Why did a check run
@@ -282,7 +300,9 @@ kept things do.
 - **Borrowing a service.** A check that needs a service stopped, or left running, says so.
   provable stops it, gives it back whatever became of the check, and confirms that it is
   healthy again. The check cannot do that from inside its confinement, and one that tried
-  would leave the service down when it was killed.
+  would leave the service down when it was killed. Nor does it hang on provable's own run:
+  if that is killed, the service is started by a process left to do so, before anyone else
+  has its turn. What comes back is the version the machine has then.
 - **On a device.** Installing on a phone is an effect and the test an observation, so it
   leaves a measurement: of which build, on which device, with which system. Whether that
   stands in for running again is declared, never an accident of a key. provable holds the
@@ -356,6 +376,22 @@ Every record says its schema and kind, what it is about, which provable made it,
 when, and which records it rests on, so a chain can be walked without knowing each kind.
 Records are JSON files written once and never edited. A database or an index only mirrors
 them and can be deleted and made again.
+
+**A measurement stands without what it was made from.** What an observer sent is a
+**recording**: large, kept for a time, then deleted. A **projection** is a versioned
+computation over one ("files read outside the key", "processor time at rest") whose result
+is the measurement, small and kept. A better projection is run again while the recording is
+there. So a measurement says enough by itself:
+
+- what it is of (a step or a resource, and which processes), and over what span;
+- each value with its unit and spread, and whether it was counted, sampled or estimated;
+- what it could not see;
+- the conditions: the machine, the services borrowed and how, and what else ran;
+- the projection and its version, and the recording it read.
+
+Two measurements are compared only where their conditions agree, and one whose conditions
+were not recorded says so. None stands in for a run, as a pass does; a judgement may rest on
+one that is recent enough for what it asks.
 
 **What was found is recorded; what is done about it is a target's to ask.** A marker in a
 log, a read outside a key: each is written down by whatever saw it and refuses nothing by

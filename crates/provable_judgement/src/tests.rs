@@ -21,6 +21,7 @@ fn inputs(check: &str, command: &[&str], inputs: &str) -> KeyInputs {
         host: false,
         network: false,
         gpu: false,
+        borrows: Default::default(),
         selected: vec![],
         runner: 1,
     }
@@ -244,10 +245,11 @@ fn a_miss_names_the_fields_that_moved_and_the_files_that_changed_from_records_al
     assert_eq!(changed, ["outputs"]);
     // So is each thing a check may be given: none moves a key without being named.
     type Moves = fn(&mut KeyInputs);
-    let fields: [(&str, Moves); 4] = [
+    let fields: [(&str, Moves); 5] = [
         ("env", |k| drop(k.env.insert("CORPUS".into(), "c".into()))),
         ("network", |k| k.network = true),
         ("gpu", |k| k.gpu = true),
+        ("borrows", |k| drop(k.borrows.insert("app".into(), "stopped".into()))),
         ("selected", |k| k.selected = vec!["one".into()]),
     ];
     for (field, moves) in fields {
