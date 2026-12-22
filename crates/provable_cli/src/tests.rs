@@ -21607,6 +21607,220 @@ fn what_was_cut_short_on_a_service_is_settled_by_whoever_next_has_its_turn() {
     let _ = fs::remove_file(folder.join(format!("{name}.lock")));
 }
 
+/// From every state a service can be left in (what is open on it, up to two, and whether it
+/// runs), everything that can come next does what a model of it says: nothing begun is lost,
+/// nothing is started that runs, and settling ends with the service running and nothing
+/// open, however often it was cut short. What is open and whether it runs is all there is
+/// to a state, so what holds of each step holds of every sequence of them.
+#[test]
+fn a_service_left_in_any_state_is_settled_as_the_model_says() {
+    use provable_effect::service;
+    use provable_steps::transaction::End;
+    #[derive(Debug, Clone, PartialEq)]
+    struct Left {
+        open: Vec<&'static str>,
+        runs: bool,
+    }
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Next {
+        /// Whoever has the turn is killed: once it said what it would do, or once it did.
+        KilledBefore(&'static str),
+        KilledAfter(&'static str),
+        /// A job settles it; while another has the turn; with a start that fails; or is
+        /// killed once it started the service, before it said so.
+        Settled,
+        SettledWhileHeld,
+        SettledInVain,
+        SettledAndKilled,
+        /// A configuration restarts it, or fails to and leaves it stopped.
+        Restarted,
+        RestartedInVain,
+    }
+    /// What `next` makes of `left`, and how many times the service is asked to start.
+    fn model(left: &Left, next: Next) -> (Left, usize) {
+        let mut then = left.clone();
+        let mut starts = 0;
+        match next {
+            Next::KilledBefore(effect) => then.open.push(effect),
+            Next::KilledAfter(effect) => {
+                then.open.push(effect);
+                then.runs = false;
+            }
+            Next::SettledWhileHeld => {}
+            // One with nothing open that does not run was stopped by someone's choice.
+            Next::Settled | Next::SettledInVain | Next::SettledAndKilled if left.open.is_empty() => {}
+            Next::Settled => {
+                starts = usize::from(!left.runs);
+                then = Left {
+                    open: vec![],
+                    runs: true,
+                };
+            }
+            // It runs already, so no start is asked for that could fail.
+            Next::SettledInVain => {
+                starts = usize::from(!left.runs);
+                if left.runs {
+                    then.open.clear();
+                }
+            }
+            Next::SettledAndKilled => then.runs = true,
+            Next::Restarted => {
+                then = Left {
+                    open: vec![],
+                    runs: true,
+                }
+            }
+            Next::RestartedInVain => {
+                then.open.push("restarted");
+                then.runs = false;
+            }
+        }
+        (then, starts)
+    }
+
+    let work = tempfile::tempdir().unwrap();
+    let (log, runs) = (work.path().join("log"), work.path().join("runs"));
+    let says = format!("append {} start", log.display());
+    let start = acts(work.path(), "start", &[&says, &format!("write {} yes", runs.display())]);
+    let broken = acts(work.path(), "broken", &[&says, "fail 1 no such program"]);
+    let health = acts(work.path(), "health", &[&format!("file {} holds yes", runs.display())]);
+    let folder = service::folder().unwrap();
+    fs::create_dir_all(&folder).unwrap();
+    let name = format!("provable-test-model-{}", std::process::id());
+    let declared = folder.join(format!("{name}.json"));
+    let declare = |start: &str| {
+        let service = serde_json::json!({
+            "schema": "provable.service.v1",
+            "name": name,
+            "label": name,
+            "stop": ["/nowhere/stop"],
+            "start": [start],
+            "health": [health],
+        });
+        fs::write(&declared, service.to_string()).unwrap();
+    };
+    let run = |yes: bool| fs::write(&runs, if yes { "yes\n" } else { "no\n" }).unwrap();
+    let records = folder.join("transactions").join(&name);
+    let begin = |effect: &str| {
+        drop(
+            service::transactions(&name)
+                .unwrap()
+                .begin(effect, "one killed")
+                .unwrap(),
+        )
+    };
+    let settle = || service::settle_if_left(&name, "a job");
+    let is_left = || {
+        let open = service::transactions(&name).unwrap().open().unwrap();
+        let effects = open.iter().map(|open| open.began.effect.clone()).collect::<Vec<_>>();
+        (effects, fs::read_to_string(&runs).unwrap() == "yes\n")
+    };
+    let starts = || fs::read_to_string(&log).unwrap_or_default().lines().count();
+
+    let opens = [vec![], vec!["stopped"], vec!["replaced"], vec!["stopped", "replaced"]];
+    let nexts = [
+        Next::KilledBefore("stopped"),
+        Next::KilledAfter("stopped"),
+        Next::KilledAfter("replaced"),
+        Next::Settled,
+        Next::SettledWhileHeld,
+        Next::SettledInVain,
+        Next::SettledAndKilled,
+        Next::Restarted,
+        Next::RestartedInVain,
+    ];
+    for open in &opens {
+        for (running, next) in [true, false].into_iter().flat_map(|r| nexts.map(|next| (r, next))) {
+            let left = Left {
+                open: open.clone(),
+                runs: running,
+            };
+            let case = format!("{left:?}, then {next:?}");
+            let _ = fs::remove_dir_all(&records);
+            let _ = fs::remove_file(&log);
+            declare(&start);
+            run(running);
+            open.iter().for_each(|effect| begin(effect));
+
+            match next {
+                Next::KilledBefore(effect) => begin(effect),
+                Next::KilledAfter(effect) => {
+                    begin(effect);
+                    run(false);
+                }
+                Next::Settled => assert_eq!(settle().unwrap().is_some(), !open.is_empty(), "{case}"),
+                Next::SettledWhileHeld => {
+                    let turn = service::locked(&name, "another", &mut |_| {}).unwrap();
+                    assert_eq!(settle(), Ok(None), "{case}");
+                    drop(turn);
+                }
+                Next::SettledInVain => {
+                    declare(&broken);
+                    assert_eq!(settle().is_err(), !open.is_empty() && !running, "{case}");
+                    declare(&start);
+                }
+                Next::SettledAndKilled => {
+                    if !open.is_empty() {
+                        run(true);
+                    }
+                }
+                Next::Restarted => {
+                    let done = service::restarting(&name, "a configuration", || {
+                        run(true);
+                        Ok(())
+                    });
+                    done.unwrap().unwrap();
+                }
+                Next::RestartedInVain => {
+                    let done = service::restarting(&name, "a configuration", || -> Result<(), _> {
+                        run(false);
+                        Err(service::Failed {
+                            stage: service::Stage::Swap,
+                            why: "no room".into(),
+                        })
+                    });
+                    done.unwrap().unwrap_err();
+                }
+            }
+            let (then, asked) = model(&left, next);
+            let expected = then.open.iter().map(|effect| (*effect).to_owned()).collect::<Vec<_>>();
+            assert_eq!((is_left(), starts()), ((expected, then.runs), asked), "{case}");
+
+            // Whatever that left, settling it once ends it, and settling it again does nothing.
+            let begun = then.open.len();
+            settle().unwrap();
+            let asked = asked + usize::from(begun > 0 && !then.runs);
+            let ends = (vec![], then.runs || begun > 0);
+            assert_eq!((is_left(), starts()), (ends.clone(), asked), "{case}, then settled");
+            assert_eq!(settle(), Ok(None), "{case}");
+            assert_eq!((is_left(), starts()), (ends, asked), "{case}, then settled twice");
+            // What was stopped is as it was. Which version runs after anything else was cut
+            // short was not looked at, and is said to be uncertain.
+            for path in fs::read_dir(&records)
+                .into_iter()
+                .flatten()
+                .map(|path| path.unwrap().path())
+            {
+                let Some(id) = path.to_str().unwrap().strip_suffix(".began.json").map(str::to_owned) else {
+                    continue;
+                };
+                let read =
+                    |path: &str| -> serde_json::Value { serde_json::from_slice(&fs::read(path).unwrap()).unwrap() };
+                let (began, ended) = (read(path.to_str().unwrap()), read(&format!("{id}.ended.json")));
+                let expected = match (began["effect"].as_str().unwrap(), ended["settled_by"].is_null()) {
+                    ("stopped", false) => End::Undone,
+                    (_, false) => End::Uncertain,
+                    (_, true) => End::Kept,
+                };
+                assert_eq!(ended["end"], serde_json::to_value(expected).unwrap(), "{case}: {began}");
+            }
+        }
+    }
+    let _ = fs::remove_dir_all(&records);
+    let _ = fs::remove_file(&declared);
+    let _ = fs::remove_file(folder.join(format!("{name}.lock")));
+}
+
 /// A check borrows a service of the machine instead of touching it. provable takes the
 /// service's turn, asks its health, stops it when the check wants it stopped, and gives it
 /// back whatever became of the check: started again, and asked its health. A service that
