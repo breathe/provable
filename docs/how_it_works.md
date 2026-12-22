@@ -41,7 +41,7 @@ through the same stages in turn.
 | Admitted | May this commit go in? | The gate reads the passes, the builds in the binary cache and the commit's claims, and decides. It runs nothing. | A judgement | An admission: every requirement, met or why not, and what the gate waited for. | The repository's `flake.nix`: a target, with the checks and builds it requires of each system, what it asks of claims, and whose passes it takes (`provable.targets.<name>`). |
 | Published | Where do others find what was admitted? | The target's channel moves forward to the commit, signed. | An effect, on the channel | A commit on `refs/provable/channel/<target>`. | The same target: what the channel offers and which authority signs it (`provable.targets.<name>.channel`, `channelAuthority`); the builds and the cache they go to (`provable.builds`, `provable.binaryCache`). |
 | Taken | Does it work for what depends on it? | Whatever takes the channel moves its lock file to the commit and puts that through its own checks and its own gate. It keeps the move, or stays where it was and says why. | A transaction: an observation of the channel, an effect on the taking repository, its gate's judgement | A commit in the taking repository, and how the take ended on its `refs/provable/taken/<input>`. | The taking repository's `flake.nix`: an input that names the channel. And the configuration of the machine that gates the taking repository: whose signature it requires on that channel. |
-| Deployed | Is it running, and well? | A deployment brings what it looks after to the admitted commit, and its verify proves it there. | A transaction: an effect on the resource, then an observation of it | What the deployment did, and what it qualified. | The machine's configuration: what it deploys, whose signature it requires, the command that makes the change and the one that verifies it. |
+| Deployed | Is it running, and well? | A deployment brings what it looks after to the admitted commit, and its verify proves it there. | A transaction: an effect on the resource, then an observation of it | What the deployment did, and what its verify found. | The machine's configuration: what it deploys, whose signature it requires, the command that makes the change and the one that verifies it. |
 
 `provable show change` reads all five for one commit and says where it stands.
 
@@ -229,7 +229,7 @@ not branches: a plain clone does not bring them and a Git host's pages do not li
 | `refs/provable/source/<target>` | The repository's gate | The admitted source itself, so it can be fetched whether or not its branch was pushed. Pinned by its hash in the channel's signed record. |
 | `refs/provable/wanted/<target>` | The repository's gate | "Prove this commit for the systems I cannot." Signed as the channel is; a machine that builds checks the signature before it acts. |
 | `refs/provable/taken/<input>` | A repository that takes `<input>` | How each of its takes ended: commits and the names of its checks, nothing else. Signed as its channel is when it has a key. |
-| `refs/provable/qualified/<target>/<deployment>` | A deployment | What it proved in place. Signed. |
+| `refs/provable/verified/<target>/<deployment>` | A deployment | What it proved in place. Signed. |
 
 What is acted on is checked first: a channel's move is taken, and a builder takes a
 request, only when it is signed by a key the one acting pins. `taken` is read to say where

@@ -15,7 +15,7 @@ is given it back whatever became of the check; a deployment that does not end he
 back to the version that last did.
 
 The model. The state is the version installed at the place, the version that last
-qualified, each running instance by who started it, where the system's registration
+verified, each running instance by who started it, where the system's registration
 points, and who holds the lease. An instance is started by the agent or by something else
 (a person, a script that opens the program). The agent's stop ends the agent's instance
 and no other; the agent's start starts one when none runs, and when another runs the
@@ -55,7 +55,7 @@ structure Service (Version : Type) where
   /-- The version at the place. -/
   installed : Version
   /-- The version that last ended a deployment healthy. -/
-  qualified : Version
+  verified : Version
   /-- Each running instance, by who started it. -/
   instances : List Starter
   registration : Registered
@@ -284,8 +284,8 @@ def Service.deployed (service : Service Version) (version : Version) : Fails →
   -- The new copy is there and did not start: left stopped.
   | .start => { service.stopped with installed := version }.released
   -- It started and is not healthy: back to the version that last was.
-  | .health => { service.stopped with installed := service.qualified }.started.released
-  | .nowhere => { service.stopped with installed := version, qualified := version }.started.released
+  | .health => { service.stopped with installed := service.verified }.started.released
+  | .nowhere => { service.stopped with installed := version, verified := version }.started.released
 
 /-- The copy is replaced only while nothing runs: at the swap, a service only its agent
 started has no instance. -/
@@ -294,23 +294,23 @@ theorem a_deployment_replaces_only_a_stopped_service (service : Service Version)
   an_owned_service_stops service owned
 
 /-- A deployment that got past every stage ends healthy at the new version, which is then
-the one that last qualified. -/
+the one that last verified. -/
 theorem a_deployment_ends_at_the_new_version (service : Service Version) (version : Version)
     (owned : service.owned) :
     (service.deployed version .nowhere).instances = [.agent]
       ∧ (service.deployed version .nowhere).installed = version
-      ∧ (service.deployed version .nowhere).qualified = version := by
+      ∧ (service.deployed version .nowhere).verified = version := by
   rcases owned with none | one <;> simp [Service.borrowed, Service.taken, Service.returned, Service.released, Service.started, Service.stopped, Service.deployed, *]
 
-/-- One that is not healthy ends back at the version that last qualified, running. -/
+/-- One that is not healthy ends back at the version that last verified, running. -/
 theorem an_unhealthy_deployment_goes_back (service : Service Version) (version : Version)
     (owned : service.owned) :
     (service.deployed version .health).instances = [.agent]
-      ∧ (service.deployed version .health).installed = service.qualified := by
+      ∧ (service.deployed version .health).installed = service.verified := by
   rcases owned with none | one <;> simp [Service.borrowed, Service.taken, Service.returned, Service.released, Service.started, Service.stopped, Service.deployed, *]
 
 /-- Wherever a deployment stops, it leaves the service stopped, or running one whole
-version: the new one, the one it had, or the one that last qualified. Never running
+version: the new one, the one it had, or the one that last verified. Never running
 while the copy is being replaced, and never held. -/
 theorem a_deployment_leaves_it_stopped_or_whole (service : Service Version) (version : Version)
     (owned : service.owned) (fails : Fails) :
@@ -318,7 +318,7 @@ theorem a_deployment_leaves_it_stopped_or_whole (service : Service Version) (ver
         ∨ ((service.deployed version fails).instances = [.agent]
             ∧ ((service.deployed version fails).installed = version
                 ∨ (service.deployed version fails).installed = service.installed
-                ∨ (service.deployed version fails).installed = service.qualified)))
+                ∨ (service.deployed version fails).installed = service.verified)))
       ∧ (service.deployed version fails).lease = none := by
   cases fails <;> rcases owned with none | one <;> simp [Service.borrowed, Service.taken, Service.returned, Service.released, Service.started, Service.stopped, Service.deployed, *]
 

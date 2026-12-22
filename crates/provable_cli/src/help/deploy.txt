@@ -8,7 +8,7 @@ deploy want`, which the machine's configuration runs.
             is said to be in place
   verify    Calls the verify command and records what it said
   status    Prints one JSON line: `wanted`, `deployed`, `pending`, `attempts`, `held`, and
-            `done` (the wanted path is in place) and `qualified` (and was verified); and
+            `done` (the wanted path is in place) and `verified` (and was verified); and
             `cut_short`, what was begun on it or its service and never ended
   wait      Returns when the wanted path is in place, or when it cannot be: the command
             failed, or holds for an approval
@@ -25,7 +25,7 @@ deploy want`, which the machine's configuration runs.
   --commit COMMIT        wait: for this commit or a later one; where a channel is asked, one
                          its gate admitted. Default: whatever is wanted now, which can be
                          older than a commit just admitted
-  --qualified            wait: until it is verified too
+  --verified             wait: until it is verified too
   --timeout SECONDS      wait: for at most this long. Default: 900
   --id ID                approve, confirm: what is held now, as `status` says it
   --scope SCOPE          bless: the scope, as the command names it
@@ -38,8 +38,8 @@ deploy want`, which the machine's configuration runs.
 
 Exit status:
   run              0 in place, or nothing is wanted; 1 not yet, held or failed. It does not
-                   say whether the verify passed: `wait --qualified` does
-  verify           0 when it qualifies; 1 when not, or nothing was verified
-  status, wait     0 in place (--qualified: and verified); 1 when not
+                   say whether the verify passed: `wait --verified` does
+  verify           0 when it is verified; 1 when not, or nothing was verified
+  status, wait     0 in place (--verified: and verified); 1 when not
   the others       0 when it was recorded
   any              2 when it could not be done

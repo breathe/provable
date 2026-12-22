@@ -12466,9 +12466,9 @@ fn a_channel_is_co_signed_by_a_post_quantum_key_the_hardware_holds() {
             timeout: None,
             verify: None,
             retry_interval: None,
-            qualified_authority: None,
+            verified_authority: None,
             routes: None,
-            qualified_remote: None,
+            verified_remote: None,
             approved_by: vec![],
             approve_authority: None,
             service: None,
@@ -12492,7 +12492,7 @@ fn a_channel_is_co_signed_by_a_post_quantum_key_the_hardware_holds() {
     let reached = |commit: &str| {
         let options = crate::deploy::WaitOptions {
             commit: Some(commit.into()),
-            qualified: false,
+            verified: false,
             timeout: std::time::Duration::ZERO,
             poll: std::time::Duration::ZERO,
         };
@@ -12956,9 +12956,9 @@ fn real_nix_a_builder_builds_what_a_signed_request_asks_for() {
 /// and is pushed where it is told to. Nothing is published for what the channel never
 /// offered, or without a key.
 #[test]
-fn what_a_deployment_qualifies_is_published_signed() {
-    use crate::channel::{Channel, Offer, Qualified as Proven, QualifiedRef, System, publish, signed_by};
-    use crate::deploy::{Deployment, Proof, Qualified, RunOptions, STATE, qualify, run, want};
+fn what_a_deployment_verified_is_published_signed() {
+    use crate::channel::{Channel, Offer, System, Verified as Proven, VerifiedRef, publish, signed_by};
+    use crate::deploy::{Deployment, Proof, RunOptions, STATE, Verified, run, verify, want};
     let home = tempfile::tempdir().unwrap();
     let store = tempfile::tempdir().unwrap();
     let cache = tempfile::tempdir().unwrap();
@@ -13021,7 +13021,7 @@ fn what_a_deployment_qualifies_is_published_signed() {
         retry_interval: None,
         verify: Some(pass.display().to_string()),
         // The key is had by name: the machine has it as a key file.
-        qualified_authority: key.map(|_| "ring".to_owned()),
+        verified_authority: key.map(|_| "ring".to_owned()),
         routes: key.map(|key| {
             let written = key.with_extension("routes.json");
             fs::write(
@@ -13035,7 +13035,7 @@ fn what_a_deployment_qualifies_is_published_signed() {
             .unwrap();
             written.display().to_string()
         }),
-        qualified_remote: remote.map(|remote| remote.display().to_string()),
+        verified_remote: remote.map(|remote| remote.display().to_string()),
         approved_by: vec![],
         approve_authority: None,
         service: None,
@@ -13052,9 +13052,9 @@ fn what_a_deployment_qualifies_is_published_signed() {
     let proven = |wanted: Deployment| {
         want(&root, &wanted).unwrap();
         run(&root, "phones", &by_hand).unwrap();
-        match qualify(&root, "phones", false).unwrap() {
-            Qualified::Attempted {
-                outcome: Proof::Qualified,
+        match verify(&root, "phones", false).unwrap() {
+            Verified::Attempted {
+                outcome: Proof::Verified,
                 published,
                 ..
             } => published,
@@ -13062,17 +13062,17 @@ fn what_a_deployment_qualifies_is_published_signed() {
         }
     };
     let git = |args: &[&str]| run_in(repo.path(), "git", args).trim().to_owned();
-    let reference = "refs/provable/qualified/main/phones";
+    let reference = "refs/provable/verified/main/phones";
 
     // Without a key the proof stays the deployment's own.
     assert_eq!(proven(wanting(&ids[0], &first, None, None)), None);
     assert_eq!(
-        git(&["for-each-ref", "--format=%(refname)", "refs/provable/qualified"]),
+        git(&["for-each-ref", "--format=%(refname)", "refs/provable/verified"]),
         ""
     );
 
     // With one: a signed commit after the channel's, holding its record and the proof.
-    let Some(Ok(QualifiedRef::Moved { at, pushed, .. })) = proven(wanting(&ids[0], &first, Some(&key), None)) else {
+    let Some(Ok(VerifiedRef::Moved { at, pushed, .. })) = proven(wanting(&ids[0], &first, Some(&key), None)) else {
         panic!("not published")
     };
     assert_eq!(pushed, None);
@@ -13082,31 +13082,31 @@ fn what_a_deployment_qualifies_is_published_signed() {
     assert_eq!(git(&["rev-parse", &format!("{at}^1")]), offered);
     assert_eq!(
         git(&["ls-tree", "--name-only", &at]),
-        "channel.json\nflake.nix\nqualification.json"
+        "channel.json\nflake.nix\nverification.json"
     );
     assert_eq!(
         git(&["show", &format!("{at}:channel.json")]),
         git(&["show", &format!("{offered}:channel.json")])
     );
     let record: Proven =
-        provable_records::decode(git(&["show", &format!("{at}:qualification.json")]).as_bytes()).unwrap();
+        provable_records::decode(git(&["show", &format!("{at}:verification.json")]).as_bytes()).unwrap();
     assert_eq!(
         (record.commit.as_str(), record.path.as_str(), record.deployment.as_str()),
         (ids[0].as_str(), first.as_str(), "phones")
     );
     assert_eq!(record.channel, offered);
-    assert!(root.join("phones/qualifications").join(&record.record).exists());
+    assert!(root.join("phones/verifications").join(&record.record).exists());
     // Proven again: the ref stays.
     assert!(matches!(
         proven(wanting(&ids[0], &first, Some(&key), None)),
-        Some(Ok(QualifiedRef::Unchanged { .. }))
+        Some(Ok(VerifiedRef::Unchanged { .. }))
     ));
     assert_eq!(git(&["rev-parse", reference]), at);
 
     // The channel moves and the new path is proven: the ref moves after its last, and is
     // pushed where the deployment says.
     let second = offer(&ids[1], "app-2");
-    let Some(Ok(QualifiedRef::Moved { at: next, pushed, .. })) =
+    let Some(Ok(VerifiedRef::Moved { at: next, pushed, .. })) =
         proven(wanting(&ids[1], &second, Some(&key), Some(&remote)))
     else {
         panic!("not published")
@@ -13117,7 +13117,7 @@ fn what_a_deployment_qualifies_is_published_signed() {
     // Going back to the earlier commit proves it here, and leaves the ref where it is.
     assert!(matches!(
         proven(wanting(&ids[0], &first, Some(&key), None)),
-        Some(Ok(QualifiedRef::NotAfter { .. }))
+        Some(Ok(VerifiedRef::NotAfter { .. }))
     ));
     assert_eq!(git(&["rev-parse", reference]), next);
     // A path the channel never offered at that commit is not published.
@@ -13126,7 +13126,7 @@ fn what_a_deployment_qualifies_is_published_signed() {
     let Some(Err(why)) = proven(wanting(&ids[1], stray.to_str().unwrap(), Some(&key), None)) else {
         panic!("a stray path was published")
     };
-    assert!(why.contains("cannot be published as qualified"), "{why}");
+    assert!(why.contains("cannot be published as verified"), "{why}");
 
     // On a machine without the channel's repository the deployment still deploys and
     // proves; it cannot publish the proof, and `wait --commit` knows only the commit itself.
@@ -13142,7 +13142,7 @@ fn what_a_deployment_qualifies_is_published_signed() {
             "phones",
             &crate::deploy::WaitOptions {
                 commit: Some(commit.into()),
-                qualified: false,
+                verified: false,
                 timeout: std::time::Duration::from_millis(300),
                 poll: std::time::Duration::from_millis(50),
             },
@@ -16200,9 +16200,9 @@ fn the_agent_waits_between_attempts_but_not_for_a_new_want() {
         timeout: None,
         retry_interval: Some(retry),
         verify: None,
-        qualified_authority: None,
+        verified_authority: None,
         routes: None,
-        qualified_remote: None,
+        verified_remote: None,
         approved_by: vec![],
         approve_authority: None,
         service: None,
@@ -16272,15 +16272,14 @@ fn the_agent_waits_between_attempts_but_not_for_a_new_want() {
 }
 
 /// Real commands: a deployed path is proven by the deployment's verify command. Its exit says
-/// qualified (0), cannot tell now (75) or failed; it runs each time it is asked and writes a
+/// verified (0), cannot tell now (75) or failed; it runs each time it is asked and writes a
 /// record only when its answer changes; nothing is verified before the path is deployed;
-/// `wait --qualified` returns only once it qualifies and ends early when it does not; a state
+/// `wait --verified` returns only once it is verified and ends early when it is not; a state
 /// folder a newer provable wrote is refused.
 #[test]
-fn a_deployed_path_is_qualified_by_its_verify_command() {
+fn a_deployed_path_is_verified_by_its_verify_command() {
     use crate::deploy::{
-        Deployment, NotDeployed, Proof, Qualified, QualifyRecord, RunOptions, STATE, WaitOptions, qualify, run, status,
-        wait, want,
+        Deployment, NotDeployed, Proof, RunOptions, STATE, Verified, VerifyRecord, WaitOptions, run, status, wait, want,
     };
     let home = tempfile::tempdir().unwrap();
     let root = home.path().join("state/provable-deploy");
@@ -16297,7 +16296,7 @@ fn a_deployed_path_is_qualified_by_its_verify_command() {
     let verify = script(
         "verify",
         "#!/bin/sh\nd=$(dirname \"$0\")\necho \"$1\" >> \"$d/verified\"\necho \"looking for $1\"\n\
-         echo '{\"phone\": \"runs it\"}' > \"$PROVABLE_QUALIFY_REPORT\"\nexit \"$(cat \"$d/answer\")\"\n",
+         echo '{\"phone\": \"runs it\"}' > \"$PROVABLE_DEPLOY_REPORT\"\nexit \"$(cat \"$d/answer\")\"\n",
     );
     let answer = |code: &str| fs::write(bin.join("answer"), code).unwrap();
     let verified = || {
@@ -16306,7 +16305,7 @@ fn a_deployed_path_is_qualified_by_its_verify_command() {
             .lines()
             .count()
     };
-    let records = || fs::read_dir(root.join("app/qualifications")).map_or(0, |d| d.count());
+    let records = || fs::read_dir(root.join("app/verifications")).map_or(0, |d| d.count());
     let wanting = |path: &str, verify: Option<&str>| Deployment {
         name: "app".into(),
         repository: Some(home.path().display().to_string()),
@@ -16318,9 +16317,9 @@ fn a_deployed_path_is_qualified_by_its_verify_command() {
         timeout: None,
         verify: verify.map(str::to_owned),
         retry_interval: None,
-        qualified_authority: None,
+        verified_authority: None,
         routes: None,
-        qualified_remote: None,
+        verified_remote: None,
         approved_by: vec![],
         approve_authority: None,
         service: None,
@@ -16336,12 +16335,12 @@ fn a_deployed_path_is_qualified_by_its_verify_command() {
     };
     let waiting = WaitOptions {
         commit: None,
-        qualified: true,
+        verified: true,
         timeout: std::time::Duration::from_millis(300),
         poll: std::time::Duration::from_millis(20),
     };
     let nothing = |why: &str| {
-        let Qualified::Nothing(said) = qualify(&root, "app", false).unwrap() else {
+        let Verified::Nothing(said) = crate::deploy::verify(&root, "app", false).unwrap() else {
             panic!("the verify command ran")
         };
         assert!(said.contains(why), "{said}");
@@ -16352,8 +16351,8 @@ fn a_deployed_path_is_qualified_by_its_verify_command() {
     want(&root, &wanting("/nix/store/one", None)).unwrap();
     nothing("declares no verify command");
     run(&root, "app", &by_hand).unwrap();
-    // Deployed, but nothing can qualify it: `wait --qualified` says so at once.
-    let Err(NotDeployed::NotQualified(why)) = wait(&root, "app", &waiting).unwrap() else {
+    // Deployed, but nothing can verify it: `wait --verified` says so at once.
+    let Err(NotDeployed::NotVerified(why)) = wait(&root, "app", &waiting).unwrap() else {
         panic!()
     };
     assert!(why.contains("declares no verify command"), "{why}");
@@ -16366,43 +16365,43 @@ fn a_deployed_path_is_qualified_by_its_verify_command() {
     // Deployed; the verify command cannot tell yet: recorded once, however often it is asked.
     run(&root, "app", &by_hand).unwrap();
     answer("75");
-    let Qualified::Attempted {
+    let Verified::Attempted {
         outcome,
         record: Some(_),
         ..
-    } = qualify(&root, "app", false).unwrap()
+    } = crate::deploy::verify(&root, "app", false).unwrap()
     else {
         panic!()
     };
     assert_eq!(outcome, Proof::NotYet);
-    let Qualified::Attempted { record: None, .. } = qualify(&root, "app", true).unwrap() else {
+    let Verified::Attempted { record: None, .. } = crate::deploy::verify(&root, "app", true).unwrap() else {
         panic!()
     };
     assert_eq!((verified(), records()), (2, 1));
     let now = status(&root, "app").unwrap();
-    assert!(now.done && !now.qualified);
-    assert_eq!(now.qualification.unwrap().attempts, 2);
-    // Not yet is no answer: `wait --qualified` goes on waiting.
+    assert!(now.done && !now.verified);
+    assert_eq!(now.verification.unwrap().attempts, 2);
+    // Not yet is no answer: `wait --verified` goes on waiting.
     assert!(matches!(
         wait(&root, "app", &waiting).unwrap(),
         Err(NotDeployed::TimedOut(_))
     ));
 
-    // It qualifies: a second record, naming the deploy record, with what each place runs.
+    // It is verified: a second record, naming the deploy record, with what each place runs.
     answer("0");
-    let Qualified::Attempted {
+    let Verified::Attempted {
         outcome,
         record: Some(file),
         output,
         ..
-    } = qualify(&root, "app", false).unwrap()
+    } = crate::deploy::verify(&root, "app", false).unwrap()
     else {
         panic!()
     };
-    assert_eq!(outcome, Proof::Qualified);
+    assert_eq!(outcome, Proof::Verified);
     assert!(output.contains("looking for /nix/store/two"), "{output}");
-    let record: QualifyRecord =
-        provable_records::decode(&fs::read(root.join("app/qualifications").join(&file)).unwrap()).unwrap();
+    let record: VerifyRecord =
+        provable_records::decode(&fs::read(root.join("app/verifications").join(&file)).unwrap()).unwrap();
     assert_eq!(
         (record.path.as_str(), record.attempts, record.by.as_str()),
         ("/nix/store/two", 3, "hand")
@@ -16410,19 +16409,19 @@ fn a_deployed_path_is_qualified_by_its_verify_command() {
     assert_eq!(record.places, Some(serde_json::json!({"phone": "runs it"})));
     assert!(root.join("app/records").join(&record.deployed_by).exists());
     let now = wait(&root, "app", &waiting).unwrap().unwrap();
-    assert!(now.qualified);
+    assert!(now.verified);
     // Asked again with the same answer: the command runs, since a place can change, and no
     // record is added.
-    qualify(&root, "app", true).unwrap();
+    crate::deploy::verify(&root, "app", true).unwrap();
     assert_eq!((verified(), records()), (4, 2));
 
-    // A place stops running it: a third record, and `wait --qualified` ends early saying so.
+    // A place stops running it: a third record, and `wait --verified` ends early saying so.
     answer("1");
-    qualify(&root, "app", true).unwrap();
+    crate::deploy::verify(&root, "app", true).unwrap();
     assert_eq!(records(), 3);
     let now = status(&root, "app").unwrap();
-    assert!(now.done && !now.qualified);
-    let Err(NotDeployed::NotQualified(why)) = wait(&root, "app", &waiting).unwrap() else {
+    assert!(now.done && !now.verified);
+    let Err(NotDeployed::NotVerified(why)) = wait(&root, "app", &waiting).unwrap() else {
         panic!()
     };
     assert!(why.contains("the verify command failed (exit 1)"), "{why}");
@@ -16430,11 +16429,11 @@ fn a_deployed_path_is_qualified_by_its_verify_command() {
     // Another path wanted: what was proven of the earlier one says nothing of it.
     answer("0");
     want(&root, &wanting("/nix/store/three", Some(&verify))).unwrap();
-    assert!(!status(&root, "app").unwrap().qualified);
+    assert!(!status(&root, "app").unwrap().verified);
     run(&root, "app", &by_hand).unwrap();
-    assert!(!status(&root, "app").unwrap().qualified);
-    qualify(&root, "app", false).unwrap();
-    assert!(status(&root, "app").unwrap().qualified);
+    assert!(!status(&root, "app").unwrap().verified);
+    crate::deploy::verify(&root, "app", false).unwrap();
+    assert!(status(&root, "app").unwrap().verified);
 
     // A folder a newer provable wrote is refused, by every command.
     let mut newer = wanting("/nix/store/three", Some(&verify));
@@ -16443,7 +16442,7 @@ fn a_deployed_path_is_qualified_by_its_verify_command() {
     for refused in [
         status(&root, "app").map(drop),
         run(&root, "app", &by_hand).map(drop),
-        qualify(&root, "app", false).map(drop),
+        crate::deploy::verify(&root, "app", false).map(drop),
         want(&root, &wanting("/nix/store/four", None)).map(drop),
     ] {
         assert!(refused.is_err_and(|e| e.contains("written by a newer provable")));
@@ -16500,7 +16499,7 @@ fn a_deployment_cut_short_is_not_done_until_the_next_run_has_settled_it() {
         "app",
         &WaitOptions {
             commit: None,
-            qualified: false,
+            verified: false,
             timeout: Default::default(),
             poll: Default::default(),
         },
@@ -16582,9 +16581,9 @@ fn a_deployment_converges_records_changes_and_waits_for_a_commit() {
         timeout: None,
         verify: None,
         retry_interval: None,
-        qualified_authority: None,
+        verified_authority: None,
         routes: None,
-        qualified_remote: None,
+        verified_remote: None,
         approved_by: vec![],
         approve_authority: None,
         service: None,
@@ -16600,7 +16599,7 @@ fn a_deployment_converges_records_changes_and_waits_for_a_commit() {
     };
     let waiting = |commit: Option<&str>| WaitOptions {
         commit: commit.map(str::to_owned),
-        qualified: false,
+        verified: false,
         timeout: std::time::Duration::from_millis(300),
         poll: std::time::Duration::from_millis(20),
     };
@@ -18736,9 +18735,9 @@ fn a_held_deployment_waits_for_an_approval_a_pinned_key_signed() {
         timeout: None,
         verify: None,
         retry_interval: None,
-        qualified_authority: None,
+        verified_authority: None,
         routes: Some(routes.into()),
-        qualified_remote: None,
+        verified_remote: None,
         approved_by: vec![key.into()],
         approve_authority: Some("approver".into()),
         service: None,
@@ -18813,7 +18812,7 @@ fn a_held_deployment_waits_for_an_approval_a_pinned_key_signed() {
     assert_eq!(calls(), ["none"]);
     let waiting = WaitOptions {
         commit: None,
-        qualified: false,
+        verified: false,
         timeout: std::time::Duration::from_secs(30),
         poll: std::time::Duration::from_millis(20),
     };
@@ -19046,9 +19045,9 @@ fn the_holds_decision_is_a_function_of_the_records() {
         timeout: None,
         verify: None,
         retry_interval: None,
-        qualified_authority: None,
+        verified_authority: None,
         routes: None,
-        qualified_remote: None,
+        verified_remote: None,
         approved_by: vec![],
         approve_authority: None,
         service: None,
@@ -22397,9 +22396,9 @@ fn a_deployment_replaces_a_service_while_it_is_stopped_and_goes_back_when_it_is_
         timeout: None,
         retry_interval: None,
         verify: None,
-        qualified_authority: None,
+        verified_authority: None,
         routes: None,
-        qualified_remote: None,
+        verified_remote: None,
         approved_by: vec![],
         approve_authority: None,
         service: Some(service.into()),
@@ -23428,9 +23427,9 @@ fn a_deployment_fetches_its_path_from_where_it_is_said_to_be() {
         timeout: None,
         retry_interval: None,
         verify: None,
-        qualified_authority: None,
+        verified_authority: None,
         routes: None,
-        qualified_remote: None,
+        verified_remote: None,
         approved_by: vec![],
         approve_authority: None,
         service: None,
@@ -24298,7 +24297,7 @@ fn a_take_names_the_checks_that_ended_otherwise_beside_the_claims() {
 /// says it to that configuration's own deployments, so the configuration holds no commit.
 #[test]
 fn a_deployments_commands_are_told_the_commit_that_wants_the_path() {
-    use crate::deploy::{Deployment, Ran, RunOptions, STATE, qualify, run, want};
+    use crate::deploy::{Deployment, Ran, RunOptions, STATE, run, verify, want};
     let home = tempfile::tempdir().unwrap();
     let root = home.path().join("state/provable-deploy");
     let work = tempfile::tempdir().unwrap();
@@ -24321,9 +24320,9 @@ fn a_deployments_commands_are_told_the_commit_that_wants_the_path() {
         timeout: None,
         retry_interval: None,
         verify: Some(told("verify")),
-        qualified_authority: None,
+        verified_authority: None,
         routes: None,
-        qualified_remote: None,
+        verified_remote: None,
         approved_by: vec![],
         approve_authority: None,
         service: None,
@@ -24345,7 +24344,7 @@ fn a_deployments_commands_are_told_the_commit_that_wants_the_path() {
             ..
         }
     ));
-    qualify(&root, "configuration", false).unwrap();
+    verify(&root, "configuration", false).unwrap();
     assert_eq!(
         fs::read_to_string(&log).unwrap(),
         "switch /nix/store/x-system c0ffee\nverify /nix/store/x-system c0ffee\n"
@@ -26229,12 +26228,12 @@ fn two_runs_that_need_one_key_run_its_check_once() {
 
 /// A deployment's verify declared detached is started by the machine's service manager, as
 /// a detached check's command is: on macOS a job of launchd's, given the path, whose exit
-/// says whether the deployment qualifies and whose output is the step's log; the job is gone
-/// when it ends. On another system it cannot be, and the deployment does not qualify, saying
+/// says whether the deployment is verified and whose output is the step's log; the job is gone
+/// when it ends. On another system it cannot be, and the deployment is not verified, saying
 /// why.
 #[test]
 fn a_detached_verify_is_started_by_the_service_manager() {
-    use crate::deploy::{Deployment, Proof, Qualified, RunOptions, STATE, qualify, run, want};
+    use crate::deploy::{Deployment, Proof, RunOptions, STATE, Verified, run, want};
     let home = tempfile::tempdir().unwrap();
     let root = home.path().join("state/provable-deploy");
     let bin = home.path().join("bin");
@@ -26265,9 +26264,9 @@ fn a_detached_verify_is_started_by_the_service_manager() {
             verify: Some(verify),
             verify_detached: true,
             retry_interval: None,
-            qualified_authority: None,
+            verified_authority: None,
             routes: None,
-            qualified_remote: None,
+            verified_remote: None,
             approved_by: vec![],
             approve_authority: None,
             service: None,
@@ -26287,13 +26286,13 @@ fn a_detached_verify_is_started_by_the_service_manager() {
         },
     )
     .unwrap();
-    let Qualified::Attempted {
+    let Verified::Attempted {
         outcome, exit, output, ..
-    } = qualify(&root, "app", false).unwrap()
+    } = crate::deploy::verify(&root, "app", false).unwrap()
     else {
         panic!("the verify command was not called")
     };
-    // Either way it does not qualify: the command says no, or it could not be started.
+    // Either way it is not verified: the command says no, or it could not be started.
     assert_eq!(outcome, Proof::Failed);
     // Run as a check of provable's own, these tests are confined, and launchd takes no job
     // from a confined process (as for a detached check).
@@ -26879,7 +26878,7 @@ fn a_key_moved_by_files_the_last_pass_never_read_predicts_the_same_end() {
 /// is not watched, and a step that failed has its standard error as what it has to say.
 #[test]
 fn a_pass_that_wrote_to_standard_error_is_a_notice_until_a_run_writes_none() {
-    use crate::deploy::{Deployment, Proof, Qualified, RunOptions, STATE, qualify, want};
+    use crate::deploy::{Deployment, Proof, RunOptions, STATE, Verified, want};
     use crate::status::{Level, status, status_with};
     let store = tempfile::tempdir().unwrap();
     let all = tempfile::tempdir().unwrap();
@@ -27057,9 +27056,9 @@ fn a_pass_that_wrote_to_standard_error_is_a_notice_until_a_run_writes_none() {
             timeout: None,
             verify: Some(verify.clone()),
             retry_interval: None,
-            qualified_authority: None,
+            verified_authority: None,
             routes: None,
-            qualified_remote: None,
+            verified_remote: None,
             approved_by: vec![],
             approve_authority: None,
             service: None,
@@ -27080,15 +27079,15 @@ fn a_pass_that_wrote_to_standard_error_is_a_notice_until_a_run_writes_none() {
         },
     )
     .unwrap();
-    let qualified = || {
-        let Qualified::Attempted { outcome, .. } = qualify(&root, "phone", true).unwrap() else {
+    let verified = || {
+        let Verified::Attempted { outcome, .. } = crate::deploy::verify(&root, "phone", true).unwrap() else {
             panic!("the verify command ran")
         };
         outcome
     };
     let machine = || status_with(&[], None, Some(&root), now());
-    assert_eq!(qualified(), Proof::Qualified);
-    assert_eq!(qualified(), Proof::Qualified);
+    assert_eq!(verified(), Proof::Verified);
+    assert_eq!(verified(), Proof::Verified);
     let stood = machine();
     assert_eq!(stood.level, Level::Ok);
     let [heard] = &stood.machine.noise[..] else {
@@ -27109,14 +27108,14 @@ fn a_pass_that_wrote_to_standard_error_is_a_notice_until_a_run_writes_none() {
     assert_eq!(stood.notices.len(), 1);
     // It cannot tell now, saying why there: that is its answer, and no notice.
     fs::write(format!("{verify}.steps"), "fail 75 the phone is out of reach").unwrap();
-    assert_eq!(qualified(), Proof::NotYet);
+    assert_eq!(verified(), Proof::NotYet);
     assert!(machine().notices.is_empty());
-    // It qualifies and writes nothing there: nothing to notice.
+    // It is verified and writes nothing there: nothing to notice.
     fs::write(format!("{verify}.steps"), loop_a).unwrap();
-    assert_eq!(qualified(), Proof::Qualified);
+    assert_eq!(verified(), Proof::Verified);
     assert_eq!(machine().machine.noise.len(), 1);
     fs::write(format!("{verify}.steps"), "say looking").unwrap();
-    assert_eq!(qualified(), Proof::Qualified);
+    assert_eq!(verified(), Proof::Verified);
     let stood = machine();
     assert!(stood.machine.noise.is_empty() && stood.notices.is_empty());
 }
@@ -27559,9 +27558,9 @@ fn deploys(root: &Path, name: &str, repository: Option<&Path>, target: &str, com
             timeout: None,
             verify: None,
             retry_interval: None,
-            qualified_authority: None,
+            verified_authority: None,
             routes: None,
-            qualified_remote: None,
+            verified_remote: None,
             approved_by: vec![],
             approve_authority: None,
             service: None,
@@ -27850,9 +27849,9 @@ fn status_says_a_target_runs_once_its_deployment_has_put_it_in_place() {
                 timeout: None,
                 verify: None,
                 retry_interval: None,
-                qualified_authority: None,
+                verified_authority: None,
                 routes: None,
-                qualified_remote: None,
+                verified_remote: None,
                 approved_by: vec![],
                 approve_authority: None,
                 service: None,

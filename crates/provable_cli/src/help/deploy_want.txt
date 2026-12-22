@@ -39,8 +39,8 @@ to repeat. docs/reference.md, Set for a deploy command, says all it is given.
   --approved-by KEY           A key (`mldsa65 ...`) that may approve what is held.
                               Repeatable
   --approve-authority NAME    The authority that signs an approval made here
-  --qualified-authority NAME  The authority that signs what this deployment verified
-  --qualified-remote REMOTE   The Git remote that is told
+  --verified-authority NAME   The authority that signs what this deployment verified
+  --verified-remote REMOTE    The Git remote that is told
   --routes FILE               How this machine has these authorities.
                               Default: $PROVABLE_AUTHORITIES
 

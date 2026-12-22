@@ -4,7 +4,7 @@
 //!
 //! A gate writes `provable/holds/<repository>/<target>.json` each time it publishes a
 //! channel ([`write`]): what the channel names now and named before its last move, and the
-//! newest path each deployment that publishes what it qualified proved. A collection
+//! newest path each deployment that publishes what it verified proved. A collection
 //! ([`collect`]) reads every such file, follows what each path references through the
 //! cache's own records (`<hash>.narinfo`), and deletes each record nothing holds that is
 //! older than the grace, then the archive it names. A holds file not written for [`LAPSE`]

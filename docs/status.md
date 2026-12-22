@@ -7,15 +7,16 @@ as the design says.
 
 ## Names
 
-- Two old names are still read: a `measure` event and a commit's `Measure:` line, as `metric`
-  and `Metric:`, until no project sends the event; and a state folder's `verdicts`, a link to
-  its `passes`, until no provable in use stores a pass there.
+- Three old names are kept until nothing uses them: a `measure` event and a commit's
+  `Measure:` line are read as `metric` and `Metric:`, until no project sends the event; a
+  state folder's `verdicts` is a link to its `passes`, until no provable in use stores a pass
+  there; and a verify command is given its report's file as `PROVABLE_QUALIFY_REPORT` too,
+  until none reads that.
 - The commands do not yet follow the stages as how_it_works.md says. Nothing shows what
   is due (`show due`). `provable deploy NAME` is `deploy want` then `deploy run`.
-- What a deployment's verify proved is recorded and waited for as *qualified*
-  (`refs/provable/qualified/`, `--qualified`), and a step's record says `change` and `read`.
-  The goal is the model's names and no others: each is renamed, every repository that uses
-  it is moved to the new name, and the old name is then removed, not kept beside it.
+- A step's record says `change` and `read`. The goal is the model's names and no others:
+  each is renamed, every repository that uses it is moved to the new name, and the old name
+  is then removed, not kept beside it.
 
 ## Checks and reuse
 

@@ -19,10 +19,10 @@
 //! outcomes), `lock`, and `records/`, one create-only `provable.deploy.v2` record each time the
 //! outcome for the wanted path changes, never one per retry.
 //!
-//! A deployment may declare a verify command, the first slice of the design's Qualify: `qualify`
-//! calls it with the deployed path to prove the deployment by looking at each place. Its answer
-//! is kept in `qualification.json` and, each time it changes, as a create-only
-//! `provable.qualify.v1` record under `qualifications/`. Nothing is undone when it fails.
+//! A deployment may declare a verify command: `verify` calls it with the deployed path to prove
+//! the deployment by looking at each place. Its answer is kept in `verification.json` and, each
+//! time it changes, as a create-only `provable.verify.v1` record under `verifications/`.
+//! Nothing is undone when it fails.
 //!
 //! A command may instead answer that it holds (77) and name what it would do: the deployment
 //! then waits for an approval of exactly that ([`crate::hold`]), and the command is called
@@ -41,8 +41,11 @@ use std::time::{Duration, Instant, SystemTime};
 
 /// The exit status a deploy command uses for "not yet".
 pub const NOT_YET: i32 = 75;
-/// The variable naming the file a deploy command may write its per-place report to.
+/// The variable naming the file a deploy or verify command may write its per-place report to.
 pub const REPORT_VARIABLE: &str = "PROVABLE_DEPLOY_REPORT";
+/// What a verify command was given it as before 2026-12-22, and is given still, until no
+/// deployment's command reads it.
+const VERIFY_REPORT_BEFORE: &str = "PROVABLE_QUALIFY_REPORT";
 /// The variable holding the commit that wants the path a deploy or verify command is given.
 pub const COMMIT_VARIABLE: &str = "PROVABLE_DEPLOY_COMMIT";
 /// A log over this size is cut to its newest half when the agent next runs.
@@ -83,7 +86,7 @@ pub struct Deployment {
     #[serde(default)]
     pub retry_interval: Option<u64>,
     /// The consumer's command that proves the deployment, called with the path as the deploy
-    /// command is; with none, nothing qualifies it.
+    /// command is; with none, nothing verifies it.
     #[serde(default)]
     pub verify: Option<String>,
     /// The verify command is started by the machine's service manager, apart from provable's
@@ -91,18 +94,18 @@ pub struct Deployment {
     /// observes the machine, which on macOS a process below provable sees less of.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub verify_detached: bool,
-    /// The authority whose key signs what this deployment qualified, as the machine's
+    /// The authority whose key signs what this deployment verified, as the machine's
     /// routes have it; with one, each path its verify command proves is published on the
-    /// deployment's qualified ref.
+    /// deployment's verified ref.
     #[serde(default)]
-    pub qualified_authority: Option<String>,
+    pub verified_authority: Option<String>,
     /// The machine's routes file, for that authority; none: what `PROVABLE_AUTHORITIES`
     /// holds or names.
     #[serde(default)]
     pub routes: Option<String>,
     /// The Git remote, by name or URL, that ref is pushed to.
     #[serde(default)]
-    pub qualified_remote: Option<String>,
+    pub verified_remote: Option<String>,
     /// The keys that may approve what the command holds (`mldsa65 <base64>`); with none,
     /// nothing can authorize a hold.
     #[serde(default)]
@@ -968,7 +971,7 @@ pub struct AttemptStep {
     /// `deploy` or `verify`.
     pub name: String,
     pub deployment: String,
-    /// `Succeeded` (deployed, or qualified), `NotStarted` (no command was called), `NotYet`,
+    /// `Succeeded` (deployed, or verified), `NotStarted` (no command was called), `NotYet`,
     /// `Held` or `Failed`.
     pub state: String,
     /// The outcome as the deployment's own records say it.
@@ -1148,7 +1151,6 @@ fn call(
     turn: Option<&InHand>,
     command: &str,
     wanted: &Deployment,
-    report_variable: &str,
     approved: Option<&str>,
 ) -> Called {
     let dir = &attempt.dir;
@@ -1169,7 +1171,8 @@ fn call(
             let mut program = std::process::Command::new(command);
             program
                 .arg(&wanted.path)
-                .env(report_variable, &report)
+                .env(REPORT_VARIABLE, &report)
+                .envs((attempt.step == "verify").then_some((VERIFY_REPORT_BEFORE, &report)))
                 // The commit whose path it is called with: a command that switches to a
                 // configuration tells that configuration's own deployments which commit
                 // wants them, so the configuration need not hold its own commit.
@@ -1335,7 +1338,7 @@ fn replace(
     before: Option<&str>,
 ) -> Called {
     let Some(name) = &wanted.service else {
-        return call(attempt, Some(own), &wanted.command, wanted, REPORT_VARIABLE, approved);
+        return call(attempt, Some(own), &wanted.command, wanted, approved);
     };
     // What became of the service at each part, among the attempt's events as it happens.
     let service_said = |phase: &str, more: serde_json::Value| {
@@ -1470,7 +1473,7 @@ fn replace(
         ));
     }
     let began = std::time::Instant::now();
-    let mut called = call(attempt, Some(&turn), &wanted.command, wanted, REPORT_VARIABLE, approved);
+    let mut called = call(attempt, Some(&turn), &wanted.command, wanted, approved);
     timed("command", began);
     let say = |called: &mut Called, line: String| called.output.push_str(&format!("provable: {line}\n"));
     // Started and asked its health: what is wrong with it, when something is.
@@ -1543,14 +1546,7 @@ fn replace(
                 Err(MayNotStop::NotNow(why) | MayNotStop::Unknown(why)) => Err(why),
             };
             let went = stopped.map_err(Away::NotStarted).and_then(|()| {
-                let again = call(
-                    attempt,
-                    Some(&turn),
-                    &previous.command,
-                    &previous,
-                    REPORT_VARIABLE,
-                    None,
-                );
+                let again = call(attempt, Some(&turn), &previous.command, &previous, None);
                 match again.exit {
                     Some(0) => back_up(&service),
                     status => Err(Away::NotStarted(format!(
@@ -1575,15 +1571,12 @@ fn replace(
     called
 }
 
-/// The variable naming the file a verify command may write its per-place report to.
-pub const QUALIFY_REPORT_VARIABLE: &str = "PROVABLE_QUALIFY_REPORT";
-
 /// What a verify command said of a deployment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Proof {
     /// Exit 0: every place runs the path.
-    Qualified,
+    Verified,
     /// Exit 75: it could not tell now (a place out of reach).
     NotYet,
     /// Anything else, or stopped: some place does not run it.
@@ -1592,7 +1585,7 @@ pub enum Proof {
 
 /// One change of what the verify command says of a deployed path: written once, never changed.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct QualifyRecord {
+pub struct VerifyRecord {
     pub deployment: String,
     /// The commit that wanted the path when this ran.
     pub commit: String,
@@ -1612,20 +1605,20 @@ pub struct QualifyRecord {
     pub finished: String,
     /// `agent` or `hand`.
     pub by: String,
-    /// What the command reported each place runs, when it wrote `PROVABLE_QUALIFY_REPORT`.
+    /// What the command reported each place runs, when it wrote `PROVABLE_DEPLOY_REPORT`.
     pub places: Option<serde_json::Value>,
     pub places_cut: bool,
     pub output_tail: Vec<String>,
     pub output_cut: bool,
 }
 
-impl Schema for QualifyRecord {
-    const SCHEMA: &'static str = "provable.qualify.v1";
+impl Schema for VerifyRecord {
+    const SCHEMA: &'static str = "provable.verify.v1";
 }
 
 /// What the verify command last said, updated in place each time it runs.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Qualification {
+pub struct Verification {
     pub path: String,
     pub commit: String,
     pub command: String,
@@ -1634,13 +1627,13 @@ pub struct Qualification {
     pub attempts: u64,
     pub first_attempt: String,
     pub last_attempt: String,
-    /// The record that began this run of answers, under `qualifications/`.
+    /// The record that began this run of answers, under `verifications/`.
     pub record: String,
 }
 
-/// What `qualify` did.
+/// What `verify` did.
 #[derive(Debug, Clone, PartialEq)]
-pub enum Qualified {
+pub enum Verified {
     /// The verify command was not called, and why: none is declared, nothing is wanted, or
     /// the wanted path is not deployed.
     Nothing(String),
@@ -1653,8 +1646,8 @@ pub enum Qualified {
         /// The end of what the command printed.
         output: String,
         /// What publishing the proof did, or why it could not be published, when the path
-        /// qualifies and the deployment has a key to sign with.
-        published: Option<Result<crate::channel::QualifiedRef, String>>,
+        /// is verified and the deployment has a key to sign with.
+        published: Option<Result<crate::channel::VerifiedRef, String>>,
     },
 }
 
@@ -1662,21 +1655,21 @@ pub enum Qualified {
 /// deployed. It runs each time it is asked, since a place can change after it was proven; a
 /// record is written only when its answer for the path changes. Under the deployment's lock,
 /// so never while the deploy command runs.
-pub fn qualify(root: &Path, name: &str, agent: bool) -> Result<Qualified, String> {
+pub fn verify(root: &Path, name: &str, agent: bool) -> Result<Verified, String> {
     let dir = folder(root, name)?;
     fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let _turn = InHand::take(&dir, name)?;
 
     let Some(wanted) = read_wanted(&dir)? else {
-        return Ok(Qualified::Nothing("nothing is wanted yet".into()));
+        return Ok(Verified::Nothing("nothing is wanted yet".into()));
     };
     let Some(verify) = &wanted.verify else {
-        return Ok(Qualified::Nothing("the deployment declares no verify command".into()));
+        return Ok(Verified::Nothing("the deployment declares no verify command".into()));
     };
     let deployed: Option<Deployed> = read_json(&dir.join("deployed.json"))?;
     let settled = !dir.join("pending").exists() && left_open(&dir).is_none();
     let Some(deployed) = deployed.filter(|d| d.path == wanted.path && settled) else {
-        return Ok(Qualified::Nothing("the wanted path is not deployed yet".into()));
+        return Ok(Verified::Nothing("the wanted path is not deployed yet".into()));
     };
 
     let attempt = Attempt::begin(&dir, name, "verify");
@@ -1688,15 +1681,15 @@ pub fn qualify(root: &Path, name: &str, agent: bool) -> Result<Qualified, String
         output,
         places,
         places_cut,
-    } = call(&attempt, None, verify, &wanted, QUALIFY_REPORT_VARIABLE, None);
+    } = call(&attempt, None, verify, &wanted, None);
     let outcome = match (&stopped, exit) {
-        (None, Some(0)) => Proof::Qualified,
+        (None, Some(0)) => Proof::Verified,
         (None, Some(NOT_YET)) => Proof::NotYet,
         _ => Proof::Failed,
     };
     attempt.end(
         match outcome {
-            Proof::Qualified => "Succeeded",
+            Proof::Verified => "Succeeded",
             Proof::NotYet => "NotYet",
             Proof::Failed => "Failed",
         },
@@ -1709,7 +1702,7 @@ pub fn qualify(root: &Path, name: &str, agent: bool) -> Result<Qualified, String
     );
     let (output_tail, output_cut) = tail(&output);
 
-    let previous: Option<Qualification> = read_json(&dir.join("qualification.json"))?;
+    let previous: Option<Verification> = read_json(&dir.join("verification.json"))?;
     let same = previous
         .as_ref()
         .filter(|p| p.path == wanted.path && p.command == *verify);
@@ -1719,7 +1712,7 @@ pub fn qualify(root: &Path, name: &str, agent: bool) -> Result<Qualified, String
         None
     } else {
         let file = format!("{}.json", crate::check::run_id(started));
-        let record = QualifyRecord {
+        let record = VerifyRecord {
             deployment: name.to_owned(),
             commit: wanted.commit.clone(),
             path: wanted.path.clone(),
@@ -1738,7 +1731,7 @@ pub fn qualify(root: &Path, name: &str, agent: bool) -> Result<Qualified, String
             output_tail,
             output_cut,
         };
-        let store = DirectoryStore::new(dir.join("qualifications"));
+        let store = DirectoryStore::new(dir.join("verifications"));
         provable_records::create(&store, &Name::new(file.clone()).map_err(|e| e.to_string())?, &record)
             .map_err(|e| e.to_string())?;
         Some(file)
@@ -1749,8 +1742,8 @@ pub fn qualify(root: &Path, name: &str, agent: bool) -> Result<Qualified, String
         .or_else(|| same.map(|p| p.record.clone()))
         .unwrap_or_default();
     write_json(
-        &dir.join("qualification.json"),
-        &Qualification {
+        &dir.join("verification.json"),
+        &Verification {
             path: wanted.path.clone(),
             commit: wanted.commit.clone(),
             command: verify.clone(),
@@ -1762,15 +1755,15 @@ pub fn qualify(root: &Path, name: &str, agent: bool) -> Result<Qualified, String
             record: proven.clone(),
         },
     )?;
-    // What qualifies is published, signed, for those who follow what was proven here. Each
+    // What is verified is published, signed, for those who follow what was proven here. Each
     // time, since an earlier push may have failed; a ref that names it already stays.
-    let published = match (&wanted.qualified_authority, outcome) {
-        (Some(authority), Proof::Qualified) => Some(match &wanted.repository {
+    let published = match (&wanted.verified_authority, outcome) {
+        (Some(authority), Proof::Verified) => Some(match &wanted.repository {
             // The key is had by name, for this one publication.
             Some(repository) => machine_routes(wanted.routes.as_deref())
-                .and_then(|routes| crate::channel::Held::of(&routes, authority, "the deployment's qualified authority"))
+                .and_then(|routes| crate::channel::Held::of(&routes, authority, "the deployment's verified authority"))
                 .and_then(|held| {
-                    crate::channel::publish_qualified(
+                    crate::channel::publish_verified(
                         Path::new(repository),
                         &crate::channel::Proved {
                             target: &wanted.target,
@@ -1780,7 +1773,7 @@ pub fn qualify(root: &Path, name: &str, agent: bool) -> Result<Qualified, String
                             record: &proven,
                         },
                         &crate::channel::Publication {
-                            remote: wanted.qualified_remote.as_deref(),
+                            remote: wanted.verified_remote.as_deref(),
                             key: held.key.as_deref(),
                             hardware: held
                                 .hardware
@@ -1791,13 +1784,13 @@ pub fn qualify(root: &Path, name: &str, agent: bool) -> Result<Qualified, String
                     )
                 }),
             None => Err(
-                "the channel's repository is not on this machine, and what is qualified is published to a ref of it"
+                "the channel's repository is not on this machine, and what is verified is published to a ref of it"
                     .into(),
             ),
         }),
         _ => None,
     };
-    Ok(Qualified::Attempted {
+    Ok(Verified::Attempted {
         outcome,
         exit,
         record,
@@ -1876,9 +1869,9 @@ pub struct Status {
     /// The wanted path is deployed and nothing is pending.
     pub done: bool,
     /// What the verify command last said, when one is declared and has run.
-    pub qualification: Option<Qualification>,
-    /// `done`, and the verify command's latest answer for the wanted path was that it qualifies.
-    pub qualified: bool,
+    pub verification: Option<Verification>,
+    /// `done`, and the verify command's latest answer for the wanted path was yes.
+    pub verified: bool,
     /// What the command holds for what is wanted now, and whether anything authorizes it.
     pub held: Option<HeldStatus>,
     /// The turn of the service the deployment replaces, when another holds it now, and who:
@@ -1931,9 +1924,9 @@ pub fn status(root: &Path, name: &str) -> Result<Status, String> {
         && held.is_none()
         && left.is_none()
         && matches!((&wanted, &deployed), (Some(w), Some(d)) if w.path == d.path);
-    let qualification: Option<Qualification> = read_json(&dir.join("qualification.json"))?;
-    let qualified = done
-        && matches!((&wanted, &qualification), (Some(w), Some(q)) if q.path == w.path && q.outcome == Proof::Qualified);
+    let verification: Option<Verification> = read_json(&dir.join("verification.json"))?;
+    let verified = done
+        && matches!((&wanted, &verification), (Some(w), Some(q)) if q.path == w.path && q.outcome == Proof::Verified);
     // Open before the turn was seen free and still open after it: nobody had it in hand then.
     let open = || {
         let service = wanted.as_ref()?.service.as_ref()?;
@@ -1970,8 +1963,8 @@ pub fn status(root: &Path, name: &str) -> Result<Status, String> {
             .map(|why| why.trim().to_owned()),
         name: name.to_owned(),
         attempts: read_json(&dir.join("attempts.json"))?,
-        qualification,
-        qualified,
+        verification,
+        verified,
         wanted,
         deployed,
         pending,
@@ -1988,8 +1981,8 @@ pub enum NotDeployed {
     Failed(String),
     /// What the deployment's channel names is not accepted (`refused`).
     NotFollowing(String),
-    /// Deployed, but it does not qualify: the verify command failed, or none is declared.
-    NotQualified(String),
+    /// Deployed, but not verified: the verify command failed, or none is declared.
+    NotVerified(String),
     /// The command holds, and nothing authorizes what it holds.
     Held(String),
 }
@@ -2001,7 +1994,7 @@ impl std::fmt::Display for NotDeployed {
             | NotDeployed::Failed(why)
             | NotDeployed::NotFollowing(why)
             | NotDeployed::Held(why)
-            | NotDeployed::NotQualified(why) => f.write_str(why),
+            | NotDeployed::NotVerified(why) => f.write_str(why),
         }
     }
 }
@@ -2009,8 +2002,8 @@ impl std::fmt::Display for NotDeployed {
 pub struct WaitOptions {
     /// Deployed only once the wanted commit is this one or comes after it.
     pub commit: Option<String>,
-    /// Return only once it also qualifies.
-    pub qualified: bool,
+    /// Return only once it is also verified.
+    pub verified: bool,
     pub timeout: Duration,
     pub poll: Duration,
 }
@@ -2032,25 +2025,25 @@ pub fn wait(root: &Path, name: &str, options: &WaitOptions) -> Result<Result<Sta
                 None => *c == w.commit || crate::offered::came_to(&folder(root, name)?, c, &w.commit)?,
             },
         };
-        if commit_reached && now.done && (!options.qualified || now.qualified) {
+        if commit_reached && now.done && (!options.verified || now.verified) {
             return Ok(Ok(now));
         }
-        if options.qualified
+        if options.verified
             && commit_reached
             && now.done
             && let Some(w) = &now.wanted
         {
             if w.verify.is_none() {
-                return Ok(Err(NotDeployed::NotQualified(
-                    "deployed, but the deployment declares no verify command, so nothing qualifies it".into(),
+                return Ok(Err(NotDeployed::NotVerified(
+                    "deployed, but the deployment declares no verify command, so nothing verifies it".into(),
                 )));
             }
-            if let Some(q) = &now.qualification
+            if let Some(q) = &now.verification
                 && q.path == w.path
                 && q.outcome == Proof::Failed
             {
-                return Ok(Err(NotDeployed::NotQualified(format!(
-                    "deployed, but it does not qualify: the verify command failed (exit {}); see qualifications/{}",
+                return Ok(Err(NotDeployed::NotVerified(format!(
+                    "deployed, but not verified: the verify command failed (exit {}); see verifications/{}",
                     q.exit.map_or("by a signal".into(), |e| e.to_string()),
                     q.record
                 ))));
@@ -2093,7 +2086,7 @@ pub fn wait(root: &Path, name: &str, options: &WaitOptions) -> Result<Result<Sta
                     _ => "not deployed: nothing is wanted yet".into(),
                 }
             } else if now.done {
-                "deployed, but not qualified yet: the verify command has not run for it, or could not tell".into()
+                "deployed, but not verified yet: the verify command has not run for it, or could not tell".into()
             } else if let Some(left) = &now.cut_short {
                 format!(
                     "not deployed: what {} began on {} at {} was cut short, and no run has settled it yet",

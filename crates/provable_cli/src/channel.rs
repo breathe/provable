@@ -766,7 +766,7 @@ pub fn root(cache: &Path, repository: &str, target: &str) -> PathBuf {
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Publication<'a> {
     /// The project that says it, by the name its flake declares: what a request and a take
-    /// are said to be of. A channel names its own, and what is qualified its channel's.
+    /// are said to be of. A channel names its own, and what is verified its channel's.
     pub project: Option<&'a str>,
     /// The Git remote, by name or URL, the ref is pushed to first.
     pub remote: Option<&'a str>,
@@ -1650,7 +1650,7 @@ fn hold(
 
 /// What `target`'s channel needs kept in a binary cache (docs/design.md, What the binary
 /// cache keeps): every build it names now and named before its last move, on every system,
-/// and the newest path each deployment that publishes what it qualified proved, as the
+/// and the newest path each deployment that publishes what it verified proved, as the
 /// repository holding `flake` has them. The channel's commit, and the paths in order; none
 /// when the target has no channel yet. A check's outputs are left out: they are put in no
 /// binary cache, and so there is nothing there to keep.
@@ -1676,19 +1676,19 @@ pub fn held(flake: &Path, target: &str) -> Result<Option<(String, Vec<String>)>,
             Channel::decode(record.as_bytes()).map_err(|e| format!("{} at {parent}: {e}", reference(target)))?;
         every(&before, &mut paths);
     }
-    let qualified = git(
+    let verified = git(
         flake,
         &[
             "for-each-ref",
             "--format=%(objectname)",
-            &format!("refs/provable/qualified/{target}/"),
+            &format!("refs/provable/verified/{target}/"),
         ],
         None,
     )?;
-    for at in qualified.lines().filter(|line| !line.is_empty()) {
-        let record = git(flake, &["show", &format!("{at}:qualification.json")], None)?;
-        let proved: Qualified =
-            provable_records::decode(record.as_bytes()).map_err(|e| format!("a qualified ref at {at}: {e}"))?;
+    for at in verified.lines().filter(|line| !line.is_empty()) {
+        let record = git(flake, &["show", &format!("{at}:verification.json")], None)?;
+        let proved: Verified =
+            provable_records::decode(record.as_bytes()).map_err(|e| format!("a verified ref at {at}: {e}"))?;
         if !of_checks.contains(&proved.path) {
             paths.insert(proved.path);
         }
@@ -1697,9 +1697,9 @@ pub fn held(flake: &Path, target: &str) -> Result<Option<(String, Vec<String>)>,
 }
 
 /// What a deployment proved: a commit of a target, the path it offered, and the record of
-/// the proof. Published beside the channel's own record on the deployment's qualified ref.
+/// the proof. Published beside the channel's own record on the deployment's verified ref.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Qualified {
+pub struct Verified {
     /// The project whose target it is, as the channel that offered the path names it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project: Option<String>,
@@ -1709,34 +1709,34 @@ pub struct Qualified {
     /// The store path the deployment's verify command proved.
     pub path: String,
     /// The deployment that proved it, and its record of the proof
-    /// (`qualifications/<record>` in that deployment's folder).
+    /// (`verifications/<record>` in that deployment's folder).
     pub deployment: String,
     pub record: String,
     /// The channel's commit that offered the path.
     pub channel: String,
 }
 
-impl Schema for Qualified {
-    const SCHEMA: &'static str = "provable.qualified.v2";
+impl Schema for Verified {
+    const SCHEMA: &'static str = "provable.verified.v2";
     const BEFORE: &'static [&'static str] = &[Self::UNNAMED];
 }
 
-impl OfProject for Qualified {
-    const UNNAMED: &'static str = "provable.qualified.v1";
+impl OfProject for Verified {
+    const UNNAMED: &'static str = "provable.verified.v1";
     fn project(&self) -> Option<&str> {
         self.project.as_deref()
     }
 }
 
-/// The ref a deployment publishes what it qualified to: a channel of its own, for those who
+/// The ref a deployment publishes what it verified to: a channel of its own, for those who
 /// follow what was proven there rather than what was admitted.
-pub fn qualified_reference(target: &str, deployment: &str) -> String {
-    format!("refs/provable/qualified/{target}/{deployment}")
+pub fn verified_reference(target: &str, deployment: &str) -> String {
+    format!("refs/provable/verified/{target}/{deployment}")
 }
 
-/// What publishing a qualification did.
+/// What publishing a verification did.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum QualifiedRef {
+pub enum VerifiedRef {
     Moved {
         reference: String,
         at: String,
@@ -1744,7 +1744,7 @@ pub enum QualifiedRef {
     },
     /// The ref already named this commit and path, signed by the key.
     Unchanged { reference: String, at: String },
-    /// The ref names a commit that the qualified one is not after, so it stays.
+    /// The ref names a commit that the verified one is not after, so it stays.
     NotAfter { reference: String, names: String },
 }
 
@@ -1759,15 +1759,15 @@ pub struct Proved<'a> {
     pub record: &'a str,
 }
 
-/// How many of a channel's moves back the commit a deployment qualified is looked for.
-const QUALIFIED_SEARCH: usize = 200;
+/// How many of a channel's moves back the commit a deployment verified is looked for.
+const VERIFIED_SEARCH: usize = 200;
 
 /// Publish that `deployment` proved `path`, which the channel of `target` offered at
-/// `commit`, to the deployment's qualified ref in `repository`: the channel's own tree at
-/// that commit (so the ref is followed as a channel is) with `qualification.json`, in a
+/// `commit`, to the deployment's verified ref in `repository`: the channel's own tree at
+/// that commit (so the ref is followed as a channel is) with `verification.json`, in a
 /// commit signed with `key`, after the ref's last and the channel's commit. Forward only,
 /// pushed to `remote` first when one is given, as a channel is.
-pub fn publish_qualified(repository: &Path, proved: &Proved, to: &Publication) -> Result<QualifiedRef, String> {
+pub fn publish_verified(repository: &Path, proved: &Proved, to: &Publication) -> Result<VerifiedRef, String> {
     let remote = to.remote;
     let Proved {
         target,
@@ -1776,7 +1776,7 @@ pub fn publish_qualified(repository: &Path, proved: &Proved, to: &Publication) -
         deployment,
         record,
     } = *proved;
-    let reference = qualified_reference(target, deployment);
+    let reference = verified_reference(target, deployment);
     // The key is had by name, as a channel's is: a key file, a sealed key, or one the
     // machine's hardware holds.
     let signing = signer_for(to, &reference)?;
@@ -1793,7 +1793,7 @@ pub fn publish_qualified(repository: &Path, proved: &Proved, to: &Publication) -
 
     // The channel's commit that offered the path at that commit: the newest such.
     let channel = self::reference(target);
-    let limit = format!("--max-count={QUALIFIED_SEARCH}");
+    let limit = format!("--max-count={VERIFIED_SEARCH}");
     let moves = git(repository, &["rev-list", &limit, &channel], None)
         .map_err(|error| format!("{channel} cannot be read in {}: {error}", repository.display()))?;
     let mut offered = None;
@@ -1809,22 +1809,22 @@ pub fn publish_qualified(repository: &Path, proved: &Proved, to: &Publication) -
     }
     let Some((offered, project)) = offered else {
         return Err(format!(
-            "none of the last {QUALIFIED_SEARCH} moves of {channel} offers {path} at {commit}, so it cannot be published as qualified"
+            "none of the last {VERIFIED_SEARCH} moves of {channel} offers {path} at {commit}, so it cannot be published as verified"
         ));
     };
 
     let before = git(repository, &["rev-parse", "--verify", "--quiet", &reference], None).ok();
     if let Some(at) = &before {
         let named = read(at)?;
-        let proven = git(repository, &["show", &format!("{at}:qualification.json")], None)
+        let proven = git(repository, &["show", &format!("{at}:verification.json")], None)
             .ok()
-            .and_then(|json| provable_records::decode::<Qualified>(json.as_bytes()).ok());
+            .and_then(|json| provable_records::decode::<Verified>(json.as_bytes()).ok());
         let same = named.commit == commit && proven.is_some_and(|proven| proven.path == path);
         if same && signed_by(repository, at, std::slice::from_ref(&public))? {
             if let Some(remote) = remote {
                 push(repository, remote, at, &reference)?;
             }
-            return Ok(QualifiedRef::Unchanged {
+            return Ok(VerifiedRef::Unchanged {
                 reference,
                 at: at.clone(),
             });
@@ -1837,14 +1837,14 @@ pub fn publish_qualified(repository: &Path, proved: &Proved, to: &Publication) -
             )
             .is_err()
         {
-            return Ok(QualifiedRef::NotAfter {
+            return Ok(VerifiedRef::NotAfter {
                 reference,
                 names: named.commit,
             });
         }
     }
 
-    let qualified = Qualified {
+    let verified = Verified {
         project,
         target: target.to_owned(),
         commit: commit.to_owned(),
@@ -1853,12 +1853,12 @@ pub fn publish_qualified(repository: &Path, proved: &Proved, to: &Publication) -
         record: record.to_owned(),
         channel: offered.clone(),
     };
-    let json = project::encode(&qualified)?;
+    let json = project::encode(&verified)?;
     let blob = git(repository, &["hash-object", "-w", "--stdin"], Some(&json))?;
     let listed = git(repository, &["ls-tree", &offered], None)?;
-    let tree = format!("{listed}\n100644 blob {blob}\tqualification.json\n");
+    let tree = format!("{listed}\n100644 blob {blob}\tverification.json\n");
     let tree = git(repository, &["mktree"], Some(tree.as_bytes()))?;
-    let message = format!("{target} at {commit}, qualified by {deployment}\n\nProven by {record}.");
+    let message = format!("{target} at {commit}, verified by {deployment}\n\nProven by {record}.");
     let parents: Vec<&str> = before.iter().map(String::as_str).chain([offered.as_str()]).collect();
     let at = commit_signed(repository, &tree, &message, &parents, &signing)?;
     if let Some(remote) = remote {
@@ -1870,7 +1870,7 @@ pub fn publish_qualified(repository: &Path, proved: &Proved, to: &Publication) -
         &["update-ref", &reference, &at, before.as_deref().unwrap_or(&zero)],
         None,
     )?;
-    Ok(QualifiedRef::Moved {
+    Ok(VerifiedRef::Moved {
         reference,
         at,
         pushed: remote.map(str::to_owned),

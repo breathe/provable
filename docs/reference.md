@@ -159,8 +159,8 @@ the deployment's `--timeout` every process of either is stopped, and it failed.
 
 | Variable | Meaning |
 |---|---|
-| `PROVABLE_DEPLOY_REPORT` | A file the deploy command may write one JSON value to, describing each place (`{"phone-1": "installed 42"}`). It is kept in the record as `places`. In an object, a `reason` says in words why it did what it did, and `provable status` shows it. |
-| `PROVABLE_QUALIFY_REPORT` | The same for the verify command: what each place runs. |
+| `PROVABLE_DEPLOY_REPORT` | A file either command may write one JSON value to, describing each place: what the deploy command did there (`{"phone-1": "installed 42"}`), or what the verify command found. It is kept in the record as `places`. In an object, a `reason` says in words why it did what it did, and `provable status` shows it. |
+| `PROVABLE_QUALIFY_REPORT` | The same file, by the name a verify command had it as before; it goes when none reads it. |
 | `PROVABLE_DEPLOY_APPROVED` | The `id` of what was held and is now approved; not set otherwise, whatever the caller had. The command works out again what it would do, and acts only if that still has this id. If not, it holds for the new one. Holding for the id it was given is a failure. |
 | `PROVABLE_DEPLOY_COMMIT` | For both: the commit that wants the path. A command that switches a machine to a configuration passes it on, so that the configuration's own deployments (`provable.deployments.<name>` with no `commit`) are wanted by it, and the configuration does not hold its own commit. |
 
@@ -381,7 +381,7 @@ No branch, so no push or branch listing carries them.
 | `refs/provable/channel/<target>` | The channel: `channel.json`, a generated `flake.nix`, and the co-signature `channel.sig` | `provable.channel`, `provable.cosignature` | [channel.rs](../crates/provable_cli/src/channel.rs) |
 | `refs/provable/source/<target>` | The admitted commit the channel names | | [channel.rs](../crates/provable_cli/src/channel.rs) |
 | `refs/provable/wanted/<target>` | The commit a gate asks other machines to build | `provable.wanted` | [channel.rs](../crates/provable_cli/src/channel.rs) |
-| `refs/provable/qualified/<target>/<deployment>` | What a deployment proved | `provable.qualified` | [channel.rs](../crates/provable_cli/src/channel.rs) |
+| `refs/provable/verified/<target>/<deployment>` | What a deployment proved | `provable.verified` | [channel.rs](../crates/provable_cli/src/channel.rs) |
 | `refs/provable/taken/<input>` | What a repository says of its takes of an input | `provable.took` | [channel.rs](../crates/provable_cli/src/channel.rs) |
 | `refs/provable/seen/<digest>/<input>` | Another repository's taken ref, as last fetched | | [change.rs](../crates/provable_cli/src/change.rs) |
 | `refs/provable/seen_channel/<digest>/<target>` | A remote's channel, as last fetched | | [change.rs](../crates/provable_cli/src/change.rs) |
@@ -427,8 +427,8 @@ A channel's ref is a flake that others take as an input
 | `attempts.json` | The newest attempts that ended alike; replaced | | [deploy.rs](../crates/provable_cli/src/deploy.rs) |
 | `deployed.json` | The path last deployed; replaced | | [deploy.rs](../crates/provable_cli/src/deploy.rs) |
 | `records/<run id>.json` | Each time the outcome changed | `provable.deploy` | [deploy.rs](../crates/provable_cli/src/deploy.rs) |
-| `qualification.json` | What the verify command last said; replaced | | [deploy.rs](../crates/provable_cli/src/deploy.rs) |
-| `qualifications/<run id>.json` | Each time that changed | `provable.qualify` | [deploy.rs](../crates/provable_cli/src/deploy.rs) |
+| `verification.json` | What the verify command last said; replaced | | [deploy.rs](../crates/provable_cli/src/deploy.rs) |
+| `verifications/<run id>.json` | Each time that changed | `provable.verify` | [deploy.rs](../crates/provable_cli/src/deploy.rs) |
 | `held.json` | What the command holds until it is approved; replaced | | [hold.rs](../crates/provable_cli/src/hold.rs) |
 | `approvals/`, `confirmations/`, `revocations/` | What was approved or blessed, confirmed, and revoked | `provable.deploy_approval`, `provable.deploy_confirmation`, `provable.deploy_revocation` | [hold.rs](../crates/provable_cli/src/hold.rs) |
 | `runs/<run>/`, `samples/<run>/` | Each attempt, laid out as a check's run; the newest 20 that succeeded and 10 that did not are kept | `provable.deploy_step` | [deploy.rs](../crates/provable_cli/src/deploy.rs) |

@@ -149,7 +149,7 @@ every command and its options; most are run by the jobs a machine keeps, and sel
        provable sample --report [--machine HOST] [--flake DIR] [--state DIR] [--deployment NAME] [--run RUN] CHECK
        provable show signal [--flake DIR] [--state DIR] [--runs N] [--json]
        provable admit --due [--remote REMOTE] [--branch BRANCH] [the options of admit]
-       provable deploy want NAME [--repository DIR] --target TARGET --commit COMMIT --path PATH --command PROGRAM [--verify PROGRAM [--verify-detached]] [--qualified-authority NAME] [--routes FILE] [--qualified-remote REMOTE] [--approved-by KEY ...] [--approve-authority NAME] [--service NAME] [--from STORE] [--cache-authority NAME] [--log FILE] [--timeout SECONDS] [--retry-interval SECONDS]
+       provable deploy want NAME [--repository DIR] --target TARGET --commit COMMIT --path PATH --command PROGRAM [--verify PROGRAM [--verify-detached]] [--verified-authority NAME] [--routes FILE] [--verified-remote REMOTE] [--approved-by KEY ...] [--approve-authority NAME] [--service NAME] [--from STORE] [--cache-authority NAME] [--log FILE] [--timeout SECONDS] [--retry-interval SECONDS]
        provable deploy want NAME --channel URL --project PROJECT --target TARGET --offer OFFER --system SYSTEM [--signed-by KEY ...] --command PROGRAM [the rest as above, but --commit and --path]
        provable deploy run NAME [--force] [--agent]
        provable deploy approve NAME --id ID [--for SECONDS] [--authority NAME] [--routes FILE]
@@ -158,7 +158,7 @@ every command and its options; most are run by the jobs a machine keeps, and sel
        provable deploy revoke NAME [--by WHO]
        provable deploy verify NAME [--agent]
        provable deploy status NAME
-       provable deploy wait NAME [--commit COMMIT] [--qualified] [--timeout SECONDS]
+       provable deploy wait NAME [--commit COMMIT] [--verified] [--timeout SECONDS]
        provable authority seal|make-key [--helper PROGRAM] [--algorithm NAME [--presence]] --out FILE
        provable authority with NAME [--routes FILE] -- COMMAND ...
        provable authority audit [--routes FILE] [--flake DIR] [--state DIR] [--check]
@@ -382,7 +382,7 @@ enum DeployRequest {
     /// As `Want`, with the commit and the path read from a channel when it is asked.
     WantOffered(Deployment, provable_cli::offered::From, Option<String>),
     Run(String, DeployRunOptions),
-    Qualify(String, bool),
+    Verify(String, bool),
     Status(String),
     Wait(String, WaitOptions),
     /// An approval of the held id, or a blessing of a scope: the id or scope, for how long,
@@ -720,7 +720,7 @@ fn parse_deploy(mut args: impl Iterator<Item = String>) -> Result<Request, Strin
         .filter(|n| !n.starts_with('-'))
         .ok_or(format!("provable deploy {sub} needs a deployment name\n{USAGE}"))?;
     let mut value = std::collections::BTreeMap::<String, String>::new();
-    let (mut force, mut agent, mut qualified, mut verify_detached) = (false, false, false, false);
+    let (mut force, mut agent, mut verified, mut verify_detached) = (false, false, false, false);
     let mut approved_by = vec![];
     let mut signed_by = vec![];
     while let Some(arg) = args.next() {
@@ -742,13 +742,13 @@ fn parse_deploy(mut args: impl Iterator<Item = String>) -> Result<Request, Strin
                 | "--log"
                 | "--timeout"
                 | "--retry-interval"
-                | "--qualified-authority"
+                | "--verified-authority"
                 | "--routes"
                 | "--approve-authority"
                 | "--service"
                 | "--from"
                 | "--cache-authority"
-                | "--qualified-remote",
+                | "--verified-remote",
             )
             | ("approve", "--id" | "--for" | "--authority" | "--routes")
             | ("bless", "--scope" | "--for" | "--authority" | "--routes")
@@ -761,7 +761,7 @@ fn parse_deploy(mut args: impl Iterator<Item = String>) -> Result<Request, Strin
             ("run", "--force") => force = true,
             ("want", "--verify-detached") => verify_detached = true,
             ("run" | "verify", "--agent") => agent = true,
-            ("wait", "--qualified") => qualified = true,
+            ("wait", "--verified") => verified = true,
             (_, other) => return Err(format!("provable deploy {sub}: unexpected {other:?}\n{USAGE}")),
         }
     }
@@ -817,9 +817,9 @@ fn parse_deploy(mut args: impl Iterator<Item = String>) -> Result<Request, Strin
                 command: take("command")?,
                 verify: value.remove("verify"),
                 verify_detached,
-                qualified_authority: value.remove("qualified-authority"),
+                verified_authority: value.remove("verified-authority"),
                 routes: value.remove("routes"),
-                qualified_remote: value.remove("qualified-remote"),
+                verified_remote: value.remove("verified-remote"),
                 approved_by,
                 approve_authority: value.remove("approve-authority"),
                 service: value.remove("service"),
@@ -855,7 +855,7 @@ fn parse_deploy(mut args: impl Iterator<Item = String>) -> Result<Request, Strin
             }
         }
         "run" => DeployRequest::Run(name, DeployRunOptions { agent, force }),
-        "verify" => DeployRequest::Qualify(name, agent),
+        "verify" => DeployRequest::Verify(name, agent),
         "status" => DeployRequest::Status(name),
         "approve" | "bless" => {
             let blessing = sub == "bless";
@@ -887,7 +887,7 @@ fn parse_deploy(mut args: impl Iterator<Item = String>) -> Result<Request, Strin
             name,
             WaitOptions {
                 commit: value.remove("commit"),
-                qualified,
+                verified,
                 timeout: std::time::Duration::from_secs(match value.remove("timeout") {
                     Some(t) => t
                         .parse()
@@ -4854,7 +4854,7 @@ fn say_command_used(cache: &std::path::Path) {
 }
 
 /// Call the deployment's verify command, say what it answered, and return whether the deployed
-/// path qualifies. `asked`: say also why nothing was verified. The agent's output is its log:
+/// path is verified. `asked`: say also why nothing was verified. The agent's output is its log:
 /// there only what changed.
 /// The deployment's log, when what a run says goes there as well as to standard output: a
 /// run by hand, or by a configuration's activation, of a deployment that has a log. The
@@ -4887,37 +4887,37 @@ fn run_when_due(root: &std::path::Path, name: &str, options: &DeployRunOptions) 
     deploy::run(root, name, options)
 }
 
-fn qualify_and_say(root: &std::path::Path, name: &str, agent: bool, asked: bool) -> Result<bool, String> {
-    match deploy::qualify(root, name, agent)? {
-        deploy::Qualified::Nothing(why) => {
+fn verify_and_say(root: &std::path::Path, name: &str, agent: bool, asked: bool) -> Result<bool, String> {
+    match deploy::verify(root, name, agent)? {
+        deploy::Verified::Nothing(why) => {
             if asked && !agent {
                 println!("provable deploy {name}: not verified: {why}");
             }
             Ok(false)
         }
-        deploy::Qualified::Attempted {
+        deploy::Verified::Attempted {
             outcome,
             exit,
             record,
             output,
             published,
         } => {
-            use provable_cli::channel::QualifiedRef;
+            use provable_cli::channel::VerifiedRef;
             let now = || provable_steps::timestamp(std::time::SystemTime::now());
             match &published {
-                Some(Ok(QualifiedRef::Moved { reference, at, pushed })) => {
+                Some(Ok(VerifiedRef::Moved { reference, at, pushed })) => {
                     let pushed = pushed.as_ref().map(|r| format!(", pushed to {r}")).unwrap_or_default();
                     said(&format!(
-                        "{} provable deploy {name}: qualified: {reference} now names it ({at}), signed{pushed}\n",
+                        "{} provable deploy {name}: verified: {reference} now names it ({at}), signed{pushed}\n",
                         now()
                     ));
                 }
-                Some(Ok(QualifiedRef::NotAfter { reference, names })) if !agent || record.is_some() => said(&format!(
-                    "{} provable deploy {name}: qualified: {reference} stays at {names}, which this commit is not after\n",
+                Some(Ok(VerifiedRef::NotAfter { reference, names })) if !agent || record.is_some() => said(&format!(
+                    "{} provable deploy {name}: verified: {reference} stays at {names}, which this commit is not after\n",
                     now()
                 )),
                 Some(Err(why)) => said(&format!(
-                    "{} provable deploy {name}: qualified, but not published: {why}\n",
+                    "{} provable deploy {name}: verified, but not published: {why}\n",
                     now()
                 )),
                 _ => {}
@@ -4931,7 +4931,7 @@ fn qualify_and_say(root: &std::path::Path, name: &str, agent: bool, asked: bool)
                     provable_steps::timestamp(std::time::SystemTime::now())
                 ));
             }
-            Ok(outcome == deploy::Proof::Qualified)
+            Ok(outcome == deploy::Proof::Verified)
         }
     }
 }
@@ -5011,7 +5011,7 @@ fn deploy_main(request: DeployRequest) -> ExitCode {
                     println!("provable deploy {name}: already deployed");
                 }
                 // Deployed is `run`'s answer; what the verify command says is told and recorded.
-                match qualify_and_say(&root, &name, options.agent, false) {
+                match verify_and_say(&root, &name, options.agent, false) {
                     Ok(_) => ExitCode::SUCCESS,
                     Err(message) => fail(message),
                 }
@@ -5064,7 +5064,7 @@ fn deploy_main(request: DeployRequest) -> ExitCode {
                     }
                 }
                 if outcome == deploy::Outcome::Deployed
-                    && let Err(message) = qualify_and_say(&root, &name, options.agent, false)
+                    && let Err(message) = verify_and_say(&root, &name, options.agent, false)
                 {
                     return fail(message);
                 }
@@ -5076,7 +5076,7 @@ fn deploy_main(request: DeployRequest) -> ExitCode {
             }
             Err(message) => fail(message),
         },
-        DeployRequest::Qualify(name, agent) => match qualify_and_say(&root, &name, agent, true) {
+        DeployRequest::Verify(name, agent) => match verify_and_say(&root, &name, agent, true) {
             Ok(true) => ExitCode::SUCCESS,
             Ok(false) if agent => ExitCode::SUCCESS,
             Ok(false) => ExitCode::from(1),
@@ -5172,8 +5172,8 @@ fn deploy_main(request: DeployRequest) -> ExitCode {
                     ),
                     _ => unreachable!("done means wanted and deployed"),
                 }
-                if let Some(q) = status.qualification.filter(|_| status.qualified) {
-                    println!("provable deploy {name}: qualifies; see qualifications/{}", q.record);
+                if let Some(q) = status.verification.filter(|_| status.verified) {
+                    println!("provable deploy {name}: verified; see verifications/{}", q.record);
                 }
                 ExitCode::SUCCESS
             }

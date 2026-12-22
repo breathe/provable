@@ -6,7 +6,7 @@ Provable builds, tests and deploys with Nix: every result carries its evidence.
 - A check's pass is stored under a key that covers everything it read, so a pass stands in
   for running it again, and a miss says what changed.
 - Main moves only to a tested commit; a deployment moves only to what was built and
-  qualified before it.
+  admitted before it.
 - Every credential is named, minted through one declared route, and audited at each use.
 
 It is a continuous integration system you run on your own machines: no service of anyone
