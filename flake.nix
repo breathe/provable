@@ -315,6 +315,10 @@
       # session's own: nothing in the caller's ~/.cargo (its bin, its config) reaches it.
       provable.homes = [ "CARGO_HOME" ];
 
+      # Whose the records signed of this repository are: what follows it names this, and
+      # refuses another project's though the same machine signed it.
+      provable.project = "provable";
+
       # What may be built and pushed: the provable command. A binary cache's folder belongs to
       # a machine, so it is given to `provable build` and `gate` (`PROVABLE_BINARY_CACHE`).
       provable.builds = forSystems (
