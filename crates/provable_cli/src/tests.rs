@@ -27681,6 +27681,69 @@ fn status_finds_the_repository_of_a_deployment_that_asks_a_channel_by_what_it_ad
     );
 }
 
+/// A place is kept for the first job in line, so that job is back for it within a minute
+/// however seldom it starts: an hourly one that waited kept a place empty for two hours,
+/// and the machine ran one job at a time meanwhile.
+#[test]
+fn a_place_is_not_kept_empty_for_a_job_that_seldom_starts() {
+    use crate::turn::{AGAIN, Asked, turn, turn_soon};
+    let root = tempfile::tempdir().unwrap();
+    let asking = |name: &str, interval: u64, now: u64| Asked {
+        root: root.path().into(),
+        name: name.into(),
+        asked: false,
+        holds: vec![],
+        capacity: 1,
+        interval,
+        now,
+    };
+    let mut running = Some(turn(&asking("gate", 30, 1000)).unwrap().unwrap());
+    let mut now = 1000;
+    let mut said = 0;
+    // The gate ends while the hourly job waits. It has the place at its next asking, and
+    // another job that asked in between did not take it.
+    let had = turn_soon(
+        &asking("collect", 3600, now),
+        |_, _| said += 1,
+        |seconds| {
+            now += seconds;
+            if now == 1000 + 2 * AGAIN {
+                running.take().unwrap().end();
+                assert!(turn(&asking("other", 30, now)).unwrap().is_err());
+            }
+            now
+        },
+    )
+    .unwrap()
+    .expect("it has its turn");
+    assert_eq!(
+        (now, said),
+        (1000 + 2 * AGAIN, 1),
+        "asked each minute, and said once why"
+    );
+    had.end();
+
+    // Its process gone while it waits, it is out of the line two minutes after it last asked.
+    let gate = turn(&asking("gate", 30, now)).unwrap().unwrap();
+    let gone = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        turn_soon(&asking("collect", 3600, now), |_, _| {}, |_| panic!("killed"))
+    }));
+    assert!(gone.is_err());
+    gate.end();
+    assert!(turn(&asking("other", 30, now + AGAIN)).unwrap().is_err());
+    assert!(turn(&asking("other", 30, now + 2 * AGAIN + 1)).unwrap().is_ok());
+
+    // One that comes back soon of itself is told once and does not stay.
+    let gate = turn(&asking("gate", 30, now + 500)).unwrap();
+    assert!(gate.is_ok());
+    let told = turn_soon(
+        &asking("take", 30, now + 500),
+        |_, _| {},
+        |_| panic!("it does not stay"),
+    );
+    assert!(told.unwrap().is_err());
+}
+
 /// A machine's jobs are separate processes that each ask for a turn, and the answers are
 /// one schedule: as many run as the machine's capacity, a job another machine waits for
 /// goes before one nobody waits for however long that has wanted, a place that comes free

@@ -8,7 +8,8 @@
 //! the schedule. Each asks here before its work, and the answer is [`crate::schedule::next`]
 //! over what the folder says: every job that wants a turn, those running, and the machine's
 //! capacity. A job that may not start is told why, leaves that it wants a turn, and asks
-//! again at its next interval; nothing waits in a process.
+//! again at its next interval. One whose interval is longer than a minute waits in its
+//! process and asks each minute ([`turn_soon`]).
 //!
 //! The order is who waits: a job that does what another machine was told is taken (`asked`)
 //! goes before one nobody waits for, and among each the one that has wanted longest goes
@@ -228,6 +229,42 @@ pub fn turn(asked: &Asked) -> Result<Result<Turn, Wait>, String> {
         .map_err(|error| format!("{}: its lock is held though it does not run: {error}", asked.name))?;
     write(&mine)?;
     Ok(Ok(Turn { _lock: lock, file }))
+}
+
+/// The longest a place may stand empty for the job it is kept for, in seconds.
+pub const AGAIN: u64 = 60;
+
+/// Ask for `asked`'s turn, and go on asking every [`AGAIN`] seconds where the job itself
+/// comes back later than that: a place is kept for the first that waits, so one that came
+/// back in an hour would hold it empty for as long. `waits` is told each new reason, and
+/// `pause` waits so many seconds and says what time it is then.
+pub fn turn_soon(
+    asked: &Asked,
+    mut waits: impl FnMut(&Asked, &Wait),
+    mut pause: impl FnMut(u64) -> u64,
+) -> Result<Result<Turn, Wait>, String> {
+    let returns = asked.interval <= AGAIN;
+    let mut asked = Asked {
+        interval: asked.interval.min(AGAIN),
+        ..asked.clone()
+    };
+    let mut told: Option<Wait> = None;
+    loop {
+        let wait = match turn(&asked)? {
+            Ok(turn) => return Ok(Ok(turn)),
+            Err(wait) => wait,
+        };
+        if told.as_ref() != Some(&wait) {
+            waits(&asked, &wait);
+        }
+        // One that runs already has its turn: this start of it is one too many.
+        let runs = matches!(&wait, Wait::Resource { held_by, .. } if *held_by == asked.name);
+        if returns || runs {
+            return Ok(Err(wait));
+        }
+        told = Some(wait);
+        asked.now = pause(AGAIN);
+    }
 }
 
 /// Why `asked` waits, in a line. For want of a place it names the jobs that have one or go

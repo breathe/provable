@@ -2,7 +2,8 @@
 # turn`): the machine runs so many jobs at a time (`provable.capacity`), and what another
 # machine waits for goes before what nobody does. The program starts itself again inside
 # its turn, so what it does there is the rest of its own text. Not its turn: that was said
-# with why, and it asks again at its next interval.
+# with why, and it asks again at its next interval (one that starts less often than each
+# minute stays, and asks each minute).
 { lib }:
 {
   # The provable command.

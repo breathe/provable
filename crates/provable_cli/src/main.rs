@@ -3659,20 +3659,28 @@ fn main() -> ExitCode {
                 ExitCode::from(1)
             }
         },
-        Request::Turn(asked, command) => match provable_cli::turn::turn(&asked) {
+        Request::Turn(asked, command) => match provable_cli::turn::turn_soon(
+            &asked,
+            |asked, wait| {
+                eprintln!(
+                    "provable machine turn: {} waits: {}",
+                    asked.name,
+                    provable_cli::turn::said(asked, wait)
+                );
+            },
+            |seconds| {
+                std::thread::sleep(std::time::Duration::from_secs(seconds));
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |since| since.as_secs())
+            },
+        ) {
             Err(why) => {
                 eprintln!("provable machine turn: {why}");
                 ExitCode::from(2)
             }
-            // Not its turn: said, and it asks again at its next interval.
-            Ok(Err(wait)) => {
-                eprintln!(
-                    "provable machine turn: {} waits: {}",
-                    asked.name,
-                    provable_cli::turn::said(&asked, &wait)
-                );
-                ExitCode::from(75)
-            }
+            // Not its turn, as was said: it asks again at its next interval.
+            Ok(Err(_)) => ExitCode::from(75),
             Ok(Ok(turn)) => {
                 let status = std::process::Command::new(&command[0]).args(&command[1..]).status();
                 turn.end();

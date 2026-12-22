@@ -9,7 +9,8 @@ this; nobody types it.
   --holds NAME         What it must have to itself, such as a checkout. Repeatable
   --capacity COUNT     How many jobs may run at once. Default: 2
   --interval SECONDS   How often it asks. One that has not asked for twice as long no
-                       longer waits. Default: 60
+                       longer waits. Longer than 60: it stays while it waits and asks each
+                       minute, since a place is kept for the first in line. Default: 60
   --turns DIR          The machine's folder of turns.
                        Default: $XDG_STATE_HOME/provable-turns, or
                        ~/.local/state/provable-turns
