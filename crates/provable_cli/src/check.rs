@@ -27,6 +27,7 @@
 use crate::cache::{CacheConfig, Slot, evict, sync_tree};
 use crate::confine::Confinement;
 use crate::nix::{Nix, Spec};
+use crate::passes::Records;
 use crate::roots::{self, OutputsError, Released, check_root, expire, hold_outputs, mark_used, outputs_root};
 use crate::scratch;
 use crate::shell::{ShellEnv, ShellError};
@@ -34,7 +35,7 @@ use provable_judgement::{
     Consumed, Item, KeyInputs, Manifest, Outputs, Pass, Remade, Reuse, Source, compare, explain, find_pass, pass_name,
     read_manifest, record_manifest, record_pass, record_remade,
 };
-use provable_records::{DirectoryStore, Name, Schema, Store};
+use provable_records::{Name, Schema, Store};
 use provable_steps::{ActsAs, Cause, Kind, Process, State, StepRecord, timestamp};
 use provable_supervise::{Limits, Reason, Supervision};
 use serde::Serialize;
@@ -389,7 +390,7 @@ pub fn summed(rechecks: impl Iterator<Item = Recheck>) -> Observed {
 /// A check that keeps a cache is kept only from an observer that covers `look`: a build
 /// that finds its work done opens none of its sources, and asks about each.
 fn observed_reads(
-    store: &DirectoryStore,
+    store: &Records,
     run: &str,
     spec: &Spec,
     record: &mut StepRecord,
@@ -435,7 +436,7 @@ fn observed_reads(
 
 /// Record what a step that ran a pass again observed, and when its command failed, say so
 /// in its cause. A step that reused or had no pass is left.
-fn rechecked(store: &DirectoryStore, run: &str, record: &mut StepRecord, now: &mut Tally) -> Result<(), String> {
+fn rechecked(store: &Records, run: &str, record: &mut StepRecord, now: &mut Tally) -> Result<(), String> {
     let reuse = record.output.get("reuse").cloned().unwrap_or_default();
     if !matches!(reuse["outcome"].as_str(), Some("recheck" | "contradicted")) {
         return Ok(());
@@ -1012,7 +1013,7 @@ fn check_begun(
     }
 
     crate::passes::settle(&state)?;
-    let store = DirectoryStore::new(&state);
+    let store = Records::new(&state, &options.cache.root);
     let run_dir = state.join("runs").join(&run);
     // Before anything names the run, so nothing can take the folder before it is held.
     let _folder =
@@ -1496,7 +1497,7 @@ fn check_begun(
 #[allow(clippy::too_many_arguments)]
 fn one(
     nix: &dyn Nix,
-    store: &DirectoryStore,
+    store: &Records,
     cache: &CacheConfig,
     interrupted: &AtomicBool,
     recheck: bool,
@@ -1740,12 +1741,17 @@ fn one(
                     // That nothing will run here, and where its evidence is, said as an event:
                     // a reader of this step is told at once, and is not left to take a step that
                     // ended with nothing in it for one that ran and said nothing.
-                    let reused = json!({
+                    let mut reused = json!({
                         "kind": "reused",
                         "check": spec.name,
                         "pass": pass,
                         "run": found.run,
                     });
+                    // Its run is recorded where it was made.
+                    if let Some(state) = crate::passes::found_in(store, &key.to_string()) {
+                        reused["found_in"] = state.clone().into();
+                        record.output.insert("found_in".into(), state.into());
+                    }
                     if let Err(error) = crate::events::say(run_dir, &spec.name, reused) {
                         record.output.insert("event_error".into(), error.to_string().into());
                     }
@@ -1778,7 +1784,8 @@ fn one(
             let event = json!({ "kind": "wait", "check": spec.name, "for": "pass", "holder": holder });
             let _ = crate::events::say(run_dir, &spec.name, event);
         };
-        match roots::key_turn(store.root(), &key.to_string(), &purpose, &mut waiting, interrupted) {
+        // One turn for the machine: what another checkout's run is about to pass is found here.
+        match roots::key_turn(&cache.root, &key.to_string(), &purpose, &mut waiting, interrupted) {
             Ok(Some(taken)) => {
                 if let Some(waited) = taken.waited {
                     phases.0.push(Phase {
@@ -2798,7 +2805,7 @@ fn outputs_unrooted(name: &str, path: &str, root: &Path, error: String) -> Refus
 /// not in the store, held and described make no pass.
 fn store_outputs(
     nix: &dyn Nix,
-    store: &DirectoryStore,
+    store: &Records,
     name: &str,
     folder: &Path,
     root: &Path,
@@ -2861,7 +2868,7 @@ fn store_outputs(
 
 /// How outputs made now differ from the ones `pass` names: the earlier store path, and the
 /// files that differ, from the two manifests.
-fn differs(store: &DirectoryStore, pass: &str, earlier: &Outputs, now: &Outputs) -> serde_json::Value {
+fn differs(store: &Records, pass: &str, earlier: &Outputs, now: &Outputs) -> serde_json::Value {
     let mut differs = json!({ "pass": pass, "path": earlier.path });
     let files = read_manifest(store, &earlier.manifest)
         .and_then(|old| read_manifest(store, &now.manifest).map(|new| compare(&old, &new)));

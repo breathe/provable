@@ -1,6 +1,6 @@
 Says where each check a target requires of a commit stands. It judges as the gate does, from
-the passes here and those shared, and runs and records nothing. It reads the requests that
-stand where the target's channel is published.
+the passes here and those shared, and runs nothing. It reads the requests that stand where
+the target's channel is published.
 
 Those that have passed are counted. Each other is:
 

@@ -146,8 +146,13 @@ proof never holds up the next change, and the next change never spoils a proof.
 - **What a run reads is held from garbage collection until it ends**, and the hold goes with
   the process. A recheck that starts after a snapshot is gone says so and does nothing. It
   never takes `HEAD` instead.
-- **Two runs that need one key run it once.** The second waits, says for whom, and reuses
-  the pass. A failure is not reused: the next run makes its own.
+- **A pass made in one checkout is found from every other on the machine.** The key says all
+  that was run, so where that was does not matter. What is found is copied with the manifests
+  it names, says where its run is recorded, and stands when that checkout is gone. One whose
+  newest run there failed is not taken.
+- **Two runs that need one key run it once**, in whichever checkouts of the machine they are.
+  The second waits, says for whom, and reuses the pass. A failure is not reused: the next run
+  makes its own.
 
 ### Checks keyed by what they consume
 

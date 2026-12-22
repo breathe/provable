@@ -2,7 +2,7 @@
 //! are asked for and what holds each, and which nobody has asked for (docs/design.md,
 //! Evidence gathered later).
 //!
-//! It judges as the gate does ([`crate::gate::Judging`]) and records nothing: what is due is
+//! It judges as the gate does ([`crate::gate::Judging`]) and runs nothing: what is due is
 //! what a gate would now find unmet. For each of those it says how long it has been put off,
 //! as the number of commits since the check was last met: by an admission the channel names
 //! or this machine recorded, or by a machine's answer to a request.
@@ -11,7 +11,6 @@ use crate::channel::{self, Standing};
 use crate::gate::{GateOptions, Judging, names, place_of, target_at};
 use crate::nix::{Nix, Target};
 use crate::shared::{Place, Shared};
-use provable_records::DirectoryStore;
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
@@ -82,7 +81,7 @@ pub fn outstanding(nix: &dyn Nix, options: &GateOptions) -> Result<Outstanding, 
         },
     };
     let place = place.as_ref();
-    let store = DirectoryStore::new(&options.state);
+    let store = crate::passes::Records::new(&options.state, &options.cache_root);
     let records = Shared::new(&store, place);
     let (requirements, _) = Judging {
         nix,

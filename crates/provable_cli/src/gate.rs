@@ -20,7 +20,7 @@ use provable_judgement::{
     WaitedFor, admits, explain, find_pass, judge_authorities, judge_build, judge_build_offer, judge_check_offer,
     judge_claims, judge_lock, judge_missing, judge_pass, pass_name, since,
 };
-use provable_records::{DirectoryStore, Name};
+use provable_records::Name;
 use provable_steps::timestamp;
 use provable_trust::algorithms::{Surface, migration};
 use std::collections::{BTreeMap, BTreeSet};
@@ -379,7 +379,7 @@ pub(crate) struct Judging<'a> {
     pub target: &'a crate::nix::Target,
     pub local_system: &'a str,
     /// This machine's own records.
-    pub store: &'a DirectoryStore,
+    pub store: &'a crate::passes::Records,
     /// Those, then what is shared.
     pub records: &'a Shared<'a>,
     pub place: Option<&'a Place>,
@@ -611,7 +611,7 @@ fn gate_of(
         fs::write(&ignore, "*\n").map_err(|e| format!("{}: {e}", ignore.display()))?;
     }
     crate::passes::settle(&state)?;
-    let store = DirectoryStore::new(&state);
+    let store = crate::passes::Records::new(&state, &options.cache_root);
 
     let mut requirements = vec![];
     let local_system = nix.system()?;

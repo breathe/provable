@@ -289,12 +289,12 @@ is in [design.md](design.md), Resources and cleanup.
 | Path | Holds | Schema | Described in |
 |---|---|---|---|
 | `passes/<key>.json` | A pass, under its key | `provable.pass`, with its `provable.key` | [provable_judgement](../crates/provable_judgement/src/lib.rs) |
+| `found/<key>.json` | That the pass was made in another checkout here, and where its run is recorded | `provable.found` | [passes.rs](../crates/provable_cli/src/passes.rs) |
 | `verdicts` | A link to `passes`, which had that name | | [passes.rs](../crates/provable_cli/src/passes.rs) |
 | `remade/<key>/<run>.json` | The outputs that stand for a pass's from that run on | `provable.remade` | [provable_judgement](../crates/provable_judgement/src/lib.rs) |
 | `manifests/<sha256>.json` | What a tree of inputs or outputs holds, shared by the passes that name it | `provable.manifest` | [manifest.rs](../crates/provable_judgement/src/manifest.rs) |
 | `rechecks/<key>/<run>.json` | A pass run again, and whether it agreed | `provable.recheck` | [check.rs](../crates/provable_cli/src/check.rs) |
 | `reads/<check>.json` | What the check's newest observed run read of its inputs; replaced | `provable.reads` | [reads.rs](../crates/provable_cli/src/reads.rs) |
-| `turns/<key>` | Who is running what the key names now; removed when let go | | [roots.rs](../crates/provable_cli/src/roots.rs) |
 | `runs/<run>/beginning.json` | That a run's process began, before it evaluated the flake | `provable.run_beginning` | [sample.rs](../crates/provable_cli/src/sample.rs) |
 | `runs/<run>/run.json` | What the run is of, and the checks or builds it means to run | `provable.run` | [sample.rs](../crates/provable_cli/src/sample.rs) |
 | `runs/<run>/stopped.json` | Why a run ended with no report | `provable.run_stopped` | [sample.rs](../crates/provable_cli/src/sample.rs) |
@@ -349,6 +349,7 @@ checkout on the machine shares it.
 | `collections/collected.jsonl` | Every store path a collection deleted; its older half cut past 32 MiB | | [collect.rs](../crates/provable_cli/src/collect.rs) |
 | `collections/cache/<cache>/` | The same of a binary cache: a record for each collection, `collected.jsonl`, and what was learned of its paths (`narinfos.json`, replaced) | `provable.cache_collection` | [holds.rs](../crates/provable_cli/src/holds.rs) |
 | `machine/` | The locks a step takes on the machine and on the store, with a note for each holder | | [roots.rs](../crates/provable_cli/src/roots.rs) |
+| `turns/<key>` | Who is running what the key names now, in whichever checkout; removed when let go | | [roots.rs](../crates/provable_cli/src/roots.rs) |
 | `locks/run-<flake hash>` | The lock of a checkout, held by its run | | [roots.rs](../crates/provable_cli/src/roots.rs) |
 | `locks/recheck-<flake hash>` | The lock of a recheck, by which the next run stops it | | [recheck.rs](../crates/provable_cli/src/recheck.rs) |
 | `locks/exclusive-<name>` | A lock checks name in `exclusive` | | [roots.rs](../crates/provable_cli/src/roots.rs) |

@@ -26441,6 +26441,139 @@ fn an_exclusive_check_runs_alone_on_the_machine_and_says_what_it_waited_for() {
     assert_eq!(fs::read_dir(cache.path().join("machine/waiting")).unwrap().count(), 0);
 }
 
+/// A pass made in one checkout is found from every other on the machine, since its key says
+/// all that was run: a producer's with the outputs it names, and its consumer's. It says
+/// where it was made, a gate there admits on it, and it stands when that checkout is gone.
+/// One whose newest run there failed is not taken: the check runs here.
+#[test]
+fn a_pass_made_in_one_checkout_is_found_from_another() {
+    use crate::gate::{GateOptions, gate};
+    use crate::nix::Target;
+    let store = tempfile::tempdir().unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    let first = tempfile::tempdir().unwrap();
+    let second = tempfile::tempdir().unwrap();
+    let src = store.path().join("src");
+    fs::create_dir(&src).unwrap();
+    fs::write(src.join("a.txt"), "one\n").unwrap();
+    let compile = acts(
+        store.path(),
+        "compile",
+        &["take line a.txt", "write $OUT/copy.txt $line"],
+    );
+    let link = acts(
+        store.path(),
+        "link",
+        &["take line $OBJECTS/copy.txt", "say linked $line"],
+    );
+    // What it reads is no part of its key.
+    let flag = store.path().join("flag");
+    let unsure = acts(store.path(), "unsure", &["file $1 absent"]);
+    let nix = || {
+        let nix = FakeNix::new(
+            store.path(),
+            vec![
+                Spec {
+                    outputs: Some("OUT".into()),
+                    ..spec("compile", &compile, &src)
+                },
+                Spec {
+                    consumes: [("OBJECTS".to_owned(), "compile".to_owned())].into(),
+                    ..spec("link", &link, &src)
+                },
+                Spec {
+                    command: vec![unsure.clone(), flag.display().to_string()],
+                    realise: vec![],
+                    ..spec("unsure", &unsure, &src)
+                },
+            ],
+        );
+        *nix.head.borrow_mut() = Some("c0ffee".into());
+        nix
+    };
+    let of = |checkout: &Path, only: &[&str], recheck: bool| {
+        let options = Options {
+            flake: checkout.into(),
+            state: checkout.join(".provable"),
+            only: only.iter().map(|name| name.to_string()).collect(),
+            cache: CacheConfig {
+                root: cache.path().into(),
+                budget: None,
+                slot_limit: crate::cache::DEFAULT_SLOT_LIMIT,
+            },
+            interrupted: Default::default(),
+            recheck,
+            jobs: 1,
+            select: Default::default(),
+            of: Default::default(),
+        };
+        let report = check(&nix(), &options).unwrap();
+        let ended = report.outcomes.into_iter();
+        ended
+            .map(|outcome| (outcome.name, outcome.record))
+            .collect::<std::collections::BTreeMap<_, _>>()
+    };
+    let made = of(first.path(), &[], false);
+    assert!(
+        made.values().all(|record| record.state == State::Succeeded),
+        "{made:#?}"
+    );
+    // One passes there and then does not: what is known of the key is that it does not pass.
+    fs::write(&flag, "").unwrap();
+    assert_eq!(of(first.path(), &["unsure"], true)["unsure"].state, State::Failed);
+    fs::remove_file(&flag).unwrap();
+
+    let there = first
+        .path()
+        .join(".provable")
+        .canonicalize()
+        .unwrap()
+        .display()
+        .to_string();
+    let found = of(second.path(), &[], false);
+    for name in ["compile", "link"] {
+        let (made, found) = (&made[name], &found[name]);
+        assert_eq!(found.state, State::Reused, "{found:#?}");
+        assert!(found.processes.is_empty() && found.key == made.key);
+        assert_eq!(found.output["reuse"]["run"], made.run);
+        assert_eq!(found.output["found_in"], there);
+    }
+    assert_eq!(
+        found["compile"].output["outputs"]["path"],
+        made["compile"].output["outputs"]["path"]
+    );
+    assert_eq!(found["unsure"].state, State::Succeeded);
+    assert!(!found["unsure"].output.contains_key("found_in"));
+
+    // The first checkout goes. What was found stands on its own, for a run and for a gate.
+    first.close().unwrap();
+    let again = of(second.path(), &[], false);
+    assert!(again.values().all(|record| record.state == State::Reused), "{again:#?}");
+    let nix = nix();
+    let target = Target {
+        checks: [("test-system".to_owned(), vec!["compile".to_owned(), "link".to_owned()])].into(),
+        ..Default::default()
+    };
+    nix.targets.borrow_mut().insert("main".into(), target);
+    let report = gate(
+        &nix,
+        &GateOptions {
+            flake: second.path().into(),
+            state: second.path().join(".provable"),
+            target: "main".into(),
+            commit: None,
+            cache: Default::default(),
+            cache_root: cache.path().into(),
+            wait: None,
+            wait_poll: Default::default(),
+            publish: false,
+            hints: vec![],
+        },
+    )
+    .unwrap();
+    assert!(report.admission.admitted, "{:#?}", report.admission);
+}
+
 /// Two runs that need one key run its check once: the second waits for the first, says for
 /// whom, and takes the pass the first made. A first that failed made none, so the second
 /// runs the check itself. A wait ends when its run is interrupted.
@@ -26448,6 +26581,7 @@ fn an_exclusive_check_runs_alone_on_the_machine_and_says_what_it_waited_for() {
 fn two_runs_that_need_one_key_run_its_check_once() {
     let store = tempfile::tempdir().unwrap();
     let state = tempfile::tempdir().unwrap();
+    let cache = tempfile::tempdir().unwrap();
     let src = store.path().join("src");
     fs::create_dir(&src).unwrap();
     fs::write(src.join("a.txt"), "one").unwrap();
@@ -26455,7 +26589,10 @@ fn two_runs_that_need_one_key_run_its_check_once() {
         flake: PathBuf::from("."),
         state: state.path().into(),
         only: vec![],
-        cache: no_cache(),
+        cache: CacheConfig {
+            root: cache.path().into(),
+            ..no_cache()
+        },
         interrupted: interrupted.clone(),
         recheck: false,
         jobs: 1,
@@ -26532,7 +26669,7 @@ fn two_runs_that_need_one_key_run_its_check_once() {
     assert_eq!((first.state, second.state), (State::Failed, State::Failed));
     assert_eq!(second.processes.len(), 1, "a failure stands for no other run");
     // Nothing is left of any turn.
-    assert_eq!(fs::read_dir(state.path().join("turns")).unwrap().count(), 0);
+    assert_eq!(fs::read_dir(cache.path().join("turns")).unwrap().count(), 0);
 }
 
 /// A deployment's verify declared detached is started by the machine's service manager, as

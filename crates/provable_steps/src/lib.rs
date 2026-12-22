@@ -132,7 +132,8 @@ pub struct StepRecord {
     ///
     /// Why it ran or did not, and when:
     /// - `reuse`: what was found under its key, and when nothing was, what moved it
-    ///   (`provable_judgement::Reuse`); `reuse_summary`: the same in a line.
+    ///   (`provable_judgement::Reuse`); `reuse_summary`: the same in a line; `found_in`: for a
+    ///   pass made in another checkout here, that one's state folder.
     /// - `selected`: the tests it was told to run, when not all (`selectTests`).
     /// - `turn`: the wait for another run of the same check of the same inputs
     ///   (`waited_seconds`, `waited_for`), or why the turn could not be had (`untaken`).

@@ -873,8 +873,8 @@ pub fn collecting(cache: &Path, holder: &str) -> io::Result<Result<Store, Vec<St
 }
 
 /// The turn to run what a key names: one step at a time runs the command a key is of, among
-/// the runs that share a state folder, so a second that needs the same pass finds the one
-/// the first made (docs/design.md, A run's subject). Held until dropped, and its file
+/// the machine's runs in whichever checkout, so a second that needs the same pass finds the
+/// one the first made (docs/design.md, A run's subject). Held until dropped, and its file
 /// removed then; one a killed process left is taken by whoever comes next.
 #[derive(Debug)]
 pub struct KeyTurn {
@@ -893,11 +893,11 @@ impl Drop for KeyTurn {
     }
 }
 
-/// Take the turn of `key` in the state folder `state` (`<state>/turns/<key>`), for
-/// `purpose`. One another step holds is waited for: `waiting` is told, once, who holds it;
-/// `interrupted` ends the wait, which gives none.
+/// Take the turn of `key` on the machine (`<cache>/turns/<key>`), for `purpose`. One
+/// another step holds is waited for: `waiting` is told, once, who holds it; `interrupted`
+/// ends the wait, which gives none.
 pub fn key_turn(
-    state: &Path,
+    cache: &Path,
     key: &str,
     purpose: &str,
     waiting: &mut dyn FnMut(Option<&provable_effect::service::Holder>),
@@ -905,7 +905,7 @@ pub fn key_turn(
 ) -> io::Result<Option<KeyTurn>> {
     use std::io::Write;
     use std::os::unix::fs::MetadataExt;
-    let folder = state.join("turns");
+    let folder = cache.join("turns");
     fs::create_dir_all(&folder)?;
     let path = folder.join(key);
     let started = std::time::Instant::now();
