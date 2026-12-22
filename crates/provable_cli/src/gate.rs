@@ -268,6 +268,12 @@ fn wait_told(options: &GateOptions) -> Option<std::time::Duration> {
 }
 
 pub fn gate(nix: &dyn Nix, options: &GateOptions) -> Result<GateReport, String> {
+    gate_onto(nix, options, None)
+}
+
+/// `gate`, for a caller that pushes the admitted commit to `onto` itself, as a take does: the
+/// channel moves only with that branch. Without one, the target's own `land` says it.
+pub fn gate_onto(nix: &dyn Nix, options: &GateOptions, onto: Option<&crate::nix::Land>) -> Result<GateReport, String> {
     let resolved = nix.resolve(&options.flake)?;
     let commit = match (&options.commit, &resolved.head) {
         (Some(commit), _) => commit.clone(),
@@ -1088,7 +1094,10 @@ pub fn gate(nix: &dyn Nix, options: &GateOptions) -> Result<GateReport, String> 
     let channel = (admitted && target.has_channel() && options.publish).then(|| {
         let message = format!("{} at {commit}\n\nAdmitted by {record}.", options.target);
         let signers = signers(options, target)?;
-        let to = signers.publication(target);
+        let to = crate::channel::Publication {
+            onto: onto.or(target.land.as_ref()),
+            ..signers.publication(target)
+        };
         // The commit's own outputs, when the channel gives them: named and fingerprinted
         // from one more evaluation of the commit, nothing built.
         let source = match &target.channel_source {
@@ -1211,9 +1220,14 @@ pub fn gate(nix: &dyn Nix, options: &GateOptions) -> Result<GateReport, String> 
         }
         _ => None,
     };
-    // An admitted commit lands where the target says, once its channel names it: the branch
-    // follows the channel and never leads it.
+    // An admitted commit lands where the target says. Where the channel moved, the branch
+    // moved with it and this finds it there; a target with no channel lands here.
     let landed = match (&target.land, admitted && options.publish, &channel) {
+        // Where the channel cannot follow, the branch does not go.
+        (Some(land), true, Some(Ok(Published::NotAfter { reference, names }))) => Some(Err(format!(
+            "refs/heads/{} of {} is left where it is: {reference} names {names}, which {commit} is not after, so the channel could not follow",
+            land.branch, land.remote
+        ))),
         (Some(land), true, None | Some(Ok(_))) => Some(crate::channel::land(
             &options.flake,
             &land.remote,
@@ -1313,6 +1327,7 @@ impl Signers {
                 .cosign
                 .as_ref()
                 .map(|(helper, handle)| (helper.as_path(), handle.as_path())),
+            onto: None,
         }
     }
 }

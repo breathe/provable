@@ -12,7 +12,7 @@
 use crate::build::{BuildOptions, BuildReport, LockOutcome, build};
 use crate::cache::CacheConfig;
 use crate::check::{Options, Report, check_required};
-use crate::gate::{GateOptions, GateReport, gate};
+use crate::gate::{GateOptions, GateReport, gate_onto};
 use crate::nix::{CacheOverride, Nix, Offered, Target};
 use crate::schedule::Task;
 use crate::subject::Of;
@@ -143,6 +143,16 @@ fn red_first_run(nix: &dyn Nix, options: &AdmitOptions, commit: &str) {
 }
 
 pub fn admit(nix: &dyn Nix, options: &AdmitOptions, said: &mut dyn FnMut(Step)) -> Result<Ended, String> {
+    admit_onto(nix, options, None, said)
+}
+
+/// `admit`, for a caller that pushes the admitted commit to `onto` itself (`gate_onto`).
+pub fn admit_onto(
+    nix: &dyn Nix,
+    options: &AdmitOptions,
+    onto: Option<&crate::nix::Land>,
+    said: &mut dyn FnMut(Step),
+) -> Result<Ended, String> {
     // The commit `HEAD` names now, taken once: the checks, the builds and the judgement are
     // all of it, whatever the checkout does meanwhile, edits not committed included
     // (docs/design.md, A run's subject).
@@ -248,7 +258,7 @@ pub fn admit(nix: &dyn Nix, options: &AdmitOptions, said: &mut dyn FnMut(Step)) 
                     of: Of::Rev(head.clone()),
                 },
             )),
-            _ => Done::Gated(gate(nix, &gate_options(!red_first)).map(Box::new)),
+            _ => Done::Gated(gate_onto(nix, &gate_options(!red_first), onto).map(Box::new)),
         }
     };
     let (mut checked, mut built, mut error): (Option<Ended>, Option<Ended>, Option<String>) = (None, None, None);
@@ -296,7 +306,7 @@ pub fn admit(nix: &dyn Nix, options: &AdmitOptions, said: &mut dyn FnMut(Step)) 
                             red_first_run(nix, options, &head);
                         }
                         // The gate that decides on the claims, red's among them, and publishes.
-                        match gate(nix, &gate_options(true)) {
+                        match gate_onto(nix, &gate_options(true), onto) {
                             Ok(decided) => *report = decided,
                             Err(why) => {
                                 error.get_or_insert(why);

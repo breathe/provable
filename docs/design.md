@@ -545,7 +545,9 @@ declared: the wait, the recheck, where it lands.
 - **Both machines judge by one set of rules.** Keys are computed by provable, so a repository
   that builds provable has every machine use the one the commit builds. Otherwise a commit
   that changes how keys are made could never be admitted.
-- **The branch follows the channel** and never leads it.
+- **The channel and the branch move together**, or neither does. A branch ahead of its channel
+  shows what nobody admitted. A channel ahead of a branch that then moved elsewhere names a
+  commit the branch never reaches, and nothing admitted later can follow it.
 
 ### A target's channel
 

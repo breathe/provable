@@ -1617,8 +1617,7 @@ pub fn qualify(root: &Path, name: &str, agent: bool) -> Result<Qualified, String
                                 .hardware
                                 .as_ref()
                                 .map(|(helper, handle)| (helper.as_path(), handle.as_path())),
-                            keys: &[],
-                            cosign: None,
+                            ..Default::default()
                         },
                     )
                 }),

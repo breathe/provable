@@ -51,6 +51,8 @@ pub struct Taken {
     /// The run of the checks, and the checks that did not pass.
     pub run: Option<String>,
     pub failed: Vec<String>,
+    /// Why the channel of an admitted commit did not move, when it did not.
+    pub unpublished: Option<String>,
 }
 
 /// One take, as it ended: `takes/<input>/<at>-<commit>.json`.
@@ -892,9 +894,10 @@ pub fn take(
                 TakeEnded::ChannelNotPublished { commit: commit_made },
                 format!(
                     "with {} at {} the gate admitted the commit, and its channel was not published or the commit \
-                     not landed",
+                     not landed{}",
                     options.input,
-                    short(&commit)
+                    short(&commit),
+                    taken.unpublished.map(|why| format!(": {why}")).unwrap_or_default()
                 ),
             ),
             Ended::Builds => (

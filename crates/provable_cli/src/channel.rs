@@ -754,6 +754,35 @@ pub struct Publication<'a> {
     /// The key that co-signs the channel, which the machine's hardware holds: its helper
     /// program and the key's handle.
     pub cosign: Option<(&'a Path, &'a Path)>,
+    /// The branch the commit lands on, when one is named: the channel moves with it, or
+    /// not at all (docs/design.md, The gate).
+    pub onto: Option<&'a crate::nix::Land>,
+}
+
+/// The branch `commit` is to land on beside its channel's move: whether it has still to be
+/// pushed there, or an error when the branch has moved to where the commit is not on its
+/// line, so that a channel naming the commit would be one the branch never reaches.
+fn to_land(flake: &Path, land: &crate::nix::Land, commit: &str) -> Result<bool, String> {
+    let reference = format!("refs/heads/{}", land.branch);
+    let listed = git(flake, &["ls-remote", &land.remote, &reference], None)
+        .map_err(|error| format!("{} could not be asked where {reference} is: {error}", land.remote))?;
+    let Some(tip) = listed.split_whitespace().next() else {
+        return Ok(true);
+    };
+    if git(flake, &["cat-file", "-e", &format!("{tip}^{{commit}}")], None).is_err() {
+        git(flake, &["fetch", "--quiet", &land.remote, &reference], None)
+            .map_err(|error| format!("{reference} of {} could not be read: {error}", land.remote))?;
+    }
+    let after = |old: &str, new: &str| git(flake, &["merge-base", "--is-ancestor", old, new], None).is_ok();
+    match (after(tip, commit), after(commit, tip)) {
+        (true, already) => Ok(!already),
+        // The branch has the commit and has gone on.
+        (false, true) => Ok(false),
+        (false, false) => Err(format!(
+            "{reference} of {} has moved to {tip}, which {commit} is not after: the channel is left where it is, since the branch would never reach what it named",
+            land.remote
+        )),
+    }
 }
 
 /// A channel's second signature, by a post-quantum key: `channel.sig` beside the record. It
@@ -1248,8 +1277,10 @@ pub fn want(flake: &Path, target: &str, commit: &str, to: &Publication) -> Resul
 ///
 /// With `remote`, the ref is pushed there first, and moves here only once that succeeded:
 /// what follows the remote's ref is woken by this one, so this one never names what the
-/// remote does not yet have. A channel that already names the commit is pushed again, which
-/// does nothing when the remote has it.
+/// remote does not yet have. With a branch to land on (`Publication::onto`), the branch is
+/// pushed with it, in one push where they are on one remote: both move or neither. A
+/// channel that already names the commit is pushed again, which does nothing when the
+/// remote has it.
 ///
 /// With a key, the channel's commit is signed with it, as Git signs a commit with an SSH key:
 /// what follows the channel can then require that signature, whoever can write the ref. A
@@ -1362,12 +1393,36 @@ pub fn publish(
         let json = provable_records::encode(&held).map_err(|e| e.to_string())?;
         tree = format!("100644 blob {}\tchannel.sig\n{tree}", blob(&json)?);
     }
+    // Before anything is signed: where the branch is now may already rule the move out.
+    let landing = match to.onto {
+        Some(land) => to_land(flake, land, &channel.commit)?.then_some(land),
+        None => None,
+    };
     let tree = git(flake, &["mktree"], Some(tree.as_bytes()))?;
     let parents: Vec<&str> = before.iter().map(|(at, _)| at.as_str()).collect();
     let at = commit_signed(flake, &tree, message, &parents, &signing)?;
     if let Some(remote) = remote {
-        carry(remote)?;
-        push(flake, remote, &at, &reference)?;
+        let place = |named: &str| git(flake, &["remote", "get-url", named], None).unwrap_or_else(|_| named.to_owned());
+        match landing.filter(|land| place(&land.remote) == place(remote)) {
+            // One push of them all, so a branch that moved since it was asked refuses the
+            // channel too, and the ref its source is on.
+            Some(land) => {
+                let branch = format!("refs/heads/{}", land.branch);
+                let mut moves = vec![format!("{at}:{reference}"), format!("{}:{branch}", channel.commit)];
+                if let Some(source) = &channel.source {
+                    moves.push(format!("{}:{}", channel.commit, source.reference));
+                }
+                let mut arguments = vec!["push", "--quiet", "--atomic", remote];
+                arguments.extend(moves.iter().map(String::as_str));
+                git(flake, &arguments, None).map_err(|error| {
+                    format!("{reference} and {branch} could not be pushed to {remote} together: {error}")
+                })?;
+            }
+            None => {
+                carry(remote)?;
+                push(flake, remote, &at, &reference)?;
+            }
+        }
     }
     if channel.source.is_some() {
         git(

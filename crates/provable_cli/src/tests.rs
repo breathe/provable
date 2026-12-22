@@ -10597,6 +10597,148 @@ fn the_gate_pushes_the_channel_to_its_remote_before_moving_it() {
     assert!(why.contains("could not be pushed"), "{why}");
 }
 
+/// The channel and the branch a commit lands on move together, or neither does. Someone
+/// pushes to the branch while a commit is being proven: the channel once moved to that
+/// commit, the push of the branch was then refused, and no later commit of the branch was
+/// after what the channel named, so it could never move again. The branch is a take's, which
+/// pushes it itself (`gate_onto`), or the target's own (`land`).
+#[test]
+fn a_channel_moves_with_its_branch_or_not_at_all() {
+    use crate::channel::Published;
+    use crate::gate::{GateOptions, gate_onto};
+    use crate::nix::{Land, Offered, Target};
+    for by_a_take in [true, false] {
+        let store = tempfile::tempdir().unwrap();
+        let state = tempfile::tempdir().unwrap();
+        let cache = tempfile::tempdir().unwrap();
+        let repo = tempfile::tempdir().unwrap();
+        let elsewhere = tempfile::tempdir().unwrap();
+        let remote = elsewhere.path().join("remote.git");
+        run_in(
+            elsewhere.path(),
+            "git",
+            &["init", "-q", "--bare", "-b", "main", "remote.git"],
+        );
+        let git = |args: &[&str]| run_in(repo.path(), "git", args).trim().to_owned();
+        let one = commits(repo.path(), &["one"]).remove(0);
+        // By name for the branch and by its URL for the channel: one remote.
+        git(&["remote", "add", "origin", remote.to_str().unwrap()]);
+        git(&["push", "-q", "origin", "main"]);
+        // The commit being admitted, and the one someone pushed meanwhile.
+        let taken = commits_more(repo.path(), "taken");
+        git(&["reset", "-q", "--hard", &one]);
+        let theirs = commits_more(repo.path(), "theirs");
+        let merged = {
+            git(&[
+                "-c",
+                "user.name=test",
+                "-c",
+                "user.email=test@example.invalid",
+                "merge",
+                "-q",
+                "--no-ff",
+                "-m",
+                "both",
+                &taken,
+            ]);
+            git(&["rev-parse", "HEAD"])
+        };
+        let onto = Land {
+            remote: "origin".into(),
+            branch: "main".into(),
+        };
+
+        let nix = FakeNix::new(store.path(), vec![]);
+        let out = store.path().join("tool-out").display().to_string();
+        fs::create_dir(&out).unwrap();
+        nix.cached.borrow_mut().insert(out.clone());
+        let tool = crate::nix::Entry {
+            outputs: [("out".to_owned(), out)].into(),
+            ..entry("tool", false)
+        };
+        let target = Target {
+            builds: [("test-system".to_owned(), vec!["tool".to_owned()])].into(),
+            channel: [(
+                "test-system".to_owned(),
+                [("tool".to_owned(), Offered::Build { build: "tool".into() })].into(),
+            )]
+            .into(),
+            channel_remote: Some(remote.display().to_string()),
+            land: (!by_a_take).then(|| onto.clone()),
+            ..Default::default()
+        };
+        nix.targets.borrow_mut().insert("main".into(), target);
+        let gated = |commit: &str| {
+            *nix.builds.borrow_mut() = Some(builds(Some(commit), vec![tool.clone()]));
+            let report = gate_onto(
+                &nix,
+                &GateOptions {
+                    flake: repo.path().into(),
+                    state: state.path().into(),
+                    target: "main".into(),
+                    commit: Some(commit.into()),
+                    cache: Default::default(),
+                    cache_root: cache.path().into(),
+                    wait: Default::default(),
+                    wait_poll: Default::default(),
+                    publish: true,
+                    hints: vec![],
+                },
+                by_a_take.then_some(&onto),
+            )
+            .unwrap();
+            assert!(report.admission.admitted, "{:#?}", report.admission);
+            report
+        };
+        let there = |reference: &str| {
+            let listed = run_in(repo.path(), "git", &["ls-remote", remote.to_str().unwrap(), reference]);
+            listed.split_whitespace().next().map(str::to_owned)
+        };
+        let channel = || there("refs/provable/channel/main");
+        let branch = || there("refs/heads/main").unwrap();
+
+        // The branch moved to where the commit is not after it: neither moves, and why is said.
+        git(&["push", "-q", "origin", &format!("{theirs}:refs/heads/main")]);
+        let report = gated(&taken);
+        let Some(Err(why)) = &report.channel else {
+            panic!("{:#?}", report.channel)
+        };
+        assert!(
+            why.contains(&format!("has moved to {theirs}")) && why.contains("the channel is left where it is"),
+            "{why}"
+        );
+        assert_eq!((channel(), branch()), (None, theirs.clone()));
+        assert_eq!(report.landed, None);
+
+        // The branch refuses the push itself, as when it moves after it was asked: neither.
+        let hook = remote.join("hooks/update");
+        fs::create_dir_all(hook.parent().unwrap()).unwrap();
+        fs::write(&hook, "#!/bin/sh\ntest \"$1\" != refs/heads/main\n").unwrap();
+        fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        let report = gated(&merged);
+        assert!(
+            matches!(&report.channel, Some(Err(why)) if why.contains("together")),
+            "{:#?}",
+            report.channel
+        );
+        assert_eq!((channel(), branch()), (None, theirs.clone()));
+        fs::remove_file(&hook).unwrap();
+
+        // On the branch's line: both move.
+        let report = gated(&merged);
+        let Some(Ok(Published::Moved { at, .. })) = &report.channel else {
+            panic!("{:#?}", report.channel)
+        };
+        assert_eq!((channel(), branch()), (Some(at.clone()), merged.clone()));
+
+        // One the branch has already: the channel stays, and the branch does not go back.
+        let report = gated(&taken);
+        assert!(matches!(&report.channel, Some(Ok(Published::NotAfter { .. }))));
+        assert_eq!((channel(), branch()), (Some(at.clone()), merged.clone()));
+        assert_eq!(report.landed.is_some_and(|landed| landed.is_err()), !by_a_take);
+    }
+}
+
 /// A fresh SSH key pair without a passphrase in `dir`, named `name`: the secret key's path
 /// and the public key as `<type> <base64>`.
 fn ssh_key(dir: &Path, name: &str) -> (PathBuf, String) {
@@ -22119,6 +22261,7 @@ fn a_repository_takes_what_an_inputs_gate_admitted_through_its_own_gate() {
                 ended,
                 run: Some("run-1".into()),
                 failed: failed.clone(),
+                unpublished: None,
             })
         }
     };

@@ -4123,6 +4123,7 @@ fn main() -> ExitCode {
                 };
                 let mut run = None;
                 let mut failed = vec![];
+                let mut unpublished = None;
                 let mut said = |step: Step| match step {
                     Step::Checked(report) => {
                         run = Some(report.run.clone());
@@ -4138,11 +4139,22 @@ fn main() -> ExitCode {
                         let _ = say_built(built, &state);
                     }
                     Step::Gated(report) => {
+                        unpublished = report.channel.as_ref().and_then(|channel| channel.clone().err());
                         let _ = say_gated(report, &state);
                     }
                 };
-                let ended = admit(&NixCli, &there, &mut said)?;
-                Ok(provable_cli::take::Taken { ended, run, failed })
+                // The take pushes the commit to its branch, so the channel moves with that.
+                let onto = provable_cli::nix::Land {
+                    remote: taking.remote.clone(),
+                    branch: taking.branch.clone(),
+                };
+                let ended = provable_cli::admit::admit_onto(&NixCli, &there, Some(&onto), &mut said)?;
+                Ok(provable_cli::take::Taken {
+                    ended,
+                    run,
+                    failed,
+                    unpublished,
+                })
             };
             use provable_cli::take::Took;
             // What the repository says moves with the input runs in its development shell,
