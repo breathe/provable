@@ -4,7 +4,8 @@
 //! processes. Two things are exact. The system adds a process's processor time to its
 //! parent's when the parent waits for it, so the command itself, read once it has ended and
 //! before it is reaped, holds the time of every process that was waited for below it. On
-//! Linux the same is so of what was read from and written to disk.
+//! Linux the same is so of what was read from and written to disk, and a process whose
+//! parent went without waiting for it is waited for here, and added.
 //!
 //! The rest is of the processes that were read: each at every reading while it runs, and,
 //! where the system says that a process ended (macOS), once more then. One that came and
@@ -76,6 +77,9 @@ pub struct Meter {
     seen: BTreeMap<i32, Counts>,
     /// Those that ran at the newest reading.
     running: BTreeSet<i32>,
+    /// Those that ended and that no process of the command's waited for: what they used is
+    /// in no other's count.
+    unwaited: BTreeSet<i32>,
     used: Usage,
     read: Option<Instant>,
 }
@@ -95,6 +99,7 @@ impl Meter {
             leader: 0,
             seen: BTreeMap::new(),
             running: BTreeSet::new(),
+            unwaited: BTreeSet::new(),
             used: Usage::default(),
             read: None,
         })
@@ -123,6 +128,8 @@ impl Meter {
             self.seen.insert(pid, counts);
             if pid == self.leader {
                 self.used.whole = true;
+            } else if follow::ENDED_UNWAITED {
+                self.unwaited.insert(pid);
             }
         }
         self.running.clear();
@@ -155,20 +162,31 @@ impl Meter {
             self.seen.insert(self.leader, counts);
             self.used.whole = true;
         }
+        self.settle();
+    }
+
+    /// Read what is left once the command has ended, and say its time as it then is.
+    pub(crate) fn settle(&mut self) {
         self.reading();
         // Exactly that, and not the most of what was added up before: a child that ended
-        // while the others were read may have been counted beside its parent.
+        // while the others were read may have been counted beside its parent. But never less
+        // than the processes read used themselves, each by its own count: one that no other
+        // waited for is in no other's.
         if self.used.whole {
             let (user, system, _, _) = self.sums();
-            (self.used.user_seconds, self.used.system_seconds) = (user, system);
+            let own = |of: fn(&Counts) -> f64| self.seen.values().map(of).sum::<f64>();
+            self.used.user_seconds = user.max(own(|counts| counts.user));
+            self.used.system_seconds = system.max(own(|counts| counts.system));
         }
     }
 
-    /// The time and disk counts of the processes that run, and of the command itself.
+    /// The time and disk counts of the processes that run, of those that ended unwaited for,
+    /// and of the command itself.
     fn sums(&self) -> (f64, f64, u64, u64) {
         let leader = self.used.whole.then_some(&self.leader);
         let (mut user, mut system, mut read, mut written) = (0.0, 0.0, 0, 0);
-        for counts in self.running.iter().chain(leader).filter_map(|pid| self.seen.get(pid)) {
+        let each = self.running.iter().chain(&self.unwaited).chain(leader);
+        for counts in each.filter_map(|pid| self.seen.get(pid)) {
             user += counts.user + counts.waited_user;
             system += counts.system + counts.waited_system;
             read += counts.disk_read;

@@ -168,6 +168,8 @@ pub fn run_telling(
     tracked.meter.follower.wait(Duration::ZERO);
     let strays = reason == Reason::Exited && tracked.remaining();
     let (signals, gone) = stop(&mut child, &mut status, &mut tracked, limits.grace);
+    // What the leader left was still ending when the leader was read.
+    tracked.meter.settle();
     Ok(Supervision {
         group,
         containment: follow::CONTAINMENT,
@@ -230,7 +232,10 @@ impl Tracked {
     }
 
     /// Whether anything is left: the group, or a followed process outside it.
+    /// What has ended is taken first: a process that is waited for here is in the group until
+    /// it is.
     fn remaining(&mut self) -> bool {
+        self.meter.follower.wait(Duration::ZERO);
         alive(self.group) || !self.outside_live().is_empty()
     }
 

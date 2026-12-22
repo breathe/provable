@@ -46,6 +46,8 @@ pub const EVERY: Duration = Duration::from_millis(20);
 
 /// A process's disk counts are its own alone, whatever it waited for.
 pub const WAITED_DISK: bool = false;
+/// The end of every process followed is told, most of them waited for by their parents.
+pub const ENDED_UNWAITED: bool = false;
 
 /// Every process seen, by id, and whether it has exited.
 pub struct Follower {

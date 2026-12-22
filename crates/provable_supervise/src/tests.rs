@@ -118,6 +118,16 @@ fn an_actor_plays_its_part() {
         "waits_for_work" => {
             start("works").wait().unwrap();
         }
+        // A leader that ends once the work is done, and does not wait for whoever did it, as
+        // a program that confines a command does.
+        "leaves_work" => {
+            start("waits_for_work_and_says_so");
+            waits();
+        }
+        "waits_for_work_and_says_so" => {
+            start("works").wait().unwrap();
+            says_its_id();
+        }
         // Work of a known size: memory held for longer than two readings are apart, a file
         // on the disk, and processor time.
         "works" => {
@@ -234,14 +244,15 @@ fn a_job_in_its_own_group_is_followed_and_stopped() {
         assert!(found.is_some_and(|o| !o.name.is_empty()), "{ended:?}");
         assert!(!exists(job), "the job {job} in its own group is gone");
     } else {
-        unfollowed(&ended, job);
+        unfollowed(&ended, job, false);
     }
 }
 
 /// Where processes are not followed out of the group (everywhere but macOS until cgroup v2):
 /// the run says the group alone held it, names nothing outside, and the escaped process is
 /// still running, so the test stops it.
-fn unfollowed(ended: &Supervision, escaped: i32) {
+/// `apart` says that it made a session of its own, as a daemon does.
+fn unfollowed(ended: &Supervision, escaped: i32, apart: bool) {
     assert_eq!(ended.containment, Containment::Group, "{ended:?}");
     assert!(ended.outside.is_empty(), "{ended:?}");
     let pid = Pid::from_raw(escaped).unwrap();
@@ -250,7 +261,21 @@ fn unfollowed(ended: &Supervision, escaped: i32) {
         "{escaped} left the group and is not followed, so it still runs"
     );
     rustix::process::kill_process(pid, rustix::process::Signal::KILL).unwrap();
-    assert!(!exists(escaped));
+    // Its parent has gone or goes soon, so on Linux it is this process's child. A later run
+    // waits for one in a session of its own; the others are the test's to wait for.
+    let started = Instant::now();
+    while rustix::process::test_kill_process(pid).is_ok() {
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "{escaped} was not waited for"
+        );
+        if apart {
+            run(sh("exit 0"), limits(None, 100), &AtomicBool::new(false)).unwrap();
+        } else {
+            let _ = rustix::process::waitpid(Some(pid), rustix::process::WaitOptions::NOHANG);
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }
 
 /// A daemon that leaves by the usual double fork and `setsid`, its starters exiting once the
@@ -271,7 +296,7 @@ fn a_daemon_that_calls_setsid_is_followed_and_stopped() {
         assert!(ended.outside.iter().any(|o| o.pid == daemon), "{ended:?}");
         assert!(!exists(daemon), "the daemon {daemon} is gone");
     } else {
-        unfollowed(&ended, daemon);
+        unfollowed(&ended, daemon, true);
     }
 }
 
@@ -295,7 +320,7 @@ fn a_process_outside_the_group_that_ignores_term_is_killed() {
         assert_eq!(ended.signals, ["TERM", "KILL"], "{ended:?}");
         assert!(!exists(job));
     } else {
-        unfollowed(&ended, job);
+        unfollowed(&ended, job, false);
     }
 }
 
@@ -331,15 +356,39 @@ fn what_a_command_used_holds_what_its_children_did() {
     let mid = |usage: &Usage| usage.user_seconds + usage.system_seconds;
     assert!(told.len() >= 3 && told.iter().any(|usage| mid(usage) > 0.0), "{told:?}");
     assert!(
-        told.iter()
-            .all(|usage| !usage.whole && mid(usage) <= seconds + ROUNDED_AWAY),
+        told.iter().all(|usage| mid(usage) <= seconds + ROUNDED_AWAY),
         "{told:?} {used:?}"
     );
+    // Only the last may be of a command that has ended: its end can come in the moment
+    // before a reading.
+    let (_, before) = told.split_last().unwrap();
+    assert!(before.iter().all(|usage| !usage.whole), "{told:?}");
     assert!(told.windows(2).all(|pair| mid(&pair[0]) <= mid(&pair[1])), "{told:?}");
     assert!(
         told.iter().any(|usage| usage.memory_bytes >= WORK_BYTES as u64),
         "{told:?}"
     );
+}
+
+/// What a command used holds the work of a process that its parent did not wait for: the
+/// system adds a process's time to whoever waits for it, and a program that confines a
+/// command ends without. On Linux it is waited for here, so all of it is known.
+#[test]
+fn work_whose_parent_did_not_wait_for_it_is_in_what_was_used() {
+    let dir = tempfile::tempdir().unwrap();
+    let never = AtomicBool::new(false);
+    let ended = run(
+        actor("leaves_work", &dir.path().join("pid")),
+        limits(None, 1000),
+        &never,
+    )
+    .unwrap();
+    assert!(ended.status.unwrap().success() && ended.gone, "{ended:?}");
+    let used = ended.usage.unwrap();
+    let seconds = used.user_seconds + used.system_seconds;
+    let least = WORK_SECONDS as f64 - ROUNDED_AWAY;
+    assert!(used.whole && (least..10.0).contains(&seconds), "{used:?}");
+    assert!(used.disk_written_bytes >= WORK_BYTES as u64, "{used:?}");
 }
 
 /// Children that each live for less than a reading are in the processor time all the same,

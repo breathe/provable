@@ -1647,7 +1647,10 @@ addresses) is the observer's, below, and is asked for.
 - **The processor time is exact.** A system adds what a process used to its parent's count
   when the parent takes its exit. So the command, read after it has ended and before its
   own exit is taken, holds the time of every process that was waited for below it, however
-  short. On Linux the same is true of the disk.
+  short. On Linux the same is true of the disk. A process whose parent goes without
+  waiting for it is in no such count, and the program that confines a step on Linux leaves
+  one each time, with all of the step's work in it. So provable takes such a process as
+  its own there, waits for it, and adds what it used.
 - **The rest is of the processes that were read**, and the record says how much that is.
   Memory is what the processes hold at one reading, added up, and the most of those. On
   macOS the disk and the energy are counted by process, and a process that came and went
