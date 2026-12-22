@@ -187,7 +187,7 @@ pub struct Report {
     /// run recorded in the state folder; none unless the run was asked to recheck.
     pub rechecked: Option<(Tally, Tally)>,
     /// The claims of the commit the run was at, judged again, when a claim judged by
-    /// measures was unobserved (`crate::claims::judge_again`): a measurement read now may
+    /// metrics was unobserved (`crate::claims::judge_again`): a measurement read now may
     /// bear it out.
     pub claims: Option<Result<crate::claims::Judgement, String>>,
     /// What the run was of (docs/design.md, A run's subject); none for a folder in no Git
@@ -963,7 +963,7 @@ fn check_begun(
         specs.retain(|s| wanted.contains(&s.name));
     }
     // Every check after the checks whose outputs it consumes; of the rest, what observes
-    // what the commit's claims predict first (its named tests, its measures), then what
+    // what the commit's claims predict first (its named tests, its metrics), then what
     // failed last, then the quickest, by what earlier runs here recorded.
     let names: Vec<String> = specs.iter().map(|spec| spec.name.clone()).collect();
     let mut ranked = ranks(&state, &names);
@@ -972,14 +972,14 @@ fn check_begun(
             let message =
                 crate::red::git(&flake_dir, &[], &["log", "-1", "--format=%B", &source.revision]).unwrap_or_default();
             let claims = crate::claims::claims(&message);
-            // A test by each of its words (a trailer may name its file too); a measure by its
+            // A test by each of its words (a trailer may name its file too); a metric by its
             // name, its way (`down`, `up`) no part of it.
             let tests = claims.tests.iter().flat_map(|test| test.split_whitespace());
-            let measures = claims
-                .measures
+            let metrics = claims
+                .metrics
                 .iter()
-                .filter_map(|measure| measure.split_whitespace().next());
-            tests.chain(measures).map(str::to_owned).collect()
+                .filter_map(|metric| metric.split_whitespace().next());
+            tests.chain(metrics).map(str::to_owned).collect()
         }
         _ => vec![],
     };
@@ -4053,8 +4053,8 @@ pub struct Rank {
 
 /// Of the checks named in `names` (a family by its own name), those whose newest
 /// [`RANK_RUNS`] runs in `state` observed one of `observations`: a test of that name (its
-/// full name, or one that ends `::name` or `$name`), or a measure of that name; and a check
-/// named itself, as a measure's claim may name the check that sends it.
+/// full name, or one that ends `::name` or `$name`), or a metric of that name; and a check
+/// named itself, as a metric's claim may name the check that sends it.
 pub fn predicting(state: &Path, names: &[String], observations: &[String]) -> BTreeSet<String> {
     let mut found: BTreeSet<String> = names
         .iter()
@@ -4078,7 +4078,7 @@ pub fn predicting(state: &Path, names: &[String], observations: &[String]) -> BT
     folders.sort();
     let matches = |seen: &str| {
         observations.iter().any(|o| {
-            // A measure's claim may be `<check>.<measure>`: its measure's part is the name.
+            // A metric's claim may be `<check>.<metric>`: its metric's part is the name.
             let o = o.rsplit('.').next().unwrap_or(o);
             seen == o || seen.ends_with(&format!("::{o}")) || seen.ends_with(&format!("${o}"))
         })
@@ -4109,7 +4109,8 @@ pub fn predicting(state: &Path, names: &[String], observations: &[String]) -> BT
                 .any(|line| {
                     serde_json::from_str::<serde_json::Value>(line).is_ok_and(|sent| {
                         let event = &sent["event"];
-                        matches!(event["kind"].as_str(), Some("test" | "measure"))
+                        let kind = event["kind"].as_str();
+                        (kind == Some("test") || crate::measured::is_reading(kind))
                             && event["name"].as_str().is_some_and(matches)
                     })
                 });

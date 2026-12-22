@@ -22822,7 +22822,7 @@ fn the_event_tools_change_only_when_it_is_meant() {
     ];
     assert_eq!(
         crate::roots::digest(&sources.join("\0")),
-        "1016669281ad939d",
+        "30225758e02fa32f",
         "the event tools changed: every Cargo test of every project that takes this runs again. If that is worth it, \
          write the new digest here; if only provable needs the change, make it in provable"
     );
@@ -25165,7 +25165,7 @@ fn a_repository_takes_what_an_inputs_gate_admitted_through_its_own_gate() {
         .find(|text| text.contains(r#""ended":"checks_failed""#))
         .unwrap();
     let written: serde_json::Value = serde_json::from_str(&written).unwrap();
-    assert_eq!(written["schema"], "provable.take.v5");
+    assert_eq!(written["schema"], "provable.take.v6");
     assert_eq!(written["span"]["commits"][0]["claims"]["changes"][0], "fix");
     assert_eq!(
         (&written["failed"][0], &written["run"]),
@@ -25400,7 +25400,7 @@ fn what_failed_last_runs_first_then_the_quickest() {
 }
 
 /// A commit's claims say what it predicts: a fix's named test, a performance change's
-/// measure. The check whose recent runs observed it runs first, before one that failed
+/// metric. The check whose recent runs observed it runs first, before one that failed
 /// last, so a claim that misses is said first; a commit that claims nothing is ordered as
 /// before.
 #[test]
@@ -25425,7 +25425,7 @@ fn a_check_that_observes_what_the_commit_predicts_runs_first() {
         "tests",
         &["event test name=app::tests::guards outcome=passed"],
     );
-    let measures = acts(store.path(), "measures", &["event measure name=wakeups value:=3"]);
+    let measures = acts(store.path(), "measures", &["event metric name=wakeups value:=3"]);
     let always = |name: &str, program: &str| Spec {
         always: true,
         ..spec(name, program, &src)
@@ -25466,9 +25466,9 @@ fn a_check_that_observes_what_the_commit_predicts_runs_first() {
         run("Guard\n\nChange: fix\nRule: r\nTest: guards"),
         ["t_tests", "a_fails", "m_measures"]
     );
-    // A performance change naming a measure, with its way.
+    // A performance change naming a metric, with its way.
     assert_eq!(
-        run("Wake less\n\nChange: performance\nMeasure: wakeups down"),
+        run("Wake less\n\nChange: performance\nMetric: wakeups down"),
         ["m_measures", "a_fails", "t_tests"]
     );
     // Claiming nothing: as before.
@@ -28145,13 +28145,13 @@ fn an_admitted_commits_claims_are_judged_from_its_and_its_parents_passes() {
     assert!(judge(&state, repo.path(), "main", &unadmitted).is_err());
 }
 
-/// A claim that a measure moves is judged by the readings a measuring check sends: its runs
+/// A claim that a metric moves is judged by the readings a measuring check sends: its runs
 /// on the parent's inputs against its runs on the commit's, three at least on each side, the
 /// commit's all beyond the parent's. The gate judges before the measuring check has run at
 /// the commit (it runs of itself, later), so each run of the check at the commit judges the
 /// claim again, and records it when it is another, until it is no longer unobserved.
 #[test]
-fn a_measures_claim_is_judged_again_as_its_check_reads_the_commit() {
+fn a_metrics_claim_is_judged_again_as_its_check_reads_the_commit() {
     use crate::claims::{Bearing, judge, judge_again, record};
     let repo = tempfile::tempdir().unwrap();
     let store = tempfile::tempdir().unwrap();
@@ -28169,7 +28169,7 @@ fn a_measures_claim_is_judged_again_as_its_check_reads_the_commit() {
         "-q",
         "--allow-empty",
         "-m",
-        "Wake less\n\nChange: performance\nMeasure: wakeups down",
+        "Wake less\n\nChange: performance\nMetric: wakeups down",
     ]);
     let commit = git(&["rev-parse", "HEAD"]);
     // Admitted, with nothing measured yet: what the gate records.
@@ -28183,7 +28183,7 @@ fn a_measures_claim_is_judged_again_as_its_check_reads_the_commit() {
         "no check here read wakeups on the parent's or the commit's inputs"
     );
     record(state.path(), &gated).unwrap();
-    // As a provable before `v4` wrote it, which is read as it was.
+    // As a provable before `v4` wrote it, which is read as what it was.
     let recorded = fs::read_dir(state.path().join("claims").join(&commit))
         .unwrap()
         .next()
@@ -28193,8 +28193,12 @@ fn a_measures_claim_is_judged_again_as_its_check_reads_the_commit() {
     let written = fs::read_to_string(&recorded).unwrap();
     let before = written
         .replace("provable.claims.v4", "provable.claims.v3")
-        .replace("\"judged\"", "\"verdicts\"");
-    assert_ne!(before, written);
+        .replace("\"judged\"", "\"verdicts\"")
+        .replace("\"metrics\"", "\"measures\"");
+    assert!(
+        before.contains("\"verdicts\"") && before.contains("\"measures\""),
+        "{before}"
+    );
     fs::write(&recorded, &before).unwrap();
     assert_eq!(crate::claims::newest(state.path(), &commit).unwrap(), gated);
     assert_eq!(
@@ -28213,14 +28217,27 @@ fn a_measures_claim_is_judged_again_as_its_check_reads_the_commit() {
                 store.path(),
                 name,
                 &[
-                    &format!("event measure name=wakeups value:={wakeups} unit=/s"),
-                    "event measure name=cpu value:=1.5 unit=%",
+                    &format!("event metric name=wakeups value:={wakeups} unit=/s"),
+                    "event metric name=cpu value:=1.5 unit=%",
                 ],
             ),
             &src,
         )
     };
-    let nix = FakeNix::new(store.path(), vec![measuring("before", "12")]);
+    // The parent's still sends the event by its name before 2026-12-22.
+    let old = Spec {
+        always: true,
+        ..spec(
+            "idle",
+            &acts(
+                store.path(),
+                "before",
+                &["event measure name=wakeups value:=12 unit=/s"],
+            ),
+            &src,
+        )
+    };
+    let nix = FakeNix::new(store.path(), vec![old]);
     let options = Options {
         flake: repo.path().into(),
         state: state.path().into(),
@@ -28254,7 +28271,7 @@ fn a_measures_claim_is_judged_again_as_its_check_reads_the_commit() {
         third.said,
         "idle.wakeups 12/s (3) at the parent, 6.5/s (3) here: down by about 46%"
     );
-    assert_eq!(third.measures[0].moved.as_deref(), Some("down"));
+    assert_eq!(third.metrics[0].moved.as_deref(), Some("down"));
     // Borne out: nothing more is judged, and each change was recorded once.
     assert!(check(&nix, &options).unwrap().claims.is_none());
     assert!(judge_again(state.path(), repo.path(), &commit).is_none());
@@ -28266,13 +28283,13 @@ fn a_measures_claim_is_judged_again_as_its_check_reads_the_commit() {
     assert_eq!(newest.judged[0].bearing, Bearing::BorneOut);
 }
 
-/// A measure's claim short of readings on the parent's side, where no run reads the
+/// A metric's claim short of readings on the parent's side, where no run reads the
 /// parent's code of itself any more: each `provable prove --due` look runs the measuring check once
 /// on the parent's code, checked out apart and recorded apart from the branch's runs, and
 /// judges the claim again, until it has its readings. A check that cannot read there is
 /// run no more than `PARENT_RUNS` times on one parent.
 #[test]
-fn a_measures_claim_short_of_readings_on_the_parent_is_given_them_by_due() {
+fn a_metrics_claim_short_of_readings_on_the_parent_is_given_them_by_due() {
     use crate::claims::{Bearing, judge, record};
     use crate::due::{PARENT_RUNS, parent_readings, parent_state};
     let repo = tempfile::tempdir().unwrap();
@@ -28293,7 +28310,7 @@ fn a_measures_claim_short_of_readings_on_the_parent_is_given_them_by_due() {
         "-q",
         "--allow-empty",
         "-m",
-        "Wake less\n\nChange: performance\nMeasure: wakeups down",
+        "Wake less\n\nChange: performance\nMetric: wakeups down",
     ]);
     let commit = git(&["rev-parse", "HEAD"]);
     let src = store.path().join("src");
@@ -28302,7 +28319,7 @@ fn a_measures_claim_short_of_readings_on_the_parent_is_given_them_by_due() {
         always: true,
         ..spec("idle", &acts(store.path(), name, steps), &src)
     };
-    let reads = |wakeups: &str| format!("event measure name=wakeups value:={wakeups} unit=/s");
+    let reads = |wakeups: &str| format!("event metric name=wakeups value:={wakeups} unit=/s");
     let nix = FakeNix::new(store.path(), vec![]);
     *nix.by_commit.borrow_mut() = Some(
         [
@@ -28340,7 +28357,7 @@ fn a_measures_claim_short_of_readings_on_the_parent_is_given_them_by_due() {
     at_head();
     let newest = || crate::claims::newest(&state, &commit).unwrap().judged[0].clone();
     assert_eq!(newest().bearing, Bearing::Unobserved);
-    assert_eq!(newest().measures[0].at_parent.n, 0, "{:?}", newest());
+    assert_eq!(newest().metrics[0].at_parent.n, 0, "{:?}", newest());
 
     // Each look runs the check once on the parent's code, until the parent has three.
     for n in 1..=3 {
@@ -28352,7 +28369,7 @@ fn a_measures_claim_short_of_readings_on_the_parent_is_given_them_by_due() {
         );
         let report = ran[0].ran.as_ref().unwrap();
         assert_eq!(states(report), [("idle".into(), State::Succeeded)]);
-        assert_eq!(newest().measures[0].at_parent.n, n);
+        assert_eq!(newest().metrics[0].at_parent.n, n);
     }
     assert_eq!(newest().bearing, Bearing::BorneOut);
     assert_eq!(
@@ -28386,7 +28403,7 @@ fn a_measures_claim_short_of_readings_on_the_parent_is_given_them_by_due() {
         "-q",
         "--allow-empty",
         "-m",
-        "Wake more\n\nChange: performance\nMeasure: wakeups up",
+        "Wake more\n\nChange: performance\nMetric: wakeups up",
     ]);
     let next = git(&["rev-parse", "HEAD"]);
     nix.by_commit.borrow_mut().as_mut().unwrap().extend([
@@ -28428,7 +28445,7 @@ fn a_measurement_outlives_its_recording_and_is_compared_under_its_own_conditions
         "-q",
         "--allow-empty",
         "-m",
-        "Wake less\n\nChange: performance\nMeasure: wakeups down",
+        "Wake less\n\nChange: performance\nMetric: wakeups down",
     ]);
     let commit = git(&["rev-parse", "HEAD"]);
     let admitted = state.path().join("admissions/main").join(&commit);
@@ -28444,7 +28461,7 @@ fn a_measurement_outlives_its_recording_and_is_compared_under_its_own_conditions
             &acts(
                 store.path(),
                 name,
-                &[&format!("event measure name=wakeups value:={wakeups} unit=/s")],
+                &[&format!("event metric name=wakeups value:={wakeups} unit=/s")],
             ),
             &src,
         )
@@ -28531,13 +28548,13 @@ fn a_measurement_outlives_its_recording_and_is_compared_under_its_own_conditions
     );
 }
 
-/// How the readings decide a measure's claim: the way it moved against the way claimed, a
+/// How the readings decide a metric's claim: the way it moved against the way claimed, a
 /// spread they overlap in, inputs the commit did not change, a check that sends no reading,
-/// and a fix proven by a measure rather than a test. A step at no commit, or with changes
+/// and a fix proven by a metric rather than a test. A step at no commit, or with changes
 /// not committed, reads a commit's inputs when its key is one a clean step at that commit
 /// had. The records are scripted, as a check writes them.
 #[test]
-fn a_measures_claim_is_judged_by_the_readings_on_either_side() {
+fn a_metrics_claim_is_judged_by_the_readings_on_either_side() {
     use crate::claims::{Bearing, judge};
     let repo = tempfile::tempdir().unwrap();
     let state = repo.path().join(".provable");
@@ -28583,7 +28600,7 @@ fn a_measures_claim_is_judged_by_the_readings_on_either_side() {
                     "{}\n",
                     serde_json::json!({
                         "at": "2026-01-01T00:00:00.000Z", "log_bytes": 0, "by": "command",
-                        "event": { "kind": "measure", "name": "wakeups", "value": value, "unit": unit.get() },
+                        "event": { "kind": "metric", "name": "wakeups", "value": value, "unit": unit.get() },
                     })
                 ),
             };
@@ -28601,7 +28618,7 @@ fn a_measures_claim_is_judged_by_the_readings_on_either_side() {
     steps("idle", "k1", None, false, &[12.0]);
     steps("idle", "k1", Some(&start), true, &[10.5]);
     // Claimed down, and it went up.
-    let worse = commit("Slower\n\nChange: performance\nMeasure: idle.wakeups down");
+    let worse = commit("Slower\n\nChange: performance\nMetric: idle.wakeups down");
     steps("idle", "k2", Some(&worse), false, &[14.0, 15.0, 16.0]);
     // A dirty step under a key no clean step at the commit had: not the commit's.
     steps("idle", "k9", Some(&worse), true, &[1.0]);
@@ -28614,7 +28631,7 @@ fn a_measures_claim_is_judged_by_the_readings_on_either_side() {
         )
     );
     // Overlapping the parent's spread.
-    let same = commit("Tune\n\nChange: performance\nMeasure: wakeups lower");
+    let same = commit("Tune\n\nChange: performance\nMetric: wakeups lower");
     steps("idle", "k3", Some(&same), false, &[13.0, 14.5, 15.0]);
     assert_eq!(said(&same).0, Bearing::NotBorneOut);
     assert!(
@@ -28623,7 +28640,7 @@ fn a_measures_claim_is_judged_by_the_readings_on_either_side() {
         said(&same)
     );
     // Inputs the commit did not change: the check's key is the parent's.
-    let unchanged = commit("Docs\n\nChange: performance\nMeasure: idle");
+    let unchanged = commit("Docs\n\nChange: performance\nMetric: idle");
     steps("idle", "k3", Some(&unchanged), false, &[13.0, 14.0, 15.0]);
     assert_eq!(said(&unchanged).0, Bearing::NotBorneOut);
     assert!(
@@ -28631,8 +28648,8 @@ fn a_measures_claim_is_judged_by_the_readings_on_either_side() {
             .1
             .ends_with("so the commit changed nothing it measures")
     );
-    // A fix proven by a measure, no way claimed: it moved, so it is borne out.
-    let fix = commit("Mend\n\nChange: fix\nMeasure: wakeups");
+    // A fix proven by a metric, no way claimed: it moved, so it is borne out.
+    let fix = commit("Mend\n\nChange: fix\nMetric: wakeups");
     steps("idle", "k4", Some(&fix), false, &[6.0, 6.5, 7.0]);
     assert_eq!(
         said(&fix),
@@ -28657,7 +28674,7 @@ fn a_measures_claim_is_judged_by_the_readings_on_either_side() {
             false,
             &[100.0, 100.0, 100.0],
         );
-        let quick = commit("Wait less\n\nChange: performance\nMeasure: wait.wakeups down");
+        let quick = commit("Wait less\n\nChange: performance\nMetric: wait.wakeups down");
         unit.set(after);
         steps(
             "wait",
@@ -28674,7 +28691,7 @@ fn a_measures_claim_is_judged_by_the_readings_on_either_side() {
     unit.set(None);
     // A check that ran and sent no reading: unobserved, saying how it would be read.
     commit("Quiet");
-    let unread = commit("Quieter\n\nChange: performance\nMeasure: silent");
+    let unread = commit("Quieter\n\nChange: performance\nMetric: silent");
     steps("silent", "k5", Some(&unread), false, &[0.0]);
     let (bearing, why) = said(&unread);
     assert_eq!(bearing, Bearing::Unobserved);
@@ -28682,11 +28699,11 @@ fn a_measures_claim_is_judged_by_the_readings_on_either_side() {
         why.starts_with("silent sent no reading: a check sends each number"),
         "{why}"
     );
-    // A performance claim that names no measure.
+    // A performance claim that names no metric.
     let vague = commit("Faster\n\nChange: performance");
     assert_eq!(
         said(&vague),
-        (Bearing::Unobserved, "it names no measure (Measure:)".into())
+        (Bearing::Unobserved, "it names no metric (Metric:)".into())
     );
 }
 

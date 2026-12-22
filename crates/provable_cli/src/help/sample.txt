@@ -10,7 +10,7 @@ when you follow one.
   --run RUN           The run to read
   --kind KIND         Only events of this kind. provable says `step`, `wait` and `reused`,
                       and of a deployment also `fetch`, `service` and `command`. What a
-                      check's command sends is its own: `test`, `measure`, ...
+                      check's command sends is its own: `test`, `metric`, ...
   --after N           Only events after the N-th. Pass the `log_events` you were last given
                       to be told only what is new. Default: 0
   --lines N           How many of the log's last lines to print. Default: 20

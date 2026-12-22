@@ -124,7 +124,7 @@ pub fn send(words: &[String]) -> Result<(), String> {
         return provable_events::send_words::<TestEvent>(words).map(drop);
     }
     if provable_events::measuring::KINDS.contains(&kind.as_str()) {
-        return provable_events::send_words::<provable_events::measuring::MeasureEvent>(words).map(drop);
+        return provable_events::send_words::<provable_events::measuring::MetricEvent>(words).map(drop);
     }
     let event = provable_events::from_words(kind, fields)?;
     match Channel::given() {

@@ -3,7 +3,7 @@
 //!
 //! A commit's message may end with trailers that say what kind of change it is and what
 //! should be observed because of it: `Change: fix` with the `Rule:` that was broken and the
-//! `Test:` that states it, `Change: performance` with the `Measure:` that moves, and so on.
+//! `Test:` that states it, `Change: performance` with the `Metric:` that moves, and so on.
 //! A claim is a prediction, written with the change and carried by Git; what tests it is the
 //! step records provable already keeps. Here a claim is read, and what the records and the
 //! repository say of it is found; whether that bears it out is judged in
@@ -33,9 +33,9 @@ pub struct Claims {
     /// The tests that state what it claims (`Test:`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tests: Vec<String>,
-    /// The measures it says move (`Measure:`).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub measures: Vec<String>,
+    /// The metrics it says move (`Metric:`).
+    #[serde(default, alias = "measures", skip_serializing_if = "Vec::is_empty")]
+    pub metrics: Vec<String>,
     /// Kinds named with `Change:` that are not of [`KINDS`]: said, so a misspelling shows.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unknown: Vec<String>,
@@ -54,7 +54,7 @@ impl Claims {
         let names: Vec<String> = [
             named("rule", &self.rules),
             named("test", &self.tests),
-            named("measure", &self.measures),
+            named("metric", &self.metrics),
         ]
         .into_iter()
         .flatten()
@@ -162,7 +162,8 @@ pub fn claims(message: &str) -> Claims {
             }
             "rule" => claims.rules.push(value),
             "test" => claims.tests.extend(listed(&value)),
-            "measure" => claims.measures.push(value),
+            // Commits before 2026-12-22 say `Measure:`, and stay as they are.
+            "metric" | "measure" => claims.metrics.push(value),
             _ => {}
         }
     }
@@ -269,8 +270,8 @@ pub fn span(repository: &Path, from: &str, to: &str) -> Result<Span, String> {
 }
 
 /// The schema of a judgement of a commit's claims.
-/// `v1` had no `measures`, `v2` no `median` of a measure's readings or `change`, and `v3`
-/// called `judged` `verdicts`; all are read as this.
+/// `v1` had no `metrics`, and `v2` no `median` of a metric's readings or `change`; `v3` and
+/// before called `metrics` `measures` and `judged` `verdicts`. All are read as this.
 pub const JUDGEMENT_SCHEMA: &str = "provable.claims.v4";
 
 /// What the records say of each claim of an admitted commit: written beside its admission
@@ -299,7 +300,7 @@ impl provable_records::Schema for Judgement {
 
 pub use provable_judgement::{Bearing, JudgedClaim, READINGS};
 
-/// The readings of every measure a check sent in a run on `commit`'s inputs or `parent`'s.
+/// The readings of every metric a check sent in a run on `commit`'s inputs or `parent`'s.
 /// A check's inputs at a commit are the keys of its steps whose run was at that commit with
 /// nothing changed in the tree; every step under one of those keys, at whatever commit or
 /// none, read the same inputs, and its readings count. A step reused or not started read
@@ -373,7 +374,7 @@ fn measured(state: &Path, parent: Option<&str>, commit: &str) -> Measured {
         match crate::measured::of(step.state, &step.record) {
             Ok(Some(measurement)) => measured.read.extend(measurement.values.into_iter().map(|value| Read {
                 check: step.check.clone(),
-                measure: value.name,
+                metric: value.name,
                 how: How {
                     conditions: measurement.conditions.clone(),
                     unit: value.unit,
@@ -416,7 +417,7 @@ pub fn record(state: &Path, judgement: &Judgement) -> Result<(), String> {
 }
 
 /// Judge `commit`'s claims again, when its newest judgement here has a claim judged by
-/// measures that was unobserved: a measuring check runs of itself, after the gate, so its
+/// metrics that was unobserved: a measuring check runs of itself, after the gate, so its
 /// readings come later. The judgement is recorded when it is another. None when there
 /// is nothing to judge again.
 pub fn judge_again(state: &Path, repository: &Path, commit: &str) -> Option<Result<Judgement, String>> {
@@ -424,7 +425,7 @@ pub fn judge_again(state: &Path, repository: &Path, commit: &str) -> Option<Resu
     let claims = &before.claims;
     let waiting = before.judged.iter().any(|claim| {
         claim.bearing == Bearing::Unobserved
-            && !claims.measures.is_empty()
+            && !claims.metrics.is_empty()
             && (claim.kind == "performance" || (claim.kind == "fix" && claims.tests.is_empty()))
     });
     if !waiting {
@@ -558,9 +559,9 @@ pub fn judge_with(
             .collect(),
         said: red.said,
     });
-    // What the runs read of each measure, only when a measure is claimed: it reads every
+    // What the runs read of each metric, only when a metric is claimed: it reads every
     // step record here.
-    let measured = (!claims.measures.is_empty()).then(|| measured(state, parent.as_deref(), commit));
+    let measured = (!claims.metrics.is_empty()).then(|| measured(state, parent.as_deref(), commit));
     let changed = match &parent {
         Some(parent) if claims.changes.iter().any(|kind| kind == "dependency") => {
             Some(changed(repository, parent, commit)?)
@@ -569,7 +570,7 @@ pub fn judge_with(
     };
     let observed = Observed {
         tests: &claims.tests,
-        measures: &claims.measures,
+        metrics: &claims.metrics,
         at_commit: &at_commit,
         at_parent: at_parent.as_ref(),
         against_parent: against_parent.as_ref(),
@@ -690,8 +691,13 @@ mod tests {
         assert!(claims("Subject\n\nbody\n").is_empty());
         // Keys are read whatever their case, values trimmed.
         assert_eq!(
-            claims("S\n\nchange:  Performance\nmeasure: idle cpu").said(),
-            "performance (measure idle cpu)"
+            claims("S\n\nchange:  Performance\nmetric: idle cpu").said(),
+            "performance (metric idle cpu)"
+        );
+        // As commits said it before.
+        assert_eq!(
+            claims("S\n\nChange: performance\nMeasure: idle cpu"),
+            claims("S\n\nChange: performance\nMetric: idle cpu")
         );
     }
 }

@@ -38,7 +38,7 @@ may have been the machine; the refusal stays on record, and the admission lists 
   --cache-budget SIZE     The most that kept folders and outputs may take together
   --cache-slot-limit SIZE The most one kept folder may hold
 
-A commit that claims something in its trailers (`Change:`, `Test:`, `Measure:`) has each
+A commit that claims something in its trailers (`Change:`, `Test:`, `Metric:`) has each
 claim judged from the records. For a `fix`, its test is also run on the parent's code, to
 see it fail there. A claim refuses a commit only when the target says so (`claims`).
 Trailers are the message's last paragraph, every line of it `Name: value`. A `Change:`

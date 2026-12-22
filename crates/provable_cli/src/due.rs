@@ -72,9 +72,9 @@ pub struct ParentRun {
     pub ran: Result<Report, String>,
 }
 
-/// For HEAD's newest judgement of its claims, when a claim judged by measures is
+/// For HEAD's newest judgement of its claims, when a claim judged by metrics is
 /// unobserved because its parent has fewer than [`crate::claims::READINGS`] readings of a
-/// measure (and the commit changed what that check measures): run that check once on the
+/// metric (and the commit changed what that check measures): run that check once on the
 /// parent's code, checked out apart, in [`parent_state`], so the parent's side gains a
 /// reading; then judge the claims again. One run per check per look, as the commit's own
 /// side gains one per run of the check, and at most [`PARENT_RUNS`] on one parent. Nothing
@@ -96,7 +96,7 @@ pub fn parent_readings(nix: &dyn Nix, options: &Options) -> Vec<ParentRun> {
         .judged
         .iter()
         .filter(|claim| claim.bearing == crate::claims::Bearing::Unobserved)
-        .flat_map(|claim| &claim.measures)
+        .flat_map(|claim| &claim.metrics)
         .filter(|seen| seen.at_parent.n < crate::claims::READINGS && !seen.same_inputs)
         .map(|seen| seen.check.clone())
         .collect();

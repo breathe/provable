@@ -2,9 +2,9 @@
 //!
 //! A caller reads the claim from the commit's message, and finds the passes of the commit
 //! and of its parent, the run of the commit's tests against its parent's code, the readings
-//! of its measures and the files it changed. What they come to is decided here.
+//! of its metrics and the files it changed. What they come to is decided here.
 
-use crate::{Bearing, MeasureSeen, Measured, READINGS, Series, series};
+use crate::{Bearing, Measured, MetricSeen, READINGS, Series, series};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -18,10 +18,10 @@ pub struct JudgedClaim {
     /// Each test the claim names, as the commit's and its parent's passes saw it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tests: Vec<TestSeen>,
-    /// Each measure the claim names, as the commit's and its parent's runs read it, when it
+    /// Each metric the claim names, as the commit's and its parent's runs read it, when it
     /// is judged by them.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub measures: Vec<MeasureSeen>,
+    #[serde(default, alias = "measures", skip_serializing_if = "Vec::is_empty")]
+    pub metrics: Vec<MetricSeen>,
 }
 
 impl JudgedClaim {
@@ -31,7 +31,7 @@ impl JudgedClaim {
             bearing,
             said: said.into(),
             tests,
-            measures: vec![],
+            metrics: vec![],
         }
     }
 
@@ -114,9 +114,9 @@ pub struct Changed {
 /// looked for because nothing the commit claims asks it.
 #[derive(Debug, Clone, Copy)]
 pub struct Observed<'a> {
-    /// The tests and the measures the commit names.
+    /// The tests and the metrics the commit names.
     pub tests: &'a [String],
-    pub measures: &'a [String],
+    pub metrics: &'a [String],
     pub at_commit: &'a TestsSeen,
     /// None when the parent was not admitted here.
     pub at_parent: Option<&'a TestsSeen>,
@@ -135,16 +135,16 @@ pub struct Observed<'a> {
 /// - `refactor`: every check the parent met the commit met, and every test the parent's
 ///   passes saw ran at the commit and passed: none removed, none that ends differently.
 /// - `dependency`: what changed from the parent is lock files and pinned commits only.
-/// - `performance`, and a `fix` that names a measure and no test: a measure it names moved
+/// - `performance`, and a `fix` that names a metric and no test: a metric it names moved
 ///   beyond the parent's readings, the way it says.
 /// - any other: not judged yet.
 pub fn judge_claim(kind: &str, observed: &Observed) -> JudgedClaim {
     match kind {
-        "fix" if observed.tests.is_empty() && !observed.measures.is_empty() => by_measures(kind, observed),
-        "performance" if observed.measures.is_empty() => {
-            JudgedClaim::new(kind, Bearing::Unobserved, "it names no measure (Measure:)", vec![])
+        "fix" if observed.tests.is_empty() && !observed.metrics.is_empty() => by_metrics(kind, observed),
+        "performance" if observed.metrics.is_empty() => {
+            JudgedClaim::new(kind, Bearing::Unobserved, "it names no metric (Metric:)", vec![])
         }
-        "performance" => by_measures(kind, observed),
+        "performance" => by_metrics(kind, observed),
         "fix" => fix(kind, observed),
         "feature" => feature(kind, observed),
         "refactor" => refactor(kind, observed),
@@ -359,11 +359,11 @@ fn dependency(kind: &str, changed: Option<&Changed>) -> JudgedClaim {
     JudgedClaim::new(kind, bearing, said, vec![])
 }
 
-/// Which way a claimed measure is said to move, from the last word of `Measure:`: `down`
+/// Which way a claimed metric is said to move, from the last word of `Metric:`: `down`
 /// (or `lower`, `less`, `fewer`), `up` (or `higher`, `more`); none, and either way is the
-/// claim. The name is what comes before it: a measure, the check that sends it, or both
-/// as `<check>.<measure>`.
-fn measure_claimed(said: &str) -> (String, Option<&'static str>) {
+/// claim. The name is what comes before it: a metric, the check that sends it, or both
+/// as `<check>.<metric>`.
+fn metric_claimed(said: &str) -> (String, Option<&'static str>) {
     let words: Vec<&str> = said.split_whitespace().collect();
     let way = match words.last().map(|w| w.to_ascii_lowercase()).as_deref() {
         Some("down" | "lower" | "less" | "fewer") => Some("down"),
@@ -377,30 +377,30 @@ fn measure_claimed(said: &str) -> (String, Option<&'static str>) {
     (name, way)
 }
 
-/// A claim judged by the measures it names (`Measure:`): borne out when one
+/// A claim judged by the metrics it names (`Metric:`): borne out when one
 /// of them moved beyond the parent's readings (the way the claim says, when it says one),
 /// not borne out when one moved the other way, or when every one was read enough and none
 /// moved; unobserved otherwise, saying what is missing.
-fn by_measures(kind: &str, observed: &Observed) -> JudgedClaim {
+fn by_metrics(kind: &str, observed: &Observed) -> JudgedClaim {
     let nothing = Measured::default();
     let measured = observed.measured.unwrap_or(&nothing);
     let read = series(measured);
-    let mut seen: Vec<MeasureSeen> = vec![];
+    let mut seen: Vec<MetricSeen> = vec![];
     let mut said: Vec<String> = vec![];
     let (mut moved, mut against, mut short) = (false, false, false);
-    for claimed in observed.measures {
-        let (name, way) = measure_claimed(claimed);
+    for claimed in observed.metrics {
+        let (name, way) = metric_claimed(claimed);
         let matching: Vec<&Series> = read
             .iter()
             .filter(|Series { seen: s, .. }| {
-                s.measure == name || s.check == name || format!("{}.{}", s.check, s.measure) == name
+                s.metric == name || s.check == name || format!("{}.{}", s.check, s.metric) == name
             })
             .collect();
         if matching.is_empty() {
             short = true;
             said.push(match measured.checks.contains(&name) {
                 true => format!(
-                    "{name} sent no reading: a check sends each number it measures as an event (`provable-event measure name=… value=…`)"
+                    "{name} sent no reading: a check sends each number it measures as an event (`provable-event metric name=… value=…`)"
                 ),
                 false => format!("no check here read {name} on the parent's or the commit's inputs"),
             });
@@ -411,7 +411,7 @@ fn by_measures(kind: &str, observed: &Observed) -> JudgedClaim {
             let both = format!(
                 "{}.{}{how} {} at the parent, {} here",
                 series.check,
-                series.measure,
+                series.metric,
                 series.at_parent.said(unit),
                 series.at_commit.said(unit)
             );
@@ -463,7 +463,7 @@ fn by_measures(kind: &str, observed: &Observed) -> JudgedClaim {
         Bearing::Unobserved
     };
     JudgedClaim {
-        measures: seen,
+        metrics: seen,
         ..JudgedClaim::new(kind, bearing, said.join("; "), vec![])
     }
 }
@@ -511,7 +511,7 @@ mod tests {
                     });
                     let observed = Observed {
                         tests: &named,
-                        measures: &[],
+                        metrics: &[],
                         at_commit: &at_commit,
                         at_parent: at_parent.as_ref(),
                         against_parent: ran.as_ref(),
@@ -544,17 +544,17 @@ mod tests {
     }
 
     /// A measurement that could not be read might have been any of those claimed: with one,
-    /// a measure that did not move is unobserved and never not borne out.
+    /// a metric that did not move is unobserved and never not borne out.
     #[test]
     fn a_measurement_that_cannot_be_read_never_decides_against_a_claim() {
-        let measures = ["took down".to_owned()];
+        let metrics = ["took down".to_owned()];
         let nothing = TestsSeen::default();
         for unread in [vec![], vec!["it is not JSON".to_owned()]] {
             let measured = Measured {
                 read: [false, true]
                     .map(|on_commit| crate::Read {
                         check: "bench".into(),
-                        measure: "took".into(),
+                        metric: "took".into(),
                         how: crate::How {
                             conditions: provable_steps::measurement::Conditions {
                                 system: "s".into(),
@@ -580,7 +580,7 @@ mod tests {
                 "performance",
                 &Observed {
                     tests: &[],
-                    measures: &measures,
+                    metrics: &metrics,
                     at_commit: &nothing,
                     at_parent: None,
                     against_parent: None,

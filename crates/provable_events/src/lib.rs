@@ -90,16 +90,16 @@ pub mod testing {
 }
 
 /// What a measurement says it read: the event a check sends for each number it measures, and
-/// what a claim that a measure moves (`Measure:`) is judged by.
+/// what a claim that a metric moves (`Metric:`) is judged by.
 pub mod measuring {
     use serde::{Deserialize, Serialize};
 
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
-    pub enum MeasureEvent {
-        /// One reading of one measure.
-        Measure {
-            /// The measure, as the check names it: the same name in every run.
+    pub enum MetricEvent {
+        /// One reading of one metric.
+        Metric {
+            /// The metric, as the check names it: the same name in every run.
             name: String,
             value: f64,
             /// What it is counted in, for whoever reads it (`%`, `/s`).
@@ -109,7 +109,7 @@ pub mod measuring {
     }
 
     /// The kinds of event this type is.
-    pub const KINDS: [&str; 1] = ["measure"];
+    pub const KINDS: [&str; 1] = ["metric"];
 }
 
 /// The variable that names the channel: the file an event is added to.

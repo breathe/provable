@@ -1,4 +1,4 @@
-//! What the readings of a measure come to: whether it moved between a commit's parent and
+//! What the readings of a metric come to: whether it moved between a commit's parent and
 //! the commit, and by how much.
 //!
 //! A caller reads the measurements that steps on either's inputs made. Which of them may be
@@ -8,16 +8,17 @@ use provable_steps::measurement::{Conditions, Projection};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
-/// The fewest readings of a measure, at the parent and at the commit each, that it is
+/// The fewest readings of a metric, at the parent and at the commit each, that it is
 /// judged to have moved from: with fewer, how far it strays from run to run is not known.
 pub const READINGS: usize = 3;
 
-/// One measure that one check sends, as the runs of the check on the parent's inputs and on
+/// One metric that one check sends, as the runs of the check on the parent's inputs and on
 /// the commit's read it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct MeasureSeen {
+pub struct MetricSeen {
     pub check: String,
-    pub measure: String,
+    #[serde(alias = "measure")]
+    pub metric: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unit: Option<String>,
     pub at_parent: Readings,
@@ -35,7 +36,7 @@ pub struct MeasureSeen {
     pub change: Option<Moved>,
 }
 
-/// How much a measure moved, each as a fraction of the parent's reading (`-0.46` is 46%
+/// How much a metric moved, each as a fraction of the parent's reading (`-0.46` is 46%
 /// lower): `about`, from the median at the parent to the median at the commit; `least` and
 /// `most`, the nearest and farthest any reading at the commit is from any at the parent.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -128,7 +129,7 @@ impl Readings {
     }
 }
 
-/// What the runs read of each measure, on the parent's inputs and on the commit's.
+/// What the runs read of each metric, on the parent's inputs and on the commit's.
 #[derive(Debug, Clone, Default)]
 pub struct Measured {
     pub read: Vec<Read>,
@@ -140,11 +141,11 @@ pub struct Measured {
     pub unread: Vec<String>,
 }
 
-/// What one step read of one measure.
+/// What one step read of one metric.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Read {
     pub check: String,
-    pub measure: String,
+    pub metric: String,
     pub how: How,
     /// Whether the step's inputs are the parent's, and whether they are the commit's.
     pub on_parent: bool,
@@ -189,15 +190,15 @@ impl How {
     }
 }
 
-/// The readings of one measure that were read alike.
+/// The readings of one metric that were read alike.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Series {
-    pub seen: MeasureSeen,
-    /// How they were, when others of the measure were read otherwise.
+    pub seen: MetricSeen,
+    /// How they were, when others of the metric were read otherwise.
     pub alike: Option<String>,
 }
 
-/// What `measured` comes to, for each measure of each check: one series for each way it was
+/// What `measured` comes to, for each metric of each check: one series for each way it was
 /// read. Where some way was read on both sides, those read on one side alone have nothing
 /// to be compared with, and are left out.
 pub fn series(measured: &Measured) -> Vec<Series> {
@@ -205,7 +206,7 @@ pub fn series(measured: &Measured) -> Vec<Series> {
     type Sides = (Vec<f64>, Vec<f64>);
     let mut read: BTreeMap<(&str, &str), Vec<(&How, Sides)>> = BTreeMap::new();
     for one in &measured.read {
-        let ways = read.entry((&one.check, &one.measure)).or_default();
+        let ways = read.entry((&one.check, &one.metric)).or_default();
         let at = match ways.iter().position(|(known, _)| known.compares(&one.how)) {
             Some(at) => at,
             None => {
@@ -222,14 +223,14 @@ pub fn series(measured: &Measured) -> Vec<Series> {
         }
     }
     let mut series = vec![];
-    for ((check, measure), ways) in read {
+    for ((check, metric), ways) in read {
         let how: Vec<How> = ways.iter().map(|(how, _)| (*how).clone()).collect();
         let compared = |(parent, commit): &Sides| !parent.is_empty() && !commit.is_empty();
         let any = ways.iter().any(|(_, sides)| compared(sides));
         for (one, sides) in ways.iter().filter(|(_, sides)| !any || compared(sides)) {
             let same_inputs = measured.same_inputs.contains(check);
             series.push(Series {
-                seen: moved(check, measure, one.unit.clone(), sides, same_inputs),
+                seen: moved(check, metric, one.unit.clone(), sides, same_inputs),
                 alike: one.apart(&how),
             });
         }
@@ -237,15 +238,15 @@ pub fn series(measured: &Measured) -> Vec<Series> {
     series
 }
 
-/// Whether the measure moved from the parent's readings to the commit's: it did when every
+/// Whether the metric moved from the parent's readings to the commit's: it did when every
 /// one of the commit's is beyond every one of the parent's, with enough of each.
 fn moved(
     check: &str,
-    measure: &str,
+    metric: &str,
     unit: Option<String>,
     (parent, commit): &(Vec<f64>, Vec<f64>),
     same_inputs: bool,
-) -> MeasureSeen {
+) -> MetricSeen {
     let (at_parent, at_commit) = (Readings::of(parent), Readings::of(commit));
     let enough = at_parent.n >= READINGS && at_commit.n >= READINGS && !same_inputs;
     let moved = match (at_parent.low, at_parent.high, at_commit.low, at_commit.high) {
@@ -254,9 +255,9 @@ fn moved(
         _ => None,
     };
     let change = moved.as_ref().and_then(|_| Moved::of(&at_parent, &at_commit));
-    MeasureSeen {
+    MetricSeen {
         check: check.to_owned(),
-        measure: measure.to_owned(),
+        metric: metric.to_owned(),
         unit,
         at_parent,
         at_commit,
@@ -303,7 +304,7 @@ mod tests {
     fn read(how: &How, on_commit: bool, readings: &[f64]) -> Read {
         Read {
             check: "bench".into(),
-            measure: "took".into(),
+            metric: "took".into(),
             how: how.clone(),
             on_parent: !on_commit,
             on_commit,
@@ -311,7 +312,7 @@ mod tests {
         }
     }
 
-    /// Of every two ways to read a measure, one at the parent and one at the commit, a
+    /// Of every two ways to read a metric, one at the parent and one at the commit, a
     /// movement is said only when nothing but what ran beside the step differs: another
     /// unit, another condition or another version of the computation is never compared.
     #[test]
@@ -370,7 +371,7 @@ mod tests {
         lists
     }
 
-    /// Over every pair of short lists of readings: a measure moved exactly when each side
+    /// Over every pair of short lists of readings: a metric moved exactly when each side
     /// has enough of them and every pair, one from each side, is ordered one way; and the
     /// other way round it moved the other way. A check that read the same inputs at both
     /// never moved.

@@ -333,13 +333,14 @@ impl TakeEnded {
 }
 
 impl Schema for TakeRecord {
-    const SCHEMA: &'static str = "provable.take.v5";
-    /// `v4` had no `differed`.
+    const SCHEMA: &'static str = "provable.take.v6";
+    /// `v4` had no `differed`, and `v5` called a claim's `metrics` `measures`.
     const BEFORE: &'static [&'static str] = &[
         "provable.take.v1",
         "provable.take.v2",
         "provable.take.v3",
         "provable.take.v4",
+        "provable.take.v5",
     ];
 }
 

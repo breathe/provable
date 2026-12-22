@@ -9,10 +9,9 @@ as the design says.
 
 - The model's words are not yet the words everywhere. *Verdict* remains where it is a name
   that is read back: the folder a state folder keeps its passes in (`verdicts/<key>.json`)
-  and the cause `verdicts_unreadable`. The text and the
-  code still say *observation* for a measurement in places,
-  and *measure* for a metric (the `measure` event and the `Measure:` line of a commit among
-  them).
+  and the cause `verdicts_unreadable`. The text and the code still say *observation* for a
+  measurement in places. A `measure` event and a commit's `Measure:` line are still read, as
+  the `metric` event and `Metric:`, until no project sends the event.
 - The commands do not yet follow the stages as how_it_works.md says. Nothing shows what
   is due (`show due`). `provable deploy NAME` is `deploy want` then `deploy run`.
 - What a deployment's verify proved is recorded and waited for as *qualified*

@@ -3,8 +3,8 @@ have not passed here within their interval. A failure does not count, so a check
 failed is due again at once. When nothing is due it says when each check next is.
 
 Then, unless interrupted, it does two more things a machine does of itself:
-- when the commit claims that a measure moves and its parent has too few readings of it, it
-  runs the check that sends that measure on the parent's code, once for each look;
+- when the commit claims that a metric moves and its parent has too few readings of it, it
+  runs the check that sends that metric on the parent's code, once for each look;
 - it collects the Nix store when provable has let something go since the last collection
   (see `provable machine gc --help`).
 

@@ -534,7 +534,7 @@ it. A claim is a prediction, tested by steps that run anyway.
 | `fix` | A named rule was broken and now holds | The named test fails on the parent and passes on the commit |
 | `feature` | New behaviour | The named tests are new, or newly pass |
 | `refactor` | Nothing observable changes | Every check on both ended the same, and no test was removed |
-| `performance` | A named measure moves, by about how much | Readings on both sides, moved beyond their own spread |
+| `performance` | A named metric moves, by about how much | Readings on both sides, moved beyond their own spread |
 | `dependency` | Only an input moved | Only the lock changed |
 | `declaration` | What is declared to provable changed | The steps differ as said |
 

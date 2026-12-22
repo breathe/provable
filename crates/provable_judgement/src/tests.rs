@@ -584,7 +584,7 @@ fn nothing_here_starts_a_process_or_opens_a_connection() {
         ("claims.rs", include_str!("claims.rs")),
         ("explain.rs", include_str!("explain.rs")),
         ("manifest.rs", include_str!("manifest.rs")),
-        ("measures.rs", include_str!("measures.rs")),
+        ("metrics.rs", include_str!("metrics.rs")),
         ("standing.rs", include_str!("standing.rs")),
         ("stopping.rs", include_str!("stopping.rs")),
         ("target.rs", include_str!("target.rs")),

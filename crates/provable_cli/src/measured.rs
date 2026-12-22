@@ -1,10 +1,10 @@
 //! The measurements of a step ([`Measurement`]), made from what its run recorded.
 //!
-//! One projection so far: the numbers the step's command sent, a `measure` event for each
-//! reading (`provable-event measure`). It is made as the step ends and is kept with the
+//! One projection so far: the numbers the step's command sent, a `metric` event for each
+//! reading (`provable-event metric`). It is made as the step ends and is kept with the
 //! run's records, so a claim can be judged by it after the events are gone (`old_runs`).
 
-use provable_events::measuring::MeasureEvent;
+use provable_events::measuring::MetricEvent;
 use provable_records::{DirectoryStore, Name};
 use provable_steps::measurement::{Conditions, Measurement, Of, Projection, Span, Value};
 use std::path::Path;
@@ -12,6 +12,13 @@ use std::path::Path;
 /// The projection that takes each number the command sent, as it sent it.
 const SENT: &str = "sent";
 const SENT_VERSION: u32 = 1;
+
+/// Whether an event of `kind` is a reading of a metric. It was sent as a `measure` before
+/// 2026-12-22, and is read so while a project that sends one, or a run that recorded one,
+/// is about.
+pub fn is_reading(kind: Option<&str>) -> bool {
+    matches!(kind, Some("metric" | "measure"))
+}
 
 /// Where the measurement of `step` by `projection` is in the state folder.
 fn name(run: &str, step: &str, projection: &str) -> Result<Name, String> {
@@ -56,12 +63,13 @@ fn sent(state: &Path, record: &serde_json::Value) -> Result<Option<Measurement>,
     let mut values: Vec<Value> = vec![];
     let mut unread = 0;
     for entry in entries.into_iter().filter(|entry| entry.by == "command") {
-        let measures = entry.kind() == Some("measure");
-        let Some(event) = entry.event.filter(|_| measures) else {
+        let reading = is_reading(entry.kind());
+        let Some(mut event) = entry.event.filter(|_| reading) else {
             unread += usize::from(entry.unreadable.is_some());
             continue;
         };
-        let Ok(MeasureEvent::Measure { name, value, unit }) = serde_json::from_value(event) else {
+        event["kind"] = "metric".into();
+        let Ok(MetricEvent::Metric { name, value, unit }) = serde_json::from_value(event) else {
             unread += 1;
             continue;
         };

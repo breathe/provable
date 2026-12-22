@@ -369,7 +369,7 @@
       provable.recheckAfter = true;
 
       provable.targets.main = {
-        # A commit that says what it is (`Change:`, `Test:`, `Measure:`) is held to it: one
+        # A commit that says what it is (`Change:`, `Test:`, `Metric:`) is held to it: one
         # whose claim the evidence contradicts does not land. A claim not yet tried, and a
         # commit that claims nothing, land as before.
         claims = "uncontradicted";
