@@ -27287,20 +27287,18 @@ fn status_finds_the_repository_of_a_deployment_that_asks_a_channel_by_what_it_ad
 #[test]
 fn a_machines_jobs_take_turns_and_what_another_machine_waits_for_goes_first() {
     use crate::schedule::Wait;
-    use crate::turn::{Asked, turn, wanted};
+    use crate::turn::{Asked, said, turn, wanted};
     let root = tempfile::tempdir().unwrap();
-    let asks = |name: &str, asked: bool, holds: &[&str], now: u64| {
-        turn(&Asked {
-            root: root.path().into(),
-            name: name.into(),
-            asked,
-            holds: holds.iter().map(|held| (*held).to_owned()).collect(),
-            capacity: 2,
-            interval: 30,
-            now,
-        })
-        .unwrap()
+    let asking = |name: &str, asked: bool, holds: &[&str], now: u64| Asked {
+        root: root.path().into(),
+        name: name.into(),
+        asked,
+        holds: holds.iter().map(|held| (*held).to_owned()).collect(),
+        capacity: 2,
+        interval: 30,
+        now,
     };
+    let asks = |name: &str, asked: bool, holds: &[&str], now: u64| turn(&asking(name, asked, holds, now)).unwrap();
     let ask = |name: &str, asked: bool, now: u64| asks(name, asked, &[], now);
     let full = Wait::Capacity { running: 2 };
 
@@ -27310,7 +27308,7 @@ fn a_machines_jobs_take_turns_and_what_another_machine_waits_for_goes_first() {
     let two = ask("take-two", false, 100).unwrap();
     assert_eq!(ask("take-three", false, 101).unwrap_err(), full);
     assert_eq!(ask("build-app", true, 102).unwrap_err(), full);
-    let said: Vec<(String, bool, bool)> = {
+    let kept: Vec<(String, bool, bool)> = {
         let mut all = wanted(root.path(), 102);
         all.sort_by(|a, b| a.0.name.cmp(&b.0.name));
         all.into_iter()
@@ -27318,7 +27316,7 @@ fn a_machines_jobs_take_turns_and_what_another_machine_waits_for_goes_first() {
             .collect()
     };
     assert_eq!(
-        said,
+        kept,
         [
             ("build-app".to_owned(), false, true),
             ("take-one".to_owned(), true, false),
@@ -27328,8 +27326,17 @@ fn a_machines_jobs_take_turns_and_what_another_machine_waits_for_goes_first() {
     );
     // A take ends. The place is the build's, though the third take wanted one first and
     // asks first: it is kept until the build asks again.
+    // Who has the places, and who is before it, is said by name.
+    assert_eq!(
+        said(&asking("build-app", true, &[], 102), &full),
+        "this machine runs 2 jobs at a time; running: take-one, take-two; first in line: none"
+    );
     one.end();
     assert_eq!(ask("take-three", false, 103).unwrap_err(), full);
+    assert_eq!(
+        said(&asking("take-three", false, &[], 103), &full),
+        "this machine runs 2 jobs at a time; running: take-two; first in line: build-app"
+    );
     let build = ask("build-app", true, 104).unwrap();
     // A job does not run beside itself.
     assert_eq!(

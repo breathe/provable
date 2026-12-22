@@ -143,6 +143,12 @@ fn forget(root: &Path, now: u64) {
     }
 }
 
+/// Who waits decides the order: what another machine was told is taken, then what has
+/// wanted longest.
+fn in_turn(a: &Wanted, b: &Wanted) -> std::cmp::Ordering {
+    (!a.asked, a.since, &a.name).cmp(&(!b.asked, b.since, &b.name))
+}
+
 /// Ask for `asked`'s turn: the turn, or why it waits. Its file says which, either way.
 pub fn turn(asked: &Asked) -> Result<Result<Turn, Wait>, String> {
     let failed = |what: &str, error: std::io::Error| format!("{}: {what}: {error}", asked.root.display());
@@ -186,9 +192,7 @@ pub fn turn(asked: &Asked) -> Result<Result<Turn, Wait>, String> {
         Some(at) => all[at].0 = mine.clone(),
         None => all.push((mine.clone(), false)),
     }
-    // Who waits decides the order: what another machine was told is taken, then what has
-    // wanted longest.
-    all.sort_by(|(a, _), (b, _)| (!a.asked, a.since, &a.name).cmp(&(!b.asked, b.since, &b.name)));
+    all.sort_by(|(a, _), (b, _)| in_turn(a, b));
     let tasks: Vec<Task> = all
         .iter()
         .map(|(wanted, _)| Task {
@@ -226,11 +230,31 @@ pub fn turn(asked: &Asked) -> Result<Result<Turn, Wait>, String> {
     Ok(Ok(Turn { _lock: lock, file }))
 }
 
-/// Why a job waits, in a line.
-pub fn said(wait: &Wait) -> String {
+/// Why `asked` waits, in a line. For want of a place it names the jobs that have one or go
+/// first, as they are when this is asked.
+pub fn said(asked: &Asked, wait: &Wait) -> String {
     match wait {
-        Wait::Capacity { running } => {
-            format!("as many jobs run or go first as this machine runs at a time ({running})")
+        Wait::Capacity { .. } => {
+            let mut all = wanted(&asked.root, asked.now);
+            all.sort_by(|(a, _), (b, _)| in_turn(a, b));
+            let runs = all.iter().filter(|(_, runs)| *runs).map(|(job, _)| job.name.as_str());
+            let runs: Vec<&str> = runs.collect();
+            let first: Vec<&str> = all
+                .iter()
+                .take_while(|(job, _)| job.name != asked.name)
+                .filter(|(_, runs)| !runs)
+                .map(|(job, _)| job.name.as_str())
+                .collect();
+            let listed = |names: &[&str]| match names {
+                [] => "none".to_owned(),
+                names => names.join(", "),
+            };
+            format!(
+                "this machine runs {} jobs at a time; running: {}; first in line: {}",
+                asked.capacity,
+                listed(&runs),
+                listed(&first)
+            )
         }
         Wait::Resource { resource, held_by } if resource == held_by => format!("{held_by} is still running"),
         Wait::Resource { resource, held_by } => format!("{held_by} holds {resource}"),

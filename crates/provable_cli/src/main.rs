@@ -3663,7 +3663,7 @@ fn main() -> ExitCode {
                 eprintln!(
                     "provable machine turn: {} waits: {}",
                     asked.name,
-                    provable_cli::turn::said(&wait)
+                    provable_cli::turn::said(&asked, &wait)
                 );
                 ExitCode::from(75)
             }
