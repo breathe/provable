@@ -381,6 +381,7 @@ No branch, so no push or branch listing carries them.
 | `refs/provable/channel/<target>` | The channel: `channel.json`, a generated `flake.nix`, and the co-signature `channel.sig` | `provable.channel`, `provable.cosignature` | [channel.rs](../crates/provable_cli/src/channel.rs) |
 | `refs/provable/source/<target>` | The admitted commit the channel names | | [channel.rs](../crates/provable_cli/src/channel.rs) |
 | `refs/provable/wanted/<target>` | The commit a gate asks other machines to build | `provable.wanted` | [channel.rs](../crates/provable_cli/src/channel.rs) |
+| `refs/provable/requests/<target>/<commit>` | One request, which a machine that proves answers | `provable.wanted` | [channel.rs](../crates/provable_cli/src/channel.rs) |
 | `refs/provable/verified/<target>/<deployment>` | What a deployment proved | `provable.verified` | [channel.rs](../crates/provable_cli/src/channel.rs) |
 | `refs/provable/taken/<input>` | What a repository says of its takes of an input | `provable.took` | [channel.rs](../crates/provable_cli/src/channel.rs) |
 | `refs/provable/seen/<digest>/<input>` | Another repository's taken ref, as last fetched | | [change.rs](../crates/provable_cli/src/change.rs) |

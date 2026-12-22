@@ -12878,7 +12878,7 @@ fn real_nix_a_builder_builds_what_a_signed_request_asks_for() {
     );
     assert_eq!(lines[7].trim(), format!("--rev {} --no-channel main", ids[1]), "{line}");
     assert!(lines[6].contains("routes=/routes.json cache=file:///cache"), "{line}");
-    assert_eq!(read("app.built").unwrap(), second);
+    assert_eq!(read("app.answered").unwrap(), second);
     assert!(!state.join("app.checkout").exists());
     // Answered: nothing more is done for it.
     assert_eq!(build(), "");
@@ -12890,7 +12890,8 @@ fn real_nix_a_builder_builds_what_a_signed_request_asks_for() {
     let third = ask(&ids[2], &key);
     let said = build();
     assert!(said.contains("ended with 1"), "{said}");
-    assert_eq!(read("app.failed").unwrap(), third);
+    // What was answered and stands no more is let go of.
+    assert_eq!(read("app.answered").unwrap(), third);
     assert!(read("app.refused").unwrap().contains("app.records"));
     assert_eq!(build(), "");
     // A commit that did not build is not checked, and is judged all the same: the gate
@@ -12929,7 +12930,7 @@ fn real_nix_a_builder_builds_what_a_signed_request_asks_for() {
     let fourth = ask(&ids[3], &key);
     let said = build();
     assert!(said.contains(&format!("built {}", ids[3])), "{said}");
-    assert_eq!(read("app.built").unwrap(), fourth);
+    assert_eq!(read("app.answered").unwrap(), fourth);
     assert!(read("app.refused").is_err());
     assert_eq!(called().lines().count(), 22);
 
@@ -12942,13 +12943,39 @@ fn real_nix_a_builder_builds_what_a_signed_request_asks_for() {
         said.contains(&format!("provable prove of {}", ids[4])) && said.contains("ended with 1"),
         "{said}"
     );
-    assert_eq!(read("app.failed").unwrap(), fifth);
+    assert_eq!(read("app.answered").unwrap(), fifth);
     let line = called();
     assert_eq!(line.lines().count(), 30, "{line}");
     assert!(
         line.lines().nth(28).unwrap().starts_with("admit --only-judge --flake"),
         "{line}"
     );
+    fs::remove_file(stub.path().join("status.prove")).unwrap();
+
+    // Two gates ask at once, each by a ref of its own: neither request replaces the other,
+    // and both are built, one at each look.
+    let mut both = vec![];
+    for commit in &ids[..2] {
+        let at = ask(commit, &key);
+        let own = format!("{at}:refs/provable/requests/main/{commit}");
+        run_in(
+            publisher.path(),
+            "git",
+            &["push", "--quiet", remote.to_str().unwrap(), &own],
+        );
+        both.push(at);
+    }
+    run_in(&remote, "git", &["update-ref", "-d", "refs/provable/wanted/main"]);
+    let said = [build(), build()].concat();
+    for commit in &ids[..2] {
+        assert!(said.contains(&format!("built {commit}")), "{said}");
+    }
+    let answered = read("app.answered").unwrap();
+    assert!(
+        answered.lines().count() == 2 && both.iter().all(|at| answered.contains(at)),
+        "{answered}"
+    );
+    assert_eq!(build(), "", "both are answered");
 }
 
 /// A deployment with a key publishes what its verify command proved: a signed ref of its

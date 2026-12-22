@@ -18,7 +18,7 @@ lib.mkOption {
         target = lib.mkOption {
           type = lib.types.str;
           default = "main";
-          description = "The target whose requests are built: `refs/provable/wanted/<target>`.";
+          description = "The target whose requests are built: `refs/provable/requests/<target>/`.";
         };
         signedBy = lib.mkOption {
           type = lib.types.listOf lib.types.str;

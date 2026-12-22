@@ -727,7 +727,8 @@ device elsewhere, a command that needs root. Whatever runs a step for someone el
 **executor**, and all have one shape.
 
 - **A request** names the steps and is signed by a key the executor pins. One for an effect
-  carries the judgement that allows it.
+  carries the judgement that allows it. Each stands by itself until whoever asked withdraws
+  it: no request replaces another.
 - **Taking it is said**, then whether it runs or what it waits for and for how long at most.
   So whoever asked can tell a request nobody has seen from one in hand.
 - **The answer** is records, signed by the executor. That it could not do it is an answer too.

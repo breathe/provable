@@ -3,19 +3,20 @@
 # shares them as itself.
 #
 # A gate that finds a required build of another system missing asks for it where its
-# channel is published: `refs/provable/wanted/<target>`, a commit signed as the channel's
-# are, whose parent is the commit to build (`provable admit --wait`). This program asks that
-# ref what it names; when that is a request it has not answered, signed by a key this
-# configuration names, it checks the commit out by itself (no checkout anyone pushed to)
-# and runs `provable prove --builds` there, with this machine's routes, then the checks the target
+# channel is published: `refs/provable/requests/<target>/<commit>`, a commit signed as the
+# channel's are, whose parent is the commit to build (`provable admit --wait`). This program
+# asks which there are; the first it has not answered, signed by a key this configuration
+# names, it checks out by itself (no checkout anyone pushed to) and runs
+# `provable prove --builds` there, with this machine's routes, then the checks the target
 # requires of this machine's system, whose passes it shares. Nothing reaches into this
 # machine: it asks, as a deployment asks its channel, and what it builds is only what a signer of the
 # channel asked for.
 #
-# The newest request is the only one: commits asked for and replaced before this machine
-# looked are never built, since no gate waits for them, and whatever an abandoned build
-# finished is in the store for the next. A request whose build failed is not tried again
-# until another is made.
+# Each request is a ref of its own, so that of two gates that ask at once neither replaces
+# the other's. The gate that asked removes its ref once it waits no more, and one that is
+# gone before this machine looked is not built. A request whose build failed is not tried
+# again until another is made. `refs/provable/wanted/<target>`, the one ref for them all, is
+# read too, until no gate asks there (docs/status.md).
 #
 # A job of its own, started each time the machine looks (`look.nix`).
 { pkgs, lib }:
@@ -55,7 +56,6 @@ pkgs.writeShellScriptBin "provable-prove-${name}" ''
     ]
   }:$PATH:/nix/var/nix/profiles/default/bin"
   url=${lib.escapeShellArg url}
-  ref=${lib.escapeShellArg "refs/provable/wanted/${target}"}
   state="$HOME/.local/state/provable-prove"
   mkdir -p "$state"
   say() { echo "$(date '+%F %T') provable-prove-${name}: $*"; }
@@ -63,18 +63,35 @@ pkgs.writeShellScriptBin "provable-prove-${name}" ''
   refuse() {
     say "$1"
     echo "$1" > "$state/${name}.refused"
-    echo "$wanted" > "$state/${name}.failed"
+    answered
     exit 0
   }
+  # The requests answered, one way or the other: those that still stand, one to a line.
+  answered() { echo "$wanted" >> "$state/${name}.answered"; }
 
-  wanted=$(git ls-remote "$url" "$ref" 2> /dev/null | cut -f1) || {
+  standing=$(git ls-remote "$url" ${
+    lib.escapeShellArgs [
+      "refs/provable/requests/${target}/*"
+      "refs/provable/wanted/${target}"
+    ]
+  } 2> /dev/null) || {
     say "$url could not be asked what it wants built"
     exit 0
   }
+  wanted=
+  ref=
+  known=
+  before=$'\n'$(cat "$state/${name}.answered" 2> /dev/null || true)$'\n'
+  while read -r at named; do
+    if [[ -z "$at" ]]; then continue; fi
+    if [[ "$before" == *$'\n'"$at"$'\n'* ]]; then
+      known+="$at"$'\n'
+    elif [[ -z "$wanted" ]]; then
+      wanted=$at
+      ref=$named
+    fi
+  done <<< "$standing"
   if [[ -z "$wanted" ]]; then exit 0; fi
-  # Answered already, one way or the other.
-  if [[ "$(cat "$state/${name}.built" 2> /dev/null || true)" == "$wanted" ]]; then exit 0; fi
-  if [[ "$(cat "$state/${name}.failed" 2> /dev/null || true)" == "$wanted" ]]; then exit 0; fi
 
   # There is something to build. It is built in the machine's one schedule, before what
   # nobody waits for: a gate elsewhere waits for this.
@@ -86,11 +103,17 @@ pkgs.writeShellScriptBin "provable-prove-${name}" ''
   # One build of a repository at a time on this machine.
   exec 8> "$state/${name}.lock"
   flock --nonblock 8 || exit 0
+  # What was answered and no longer stands is let go of.
+  printf '%s' "$known" > "$state/${name}.answered"
 
   holding="$state/${name}.git"
   [[ -d "$holding" ]] || git init --quiet --bare "$holding"
-  git -C "$holding" fetch --quiet "$url" "+$ref:$ref"
-  if [[ "$(git -C "$holding" rev-parse "$ref")" != "$wanted" ]]; then
+  # Held under one name here, whichever request it is.
+  if ! git -C "$holding" fetch --quiet "$url" "+$ref:refs/provable/request" 2> /dev/null; then
+    say "$ref could not be read: it may be asked for no more; next time"
+    exit 0
+  fi
+  if [[ "$(git -C "$holding" rev-parse refs/provable/request)" != "$wanted" ]]; then
     say "$ref moved while it was being read; next time"
     exit 0
   fi
@@ -181,7 +204,7 @@ pkgs.writeShellScriptBin "provable-prove-${name}" ''
   if ((shared > 1)); then
     refuse "the passes of $commit could not be judged and shared (provable admit --only-judge ended with $shared); what it said is in $state/${name}.judged. Not tried again until it is asked for again"
   fi
-  rm -f "$state/${name}.refused" "$state/${name}.failed"
-  echo "$wanted" > "$state/${name}.built"
+  rm -f "$state/${name}.refused"
+  answered
   say "built $commit"
 ''
