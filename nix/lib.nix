@@ -206,8 +206,9 @@ rec {
       # The kept slot `clippy` and `compile` share.
       slot ? "workspace",
       # What the tests read when they run, as a store path laid out as the workspace is
-      # (found through `CARGO_MANIFEST_DIR` read at run time). It holds the workspace's
-      # `Cargo.toml`. The less it holds, the fewer changes run every binary again.
+      # (found through `CARGO_MANIFEST_DIR` read at run time). The less it holds, the fewer
+      # changes run every binary again: the workspace's `Cargo.toml` is in it only when a test
+      # reads it, since a dependency that moves changes that file.
       data ? src,
       # Variables the tests are given beside the shell's, such as the store path of a
       # dataset: every test binary's (`env`), and one binary's own, by its name
@@ -471,6 +472,8 @@ rec {
             | select(.id == $p) | .manifest_path | ltrimstr($root + "/") | rtrimstr("Cargo.toml")' \
             "$TEST/cargo.json")
           ${core}/mkdir -p "./$folder"
+          # nextest wants a manifest at the workspace's root, and reads nothing in it.
+          [ -e Cargo.toml ] || : > Cargo.toml
           ${lib.optionalString relayed "export NEXTEST_EXPERIMENTAL_LIBTEST_JSON=1"}
           # Only the tests named in the file SELECT_TESTS names, when it is set.
           selected=()

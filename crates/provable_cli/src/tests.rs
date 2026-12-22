@@ -5584,9 +5584,10 @@ fn real_nix_another_project_declares_its_checks_with_provables_lib() {
     .unwrap();
     // What one family of tests reads when it runs, and the others do not: a folder laid
     // out as the workspace is, with the note its test reads, which the crate does not hold.
+    // It holds no `Cargo.toml`, which no test reads: one there would run them all again for
+    // every dependency that moves.
     let noted = project.path().join("noted");
     fs::create_dir(&noted).unwrap();
-    fs::copy(krate.join("Cargo.toml"), noted.join("Cargo.toml")).unwrap();
     fs::write(noted.join("note.txt"), "kept apart\n").unwrap();
     let crates = helpers.join("../crates").canonicalize().unwrap();
     let system = NixCli.system().unwrap();
