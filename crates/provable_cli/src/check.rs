@@ -1081,8 +1081,8 @@ fn check_begun(
         true => Some(roots::run_lock(&options.cache.root, &flake_dir, &run).map_err(|e| e.to_string())),
     };
 
-    // The checks to run although they have a pass, since its outputs are gone and needed.
-    let demanded = demanded(&store, nix.store(), &specs, &system, kept.unwrap_or(&asked));
+    // The checks whose outputs are to be here when the run ends, whatever reads them.
+    let offered = kept.unwrap_or(&asked);
     // What each check that passed in this run made, for the checks that consume it.
     let mut made: BTreeMap<String, Made> = BTreeMap::new();
     // The checks every step of which passed in this run, for the checks that need them.
@@ -1203,7 +1203,11 @@ fn check_begun(
                 // check its outputs is not tried again for that.
                 let recheck = options.recheck
                     && (options.only.is_empty() || asked.contains(&family_name) || chosen.contains_key(&family_name));
-                let demanded = demanded.contains(&spec.name);
+                // Whether it runs although it has a pass, when that pass's outputs are gone.
+                // Asked now that what it consumes is known: before that, a check behind one
+                // that had to run could not be told from one that must run too.
+                let demanded = spec.outputs.is_some()
+                    && demanded(&store, nix.store(), &specs, &system, offered, &complete).contains(&spec.name);
                 let sender = sender.clone();
                 let (store, confined_only, flake_dir, run, run_dir, system, source, provable) = (
                     &store,
@@ -2703,15 +2707,22 @@ fn outputs_held(outputs: &Outputs, root: &Path, released: Option<Released>) -> s
 
 /// The checks that have a pass whose outputs the store no longer has and that must make
 /// them again: one named on the command line (`asked`), and one whose outputs a check that
-/// may run consumes. Read from records and the store, before anything runs. A check may
-/// run when it or a member of it has no pass, when a check it consumes from may run (its
-/// outputs are then not known yet), or when it is itself to make its outputs again.
-/// `specs` are in an [`order`].
-fn demanded(store: &dyn Store, nix_store: &str, specs: &[Spec], system: &str, asked: &[String]) -> BTreeSet<String> {
+/// may run consumes. Read from records and the store, as they are when it is asked. A check
+/// may run when it or a member of it has no pass, when a check it consumes from may run (its
+/// outputs are then not known yet), or when it is itself to make its outputs again. One of
+/// `ended` ran in this run or was reused, and does not run again. `specs` are in an [`order`].
+fn demanded(
+    store: &dyn Store,
+    nix_store: &str,
+    specs: &[Spec],
+    system: &str,
+    asked: &[String],
+    ended: &BTreeSet<String>,
+) -> BTreeSet<String> {
     let (mut may_run, mut gone) = (BTreeSet::new(), BTreeSet::new());
     for spec in specs {
         let stands = || -> Option<bool> {
-            if spec.always {
+            if spec.always && !ended.contains(&spec.name) {
                 return None;
             }
             let consumed = consumed_from_passes(store, nix_store, specs, system, spec).ok()?;

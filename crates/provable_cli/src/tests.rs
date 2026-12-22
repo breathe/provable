@@ -7082,6 +7082,109 @@ fn a_required_checks_outputs_are_made_again_only_when_something_needs_them() {
     assert!(made.exists());
 }
 
+/// Whether a check's outputs are needed is decided when what it consumes is known, not before
+/// the run (docs/design.md, Checks keyed by what they consume). A check behind one that had to
+/// run, and that made what it made before, is reused by its key: its missing outputs are made
+/// again when it was named or a check with no pass reads them, and only then.
+#[test]
+fn missing_outputs_behind_a_check_that_ran_are_made_again_when_needed() {
+    let store = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    let folder = |name: &str, value: &str| {
+        let folder = store.path().join(name);
+        fs::create_dir(&folder).unwrap();
+        fs::write(folder.join("a.txt"), value).unwrap();
+        folder
+    };
+    let script = |name: &str, lines: &[&str]| acts(store.path(), name, lines);
+    let core = script("core", &["write $OUT/core.txt the same"]);
+    let app = script("app", &["take line $CORE/core.txt", "write $OUT/app.txt $line"]);
+    let link = script("link", &["take line $APP/app.txt", "say linked $line"]);
+    let data = folder("data", "x\n");
+    // `core` makes the same whatever its source holds.
+    let specs = |source: &Path, read_by_link: &Path, always: bool| {
+        vec![
+            Spec {
+                outputs: Some("OUT".into()),
+                always,
+                ..spec("core", &core, source)
+            },
+            Spec {
+                outputs: Some("OUT".into()),
+                consumes: [("CORE".to_owned(), "core".to_owned())].into(),
+                ..spec("app", &app, &data)
+            },
+            Spec {
+                consumes: [("APP".to_owned(), "app".to_owned())].into(),
+                ..spec("link", &link, read_by_link)
+            },
+        ]
+    };
+    let nix = FakeNix::new(store.path(), specs(&folder("one", "1\n"), &data, false));
+    let run = |only: &[&str]| {
+        let options = Options {
+            flake: PathBuf::from("."),
+            state: state.path().into(),
+            only: only.iter().map(|name| (*name).to_owned()).collect(),
+            cache: CacheConfig {
+                root: cache.path().into(),
+                budget: Some(1 << 30),
+                slot_limit: crate::cache::DEFAULT_SLOT_LIMIT,
+            },
+            interrupted: Default::default(),
+            recheck: false,
+            jobs: 1,
+            select: Default::default(),
+            of: Default::default(),
+        };
+        let report = check(&nix, &options).unwrap();
+        let made = report.outcomes[1].record.output["outputs"]["path"].as_str().unwrap();
+        (states(&report), PathBuf::from(made))
+    };
+    let ended = |core: State, app: State, link: State| {
+        vec![
+            ("core".to_owned(), core),
+            ("app".to_owned(), app),
+            ("link".to_owned(), link),
+        ]
+    };
+    let (_, made) = run(&[]);
+
+    // Nothing needs them: `link` has a pass for what `app` makes.
+    fs::remove_dir_all(&made).unwrap();
+    *nix.specs.borrow_mut() = specs(&folder("two", "2\n"), &data, false);
+    assert_eq!(run(&[]).0, ended(State::Succeeded, State::Reused, State::Reused));
+    assert!(!made.exists());
+
+    // `app` is named.
+    *nix.specs.borrow_mut() = specs(&folder("three", "3\n"), &data, false);
+    assert_eq!(
+        run(&["app", "link"]).0,
+        ended(State::Succeeded, State::Succeeded, State::Reused)
+    );
+    assert!(made.exists());
+
+    // `link` has no pass, so it reads them.
+    fs::remove_dir_all(&made).unwrap();
+    let other = folder("other", "y\n");
+    *nix.specs.borrow_mut() = specs(&folder("four", "4\n"), &other, false);
+    assert_eq!(run(&[]).0, ended(State::Succeeded, State::Succeeded, State::Succeeded));
+    assert!(made.exists());
+
+    // The same behind a check that runs every time.
+    fs::remove_dir_all(&made).unwrap();
+    let five = folder("five", "5\n");
+    *nix.specs.borrow_mut() = specs(&five, &other, true);
+    assert_eq!(run(&[]).0, ended(State::Succeeded, State::Reused, State::Reused));
+    assert!(!made.exists());
+    assert_eq!(
+        run(&["app", "link"]).0,
+        ended(State::Succeeded, State::Succeeded, State::Reused)
+    );
+    assert!(made.exists());
+}
+
 /// Real Nix: a flake's check consumes another's outputs by their store path, and a change
 /// the producer's outputs do not carry reruns the producer and not the consumer.
 #[test]
