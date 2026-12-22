@@ -16152,7 +16152,8 @@ fn a_deployment_cut_short_is_not_done_until_the_next_run_has_settled_it() {
     // While a run has the deployment in hand, what has no end is under way.
     let lock = fs::File::open(root.join("app/lock")).unwrap();
     lock.lock().unwrap();
-    assert!(status(&root, "app").unwrap().cut_short.is_none());
+    let under_way = status(&root, "app").unwrap();
+    assert!(!under_way.done && under_way.cut_short.is_none());
     drop(lock);
 
     // The agent's next run calls the command, and after it there is nothing to settle.

@@ -673,6 +673,8 @@ fn lock_file(path: &Path) -> Result<fs::File, String> {
     fs::File::options()
         .create(true)
         .truncate(false)
+        // Read by a command that is given it as its standard input, to hold the turn.
+        .read(true)
         .write(true)
         .open(path)
         .map_err(|error| format!("{}: {error}", path.display()))

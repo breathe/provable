@@ -606,8 +606,7 @@ pub(crate) fn held_here(
 pub fn run_fetching(root: &Path, name: &str, options: &RunOptions, fetch: Fetch) -> Result<Ran, String> {
     let dir = folder(root, name)?;
     fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let lock = File::create(dir.join("lock")).map_err(|e| format!("{}: {e}", dir.display()))?;
-    lock.lock().map_err(|e| format!("lock {}: {e}", dir.display()))?;
+    let turn = InHand::take(&dir, name)?;
 
     let Some(wanted) = read_wanted(&dir)? else {
         let _ = fs::remove_file(dir.join("pending"));
@@ -716,6 +715,7 @@ pub fn run_fetching(root: &Path, name: &str, options: &RunOptions, fetch: Fetch)
         },
         _ => replace(
             &attempt,
+            &turn,
             &wanted,
             approved.as_deref(),
             deployed.as_ref().map(|deployed| deployed.path.as_str()),
@@ -872,6 +872,44 @@ pub fn run_fetching(root: &Path, name: &str, options: &RunOptions, fetch: Fetch)
         held,
         authorized: authorized.filter(|_| approved.is_some()),
     })
+}
+
+/// The turn to change what a deployment or a service has in place: a locked file. A deploy
+/// command is given it as its standard input, where there is nothing to read, so the turn
+/// is held while the command runs though the run that called it was killed: nobody settles
+/// what is still being done, or does it a second time beside it. It is let go when the
+/// run ends, whatever the command left running.
+struct InHand(File);
+
+impl InHand {
+    /// The turn of the deployment kept in `dir`, waited for, saying so.
+    fn take(dir: &Path, name: &str) -> Result<InHand, String> {
+        let failed = |error: std::io::Error| format!("lock {}: {error}", dir.display());
+        let lock = File::options()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(dir.join("lock"))
+            .map_err(failed)?;
+        match lock.try_lock() {
+            Ok(()) => {}
+            Err(fs::TryLockError::WouldBlock) => {
+                eprintln!(
+                    "provable deploy {name}: waiting for another run of it to end, or for the command of one that was killed"
+                );
+                lock.lock().map_err(failed)?;
+            }
+            Err(fs::TryLockError::Error(error)) => return Err(failed(error)),
+        }
+        Ok(InHand(lock))
+    }
+}
+
+impl Drop for InHand {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
 }
 
 /// The newest run of the deploy command kept in `dir`, when it has no end: an attempt is a
@@ -1102,9 +1140,11 @@ fn forget_attempts(dir: &Path, step: &str) {
 /// check's command: in its own process group, every process of it stopped on the timeout, so a
 /// hung command neither holds the lock nor runs forever. Its output is the log of the
 /// attempt's step and nothing else is; it is given a channel for its events
-/// (`PROVABLE_EVENTS`), followed while it runs, as a check's command is.
+/// (`PROVABLE_EVENTS`), followed while it runs, as a check's command is. It holds `turn`, when
+/// given one, for as long as it runs.
 fn call(
     attempt: &Attempt,
+    turn: Option<&InHand>,
     command: &str,
     wanted: &Deployment,
     report_variable: &str,
@@ -1135,7 +1175,10 @@ fn call(
                 .env(COMMIT_VARIABLE, &wanted.commit)
                 .env_remove(crate::hold::APPROVED_VARIABLE)
                 .env_remove(provable_events::VARIABLE)
-                .stdin(std::process::Stdio::null())
+                .stdin(match turn {
+                    Some(turn) => turn.0.try_clone()?.into(),
+                    None => std::process::Stdio::null(),
+                })
                 .stdout(out.try_clone()?);
             // A detached verify is a job of the service manager's, which writes its output
             // and its standard error to the log itself.
@@ -1280,9 +1323,18 @@ fn call(
 /// - The command succeeds and the service does not come back healthy: that is a failure,
 ///   and the path that was deployed before is put back the same way, so that what runs is
 ///   the version that last did.
-fn replace(attempt: &Attempt, wanted: &Deployment, approved: Option<&str>, before: Option<&str>) -> Called {
+///
+/// The command holds the deployment's turn (`own`), or the service's when there is one: a
+/// later run of the deployment waits for that too.
+fn replace(
+    attempt: &Attempt,
+    own: &InHand,
+    wanted: &Deployment,
+    approved: Option<&str>,
+    before: Option<&str>,
+) -> Called {
     let Some(name) = &wanted.service else {
-        return call(attempt, &wanted.command, wanted, REPORT_VARIABLE, approved);
+        return call(attempt, Some(own), &wanted.command, wanted, REPORT_VARIABLE, approved);
     };
     // What became of the service at each part, among the attempt's events as it happens.
     let service_said = |phase: &str, more: serde_json::Value| {
@@ -1331,8 +1383,8 @@ fn replace(attempt: &Attempt, wanted: &Deployment, approved: Option<&str>, befor
             "holder": holder,
         }))
     };
-    let _turn = match service::locked(&service.label, &format!("deployment {}", wanted.name), &mut waiting) {
-        Ok(turn) => turn,
+    let turn = match service::locked(&service.label, &format!("deployment {}", wanted.name), &mut waiting) {
+        Ok(turn) => InHand(turn),
         Err(why) => return refused(why),
     };
     // What was cut short is settled first. That it cannot be is no reason not to deploy: a
@@ -1417,7 +1469,7 @@ fn replace(attempt: &Attempt, wanted: &Deployment, approved: Option<&str>, befor
         ));
     }
     let began = std::time::Instant::now();
-    let mut called = call(attempt, &wanted.command, wanted, REPORT_VARIABLE, approved);
+    let mut called = call(attempt, Some(&turn), &wanted.command, wanted, REPORT_VARIABLE, approved);
     timed("command", began);
     let say = |called: &mut Called, line: String| called.output.push_str(&format!("provable: {line}\n"));
     // Started and asked its health: what is wrong with it, when something is.
@@ -1486,7 +1538,14 @@ fn replace(attempt: &Attempt, wanted: &Deployment, approved: Option<&str>, befor
             };
             let began = Instant::now();
             let went = service.stopped().map_err(Away::NotStarted).and_then(|()| {
-                let again = call(attempt, &previous.command, &previous, REPORT_VARIABLE, None);
+                let again = call(
+                    attempt,
+                    Some(&turn),
+                    &previous.command,
+                    &previous,
+                    REPORT_VARIABLE,
+                    None,
+                );
                 match again.exit {
                     Some(0) => back_up(&service),
                     status => Err(Away::NotStarted(format!(
@@ -1601,8 +1660,7 @@ pub enum Qualified {
 pub fn qualify(root: &Path, name: &str, agent: bool) -> Result<Qualified, String> {
     let dir = folder(root, name)?;
     fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let lock = File::create(dir.join("lock")).map_err(|e| format!("{}: {e}", dir.display()))?;
-    lock.lock().map_err(|e| format!("lock {}: {e}", dir.display()))?;
+    let _turn = InHand::take(&dir, name)?;
 
     let Some(wanted) = read_wanted(&dir)? else {
         return Ok(Qualified::Nothing("nothing is wanted yet".into()));
@@ -1625,7 +1683,7 @@ pub fn qualify(root: &Path, name: &str, agent: bool) -> Result<Qualified, String
         output,
         places,
         places_cut,
-    } = call(&attempt, verify, &wanted, QUALIFY_REPORT_VARIABLE, None);
+    } = call(&attempt, None, verify, &wanted, QUALIFY_REPORT_VARIABLE, None);
     let outcome = match (&stopped, exit) {
         (None, Some(0)) => Proof::Qualified,
         (None, Some(NOT_YET)) => Proof::NotYet,
@@ -1853,12 +1911,9 @@ pub fn status(root: &Path, name: &str) -> Result<Status, String> {
         }),
         None => None,
     };
-    // Read while no run has the deployment's lock: a run that has it is under way.
-    let left = match File::open(dir.join("lock")) {
-        Ok(lock) if lock.try_lock_shared().is_ok() => left_open(&dir),
-        _ => None,
-    }
-    .map(|left| provable_steps::transaction::Began {
+    // Asked before whether anybody has the turn: one that nobody has then was cut short, and
+    // is under way otherwise.
+    let left = left_open(&dir).map(|left| provable_steps::transaction::Began {
         resource: format!("deployment {name}"),
         effect: "deployed".into(),
         by: format!("run {}", left.run),
@@ -1866,7 +1921,7 @@ pub fn status(root: &Path, name: &str) -> Result<Status, String> {
         began: left.started,
     });
     // A command that holds says the places are not as the path would have them, and one that
-    // was cut short may have left them half way.
+    // has not ended may have them half way.
     let done = !pending
         && held.is_none()
         && left.is_none()
@@ -1896,7 +1951,12 @@ pub fn status(root: &Path, name: &str) -> Result<Status, String> {
             });
     let cut_short = open_before
         .filter(|began| turn.is_none() && open().as_ref() == Some(began))
-        .or(left);
+        .or_else(|| {
+            // The command of a deployment that replaces a service holds that service's turn.
+            let free = File::open(dir.join("lock")).is_ok_and(|lock| lock.try_lock_shared().is_ok());
+            // And still open once the turn was seen free: no run ended it in between.
+            left.filter(|_| turn.is_none() && free && left_open(&dir).is_some())
+        });
     Ok(Status {
         turn,
         cut_short,
