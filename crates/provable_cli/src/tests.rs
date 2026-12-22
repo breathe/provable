@@ -2694,7 +2694,7 @@ fn the_reference_names_every_record_and_where_it_is_defined() {
     let mut sources = sources!(
         admit audit authorities brought build cache change channel check claims collect confine
         costs deploy detached due earlier events evidence gate help hint hold holds hook inline_tests
-        keys landed machine marks nix objects offered project reach reads recheck red root roots run
+        keys landed machine marks nix objects offered old_runs project reach reads recheck red root roots run
         sample schedule scratch shared shell signal status stderr subject take tree turn
         usage
     );
@@ -3408,6 +3408,25 @@ fn a_build_pushes_what_the_cache_lacks_and_locks_a_commit() {
         record.output["quiet_seconds"].is_number() && record.processes.len() == 1,
         "{record:?}"
     );
+    // Where its time went, by its parts in order, and the run's evaluation before any: so
+    // `provable show signal` accounts for a build as it does for a check.
+    let phases = |record: &provable_steps::StepRecord| -> Vec<String> {
+        assert!(record.output["evaluation_seconds"].is_number(), "{record:?}");
+        let phases = record.output["phases"].as_array().unwrap();
+        phases
+            .iter()
+            .map(|phase| phase["phase"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    assert_eq!(phases(record), ["ask_cache", "fetch", "command", "push", "read_back"]);
+    assert_eq!(phases(&first.report.outcomes[1].record), ["ask_cache", "read_back"]);
+    let signals = crate::signal::runs(state.path(), 1).unwrap();
+    assert_eq!(
+        (signals[0].run.as_str(), signals[0].command.as_str()),
+        (first.report.run.as_str(), "build")
+    );
+    assert!(signals[0].split.evaluation > 0.0, "{:?}", signals[0].split);
+
     // What the cache held says at once that nothing is built here.
     let tool = sampled("tool");
     assert_eq!(tool["step"], "reused", "{tool}");

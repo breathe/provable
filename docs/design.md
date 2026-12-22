@@ -899,7 +899,7 @@ large grows with each commit or run. Keep what is expensive to make again; drop 
 | What | Rule |
 |---|---|
 | Records, passes, manifests | Kept. Small, and evidence. One that a lock or a pin rests on is never removed. |
-| Logs | Kept for some days, within a budget |
+| What a run printed, and what was seen of it as it ran | 30 days, and 1 GiB for a state folder: the oldest go first, nothing of the last day |
 | A failed check's scratch folder | One for each check, until its next step or 7 days. A passing one's goes at once. |
 | Kept build folders | Gone with their checkout; after 7 days unused; emptied over a limit each; and all within a budget that shrinks as the disk fills |
 | A check's outputs | The newest set only, and 7 days unused. They go before a build folder does. |

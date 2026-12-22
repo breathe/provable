@@ -426,6 +426,12 @@ pub fn made() -> String {
 /// Begin a run in `state`: make the folder, which is never anyone's source, name the run,
 /// and say that it is beginning. The state folder as resolved, and the run's id.
 pub fn begin(state: &Path) -> Result<(PathBuf, String), String> {
+    begin_as(state, &made())
+}
+
+/// [`begin`], for a run of the kind `command` inside a process that makes others: the builds
+/// of an `admit` are a `build` run.
+pub fn begin_as(state: &Path, command: &str) -> Result<(PathBuf, String), String> {
     fs::create_dir_all(state).map_err(|e| format!("{}: {e}", state.display()))?;
     // Absolute, so every path a check is given (HOME, TMPDIR, its scratch folder) still
     // names the same place after the check changes directory.
@@ -439,7 +445,7 @@ pub fn begin(state: &Path) -> Result<(PathBuf, String), String> {
         run: run.clone(),
         pid: std::process::id(),
         started: provable_steps::timestamp(SystemTime::now()),
-        command: made(),
+        command: command.to_owned(),
     };
     let name = Name::new(format!("runs/{run}/beginning.json")).map_err(|e| e.to_string())?;
     provable_records::create(&DirectoryStore::new(&state), &name, &beginning).map_err(|e| format!("{name}: {e}"))?;
@@ -970,8 +976,12 @@ pub fn first_line(found: &Value) -> String {
         }
         Err(_) => String::new(),
     };
+    let removed = found["removed"]
+        .as_str()
+        .map(|said| format!("; {said}"))
+        .unwrap_or_default();
     format!(
-        "provable sample: {} in run {}: {state}{tests}{used}",
+        "provable sample: {} in run {}: {state}{tests}{used}{removed}",
         text("check"),
         text("run")
     )
@@ -1157,6 +1167,8 @@ pub fn sample(asked: &Asked) -> Result<Value, String> {
         "run_beginning": beginning(&asked.state.join("runs"), &located.run).is_some(),
         "run_stopped": run_stopped(&asked.state.join("runs"), &located.run),
         "ended_at": ended_at,
+        // What the run printed, when it was old and went.
+        "removed": crate::old_runs::removed(&asked.state, &located.run).map(|removed| removed.said()),
         "usage": usage,
         "log": located.log.display().to_string(),
         "log_bytes": record.log_bytes,

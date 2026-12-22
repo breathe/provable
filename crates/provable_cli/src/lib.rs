@@ -34,6 +34,7 @@ pub mod marks;
 pub mod nix;
 pub mod objects;
 pub mod offered;
+pub mod old_runs;
 pub mod project;
 pub mod reach;
 pub mod reads;

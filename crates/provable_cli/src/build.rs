@@ -7,7 +7,7 @@
 //! reads the flake's revision or time (its derivation differs when the same source is given
 //! another) is refused, so a commit that changes nothing rebuilds nothing.
 
-use crate::check::{Outcome, Report, cause, run_id};
+use crate::check::{Outcome, Phases, Report, cause};
 use crate::nix::{BinaryCache, Builds, CacheOverride, Entry, Nix};
 use provable_records::{Created, DirectoryStore, Name, Schema, Store};
 use provable_steps::{ActsAs, Kind, State, StepRecord, timestamp};
@@ -79,6 +79,19 @@ pub struct BuildReport {
 }
 
 pub fn build(nix: &dyn Nix, options: &BuildOptions) -> Result<BuildReport, String> {
+    // The run says that it began before it evaluates the flake, as a check's does: what a
+    // build takes is counted from what was asked for.
+    let (state, run) = crate::sample::begin_as(&options.state, "build")?;
+    let built = build_begun(nix, options, &state, run.clone());
+    if let Err(why) = &built {
+        crate::sample::stopped(&state, &run, why);
+    }
+    crate::check::let_old_runs_go(&state);
+    built
+}
+
+fn build_begun(nix: &dyn Nix, options: &BuildOptions, state: &Path, run: String) -> Result<BuildReport, String> {
+    let evaluation = Instant::now();
     // The store, held shared from the evaluation until the lock's outputs are held, where
     // they are: no collection runs meanwhile.
     let _store = options.roots.as_deref().and_then(|cache| {
@@ -135,17 +148,8 @@ pub fn build(nix: &dyn Nix, options: &BuildOptions) -> Result<BuildReport, Strin
         }
     }
 
-    fs::create_dir_all(&options.state).map_err(|e| format!("{}: {e}", options.state.display()))?;
-    let state = options
-        .state
-        .canonicalize()
-        .map_err(|e| format!("{}: {e}", options.state.display()))?;
-    let ignore = state.join(".gitignore");
-    if !ignore.exists() {
-        fs::write(&ignore, "*\n").map_err(|e| format!("{}: {e}", ignore.display()))?;
-    }
-    let store = DirectoryStore::new(&state);
-    let run = run_id(SystemTime::now());
+    let evaluated = evaluation.elapsed().as_secs_f64();
+    let store = DirectoryStore::new(state);
     let run_dir = state.join("runs").join(&run);
     // Links holding what is built until it is pushed; removed when the run ends.
     let links = std::env::temp_dir().join(format!("provable-{run}")).join("build");
@@ -174,7 +178,14 @@ pub fn build(nix: &dyn Nix, options: &BuildOptions) -> Result<BuildReport, Strin
             let _ = crate::events::say(&run_dir, &entry.name, event);
         };
         said(json!({ "kind": "step", "check": entry.name, "phase": "started" }));
-        let record = one(nix, &cache, &links, &run_dir, position, entry, options.roots.as_deref());
+        let mut phases = Phases::default();
+        let machine = options.roots.as_deref();
+        let mut record = one(nix, &cache, &links, &run_dir, position, entry, machine, &mut phases);
+        // Where its time went, whatever became of it, and the run's own before any step.
+        record
+            .output
+            .insert("phases".into(), serde_json::to_value(&phases).expect("plain data"));
+        record.output.insert("evaluation_seconds".into(), evaluated.into());
         // The step's end, among its events before its record, as a check's.
         said(json!({
             "kind": "step",
@@ -202,7 +213,7 @@ pub fn build(nix: &dyn Nix, options: &BuildOptions) -> Result<BuildReport, Strin
         system: system.clone(),
         outcomes,
         interrupted: false,
-        evaluated: None,
+        evaluated: Some(evaluated),
         rechecked: None,
         claims: None,
         subject,
@@ -267,7 +278,9 @@ pub fn write_lock(
 
 /// `machine` is the cache folder whose machine lock a build holds shared while Nix builds,
 /// so that an exclusive check elsewhere does not run beside it; none where no cache folder is
-/// given.
+/// given. `phases` is told how long each part takes, by the names a check's have where they
+/// are the same thing: `command` is Nix building, and `exclusive` the wait for the machine.
+#[allow(clippy::too_many_arguments)]
 fn one(
     nix: &dyn Nix,
     cache: &BinaryCache,
@@ -276,6 +289,7 @@ fn one(
     position: u32,
     entry: &Entry,
     machine: Option<&Path>,
+    phases: &mut Phases,
 ) -> StepRecord {
     let run = run_dir.file_name().and_then(|run| run.to_str()).unwrap_or_default();
     // What became of each part, among the step's events as it happens.
@@ -329,7 +343,10 @@ fn one(
     let outputs: Vec<String> = entry.outputs.values().cloned().collect();
 
     // Present and signed: the cache's answer is the evidence, and nothing is built.
-    let missing = match nix.cache_missing(&cache.url, &outputs, cache.reads.as_ref()) {
+    let asked = phases.time("ask_cache", || {
+        nix.cache_missing(&cache.url, &outputs, cache.reads.as_ref())
+    });
+    let missing = match asked {
         Ok(missing) => missing,
         Err(error) => {
             let summary = format!("the binary cache {} could not be asked for {name}", cache.url);
@@ -345,7 +362,10 @@ fn one(
         json!({ "binary_cache": cache.url, "missing": missing.len() }),
     );
     if missing.is_empty() {
-        match nix.read_back(&cache.url, &cache.public_keys, &outputs, cache.reads.as_ref()) {
+        let read = phases.time("read_back", || {
+            nix.read_back(&cache.url, &cache.public_keys, &outputs, cache.reads.as_ref())
+        });
+        match read {
             Ok(()) => {
                 record.output.insert("read_back".into(), "verified".into());
                 // What a reused build stands on is the cache that holds it, signed.
@@ -431,7 +451,7 @@ fn one(
     // network and none of the machine, and an exclusive check must not wait for one. A fetch
     // that fails here is left to the build, which says why.
     let fetching = Instant::now();
-    match nix.fetch_first(&installables) {
+    match phases.time("fetch", || nix.fetch_first(&installables)) {
         Ok(fetched) if !fetched.is_empty() => {
             record.output.insert(
                 "fetched_first".into(),
@@ -447,7 +467,7 @@ fn one(
     // build waits for an exclusive check.
     let held = machine.map(|root| {
         let holder = format!("run {run}, build {name}");
-        crate::roots::machine(root, false, &holder, None)
+        phases.time("exclusive", || crate::roots::machine(root, false, &holder, None))
     });
     match &held {
         Some(Ok(machine)) if machine.waited.is_some() => {
@@ -465,7 +485,7 @@ fn one(
     }
     let watching = crate::check::Quiet::watch(&log_path);
     let began = Instant::now();
-    let built = nix.build(&installables, &links.join(name), &mut building);
+    let built = phases.time("command", || nix.build(&installables, &links.join(name), &mut building));
     drop(held);
     // The longest Nix went without adding to the log: what a later build's silence is
     // compared with by a sample that waits.
@@ -515,7 +535,7 @@ fn one(
         false => cache.url.clone(),
     };
     let to = crate::nix::in_parts(&to);
-    let pushed = nix.push(&to, key, &outputs, writes);
+    let pushed = phases.time("push", || nix.push(&to, key, &outputs, writes));
     if let Err(error) = &pushed {
         // What Nix said of a push that failed is the step's log too: the log is where a
         // step's failure is read, and a push says nothing there otherwise.
@@ -542,17 +562,22 @@ fn one(
         );
     }
     record.output.insert("pushed".into(), true.into());
-    if let Err(first) = nix.read_back(&cache.url, &cache.public_keys, &outputs, cache.reads.as_ref()) {
+    let read = phases.time("read_back", || {
+        nix.read_back(&cache.url, &cache.public_keys, &outputs, cache.reads.as_ref())
+    });
+    if let Err(first) = read {
         // A push writes only what the cache lacks. A path of the closure that another
         // writer put there has that writer's signatures, not this key's: this key signs
         // the closure where it lies, and it is read back once more.
-        let signed = nix.sign(&cache.url, key, &outputs, writes);
+        let signed = phases.time("sign", || nix.sign(&cache.url, key, &outputs, writes));
         record
             .output
             .insert("read_back_after_push".into(), first.clone().into());
-        let again = signed
-            .clone()
-            .and_then(|()| nix.read_back(&cache.url, &cache.public_keys, &outputs, cache.reads.as_ref()));
+        let again = signed.clone().and_then(|()| {
+            phases.time("read_back", || {
+                nix.read_back(&cache.url, &cache.public_keys, &outputs, cache.reads.as_ref())
+            })
+        });
         if let Err(error) = again {
             let summary = format!(
                 "{name} was pushed to {} but could not be read back, also after signing what the cache already held of it",

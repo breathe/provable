@@ -805,7 +805,20 @@ fn check_run(nix: &dyn Nix, options: &Options, manner: Manner) -> Result<Report,
     }
     drop(store);
     publish_status(&options.cache.root, &state);
+    let_old_runs_go(&state);
     report
+}
+
+/// Let go of what old runs printed (`old_runs`), after a run. It fails nothing.
+pub(crate) fn let_old_runs_go(state: &Path) {
+    match crate::old_runs::bound(state, SystemTime::now()) {
+        Ok(went) if went.is_empty() => {}
+        Ok(went) => eprintln!(
+            "provable: the logs and events of {} old runs were let go; each run's removed.json says why",
+            went.len()
+        ),
+        Err(why) => eprintln!("provable: what old runs printed was not let go: {why}"),
+    }
 }
 
 /// The store under `cache` held shared for a run (`roots::store`), or none when the cache

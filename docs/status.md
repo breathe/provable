@@ -40,7 +40,7 @@ as the design says.
 
 | Section | What is not built |
 |---|---|
-| One evidence model | Its rules are not held by tests, and records do not share the fields it names. No projection is named or versioned, and no measurement states its conditions. A contradiction found after a commit was admitted is not recorded against that commit. A build's step times no phases. |
+| One evidence model | Its rules are not held by tests, and records do not share the fields it names. No projection is named or versioned, and no measurement states its conditions. A contradiction found after a commit was admitted is not recorded against that commit. |
 | What a step used | A build entry's step does not say, since Nix's daemon starts what it runs. The network is not counted on macOS. A check cannot declare a bound, and no schedule reads what a step's earlier runs held. |
 | An observer of what a step's processes do | On macOS there is no collector of provable's: the observer there is a program outside provable. Two runs that ask one observer do not take turns on macOS. |
 | Marked data | What a build made and what a deployment's command left are not searched. |
@@ -77,7 +77,7 @@ as the design says.
 | Chains, roots and domains | Of the credentials to be minted, only a vault's secret is: not a cloud role, nor a hosted runner's from its job's token. A route may still be a key file. A secret reaches a tool by a private file, never by a descriptor. A key a vault holds and signs with. |
 | Declared authorities | A new key's lock entry is committed on the machine that holds it, then endorsed from the endorser's checkout: nothing carries it between them. |
 | Algorithms do not last | A sealed box is sealed to a classical hardware key (an agreement over P-256 on a Mac), so a copy of one, in a backup say, is open to a quantum computer. The keys co-sign with ML-DSA-65, where CNSA 2.0 names ML-DSA-87. Refusal is not built, nor an algorithm's standing recorded on each admission. |
-| Resources and cleanup | `.provable/` grows without bound, logs among it; a scratch folder counts toward no budget; and there is no free-space floor. |
+| Resources and cleanup | A scratch folder counts toward no budget; and there is no free-space floor. |
 | What the binary cache keeps | Holds for tagged releases, and more than one path to go back to for a deployment. |
 | Crates | `provable-computation`, `provable-observation`, `provable-broker`, `provable-custody` and `provable-control` do not exist. `provable-effect` holds what is done to a service and no other effect, and starts its processes itself. `provable-judgement` holds keys, passes, reuse, explain, the admission record with its decision, and what each of a target's requirements comes to from the facts found; everything else the four are to hold is in `provable-cli`, where one function may judge, observe and change. How each claim bears out is still judged there. An effect takes no judgement as a value, `provable-records` knows no kinds, and `provable-steps` knows no graph. |
 | Where it leads | None of it. |
