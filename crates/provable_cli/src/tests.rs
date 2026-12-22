@@ -2762,7 +2762,12 @@ fn the_reference_names_every_record_and_where_it_is_defined() {
         ),
     ]);
     // Documents a command prints, which no file holds: its `--json` describes them.
-    let printed = ["provable.change", "provable.costs", "provable.keys"];
+    let printed = [
+        "provable.change",
+        "provable.check_costs",
+        "provable.costs",
+        "provable.keys",
+    ];
     let mut defined = BTreeSet::new();
     for (path, code) in &sources {
         for line in code.lines() {
@@ -26982,7 +26987,7 @@ fn what_a_step_uses_is_read_while_it_runs_and_kept_with_its_record() {
 /// `provable show costs` says where the time of a repository's checks goes, from its records
 /// alone: each check by what its command took in all, with how often a pass stood in for
 /// it, and each test a command said the end of, the slowest first. A check's tests are
-/// summed apart from its longest test.
+/// summed apart from its longest test. Of one check it says what each run cost.
 #[test]
 fn costs_say_which_checks_and_tests_the_time_is_in() {
     use crate::costs::{costs, said};
@@ -27081,6 +27086,37 @@ fn costs_say_which_checks_and_tests_the_time_is_in() {
     let json = serde_json::to_value(&found).unwrap();
     assert_eq!(json["schema"], "provable.costs.v1");
     assert_eq!(json["tests"][0]["test"], "slow");
+
+    // Of one check, each run that ran it, the newest first, from its measurements, which
+    // stand when its events are gone.
+    for run in fs::read_dir(state.path().join("runs")).unwrap().flatten() {
+        fs::remove_dir_all(run.path().join("events")).unwrap();
+    }
+    let unit = crate::costs::of_check(state.path(), 50, "unit");
+    let read = |run: usize, projection: &str, value: &str| {
+        let made = &unit.ran[run].measurements;
+        let made = made.iter().find(|made| made.projection.name == projection).unwrap();
+        assert_eq!(made.conditions.processor, provable_supervise::processor());
+        let value = made.values.iter().find(|one| one.name == value).unwrap();
+        value.readings.clone()
+    };
+    assert_eq!((unit.runs, unit.ran.len()), (3, 2));
+    assert_eq!(
+        (read(0, "tests", "seconds"), read(1, "tests", "seconds")),
+        (vec![8.0], vec![6.0])
+    );
+    assert_eq!(read(0, "tests", "seconds/slow"), [6.0]);
+    assert_eq!(read(0, "used", "processor_seconds").len(), 1);
+    let lines = crate::costs::check_said(&unit, state.path());
+    // The conditions are the same for both, and said once.
+    assert!(lines[1].starts_with("  each on "), "{lines:#?}");
+    assert!(lines[2].ends_with("3 tests of 8.0s in all"), "{lines:#?}");
+    assert!(lines[3].contains("ran: "), "why it ran: {lines:#?}");
+    let none = crate::costs::of_check(state.path(), 50, "units");
+    assert_eq!(
+        (none.ran.len(), none.others),
+        (0, vec!["lint".to_owned(), "unit".to_owned()])
+    );
 }
 
 /// `provable show keys` says how right each check's key has been, from records alone: how often
@@ -28816,7 +28852,7 @@ fn a_metrics_claim_is_judged_again_as_its_check_reads_the_commit() {
         .path();
     let written = fs::read_to_string(&recorded).unwrap();
     let before = written
-        .replace("provable.claims.v4", "provable.claims.v3")
+        .replace(crate::claims::JUDGEMENT_SCHEMA, "provable.claims.v3")
         .replace("\"judged\"", "\"verdicts\"")
         .replace("\"metrics\"", "\"measures\"");
     assert!(

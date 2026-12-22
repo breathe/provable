@@ -138,7 +138,7 @@ every command and its options; most are run by the jobs a machine keeps, and sel
        provable show due [--flake DIR] [--state DIR] [--rev COMMIT] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] TARGET
        provable show taken [--json] INPUT [DIR ...]
        provable status [--json] [--cache DIR] [DIR ...]
-       provable show costs [--state DIR] [--runs N] [--json]
+       provable show costs [--state DIR] [--runs N] [--json] [CHECK]
        provable show keys [--state DIR] [--runs N] [--json]
        provable show change [--flake DIR] [--state DIR] [--cache DIR] [--target TARGET] [--machine HOST ...] [--taker REPOSITORY ...] [--signed-by KEY ...] [--wait SECONDS] [--json] [COMMIT]
        provable show board [--flake DIR] [--state DIR] [--cache DIR] [--target TARGET] [--changes N] [--machine HOST ...] [--taker REPOSITORY ...] [--signed-by KEY ...] [--json]
@@ -261,8 +261,10 @@ enum Request {
         wait: u64,
         json: bool,
     },
-    /// Where the time of the checks recorded in a state folder goes.
+    /// Where the time of the checks recorded in a state folder goes, or what each run of
+    /// one of them cost.
     Costs {
+        check: Option<String>,
         state: PathBuf,
         runs: usize,
         json: bool,
@@ -1299,6 +1301,7 @@ fn parse_as(mut args: impl Iterator<Item = String>, shown: bool) -> Result<Reque
                 },
                 false,
             );
+            let mut check = None;
             let mut args = args;
             while let Some(arg) = args.next() {
                 match arg.as_str() {
@@ -1312,12 +1315,18 @@ fn parse_as(mut args: impl Iterator<Item = String>, shown: bool) -> Result<Reque
                             .filter(|runs| *runs > 0)
                             .ok_or_else(|| wrong(&format!("--runs takes a number above 0, not {given:?}")))?;
                     }
+                    other if !keys && check.is_none() && !other.starts_with('-') => check = Some(arg),
                     other => return Err(wrong(&format!("unexpected {other:?}"))),
                 }
             }
             return Ok(match keys {
                 true => Request::Keys { state, runs, json },
-                false => Request::Costs { state, runs, json },
+                false => Request::Costs {
+                    state,
+                    runs,
+                    json,
+                    check,
+                },
             });
         }
         Some(c) if c == "status" => {
@@ -4286,7 +4295,19 @@ fn main() -> ExitCode {
         }
         request @ (Request::Costs { .. } | Request::Keys { .. }) => {
             let lines = match request {
-                Request::Costs { state, runs, json } => {
+                Request::Costs {
+                    state,
+                    runs,
+                    json,
+                    check: Some(check),
+                } => {
+                    let costs = provable_cli::costs::of_check(&state, runs, &check);
+                    match json {
+                        true => vec![serde_json::to_string_pretty(&costs).expect("plain data")],
+                        false => provable_cli::costs::check_said(&costs, &state),
+                    }
+                }
+                Request::Costs { state, runs, json, .. } => {
                     let costs = provable_cli::costs::costs(&state, runs);
                     match json {
                         true => vec![serde_json::to_string_pretty(&costs).expect("plain data")],

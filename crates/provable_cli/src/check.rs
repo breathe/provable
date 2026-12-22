@@ -2295,6 +2295,10 @@ fn one(
     record
         .output
         .insert("usage".into(), crate::usage::recorded(supervision.usage.as_ref()));
+    record.output.insert(
+        "ran_on".into(),
+        json!({ "system": system, "processor": provable_supervise::processor() }),
+    );
     // What it said it found, whatever comes of the step: a measurement that failed or
     // could not observe now says why in its numbers as much as one that passed.
     if spec.summary.is_some() {

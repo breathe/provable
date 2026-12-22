@@ -98,6 +98,8 @@ pub fn parent_readings(nix: &dyn Nix, options: &Options) -> Vec<ParentRun> {
         .filter(|claim| claim.bearing == crate::claims::Bearing::Unobserved)
         .flat_map(|claim| &claim.metrics)
         .filter(|seen| seen.at_parent.n < crate::claims::READINGS && !seen.same_inputs)
+        // More of what compares with nothing would decide nothing.
+        .filter(|seen| !seen.how.as_ref().is_some_and(|how| how.conditions.unmatched.is_some()))
         .map(|seen| seen.check.clone())
         .collect();
     short.sort();

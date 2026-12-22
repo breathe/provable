@@ -2,16 +2,26 @@ Ranks a repository's checks by the time their commands took in all over its newe
 then its slowest tests. It reads the records on this machine and runs nothing. A check
 that was reused in every one of those runs is left out.
 
+  CHECK         Say instead what each run of this check cost, the newest first: when, at
+                which commit, its command's time, what it used of the machine, its tests,
+                under what conditions, and why it ran
   --state DIR   The state folder whose runs are read. Default: .provable
   --runs N      How many of the newest runs are read. Default: 50
-  --json        Print one JSON document (provable.costs.v1). It has every test; the lines
-                for a person have the 20 slowest, and say nothing of the tests and the
-                machine use of a check whose command takes less than a second
+  --json        Print one JSON document (provable.costs.v1, and of one check
+                provable.check_costs.v1, which has every measurement of each run). It has
+                every test; the lines for a person have the 20 slowest, and say nothing of
+                the tests and the machine use of a check whose command takes less than a
+                second
 
 Tests run beside one another, so a check's tests can take longer in all than its command
 does. Tests are ranked by their mean. What a check used of the machine is a mean over the
 runs that recorded it, except memory, which is the most any of them held. Energy is an
 estimate on Linux.
+
+Of one check, what a run used is said only when the run succeeded, and a run that says it
+may have found part of its work done in a folder the check keeps compares with no other.
+That the numbers differ is not that a commit made them: a commit that means to move one
+names it (Metric: CHECK.used.processor_seconds down), and is judged by runs made alike.
 
 Where the time of the newest run went:
   provable show costs --runs 1 --json

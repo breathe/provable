@@ -185,6 +185,7 @@ pub struct StepRecord {
     /// - `phases`: each part of the step in order, with its `seconds`.
     /// - `supervision`: how its processes were held together, and how they ended
     ///   (`provable_supervise::Supervision`).
+    /// - `ran_on`: the machine: its `system`, and its `processor` when the system names it.
     /// - `usage`: the processor, memory, disk and energy they used
     ///   (`provable_supervise::Usage`), or why that is `unobserved`.
     /// - `quiet_seconds`: the longest the command went without adding to its log, which a

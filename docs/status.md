@@ -45,7 +45,7 @@ answer it.
 
 | Section | What is not built |
 |---|---|
-| One evidence model | Its rules are not held by tests, and records do not share the fields it names. Only the numbers a check sends are kept as a measurement: what the supervisor and the observer read of a step is still in the step's record, with no projection, version or conditions, and how long each test took is only in the events. A contradiction found after a commit was admitted is not recorded against that commit. A pass of a later form than this provable reads fails its check, where it is only one that cannot be reused. A brief run says nothing until it ends, and a check whose time went to fetching what it needs is shown by its total alone. |
+| One evidence model | Its rules are not held by tests, and records do not share the fields it names. A measurement does not say which build or deployment it is of, only which check. A number that moved is said of a commit that claims it moves, and of no other. A contradiction found after a commit was admitted is not recorded against that commit. A pass of a later form than this provable reads fails its check, where it is only one that cannot be reused. A brief run says nothing until it ends, and a check whose time went to fetching what it needs is shown by its total alone. |
 | What a step used | A build entry's step does not say, since Nix's daemon starts what it runs. The network is not counted on macOS. A check cannot declare a bound, and no schedule reads what a step's earlier runs held. |
 | An observer of what a step's processes do | On macOS there is no collector of provable's: the observer there is a program outside provable. Two runs that ask one observer do not take turns on macOS. |
 | Marked data | What a build made and what a deployment's command left are not searched. |
@@ -102,4 +102,5 @@ that removes it saying why.
 | Does a step claim a kind of thing (a graphics processor, so much memory) and not a named lock? | Steps that name different locks and are seen to slow or fail each other |
 | Where is a check recorded that can only pass once its commit is deployed? | Writing the one known case as a deployment's verify, and seeing what that does not cover |
 | Is what a killed effect left in a service outside provable (a held lock, an orphan) settled as a transaction is? | Killing an apply half way, and seeing what the next one can find out by itself |
+| Can provable say unasked that a check came to cost more, and at which commit? Among many numbers, three runs against three part by chance one time in ten. | One suspected move, run again in turns on the two commits' inputs, and how many of those the records suggest turn out real |
 | Are builds to be cut finer than a crate, by provable or by another tool? | The share of build time that goes to what no edit touched, from the records |

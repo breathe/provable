@@ -19,8 +19,10 @@ mod follow;
 #[path = "follow_none.rs"]
 mod follow;
 
+mod processor;
 mod usage;
 
+pub use processor::processor;
 pub use usage::{Meter, Usage};
 
 use rustix::process::{

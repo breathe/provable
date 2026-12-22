@@ -4,7 +4,7 @@
 //! A caller reads the measurements that steps on either's inputs made. Which of them may be
 //! compared, and what they say when they are, is decided here.
 
-use provable_steps::measurement::{Conditions, Projection};
+use provable_steps::measurement::{self, Conditions, Projection};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -21,6 +21,9 @@ pub struct MetricSeen {
     pub metric: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unit: Option<String>,
+    /// How each of the readings was made; none in a judgement before `v5`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub how: Option<How>,
     pub at_parent: Readings,
     pub at_commit: Readings,
     /// The check read the same inputs at both (a step key they share), so the commit
@@ -89,10 +92,14 @@ impl Moved {
     }
 }
 
-/// How many readings, and the lowest and highest.
+/// The reading of each run, how many there are, and the lowest and highest.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Readings {
     pub n: usize,
+    /// By the run's id; none in a judgement before `v5`, whose `n` counted each time a run
+    /// read.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub runs: BTreeMap<String, f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub low: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -103,19 +110,14 @@ pub struct Readings {
 }
 
 impl Readings {
-    fn of(values: &[f64]) -> Readings {
-        let mut sorted = values.to_vec();
-        sorted.sort_by(f64::total_cmp);
-        let middle = sorted.len() / 2;
+    fn of(runs: &BTreeMap<String, f64>) -> Readings {
+        let of = |by: fn(f64, f64) -> f64| runs.values().copied().reduce(by);
         Readings {
-            n: values.len(),
-            low: sorted.first().copied(),
-            high: sorted.last().copied(),
-            median: match sorted.len() {
-                0 => None,
-                n if n % 2 == 1 => Some(sorted[middle]),
-                _ => Some((sorted[middle - 1] + sorted[middle]) / 2.0),
-            },
+            n: runs.len(),
+            low: of(f64::min),
+            high: of(f64::max),
+            median: median(runs.values().copied().collect()),
+            runs: runs.clone(),
         }
     }
 
@@ -126,6 +128,17 @@ impl Readings {
             (Some(low), Some(high)) => format!("{low}–{high}{unit} ({})", self.n),
             _ => "no reading".into(),
         }
+    }
+}
+
+/// The middle of `values`, or the mean of the middle two; none of none.
+pub fn median(mut values: Vec<f64>) -> Option<f64> {
+    values.sort_by(f64::total_cmp);
+    let middle = values.len() / 2;
+    match values.len() {
+        0 => None,
+        n if n % 2 == 1 => Some(values[middle]),
+        _ => Some((values[middle - 1] + values[middle]) / 2.0),
     }
 }
 
@@ -144,33 +157,47 @@ pub struct Measured {
 /// What one step read of one metric.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Read {
+    pub run: String,
     pub check: String,
     pub metric: String,
     pub how: How,
     /// Whether the step's inputs are the parent's, and whether they are the commit's.
     pub on_parent: bool,
     pub on_commit: bool,
+    /// Each time it read it. Their middle is the run's one reading: runs differ more than
+    /// readings within one do, so ten in one run say no more of the spread than one.
     pub readings: Vec<f64>,
 }
 
 /// How a reading was made: two are compared only when it is the same for both. What was
 /// read in another unit, under other conditions or by another computation is another
 /// number, whatever its name.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct How {
     pub conditions: Conditions,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unit: Option<String>,
     pub projection: Projection,
+    /// Counted, sampled or estimated; none when whoever read it did not say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub way: Option<measurement::How>,
 }
 
 impl How {
-    fn compares(&self, other: &How) -> bool {
-        self.conditions.agree(&other.conditions) && self.unit == other.unit && self.projection == other.projection
+    /// Whether they were read alike. That makes them one series; whether anything in it is
+    /// compared is [`Conditions::unmatched`]'s to say.
+    fn alike(&self, other: &How) -> bool {
+        self.conditions.agree(&other.conditions)
+            && (&self.unit, &self.projection, self.way) == (&other.unit, &other.projection, other.way)
     }
 
     /// In words, what sets it apart from `others`; none when nothing does.
     fn apart(&self, others: &[How]) -> Option<String> {
         let mut said = vec![];
+        let machine = |how: &How| (how.conditions.system.clone(), how.conditions.processor.clone());
+        if others.iter().any(|other| machine(self) != machine(other)) {
+            said.push(self.conditions.machine());
+        }
         if others.iter().any(|other| !self.conditions.agree(&other.conditions)) {
             said.push(self.conditions.said());
         }
@@ -185,6 +212,14 @@ impl How {
                 "by version {} of {}",
                 self.projection.version, self.projection.name
             ));
+        }
+        if others.iter().any(|other| self.way != other.way) {
+            said.push(match self.way {
+                Some(measurement::How::Counted) => "counted".into(),
+                Some(measurement::How::Sampled) => "sampled".into(),
+                Some(measurement::How::Estimated) => "estimated".into(),
+                None => "in a way it does not say".into(),
+            });
         }
         (!said.is_empty()).then(|| said.join(", "))
     }
@@ -202,12 +237,13 @@ pub struct Series {
 /// read. Where some way was read on both sides, those read on one side alone have nothing
 /// to be compared with, and are left out.
 pub fn series(measured: &Measured) -> Vec<Series> {
-    // The readings on the parent's inputs, and on the commit's.
-    type Sides = (Vec<f64>, Vec<f64>);
     let mut read: BTreeMap<(&str, &str), Vec<(&How, Sides)>> = BTreeMap::new();
     for one in &measured.read {
+        let Some(reading) = median(one.readings.clone()) else {
+            continue;
+        };
         let ways = read.entry((&one.check, &one.metric)).or_default();
-        let at = match ways.iter().position(|(known, _)| known.compares(&one.how)) {
+        let at = match ways.iter().position(|(known, _)| known.alike(&one.how)) {
             Some(at) => at,
             None => {
                 ways.push((&one.how, Sides::default()));
@@ -216,39 +252,40 @@ pub fn series(measured: &Measured) -> Vec<Series> {
         };
         let (parent, commit) = &mut ways[at].1;
         if one.on_parent {
-            parent.extend(&one.readings);
+            parent.insert(one.run.clone(), reading);
         }
         if one.on_commit {
-            commit.extend(&one.readings);
+            commit.insert(one.run.clone(), reading);
         }
     }
     let mut series = vec![];
     for ((check, metric), ways) in read {
         let how: Vec<How> = ways.iter().map(|(how, _)| (*how).clone()).collect();
-        let compared = |(parent, commit): &Sides| !parent.is_empty() && !commit.is_empty();
-        let any = ways.iter().any(|(_, sides)| compared(sides));
-        for (one, sides) in ways.iter().filter(|(_, sides)| !any || compared(sides)) {
+        let compared = |(how, (parent, commit)): &(&How, Sides)| {
+            how.conditions.unmatched.is_none() && !parent.is_empty() && !commit.is_empty()
+        };
+        let any = ways.iter().any(compared);
+        for way in ways.iter().filter(|way| !any || compared(way)) {
             let same_inputs = measured.same_inputs.contains(check);
             series.push(Series {
-                seen: moved(check, metric, one.unit.clone(), sides, same_inputs),
-                alike: one.apart(&how),
+                seen: moved(check, metric, way.0, &way.1, same_inputs),
+                alike: way.0.apart(&how),
             });
         }
     }
     series
 }
 
+/// The reading of each run on the parent's inputs, and of each on the commit's.
+type Sides = (BTreeMap<String, f64>, BTreeMap<String, f64>);
+
 /// Whether the metric moved from the parent's readings to the commit's: it did when every
-/// one of the commit's is beyond every one of the parent's, with enough of each.
-fn moved(
-    check: &str,
-    metric: &str,
-    unit: Option<String>,
-    (parent, commit): &(Vec<f64>, Vec<f64>),
-    same_inputs: bool,
-) -> MetricSeen {
+/// one of the commit's is beyond every one of the parent's, with enough of each. What is
+/// compared with nothing never did.
+fn moved(check: &str, metric: &str, how: &How, (parent, commit): &Sides, same_inputs: bool) -> MetricSeen {
     let (at_parent, at_commit) = (Readings::of(parent), Readings::of(commit));
-    let enough = at_parent.n >= READINGS && at_commit.n >= READINGS && !same_inputs;
+    let enough =
+        at_parent.n >= READINGS && at_commit.n >= READINGS && !same_inputs && how.conditions.unmatched.is_none();
     let moved = match (at_parent.low, at_parent.high, at_commit.low, at_commit.high) {
         (Some(_), Some(high), Some(low), _) if enough && low > high => Some("up".to_owned()),
         (Some(low), _, _, Some(high)) if enough && high < low => Some("down".to_owned()),
@@ -258,7 +295,15 @@ fn moved(
     MetricSeen {
         check: check.to_owned(),
         metric: metric.to_owned(),
-        unit,
+        unit: how.unit.clone(),
+        how: Some(How {
+            conditions: Conditions {
+                // It differs from run to run.
+                beside: vec![],
+                ..how.conditions.clone()
+            },
+            ..how.clone()
+        }),
         at_parent,
         at_commit,
         same_inputs,
@@ -274,62 +319,78 @@ mod tests {
     /// Every way of reading that differs in one of what sets readings apart, two of them in
     /// a condition that sets nothing apart (what ran beside the step).
     fn ways() -> Vec<How> {
-        let mut ways = vec![];
-        for alone in [None, Some(true), Some(false)] {
-            for borrowed in [vec![], vec!["db stopped".to_owned()]] {
-                for unit in [None, Some("ms".to_owned()), Some("s".to_owned())] {
-                    for version in [1, 2] {
-                        for beside in [vec![], vec!["lint".to_owned()]] {
-                            ways.push(How {
-                                conditions: Conditions {
-                                    system: "s".into(),
-                                    alone,
-                                    borrowed: borrowed.clone(),
-                                    beside,
-                                },
-                                unit: unit.clone(),
-                                projection: Projection {
-                                    name: "p".into(),
-                                    version,
-                                },
-                            });
-                        }
-                    }
-                }
-            }
-        }
+        let mut ways = vec![How {
+            conditions: Conditions {
+                system: "s".into(),
+                processor: None,
+                alone: None,
+                borrowed: vec![],
+                selected: vec![],
+                watched: None,
+                unmatched: None,
+                beside: vec![],
+            },
+            unit: None,
+            projection: Projection {
+                name: "p".into(),
+                version: 1,
+            },
+            way: None,
+        }];
+        let mut also = |change: &dyn Fn(&mut How)| {
+            let changed = ways.clone().into_iter().map(|mut how| {
+                change(&mut how);
+                how
+            });
+            ways.extend(changed.collect::<Vec<_>>());
+        };
+        also(&|how| how.conditions.processor = Some("q".into()));
+        also(&|how| how.conditions.alone = Some(true));
+        also(&|how| how.conditions.borrowed = vec!["db stopped".into()]);
+        also(&|how| how.conditions.selected = vec!["a".into()]);
+        also(&|how| how.conditions.watched = Some(true));
+        also(&|how| how.unit = Some("ms".into()));
+        also(&|how| how.projection.version = 2);
+        also(&|how| how.way = Some(measurement::How::Counted));
+        also(&|how| how.conditions.beside = vec!["lint".into()]);
         ways
     }
 
-    fn read(how: &How, on_commit: bool, readings: &[f64]) -> Read {
-        Read {
+    /// One run for each of `readings`.
+    fn read(how: &How, on_commit: bool, readings: &[f64]) -> Vec<Read> {
+        let of = |(run, reading): (usize, &f64)| Read {
+            run: format!("{on_commit}{run}"),
             check: "bench".into(),
             metric: "took".into(),
             how: how.clone(),
             on_parent: !on_commit,
             on_commit,
-            readings: readings.to_vec(),
-        }
+            readings: vec![*reading],
+        };
+        readings.iter().enumerate().map(of).collect()
     }
 
-    /// Of every two ways to read a metric, one at the parent and one at the commit, a
-    /// movement is said only when nothing but what ran beside the step differs: another
-    /// unit, another condition or another version of the computation is never compared.
+    /// Of a metric read one way at the parent and any other at the commit, a movement is
+    /// said only when nothing but what ran beside the step differs: another unit, another
+    /// condition or another version of the computation is never compared. The parent's is
+    /// the first way, from which each other differs in some part, and the last, from which
+    /// it differs in the rest.
     #[test]
     fn only_readings_made_alike_are_ever_said_to_have_moved() {
         let ways = ways();
         let (mut moved, mut apart) = (0, 0);
-        for parent in &ways {
+        for parent in [&ways[0], &ways[ways.len() - 1]] {
             for commit in &ways {
                 let measured = Measured {
-                    read: vec![
+                    read: [
                         read(parent, false, &[1.0, 2.0, 3.0]),
                         read(commit, true, &[7.0, 8.0, 9.0]),
-                    ],
+                    ]
+                    .concat(),
                     ..Measured::default()
                 };
                 let found = series(&measured);
-                // Stated apart from `How::compares`, field by field.
+                // Stated apart from `How::alike`, field by field.
                 let mut beside = parent.clone();
                 beside.conditions.beside = commit.conditions.beside.clone();
                 if beside == *commit {
@@ -347,8 +408,50 @@ mod tests {
                 }
             }
         }
-        // Each way against the two that differ in nothing or in what ran beside it.
-        assert_eq!((moved, apart), (ways.len() * 2, ways.len() * (ways.len() - 2)));
+        // Each of the two moves against those that differ in nothing or in what ran beside.
+        assert_eq!((moved, apart), (2 * 2, 2 * (ways.len() - 2)));
+    }
+
+    /// What compares with nothing never moved, however alike it was read, and is shown.
+    #[test]
+    fn what_compares_with_nothing_never_moved() {
+        let mut how = ways().remove(0);
+        how.conditions.unmatched = Some("it found part of its work done".into());
+        let measured = Measured {
+            read: [read(&how, false, &[1.0, 2.0, 3.0]), read(&how, true, &[7.0, 8.0, 9.0])].concat(),
+            ..Measured::default()
+        };
+        let found = series(&measured);
+        assert_eq!((found.len(), &found[0].seen.moved), (1, &None));
+        assert_eq!((found[0].seen.at_parent.n, found[0].seen.at_commit.n), (3, 3));
+    }
+
+    /// However often each of two runs reads, it is two readings, too few to compare; three
+    /// runs that read as often are enough, and each counts by its middle one.
+    #[test]
+    fn one_run_is_one_reading() {
+        let how = &ways()[0];
+        let judged = |runs: usize| {
+            let often = |on_commit, values: [f64; 3]| {
+                let mut read = read(how, on_commit, &vec![0.0; runs]);
+                read.iter_mut().for_each(|read| read.readings = values.into());
+                read
+            };
+            // One of each run's is among the other side's; the middle ones are not.
+            let measured = Measured {
+                read: [often(false, [1.0, 9.0, 2.0]), often(true, [8.0, 1.0, 9.0])].concat(),
+                ..Measured::default()
+            };
+            series(&measured).remove(0).seen
+        };
+        assert_eq!((judged(2).at_parent.n, judged(2).moved), (2, None));
+        let enough = judged(3);
+        assert_eq!(enough.moved.as_deref(), Some("up"));
+        assert_eq!(
+            (enough.at_parent.median, enough.at_commit.median),
+            (Some(2.0), Some(8.0))
+        );
+        assert_eq!(enough.at_commit.runs.len(), 3);
     }
 
     /// Every list of up to four readings, each 1, 2 or 3.
@@ -380,7 +483,7 @@ mod tests {
         let how = &ways()[0];
         let judged = |parent: &[f64], commit: &[f64], same: bool| {
             let measured = Measured {
-                read: vec![read(how, false, parent), read(how, true, commit)],
+                read: [read(how, false, parent), read(how, true, commit)].concat(),
                 same_inputs: same.then(|| "bench".to_owned()).into_iter().collect(),
                 ..Measured::default()
             };
@@ -390,7 +493,7 @@ mod tests {
         };
         let lists = lists();
         for parent in &lists {
-            for commit in &lists {
+            for commit in lists.iter().filter(|commit| parent.len() + commit.len() > 0) {
                 let every = |holds: fn(f64, f64) -> bool| {
                     parent.len() >= 3
                         && commit.len() >= 3

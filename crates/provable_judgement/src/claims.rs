@@ -5,6 +5,7 @@
 //! of its metrics and the files it changed. What they come to is decided here.
 
 use crate::{Bearing, Measured, MetricSeen, READINGS, Series, series};
+use provable_steps::measurement::SENT;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -362,7 +363,8 @@ fn dependency(kind: &str, changed: Option<&Changed>) -> JudgedClaim {
 /// Which way a claimed metric is said to move, from the last word of `Metric:`: `down`
 /// (or `lower`, `less`, `fewer`), `up` (or `higher`, `more`); none, and either way is the
 /// claim. The name is what comes before it: a metric, the check that sends it, or both
-/// as `<check>.<metric>`.
+/// as `<check>.<metric>`. A check alone is the numbers it sends, and not what provable
+/// measured of it, which is named (`used.processor_seconds`).
 fn metric_claimed(said: &str) -> (String, Option<&'static str>) {
     let words: Vec<&str> = said.split_whitespace().collect();
     let way = match words.last().map(|w| w.to_ascii_lowercase()).as_deref() {
@@ -393,7 +395,8 @@ fn by_metrics(kind: &str, observed: &Observed) -> JudgedClaim {
         let matching: Vec<&Series> = read
             .iter()
             .filter(|Series { seen: s, .. }| {
-                s.metric == name || s.check == name || format!("{}.{}", s.check, s.metric) == name
+                let sent = s.how.as_ref().is_some_and(|how| how.projection.name == SENT);
+                s.metric == name || (sent && s.check == name) || format!("{}.{}", s.check, s.metric) == name
             })
             .collect();
         if matching.is_empty() {
@@ -420,8 +423,12 @@ fn by_metrics(kind: &str, observed: &Observed) -> JudgedClaim {
                 .as_ref()
                 .map(|change| format!(" {}", change.said()))
                 .unwrap_or_default();
+            let unmatched = series.how.as_ref().and_then(|how| how.conditions.unmatched.as_ref());
             let outcome = if series.same_inputs {
                 "the check read the same inputs at both, so the commit changed nothing it measures".to_owned()
+            } else if let Some(why) = unmatched {
+                short = true;
+                format!("compared with nothing, since {why}")
             } else if alike.is_some() && (series.at_parent.n == 0 || series.at_commit.n == 0) {
                 short = true;
                 "on the other side it was read otherwise, and only readings made alike are compared".to_owned()
@@ -543,51 +550,90 @@ mod tests {
         assert!(borne_out > 0);
     }
 
+    /// What six runs of `bench`, three on either side, read of `metric`, which `projection`
+    /// made: 0, 1 and 2 at the parent, and that and `by` at the commit.
+    fn six_runs(projection: &str, metric: &str, by: f64) -> Vec<crate::Read> {
+        (0..6)
+            .map(|run| crate::Read {
+                run: run.to_string(),
+                check: "bench".into(),
+                metric: metric.into(),
+                how: crate::How {
+                    conditions: provable_steps::measurement::Conditions {
+                        system: "s".into(),
+                        processor: None,
+                        alone: Some(true),
+                        borrowed: vec![],
+                        selected: vec![],
+                        watched: None,
+                        unmatched: None,
+                        beside: vec![],
+                    },
+                    unit: None,
+                    projection: provable_steps::measurement::Projection {
+                        name: projection.into(),
+                        version: 1,
+                    },
+                    way: None,
+                },
+                on_parent: run < 3,
+                on_commit: run >= 3,
+                readings: vec![f64::from(run % 3) + if run < 3 { 0.0 } else { by }],
+            })
+            .collect()
+    }
+
+    fn judged_by(metric: &str, measured: &Measured) -> JudgedClaim {
+        judge_claim(
+            "performance",
+            &Observed {
+                tests: &[],
+                metrics: &[metric.to_owned()],
+                at_commit: &TestsSeen::default(),
+                at_parent: None,
+                against_parent: None,
+                measured: Some(measured),
+                changed: None,
+            },
+        )
+    }
+
+    /// A claim that names a check is of the numbers it sends. What provable measured of it
+    /// moved the other way here, and decides nothing until it is named.
+    #[test]
+    fn a_check_named_alone_is_the_numbers_it_sends() {
+        let measured = Measured {
+            read: [
+                six_runs(SENT, "took", 10.0),
+                six_runs("used", "used.processor_seconds", -10.0),
+            ]
+            .concat(),
+            ..Measured::default()
+        };
+        for (metric, moved) in [
+            ("bench up", vec!["took"]),
+            ("bench.took up", vec!["took"]),
+            ("used.processor_seconds down", vec!["used.processor_seconds"]),
+            ("bench.used.processor_seconds down", vec!["used.processor_seconds"]),
+        ] {
+            let judged = judged_by(metric, &measured);
+            assert_eq!(judged.bearing, Bearing::BorneOut, "{metric}: {}", judged.said);
+            let seen: Vec<&str> = judged.metrics.iter().map(|seen| seen.metric.as_str()).collect();
+            assert_eq!(seen, moved, "{metric}");
+        }
+    }
+
     /// A measurement that could not be read might have been any of those claimed: with one,
     /// a metric that did not move is unobserved and never not borne out.
     #[test]
     fn a_measurement_that_cannot_be_read_never_decides_against_a_claim() {
-        let metrics = ["took down".to_owned()];
-        let nothing = TestsSeen::default();
         for unread in [vec![], vec!["it is not JSON".to_owned()]] {
             let measured = Measured {
-                read: [false, true]
-                    .map(|on_commit| crate::Read {
-                        check: "bench".into(),
-                        metric: "took".into(),
-                        how: crate::How {
-                            conditions: provable_steps::measurement::Conditions {
-                                system: "s".into(),
-                                alone: Some(true),
-                                borrowed: vec![],
-                                beside: vec![],
-                            },
-                            unit: None,
-                            projection: provable_steps::measurement::Projection {
-                                name: "p".into(),
-                                version: 1,
-                            },
-                        },
-                        on_parent: !on_commit,
-                        on_commit,
-                        readings: vec![1.0, 2.0, 3.0],
-                    })
-                    .into(),
+                read: six_runs("p", "took", 0.0),
                 unread: unread.clone(),
                 ..Measured::default()
             };
-            let judged = judge_claim(
-                "performance",
-                &Observed {
-                    tests: &[],
-                    metrics: &metrics,
-                    at_commit: &nothing,
-                    at_parent: None,
-                    against_parent: None,
-                    measured: Some(&measured),
-                    changed: None,
-                },
-            );
+            let judged = judged_by("took down", &measured);
             let expected = match unread.is_empty() {
                 true => Bearing::NotBorneOut,
                 false => Bearing::Unobserved,

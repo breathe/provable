@@ -407,10 +407,20 @@ there. So a measurement says enough by itself:
 - the conditions: the machine, the services borrowed and how, and what else ran;
 - the projection and its version, and the recording it read.
 
-Two measurements are compared only where their conditions agree and their unit and
-projection are the same, and one whose conditions were not recorded says so. None stands in
-for a run, as a pass does; a judgement may rest on one that is recent enough for what it
-asks.
+A measurement is written down when what it is made from will go, and otherwise made from
+that when it is asked for, so nothing is kept twice.
+
+Two measurements are compared only where their conditions agree and their unit, projection
+and way of reading are the same, and one whose conditions were not recorded says so. Some
+are compared with none: what a command cost that found part of its work done in a kept
+folder says how much was left to do, not what the work costs. One run is one reading, however
+often it read, since runs differ more than readings within one do. A judgement keeps the
+readings it compared, with the runs and projection they are of. That a number moved after a
+commit is not that the commit moved it: what is said is the commit it was first seen at, the
+last comparable one before, and what changed between their keys.
+
+None stands in for a run, as a pass does; a judgement may rest on one that is recent enough
+for what it asks.
 
 **What was found is recorded; what is done about it is a target's to ask.** A marker in a
 log, a read outside a key: each is written down by whatever saw it and refuses nothing by

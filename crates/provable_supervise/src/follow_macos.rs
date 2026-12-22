@@ -6,7 +6,7 @@
 //! watched process has its children listed too. What remains is a race: a process that
 //! forks and exits before it is watched leaves its child to `launchd`, unseen.
 //!
-//! The two system calls here have no safe wrapper that fits, so this is the one module of
+//! The system calls here have no safe wrapper that fits, so this is the one module of
 //! provable that holds `unsafe` code.
 #![allow(unsafe_code)]
 
@@ -15,7 +15,7 @@ use rustix::event::kqueue::{Event, EventFilter, EventFlags, ProcessEvents, keven
 use rustix::fd::OwnedFd;
 use rustix::process::Pid;
 use std::collections::BTreeMap;
-use std::ffi::c_void;
+use std::ffi::{c_char, c_void};
 use std::io;
 use std::time::Duration;
 
@@ -32,6 +32,15 @@ unsafe extern "C" {
     fn proc_pid_rusage(pid: i32, flavor: i32, buffer: *mut c_void) -> i32;
     /// The unit of the times above, as a ratio to a nanosecond: numerator, denominator.
     fn mach_timebase_info(ratio: *mut u32) -> i32;
+    /// The system's value named `name`, written to `old`, and its length to `old_length`,
+    /// which holds how many bytes there are; 0, or -1.
+    fn sysctlbyname(
+        name: *const c_char,
+        old: *mut c_void,
+        old_length: *mut usize,
+        new: *const c_void,
+        new_length: usize,
+    ) -> i32;
 }
 
 /// The most children one listing returns. A process with more has the rest unwatched
@@ -173,6 +182,26 @@ pub fn name(pid: i32) -> String {
     let written = unsafe { proc_name(pid, buffer.as_mut_ptr().cast(), size) };
     let written = usize::try_from(written).unwrap_or(0).min(buffer.len());
     String::from_utf8_lossy(&buffer[..written]).into_owned()
+}
+
+/// The name of the machine's processor.
+pub fn processor_name() -> Option<String> {
+    let mut buffer = [0u8; 256];
+    let mut length = buffer.len();
+    // SAFETY: the name ends in a zero; `buffer` is valid for writes of `length` bytes, and
+    // both outlive the call; nothing is set (`new` is null).
+    let failed = unsafe {
+        sysctlbyname(
+            c"machdep.cpu.brand_string".as_ptr(),
+            buffer.as_mut_ptr().cast(),
+            &mut length,
+            std::ptr::null(),
+            0,
+        )
+    };
+    let written = buffer.get(..length).filter(|_| failed == 0)?;
+    let name = std::ffi::CStr::from_bytes_until_nul(written).ok()?;
+    name.to_str().ok().map(str::to_owned)
 }
 
 /// How many seconds one unit of a process's times is: the unit differs by processor.

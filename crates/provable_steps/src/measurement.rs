@@ -25,7 +25,10 @@ pub struct Measurement {
 }
 
 impl Schema for Measurement {
-    const SCHEMA: &'static str = "provable.measurement.v1";
+    const SCHEMA: &'static str = "provable.measurement.v2";
+    /// It said of the machine only its system, and nothing of `selected`, `watched` or
+    /// `unmatched`.
+    const BEFORE: &'static [&'static str] = &["provable.measurement.v1"];
 }
 
 /// What it is of: the command of one step of one run.
@@ -71,37 +74,76 @@ pub enum How {
 pub struct Conditions {
     /// The system it ran on, as Nix names it.
     pub system: String,
+    /// The machine's processor, by its maker's name, and how many it has of them; none when
+    /// that is not known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub processor: Option<String>,
     /// Whether the step had the machine alone among provable's; none when that is not known.
     pub alone: Option<bool>,
     /// The services it had borrowed, and how: `<service> stopped`.
     #[serde(default)]
     pub borrowed: Vec<String>,
+    /// The tests it was told to run, when not all.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub selected: Vec<String>,
+    /// Whether an observer watched it, which slows it; none when that is not known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub watched: Option<bool>,
+    /// Why it compares with nothing, whatever else held; none when it may.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unmatched: Option<String>,
     /// The steps of the same run that were running when it started.
     #[serde(default)]
     pub beside: Vec<String>,
 }
 
 impl Conditions {
-    /// Whether what was read under these may be compared with what was read under `other`.
-    /// Which steps ran beside it differs from run to run and is part of the spread; a
-    /// condition that is not known agrees only with one that is not known either.
+    /// Whether what was read under these was read as what was read under `other`. Which
+    /// steps ran beside it differs from run to run and is part of the spread; a condition
+    /// that is not known agrees only with one that is not known either.
     pub fn agree(&self, other: &Conditions) -> bool {
-        (&self.system, self.alone, &self.borrowed) == (&other.system, other.alone, &other.borrowed)
+        let but_beside = |of: &Conditions| Conditions {
+            beside: vec![],
+            ..of.clone()
+        };
+        but_beside(self) == but_beside(other)
     }
 
-    /// In words, those that [`Conditions::agree`] compares.
+    /// The machine in words.
+    pub fn machine(&self) -> String {
+        match &self.processor {
+            Some(processor) => format!("on {processor}"),
+            None => format!("on {} of a processor not recorded", self.system),
+        }
+    }
+
+    /// In words, those that [`Conditions::agree`] compares, but for the machine.
     pub fn said(&self) -> String {
-        let machine = match self.alone {
+        let mut said = match self.alone {
             Some(true) => "alone on the machine",
             Some(false) => "sharing the machine",
             None => "not known to be alone",
-        };
-        match self.borrowed.is_empty() {
-            true => machine.to_owned(),
-            false => format!("{machine}, with {}", self.borrowed.join(" and ")),
         }
+        .to_owned();
+        if !self.borrowed.is_empty() {
+            said += &format!(", with {}", self.borrowed.join(" and "));
+        }
+        if !self.selected.is_empty() {
+            said += &format!(", {} of its tests", self.selected.len());
+        }
+        if self.watched == Some(true) {
+            said += ", watched by an observer";
+        }
+        if let Some(why) = &self.unmatched {
+            said += &format!(", {why}");
+        }
+        said
     }
 }
+
+/// The projection that takes each number a command sent, as it sent it. What another makes
+/// is named with the projection (`used.processor_seconds`), so it is never taken for one.
+pub const SENT: &str = "sent";
 
 /// The computation that made it. A version is one computation: one that answers otherwise
 /// over the same recording has a new version.

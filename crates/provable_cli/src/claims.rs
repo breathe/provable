@@ -271,8 +271,9 @@ pub fn span(repository: &Path, from: &str, to: &str) -> Result<Span, String> {
 
 /// The schema of a judgement of a commit's claims.
 /// `v1` had no `metrics`, and `v2` no `median` of a metric's readings or `change`; `v3` and
-/// before called `metrics` `measures` and `judged` `verdicts`. All are read as this.
-pub const JUDGEMENT_SCHEMA: &str = "provable.claims.v4";
+/// before called `metrics` `measures` and `judged` `verdicts`; `v4` did not say how a metric
+/// was read or in which runs, and counted each time a run read. All are read as this.
+pub const JUDGEMENT_SCHEMA: &str = "provable.claims.v5";
 
 /// What the records say of each claim of an admitted commit: written beside its admission
 /// (`claims/<commit>/<run>.json`) by the gate that admitted it. Like the gate's, it is a
@@ -295,12 +296,18 @@ pub struct Judgement {
 
 impl provable_records::Schema for Judgement {
     const SCHEMA: &'static str = JUDGEMENT_SCHEMA;
-    const BEFORE: &'static [&'static str] = &["provable.claims.v1", "provable.claims.v2", "provable.claims.v3"];
+    const BEFORE: &'static [&'static str] = &[
+        "provable.claims.v1",
+        "provable.claims.v2",
+        "provable.claims.v3",
+        "provable.claims.v4",
+    ];
 }
 
 pub use provable_judgement::{Bearing, JudgedClaim, READINGS};
 
-/// The readings of every metric a check sent in a run on `commit`'s inputs or `parent`'s.
+/// What was measured of every check in a run on `commit`'s inputs or `parent`'s: each metric
+/// it sent, and what it used and how long its tests took.
 /// A check's inputs at a commit are the keys of its steps whose run was at that commit with
 /// nothing changed in the tree; every step under one of those keys, at whatever commit or
 /// none, read the same inputs, and its readings count. A step reused or not started read
@@ -372,19 +379,24 @@ fn measured(state: &Path, parent: Option<&str>, commit: &str) -> Measured {
         }
         measured.checks.insert(step.check.clone());
         match crate::measured::of(step.state, &step.record) {
-            Ok(Some(measurement)) => measured.read.extend(measurement.values.into_iter().map(|value| Read {
-                check: step.check.clone(),
-                metric: value.name,
-                how: How {
-                    conditions: measurement.conditions.clone(),
-                    unit: value.unit,
-                    projection: measurement.projection.clone(),
-                },
-                on_parent,
-                on_commit,
-                readings: value.readings,
+            Ok(measurements) => measured.read.extend(measurements.into_iter().flat_map(|measurement| {
+                let of = measurement.of.run;
+                let how = (measurement.conditions, measurement.projection);
+                measurement.values.into_iter().map(move |value| Read {
+                    run: of.clone(),
+                    check: step.check.clone(),
+                    metric: crate::measured::named(&how.1.name, &value.name),
+                    how: How {
+                        conditions: how.0.clone(),
+                        unit: value.unit,
+                        projection: how.1.clone(),
+                        way: value.how,
+                    },
+                    on_parent,
+                    on_commit,
+                    readings: value.readings,
+                })
             })),
-            Ok(None) => {}
             Err(why) => measured.unread.push(why),
         }
     }
