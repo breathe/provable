@@ -7193,6 +7193,83 @@ fn missing_outputs_behind_a_check_that_ran_are_made_again_when_needed() {
     assert!(made.exists());
 }
 
+/// A check that runs although it has a pass reads what it consumes, as one with no pass does:
+/// so what is missing of it is made again, when the newest run under its key failed and when
+/// the run was asked to try its pass again.
+#[test]
+fn missing_outputs_are_made_again_for_a_check_whose_pass_is_not_taken() {
+    let store = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    let data = store.path().join("data");
+    fs::create_dir(&data).unwrap();
+    fs::write(data.join("a.txt"), "x\n").unwrap();
+    let broken = store.path().join("broken");
+    let app = acts(store.path(), "app", &["write $OUT/app.txt made"]);
+    let link = acts(
+        store.path(),
+        "link",
+        &["take line $APP/app.txt", &format!("file {} absent", broken.display())],
+    );
+    let specs = vec![
+        Spec {
+            outputs: Some("OUT".into()),
+            ..spec("app", &app, &data)
+        },
+        Spec {
+            consumes: [("APP".to_owned(), "app".to_owned())].into(),
+            ..spec("link", &link, &data)
+        },
+    ];
+    let nix = FakeNix::new(store.path(), specs);
+    let options = |recheck: bool| Options {
+        flake: PathBuf::from("."),
+        state: state.path().into(),
+        only: vec!["link".into()],
+        cache: CacheConfig {
+            root: cache.path().into(),
+            budget: Some(1 << 30),
+            slot_limit: crate::cache::DEFAULT_SLOT_LIMIT,
+        },
+        interrupted: Default::default(),
+        recheck,
+        jobs: 1,
+        select: Default::default(),
+        of: Default::default(),
+    };
+    let run = |recheck: bool| {
+        let report = check(&nix, &options(recheck)).unwrap();
+        let made = report.outcomes[0].record.output["outputs"]["path"].as_str().unwrap();
+        (states(&report), PathBuf::from(made))
+    };
+    let ended = |app: State, link: State| vec![("app".to_owned(), app), ("link".to_owned(), link)];
+    let (_, made) = run(false);
+
+    // Its pass is contradicted, and then what it reads goes.
+    fs::write(&broken, "").unwrap();
+    assert_eq!(run(true).0, ended(State::Reused, State::Failed));
+    fs::remove_file(&broken).unwrap();
+    fs::remove_dir_all(&made).unwrap();
+    assert_eq!(run(false).0, ended(State::Succeeded, State::Succeeded));
+    assert!(made.exists());
+
+    // The pass holds again, and is not to be taken.
+    fs::remove_dir_all(&made).unwrap();
+    assert_eq!(run(false).0, ended(State::Reused, State::Reused));
+    assert!(!made.exists());
+    // Behind another run it is not tried, and nothing is made for it: that is no failure.
+    let within = crate::check::Within {
+        left: &|| 1000.0,
+        overrun: false,
+    };
+    let behind = crate::check::check_within(&nix, &options(true), Some(within), None).unwrap();
+    assert_eq!(states(&behind), ended(State::Reused, State::NotStarted));
+    assert_eq!(behind.outcomes[1].record.cause.as_ref().unwrap().code, "not_rechecked");
+    assert!(!made.exists());
+    assert_eq!(run(true).0, ended(State::Succeeded, State::Succeeded));
+    assert!(made.exists());
+}
+
 /// Real Nix: a flake's check consumes another's outputs by their store path, and a change
 /// the producer's outputs do not carry reruns the producer and not the consumer.
 #[test]

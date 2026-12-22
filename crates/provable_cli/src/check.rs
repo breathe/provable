@@ -1202,13 +1202,18 @@ fn check_begun(
                 });
                 // Asked of the checks named, when any is: one that runs only to give a named
                 // check its outputs is not tried again for that.
-                let recheck = options.recheck
-                    && (options.only.is_empty() || asked.contains(&family_name) || chosen.contains_key(&family_name));
+                let rechecks = |name: &String| {
+                    options.recheck && (options.only.is_empty() || asked.contains(name) || chosen.contains_key(name))
+                };
+                let recheck = rechecks(&family_name);
                 // Whether it runs although it has a pass, when that pass's outputs are gone.
                 // Asked now that what it consumes is known: before that, a check behind one
-                // that had to run could not be told from one that must run too.
+                // that had to run could not be told from one that must run too. Behind another
+                // run none is made again: that is not what the run is for.
                 let demanded = spec.outputs.is_some()
-                    && demanded(&store, nix.store(), &specs, &system, offered, &complete).contains(&spec.name);
+                    && until.is_none()
+                    && demanded(&store, nix.store(), &specs, &system, offered, &complete, &rechecks)
+                        .contains(&spec.name);
                 let sender = sender.clone();
                 let (store, confined_only, flake_dir, run, run_dir, system, source, provable) = (
                     &store,
@@ -1878,7 +1883,12 @@ fn one(
             spec.name, gone.check, gone.check
         );
         let details = json!({ "variable": variable, "check": gone.check, "outputs": gone.path });
-        return finish(record, State::Failed, cause("consumed_gone", summary, details, vec![]));
+        // Behind another run nothing is made for a pass to be tried again.
+        let (state, code) = match until {
+            Some(_) => (State::NotStarted, "not_rechecked"),
+            None => (State::Failed, "consumed_gone"),
+        };
+        return finish(record, state, cause(code, summary, details, vec![]));
     }
     if let Some(shell) = &spec.shell {
         record.output.insert("shell".into(), shell.path.clone().into());
@@ -2705,9 +2715,11 @@ fn outputs_held(outputs: &Outputs, root: &Path, released: Option<Released>) -> s
 /// The checks that have a pass whose outputs the store no longer has and that must make
 /// them again: one named on the command line (`asked`), and one whose outputs a check that
 /// may run consumes. Read from records and the store, as they are when it is asked. A check
-/// may run when it or a member of it has no pass, when a check it consumes from may run (its
-/// outputs are then not known yet), or when it is itself to make its outputs again. One of
-/// `ended` ran in this run or was reused, and does not run again. `specs` are in an [`order`].
+/// may run when it or a member of it has no pass or one that is not taken (its newest run
+/// failed, or `rechecks` says that it is to be tried again), when a check it consumes from
+/// may run (its outputs are then not known yet), or when it is itself to make its outputs
+/// again. One of `ended` ran in this run or was reused, and does not run again. `specs` are
+/// in an [`order`].
 fn demanded(
     store: &dyn Store,
     nix_store: &str,
@@ -2715,17 +2727,24 @@ fn demanded(
     system: &str,
     asked: &[String],
     ended: &BTreeSet<String>,
+    rechecks: &dyn Fn(&String) -> bool,
 ) -> BTreeSet<String> {
     let (mut may_run, mut gone) = (BTreeSet::new(), BTreeSet::new());
     for spec in specs {
+        let over = ended.contains(&spec.name);
+        // The pass under a key, when it is one that would be taken.
+        let taken = |key: &provable_judgement::Key| {
+            let pass = find_pass(store, key).ok()??;
+            (over || observed(store, &key.to_string()).newest_failed.is_none()).then_some(pass)
+        };
         let stands = || -> Option<bool> {
-            if spec.always && !ended.contains(&spec.name) {
+            if !over && (spec.always || rechecks(&spec.name)) {
                 return None;
             }
             let consumed = consumed_from_passes(store, nix_store, specs, system, spec).ok()?;
             if spec.each.is_empty() {
                 let key = key_inputs(spec, system, consumed, None).key(nix_store).ok()?;
-                let outputs = find_pass(store, &key).ok()??.outputs;
+                let outputs = taken(&key)?.outputs;
                 return Some(outputs.is_some_and(|outputs| fs::symlink_metadata(outputs.path).is_err()));
             }
             // Nothing consumes a member's outputs, so none is ever needed again.
@@ -2734,7 +2753,7 @@ fn demanded(
                 let key = key_inputs(&unit, system, consumed.clone(), Some(member.item))
                     .key(nix_store)
                     .ok()?;
-                find_pass(store, &key).ok()??;
+                taken(&key)?;
             }
             Some(false)
         };
