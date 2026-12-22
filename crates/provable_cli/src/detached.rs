@@ -145,6 +145,10 @@ fn launchctl(arguments: &[&str]) -> Result<String, String> {
     }
 }
 
+/// How long launchd may take to remove a job. It asks the job's processes to end and kills
+/// them after 20 seconds.
+const REMOVED_WITHIN: Duration = Duration::from_secs(30);
+
 /// Run `job` as a job of the user's, wait for it to end, its time to be up or the run to be
 /// interrupted, and remove it. What it came to, said as a supervised run says it.
 pub fn run(
@@ -215,8 +219,20 @@ pub fn run(
             }
         }
     };
-    // Removing the job ends what of it still runs; one that ended is only forgotten.
-    let removed = launchctl(&["bootout", &target]);
+    // Removing the job ends what of it still runs; one that ended is only forgotten. launchd
+    // is asked and may answer before it has done so: the job is gone once launchd has no
+    // such job, which is what is waited for and said.
+    let _ = launchctl(&["bootout", &target]);
+    let asked = Instant::now();
+    let removed = loop {
+        if launchctl(&["print", &target]).is_err() {
+            break true;
+        }
+        if asked.elapsed() >= REMOVED_WITHIN {
+            break false;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
     Ok(Supervision {
         group: 0,
         containment: Containment::ServiceManager,
@@ -233,7 +249,7 @@ pub fn run(
         } else {
             vec!["bootout"]
         },
-        gone: removed.is_ok() || reason == Reason::Exited,
+        gone: removed || reason == Reason::Exited,
     })
 }
 
