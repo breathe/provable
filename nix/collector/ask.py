@@ -6,6 +6,7 @@ Standard input is the lease: each line renews it, and its end closes it. What th
 answers is written to OUT as it comes.
 """
 
+import os
 import socket
 import sys
 import threading
@@ -17,7 +18,9 @@ collector.sendall(f"{what}\0{process}\0\0".encode())
 
 
 def lease():
-    for _ in sys.stdin.buffer:
+    # Read from the descriptor: Python aborts when it ends while a thread like this one is
+    # inside sys.stdin, and it may end first, once the collector has refused.
+    while os.read(0, 1 << 16):
         collector.sendall(b"r")
     collector.shutdown(socket.SHUT_WR)
 

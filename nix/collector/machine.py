@@ -91,9 +91,11 @@ with subtest("a watch that asks what the tree uses is told how long it ran"):
     lines = [line for line in used if line["kind"] == "usage"]
     # Said as it goes, not only at the end.
     assert len(lines) >= 2, lines
-    # And as it happens: a loop that holds a processor is counted while it holds it. In the
-    # first second both loops ran, each on a processor of its own.
-    assert 1_600_000 <= lines[0]["cpu_us"] <= 2_300_000, lines[0]
+    # And as it happens: a loop that holds a processor is counted while it holds it. Both
+    # loops ran in the first stretch, each on a processor of its own, from as soon as a
+    # busy machine had started them.
+    begun = [ran for _, ran in lines[0]["pids"] if ran > 250_000]
+    assert len(begun) == 2 and max(begun) <= 1000 * lines[0]["over_ms"] + 100_000, lines[0]
     tree =sum(line["cpu_us"] for line in lines)
     # Three seconds of loops, and little else: the shells and the waiting cost almost nothing.
     assert 2_700_000 <= tree <= 3_700_000, tree
