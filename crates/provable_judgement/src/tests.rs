@@ -586,6 +586,7 @@ fn nothing_here_starts_a_process_or_opens_a_connection() {
         ("manifest.rs", include_str!("manifest.rs")),
         ("measures.rs", include_str!("measures.rs")),
         ("standing.rs", include_str!("standing.rs")),
+        ("stopping.rs", include_str!("stopping.rs")),
         ("target.rs", include_str!("target.rs")),
     ];
     // Every module the crate declares is read: one added and not listed above fails here.
@@ -607,6 +608,33 @@ fn nothing_here_starts_a_process_or_opens_a_connection() {
             assert!(!text.contains(forbidden), "{name} names {forbidden}");
         }
     }
+}
+
+/// A service may be stopped only when its command said so, or it declares none: every other
+/// status, and no answer at all, is a refusal, and only 75 is one to ask again. A version
+/// that is healthy is never stopped to go back.
+#[test]
+fn a_service_may_be_stopped_only_when_that_was_answered() {
+    let may = |answer| judge_stop("app", answer).map(|may| may.service().to_owned());
+    assert_eq!(may(Answer::NoneDeclared), Ok("app".into()));
+    for status in 0..=255 {
+        let judged = may(Answer::Ended {
+            program: "asks".into(),
+            status,
+            said: "busy".into(),
+        });
+        match status {
+            0 => assert_eq!(judged, Ok("app".into())),
+            75 => assert_eq!(judged, Err(MayNotStop::NotNow("busy".into()))),
+            _ => assert!(matches!(judged, Err(MayNotStop::Unknown(_))), "{status}: {judged:?}"),
+        }
+    }
+    assert_eq!(
+        may(Answer::None("it was killed".into())),
+        Err(MayNotStop::Unknown("it was killed".into()))
+    );
+    assert!(judge_going_back("app", Err("no answer")).is_ok_and(|may| may.service() == "app"));
+    assert!(matches!(judge_going_back("app", Ok(())), Err(MayNotStop::NotNow(_))));
 }
 
 /// The newest run under a key decides, whatever came before it: over every sequence of up

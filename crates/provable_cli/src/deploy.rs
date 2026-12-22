@@ -29,6 +29,7 @@
 //! with what was approved.
 
 use provable_effect::service::{self, Away};
+use provable_judgement::{MayNotStop, judge_going_back};
 use provable_records::{DirectoryStore, Name, Schema};
 use provable_steps::timestamp;
 use provable_steps::transaction::End;
@@ -1400,14 +1401,14 @@ fn replace(
     service_said(
         "may_stop",
         match &may {
-            service::MayStop::Yes => serde_json::json!({ "answer": "yes" }),
-            service::MayStop::NotNow(said) => serde_json::json!({ "answer": "not_now", "said": said }),
-            service::MayStop::Unknown(why) => serde_json::json!({ "answer": "unknown", "why": why }),
+            Ok(_) => serde_json::json!({ "answer": "yes" }),
+            Err(MayNotStop::NotNow(said)) => serde_json::json!({ "answer": "not_now", "said": said }),
+            Err(MayNotStop::Unknown(why)) => serde_json::json!({ "answer": "unknown", "why": why }),
         },
     );
-    match may {
-        service::MayStop::Yes => {}
-        service::MayStop::NotNow(said) => {
+    let may = match may {
+        Ok(may) => may,
+        Err(MayNotStop::NotNow(said)) => {
             return Called {
                 exit: Some(NOT_YET),
                 ..refused(format!(
@@ -1415,12 +1416,12 @@ fn replace(
                 ))
             };
         }
-        service::MayStop::Unknown(why) => {
+        Err(MayNotStop::Unknown(why)) => {
             return refused(format!(
                 "whether the service {name} may be stopped now could not be told, so nothing was replaced: {why}"
             ));
         }
-    }
+    };
     // How long each part took, said with what became of it: a transition's time is the
     // service's time away, and where it went is not to be measured from outside.
     let took = std::cell::RefCell::new(Vec::<String>::new());
@@ -1453,7 +1454,7 @@ fn replace(
         }
     };
     let began = std::time::Instant::now();
-    let stopped = service.stopped();
+    let stopped = service.stopped(may);
     timed("stop", began);
     became("stopped", began, &stopped);
     if let Err(why) = stopped {
@@ -1537,7 +1538,11 @@ fn replace(
                 ..wanted.clone()
             };
             let began = Instant::now();
-            let went = service.stopped().map_err(Away::NotStarted).and_then(|()| {
+            let stopped = match judge_going_back(name, Err(&unhealthy.to_string())) {
+                Ok(may) => service.stopped(may),
+                Err(MayNotStop::NotNow(why) | MayNotStop::Unknown(why)) => Err(why),
+            };
+            let went = stopped.map_err(Away::NotStarted).and_then(|()| {
                 let again = call(
                     attempt,
                     Some(&turn),

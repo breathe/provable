@@ -27,6 +27,7 @@
 //! What asks launchd is a trait, so the tests can stand in a launchd that is slow to let a
 //! job go, which is the case the steps exist for.
 
+use provable_judgement::{Answer, MayNotStop, MayStop, judge_stop};
 use provable_steps::transaction::{Began, End, Open, Transactions};
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -764,27 +765,21 @@ pub struct Registered {
     pub may_stop: Vec<String>,
 }
 
-/// Whether a service may be stopped now, as its declared command says.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum MayStop {
-    Yes,
-    /// Not now, and what the command said: to be asked again later, nothing touched.
-    NotNow(String),
-    /// The command did not answer: what became of it.
-    Unknown(String),
-}
-
-/// The status a command gives for "not yet": `EX_TEMPFAIL`, as a deploy command's.
-const NOT_NOW: i32 = 75;
-
 impl provable_records::Schema for Registered {
     const SCHEMA: &'static str = "provable.service.v1";
 }
 
 impl Registered {
     /// Stop it, and wait until it is stopped: its declared command. Whoever calls holds its
-    /// turn.
-    pub fn stopped(&self) -> Result<(), String> {
+    /// turn, and has had it judged that this service may be stopped.
+    pub fn stopped(&self, judged: MayStop) -> Result<(), String> {
+        if judged.service() != self.name {
+            return Err(format!(
+                "it was judged that {} may be stopped, not {}",
+                judged.service(),
+                self.name
+            ));
+        }
         commanded(&self.stop)
     }
 
@@ -793,10 +788,15 @@ impl Registered {
         commanded(&self.start)
     }
 
-    /// Whether it may be stopped now: its declared command, asked while it runs.
-    pub fn may_stop(&self) -> MayStop {
+    /// Whether it may be stopped now, judged from what its declared command answers. Asked
+    /// while it runs.
+    pub fn may_stop(&self) -> Result<MayStop, MayNotStop> {
+        judge_stop(&self.name, self.asked_to_stop())
+    }
+
+    fn asked_to_stop(&self) -> Answer {
         let Some((program, arguments)) = self.may_stop.split_first() else {
-            return MayStop::Yes;
+            return Answer::NoneDeclared;
         };
         let output = match Command::new(program)
             .args(arguments)
@@ -804,13 +804,16 @@ impl Registered {
             .output()
         {
             Ok(output) => output,
-            Err(error) => return MayStop::Unknown(format!("{program} could not be started: {error}")),
+            Err(error) => return Answer::None(format!("{program} could not be started: {error}")),
         };
         let said = last_lines(&[output.stderr, output.stdout].concat());
         match output.status.code() {
-            Some(0) => MayStop::Yes,
-            Some(NOT_NOW) => MayStop::NotNow(said),
-            _ => MayStop::Unknown(format!("{program} ended with {}: {said}", output.status)),
+            Some(status) => Answer::Ended {
+                program: program.clone(),
+                status,
+                said,
+            },
+            None => Answer::None(format!("{program} ended with {}: {said}", output.status)),
         }
     }
 }
@@ -1167,19 +1170,14 @@ pub fn borrow(
     let mut stopped = None;
     if mode == Mode::Stopped {
         // What a stop would cut short is asked while the service still runs.
-        match service.may_stop() {
-            MayStop::Yes => {}
-            MayStop::NotNow(said) => {
-                return Err(format!(
-                    "the service {name} may not be stopped now, so the check did not borrow it: {said}"
-                ));
+        let may = service.may_stop().map_err(|not| match not {
+            MayNotStop::NotNow(said) => {
+                format!("the service {name} may not be stopped now, so the check did not borrow it: {said}")
             }
-            MayStop::Unknown(why) => {
-                return Err(format!(
-                    "whether the service {name} may be stopped now could not be told: {why}"
-                ));
+            MayNotStop::Unknown(why) => {
+                format!("whether the service {name} may be stopped now could not be told: {why}")
             }
-        }
+        })?;
         // Both before the stop, so that there is no moment at which the service is stopped
         // and nothing says so, or nothing would start it. A stop that fails half way is put
         // right by the keeper, which is let go without the word.
@@ -1195,7 +1193,8 @@ pub fn borrow(
                 ));
             }
         };
-        commanded(&service.stop)
+        service
+            .stopped(may)
             .map_err(|why| format!("the service {name} could not be stopped for the check: {why}"))?;
         stopped = Some((open, keeper));
     }

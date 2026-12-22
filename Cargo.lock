@@ -488,6 +488,7 @@ dependencies = [
 name = "provable-effect"
 version = "0.0.0"
 dependencies = [
+ "provable-judgement",
  "provable-records",
  "provable-steps",
  "serde",

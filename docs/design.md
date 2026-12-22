@@ -800,7 +800,7 @@ deployments and checks both use it.
 - A service may say that it cannot be stopped now. It is asked before the stop, since only a
   running service can know.
 - One that does not come back healthy is a failed deployment, and the path before is put
-  back.
+  back. That stop is not asked about: the answer would be the broken version's.
 
 ### Root on a machine
 

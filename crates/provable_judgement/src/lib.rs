@@ -24,11 +24,13 @@ mod explain;
 mod manifest;
 mod measures;
 mod standing;
+mod stopping;
 mod target;
 
 pub use claims::{AgainstParent, Changed, Observed, TestSeen, TestsSeen, Verdict, judge_claim, names_test};
 pub use measures::{How, MeasureSeen, Measured, Moved, READINGS, Read, Readings, Series, series};
 pub use standing::{Found, Missing, Since, judge_build, judge_missing, judge_pass, short, since};
+pub use stopping::{Answer, MayNotStop, MayStop, judge_going_back, judge_stop};
 pub use target::{
     Bearing, BuildOffer, CheckOffer, ClaimsRequired, HeldBuild, LockedAuthority, Verifies, endorsed, judge_authorities,
     judge_build_offer, judge_check_offer, judge_claims, judge_lock,
