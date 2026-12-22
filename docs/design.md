@@ -591,6 +591,9 @@ declared: the wait, the recheck, where it lands.
 - **The channel and the branch move together**, or neither does. A branch ahead of its channel
   shows what nobody admitted. A channel ahead of a branch that then moved elsewhere names a
   commit the branch never reaches, and nothing admitted later can follow it.
+- **provable's own Git runs no hook of the repository's.** The gate has judged the commit it
+  pushes, and a hook that calls the gate would start a second landing inside the first.
+  Hooks are for the pushes people make.
 - **What could not be published is said before anything runs.** A commit off the line of its
   channel, or of the branch it lands on, cannot move them however its checks end. Where the
   commit is to land, that ends the run at its start and names what to merge. Where it lands

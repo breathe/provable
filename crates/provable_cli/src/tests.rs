@@ -24450,6 +24450,76 @@ fn a_target_that_judges_a_branch_is_admitted_at_each_commit_that_lands_there() {
     assert!(took(&asked).is_empty());
 }
 
+/// provable's Git runs no program the repository names (docs/design.md, The gate). Every hook
+/// the calls could reach, and a file system monitor, would leave a mark: none does when a
+/// commit is landed, a snapshot is taken of a changed tree, and the tree is looked at.
+#[test]
+fn provables_git_runs_no_hook_and_no_monitor_of_the_repository() {
+    use std::os::unix::fs::PermissionsExt;
+    let all = tempfile::tempdir().unwrap();
+    let (origin, work) = (all.path().join("origin.git"), all.path().join("work"));
+    let git = |dir: &Path, args: &[&str]| {
+        let mut with = vec!["-c", "user.name=test", "-c", "user.email=test@example.invalid"];
+        with.extend(args);
+        run_in(dir, "git", &with).trim().to_owned()
+    };
+    git(
+        all.path(),
+        &["init", "-q", "--bare", "-b", "main", origin.to_str().unwrap()],
+    );
+    git(all.path(), &["init", "-q", "-b", "main", work.to_str().unwrap()]);
+    git(&work, &["remote", "add", "origin", origin.to_str().unwrap()]);
+    fs::write(work.join("a.txt"), "one\n").unwrap();
+    git(&work, &["add", "-A"]);
+    git(&work, &["commit", "-q", "-m", "one"]);
+
+    let marks = all.path().join("marks");
+    let program = |file: &Path| {
+        fs::write(
+            file,
+            format!("#!/bin/sh\nbasename \"$0\" >> '{}'\ncat > /dev/null\n", marks.display()),
+        )
+        .unwrap();
+        fs::set_permissions(file, fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    let hooks = work.join(".git/hooks");
+    fs::create_dir_all(&hooks).unwrap();
+    for hook in [
+        "pre-push",
+        "pre-commit",
+        "post-commit",
+        "reference-transaction",
+        "post-index-change",
+    ] {
+        program(&hooks.join(hook));
+    }
+    let monitor = all.path().join("monitor");
+    program(&monitor);
+    git(&work, &["config", "core.fsmonitor", monitor.to_str().unwrap()]);
+    // They are what Git calls: a person's own push does.
+    git(&work, &["push", "-q", "origin", "HEAD:refs/heads/theirs"]);
+    git(&work, &["status"]);
+    let called = fs::read_to_string(&marks).unwrap();
+    assert!(called.contains("pre-push") && called.contains("monitor"), "{called}");
+    fs::remove_file(&marks).unwrap();
+
+    let to = crate::nix::Land {
+        remote: "origin".into(),
+        branch: "main".into(),
+        turn: None,
+    };
+    crate::channel::land(&work, "HEAD", &to).unwrap();
+    assert_eq!(
+        git(&origin, &["rev-parse", "main"]),
+        crate::channel::commit_of(&work, "HEAD").unwrap()
+    );
+    fs::write(work.join("a.txt"), "two\n").unwrap();
+    crate::subject::take(&work, &crate::subject::Of::WorkingTree).unwrap();
+    assert!(crate::tree::key(&work).is_some());
+    let called = fs::read_to_string(&marks).unwrap_or_default();
+    assert_eq!(called, "", "programs of the repository's that ran");
+}
+
 /// No test of its own: what this binary does when a test started it to be killed while it
 /// pushes, in a folder with the checkout (`work`) and the turn's lock. Anywhere else it
 /// does nothing.
