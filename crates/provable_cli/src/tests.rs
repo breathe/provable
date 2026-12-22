@@ -5068,6 +5068,140 @@ fn a_binary_cache_given_for_a_run_stands_over_the_flakes() {
     assert!(nix.pushed.borrow().contains(&"/nix/store/fresh".to_owned()));
 }
 
+/// Real Nix: what Cargo and nextest say of a workspace is laid beside each test binary with
+/// the slot's paths replaced by the fixed ones, in a time that does not grow with how much
+/// is said times how often the slot is named. Cargo's description here is over 3 MB and
+/// names the slot over a thousand times, by examples that need a feature nothing turns on.
+#[test]
+fn real_nix_a_large_workspaces_description_is_placed_at_once() {
+    let helpers = Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("Cargo and nextest set it when a test runs"))
+        .join("../../nix")
+        .canonicalize()
+        .unwrap();
+    let crates = helpers.join("../crates").canonicalize().unwrap();
+    let system = NixCli.system().unwrap();
+    let (cache, state, flake) = (
+        tempfile::tempdir().unwrap(),
+        tempfile::tempdir().unwrap(),
+        tempfile::tempdir().unwrap(),
+    );
+    let krate = flake.path().join("crate");
+    fs::create_dir_all(krate.join("src")).unwrap();
+    fs::create_dir_all(krate.join("tests")).unwrap();
+    fs::write(krate.join("src/lib.rs"), "#[test]\nfn it_is_built() {}\n").unwrap();
+    fs::write(krate.join("tests/apart.rs"), "#[test]\nfn it_is_built_too() {}\n").unwrap();
+    fs::write(krate.join("never.rs"), "fn main() {}\n").unwrap();
+    // What must come through as it was: quotes, a backslash, letters that are not ASCII.
+    let kept = r#"it says "é" and C:\temp"#;
+    let mut manifest = format!(
+        "[package]\nname = \"sample\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n\
+         [features]\nnever = []\n\n[package.metadata.sample]\nkept = '{kept}'\nfiller = \"{}\"\n",
+        "x".repeat(3_000_000)
+    );
+    for example in 0..1_500 {
+        manifest.push_str(&format!(
+            "\n[[example]]\nname = \"e{example}\"\npath = \"never.rs\"\nrequired-features = [\"never\"]\n"
+        ));
+    }
+    fs::write(krate.join("Cargo.toml"), manifest).unwrap();
+    fs::write(
+        krate.join("Cargo.lock"),
+        "version = 4\n\n[[package]]\nname = \"sample\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    fs::write(
+        flake.path().join("flake.nix"),
+        format!(
+            r#"{{
+  inputs.nixpkgs.url = "{nixpkgs_input}";
+  inputs.provable = {{ url = "path:{helpers}"; flake = false; }};
+  inputs.crates = {{ url = "path:{crates}"; flake = false; }};
+  outputs = {{ self, nixpkgs, provable, crates }}:
+    let
+      pkgs = nixpkgs.legacyPackages.{system:?};
+      plib = import "${{provable}}/lib.nix" {{ lib = nixpkgs.lib; crates = "${{crates}}"; }};
+      shell = pkgs.mkShell {{
+        packages = [ pkgs.cargo pkgs.rustc pkgs.rustfmt pkgs.clippy pkgs.cargo-nextest ];
+      }};
+    in {{
+      provable.checks.{system:?} = plib.cargo {{
+        inherit pkgs shell;
+        src = ./crate;
+      }};
+    }};
+}}
+"#,
+            nixpkgs_input = nixpkgs_input(flake.path()),
+            helpers = helpers.display(),
+            crates = crates.display()
+        ),
+    )
+    .unwrap();
+    run_in(flake.path(), "nix", &["flake", "lock"]);
+    let report = check(
+        &NixCli,
+        &Options {
+            flake: flake.path().into(),
+            state: state.path().into(),
+            only: vec!["compile".into(), "tests".into()],
+            cache: CacheConfig {
+                root: cache.path().into(),
+                budget: None,
+                slot_limit: crate::cache::DEFAULT_SLOT_LIMIT,
+            },
+            interrupted: Default::default(),
+            recheck: false,
+            jobs: 1,
+            select: Default::default(),
+            of: Default::default(),
+        },
+    )
+    .unwrap();
+    // The tests ran from what was laid out, so nextest read it.
+    assert!(report.all_passed(), "{report:#?}");
+    let compile = &report.outcomes.iter().find(|o| o.name == "compile").unwrap().record;
+    let outputs = Path::new(compile.output["outputs"]["path"].as_str().unwrap());
+    let mut items = 0;
+    for item in fs::read_dir(outputs).unwrap() {
+        let item = item.unwrap().path();
+        items += 1;
+        for file in ["cargo.json", "binaries.json"] {
+            let said = fs::read_to_string(item.join(file)).unwrap();
+            assert!(
+                !said.contains(cache.path().file_name().unwrap().to_str().unwrap()),
+                "{file} names the slot"
+            );
+            serde_json::from_str::<serde_json::Value>(&said).unwrap();
+        }
+        let cargo: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(item.join("cargo.json")).unwrap()).unwrap();
+        assert_eq!(cargo["workspace_root"], "/provable/source");
+        assert_eq!(cargo["target_directory"], "/provable/target");
+        let package = &cargo["packages"][0];
+        assert_eq!(package["metadata"]["sample"]["kept"], kept);
+        let placed = package["targets"].as_array().unwrap().iter();
+        assert_eq!(
+            placed.filter(|t| t["src_path"] == "/provable/source/never.rs").count(),
+            1_500
+        );
+        let binaries: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(item.join("binaries.json")).unwrap()).unwrap();
+        assert_eq!(binaries["rust-binaries"].as_object().unwrap().len(), 1);
+    }
+    assert_eq!(items, 2);
+    // Building takes seconds. Replacing in a shell copied the whole text for each time the
+    // slot was named: minutes for each binary.
+    let command = compile.output["phases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|phase| phase["phase"] == "command")
+        .unwrap_or_else(|| panic!("{:#?}", compile.output["phases"]));
+    let seconds = command["seconds"].as_f64().unwrap();
+    eprintln!("compile's command took {seconds} s");
+    assert!(seconds < 60.0, "{seconds} s");
+}
+
 /// Real Nix: a Cargo workspace's test binary is of its source alone, not of how it was built
 /// before or where. A comment reworded since the last build compiles the same binary, so its
 /// tests are not run again; and a second checkout of the same source, built in a slot of its

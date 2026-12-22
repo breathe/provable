@@ -365,6 +365,18 @@ rec {
           "''${sources[@]}" --workspace > "$TMPDIR/binaries.json"
         cargo metadata --format-version 1 "''${sources[@]}" > "$TMPDIR/cargo.json"
         target=$(${jq} -r '."rust-build-meta"."target-directory"' "$TMPDIR/binaries.json")
+        # Both said at the fixed paths, as the binaries are: nextest is told where each really
+        # is when it runs (`--target-dir-remap`, `--workspace-remap`). Once for them all, and
+        # not by the shell's own replacement, which copies the whole text for each match: a
+        # large workspace's description took it minutes.
+        for said in binaries cargo; do
+          ${jq} -Rrs 'def placed($at; $from): reduce $from[] as $path (.; split($path) | join($at));
+            rtrimstr("\n")
+            | placed("${placed.target}"; $ARGS.positional[:2])
+            | placed("${placed.source}"; $ARGS.positional[2:])' "$TMPDIR/$said.json" \
+            --args "$target" "$(${core}/realpath "$target")" "$PWD" "$(${core}/pwd -P)" \
+            > "$TMPDIR/$said.placed.json"
+        done
         ${jq} -r '."rust-binaries" | keys[]' "$TMPDIR/binaries.json" | while IFS= read -r id; do
           name=''${id//::/.}
           item="$OUT/''${name//\//-}"
@@ -380,23 +392,11 @@ rec {
             ${core}/cp -R "$target/$path" "$item/target/$path"
           done
           ${jq} --arg id "$id" '."rust-binaries" |= with_entries(select(.key == $id))' \
-            "$TMPDIR/binaries.json" > "$item/binaries.json"
-          ${core}/cp "$TMPDIR/cargo.json" "$item/cargo.json"
-          # Said at the fixed paths, as the binary is: nextest is told where each really is
-          # when it runs (`--target-dir-remap`, `--workspace-remap`).
-          for said in "$item/binaries.json" "$item/cargo.json"; do
-            text=$(<"$said")
-            for from in "$target" "$(${core}/realpath "$target")"; do
-              text=''${text//"$from"/"${placed.target}"}
-            done
-            for from in "$PWD" "$(${core}/pwd -P)"; do
-              text=''${text//"$from"/"${placed.source}"}
-            done
-            printf '%s\n' "$text" > "$said"
-          done
-          # And seen to be: a binary that still names a folder of the slot (a path taken in
-          # as text when it compiled, `env!("CARGO_MANIFEST_DIR")`) is of this checkout, and
-          # no other checkout's build of the same source has its key. Said, not refused.
+            "$TMPDIR/binaries.placed.json" > "$item/binaries.json"
+          ${core}/cp "$TMPDIR/cargo.placed.json" "$item/cargo.json"
+          # A binary that still names a folder of the slot (a path taken in as text when it
+          # compiled, `env!("CARGO_MANIFEST_DIR")`) is of this checkout, and no other
+          # checkout's build of the same source has its key. Said, not refused.
           for from in "$target" "$(${core}/realpath "$target")" "$PWD" "$(${core}/pwd -P)"; do
             if ${pkgs.gnugrep}/bin/grep -aFq -- "$from" "$item/target/''${binary#"$target"/}"; then
               echo "provable: test binary $name names $from, a folder of this checkout's slot:" \
