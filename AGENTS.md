@@ -12,10 +12,12 @@
   trailers) are part of the design and matter as much as behaviour: they are the model's
   words, few and plain. When one changes, every repository that uses it is moved to the new
   name and the old one is removed. No alias or old spelling is kept.
-- docs/reference.md catalogues every command-line option, environment variable, flake
-  attribute and file provable reads or writes. A change to any of them updates it in the
-  same commit; a test holds the lists to the code. Add an environment variable only when no
-  flag or flake attribute will do, and prefer one variable to two.
+- Each command-line option, environment variable, flake attribute and file provable reads or
+  writes is described once, where the code defines it. docs/reference.md is the index of
+  them, and a test holds it to the code: a change to any of them updates it in the same
+  commit. Parts of it still hold the descriptions themselves, and shrink as those move to
+  the code. Add an environment variable only when no flag or flake attribute will do, and
+  prefer one variable to two.
 - Commands run in the flake's development shell. In Claude Code this is automatic: the
   `SessionStart` hook in `.claude/settings.json` writes one line to `CLAUDE_ENV_FILE`
   (`nix run .#provable -- shell-env --deferred`), which runs before every Bash command and
