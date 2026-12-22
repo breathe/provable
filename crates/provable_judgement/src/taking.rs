@@ -67,8 +67,9 @@ impl Offer<'_> {
     }
 }
 
-/// That one commit may be pushed to the branch its target lands on, once. Only this module
-/// makes one, of a commit whose every requirement was met; the push uses it up.
+/// That one commit may land where its target says, once: be pushed to its branch, or be
+/// what its channel is judged to move to ([`crate::judge_move`]). Only this module makes
+/// one, of a commit whose every requirement was met, and what is done with it uses it up.
 #[derive(Debug, PartialEq, Eq)]
 pub struct MayLand {
     commit: String,

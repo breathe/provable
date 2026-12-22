@@ -1349,7 +1349,8 @@ fn gate_of(
             declared.join(", ")
         )
     });
-    let channel = (admitted && target.has_channel() && options.publish).then(|| {
+    let may_land = || judge_landing(&commit, &admission.requirements).filter(|_| admitted && options.publish);
+    let channel = may_land().filter(|_| target.has_channel()).map(|may| {
         let message = format!("{} at {commit}\n\nAdmitted by {record}.", options.target);
         let signers = signers(options, target)?;
         let to = crate::channel::Publication {
@@ -1378,7 +1379,7 @@ fn gate_of(
             source,
             ..channel.clone()
         };
-        publish(nix, &options.flake, &options.cache_root, &channel, &message, &to)
+        publish(nix, &options.flake, &options.cache_root, may, &channel, &message, &to)
     });
     // What the channel holds in the binary cache is said there each time it is published,
     // so the cache's collection keeps it (docs/design.md, What the binary cache keeps). A
@@ -1496,8 +1497,7 @@ fn gate_of(
     };
     // An admitted commit lands where the target says. Where the channel moved, the branch
     // moved with it and this finds it there; a target with no channel lands here.
-    let may_land = judge_landing(&commit, &admission.requirements).filter(|_| admitted && options.publish);
-    let landed = match (&target.land, may_land, &channel) {
+    let landed = match (&target.land, may_land(), &channel) {
         // Where the channel cannot follow, the branch does not go.
         (Some(land), Some(_), Some(Ok(Published::NotAfter { reference, names }))) => Some(Err(format!(
             "refs/heads/{} of {} is left where it is: {reference} names {names}, which {commit} is not after, so the channel could not follow",

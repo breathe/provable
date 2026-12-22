@@ -17,7 +17,7 @@
 use crate::nix::{Land, Nix, Turn};
 use crate::project::{self, OfProject};
 use crate::roots::{Released, digest, mark_used};
-use provable_judgement::MayLand;
+use provable_judgement::{MayLand, MayMove, Move, judge_move};
 use provable_records::Schema;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -1640,16 +1640,26 @@ pub fn ask(
 /// when it pins none, by this key) is published again, signed. One that is, is left: a
 /// second machine that gates the same commit moves nothing, though it would have spelled
 /// the cache's or the source's URL another way ([`Channel::admits_as`]).
+///
+/// `may` is the judgement that the commit `channel` names may land.
 pub fn publish(
     nix: &dyn Nix,
     flake: &Path,
     cache: &Path,
+    may: MayLand,
     channel: &Channel,
     message: &str,
     to: &Publication,
 ) -> Result<Published, String> {
     let remote = to.remote;
     let reference = reference(&channel.target);
+    if may.commit() != channel.commit {
+        return Err(format!(
+            "{reference} is not moved to {}: what was judged is that {} may land",
+            channel.commit,
+            may.commit()
+        ));
+    }
     let signing = signer_for(to, &reference)?;
     let cosigner = cosigner_for(to, &reference)?;
     let cosigned_by = |at: &str| match &cosigner {
@@ -1658,19 +1668,13 @@ pub fn publish(
         }
         None => true,
     };
-    // A channel that gives its source has the admitted commit where the channel is, on a ref
-    // of its own, before the channel names it: what follows the channel can then fetch it.
-    let carry = |remote: &str| match &channel.source {
-        Some(source) => push(flake, remote, &channel.commit, &source.reference),
-        None => Ok(()),
-    };
     // Another machine that gates may have moved the channel where it is published since
     // this checkout last looked: what the remote names is taken first.
     if let Some(remote) = remote {
         catch_up(flake, remote, &reference, to.keys);
     }
     let before = current(flake, &channel.target)?;
-    if let Some((at, named)) = &before {
+    let names = if let Some((at, named)) = &before {
         // Signed by a key the target pins, whichever machine's: a target may pin the keys
         // of several machines that gate, and what one of them published the others leave.
         let pinned: Vec<String> = to.keys.iter().filter(|key| !cosigns(key)).cloned().collect();
@@ -1686,9 +1690,26 @@ pub fn publish(
             }
             _ => cosigned_by(at),
         };
-        if named.admits_as(channel) && signed && cosigned {
+        Some(provable_judgement::Named {
+            at,
+            commit: &named.commit,
+            before: git(
+                flake,
+                &["merge-base", "--is-ancestor", &named.commit, &channel.commit],
+                None,
+            )
+            .is_ok(),
+            same: named.admits_as(channel),
+            signed: signed && cosigned,
+        })
+    } else {
+        None
+    };
+    let may = match (judge_move(may, names), &before) {
+        (Move::Moves(may), _) => may,
+        (Move::Stands, Some((at, _))) => {
             if let Some(remote) = remote {
-                carry(remote)?;
+                carry(flake, remote, channel)?;
                 push(flake, remote, at, &reference)?;
             }
             return Ok(Published::Unchanged {
@@ -1697,20 +1718,14 @@ pub fn publish(
                 pushed: remote.map(str::to_owned),
             });
         }
-        if named.commit != channel.commit
-            && git(
-                flake,
-                &["merge-base", "--is-ancestor", &named.commit, &channel.commit],
-                None,
-            )
-            .is_err()
-        {
+        (Move::NotAfter, Some((_, named))) => {
             return Ok(Published::NotAfter {
                 reference,
                 names: named.commit.clone(),
             });
         }
-    }
+        (Move::Stands | Move::NotAfter, None) => unreachable!("a channel that names nothing is moved"),
+    };
     let record = channel.encode()?;
     let blob = |bytes: &[u8]| git(flake, &["hash-object", "-w", "--stdin"], Some(bytes));
     let mut tree = format!(
@@ -1753,40 +1768,7 @@ pub fn publish(
     let tree = git(flake, &["mktree"], Some(tree.as_bytes()))?;
     let parents: Vec<&str> = before.iter().map(|(at, _)| at.as_str()).collect();
     let at = commit_signed(flake, &tree, message, &parents, &signing)?;
-    if let Some(remote) = remote {
-        let place = |named: &str| git(flake, &["remote", "get-url", named], None).unwrap_or_else(|_| named.to_owned());
-        match landing.filter(|land| place(&land.remote) == place(remote)) {
-            // One push of them all, so a branch that moved since it was asked refuses the
-            // channel too, and the ref its source is on.
-            Some(land) => {
-                let branch = format!("refs/heads/{}", land.branch);
-                let mut moves = vec![format!("{at}:{reference}"), format!("{}:{branch}", channel.commit)];
-                if let Some(source) = &channel.source {
-                    moves.push(format!("{}:{}", channel.commit, source.reference));
-                }
-                let mut arguments = vec!["--atomic", remote];
-                arguments.extend(moves.iter().map(String::as_str));
-                git_push(flake, &arguments, land.turn.as_ref()).map_err(|error| {
-                    format!("{reference} and {branch} could not be pushed to {remote} together: {error}")
-                })?;
-            }
-            None => {
-                carry(remote)?;
-                push(flake, remote, &at, &reference)?;
-            }
-        }
-    }
-    if channel.source.is_some() {
-        git(
-            flake,
-            &["update-ref", &source_reference(&channel.target), &channel.commit],
-            None,
-        )?;
-    }
-    // Only from the commit that was read: another gate that moved the ref meanwhile wins.
-    let zero = "0".repeat(40);
-    let from = before.as_ref().map_or(zero.as_str(), |(at, _)| at.as_str());
-    git(flake, &["update-ref", &reference, &at, from], None)?;
+    set(flake, may, channel, &at, remote, landing)?;
 
     let repository = git(
         flake,
@@ -1810,6 +1792,59 @@ pub fn publish(
         cosigned: cosigner.map(|(_, _, public)| public),
         source: channel.source.as_ref().map(|source| source.url.clone()),
     })
+}
+
+/// The admitted commit of a channel that gives its source, pushed where the channel is, on a
+/// ref of its own, before the channel names it: what follows the channel can then fetch it.
+fn carry(flake: &Path, remote: &str, channel: &Channel) -> Result<(), String> {
+    match &channel.source {
+        Some(source) => push(flake, remote, &channel.commit, &source.reference),
+        None => Ok(()),
+    }
+}
+
+/// Set the refs of `channel` as was judged that they may be: its own to `at`, its new
+/// commit, with its source's; on `remote` first, and with them the branch it lands on when
+/// it has still to be pushed (`land`).
+fn set(
+    flake: &Path,
+    may: MayMove,
+    channel: &Channel,
+    at: &str,
+    remote: Option<&str>,
+    land: Option<&Land>,
+) -> Result<(), String> {
+    let (reference, commit) = (reference(&channel.target), may.commit());
+    if let Some(remote) = remote {
+        let place = |named: &str| git(flake, &["remote", "get-url", named], None).unwrap_or_else(|_| named.to_owned());
+        match land.filter(|land| place(&land.remote) == place(remote)) {
+            // One push of them all, so a branch that moved since it was asked refuses the
+            // channel too, and the ref its source is on.
+            Some(land) => {
+                let branch = format!("refs/heads/{}", land.branch);
+                let mut moves = vec![format!("{at}:{reference}"), format!("{commit}:{branch}")];
+                if let Some(source) = &channel.source {
+                    moves.push(format!("{commit}:{}", source.reference));
+                }
+                let mut arguments = vec!["--atomic", remote];
+                arguments.extend(moves.iter().map(String::as_str));
+                git_push(flake, &arguments, land.turn.as_ref()).map_err(|error| {
+                    format!("{reference} and {branch} could not be pushed to {remote} together: {error}")
+                })?;
+            }
+            None => {
+                carry(flake, remote, channel)?;
+                push(flake, remote, at, &reference)?;
+            }
+        }
+    }
+    if channel.source.is_some() {
+        git(flake, &["update-ref", &source_reference(&channel.target), commit], None)?;
+    }
+    // Only from the commit that was judged: another gate that moved the ref meanwhile wins.
+    let zero = "0".repeat(40);
+    let from = may.from().unwrap_or(&zero);
+    git(flake, &["update-ref", &reference, at, from], None).map(|_| ())
 }
 
 /// Every offer of `channel` for `system`, as `<system>-<offer>` and its store path.

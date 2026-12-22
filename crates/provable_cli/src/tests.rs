@@ -595,6 +595,19 @@ fn acts(dir: &Path, name: &str, steps: &[&str]) -> String {
     path.to_str().unwrap().into()
 }
 
+/// Publish `channel` as a gate does that admitted the commit it names.
+fn publish(
+    nix: &dyn Nix,
+    flake: &Path,
+    cache: &Path,
+    channel: &crate::channel::Channel,
+    message: &str,
+    to: &crate::channel::Publication,
+) -> Result<crate::channel::Published, String> {
+    let may = provable_judgement::judge_landing(&channel.commit, &[]).unwrap();
+    crate::channel::publish(nix, flake, cache, may, channel, message, to)
+}
+
 /// The test tool copied to `name` in `dir`, with no steps beside it: for a command a flake
 /// declares, which gives the steps as its arguments after `--steps`.
 fn test_tool_as(dir: &Path, name: &str) -> PathBuf {
@@ -10826,7 +10839,7 @@ fn a_channel_offers_another_systems_build_entry_from_the_cache() {
 /// (`provable.channel.v1`, every offer a check's outputs): it is still read, and moved on.
 #[test]
 fn a_channel_published_with_the_earlier_record_is_read_and_moved() {
-    use crate::channel::{Channel, Offer, Published, System, current, publish};
+    use crate::channel::{Channel, Offer, Published, System, current};
     let store = tempfile::tempdir().unwrap();
     let cache = tempfile::tempdir().unwrap();
     let repo = tempfile::tempdir().unwrap();
@@ -11577,7 +11590,7 @@ fn ssh_key(dir: &Path, name: &str) -> (PathBuf, String) {
 /// it, since none could tell whose the request is.
 #[test]
 fn what_a_machine_signs_for_one_project_is_not_taken_for_anothers() {
-    use crate::channel::{Channel, Offer, Publication, Published, System, publish, requested, want};
+    use crate::channel::{Channel, Offer, Publication, Published, System, requested, want};
     use crate::shared::{Place, Signer, answer, working};
     let store = tempfile::tempdir().unwrap();
     let cache = tempfile::tempdir().unwrap();
@@ -11720,7 +11733,7 @@ fn what_a_machine_signs_for_one_project_is_not_taken_for_anothers() {
 /// already is published again, now naming it, and once.
 #[test]
 fn a_channel_is_published_again_when_its_project_gets_a_name() {
-    use crate::channel::{Channel, Published, current, publish};
+    use crate::channel::{Channel, Published, current};
     let store = tempfile::tempdir().unwrap();
     let cache = tempfile::tempdir().unwrap();
     let repo = tempfile::tempdir().unwrap();
@@ -13050,7 +13063,7 @@ fn real_nix_a_machine_answers_each_signed_request() {
 /// offered, or without a key.
 #[test]
 fn what_a_deployment_verified_is_published_signed() {
-    use crate::channel::{Channel, Offer, System, Verified as Proven, VerifiedRef, publish, signed_by};
+    use crate::channel::{Channel, Offer, System, Verified as Proven, VerifiedRef, signed_by};
     use crate::deploy::{Deployment, Proof, RunOptions, STATE, Verified, run, verify, want};
     let home = tempfile::tempdir().unwrap();
     let store = tempfile::tempdir().unwrap();
@@ -14536,7 +14549,7 @@ fn deployed_parts(found: &crate::change::Change) -> Vec<crate::change::Part> {
 /// commit.
 #[test]
 fn real_nix_a_channel_with_a_source_gives_the_commits_own_flake() {
-    use crate::channel::{Channel, Offer, Published, Source, System, publish, source_reference, source_url};
+    use crate::channel::{Channel, Offer, Published, Source, System, source_reference, source_url};
     use crate::nix::at_commit;
     let publisher = tempfile::tempdir().unwrap();
     let cache = tempfile::tempdir().unwrap();
@@ -14807,7 +14820,7 @@ fn commits_more(repo: &Path, subject: &str) -> String {
 /// itself, found in the store and never built; a consumer names the ref as a flake input.
 #[test]
 fn real_nix_a_channels_offer_is_the_admitted_store_path() {
-    use crate::channel::{Channel, Offer, Published, System, publish};
+    use crate::channel::{Channel, Offer, Published, System};
     let repo = tempfile::tempdir().unwrap();
     let cache = tempfile::tempdir().unwrap();
     let made = tempfile::tempdir().unwrap();
@@ -14898,7 +14911,7 @@ fn real_nix_a_channels_offer_is_the_admitted_store_path() {
 /// Nix says which path is missing.
 #[test]
 fn real_nix_a_channels_build_offer_is_the_store_path_by_name() {
-    use crate::channel::{Channel, Offer, Published, System, publish};
+    use crate::channel::{Channel, Offer, Published, System};
     let repo = tempfile::tempdir().unwrap();
     let cache = tempfile::tempdir().unwrap();
     let made = tempfile::tempdir().unwrap();
