@@ -623,6 +623,15 @@ pub fn run_fetching(root: &Path, name: &str, options: &RunOptions, fetch: Fetch)
             Err(why) => eprintln!("provable deploy {name}: {why}"),
         }
     }
+    // An earlier run of this deployment that was killed half way: whatever is recorded as
+    // deployed, what is in place is not known until the command has been called again.
+    let left = left_open(&dir);
+    if let Some(left) = &left {
+        eprintln!(
+            "provable deploy {name}: run {} began at {} and was cut short; what is in place is settled by this one",
+            left.run, left.started
+        );
+    }
     // A log that cannot be cut is no reason not to deploy.
     if let Some(log) = &wanted.log
         && let Err(why) = bound_log(Path::new(log), LOG_LIMIT)
@@ -643,7 +652,7 @@ pub fn run_fetching(root: &Path, name: &str, options: &RunOptions, fetch: Fetch)
             return Ok(Ran::Held(Box::new(held.clone()), found.not));
         }
         authorized = found.by;
-    } else if !options.force && !pending && deployed.as_ref().is_some_and(|d| d.path == wanted.path) {
+    } else if !options.force && !pending && left.is_none() && deployed.as_ref().is_some_and(|d| d.path == wanted.path) {
         return Ok(Ran::AlreadyDeployed);
     }
     let approved = authorized
@@ -653,6 +662,9 @@ pub fn run_fetching(root: &Path, name: &str, options: &RunOptions, fetch: Fetch)
 
     // The attempt, as a run of one step that can be read while it lasts.
     let attempt = Attempt::begin(&dir, name, "deploy");
+    if let Some(left) = &left {
+        attempt.say(serde_json::json!({ "kind": "settles", "run": left.run }));
+    }
     let Called {
         started,
         finished,
@@ -860,6 +872,25 @@ pub fn run_fetching(root: &Path, name: &str, options: &RunOptions, fetch: Fetch)
         held,
         authorized: authorized.filter(|_| approved.is_some()),
     })
+}
+
+/// The newest run of the deploy command kept in `dir`, when it has no end: an attempt is a
+/// transaction, whose beginning is its `run.json` and whose end is its step's record. Read
+/// by whoever holds the deployment's lock, so it is not under way: it was cut short. A
+/// later run that ended settled it, so only the newest is looked at.
+fn left_open(dir: &Path) -> Option<crate::sample::RunRecord> {
+    let runs = dir.join("runs");
+    let mut names: Vec<String> = fs::read_dir(&runs)
+        .ok()?
+        .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+        .collect();
+    names.sort();
+    let (run, record) = names.iter().rev().find_map(|run| {
+        let record: crate::sample::RunRecord =
+            provable_records::decode(&fs::read(runs.join(run).join("run.json")).ok()?).ok()?;
+        (record.checks == ["deploy"]).then_some((run, record))
+    })?;
+    (!runs.join(run).join("steps/01_deploy.json").exists()).then_some(record)
 }
 
 /// What calling a deployment's command gave.
@@ -1580,7 +1611,8 @@ pub fn qualify(root: &Path, name: &str, agent: bool) -> Result<Qualified, String
         return Ok(Qualified::Nothing("the deployment declares no verify command".into()));
     };
     let deployed: Option<Deployed> = read_json(&dir.join("deployed.json"))?;
-    let Some(deployed) = deployed.filter(|d| d.path == wanted.path && !dir.join("pending").exists()) else {
+    let settled = !dir.join("pending").exists() && left_open(&dir).is_none();
+    let Some(deployed) = deployed.filter(|d| d.path == wanted.path && settled) else {
         return Ok(Qualified::Nothing("the wanted path is not deployed yet".into()));
     };
 
@@ -1790,8 +1822,9 @@ pub struct Status {
     /// a deployment waiting for it says so here rather than nothing.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub turn: Option<service::Turn>,
-    /// What was begun on that service and has no end, though nobody holds its turn: it was
-    /// cut short, and the service may be stopped. The next `provable deploy run` settles it.
+    /// What was begun on that service, or on the deployment itself, and has no end, though
+    /// nobody has it in hand: it was cut short, and the service may be stopped or what is in
+    /// place half changed. The next `provable deploy run` settles it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cut_short: Option<provable_steps::transaction::Began>,
     /// Why what the deployment's channel names now was not accepted, when it reads what it
@@ -1820,8 +1853,24 @@ pub fn status(root: &Path, name: &str) -> Result<Status, String> {
         }),
         None => None,
     };
-    // A command that holds says the places are not as the path would have them.
-    let done = !pending && held.is_none() && matches!((&wanted, &deployed), (Some(w), Some(d)) if w.path == d.path);
+    // Read while no run has the deployment's lock: a run that has it is under way.
+    let left = match File::open(dir.join("lock")) {
+        Ok(lock) if lock.try_lock_shared().is_ok() => left_open(&dir),
+        _ => None,
+    }
+    .map(|left| provable_steps::transaction::Began {
+        resource: format!("deployment {name}"),
+        effect: "deployed".into(),
+        by: format!("run {}", left.run),
+        pid: left.pid,
+        began: left.started,
+    });
+    // A command that holds says the places are not as the path would have them, and one that
+    // was cut short may have left them half way.
+    let done = !pending
+        && held.is_none()
+        && left.is_none()
+        && matches!((&wanted, &deployed), (Some(w), Some(d)) if w.path == d.path);
     let qualification: Option<Qualification> = read_json(&dir.join("qualification.json"))?;
     let qualified = done
         && matches!((&wanted, &qualification), (Some(w), Some(q)) if q.path == w.path && q.outcome == Proof::Qualified);
@@ -1845,7 +1894,9 @@ pub fn status(root: &Path, name: &str) -> Result<Status, String> {
                     error: Some(why),
                 }),
             });
-    let cut_short = open_before.filter(|began| turn.is_none() && open().as_ref() == Some(began));
+    let cut_short = open_before
+        .filter(|began| turn.is_none() && open().as_ref() == Some(began))
+        .or(left);
     Ok(Status {
         turn,
         cut_short,
@@ -1978,6 +2029,11 @@ pub fn wait(root: &Path, name: &str, options: &WaitOptions) -> Result<Result<Sta
                 }
             } else if now.done {
                 "deployed, but not qualified yet: the verify command has not run for it, or could not tell".into()
+            } else if let Some(left) = &now.cut_short {
+                format!(
+                    "not deployed: what {} began on {} at {} was cut short, and no run has settled it yet",
+                    left.by, left.resource, left.began
+                )
             } else {
                 "not deployed yet".into()
             };

@@ -16090,6 +16090,90 @@ fn a_deployed_path_is_qualified_by_its_verify_command() {
     }
 }
 
+/// A run of a deployment that was killed half way is found open: what is in place is not
+/// known, whatever is recorded as deployed, until the next run has called the command again.
+/// A run that is under way is not taken for one.
+#[test]
+fn a_deployment_cut_short_is_not_done_until_the_next_run_has_settled_it() {
+    use crate::deploy::{Outcome, Ran, RunOptions, WaitOptions, run, status, wait};
+    let home = tempfile::tempdir().unwrap();
+    let root = home.path().join("provable-deploy");
+    let calls = home.path().join("calls");
+    deploys(
+        &root,
+        "app",
+        None,
+        "main",
+        "one",
+        &format!("echo called >> '{}'", calls.display()),
+    );
+    let called = || fs::read_to_string(&calls).unwrap().lines().count();
+    let agent = RunOptions {
+        agent: true,
+        force: false,
+    };
+    assert!(status(&root, "app").unwrap().done);
+    assert_eq!(run(&root, "app", &agent).unwrap(), Ran::AlreadyDeployed);
+    assert_eq!(called(), 1);
+
+    // Called again though it is in place, and killed then: its beginning is on disk and its
+    // end is not.
+    let forced = RunOptions {
+        agent: false,
+        force: true,
+    };
+    run(&root, "app", &forced).unwrap();
+    let mut runs: Vec<_> = fs::read_dir(root.join("app/runs"))
+        .unwrap()
+        .map(|run| run.unwrap().path())
+        .collect();
+    runs.sort();
+    let killed = runs.last().unwrap();
+    fs::remove_file(killed.join("steps/01_deploy.json")).unwrap();
+    let id = killed.file_name().unwrap().to_str().unwrap();
+
+    let left = status(&root, "app").unwrap();
+    assert!(!left.done && !left.pending);
+    assert_eq!(left.cut_short.unwrap().by, format!("run {id}"));
+    let Err(why) = wait(
+        &root,
+        "app",
+        &WaitOptions {
+            commit: None,
+            qualified: false,
+            timeout: Default::default(),
+            poll: Default::default(),
+        },
+    )
+    .unwrap() else {
+        panic!("it is not known to be in place")
+    };
+    assert!(why.to_string().contains("was cut short"), "{why}");
+    // While a run has the deployment in hand, what has no end is under way.
+    let lock = fs::File::open(root.join("app/lock")).unwrap();
+    lock.lock().unwrap();
+    assert!(status(&root, "app").unwrap().cut_short.is_none());
+    drop(lock);
+
+    // The agent's next run calls the command, and after it there is nothing to settle.
+    let ran = run(&root, "app", &agent).unwrap();
+    assert!(
+        matches!(
+            ran,
+            Ran::Attempted {
+                outcome: Outcome::Deployed,
+                ..
+            }
+        ),
+        "{ran:?}"
+    );
+    assert_eq!(called(), 3);
+    let now = status(&root, "app").unwrap();
+    assert!(now.done && now.cut_short.is_none());
+    assert_eq!(run(&root, "app", &agent).unwrap(), Ran::AlreadyDeployed);
+    assert_eq!(called(), 3);
+}
+
 /// Real commands and Git: a deployment converges by calling its command with the wanted path.
 /// The command's exit says deployed (0), not yet (75) or failed; a record is written only when
 /// the outcome changes; a newer commit offering the same path deploys nothing; `status` and
