@@ -766,7 +766,7 @@ fn a_pass_is_reused_a_failure_runs_again_and_a_changed_input_is_named() {
         .unwrap(),
     )
     .unwrap();
-    assert_eq!(stored_pass["schema"], "provable.pass.v11");
+    assert_eq!(stored_pass["schema"], "provable.pass.v12");
     assert_eq!(stored_pass["key_inputs"]["runner"], crate::check::RUNNER);
     assert_eq!(stored_pass["source"], stored.output["source"]);
     assert!(
@@ -6228,7 +6228,7 @@ fn a_checks_latest_outputs_are_held_and_the_ones_it_lets_go_are_deleted() {
         serde_json::from_slice(&fs::read(state.path().join(format!("verdicts/{key}.json"))).unwrap()).unwrap()
     };
     let pass = stored_pass(&key);
-    assert_eq!(pass["schema"], "provable.pass.v11");
+    assert_eq!(pass["schema"], "provable.pass.v12");
     assert_eq!(pass["key_inputs"]["outputs"], "OUT");
     assert_eq!(pass["outputs"]["path"], made.to_str().unwrap());
     let manifest = fs::read_to_string(state.path().join(pass["outputs"]["manifest"].as_str().unwrap())).unwrap();
@@ -6760,7 +6760,7 @@ fn a_check_consumes_another_checks_outputs_and_runs_again_only_when_they_differ(
     let key = first.outcomes[1].record.key.clone().unwrap();
     let pass: serde_json::Value =
         serde_json::from_slice(&fs::read(state.path().join(format!("verdicts/{key}.json"))).unwrap()).unwrap();
-    assert_eq!(pass["schema"], "provable.pass.v11");
+    assert_eq!(pass["schema"], "provable.pass.v12");
     assert_eq!(pass["key_inputs"]["consumes"]["OBJECTS"]["path"], made["path"]);
 
     let second = check(&nix, &options).unwrap();
@@ -8248,7 +8248,7 @@ fn a_family_is_one_step_for_each_item_and_each_runs_again_only_when_its_item_dif
     let key_a = member.record.key.clone().unwrap();
     let pass: serde_json::Value =
         serde_json::from_slice(&fs::read(state.path().join(format!("verdicts/{key_a}.json"))).unwrap()).unwrap();
-    assert_eq!(pass["schema"], "provable.pass.v11");
+    assert_eq!(pass["schema"], "provable.pass.v12");
     assert_eq!(pass["key_inputs"]["check"], "a_tests.a");
     assert_eq!(pass["key_inputs"]["item"]["manifest"], item["manifest"]);
 
@@ -8915,7 +8915,7 @@ fn generated_content_must_be_what_is_committed_and_update_writes_it() {
     let key = pin.key.clone().unwrap();
     let pass: serde_json::Value =
         serde_json::from_slice(&fs::read(state.path().join(format!("verdicts/{key}.json"))).unwrap()).unwrap();
-    assert_eq!(pass["schema"], "provable.pass.v11");
+    assert_eq!(pass["schema"], "provable.pass.v12");
     assert_eq!(pass["key_inputs"]["generates"], "GENERATED");
 
     // It runs every time, pass or no pass, and says so; the other check is reused.
@@ -17043,7 +17043,11 @@ fn a_gate_takes_the_passes_another_machine_shared_signed() {
         "compile",
         &["each *.txt take line $it && write $OUT/$stem $line"],
     );
-    let test = acts(store.path(), "test", &["take line $BINARY"]);
+    let test = acts(
+        store.path(),
+        "test",
+        &["take line $BINARY", "event test name=app::reads_$line outcome=passed"],
+    );
     let nix = FakeNix::new(
         store.path(),
         vec![
@@ -17170,6 +17174,16 @@ fn a_gate_takes_the_passes_another_machine_shared_signed() {
         }))
     );
     assert!(!second.path().join("verdicts").exists());
+    // What the first machine's tests did is known here, where they never ran, so what a
+    // commit claims of them can be judged here.
+    let named = ["reads_one".to_owned(), "reads_two".to_owned(), "reads_three".to_owned()];
+    assert_eq!(
+        crate::claims::holders(second.path(), "main", "c0ffee", &named),
+        [
+            ("app::reads_one".to_owned(), "tests.a".to_owned()),
+            ("app::reads_two".to_owned(), "tests.b".to_owned())
+        ]
+    );
 
     // The evidence behind that admission, read on the second machine. As it stands, each
     // pass is taken on the admission's word that a pinned key signed it. Asked to, it
@@ -26572,22 +26586,52 @@ fn an_admitted_commits_claims_are_judged_from_its_and_its_parents_passes() {
         let id = git(&["rev-parse", "HEAD"]);
         if let Some(tests) = tests {
             n += 1;
-            let (run, key) = (format!("run{n}"), format!("{n:064}"));
-            let events = state.join("runs").join(&run).join("events");
-            fs::create_dir_all(&events).unwrap();
+            let run = format!("run{n}");
             let lines: Vec<String> = tests
                 .iter()
                 .map(|(name, outcome)| {
                     format!(r#"{{"event":{{"kind":"test","name":"app::tests::{name}","outcome":"{outcome}"}}}}"#)
                 })
                 .collect();
-            fs::write(events.join("tests.jsonl"), lines.join("\n")).unwrap();
+            let lines = lines.join("\n");
+            let inputs = format!("/nix/store/{n}-src");
+            let key_inputs = crate::check::key_inputs(
+                &spec("tests", "/nix/store/x-run/bin/run", Path::new(&inputs)),
+                "s",
+                Default::default(),
+                None,
+            );
+            let key = key_inputs.key("/nix/store").unwrap();
+            let mut pass = provable_judgement::Pass {
+                key: key.clone(),
+                key_inputs,
+                run: run.clone(),
+                step_record: format!("runs/{run}/steps/01_tests.json"),
+                at: "2026-01-01T00:00:00.000Z".into(),
+                inputs_manifest: format!("manifests/{}.json", "0".repeat(64)),
+                outputs: None,
+                source: None,
+                provable: "/nix/store/x-provable/bin/provable".into(),
+                confined: None,
+                network: None,
+                marks: None,
+                tests: None,
+            };
+            // Every other pass says its tests, and the run that made it is gone or was
+            // another machine's; the rest are from before a pass did, and their runs are here.
+            let encoded =
+                |pass: &provable_judgement::Pass| String::from_utf8(provable_records::encode(pass).unwrap()).unwrap();
+            let written = if n % 2 == 0 {
+                pass.tests = Some(crate::events::outcomes(&lines));
+                encoded(&pass)
+            } else {
+                let events = state.join("runs").join(&run).join("events");
+                fs::create_dir_all(&events).unwrap();
+                fs::write(events.join("tests.jsonl"), &lines).unwrap();
+                encoded(&pass).replace("provable.pass.v12", "provable.pass.v11")
+            };
             fs::create_dir_all(state.join("verdicts")).unwrap();
-            fs::write(
-                state.join("verdicts").join(format!("{key}.json")),
-                format!(r#"{{"run":"{run}"}}"#),
-            )
-            .unwrap();
+            fs::write(state.join("verdicts").join(format!("{key}.json")), written).unwrap();
             let admitted = state.join("admissions/main").join(&id);
             fs::create_dir_all(&admitted).unwrap();
             fs::write(

@@ -711,7 +711,7 @@ pub struct TestSeen {
     pub against_parent: Option<String>,
 }
 
-/// The tests an admission's passes saw, from the events of the runs that made the passes.
+/// The tests an admission's passes saw.
 #[derive(Debug, Default)]
 struct Seen {
     /// Each test by its full name, and its outcome (a test seen twice keeps one not passed).
@@ -721,8 +721,8 @@ struct Seen {
     /// The check (as the admission names it, a family's member by its own name) that ran
     /// each test.
     holders: std::collections::BTreeMap<String, String>,
-    /// Whether every pass's events were here to read: a pass shared by another machine
-    /// has its events there.
+    /// Whether every pass said its tests: one made before passes did, by a run that is not
+    /// here, does not.
     complete: bool,
 }
 
@@ -789,8 +789,9 @@ fn admission(state: &Path, target: &str, commit: &str) -> Option<(String, serde_
     })
 }
 
-/// What the passes an admission stands on saw: for each check it met, the pass's record
-/// (`verdicts/<key>.json`) names the run that made it, whose events say each test's end.
+/// What the passes an admission stands on saw: for each check it met, its pass, made here or
+/// taken from another machine (`crate::shared::held`), says each test's end. A pass made
+/// before passes said has it in the events of the run that made it, while that run is here.
 fn seen(state: &Path, admission: &serde_json::Value) -> Seen {
     let mut seen = Seen {
         complete: true,
@@ -802,40 +803,24 @@ fn seen(state: &Path, admission: &serde_json::Value) -> Seen {
             continue;
         };
         seen.checks.insert(format!("{system}/{check}"));
-        let events = requirement["pass"]
+        let tests = requirement["pass"]
             .as_str()
-            .and_then(|key| std::fs::read(state.join("verdicts").join(format!("{key}.json"))).ok())
-            .and_then(|pass| serde_json::from_slice::<serde_json::Value>(&pass).ok())
-            .and_then(|pass| pass["run"].as_str().map(str::to_owned))
-            .and_then(|run| {
-                std::fs::read_to_string(
-                    state
-                        .join("runs")
-                        .join(run)
-                        .join("events")
-                        .join(format!("{check}.jsonl")),
-                )
-                .ok()
+            .and_then(|key| crate::shared::held(state, key).ok().flatten())
+            .and_then(|pass| {
+                pass.tests.or_else(|| {
+                    let events = crate::events::file(&state.join("runs").join(&pass.run), check);
+                    Some(crate::events::outcomes(&std::fs::read_to_string(events).ok()?))
+                })
             });
-        let Some(events) = events else {
+        let Some(tests) = tests else {
             seen.complete = false;
             continue;
         };
-        for line in events.lines() {
-            let Ok(event) = serde_json::from_str::<serde_json::Value>(line) else {
-                continue;
-            };
-            let event = &event["event"];
-            if event["kind"] != "test" {
-                continue;
-            }
-            let (Some(name), Some(outcome)) = (event["name"].as_str(), event["outcome"].as_str()) else {
-                continue;
-            };
-            seen.holders.insert(name.to_owned(), check.to_owned());
-            let kept = seen.tests.entry(name.to_owned()).or_insert_with(|| outcome.to_owned());
+        for (name, outcome) in tests {
+            seen.holders.insert(name.clone(), check.to_owned());
+            let kept = seen.tests.entry(name).or_insert_with(|| outcome.clone());
             if outcome != "passed" {
-                *kept = outcome.to_owned();
+                *kept = outcome;
             }
         }
     }
@@ -930,7 +915,7 @@ pub fn judge_with(
                 kind,
                 Bearing::Unobserved,
                 format!(
-                    "{} was not seen here: some passes were made on another machine",
+                    "{} was not seen: some passes were made before a pass said its tests, by runs that are not here",
                     first.test
                 ),
                 tests.to_vec(),
@@ -1091,7 +1076,7 @@ pub fn judge_with(
                         verdict(
                             kind,
                             Bearing::Unobserved,
-                            "some passes were made on another machine, whose tests were not seen here".into(),
+                            "some passes were made before a pass said its tests, by runs that are not here".into(),
                             vec![],
                         )
                     } else if let Some(test) = changed.first() {

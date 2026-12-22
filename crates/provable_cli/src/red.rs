@@ -374,20 +374,7 @@ fn observe(
     // How each named test ended, from the step's events.
     let events =
         fs::read_to_string(report.run_dir.join("events").join(format!("{check_name}.jsonl"))).unwrap_or_default();
-    let mut ended: BTreeMap<String, String> = BTreeMap::new();
-    for line in events.lines() {
-        let Ok(sent) = serde_json::from_str::<serde_json::Value>(line) else {
-            continue;
-        };
-        let event = &sent["event"];
-        if let (Some("test"), Some(name), Some(outcome)) = (
-            event["kind"].as_str(),
-            event["name"].as_str(),
-            event["outcome"].as_str(),
-        ) {
-            ended.insert(name.to_owned(), outcome.to_owned());
-        }
-    }
+    let ended = crate::events::outcomes(&events);
     let results: Vec<RedTest> = tests
         .iter()
         .map(|test| RedTest {

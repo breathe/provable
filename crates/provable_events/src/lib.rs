@@ -84,6 +84,17 @@ pub mod testing {
         Ignored,
     }
 
+    impl Outcome {
+        /// The word a record has for it.
+        pub fn said(self) -> &'static str {
+            match self {
+                Outcome::Passed => "passed",
+                Outcome::Failed => "failed",
+                Outcome::Ignored => "ignored",
+            }
+        }
+    }
+
     /// The kinds of event this type is: an event of one of them that does not read as the
     /// type was sent wrongly, and one of any other kind is someone else's.
     pub const KINDS: [&str; 3] = ["test_started", "test", "tests"];

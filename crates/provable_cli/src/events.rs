@@ -126,6 +126,26 @@ pub fn tests(entries: &[Entry]) -> Option<Tests> {
     any.then_some(found)
 }
 
+/// How each test ended, by its runner's name for it, from a step's events as they are kept
+/// (`file`); a test that ended twice is said to have ended as it did when it did not pass.
+pub fn outcomes(events: &str) -> std::collections::BTreeMap<String, String> {
+    use provable_events::testing::{Outcome, TestEvent};
+    let mut ended = std::collections::BTreeMap::new();
+    for line in events.lines() {
+        let Ok(mut sent) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        let Ok(TestEvent::Test { name, outcome, .. }) = serde_json::from_value(sent["event"].take()) else {
+            continue;
+        };
+        let kept = ended.entry(name).or_insert_with(|| outcome.said().to_owned());
+        if outcome != Outcome::Passed {
+            *kept = outcome.said().to_owned();
+        }
+    }
+    ended
+}
+
 /// The channel a step's command is given (`provable_events::VARIABLE`): a file in its scratch
 /// folder that it adds events to, which provable follows while the command runs.
 pub fn channel(scratch: &Path) -> PathBuf {

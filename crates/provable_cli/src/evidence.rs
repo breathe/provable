@@ -421,10 +421,13 @@ pub fn gather_at(options: &Options, commit: String) -> Result<Chain, String> {
                 let mut read_from = None;
                 if let (None, Some(_), Some(place)) = (&held, &required.signed_by, &place) {
                     let taken = name.and_then(|name| place.take(&name)).and_then(|taken| match taken {
-                        Some((bytes, Some(signer))) => provable_records::decode::<Pass>(&bytes)
-                            .map(|pass| (pass, signer))
+                        Some(crate::shared::Taken {
+                            record,
+                            signed: Some(shared),
+                        }) => provable_records::decode::<Pass>(&record)
+                            .map(|pass| (pass, shared.public))
                             .map_err(|e| format!("what is shared in {} is not a pass: {e}", place.url)),
-                        Some((_, None)) | None => Err(format!("nothing is shared for it in {}", place.url)),
+                        _ => Err(format!("nothing is shared for it in {}", place.url)),
                     });
                     match taken {
                         Ok((pass, signer)) => {

@@ -136,7 +136,10 @@ impl Place {
         let at = self.objects.named(&object);
         if !pass {
             return if hex(&bytes) == hash {
-                Ok(Some((bytes, None)))
+                Ok(Some(Taken {
+                    record: bytes,
+                    signed: None,
+                }))
             } else {
                 Err(format!(
                     "{at} is not the manifest its name says: its bytes have another SHA-256"
@@ -165,7 +168,10 @@ impl Place {
                 short(&shared.public)
             ));
         }
-        Ok(Some((shared.record.into_bytes(), Some(shared.public))))
+        Ok(Some(Taken {
+            record: shared.record.clone().into_bytes(),
+            signed: Some(shared),
+        }))
     }
 }
 
@@ -177,8 +183,29 @@ pub struct Shared<'a> {
     place: Option<&'a Place>,
     /// Each pass read from this machine's own folder, by its record's name.
     own: RefCell<Vec<Name>>,
-    /// Each pass taken from what is shared, by its record's name, and the key that signed it.
-    taken: RefCell<BTreeMap<String, String>>,
+    /// Each pass taken from what is shared, by its record's name, as it was signed.
+    taken: RefCell<BTreeMap<String, SharedPass>>,
+}
+
+/// Where a machine keeps a pass it took from another, as that machine signed it: never among
+/// its own (`verdicts/`), which it shares as its own and reuses.
+fn kept(key: &str) -> Result<Name, String> {
+    Name::new(format!("shared/passes/{key}.json")).map_err(|e| e.to_string())
+}
+
+/// The pass under `key` in the records at `state`: this machine's own, else one an admission
+/// here took from another machine and kept. None when neither is there.
+pub fn held(state: &std::path::Path, key: &str) -> Result<Option<Pass>, String> {
+    let store = provable_records::DirectoryStore::new(state);
+    let own = Name::new(format!("verdicts/{key}.json")).map_err(|e| e.to_string())?;
+    if let Some(pass) = provable_records::read::<Pass>(&store, &own).map_err(|e| format!("{own}: {e}"))? {
+        return Ok(Some(pass));
+    }
+    let kept = kept(key)?;
+    provable_records::read::<SharedPass>(&store, &kept)
+        .map_err(|e| format!("{kept}: {e}"))?
+        .map(|shared| provable_records::decode(shared.record.as_bytes()).map_err(|e| format!("{kept}: {e}")))
+        .transpose()
 }
 
 impl<'a> Shared<'a> {
@@ -193,7 +220,23 @@ impl<'a> Shared<'a> {
 
     /// The key that signed the pass `name`, when it was taken from what is shared.
     pub fn taken(&self, name: &Name) -> Option<String> {
-        self.taken.borrow().get(&name.to_string()).cloned()
+        self.taken
+            .borrow()
+            .get(&name.to_string())
+            .map(|shared| shared.public.clone())
+    }
+
+    /// Keep each pass taken from what is shared, as it was signed (`held`): what an
+    /// admission stood on is then read here, whatever becomes of where it is shared.
+    pub fn keep(&self) -> Result<(), String> {
+        for shared in self.taken.borrow().values() {
+            let name = kept(&shared.key)?;
+            // One kept already stays: a key has one pass, and the first was as good.
+            if self.local.read(&name).map_err(|e| format!("{name}: {e}"))?.is_none() {
+                provable_records::create(self.local, &name, shared).map_err(|e| format!("{name}: {e}"))?;
+            }
+        }
+        Ok(())
     }
 
     /// How many passes were taken from what is shared.
@@ -227,11 +270,11 @@ impl Store for Shared<'_> {
         };
         match place.take(name) {
             Ok(None) => Ok(None),
-            Ok(Some((bytes, signer))) => {
-                if let Some(signer) = signer {
-                    self.taken.borrow_mut().insert(name.to_string(), signer);
+            Ok(Some(Taken { record, signed })) => {
+                if let Some(shared) = signed {
+                    self.taken.borrow_mut().insert(name.to_string(), shared);
                 }
-                Ok(Some(bytes))
+                Ok(Some(record))
             }
             // Something shared that cannot be taken is said, never read as nothing shared.
             Err(why) => Err(Error::Io {
@@ -484,8 +527,12 @@ impl Place {
     }
 }
 
-/// A shared record's bytes, and for a pass the key that signed it.
-type Taken = (Vec<u8>, Option<String>);
+/// A record taken from what is shared: its bytes, and for a pass the signed record that held
+/// it.
+pub(crate) struct Taken {
+    pub record: Vec<u8>,
+    pub signed: Option<SharedPass>,
+}
 
 /// What a machine that makes its system's part of a commit says became of it, for the gate
 /// elsewhere that waits on that part: `provable/answers/<target>/<commit>/<system>.json`

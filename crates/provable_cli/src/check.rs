@@ -2409,6 +2409,14 @@ fn one(
                     confined: prepared.confinement.by().map(str::to_owned),
                     network: prepared.confinement.network(spec.network).map(str::to_owned),
                     marks: Some(scanned.clone()),
+                    tests: Some(
+                        log_path
+                            .parent()
+                            .and_then(Path::parent)
+                            .and_then(|run_dir| fs::read_to_string(crate::events::file(run_dir, &spec.name)).ok())
+                            .map(|events| crate::events::outcomes(&events))
+                            .unwrap_or_default(),
+                    ),
                 },
             )
         });

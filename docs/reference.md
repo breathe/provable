@@ -308,6 +308,7 @@ is in [design.md](design.md), Resources and cleanup.
 | `parent/state/`, `parent/checkout` | The same, for runs of a parent's code that a claim's measures are read from | | [due.rs](../crates/provable_cli/src/due.rs) |
 | `locks/<commit>/<system>.json` | The store paths of every build entry of a commit | `provable.lock` | [build.rs](../crates/provable_cli/src/build.rs) |
 | `holds/<target>/<commit>/<run>.json` | What came of telling the binary cache what a channel needs kept | `provable.holds_said` | [holds.rs](../crates/provable_cli/src/holds.rs) |
+| `shared/passes/<key>.json` | Another machine's pass that a gate here took, as that machine signed it | `provable.shared_pass` | [shared.rs](../crates/provable_cli/src/shared.rs) |
 | `shared/rechecks/<key>/<run>.json` | That a recheck was shared, and where | `provable.shared_mark` | [shared.rs](../crates/provable_cli/src/shared.rs) |
 | `landed/` | What `admit --due` found at each branch (`<branch>.json`, replaced; a `/` in the name is `%2F`), its lock, and its checkout while it looks | | [landed.rs](../crates/provable_cli/src/landed.rs) |
 | `takes/<input>/<at>-<commit>.json` | One take of an input, as it ended | `provable.take` | [take.rs](../crates/provable_cli/src/take.rs) |

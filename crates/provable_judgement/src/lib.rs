@@ -244,12 +244,19 @@ pub struct Pass {
     /// machine that takes the pass reads what was seen where it was made.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub marks: Option<Scanned>,
+    /// How each test ended in the run that made the pass (`passed`, `failed`, `ignored`), by
+    /// the name its runner gave it: empty when the command said nothing of any, none for a
+    /// pass made before passes said. It travels with the pass and outlives the run, so what
+    /// a commit claims of its tests can be judged on another machine and later.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tests: Option<BTreeMap<String, String>>,
 }
 
 impl Schema for Pass {
-    const SCHEMA: &'static str = "provable.pass.v11";
-    /// v10 says nothing of marked data, and is a pass all the same.
-    const BEFORE: &'static [&'static str] = &["provable.pass.v10"];
+    const SCHEMA: &'static str = "provable.pass.v12";
+    /// v11 says nothing of its tests, and v10 nothing of marked data either; each is a pass
+    /// all the same.
+    const BEFORE: &'static [&'static str] = &["provable.pass.v11", "provable.pass.v10"];
 }
 
 /// One marker of marked data seen in something scanned: a string planted where nothing a

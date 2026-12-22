@@ -1149,6 +1149,9 @@ pub fn gate_onto(nix: &dyn Nix, options: &GateOptions, onto: Option<&crate::nix:
             ),
         }
     }
+    // What was taken from another machine is kept, so that what those passes saw of their
+    // tests can be read here now and later, without asking for them again.
+    records.keep()?;
     let admission_of = |requirements: Vec<Requirement>| Admission {
         refusals: refusals.clone(),
         target: options.target.clone(),
