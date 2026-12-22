@@ -617,7 +617,24 @@ pub struct Land {
     /// A Git remote of the gating checkout, by name or URL.
     pub remote: String,
     pub branch: String,
+    /// The turn a push to the branch is made in, for one made by a take. The flake says none.
+    #[serde(skip)]
+    pub turn: Option<Turn>,
 }
+
+/// A turn that is held, as its locked file. A push made in it is given the file as its
+/// standard input, so the turn lasts until the push has ended, though what began it was
+/// killed: whoever has the turn next finds the branch where the push left it.
+#[derive(Debug, Clone)]
+pub struct Turn(pub std::sync::Arc<std::fs::File>);
+
+impl PartialEq for Turn {
+    fn eq(&self, other: &Turn) -> bool {
+        std::sync::Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for Turn {}
 
 /// `provable.targets.<name>.on`: the target judges each commit that lands on a branch.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]

@@ -26,7 +26,7 @@
 //! this command's, made for the run and removed after it.
 
 use crate::admit::Ended;
-use crate::nix::Nix;
+use crate::nix::{Land, Nix, Turn};
 use provable_records::{DirectoryStore, Name, Schema, Store};
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -748,7 +748,7 @@ fn settle(options: &TakeOptions) -> Result<Option<TakeRecord>, String> {
 pub fn take(
     nix: &dyn Nix,
     options: &TakeOptions,
-    admit: &mut dyn FnMut(&Path) -> Result<Taken, String>,
+    admit: &mut dyn FnMut(&Path, &Turn) -> Result<Taken, String>,
     also: &mut Also,
 ) -> Result<Took, String> {
     let flake = &options.flake;
@@ -758,6 +758,7 @@ pub fn take(
     let held =
         fs::File::create(folder.join(format!("{}.lock", options.input))).map_err(|e| format!("take lock: {e}"))?;
     held.lock().map_err(|e| format!("take lock: {e}"))?;
+    let turn = Turn(std::sync::Arc::new(held));
     if let Some(settled) = settle(options)? {
         // One that was taken after all is this take's answer. One that was not is tried
         // again now, as after any interruption.
@@ -963,7 +964,7 @@ pub fn take(
         };
         let name = begun(&options.input)?;
         provable_records::create(&store, &name, &beginning).map_err(|e| format!("{name}: {e}"))?;
-        let taken = match admit(&checkout) {
+        let taken = match admit(&checkout, &turn) {
             Ok(taken) => taken,
             // It may have failed after the branch moved.
             Err(why) => {
@@ -998,15 +999,12 @@ pub fn take(
             Ended::Admitted => {
                 // Never forced: a branch that moved meanwhile refuses it, and the next take
                 // starts from where it is then.
-                match git(
-                    &checkout,
-                    &[
-                        "push",
-                        "--quiet",
-                        &options.remote,
-                        &format!("{moved}:refs/heads/{}", options.branch),
-                    ],
-                ) {
+                let to = Land {
+                    remote: options.remote.clone(),
+                    branch: options.branch.clone(),
+                    turn: Some(turn.clone()),
+                };
+                match crate::channel::land(&checkout, &moved, &to) {
                     Ok(_) => (
                         TakeEnded::Admitted { commit: commit_made },
                         format!(

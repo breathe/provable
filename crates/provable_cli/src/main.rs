@@ -4229,7 +4229,7 @@ fn main() -> ExitCode {
             let state = options.state.clone();
             // The commit that moves the lock is admitted as `provable admit` admits one, in
             // the checkout made for it, with this repository's records.
-            let mut admit_there = |checkout: &std::path::Path| {
+            let mut admit_there = |checkout: &std::path::Path, turn: &provable_cli::nix::Turn| {
                 let there = AdmitOptions {
                     flake: checkout.into(),
                     state: options.state.clone(),
@@ -4269,6 +4269,7 @@ fn main() -> ExitCode {
                 let onto = provable_cli::nix::Land {
                     remote: taking.remote.clone(),
                     branch: taking.branch.clone(),
+                    turn: Some(turn.clone()),
                 };
                 let ended = provable_cli::admit::admit_onto(&NixCli, &there, Some(&onto), &mut said)?;
                 Ok(provable_cli::take::Taken {

@@ -10843,6 +10843,7 @@ fn the_gate_pushes_the_channel_to_its_remote_before_moving_it() {
         declared.land = Some(crate::nix::Land {
             remote: remote.display().to_string(),
             branch: branch.into(),
+            turn: None,
         });
     };
     landing("main");
@@ -10909,6 +10910,7 @@ fn a_channel_moves_with_its_branch_or_not_at_all() {
         let onto = Land {
             remote: "origin".into(),
             branch: "main".into(),
+            turn: None,
         };
 
         let nix = FakeNix::new(store.path(), vec![]);
@@ -11127,6 +11129,7 @@ fn a_commit_that_could_not_land_is_refused_before_anything_runs() {
             land: to.map(|remote| Land {
                 remote: remote.into(),
                 branch: "main".into(),
+                turn: None,
             }),
             ..Default::default()
         };
@@ -24031,6 +24034,87 @@ fn a_target_that_judges_a_branch_is_admitted_at_each_commit_that_lands_there() {
     assert!(took(&asked).is_empty());
 }
 
+/// No test of its own: what this binary does when a test started it to be killed while it
+/// pushes, in a folder with the checkout (`work`) and the turn's lock. Anywhere else it
+/// does nothing.
+#[test]
+fn a_push_made_in_a_turn() {
+    let Ok(held) = File::options().write(true).open("turn.lock") else {
+        return;
+    };
+    held.lock().unwrap();
+    let to = crate::nix::Land {
+        remote: "origin".into(),
+        branch: "main".into(),
+        turn: Some(crate::nix::Turn(std::sync::Arc::new(held))),
+    };
+    crate::channel::land(Path::new("work"), "HEAD", &to).unwrap();
+}
+
+/// A take killed while it pushes leaves a push that goes on. The take's turn is not free
+/// until that has ended, so whoever settles the take looks at the branch once nothing can
+/// move it any more, and finds the commit there.
+#[test]
+fn a_takes_turn_lasts_until_its_push_has_ended() {
+    use std::os::unix::fs::PermissionsExt;
+    let all = tempfile::tempdir().unwrap();
+    let (origin, work) = (all.path().join("origin.git"), all.path().join("work"));
+    let git = |dir: &Path, args: &[&str]| {
+        let mut with = vec!["-c", "user.name=test", "-c", "user.email=test@example.invalid"];
+        with.extend(args);
+        run_in(dir, "git", &with).trim().to_owned()
+    };
+    let place = origin.to_str().unwrap();
+    git(all.path(), &["init", "-q", "--bare", "-b", "main", place]);
+    git(all.path(), &["init", "-q", "-b", "main", work.to_str().unwrap()]);
+    git(&work, &["remote", "add", "origin", place]);
+    git(&work, &["commit", "-q", "--allow-empty", "-m", "taken"]);
+    let commit = git(&work, &["rev-parse", "HEAD"]);
+    // The remote is slow: it has the push, and takes it once `go` is there.
+    let (began, go) = (all.path().join("began"), all.path().join("go"));
+    let hook = origin.join("hooks/pre-receive");
+    fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    fs::write(
+        &hook,
+        format!(
+            "#!/bin/sh\n: > '{}'\nwhile [ ! -e '{}' ]; do sleep 0.02; done\n",
+            began.display(),
+            go.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).unwrap();
+    let until = |what: &str, there: &dyn Fn() -> bool| {
+        let since = std::time::Instant::now();
+        while !there() {
+            assert!(
+                since.elapsed() < std::time::Duration::from_secs(30),
+                "not in time: {what}"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    };
+
+    File::create(all.path().join("turn.lock")).unwrap();
+    let mut take = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "tests::a_push_made_in_a_turn", "--nocapture"])
+        .current_dir(all.path())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    until("the push reached the remote", &|| began.exists());
+    take.kill().unwrap();
+    take.wait().unwrap();
+
+    let turn = File::options().write(true).open(all.path().join("turn.lock")).unwrap();
+    let free = matches!(turn.try_lock(), Ok(()));
+    fs::write(&go, "").unwrap();
+    assert!(!free, "the turn was free while the push went on");
+    until("the turn is free", &|| turn.try_lock().is_ok());
+    assert_eq!(git(&origin, &["rev-parse", "main"]), commit);
+}
+
 /// `provable take`: a repository takes the commit of an input that the input's gate
 /// admitted, on a commit of its own that goes through its own gate. Refused, nothing is
 /// pushed, the record says which commit of the input it does not pass with and at what, and
@@ -24046,7 +24130,8 @@ fn a_repository_takes_what_an_inputs_gate_admitted_through_its_own_gate() {
     // writes another lock that names the input's commit.
     let also_ran = RefCell::new(vec![]);
     let take = |nix: &FakeNix, options: &TakeOptions, admit: &mut dyn FnMut(&Path) -> Result<Taken, String>| {
-        crate::take::take(nix, options, admit, &mut |checkout, words, commit| {
+        let mut admit = |checkout: &Path, _: &crate::nix::Turn| admit(checkout);
+        crate::take::take(nix, options, &mut admit, &mut |checkout, words, commit| {
             also_ran.borrow_mut().push((words.to_vec(), commit.to_owned()));
             fs::write(checkout.join("other.lock"), commit).map_err(|e| e.to_string())
         })

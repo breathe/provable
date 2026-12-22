@@ -1377,9 +1377,11 @@ pub fn gate_onto(nix: &dyn Nix, options: &GateOptions, onto: Option<&crate::nix:
         ))),
         (Some(land), true, None | Some(Ok(_))) => Some(crate::channel::land(
             &options.flake,
-            &land.remote,
             &commit,
-            &land.branch,
+            &crate::nix::Land {
+                turn: onto.and_then(|onto| onto.turn.clone()),
+                ..land.clone()
+            },
         )),
         _ => None,
     };
