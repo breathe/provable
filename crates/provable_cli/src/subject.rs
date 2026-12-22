@@ -112,7 +112,20 @@ impl Copy {
         let copy = Copy(std::env::temp_dir().join(format!("provable-index-{}-{n}", std::process::id())));
         // A repository with nothing staged yet has no index: the copy starts empty too.
         if index.exists() {
-            std::fs::copy(index, &copy.0).map_err(|e| format!("{}: {e}", index.display()))?;
+            // With the index's own time, read before its content. Git takes a file whose size
+            // and times are as the index has them for unchanged, and reads it only when it is
+            // no older than the index: a copy that looked newer would hide an edit of the
+            // same size made in the second the index was written.
+            let copied = std::fs::metadata(index)
+                .and_then(|of| of.modified())
+                .and_then(|written| {
+                    std::fs::copy(index, &copy.0)?;
+                    std::fs::File::options()
+                        .write(true)
+                        .open(&copy.0)?
+                        .set_modified(written)
+                });
+            copied.map_err(|e| format!("{}: {e}", index.display()))?;
         }
         Ok(copy)
     }

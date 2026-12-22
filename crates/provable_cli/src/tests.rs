@@ -11077,6 +11077,38 @@ fn a_run_says_what_most_of_what_ran_ran_for() {
     assert_eq!(run([&one, &three, &two]), None);
 }
 
+/// A run of the working tree is of what its files hold, however soon after the index was
+/// written they were edited. Git tells an edit of the same size in the same second only by
+/// the index's own time, which a copy of the index has to keep: without it such an edit was
+/// left out, and what was proven was not what the tree held.
+#[test]
+fn a_run_of_the_working_tree_is_of_an_edit_made_as_the_index_was_written() {
+    use crate::subject::{Of, take};
+    let folder = tempfile::tempdir().unwrap();
+    let repo = folder.path();
+    commits(repo, &["one"]);
+    // The time an inode changed cannot be set, and would tell the two apart in a slow run.
+    run_in(repo, "git", &["config", "core.trustctime", "false"]);
+    let file = repo.join("value.txt");
+    fs::write(&file, "1\n").unwrap();
+    run_in(repo, "git", &["add", "value.txt"]);
+    let written = fs::metadata(&file).unwrap().modified().unwrap();
+    fs::write(&file, "2\n").unwrap();
+    for path in [&file, &repo.join(".git/index")] {
+        fs::File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(written)
+            .unwrap();
+    }
+    // Long enough after that a copy made now is of a later second.
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    let taken = take(repo, &Of::WorkingTree).unwrap().unwrap();
+    let held = run_in(repo, "git", &["show", &format!("{}:value.txt", taken.commit)]);
+    assert_eq!(held, "2\n");
+}
+
 /// A run of the working tree is of its tracked files, and says which files it leaves out
 /// for not being tracked (docs/design.md, A run's subject): a new file not yet added made a
 /// run that was not of what its author saw, and nothing said so.
