@@ -19475,18 +19475,33 @@ fn a_recheck_behind_a_run_tries_passes_in_the_time_it_is_given() {
     // Only `first` has a pass.
     assert!(check(&nix, &options(&["first"])).unwrap().all_passed());
     let mut reports = vec![];
+    let observer = provable_observe::run::Asked::Program(store.path().join("no_observer"));
+    let watched = std::cell::RefCell::new(vec![]);
     let behind = |seconds: u64, reports: &mut Vec<Vec<(String, State)>>| {
         run(
             &nix,
             &options(&[]),
             std::time::Duration::from_secs(seconds),
-            &mut |report| reports.push(states(report)),
+            Some(&observer),
+            &mut |report| {
+                reports.push(states(report));
+                watched.borrow_mut().extend(
+                    report
+                        .outcomes
+                        .iter()
+                        .filter_map(|outcome| outcome.record.output.get("observed").cloned()),
+                );
+            },
         )
         .unwrap()
     };
     // Its pass is tried again; the check that never passed is not run for the first time.
     let done = behind(60, &mut reports);
     assert_eq!((done.tally.rechecked, done.tally.contradicted), (1, 0), "{done:?}");
+    // The observer it was given was asked. None is there, which changes nothing but what the
+    // step says of it.
+    let said = watched.take();
+    assert!(said.len() == 1 && said[0]["not_observed"].is_string(), "{said:?}");
     assert_eq!(
         reports,
         [[
@@ -19606,7 +19621,7 @@ fn a_recheck_starts_what_fits_its_time_before_what_does_not() {
     );
     let left = (quick_took + slow_took) / 2.0;
     let mut reports = vec![];
-    let done = crate::recheck::run_while(&nix, &options, &|| left, &mut |report| {
+    let done = crate::recheck::run_while(&nix, &options, &|| left, None, &mut |report| {
         let said: Vec<(String, State, String)> = report
             .outcomes
             .iter()

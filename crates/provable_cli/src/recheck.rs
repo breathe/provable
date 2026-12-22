@@ -13,6 +13,7 @@
 
 use crate::check::{Options, Recheck, Report, Tally, Within, check_within};
 use crate::nix::Nix;
+use provable_observe::run::Asked;
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::{Read, Seek, Write};
@@ -82,6 +83,9 @@ pub fn start(options: &Options, budget: Duration) -> Result<u32, String> {
         .arg("--cache")
         .arg(&options.cache.root)
         .args(["--budget", &budget.as_secs().to_string()])
+        // Watched, on a machine that has a collector: watching costs time, and nobody waits
+        // for this.
+        .args(Asked::collector_here().map(|_| "--observe"))
         // The very commit its run was of, a snapshot's included: what the checkout became
         // since is not what is rechecked.
         .args(match &options.of {
@@ -160,11 +164,13 @@ pub fn order(names: &[String], seen: &BTreeMap<String, (usize, usize)>) -> Vec<V
         .collect()
 }
 
-/// Try again the passes of the checkout `options` names, for `budget` at most.
+/// Try again the passes of the checkout `options` names, for `budget` at most, watched by
+/// `observer` when one is given.
 pub fn run(
     nix: &dyn Nix,
     options: &Options,
     budget: Duration,
+    observer: Option<&Asked>,
     said: &mut dyn FnMut(&crate::check::Report),
 ) -> Result<Rechecked, String> {
     let until = Instant::now() + budget;
@@ -172,6 +178,7 @@ pub fn run(
         nix,
         options,
         &|| until.saturating_duration_since(Instant::now()).as_secs_f64(),
+        observer,
         said,
     )
 }
@@ -182,6 +189,7 @@ pub(crate) fn run_while(
     nix: &dyn Nix,
     options: &Options,
     left: &(dyn Fn() -> f64 + Sync),
+    observer: Option<&Asked>,
     said: &mut dyn FnMut(&crate::check::Report),
 ) -> Result<Rechecked, String> {
     let flake = options.flake.canonicalize().unwrap_or_else(|_| options.flake.clone());
@@ -236,6 +244,7 @@ pub(crate) fn run_while(
                 of: options.of.clone(),
             },
             Some(Within { left, overrun }),
+            observer,
         )?;
         said(&report);
         if let Some((now, _)) = report.rechecked {

@@ -404,6 +404,15 @@ pub enum Asked {
     Program(PathBuf),
 }
 
+impl Asked {
+    /// This machine's collector, when it has one: what asks for a watch without being told
+    /// to asks only then. Whether it answers is found by asking it.
+    pub fn collector_here() -> Option<Asked> {
+        let socket = Path::new(crate::SOCKET);
+        socket.exists().then(|| Asked::Collector(socket.into()))
+    }
+}
+
 impl std::fmt::Display for Asked {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         match self {

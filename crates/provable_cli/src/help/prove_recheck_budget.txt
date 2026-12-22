@@ -1,6 +1,6 @@
 Tries stored passes again for a length of time, when nothing waits for them: a pass is
 reused on the claim that its check would pass again, and this tries the claim. It is what
---then-recheck starts behind a run.
+--then-recheck starts behind a run, with --observe on a machine that has a collector.
 
 Checks whose pass failed a recheck before go first, then those never tried again, then
 those tried least. A check with no pass is not run. One that took longer than the time
@@ -12,6 +12,8 @@ left is passed over, but one such check is started when time is left at the end.
   --state DIR        Where passes are read and what is found is recorded.
                      Default: .provable in the flake
   --cache DIR        As for `provable prove`
+  --observe          As for `provable prove`
+  --observer PROGRAM As for `provable prove`
   --brief            As for `provable prove`
 
 One runs in a checkout at a time; a second says so and ends. The next `provable prove`

@@ -474,7 +474,9 @@ The lines are the contract, so a program outside provable may answer as an obser
   was not observed, since the command was one. None of these ever reads as "opened nothing".
 - **It lives no longer than the run.** The run holds a pipe, and when that closes the
   observer stops.
-- **It costs something**, so it is asked for and not always on.
+- **It costs something**, so a run somebody waits for is watched only when they ask. A
+  recheck behind a run is watched wherever the machine has a collector: nobody waits for
+  it, and in time it comes to every check.
 
 What an observer sees audits a declaration and never decides reuse. The first watched runs
 here showed why it is worth having: 47 of 53 looked outside their key, mostly for files

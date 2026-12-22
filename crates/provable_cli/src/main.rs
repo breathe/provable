@@ -122,7 +122,7 @@ const USAGE: &str = "usage, what a person types:
 every command and its options; most are run by the jobs a machine keeps, and seldom typed:
        provable prove [--flake DIR] [--state DIR] [--cache DIR] [--staged | --rev REV] [--brief] [--cache-budget SIZE] [--cache-slot-limit SIZE] [--recheck] [--then-recheck] [--observe | --observer PROGRAM] [--jobs N] [--target TARGET | CHECK ...]
        provable prove --due [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--jobs N]
-       provable prove --recheck --budget SECONDS [--flake DIR] [--state DIR] [--cache DIR] [--brief]
+       provable prove --recheck --budget SECONDS [--flake DIR] [--state DIR] [--cache DIR] [--observe | --observer PROGRAM] [--brief]
        provable run [--flake DIR] [--state DIR] [--cache DIR] CHECK [-- COMMAND ...]
        provable update [--flake DIR] [--state DIR] [--cache DIR] [CHECK ...]
        provable shell-env [--flake DIR] [--cache DIR] [--format FORMAT] [--within DIR ...] [--deferred] [SHELL]
@@ -277,7 +277,7 @@ enum Request {
         json: bool,
     },
     /// The recheck a run starts behind itself: passes tried again, for so long at most.
-    Recheck(Options, std::time::Duration),
+    Recheck(Options, std::time::Duration, Option<Asked>),
     Build(BuildOptions),
     /// Take the newest admitted commit of an input through this repository's own target.
     Take(provable_cli::take::TakeOptions, AdmitOptions),
@@ -1683,7 +1683,7 @@ fn parse_as(mut args: impl Iterator<Item = String>, shown: bool) -> Result<Reque
                     .ok_or(format!("--jobs takes a number above 0, not {given:?}"))?;
             }
             "--then-recheck" if command == "prove" || command == "admit" => then_recheck = true,
-            "--observe" | "--observer" if command == "prove" => {
+            "--observe" | "--observer" if command == "prove" || command == "recheck" => {
                 let asked = match arg.as_str() {
                     "--observe" if !cfg!(target_os = "linux") => {
                         return Err(format!(
@@ -1832,6 +1832,7 @@ fn parse_as(mut args: impl Iterator<Item = String>, shown: bool) -> Result<Reque
                     of: of.clone(),
                 },
                 recheck_budget,
+                observer,
             ))
         }
         "build" => {
@@ -4169,7 +4170,7 @@ fn main() -> ExitCode {
                 ExitCode::from(2)
             }
         },
-        Request::Recheck(mut options, budget) => {
+        Request::Recheck(mut options, budget, observer) => {
             options.interrupted = match provable_supervise::interrupt_flag() {
                 Ok(flag) => flag,
                 Err(error) => {
@@ -4177,7 +4178,7 @@ fn main() -> ExitCode {
                     return ExitCode::from(2);
                 }
             };
-            match provable_cli::recheck::run(&NixCli, &options, budget, &mut |report| {
+            match provable_cli::recheck::run(&NixCli, &options, budget, observer.as_ref(), &mut |report| {
                 print(report, "prove", "checks")
             }) {
                 Ok(done) if done.another => {

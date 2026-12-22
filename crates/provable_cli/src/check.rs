@@ -713,13 +713,20 @@ fn took(store: &dyn Store, step_record: &str) -> Option<f64> {
 }
 
 /// [`check`], and with `until`, as a recheck behind another run does it: only a check that
-/// has a pass runs, to try the pass, and none starts once the time is up.
-pub(crate) fn check_within(nix: &dyn Nix, options: &Options, until: Option<Within>) -> Result<Report, String> {
+/// has a pass runs, to try the pass, and none starts once the time is up. `observer` is
+/// asked to watch it ([`check_observed`]).
+pub(crate) fn check_within(
+    nix: &dyn Nix,
+    options: &Options,
+    until: Option<Within>,
+    observer: Option<&provable_observe::run::Asked>,
+) -> Result<Report, String> {
     // The run says that it is beginning before it evaluates the flake, which is where a
     // run's first seconds go: a reader waiting for it finds it then, and how long each
     // beginning took is recorded. And why it ended, when it ends with no report.
     let manner = Manner {
         until,
+        observer,
         ..Default::default()
     };
     check_run(nix, options, manner)

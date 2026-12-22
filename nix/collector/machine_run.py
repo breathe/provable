@@ -127,6 +127,17 @@ with subtest("the collector wrote each thing the step did, and ended with the le
     ), unplaced
     assert any(path.startswith("/proc/") for program, kind, path, why in unplaced), unplaced
 
+with subtest("a recheck behind a run is watched, though nobody asked for that"):
+    said = machine.succeed("su - asker -c 'cd fixture && provable prove --then-recheck 2>&1'")
+    assert "recheck: started behind this run" in said, said
+    behind = "/home/asker/fixture/.provable/recheck.log"
+    machine.wait_until_succeeds(f"grep '^provable prove --recheck: ' {behind}", timeout=120)
+    rechecked = machine.succeed(f"cat {behind}")
+    assert "provable prove --recheck: 1 passes ran again" in rechecked, rechecked
+    run = rechecked.strip().splitlines()[-1].split("runs: ")[1].split()[0]
+    step = json.loads(machine.succeed(f"cat /home/asker/fixture/.provable/runs/{run}/steps/*_step.json"))
+    assert step["output"]["observed"].get("observer") == "provable-collector", step["output"]["observed"]
+
 with subtest("nothing is followed once the run is over"):
     machine.succeed("systemctl is-active provable-collector")
     assert attached() == without, (attached(), without)
