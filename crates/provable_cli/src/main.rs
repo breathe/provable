@@ -2160,8 +2160,8 @@ fn print(report: &Report, command: &str, what: &str) {
     // The commit's claims, judged again from what this run measured.
     match &report.claims {
         Some(Ok(judgement)) => {
-            for verdict in &judgement.verdicts {
-                println!("claims: {}", verdict.line());
+            for claim in &judgement.judged {
+                println!("claims: {}", claim.line());
             }
         }
         Some(Err(why)) => println!("claims: not judged again: {why}"),
@@ -3132,8 +3132,8 @@ fn say_gated(report: &provable_cli::gate::GateReport, state: &std::path::Path) -
     match &report.claims {
         None => {}
         Some(Ok(judgement)) => {
-            for verdict in &judgement.verdicts {
-                println!("claims: {}", verdict.line());
+            for claim in &judgement.judged {
+                println!("claims: {}", claim.line());
             }
         }
         Some(Err(why)) => println!("claims: not judged: {why}"),

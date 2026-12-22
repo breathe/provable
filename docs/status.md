@@ -8,9 +8,8 @@ as the design says.
 ## Names
 
 - The model's words are not yet the words everywhere. *Verdict* remains where it is a name
-  that is read back: the folder passes are kept in (`verdicts/<key>.json`, in a state
-  folder and beside the builds a machine shares), the cause `verdicts_unreadable`, and the
-  `verdicts` of a judgement of claims, with the text that describes them. The text and the
+  that is read back: the folder a state folder keeps its passes in (`verdicts/<key>.json`)
+  and the cause `verdicts_unreadable`. The text and the
   code still say *observation* for a measurement in places,
   and *measure* for a metric (the `measure` event and the `Measure:` line of a commit among
   them).

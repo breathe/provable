@@ -269,9 +269,9 @@ pub fn span(repository: &Path, from: &str, to: &str) -> Result<Span, String> {
 }
 
 /// The schema of a judgement of a commit's claims.
-/// `v1` had no `measures`, and `v2` no `median` of a measure's readings or `change`; both
-/// are read as this.
-pub const JUDGEMENT_SCHEMA: &str = "provable.claims.v3";
+/// `v1` had no `measures`, `v2` no `median` of a measure's readings or `change`, and `v3`
+/// called `judged` `verdicts`; all are read as this.
+pub const JUDGEMENT_SCHEMA: &str = "provable.claims.v4";
 
 /// What the records say of each claim of an admitted commit: written beside its admission
 /// (`claims/<commit>/<run>.json`) by the gate that admitted it. Like the gate's, it is a
@@ -287,15 +287,17 @@ pub struct Judgement {
     /// parent was admitted here.
     pub admission: String,
     pub parent_admission: Option<String>,
-    pub verdicts: Vec<Verdict>,
+    /// Each claim, and what it was judged to be.
+    #[serde(alias = "verdicts")]
+    pub judged: Vec<JudgedClaim>,
 }
 
 impl provable_records::Schema for Judgement {
     const SCHEMA: &'static str = JUDGEMENT_SCHEMA;
-    const BEFORE: &'static [&'static str] = &["provable.claims.v1", "provable.claims.v2"];
+    const BEFORE: &'static [&'static str] = &["provable.claims.v1", "provable.claims.v2", "provable.claims.v3"];
 }
 
-pub use provable_judgement::{Bearing, READINGS, Verdict};
+pub use provable_judgement::{Bearing, JudgedClaim, READINGS};
 
 /// The readings of every measure a check sent in a run on `commit`'s inputs or `parent`'s.
 /// A check's inputs at a commit are the keys of its steps whose run was at that commit with
@@ -415,24 +417,24 @@ pub fn record(state: &Path, judgement: &Judgement) -> Result<(), String> {
 
 /// Judge `commit`'s claims again, when its newest judgement here has a claim judged by
 /// measures that was unobserved: a measuring check runs of itself, after the gate, so its
-/// readings come later. The judgement is recorded when a verdict changed. None when there
+/// readings come later. The judgement is recorded when it is another. None when there
 /// is nothing to judge again.
 pub fn judge_again(state: &Path, repository: &Path, commit: &str) -> Option<Result<Judgement, String>> {
     let before = newest(state, commit)?;
     let claims = &before.claims;
-    let waiting = before.verdicts.iter().any(|verdict| {
-        verdict.bearing == Bearing::Unobserved
+    let waiting = before.judged.iter().any(|claim| {
+        claim.bearing == Bearing::Unobserved
             && !claims.measures.is_empty()
-            && (verdict.kind == "performance" || (verdict.kind == "fix" && claims.tests.is_empty()))
+            && (claim.kind == "performance" || (claim.kind == "fix" && claims.tests.is_empty()))
     });
     if !waiting {
         return None;
     }
-    Some(judge(state, repository, &before.target, commit).and_then(|judged| {
-        if judged.verdicts != before.verdicts {
-            record(state, &judged)?;
+    Some(judge(state, repository, &before.target, commit).and_then(|now| {
+        if now.judged != before.judged {
+            record(state, &now)?;
         }
-        Ok(judged)
+        Ok(now)
     }))
 }
 
@@ -574,7 +576,7 @@ pub fn judge_with(
         measured: measured.as_ref(),
         changed: changed.as_ref(),
     };
-    let verdicts = claims.changes.iter().map(|kind| judge_claim(kind, &observed)).collect();
+    let judged = claims.changes.iter().map(|kind| judge_claim(kind, &observed)).collect();
     Ok(Judgement {
         target: target.to_owned(),
         commit: commit.to_owned(),
@@ -582,7 +584,7 @@ pub fn judge_with(
         claims,
         admission: admitted,
         parent_admission: parent_admitted.map(|(name, _)| name),
-        verdicts,
+        judged,
     })
 }
 

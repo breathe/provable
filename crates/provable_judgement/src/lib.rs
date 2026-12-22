@@ -27,7 +27,7 @@ mod standing;
 mod stopping;
 mod target;
 
-pub use claims::{AgainstParent, Changed, Observed, TestSeen, TestsSeen, Verdict, judge_claim, names_test};
+pub use claims::{AgainstParent, Changed, JudgedClaim, Observed, TestSeen, TestsSeen, judge_claim, names_test};
 pub use measures::{How, MeasureSeen, Measured, Moved, READINGS, Read, Readings, Series, series};
 pub use standing::{Found, Missing, Since, judge_build, judge_missing, judge_pass, short, since};
 pub use stopping::{Answer, MayNotStop, MayStop, judge_going_back, judge_stop};

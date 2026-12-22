@@ -202,13 +202,24 @@ pub enum Bearing {
     Unobserved,
 }
 
+impl Bearing {
+    /// For a person.
+    pub fn words(self) -> &'static str {
+        match self {
+            Bearing::BorneOut => "borne out",
+            Bearing::NotBorneOut => "not borne out",
+            Bearing::Unobserved => "unobserved",
+        }
+    }
+}
+
 /// What a target requires of a commit's claims.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ClaimsRequired {
-    /// No claim's verdict is `not_borne_out`: what was observed contradicts none.
+    /// No claim is judged `not_borne_out`: what was observed contradicts none.
     Uncontradicted,
-    /// Every claim's verdict is `borne_out`.
+    /// Every claim is judged `borne_out`.
     BorneOut,
 }
 

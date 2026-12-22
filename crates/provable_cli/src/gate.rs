@@ -1185,9 +1185,9 @@ pub fn gate_onto(nix: &dyn Nix, options: &GateOptions, onto: Option<&crate::nix:
         let judgement = judge(&requirements);
         let claims = judgement.as_ref().map(|judgement| {
             judgement
-                .verdicts
+                .judged
                 .iter()
-                .map(|verdict| (verdict.kind.as_str(), verdict.said.as_str(), verdict.bearing))
+                .map(|claim| (claim.kind.as_str(), claim.said.as_str(), claim.bearing))
                 .collect::<Vec<_>>()
         });
         requirements.push(judge_claims(
@@ -1209,7 +1209,7 @@ pub fn gate_onto(nix: &dyn Nix, options: &GateOptions, onto: Option<&crate::nix:
     .and_then(|judged| {
         judged
             .and_then(|judgement| {
-                if judgement.verdicts.is_empty() {
+                if judgement.judged.is_empty() {
                     return Ok(None);
                 }
                 let name = Name::new(format!("claims/{commit}/{run}.json")).map_err(|e| e.to_string())?;

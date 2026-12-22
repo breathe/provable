@@ -8,9 +8,9 @@ use crate::{Bearing, MeasureSeen, Measured, READINGS, Series, series};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
-/// The verdict on one kind a commit claims.
+/// One claim of a commit, by its kind, and what it was judged to be.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Verdict {
+pub struct JudgedClaim {
     pub kind: String,
     pub bearing: Bearing,
     /// Why, in a line.
@@ -24,9 +24,9 @@ pub struct Verdict {
     pub measures: Vec<MeasureSeen>,
 }
 
-impl Verdict {
-    fn new(kind: &str, bearing: Bearing, said: impl Into<String>, tests: Vec<TestSeen>) -> Verdict {
-        Verdict {
+impl JudgedClaim {
+    fn new(kind: &str, bearing: Bearing, said: impl Into<String>, tests: Vec<TestSeen>) -> JudgedClaim {
+        JudgedClaim {
             kind: kind.to_owned(),
             bearing,
             said: said.into(),
@@ -37,12 +37,7 @@ impl Verdict {
 
     /// For a person: the kind, how it bore out, and why.
     pub fn line(&self) -> String {
-        let bearing = match self.bearing {
-            Bearing::BorneOut => "borne out",
-            Bearing::NotBorneOut => "not borne out",
-            Bearing::Unobserved => "unobserved",
-        };
-        format!("{}: {bearing}: {}", self.kind, self.said)
+        format!("{}: {}: {}", self.kind, self.bearing.words(), self.said)
     }
 }
 
@@ -143,18 +138,18 @@ pub struct Observed<'a> {
 /// - `performance`, and a `fix` that names a measure and no test: a measure it names moved
 ///   beyond the parent's readings, the way it says.
 /// - any other: not judged yet.
-pub fn judge_claim(kind: &str, observed: &Observed) -> Verdict {
+pub fn judge_claim(kind: &str, observed: &Observed) -> JudgedClaim {
     match kind {
         "fix" if observed.tests.is_empty() && !observed.measures.is_empty() => by_measures(kind, observed),
         "performance" if observed.measures.is_empty() => {
-            Verdict::new(kind, Bearing::Unobserved, "it names no measure (Measure:)", vec![])
+            JudgedClaim::new(kind, Bearing::Unobserved, "it names no measure (Measure:)", vec![])
         }
         "performance" => by_measures(kind, observed),
         "fix" => fix(kind, observed),
         "feature" => feature(kind, observed),
         "refactor" => refactor(kind, observed),
         "dependency" => dependency(kind, observed.changed),
-        _ => Verdict::new(kind, Bearing::Unobserved, "not judged yet", vec![]),
+        _ => JudgedClaim::new(kind, Bearing::Unobserved, "not judged yet", vec![]),
     }
 }
 
@@ -172,10 +167,10 @@ fn named(observed: &Observed) -> Vec<TestSeen> {
         .collect()
 }
 
-/// The verdict that the named tests did not all pass at the commit; none when they did.
-fn not_green(kind: &str, tests: &[TestSeen], at_commit: &TestsSeen) -> Option<Verdict> {
+/// The claim judged by the named tests not all passing at the commit; none when they did.
+fn not_green(kind: &str, tests: &[TestSeen], at_commit: &TestsSeen) -> Option<JudgedClaim> {
     if tests.is_empty() {
-        return Some(Verdict::new(
+        return Some(JudgedClaim::new(
             kind,
             Bearing::Unobserved,
             "it names no test (Test:)",
@@ -198,7 +193,7 @@ fn not_green(kind: &str, tests: &[TestSeen], at_commit: &TestsSeen) -> Option<Ve
         (true, true) => (Bearing::NotBorneOut, format!("{first} did not run at this commit")),
         (false, _) => (Bearing::NotBorneOut, format!("{first} did not pass at this commit")),
     };
-    Some(Verdict::new(kind, bearing, said, tests.to_vec()))
+    Some(JudgedClaim::new(kind, bearing, said, tests.to_vec()))
 }
 
 /// The names of `tests`, in a line.
@@ -207,7 +202,7 @@ fn names<'a>(tests: impl IntoIterator<Item = &'a TestSeen>) -> String {
     names.join(", ")
 }
 
-fn fix(kind: &str, observed: &Observed) -> Verdict {
+fn fix(kind: &str, observed: &Observed) -> JudgedClaim {
     let tests = named(observed);
     if let Some(not) = not_green(kind, &tests, observed.at_commit) {
         return not;
@@ -267,10 +262,10 @@ fn fix(kind: &str, observed: &Observed) -> Verdict {
             ),
         )
     };
-    Verdict::new(kind, bearing, said, tests)
+    JudgedClaim::new(kind, bearing, said, tests)
 }
 
-fn feature(kind: &str, observed: &Observed) -> Verdict {
+fn feature(kind: &str, observed: &Observed) -> JudgedClaim {
     let tests = named(observed);
     if let Some(not) = not_green(kind, &tests, observed.at_commit) {
         return not;
@@ -294,12 +289,12 @@ fn feature(kind: &str, observed: &Observed) -> Verdict {
             ),
         )
     };
-    Verdict::new(kind, bearing, said, tests)
+    JudgedClaim::new(kind, bearing, said, tests)
 }
 
-fn refactor(kind: &str, observed: &Observed) -> Verdict {
+fn refactor(kind: &str, observed: &Observed) -> JudgedClaim {
     let Some(before) = observed.at_parent else {
-        return Verdict::new(kind, Bearing::Unobserved, "the parent was not admitted here", vec![]);
+        return JudgedClaim::new(kind, Bearing::Unobserved, "the parent was not admitted here", vec![]);
     };
     let here = observed.at_commit;
     let mut changed = before
@@ -335,12 +330,12 @@ fn refactor(kind: &str, observed: &Observed) -> Verdict {
             ),
         )
     };
-    Verdict::new(kind, bearing, said, vec![])
+    JudgedClaim::new(kind, bearing, said, vec![])
 }
 
-fn dependency(kind: &str, changed: Option<&Changed>) -> Verdict {
+fn dependency(kind: &str, changed: Option<&Changed>) -> JudgedClaim {
     let Some(Changed { locks, pinned, others }) = changed else {
-        return Verdict::new(kind, Bearing::Unobserved, "it has no parent", vec![]);
+        return JudgedClaim::new(kind, Bearing::Unobserved, "it has no parent", vec![]);
     };
     let (bearing, said) = if !others.is_empty() {
         (
@@ -361,7 +356,7 @@ fn dependency(kind: &str, changed: Option<&Changed>) -> Verdict {
             ),
         )
     };
-    Verdict::new(kind, bearing, said, vec![])
+    JudgedClaim::new(kind, bearing, said, vec![])
 }
 
 /// Which way a claimed measure is said to move, from the last word of `Measure:`: `down`
@@ -382,11 +377,11 @@ fn measure_claimed(said: &str) -> (String, Option<&'static str>) {
     (name, way)
 }
 
-/// The verdict on a claim judged by the measures it names (`Measure:`): borne out when one
+/// A claim judged by the measures it names (`Measure:`): borne out when one
 /// of them moved beyond the parent's readings (the way the claim says, when it says one),
 /// not borne out when one moved the other way, or when every one was read enough and none
 /// moved; unobserved otherwise, saying what is missing.
-fn by_measures(kind: &str, observed: &Observed) -> Verdict {
+fn by_measures(kind: &str, observed: &Observed) -> JudgedClaim {
     let nothing = Measured::default();
     let measured = observed.measured.unwrap_or(&nothing);
     let read = series(measured);
@@ -467,9 +462,9 @@ fn by_measures(kind: &str, observed: &Observed) -> Verdict {
     } else {
         Bearing::Unobserved
     };
-    Verdict {
+    JudgedClaim {
         measures: seen,
-        ..Verdict::new(kind, bearing, said.join("; "), vec![])
+        ..JudgedClaim::new(kind, bearing, said.join("; "), vec![])
     }
 }
 
@@ -581,7 +576,7 @@ mod tests {
                 unread: unread.clone(),
                 ..Measured::default()
             };
-            let verdict = judge_claim(
+            let judged = judge_claim(
                 "performance",
                 &Observed {
                     tests: &[],
@@ -597,7 +592,7 @@ mod tests {
                 true => Bearing::NotBorneOut,
                 false => Bearing::Unobserved,
             };
-            assert_eq!(verdict.bearing, expected, "{}", verdict.said);
+            assert_eq!(judged.bearing, expected, "{}", judged.said);
         }
     }
 }

@@ -470,24 +470,14 @@ pub fn change(asked: &Asked) -> Change {
     };
 
     // Admitted: the newest gate's answer, and what the commit's claims came to.
-    let claims: Option<String> = sorted(&asked.state.join("claims").join(commit))
-        .iter()
-        .filter_map(|file| json(file))
-        .next_back()
-        .and_then(|claims| {
-            let said: Vec<String> = claims["verdicts"]
-                .as_array()?
-                .iter()
-                .map(|verdict| {
-                    format!(
-                        "{} {}",
-                        verdict["kind"].as_str().unwrap_or("a claim"),
-                        verdict["bearing"].as_str().unwrap_or("unjudged").replace('_', " ")
-                    )
-                })
-                .collect();
-            (!said.is_empty()).then(|| format!("claims: {}", said.join(", ")))
-        });
+    let claims: Option<String> = crate::claims::newest(asked.state, commit).and_then(|judgement| {
+        let said: Vec<String> = judgement
+            .judged
+            .iter()
+            .map(|claim| format!("{} {}", claim.kind, claim.bearing.words()))
+            .collect();
+        (!said.is_empty()).then(|| format!("claims: {}", said.join(", ")))
+    });
     let admitted = match newest {
         // The channel names only what a gate admitted.
         None if named => Stage {

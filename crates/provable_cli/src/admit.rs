@@ -303,7 +303,7 @@ pub fn admit_onto(
                 // A fix the gate could see green and not red: its test, as the commit has it,
                 // is run against the parent's code, and the claim judged again with that.
                 let red_wanted = report.admission.admitted
-                    && matches!(&report.claims, Some(Ok(judgement)) if judgement.verdicts.iter().any(|v| {
+                    && matches!(&report.claims, Some(Ok(judgement)) if judgement.judged.iter().any(|v| {
                         v.kind == "fix" && v.bearing == crate::claims::Bearing::Unobserved
                             && v.tests.iter().all(|t| t.at_commit.as_deref() == Some("passed"))
                     }));

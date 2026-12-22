@@ -93,10 +93,10 @@ pub fn parent_readings(nix: &dyn Nix, options: &Options) -> Vec<ParentRun> {
         return vec![];
     };
     let mut short: Vec<String> = judged
-        .verdicts
+        .judged
         .iter()
-        .filter(|verdict| verdict.bearing == crate::claims::Bearing::Unobserved)
-        .flat_map(|verdict| &verdict.measures)
+        .filter(|claim| claim.bearing == crate::claims::Bearing::Unobserved)
+        .flat_map(|claim| &claim.measures)
         .filter(|seen| seen.at_parent.n < crate::claims::READINGS && !seen.same_inputs)
         .map(|seen| seen.check.clone())
         .collect();

@@ -3939,7 +3939,7 @@ fn real_nix_builds_pushes_reads_back_and_locks_a_commit() {
 }
 
 /// A target may require something of the commit's claims (`claims`): `uncontradicted`, that
-/// no claim's verdict is `not_borne_out`, or `borne_out`, that each is. The gate that
+/// no claim is judged `not_borne_out`, or `borne_out`, that each is. The gate that
 /// publishes judges them before it decides, and they are a requirement of the admission
 /// like a check's: unmet, the commit is refused, saying which claim and why. A gate that
 /// only answers for its system leaves them to the gate that publishes.
@@ -4028,7 +4028,7 @@ fn a_target_that_requires_its_claims_refuses_a_commit_they_do_not_hold_for() {
     let (_, met, why) = claims_requirement(&unrun).unwrap();
     assert!(!met && why == "fix: guards did not run at this commit", "{why}");
     let judged = unrun.claims.clone().unwrap().unwrap();
-    assert_eq!(judged.verdicts[0].bearing, crate::claims::Bearing::NotBorneOut);
+    assert_eq!(judged.judged[0].bearing, crate::claims::Bearing::NotBorneOut);
     // A gate that only answers for its system does not judge them: its system's part is met.
     let answering = gate(&nix, &options(false)).unwrap();
     assert!(answering.admission.admitted && claims_requirement(&answering).is_none());
@@ -4047,7 +4047,7 @@ fn a_target_that_requires_its_claims_refuses_a_commit_they_do_not_hold_for() {
     require(None);
     let free = gate(&nix, &options(true)).unwrap();
     assert!(free.admission.admitted && claims_requirement(&free).is_none());
-    assert_eq!(free.claims.unwrap().unwrap().verdicts[0].kind, "feature");
+    assert_eq!(free.claims.unwrap().unwrap().judged[0].kind, "feature");
     assert_eq!(free.unread_claim, Ok(None));
 
     // A blank line before the last trailer: nothing is claimed, and that is said.
@@ -28051,7 +28051,7 @@ fn an_admitted_commits_claims_are_judged_from_its_and_its_parents_passes() {
     let said = |commit: &str| -> Vec<(String, Bearing, String)> {
         judge(&state, repo.path(), "main", commit)
             .unwrap()
-            .verdicts
+            .judged
             .into_iter()
             .map(|v| (v.kind, v.bearing, v.said))
             .collect()
@@ -28149,7 +28149,7 @@ fn an_admitted_commits_claims_are_judged_from_its_and_its_parents_passes() {
 /// on the parent's inputs against its runs on the commit's, three at least on each side, the
 /// commit's all beyond the parent's. The gate judges before the measuring check has run at
 /// the commit (it runs of itself, later), so each run of the check at the commit judges the
-/// claim again, and records it when the verdict changed, until it is no longer unobserved.
+/// claim again, and records it when it is another, until it is no longer unobserved.
 #[test]
 fn a_measures_claim_is_judged_again_as_its_check_reads_the_commit() {
     use crate::claims::{Bearing, judge, judge_again, record};
@@ -28177,12 +28177,30 @@ fn a_measures_claim_is_judged_again_as_its_check_reads_the_commit() {
     fs::create_dir_all(&admitted).unwrap();
     fs::write(admitted.join("run0.json"), r#"{"admitted":true,"requirements":[]}"#).unwrap();
     let gated = judge(state.path(), repo.path(), "main", &commit).unwrap();
-    assert_eq!(gated.verdicts[0].bearing, Bearing::Unobserved);
+    assert_eq!(gated.judged[0].bearing, Bearing::Unobserved);
     assert_eq!(
-        gated.verdicts[0].said,
+        gated.judged[0].said,
         "no check here read wakeups on the parent's or the commit's inputs"
     );
     record(state.path(), &gated).unwrap();
+    // As a provable before `v4` wrote it, which is read as it was.
+    let recorded = fs::read_dir(state.path().join("claims").join(&commit))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let written = fs::read_to_string(&recorded).unwrap();
+    let before = written
+        .replace("provable.claims.v4", "provable.claims.v3")
+        .replace("\"judged\"", "\"verdicts\"");
+    assert_ne!(before, written);
+    fs::write(&recorded, &before).unwrap();
+    assert_eq!(crate::claims::newest(state.path(), &commit).unwrap(), gated);
+    assert_eq!(
+        provable_records::decode::<crate::claims::Judgement>(before.as_bytes()).unwrap(),
+        gated
+    );
 
     // The measuring check, as the parent has it and as the commit does.
     let src = store.path().join("src");
@@ -28222,7 +28240,7 @@ fn a_measures_claim_is_judged_again_as_its_check_reads_the_commit() {
     }
     *nix.specs.borrow_mut() = vec![measuring("after", "6.5")];
     *nix.head.borrow_mut() = Some(commit.clone());
-    let judged = |ran: crate::check::Report| ran.claims.expect("judged again").unwrap().verdicts[0].clone();
+    let judged = |ran: crate::check::Report| ran.claims.expect("judged again").unwrap().judged[0].clone();
     let first = judged(check(&nix, &options).unwrap());
     assert_eq!(first.bearing, Bearing::Unobserved);
     assert_eq!(
@@ -28245,7 +28263,7 @@ fn a_measures_claim_is_judged_again_as_its_check_reads_the_commit() {
         4
     );
     let newest = crate::claims::newest(state.path(), &commit).unwrap();
-    assert_eq!(newest.verdicts[0].bearing, Bearing::BorneOut);
+    assert_eq!(newest.judged[0].bearing, Bearing::BorneOut);
 }
 
 /// A measure's claim short of readings on the parent's side, where no run reads the
@@ -28320,7 +28338,7 @@ fn a_measures_claim_short_of_readings_on_the_parent_is_given_them_by_due() {
     admitted(&commit);
     // The commit's side reads, as its check runs at the commit; the parent's side, never.
     at_head();
-    let newest = || crate::claims::newest(&state, &commit).unwrap().verdicts[0].clone();
+    let newest = || crate::claims::newest(&state, &commit).unwrap().judged[0].clone();
     assert_eq!(newest().bearing, Bearing::Unobserved);
     assert_eq!(newest().measures[0].at_parent.n, 0, "{:?}", newest());
 
@@ -28383,8 +28401,8 @@ fn a_measures_claim_short_of_readings_on_the_parent_is_given_them_by_due() {
         assert!(runs <= PARENT_RUNS, "ran past its bound");
     }
     assert_eq!(runs, PARENT_RUNS);
-    let verdict = crate::claims::newest(&state, &next).unwrap().verdicts[0].clone();
-    assert_eq!(verdict.bearing, Bearing::Unobserved, "{verdict:?}");
+    let claim = crate::claims::newest(&state, &next).unwrap().judged[0].clone();
+    assert_eq!(claim.bearing, Bearing::Unobserved, "{claim:?}");
 }
 
 /// What a check measured stands without the events it was made from: a claim is judged the
@@ -28458,8 +28476,8 @@ fn a_measurement_outlives_its_recording_and_is_compared_under_its_own_conditions
         }
     };
     let said = || {
-        let verdict = judge(state.path(), repo.path(), "main", &commit).unwrap().verdicts[0].clone();
-        (verdict.bearing, verdict.said)
+        let claim = judge(state.path(), repo.path(), "main", &commit).unwrap().judged[0].clone();
+        (claim.bearing, claim.said)
     };
 
     // Alone at the parent and sharing the machine at the commit: lower, and not compared.
@@ -28573,8 +28591,8 @@ fn a_measures_claim_is_judged_by_the_readings_on_either_side() {
         }
     };
     let said = |commit: &str| {
-        let verdict = judge(&state, repo.path(), "main", commit).unwrap().verdicts[0].clone();
-        (verdict.bearing, verdict.said)
+        let claim = judge(&state, repo.path(), "main", commit).unwrap().judged[0].clone();
+        (claim.bearing, claim.said)
     };
 
     let start = commit("Start");
@@ -28778,8 +28796,8 @@ fn real_nix_a_pytest_fixs_test_is_run_against_the_parents_code() {
         judged
     };
     let fix = |judged: Option<Judgement>| {
-        let verdict = judged.unwrap().verdicts.into_iter().find(|v| v.kind == "fix").unwrap();
-        (verdict.bearing, verdict.said)
+        let claim = judged.unwrap().judged.into_iter().find(|v| v.kind == "fix").unwrap();
+        (claim.bearing, claim.said)
     };
     assert!(admitted("Start").is_none());
 
@@ -29054,12 +29072,12 @@ fn real_nix_a_fixs_test_written_beside_its_code_is_run_against_the_parents_code(
     // into the parent's file, and it fails there.
     lib("x / 2", &format!("{zero}{four}"));
     let judged = admitted("Halve\n\nChange: fix\nRule: half of a number is half of it\nTest: four").unwrap();
-    let verdict = judged.verdicts.into_iter().find(|v| v.kind == "fix").unwrap();
-    assert_eq!(verdict.bearing, Bearing::BorneOut, "{}", verdict.said);
+    let claim = judged.judged.into_iter().find(|v| v.kind == "fix").unwrap();
+    assert_eq!(claim.bearing, Bearing::BorneOut, "{}", claim.said);
     assert!(
-        verdict.said.contains("four failed against the parent's code"),
+        claim.said.contains("four failed against the parent's code"),
         "{}",
-        verdict.said
+        claim.said
     );
     let head = git(&["rev-parse", "HEAD"]);
     let red = crate::red::newest(state.path(), &head).unwrap();
