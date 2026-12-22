@@ -4642,6 +4642,7 @@ fn main() -> ExitCode {
             within,
             deferred: _,
         } if !within.is_empty() => {
+            say_command_used(&cache);
             // A prompt: where the session is decides the project, and a shell that cannot be
             // loaded is said, never a reason for the prompt to fail.
             let here = match std::env::current_dir() {
@@ -4679,6 +4680,7 @@ fn main() -> ExitCode {
                     .map_err(|error| format!("provable's own path: {error}"))
                     .and_then(|provable| hook::deferred(&NixCli, &provable, &flake, attribute.as_deref(), &cache))
             } else {
+                say_command_used(&cache);
                 match format {
                     None => shell_env(&NixCli, &flake, attribute.as_deref(), &cache),
                     Some(format) => session(&NixCli, &flake, attribute.as_deref(), &cache)
@@ -4705,6 +4707,7 @@ fn main() -> ExitCode {
                         folders.push(dir.canonicalize().map_err(|e| format!("{}: {e}", dir.display()))?);
                     }
                     let attribute = provable_cli::run::default_shell(&NixCli.system()?);
+                    hook::hold_command(&NixCli, &provable, &cache)?;
                     Ok(hook::script(shell, &provable, &folders, &attribute, &cache))
                 });
             match script {
@@ -4752,6 +4755,17 @@ fn main() -> ExitCode {
                 }
             }
         }
+    }
+}
+
+/// Mark this `provable` used by the session that called it. A mark that cannot be made is
+/// said and stops nothing: the command still gets its shell.
+fn say_command_used(cache: &std::path::Path) {
+    let marked = std::env::current_exe()
+        .map_err(|error| format!("provable's own path: {error}"))
+        .and_then(|provable| hook::command_used(&NixCli, &provable, cache));
+    if let Err(error) = marked {
+        eprintln!("provable shell-env: this provable could not be marked used: {error}");
     }
 }
 

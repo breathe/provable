@@ -294,8 +294,7 @@ pub fn script(shell: Shell, provable: &Path, within: &[PathBuf], attribute: &str
 /// harness that evaluates a file before each command keeps this line there in place of the
 /// variables, and every command gets the shell the project has at that moment.
 ///
-/// `provable` is held from garbage collection in the shell's root when it is in the store
-/// (`held` is its store path then), since the line names it for as long as the session lasts.
+/// `provable` is held from garbage collection ([`hold_command`]).
 pub fn deferred(
     nix: &dyn Nix,
     provable: &Path,
@@ -308,11 +307,7 @@ pub fn deferred(
         None => crate::run::default_shell(&nix.system()?),
     };
     let flake = flake.canonicalize().map_err(|e| format!("{}: {e}", flake.display()))?;
-    if let Some(held) = store_path(nix.store(), provable) {
-        let root = crate::roots::shell_root(cache, &flake, &attribute);
-        crate::roots::hold(nix, &root, COMMAND_LINK, COMMAND_LINK, &[held])
-            .map_err(|error| format!("provable itself could not be held from garbage collection: {error}"))?;
-    }
+    hold_command(nix, provable, cache)?;
     Ok(format!(
         "eval \"$({} shell-env --flake {} --cache {} {})\"\n",
         quote(&provable.display().to_string()),
@@ -322,8 +317,38 @@ pub fn deferred(
     ))
 }
 
-/// The link, in a shell's root, holding the `provable` a deferred line names.
+/// The link, in its root, holding a `provable` that a session's lines name.
 pub const COMMAND_LINK: &str = "provable";
+
+/// Hold `provable`, which lines a session keeps are about to name, from garbage collection,
+/// when it is in the store. Each `provable` has a root of its own, so a session that names a
+/// newer one takes nothing from the sessions that name this one.
+pub fn hold_command(nix: &dyn Nix, provable: &Path, cache: &Path) -> Result<(), String> {
+    let Some(held) = store_path(nix.store(), provable) else {
+        return Ok(());
+    };
+    let root = crate::roots::command_root(cache, &held);
+    let kept = if fs::read_link(root.join(COMMAND_LINK)).is_ok_and(|to| to == Path::new(&held)) {
+        // Held already: a shell that starts asks Nix nothing for it.
+        crate::roots::mark_used(&root).map_err(|error| format!("{}: {error}", root.display()))
+    } else {
+        crate::roots::hold(nix, &root, COMMAND_LINK, COMMAND_LINK, &[held])
+    };
+    kept.map_err(|error| format!("provable itself could not be held from garbage collection: {error}"))
+}
+
+/// Say that a session's lines called `provable` now, if one ever named it: its root is kept
+/// for its time to live from here.
+pub fn command_used(nix: &dyn Nix, provable: &Path, cache: &Path) -> Result<(), String> {
+    let Some(held) = store_path(nix.store(), provable) else {
+        return Ok(());
+    };
+    let root = crate::roots::command_root(cache, &held);
+    if !root.exists() {
+        return Ok(());
+    }
+    crate::roots::mark_used(&root).map_err(|error| format!("{}: {error}", root.display()))
+}
 
 /// The store path `file` is in, if it is in `store`.
 fn store_path(store: &str, file: &Path) -> Option<String> {

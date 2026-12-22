@@ -15058,7 +15058,7 @@ fn a_hook_and_a_deferred_line_name_the_command_and_folders() {
     let bash = script(Shell::Bash, provable, &within, "devShells.s.default", Path::new("/c"));
     assert!(bash.contains(&format!("eval \"$({call})\"")) && bash.contains("PROMPT_COMMAND=\"__provable_shell"));
 
-    // The deferred line; a provable in the store is held in the shell's root.
+    // The deferred line.
     let store = tempfile::tempdir().unwrap();
     let flake = tempfile::tempdir().unwrap();
     let cache = tempfile::tempdir().unwrap();
@@ -15076,8 +15076,53 @@ fn a_hook_and_a_deferred_line_name_the_command_and_folders() {
             cache.path().display()
         )
     );
-    let root = crate::roots::shell_root(cache.path(), &flake_path, "devShells.test-system.default");
-    assert_eq!(fs::read_link(root.join(crate::hook::COMMAND_LINK)).unwrap(), package);
+}
+
+/// The `provable` a session's lines name is held for as long as the session calls it: not
+/// let go because a newer session of the same project names another, and let go once no
+/// session has called it for its time to live.
+#[test]
+fn a_provable_a_session_names_is_held_while_the_session_calls_it() {
+    use crate::hook::{COMMAND_LINK, command_used, deferred};
+    use std::time::{Duration, SystemTime};
+    let store = tempfile::tempdir().unwrap();
+    let flake = tempfile::tempdir().unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    let nix = FakeNix::new(store.path(), vec![]);
+    let session = |name: &str| {
+        let package = store.path().join(name);
+        fs::create_dir_all(package.join("bin")).unwrap();
+        let provable = package.join("bin/provable");
+        deferred(&nix, &provable, flake.path(), None, cache.path()).unwrap();
+        (provable, package)
+    };
+    // What the links in the roots folder hold.
+    let held = || {
+        let mut held = vec![];
+        for root in fs::read_dir(cache.path().join("roots")).unwrap() {
+            if let Ok(to) = fs::read_link(root.unwrap().path().join(COMMAND_LINK)) {
+                held.push(to);
+            }
+        }
+        held.sort();
+        held
+    };
+    let (older, older_package) = session("a-provable");
+    let (newer, newer_package) = session("b-provable");
+    assert_eq!(held(), [older_package.clone(), newer_package.clone()]);
+
+    // Eight days on, only the older session has run a command.
+    let root = |package: &Path| crate::roots::command_root(cache.path(), &package.display().to_string());
+    let days = Duration::from_secs(8 * 24 * 60 * 60);
+    aged(&root(&older_package), days);
+    aged(&root(&newer_package), days);
+    command_used(&nix, &older, cache.path()).unwrap();
+    crate::roots::expire(&nix, cache.path(), SystemTime::now()).unwrap();
+    assert_eq!(held(), std::slice::from_ref(&older_package));
+
+    // Calling one that no session's lines name holds nothing.
+    command_used(&nix, &newer, cache.path()).unwrap();
+    assert_eq!(held(), [older_package]);
 }
 
 /// The audit sets a machine's routes beside what a flake asks for and what records say was

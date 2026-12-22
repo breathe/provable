@@ -3830,9 +3830,12 @@ Nix store roots are folders under `<cache>/roots/`, each with a `used` time:
   attribute, with a generation for each of the four states of the project's files it
   remembers a session for; a fifth state's shell replaces that of the state used longest
   ago. The same root folder holds the sessions it remembers (one file of at most four,
-  written whole), the key of a failed load,
-  and for a deferred line the `provable` it names (one link, replaced by a newer one); all
-  go with the folder.
+  written whole) and the key of a failed load; all go with the folder.
+- The `provable` that a session's lines name (a person's hook, an agent's deferred line) is
+  held by a root folder of its own, one for each such `provable`, and each call from a
+  session marks it used. A newer session, which may name a newer `provable`, takes nothing
+  from an older one that is still running. It is let go once no session has called it for
+  7 days.
 - A check holds its shell the same way. A pass holds none of its inputs: explain reads
   its manifest. A reused check marks its root used.
 - A check that declares outputs holds the latest ones in a root folder of its own, named
@@ -3843,9 +3846,10 @@ Nix store roots are folders under `<cache>/roots/`, each with a `used` time:
   it), so outputs a step finds gone are said to have been released by provable, and by
   which process, or by nothing of provable's on the machine.
 - Each check removes root folders unused for their time to live, 7 days for a check's
-  outputs and 30 days for the rest, and names them in its step record
-  (`output.roots.expired`, each with the days it outlasted). Outputs get the shorter time
-  because they can be large and the check that made them can make them again.
+  outputs and for a `provable` that sessions name, and 30 days for the rest, and names them
+  in its step record (`output.roots.expired`, each with the days it outlasted). Outputs get
+  the shorter time because they can be large and the check that made them can make them
+  again; a session's `provable`, because each version a session started with is another.
 - A run holds what its checks read (their `inputs`, as the evaluation copied them into the
   store) in a root folder of its own, `run-<run>`, from its evaluation to its end. It is
   held by the process, through a lock, and not by a `used` time: one whose lock is free was

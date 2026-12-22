@@ -7,8 +7,8 @@
 //! Each root is a folder under `<cache>/roots/`: `used` (its last use), and the links Nix
 //! registers as indirect roots. A shell root is a Nix profile, `shell`, whose older
 //! generations are removed when a newer one is made. [`expire`] removes root folders unused
-//! for their time to live ([`TTL`]; [`OUTPUTS_TTL`] for a check's outputs), so Nix may collect
-//! what they held.
+//! for their time to live ([`TTL`]; [`OUTPUTS_TTL`] for a check's outputs, [`COMMAND_TTL`] for
+//! a `provable` that sessions name), so Nix may collect what they held.
 
 use crate::nix::{Nix, ShellRef};
 use serde::Serialize;
@@ -23,6 +23,9 @@ pub const TTL: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 /// How long a check's latest outputs are kept after their last use: 7 days. Shorter than
 /// [`TTL`]: they can be large, and the check that made them can make them again.
 pub const OUTPUTS_TTL: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+/// How long a `provable` that sessions name is kept after a session last called it: 7 days.
+/// Shorter than [`TTL`]: each version a session started with is another one.
+pub const COMMAND_TTL: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
 const ROOTS: &str = "roots";
 const USED: &str = "used";
@@ -30,6 +33,8 @@ const USED: &str = "used";
 const OUTPUTS_PREFIX: &str = "outputs-";
 /// The link, in such a folder, that Nix registers as the root.
 const OUTPUTS_LINK: &str = "outputs";
+/// What starts the name of a root folder that holds a `provable` sessions name.
+const COMMAND_PREFIX: &str = "provable-";
 /// What starts the name of a root folder that holds a channel's offers.
 const CHANNEL_PREFIX: &str = "channel-";
 /// The file, in such a folder, that holds the size of those outputs in bytes.
@@ -69,10 +74,18 @@ pub fn outputs_root(cache: &Path, flake: &Path, check: &str) -> PathBuf {
     ))
 }
 
+/// The root folder of the `provable` at the store path `held`: one for each that a session's
+/// lines name, whichever project the session is in.
+pub fn command_root(cache: &Path, held: &str) -> PathBuf {
+    cache.join(ROOTS).join(format!("{COMMAND_PREFIX}{}", digest(held)))
+}
+
 /// How long the root folder named `folder` is kept after its last use.
 fn ttl(folder: &str) -> Duration {
     if folder.starts_with(OUTPUTS_PREFIX) {
         OUTPUTS_TTL
+    } else if folder.starts_with(COMMAND_PREFIX) {
+        COMMAND_TTL
     } else {
         TTL
     }
@@ -229,8 +242,9 @@ pub fn releases_of(cache: &Path, path: &str) -> Vec<serde_json::Value> {
 }
 
 /// Remove root folders under `cache` unused at `now` for their time to live: [`OUTPUTS_TTL`]
-/// for a check's outputs, which are then deleted from the store, [`TTL`] for the rest. A
-/// folder with no `used` file is left alone: it is not one of provable's.
+/// for a check's outputs, which are then deleted from the store, [`COMMAND_TTL`] for a
+/// `provable` that sessions name, [`TTL`] for the rest. A folder with no `used` file is left
+/// alone: it is not one of provable's.
 pub fn expire(nix: &dyn Nix, cache: &Path, now: SystemTime) -> io::Result<Vec<Expired>> {
     let dir = cache.join(ROOTS);
     let entries = match fs::read_dir(&dir) {
@@ -252,7 +266,8 @@ pub fn expire(nix: &dyn Nix, cache: &Path, now: SystemTime) -> io::Result<Vec<Ex
         let ttl = ttl(&name);
         if now.duration_since(modified).is_ok_and(|age| age > ttl) {
             let last_used = fs::read_to_string(root.join(USED)).unwrap_or_default();
-            let held = (ttl == OUTPUTS_TTL)
+            let held = name
+                .starts_with(OUTPUTS_PREFIX)
                 .then(|| fs::read_link(root.join(OUTPUTS_LINK)).ok())
                 .flatten();
             // A channel's root holds offers: checks' outputs and build entries' outputs.
