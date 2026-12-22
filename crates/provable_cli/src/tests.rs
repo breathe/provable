@@ -23305,7 +23305,7 @@ fn what_a_step_uses_is_read_while_it_runs_and_kept_with_its_record() {
 /// `provable show costs` says where the time of a repository's checks goes, from its records
 /// alone: each check by what its command took in all, with how often a pass stood in for
 /// it, and each test a command said the end of, the slowest first. A check's tests are
-/// summed apart from its longest test, which no run of the check is shorter than.
+/// summed apart from its longest test.
 #[test]
 fn costs_say_which_checks_and_tests_the_time_is_in() {
     use crate::costs::{costs, said};

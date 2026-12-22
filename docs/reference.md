@@ -8,10 +8,9 @@ project declares is in its flake, and what one run does is in its flags.
 
 ## Commands and options
 
-Every command that evaluates a flake does so without changing its `flake.lock` (Nix's
-`no-update-lock-file` flag): a missing lock, or one that does not lock every input, is an
-error that says to run `nix flake lock`, and the command exits 2. provable never writes the
-lock.
+Evaluating a flake never changes its `flake.lock`: a missing lock, or one that does not lock
+every input, is an error that says to run `nix flake lock`, and the command exits 2. Only
+`provable take` moves a lock, on a commit of its own.
 
 The commands follow the stages a change goes through: `prove`, `admit`, `take`, `deploy`,
 and `show` to read. What a machine's jobs run are these with options a person seldom gives

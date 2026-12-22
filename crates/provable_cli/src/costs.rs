@@ -6,10 +6,10 @@
 //! check whose command sends its tests' ends says how long each test took. Nothing is run
 //! and nothing is measured anew: this reads the newest runs and adds up.
 //!
-//! Two sums are kept apart for a check's tests, since tests run beside one another: what
-//! they take in all, which is the work, and the longest of them, which no run of the check
-//! can be shorter than. A check whose command takes little more than its longest test is
-//! made faster by that test alone, and by nothing done to the others.
+//! Two figures are kept apart for a check's tests, since tests run beside one another: what
+//! they take in all, which is the work, and the one that takes longest by its mean. A check
+//! whose command takes little more than its longest test is made faster by that test alone,
+//! and by nothing done to the others.
 
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -18,19 +18,23 @@ use std::path::Path;
 
 /// What `provable show costs --help` says (`crate::help`).
 pub const HELP: &str = "\
-Where the time of a repository's checks goes, read from its records. Nothing is run and
-nothing is measured anew.
-
-Each check whose command ran is listed, the one that took most in all first: how often it
-ran and how often a pass stood in for it, its seconds in all, on the mean and at most, and
-what a run of it used of the machine, where the records say. When a check's command says
-how its tests ended, two sums are given for them. Tests run beside one another, so what
-they take in all is the work, and the longest is what no run of the check is shorter than.
-The 20 slowest tests follow, by their mean.
+Ranks a repository's checks by the time their commands took in all over its newest runs,
+then its slowest tests. It reads the records on this machine and runs nothing. A check
+that was reused in every one of those runs is left out.
 
   --state DIR   The state folder whose runs are read. Default: .provable
   --runs N      How many of the newest runs are read. Default: 50
-  --json        Print one JSON document (provable.costs.v1), with every test
+  --json        Print one JSON document (provable.costs.v1). It has every test; the lines
+                for a person have the 20 slowest, and say nothing of the tests and the
+                machine use of a check whose command takes less than a second
+
+Tests run beside one another, so a check's tests can take longer in all than its command
+does. Tests are ranked by their mean. What a check used of the machine is a mean over the
+runs that recorded it, except memory, which is the most any of them held. Energy is an
+estimate on Linux.
+
+Where the time of the newest run went:
+  provable show costs --runs 1 --json
 
 Exit status: 0; 2 when the options are wrong.";
 
@@ -93,8 +97,7 @@ pub struct TestsCost {
     pub count: f64,
     /// What they take in all, each counted whole though they run beside one another.
     pub seconds: f64,
-    /// The test that takes longest, by its mean, and that mean: no run of the check is
-    /// shorter.
+    /// The test that takes longest, by its mean, and that mean.
     pub longest: String,
     pub longest_seconds: f64,
 }
@@ -327,7 +330,7 @@ pub fn said(costs: &Costs, state: &Path) -> Vec<String> {
                 count => format!("its {count} tests take"),
             };
             lines.push(format!(
-                "            {all} {:.0}s in all; the longest, {}, takes {:.1}s, and no run is shorter",
+                "            {all} {:.0}s in all; the longest, {}, takes {:.1}s on average",
                 tests.seconds, tests.longest, tests.longest_seconds
             ));
         }
