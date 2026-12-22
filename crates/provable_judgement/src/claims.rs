@@ -436,7 +436,7 @@ fn by_metrics(kind: &str, observed: &Observed) -> JudgedClaim {
                 short = true;
                 format!("too few readings, {READINGS} on each side are compared")
             } else {
-                match (series.moved.as_deref(), way) {
+                let went = match (series.moved.as_deref(), way) {
                     (Some(went), Some(claimed)) if went != claimed => {
                         against = true;
                         format!("{went}{by}, not {claimed}")
@@ -446,6 +446,10 @@ fn by_metrics(kind: &str, observed: &Observed) -> JudgedClaim {
                         format!("{went}{by}")
                     }
                     (None, _) => "within the parent's spread".to_owned(),
+                };
+                match series.seen_unequally() {
+                    Some(unequally) => format!("{went}, but {unequally}"),
+                    None => went,
                 }
             };
             said.push(format!("{both}: {outcome}"));
@@ -579,8 +583,45 @@ mod tests {
                 on_parent: run < 3,
                 on_commit: run >= 3,
                 readings: vec![f64::from(run % 3) + if run < 3 { 0.0 } else { by }],
+                unseen: vec![],
             })
             .collect()
+    }
+
+    /// Over every set of six runs that can have missed something: the judgement says how
+    /// many on either side did, and a claim says so in words exactly when some did and
+    /// others did not. How much each missed is its own and sets no two apart. What the
+    /// readings come to is the same either way.
+    #[test]
+    fn runs_that_saw_unequally_are_not_compared_without_a_word() {
+        for missed in 0_u32..64 {
+            let mut read = six_runs(SENT, "took", 10.0);
+            for (run, one) in read.iter_mut().enumerate().filter(|(run, _)| missed >> run & 1 == 1) {
+                one.unseen = vec![format!("the events lost: {run}")];
+            }
+            let judged = judged_by(
+                "took up",
+                &Measured {
+                    read,
+                    ..Measured::default()
+                },
+            );
+            assert_eq!(judged.bearing, Bearing::BorneOut);
+            let (parent, commit) = ((missed & 7).count_ones(), (missed >> 3).count_ones());
+            let unseen = &judged.metrics[0].unseen;
+            assert_eq!(unseen.len(), usize::from(missed != 0), "{unseen:?}");
+            for one in unseen {
+                assert_eq!(one.what, "the events lost");
+                assert_eq!((one.at_parent, one.at_commit), (parent as usize, commit as usize));
+            }
+            let said = format!("the events lost ({parent} of 3 at the parent, {commit} of 3 here)");
+            assert_eq!(
+                judged.said.contains(&said),
+                missed != 0 && missed != 63,
+                "{}",
+                judged.said
+            );
+        }
     }
 
     fn judged_by(metric: &str, measured: &Measured) -> JudgedClaim {

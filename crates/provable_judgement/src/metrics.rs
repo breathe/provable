@@ -37,6 +37,38 @@ pub struct MetricSeen {
     /// By about how much, when it moved and the parent's readings are above zero.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub change: Option<Moved>,
+    /// What the readings could not see; none said in a judgement before `v6`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unseen: Vec<Unseen>,
+}
+
+/// One thing that some of the runs could not see, and how many of them on either side.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Unseen {
+    pub what: String,
+    pub at_parent: usize,
+    pub at_commit: usize,
+}
+
+impl MetricSeen {
+    /// In words, what some of the runs could not see and others could; none when each saw
+    /// as much as any other. It is no reason to refuse to compare them, and a reason to
+    /// doubt what they come to.
+    pub(crate) fn seen_unequally(&self) -> Option<String> {
+        let (parent, commit) = (self.at_parent.n, self.at_commit.n);
+        let said: Vec<String> = self
+            .unseen
+            .iter()
+            .filter(|one| (one.at_parent, one.at_commit) != (parent, commit))
+            .map(|one| {
+                format!(
+                    "{} ({} of {parent} at the parent, {} of {commit} here)",
+                    one.what, one.at_parent, one.at_commit
+                )
+            })
+            .collect();
+        (!said.is_empty()).then(|| format!("only some of the runs could not see {}", said.join(", nor ")))
+    }
 }
 
 /// How much a metric moved, each as a fraction of the parent's reading (`-0.46` is 46%
@@ -167,6 +199,8 @@ pub struct Read {
     /// Each time it read it. Their middle is the run's one reading: runs differ more than
     /// readings within one do, so ten in one run say no more of the spread than one.
     pub readings: Vec<f64>,
+    /// What the measurement it is from could not see, as that says it.
+    pub unseen: Vec<String>,
 }
 
 /// How a reading was made: two are compared only when it is the same for both. What was
@@ -250,19 +284,23 @@ pub fn series(measured: &Measured) -> Vec<Series> {
                 ways.len() - 1
             }
         };
-        let (parent, commit) = &mut ways[at].1;
-        if one.on_parent {
-            parent.insert(one.run.clone(), reading);
-        }
-        if one.on_commit {
-            commit.insert(one.run.clone(), reading);
+        let sides = &mut ways[at].1;
+        for (on, side) in [(one.on_parent, &mut sides.parent), (one.on_commit, &mut sides.commit)] {
+            if on {
+                side.runs.insert(one.run.clone(), reading);
+                for line in &one.unseen {
+                    let what = line.split_once(": ").map_or(line.as_str(), |(what, _)| what);
+                    let runs = side.unseen.entry(what.to_owned()).or_default();
+                    runs.insert(one.run.clone());
+                }
+            }
         }
     }
     let mut series = vec![];
     for ((check, metric), ways) in read {
         let how: Vec<How> = ways.iter().map(|(how, _)| (*how).clone()).collect();
-        let compared = |(how, (parent, commit)): &(&How, Sides)| {
-            how.conditions.unmatched.is_none() && !parent.is_empty() && !commit.is_empty()
+        let compared = |(how, sides): &(&How, Sides)| {
+            how.conditions.unmatched.is_none() && !sides.parent.runs.is_empty() && !sides.commit.runs.is_empty()
         };
         let any = ways.iter().any(compared);
         for way in ways.iter().filter(|way| !any || compared(way)) {
@@ -276,14 +314,39 @@ pub fn series(measured: &Measured) -> Vec<Series> {
     series
 }
 
-/// The reading of each run on the parent's inputs, and of each on the commit's.
-type Sides = (BTreeMap<String, f64>, BTreeMap<String, f64>);
+/// The runs on the parent's inputs, and those on the commit's.
+#[derive(Default)]
+struct Sides {
+    parent: Side,
+    commit: Side,
+}
+
+/// The reading of each run, and the runs that could not see each thing some could not.
+#[derive(Default)]
+struct Side {
+    runs: BTreeMap<String, f64>,
+    unseen: BTreeMap<String, BTreeSet<String>>,
+}
+
+impl Sides {
+    fn unseen(&self) -> Vec<Unseen> {
+        let what: BTreeSet<&String> = self.parent.unseen.keys().chain(self.commit.unseen.keys()).collect();
+        let runs = |side: &Side, what: &String| side.unseen.get(what).map_or(0, BTreeSet::len);
+        what.into_iter()
+            .map(|what| Unseen {
+                what: what.clone(),
+                at_parent: runs(&self.parent, what),
+                at_commit: runs(&self.commit, what),
+            })
+            .collect()
+    }
+}
 
 /// Whether the metric moved from the parent's readings to the commit's: it did when every
 /// one of the commit's is beyond every one of the parent's, with enough of each. What is
 /// compared with nothing never did.
-fn moved(check: &str, metric: &str, how: &How, (parent, commit): &Sides, same_inputs: bool) -> MetricSeen {
-    let (at_parent, at_commit) = (Readings::of(parent), Readings::of(commit));
+fn moved(check: &str, metric: &str, how: &How, sides: &Sides, same_inputs: bool) -> MetricSeen {
+    let (at_parent, at_commit) = (Readings::of(&sides.parent.runs), Readings::of(&sides.commit.runs));
     let enough =
         at_parent.n >= READINGS && at_commit.n >= READINGS && !same_inputs && how.conditions.unmatched.is_none();
     let moved = match (at_parent.low, at_parent.high, at_commit.low, at_commit.high) {
@@ -309,6 +372,7 @@ fn moved(check: &str, metric: &str, how: &How, (parent, commit): &Sides, same_in
         same_inputs,
         moved,
         change,
+        unseen: sides.unseen(),
     }
 }
 
@@ -366,6 +430,7 @@ mod tests {
             on_parent: !on_commit,
             on_commit,
             readings: vec![*reading],
+            unseen: vec![],
         };
         readings.iter().enumerate().map(of).collect()
     }

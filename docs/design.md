@@ -403,7 +403,8 @@ there. So a measurement says enough by itself:
 
 - what it is of (a step or a resource, and which processes), and over what span;
 - each value with its unit and spread, and whether it was counted, sampled or estimated;
-- what it could not see;
+- what it could not see, which a judgement over it carries on, saying where some saw less
+  than others;
 - the conditions: the machine, the services borrowed and how, and what else ran;
 - the projection and its version, and the recording it read.
 

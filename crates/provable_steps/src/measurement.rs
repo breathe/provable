@@ -14,7 +14,9 @@ pub struct Measurement {
     /// The span it was read over; none where the step does not say when its command ran.
     pub span: Option<Span>,
     pub values: Vec<Value>,
-    /// What it could not see, a line for each.
+    /// What it could not see, a line for each: what that is and, after a colon, how much of
+    /// it there was or why. What is before the colon is the same words each time, so that two
+    /// measurements can be asked whether they missed the same.
     #[serde(default)]
     pub unseen: Vec<String>,
     pub conditions: Conditions,

@@ -120,7 +120,7 @@ fn sent(state: &Path, record: &Json) -> Result<Option<Measurement>, String> {
             }),
         }
     }
-    let unseen = (unread > 0).then(|| format!("{unread} of the events sent, which could not be read"));
+    let unseen = (unread > 0).then(|| format!("the events sent that could not be read: {unread}"));
     Ok(measurement(
         record,
         (SENT, 1),
@@ -165,7 +165,7 @@ fn tests(state: &Path, record: &Json) -> Result<Option<Measurement>, String> {
     let mut unseen = vec![];
     if !rest.is_empty() {
         unseen.push(format!(
-            "each of the other {} tests, {:.1} s in all",
+            "each of the tests but the slowest: {} others, {:.1} s in all",
             rest.len(),
             seconds(rest)
         ));
@@ -207,7 +207,7 @@ fn used(record: &Json) -> Option<Measurement> {
         ));
         if let Some(covered) = usage.covered.filter(|covered| *covered < 0.995) {
             unseen.push(format!(
-                "the memory, disk and energy of processes that ended between two readings, which had {:.0}% of the processor time",
+                "the memory, disk and energy of processes that ended between two readings: they had {:.0}% of the processor time",
                 (1.0 - covered) * 100.0
             ));
         }
@@ -449,7 +449,10 @@ mod tests {
         assert_eq!(made.values.len(), 2 + TESTS);
         // The five it leaves out took 2 to 6 seconds.
         let said = made.unseen.join("\n");
-        assert!(said.contains("each of the other 5 tests, 20.0 s in all"), "{said}");
+        assert!(
+            said.contains("each of the tests but the slowest: 5 others, 20.0 s in all"),
+            "{said}"
+        );
         assert!(said.contains("whose events do not say: 1"), "{said}");
     }
 }

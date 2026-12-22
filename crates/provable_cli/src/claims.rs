@@ -272,8 +272,9 @@ pub fn span(repository: &Path, from: &str, to: &str) -> Result<Span, String> {
 /// The schema of a judgement of a commit's claims.
 /// `v1` had no `metrics`, and `v2` no `median` of a metric's readings or `change`; `v3` and
 /// before called `metrics` `measures` and `judged` `verdicts`; `v4` did not say how a metric
-/// was read or in which runs, and counted each time a run read. All are read as this.
-pub const JUDGEMENT_SCHEMA: &str = "provable.claims.v5";
+/// was read or in which runs, and counted each time a run read; `v5` did not say what the readings
+/// could not see. All are read as this.
+pub const JUDGEMENT_SCHEMA: &str = "provable.claims.v6";
 
 /// What the records say of each claim of an admitted commit: written beside its admission
 /// (`claims/<commit>/<run>.json`) by the gate that admitted it. Like the gate's, it is a
@@ -301,6 +302,7 @@ impl provable_records::Schema for Judgement {
         "provable.claims.v2",
         "provable.claims.v3",
         "provable.claims.v4",
+        "provable.claims.v5",
     ];
 }
 
@@ -382,6 +384,7 @@ fn measured(state: &Path, parent: Option<&str>, commit: &str) -> Measured {
             Ok(measurements) => measured.read.extend(measurements.into_iter().flat_map(|measurement| {
                 let of = measurement.of.run;
                 let how = (measurement.conditions, measurement.projection);
+                let unseen = measurement.unseen;
                 measurement.values.into_iter().map(move |value| Read {
                     run: of.clone(),
                     check: step.check.clone(),
@@ -395,6 +398,7 @@ fn measured(state: &Path, parent: Option<&str>, commit: &str) -> Measured {
                     on_parent,
                     on_commit,
                     readings: value.readings,
+                    unseen: unseen.clone(),
                 })
             })),
             Err(why) => measured.unread.push(why),

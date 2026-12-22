@@ -6463,7 +6463,12 @@ fn a_checks_latest_outputs_are_held_and_the_ones_it_lets_go_are_deleted() {
     moved[0].inputs = other.to_str().unwrap().into();
     *nix.specs.borrow_mut() = moved;
     let replaced = check(&nix, &options).unwrap();
-    assert_eq!(states(&replaced)[0], ("same".into(), State::Succeeded));
+    assert_eq!(
+        states(&replaced)[0],
+        ("same".into(), State::Succeeded),
+        "{:#?}",
+        replaced.outcomes[0]
+    );
     let latest = path(&replaced, 0);
     assert_ne!(latest, made);
     assert_eq!(
