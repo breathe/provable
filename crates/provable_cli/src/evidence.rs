@@ -95,6 +95,9 @@ pub struct RequirementLink {
 pub struct ChannelLink {
     pub names: String,
     pub signed: bool,
+    /// The pinned keys that signed it, the signing key and then the co-signing one: for
+    /// whoever reads the chain, and no part of the judgement.
+    pub signed_by: Vec<String>,
     /// The channel's own commit that says so; none when the channel was never published
     /// in this repository.
     pub at: Option<String>,
@@ -480,11 +483,13 @@ pub fn gather_at(options: &Options, commit: String) -> Result<Chain, String> {
             Some(named) => ChannelLink {
                 names: named.names,
                 signed: named.signed,
+                signed_by: named.signed_by,
                 at: Some(named.at),
             },
             None => ChannelLink {
                 names: String::new(),
                 signed: false,
+                signed_by: vec![],
                 at: None,
             },
         }),

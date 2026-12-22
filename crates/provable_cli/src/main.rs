@@ -2903,9 +2903,19 @@ fn say_evidence(chain: &provable_cli::evidence::Chain) -> ExitCode {
             Some(at) if channel.names == chain.commit => println!(
                 "  {reference}: named this commit at {at}, {}",
                 if channel.signed {
-                    "signed by a key the target pins"
+                    // The end of each key: every key of one algorithm begins the same.
+                    let ends: Vec<String> = channel
+                        .signed_by
+                        .iter()
+                        .filter_map(|key| key.split_once(' '))
+                        .map(|(algorithm, key)| {
+                            let end: String = key.chars().skip(key.chars().count().saturating_sub(12)).collect();
+                            format!("{algorithm} …{end}")
+                        })
+                        .collect();
+                    format!("signed as the target pins it, by {}", ends.join(" and "))
                 } else {
-                    "not signed by a key the target pins"
+                    "not signed by a key the target pins".to_owned()
                 }
             ),
             Some(at) => println!(

@@ -632,6 +632,9 @@ pub struct Named {
     /// Whether that commit is signed by one of `keys`, and co-signed by one when any of them
     /// is a co-signing key.
     pub signed: bool,
+    /// Which of `keys` signed it: the signing key, then the co-signing one. One alone may be
+    /// here though `signed` is false, where the other was asked for too.
+    pub signed_by: Vec<String>,
 }
 
 /// The move of `target`'s channel that named `commit`, wherever in the channel's history it
@@ -667,17 +670,30 @@ pub fn named(flake: &Path, target: &str, commit: &str, keys: &[String]) -> Resul
             names: now.commit,
             at: tip,
             signed: false,
+            signed_by: vec![],
         }));
     };
     let pinned: Vec<String> = keys.iter().filter(|key| !cosigns(key)).cloned().collect();
-    let signed = !pinned.is_empty() && signed_by(flake, at, &pinned)?;
+    let mut signers = vec![];
+    for key in pinned {
+        if signed_by(flake, at, std::slice::from_ref(&key))? {
+            signers.push(bare(&key));
+            break;
+        }
+    }
+    let signed = !signers.is_empty();
     // The second signature, where a pinned key asks for one: by a pinned key, over this
     // commit's record and flake.
-    let cosigned = !keys.iter().any(|key| cosigns(key)) || cosigned_by(flake, target, at, keys)?;
+    let asks = keys.iter().any(|key| cosigns(key));
+    let cosigned = asks && cosigned_by(flake, target, at, keys)?;
+    if let Some(held) = cosignature(flake, at).filter(|_| cosigned) {
+        signers.push(format!("{} {}", held.algorithm, held.public));
+    }
     Ok(Some(Named {
         names: commit.to_owned(),
         at: at.to_owned(),
-        signed: signed && cosigned,
+        signed: signed && (cosigned || !asks),
+        signed_by: signers,
     }))
 }
 

@@ -12228,6 +12228,20 @@ fn a_channel_is_co_signed_by_a_post_quantum_key_the_hardware_holds() {
         (Some(public.as_str()), Some(cosigner.as_str()))
     );
     assert!(crate::channel::signed_by(repo.path(), at, std::slice::from_ref(&public)).unwrap());
+    // A reader is told which of the keys it pins signed, and that one it does not pin did not.
+    let read = |pinned: &[&String]| {
+        let pinned: Vec<String> = pinned.iter().map(|key| (*key).clone()).collect();
+        let named = crate::channel::named(repo.path(), "main", &first, &pinned)
+            .unwrap()
+            .unwrap();
+        (named.signed, named.signed_by)
+    };
+    assert_eq!(
+        read(&[&public, &cosigner]),
+        (true, vec![public.clone(), cosigner.clone()])
+    );
+    assert_eq!(read(&[&public]), (true, vec![public.clone()]));
+    assert_eq!(read(&[&cosigner]), (false, vec![cosigner.clone()]));
     let (signature, message) = held(at);
     assert_eq!((signature.algorithm.as_str(), signature.moves), ("mldsa65", 1));
     assert_eq!(format!("mldsa65 {}", signature.public), cosigner);
@@ -23817,6 +23831,7 @@ fn the_records_behind_an_admitted_commit_are_read_as_one_chain() {
         (&"provable.evidence.v1".into(), &true.into(), &serde_json::json!([]))
     );
     assert_eq!(said["chain"]["commit"], ids[0].as_str());
+    assert_eq!(said["chain"]["channel"]["signed_by"], serde_json::json!([public]));
     let requirement = &said["chain"]["requirements"][0];
     assert_eq!(
         (&requirement["met"], &requirement["pass"]["named"].is_string()),
