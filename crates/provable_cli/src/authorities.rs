@@ -255,7 +255,12 @@ pub fn endorse(flake: &Path, name: &str, by: &str, routes: Option<&str>) -> Resu
         .get(by)
         .map(|locked| locked.public.clone())
         .ok_or_else(|| format!("{by} may not endorse: the lock trusts to endorse only its keys that ask for their holder (mldsa65, presence)"))?;
-    let reason = format!("trust {} as {name}, held by {}", short(&entry.public), entry.holder);
+    // The system writes it as "<program> is trying to <this>". It names the key and not its
+    // bytes, which nobody can check there; the signature is over all of them.
+    let reason = format!(
+        "approve the key {name}, held by the machine {}: what it signs will be trusted",
+        entry.holder
+    );
     let signed = crate::root::sign(by, routes, &entry.statement(name), &reason)?;
     if format!("{} {}", signed.algorithm, signed.public) != endorser {
         return Err(format!(
@@ -267,11 +272,6 @@ pub fn endorse(flake: &Path, name: &str, by: &str, routes: Option<&str>) -> Resu
         signature: signed.signature,
     });
     lock.write(flake)
-}
-
-fn short(public: &str) -> String {
-    let key = public.split_whitespace().last().unwrap_or(public);
-    format!("{}…", key.chars().take(12).collect::<String>())
 }
 
 /// Whether `commit`'s lock may stand on `parent`'s: each entry new or replaced since the

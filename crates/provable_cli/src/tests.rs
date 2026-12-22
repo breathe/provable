@@ -18212,7 +18212,7 @@ fn declared_authorities_are_made_locked_and_endorsed_by_a_key_already_trusted() 
     let said = fs::read_to_string(keys.path().join("said")).unwrap();
     assert!(
         said.lines()
-            .any(|l| l.starts_with("trust ") && l.ends_with(" as deploy, held by mac")),
+            .any(|l| l == "approve the key deploy, held by the machine mac: what it signs will be trusted"),
         "{said}"
     );
     let endorsed = Lock::read(flake.path()).unwrap();
