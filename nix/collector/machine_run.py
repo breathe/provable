@@ -14,9 +14,16 @@ def first(record, name):
     return None
 
 
+def stolen():
+    """The seconds this machine's processors were kept from it, by what it runs on."""
+    return int(machine.succeed("grep '^cpu ' /proc/stat").split()[8]) / 100
+
+
 with subtest("a real run of provable is observed"):
     machine.succeed("su - asker -c 'cp -rL /etc/observed_fixture fixture && chmod -R u+w fixture'")
+    stolen_before = stolen()
     print(machine.succeed("su - asker -c 'cd fixture && provable prove --observe 2>&1'"))
+    stolen_meanwhile = stolen() - stolen_before
     step = json.loads(machine.succeed("cat /home/asker/fixture/.provable/runs/*/steps/*_step.json"))
     print(json.dumps(step, indent=1))
     observed = step["output"]["observed"]
@@ -42,11 +49,18 @@ with subtest("a real run of provable is observed"):
     assert paths.get("/etc/observed_looked") == "?", paths
     # What it used: counted by the collector to the step's end, and near what the system
     # itself counts for the command. The step is a loop that holds a processor for part of a
-    # second, which is over before the collector's own next count.
+    # second, which is over before the collector's own next count. The collector counts how
+    # long a process had a processor, and the system leaves out what was stolen meanwhile
+    # by a busy machine this one runs on.
     used, counted = observed["used"], step["output"]["usage"]
     seconds = counted["user_seconds"] + counted["system_seconds"]
+    near = 0.1 + 0.2 * seconds
     assert used["whole"] is True, used
-    assert seconds > 0.1 and abs(used["cpu_seconds"] - seconds) <= 0.1 + 0.2 * seconds, (used, counted)
+    assert seconds > 0.1 and -near <= used["cpu_seconds"] - seconds <= near + stolen_meanwhile, (
+        used,
+        counted,
+        stolen_meanwhile,
+    )
     assert used["cpu_seconds"] <= used["machine_cpu_seconds"], used
     assert used["energy_by"] in ("none", "package", "cores"), used
     if used["energy_by"] == "none":
