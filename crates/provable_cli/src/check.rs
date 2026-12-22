@@ -717,7 +717,7 @@ fn check_run(nix: &dyn Nix, options: &Options, manner: Manner) -> Result<Report,
     // nothing roots) until every output is held: no collection runs meanwhile.
     let store = held_store(
         &options.cache.root,
-        &format!("run {run} in {}", options.flake.display()),
+        &format!("run {run} in {}", roots::named(&options.flake)),
     );
     let mut publishing = None;
     let report = check_begun(nix, options, manner, &state, &run, &mut publishing);
@@ -1864,7 +1864,7 @@ fn one(
     // one, from here to the end of the step: an exclusive check's command runs with no other
     // step's of provable's on this machine. What it waited for is said, and an exclusive one
     // says so.
-    let holder = format!("run {run}, check {}, in {}", spec.name, flake.display());
+    let holder = format!("run {run}, check {}, in {}", spec.name, roots::named(flake));
     let asked = Instant::now();
     match roots::machine(&cache.root, spec.alone, &holder, Some(interrupted)) {
         Ok(machine) => {

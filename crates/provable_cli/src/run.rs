@@ -388,7 +388,7 @@ pub(crate) fn session_keyed(
     }
     // The store, held shared from the evaluation, which writes the shell's derivation
     // unrooted, until its environment is held: no collection runs between.
-    let _store = crate::check::held_store(cache, &format!("shell of {}", flake.display()));
+    let _store = crate::check::held_store(cache, &format!("shell of {}", crate::roots::named(flake)));
     let shell = nix.shell(flake, &attribute)?;
     // The shells the remembered sessions use stay held; `remember` lets go of the rest.
     let held = generations(&sessions(&root));

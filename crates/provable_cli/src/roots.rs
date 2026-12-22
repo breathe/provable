@@ -575,40 +575,83 @@ pub struct Machine {
     pub waited: Option<f64>,
     /// The steps it waited for, as each wrote itself: its run, check and checkout.
     pub waited_for: Vec<String>,
+    /// Dropped first: the note goes before what it says is held.
+    _note: Note,
     _lock: fs::File,
     /// An exclusive step holds the gate too, so that no step starts while it waits or runs.
     _gate: Option<fs::File>,
-    note: PathBuf,
 }
 
-impl Drop for Machine {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.note);
+/// A note a holder writes of itself, for whoever waits to say, removed when it is dropped.
+/// The holder keeps the note's file locked for as long as it lives, so a note one that was
+/// killed left behind is known for what it is: nobody's ([`notes_in`]).
+#[derive(Debug)]
+struct Note {
+    path: PathBuf,
+    _alive: fs::File,
+}
+
+impl Note {
+    /// `holder`'s note in `folder`, which is made. It is there under its name only once it is
+    /// locked and written, so that no reader takes it for a dead one's.
+    fn write(folder: &Path, holder: &str) -> io::Result<Note> {
+        use std::io::Write;
+        static NOTES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        fs::create_dir_all(folder)?;
+        let name = format!(
+            "{}-{}",
+            std::process::id(),
+            NOTES.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+        );
+        let (made, path) = (folder.join(format!(".{name}")), folder.join(name));
+        let mut alive = fs::File::create(&made)?;
+        alive.lock()?;
+        writeln!(alive, "{holder}")?;
+        fs::rename(&made, &path)?;
+        Ok(Note { path, _alive: alive })
     }
 }
-
-/// A note of a holder's, removed when it is dropped.
-struct Note(PathBuf);
 
 impl Drop for Note {
     fn drop(&mut self) {
-        let _ = fs::remove_file(&self.0);
+        let _ = fs::remove_file(&self.path);
     }
 }
 
-/// The notes in `folder`, each as its holder wrote itself, sorted.
+/// The notes in `folder` of the holders that live, each as its holder wrote itself, sorted.
+/// One whose holder is gone says nothing of now: it is removed, and not given.
 pub fn notes_in(folder: &Path) -> Vec<String> {
+    let live = |path: PathBuf| -> Option<String> {
+        if path.file_name()?.to_str()?.starts_with('.') {
+            return None;
+        }
+        let file = fs::File::open(&path).ok()?;
+        match file.try_lock_shared() {
+            Ok(()) => {
+                let _ = fs::remove_file(&path);
+                None
+            }
+            Err(_) => fs::read_to_string(&path).ok(),
+        }
+    };
     let mut notes: Vec<String> = fs::read_dir(folder)
-        .map(|entries| {
-            entries
-                .filter_map(|entry| fs::read_to_string(entry.ok()?.path()).ok())
-                .map(|text| text.trim().to_owned())
-                .filter(|text| !text.is_empty())
-                .collect()
-        })
-        .unwrap_or_default();
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| live(entry.ok()?.path()))
+        .map(|text| text.trim().to_owned())
+        .filter(|text| !text.is_empty())
+        .collect();
     notes.sort();
     notes
+}
+
+/// The folder a holder is of, as its note names it: whole, since who reads it is elsewhere.
+pub fn named(folder: &Path) -> String {
+    folder
+        .canonicalize()
+        .unwrap_or_else(|_| folder.to_path_buf())
+        .display()
+        .to_string()
 }
 
 /// Hold the machine (`<cache>/machine/machine`) for a step: shared, or alone when `exclusive`.
@@ -631,7 +674,6 @@ pub fn machine(
     holder: &str,
     interrupted: Option<&std::sync::atomic::AtomicBool>,
 ) -> Result<Machine, ExclusiveError> {
-    static NOTES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let io = |error| ExclusiveError::Io("machine".into(), error);
     let folder = cache.join("machine");
     let notes = folder.join("held");
@@ -702,17 +744,7 @@ pub fn machine(
     }
     // An exclusive step that holds the gate says so while it waits for the machine, so that a
     // step held at the gate can name it; the note goes when it holds the machine or gives up.
-    let waiting_note = exclusive
-        .then(|| {
-            let _ = fs::create_dir_all(&waiting);
-            let note = Note(waiting.join(format!(
-                "{}-{}",
-                std::process::id(),
-                NOTES.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
-            )));
-            fs::write(&note.0, format!("{holder}\n")).ok().map(|_| note)
-        })
-        .flatten();
+    let waiting_note = exclusive.then(|| Note::write(&waiting, holder).ok()).flatten();
     loop {
         let taken = if exclusive {
             lock.try_lock()
@@ -736,19 +768,13 @@ pub fn machine(
         let _ = gate.unlock();
         None
     };
-    let note = notes.join(format!(
-        "{}-{}",
-        std::process::id(),
-        NOTES.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
-    ));
-    fs::write(&note, format!("{holder}\n")).map_err(io)?;
     Ok(Machine {
+        _note: Note::write(&notes, holder).map_err(io)?,
         exclusive,
         waited: waited_for.is_some().then(|| started.elapsed().as_secs_f64()),
         waited_for: waited_for.unwrap_or_default(),
         _lock: lock,
         _gate: gate,
-        note,
     })
 }
 
@@ -757,14 +783,9 @@ pub fn machine(
 /// deleting it. Held until dropped; its note goes with it.
 #[derive(Debug)]
 pub struct Store {
+    /// Dropped first: the note goes before what it says is held.
+    _note: Note,
     _lock: fs::File,
-    note: PathBuf,
-}
-
-impl Drop for Store {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.note);
-    }
 }
 
 /// The folder of the store's lock (`<cache>/machine/store`) and its holders' notes.
@@ -785,18 +806,12 @@ fn store_lock(cache: &Path) -> io::Result<fs::File> {
 }
 
 /// Write `holder`'s note beside the store's lock, for whoever waits to say.
-fn store_note(cache: &Path, holder: &str) -> io::Result<PathBuf> {
-    static NOTES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let note = store_folder(cache).join("held").join(format!(
-        "{}-{}",
-        std::process::id(),
-        NOTES.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
-    ));
-    fs::write(&note, format!("{holder}\n"))?;
-    Ok(note)
+fn store_note(cache: &Path, holder: &str) -> io::Result<Note> {
+    let since = provable_steps::timestamp(SystemTime::now());
+    Note::write(&store_folder(cache).join("held"), &format!("{holder}, since {since}"))
 }
 
-/// Who holds the store under `cache` now, each as it wrote itself.
+/// Who holds the store under `cache` now, each as it wrote itself, and since when.
 pub fn store_held(cache: &Path) -> Vec<String> {
     notes_in(&store_folder(cache).join("held"))
 }
@@ -817,7 +832,7 @@ pub fn store(cache: &Path, holder: &str) -> io::Result<Store> {
         }
     }
     Ok(Store {
-        note: store_note(cache, holder)?,
+        _note: store_note(cache, holder)?,
         _lock: lock,
     })
 }
@@ -829,7 +844,7 @@ pub fn collecting(cache: &Path, holder: &str) -> io::Result<Result<Store, Vec<St
     let lock = store_lock(cache)?;
     match lock.try_lock() {
         Ok(()) => Ok(Ok(Store {
-            note: store_note(cache, holder)?,
+            _note: store_note(cache, holder)?,
             _lock: lock,
         })),
         Err(fs::TryLockError::Error(error)) => Err(error),

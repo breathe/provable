@@ -7562,7 +7562,8 @@ fn a_collection_is_due_once_roots_are_let_go_and_never_runs_while_a_run_holds_th
     match look(&nix, cache.path(), false).unwrap() {
         Looked::NotNow { due, held_by } => {
             assert!(matches!(due, Due::Released { releases: 1, .. }));
-            assert_eq!(held_by, ["run r1 in /repo"]);
+            assert_eq!(held_by.len(), 1, "{held_by:?}");
+            assert!(held_by[0].starts_with("run r1 in /repo, since 20"), "{held_by:?}");
         }
         other => panic!("a held store is not collected: {other:?}"),
     }
@@ -7706,9 +7707,14 @@ fn a_due_look_collects_the_store_as_a_step_after_its_checks() {
     assert_eq!(steps.len(), 2);
     assert_eq!(steps[1]["state"], "NotStarted");
     assert_eq!(steps[1]["cause"]["code"], "store_held");
+    let held_by = steps[1]["output"]["held_by"][0]
+        .as_str()
+        .unwrap()
+        .split(", since ")
+        .next();
     assert_eq!(
-        steps[1]["output"]["held_by"],
-        serde_json::json!(["run r9 in /elsewhere"])
+        (held_by, steps[1]["output"]["held_by"].as_array().unwrap().len()),
+        (Some("run r9 in /elsewhere"), 1)
     );
 }
 
@@ -7759,7 +7765,7 @@ fn a_collection_begun_during_a_run_waits_for_the_next_look() {
         [Ok(crate::collect::Looked::NotNow { held_by, .. })] => {
             assert_eq!(held_by.len(), 1, "{held_by:?}");
             assert!(
-                held_by[0].starts_with("run ") && held_by[0].ends_with(" in ."),
+                held_by[0].starts_with("run ") && held_by[0].contains(" in /") && held_by[0].contains(", since "),
                 "{held_by:?}"
             );
         }
@@ -12588,6 +12594,34 @@ fn a_step_passing_the_gate_beside_another_does_not_wait() {
         .expect("a step held back by another that only passes the gate");
     assert_eq!((waited, waited_for), (None, vec![]));
     step.join().unwrap();
+}
+
+/// Who holds the machine or the store is said of the living: a holder that was killed leaves
+/// its note and holds nothing. Such a note was given beside the one that did hold the store,
+/// for days, and nothing in it told them apart. The lock a holder keeps on its note goes with
+/// its process, however that ends, so a note nobody locks is nobody's, and is removed.
+#[test]
+fn a_holder_that_was_killed_is_not_said_to_hold_anything() {
+    let cache = tempfile::tempdir().unwrap();
+    let live = crate::roots::store(cache.path(), "run live in /repo").unwrap();
+    let step = crate::roots::machine(cache.path(), false, "a live step", None).unwrap();
+    let folders = ["store/held", "held", "waiting"].map(|name| cache.path().join("machine").join(name));
+    for folder in &folders {
+        fs::create_dir_all(folder).unwrap();
+        // As a process that was killed leaves it: its text, and no lock.
+        fs::write(folder.join("99999-7"), "run dead in .\n").unwrap();
+    }
+    let said = |folder: &Path| crate::roots::notes_in(folder);
+    assert!(matches!(said(&folders[0]).as_slice(), [one] if one.starts_with("run live in /repo, since 20")));
+    assert_eq!(said(&folders[1]), ["a live step"]);
+    assert!(said(&folders[2]).is_empty());
+    for folder in &folders {
+        assert!(!folder.join("99999-7").exists(), "{}", folder.display());
+    }
+    // Read by many at once, a living holder's note stays.
+    assert_eq!(said(&folders[1]), ["a live step"]);
+    drop((live, step));
+    assert!(folders.iter().all(|folder| said(folder).is_empty()));
 }
 
 /// A quiet step that waits for the machine is certain of its turn: while it waits, no step
@@ -24850,12 +24884,21 @@ fn status_says_where_each_repository_stands_from_its_records() {
     let fresh = all.path().join("fresh");
     fs::create_dir(&fresh).unwrap();
     let missing = all.path().join("missing");
-    // The machine: a step holds it, and a quiet check waits for it.
+    // The machine: a step holds it, and a quiet check waits for it. Each lives: its note is
+    // locked for as long as `_living` is.
     let cache = all.path().join("cache");
-    fs::create_dir_all(cache.join("machine/held")).unwrap();
-    fs::create_dir_all(cache.join("machine/waiting")).unwrap();
-    fs::write(cache.join("machine/held/1-0"), "run r1 check compile in /a\n").unwrap();
-    fs::write(cache.join("machine/waiting/2-0"), "run r2 check idle in /b\n").unwrap();
+    let noted = |name: &str, holder: &str| {
+        let note = cache.join("machine").join(name);
+        fs::create_dir_all(note.parent().unwrap()).unwrap();
+        let file = fs::File::create(&note).unwrap();
+        file.lock().unwrap();
+        fs::write(&note, holder).unwrap();
+        file
+    };
+    let _living = [
+        noted("held/1-0", "run r1 check compile in /a\n"),
+        noted("waiting/2-0", "run r2 check idle in /b\n"),
+    ];
 
     let folders = [
         broken.clone(),
