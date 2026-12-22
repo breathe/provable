@@ -224,12 +224,19 @@ So a pass can be wrong, and provable looks for it rather than assuming not:
   ended the same. It runs behind other work, in a small share of the time, and stops when
   someone starts a run: nobody waits for it. It is the one test of the conclusion itself,
   so it finds what no confinement would.
-- **The newest run under a key decides.** After a failure the pass is not taken, by a run
-  or a gate, until the check passes again. Why the newest and not any: one failure that did
+- **The newest run under a key decides.** Why the newest and not any: one failure that did
   not repeat would otherwise hold up whoever commits next, over a check that has nothing to
-  do with their change. It is kept as a debt that each admission resting on it states.
+  do with their change.
 - **A pass made elsewhere is tried elsewhere.** Reruns are shared, signed, as passes are.
 - `provable show keys` adds up how often each check's key has been wrong.
+
+| What happened, under one key | Is the pass taken? |
+|---|---|
+| The check passed | Yes |
+| It is being run again, or that run was cut short, or nothing is heard of it | Yes |
+| What another machine shared of such a run cannot be read | No: it may say that the check failed |
+| It ran again and failed | No, by any run or gate from then on. What was admitted before stands |
+| It ran once more and passed | Yes, and each admission resting on it states the failure |
 
 [proofs/rebuild.lean](../proofs/rebuild.lean) proves of a model of a run that it ends as if
 everything had run, and runs each check at most once and only if something it needs changed.
@@ -769,9 +776,18 @@ chooses is when a part of it is observed, and where.
 - **Asking and waiting are two things.** A request may be made for any commit and for the
   checks it names, and whoever made it goes on. It stands until it is answered or withdrawn.
   The answer is a pass under its key, so it serves every later commit whose key is the same.
-- **What is outstanding is shown.** For a commit, each step its target requires is passed,
-  asked for (and waiting for what), or not asked for; and one not passed says how many
-  commits ago it last was. So evidence put off is a choice that can be seen.
+- **What is outstanding is shown**, so that evidence put off is a choice that can be seen. Of
+  each step a target requires, three things are told apart, and no word answers two of them:
+
+  | | Question | Examples |
+  |---|---|---|
+  | Evidence | What do we know? | Passed; failed; nothing yet, and how many commits ago it last passed |
+  | Attempt | What is happening? | Not asked for; asked for; waiting, and for what; running |
+  | Place | Where, and in whose hands? | The system it needs; the machine that has it; what holds the lock it waits for |
+
+  Each is said by someone, at a time. What could not be read is unknown, and never "no". So a
+  check may have a pass while a run of it waits on another machine, and when that machine is
+  not heard from the wait is unknown and the pass stands.
 - **Admission is not relaxed.** Putting evidence off moves when it is gathered and never what
   a target requires. A branch may run ahead on part of its evidence and cannot land on it.
 - **A machine may be reserved.** A lock lasts as long as one command. A reservation lasts

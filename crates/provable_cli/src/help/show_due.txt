@@ -13,7 +13,8 @@ Those that have passed are counted. Each other is:
   taken       a machine is working on it, or stopped before it answered
   refused     a machine answered that it does not pass there, and why
 
-and says how many commits ago it last passed, by an admission or a machine's answer.
+and says how many commits ago it last passed, by an admission or a machine's answer. One
+that a machine of this system has, or refused, can be run here too, and is said to be.
 
   TARGET                  The target
   --rev COMMIT            The commit. Default: HEAD

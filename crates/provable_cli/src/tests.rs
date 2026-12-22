@@ -19552,7 +19552,7 @@ fn a_check_asked_for_is_told_apart_from_one_put_off() {
         let due = outstanding(&nix, &mine).unwrap();
         assert_eq!(due.unread, Vec::<String>::new());
         let of = |name: &str| due.steps.iter().find(|step| step.name == name).unwrap().clone();
-        assert_eq!(of("own").state, State::Here);
+        assert_eq!(of("own").state, State::NotAsked);
         (of("quick"), of("slow"))
     };
     // The other machine does `what`.
@@ -19602,6 +19602,33 @@ fn a_check_asked_for_is_told_apart_from_one_put_off() {
     assert!(
         matches!(&slow.state, State::Waits { on, .. } if on == "two jobs run there"),
         "{slow:?}"
+    );
+    // The machine that said so reads the same, and that the check can run there as well.
+    there_is(&|| {
+        let seen = outstanding(&nix, &its).unwrap();
+        let same = seen.steps.iter().find(|step| step.name == "slow").unwrap();
+        assert_eq!(same.state, slow.state);
+        let lines = said("main", &seen);
+        let told = |start: &str| lines.iter().any(|line| line.starts_with(start));
+        assert!(
+            told("waits: slow (other-system, which runs here too) since ") && told("due here: quick (other-system);"),
+            "{lines:#?}"
+        );
+    });
+    // A note that cannot be read makes its check unknown, and no other.
+    let note = shared
+        .path()
+        .join("provable/waiting/main")
+        .join(at)
+        .join("other-system.json");
+    let kept = fs::read(&note).unwrap();
+    fs::write(&note, "{}").unwrap();
+    let lines = said("main", &outstanding(&nix, &mine).unwrap());
+    fs::write(&note, kept).unwrap();
+    let told = |start: &str| lines.iter().any(|line| line.starts_with(start));
+    assert!(
+        told("not known: slow (") && told("not asked: quick (") && told("could not look: what other-system says"),
+        "{lines:#?}"
     );
     there_is(&|| assert_eq!(taking(&nix, &its, Some(at)), Ok(true)));
     let slow = due().1;

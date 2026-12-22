@@ -22,8 +22,8 @@ const BACK: usize = 1000;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum State {
     Passed,
-    /// Not passed, of this machine's own system: `provable prove` runs it.
-    Here,
+    /// Not passed, and no machine is known to have been asked for it.
+    NotAsked,
     /// Asked for, and no machine has said it has the request.
     Asked {
         since: String,
@@ -42,8 +42,6 @@ pub enum State {
         at: String,
         why: String,
     },
-    /// Of another system, and nobody has asked for it.
-    NotAsked,
     /// Of another system, with no pass read here, and what would say more could not be read.
     Unknown,
 }
@@ -62,6 +60,8 @@ pub struct Step {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Outstanding {
     pub commit: String,
+    /// The system of the machine that looked: a check of it can run here, whatever its state.
+    pub local: String,
     pub steps: Vec<Step>,
     /// What could not be looked at, and so is not said.
     pub unread: Vec<String>,
@@ -107,14 +107,13 @@ pub fn outstanding(nix: &dyn Nix, options: &GateOptions) -> Result<Outstanding, 
         }
         _ => vec![],
     };
+    let blind = !unread.is_empty();
     let mut steps = vec![];
     for requirement in requirements {
         let (system, name) = (requirement.system, requirement.name);
         let state = if requirement.met {
             State::Passed
-        } else if system == local {
-            State::Here
-        } else if !unread.is_empty() {
+        } else if blind && system != local {
             // A look that failed saw nothing, which is not that nothing is there.
             State::Unknown
         } else {
@@ -123,12 +122,27 @@ pub fn outstanding(nix: &dyn Nix, options: &GateOptions) -> Result<Outstanding, 
                 .iter()
                 .filter(|request| request.commit == commit && names(&request.checks, &name))
                 .max_by_key(|request| request.made);
-            match (newest, place) {
+            let state = match (newest, place) {
                 (None, _) => State::NotAsked,
                 (Some(request), None) => State::Asked {
                     since: request.said_when(),
                 },
-                (Some(request), Some(place)) => asked(place, &options.target, request, &system, &name)?,
+                (Some(request), Some(place)) => {
+                    asked(place, &options.target, request, &system, &name).unwrap_or_else(|why| {
+                        let why = format!("what {system} says of a request: {why}");
+                        if !unread.contains(&why) {
+                            unread.push(why);
+                        }
+                        State::Unknown
+                    })
+                }
+            };
+            match state {
+                // A request does not say which systems it asks, and one this machine made for
+                // all of the commit asks nothing of it. What a machine of this system said it
+                // has is of this system, whoever asked.
+                State::Asked { .. } | State::Unknown if system == local => State::NotAsked,
+                state => state,
             }
         };
         steps.push(Step {
@@ -139,7 +153,12 @@ pub fn outstanding(nix: &dyn Nix, options: &GateOptions) -> Result<Outstanding, 
         });
     }
     last_passed(nix, options, (&commit, &at), place, &requests, &mut steps);
-    Ok(Outstanding { commit, steps, unread })
+    Ok(Outstanding {
+        commit,
+        local,
+        steps,
+        unread,
+    })
 }
 
 /// What became of `request` on the machine of `system`, of the check `name`.
@@ -284,9 +303,10 @@ pub fn said(target: &str, outstanding: &Outstanding) -> Vec<String> {
         steps.len()
     )];
     for step in steps {
+        let here = step.system == outstanding.local;
         let (word, more) = match &step.state {
             State::Passed => continue,
-            State::Here => ("due here", String::new()),
+            State::NotAsked if here => ("due here", String::new()),
             State::NotAsked => ("not asked", String::new()),
             State::Unknown => ("not known", String::new()),
             State::Asked { since } => (
@@ -302,7 +322,12 @@ pub fn said(target: &str, outstanding: &Outstanding) -> Vec<String> {
             Some((commit, ago)) => format!("passed {ago} commits ago, at {}", &commit[..12.min(commit.len())]),
             None => "no earlier pass is known".to_owned(),
         };
-        lines.push(format!("{word}: {} ({}){more}; {last}", step.name, step.system));
+        // Where it can run is said beside what is happening to it, and neither hides the other.
+        let runs = match here && step.state != State::NotAsked {
+            true => ", which runs here too",
+            false => "",
+        };
+        lines.push(format!("{word}: {} ({}{runs}){more}; {last}", step.name, step.system));
     }
     lines.extend(outstanding.unread.iter().map(|why| format!("could not look: {why}")));
     lines
