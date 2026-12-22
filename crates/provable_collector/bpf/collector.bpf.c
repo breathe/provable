@@ -202,19 +202,26 @@ static __always_inline struct scratch *start(__u32 kind, __u32 process)
 	return s;
 }
 
+// How often a record is offered to the ring buffer. A kernel may refuse one with room to
+// spare: since 6.15 it waits for the buffer's lock a quarter of a second at most, which a
+// virtual machine's processor can lose to a busy host while it holds that lock.
+#define OFFERS 3
+
 static __always_inline void send(struct scratch *s)
 {
 	__u32 bytes = sizeof(s->record) + s->record.name_bytes + s->record.walk_bytes;
+	__u32 zero = 0;
+	__u64 *count;
 
 	if (bytes > sizeof(*s))
 		bytes = sizeof(*s);
-	if (bpf_ringbuf_output(&events, s, bytes, 0)) {
-		__u32 zero = 0;
-		__u64 *count = bpf_map_lookup_elem(&dropped, &zero);
-
-		if (count)
-			*count += 1;
+	for (int offer = 0; offer < OFFERS; offer++) {
+		if (!bpf_ringbuf_output(&events, s, bytes, 0))
+			return;
 	}
+	count = bpf_map_lookup_elem(&dropped, &zero);
+	if (count)
+		*count += 1;
 }
 
 // A walk from a file up to a process's root, one step to a call: where it is, where it
