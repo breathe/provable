@@ -4510,7 +4510,24 @@ fn main() -> ExitCode {
                     }
                     ExitCode::SUCCESS
                 }
-                Ok(Looked::Admitted { commit, targets }) => {
+                Ok(Looked::Admitted {
+                    commit,
+                    targets,
+                    earlier,
+                }) => {
+                    // One still waiting there is no failure of this look: it is the newer
+                    // commit that is asked for.
+                    for (commit, target, judged) in &earlier {
+                        let came = match judged {
+                            Ok(judged) if judged.ended == Ended::Admitted => {
+                                "admitted, on what was asked for before the branch moved on"
+                            }
+                            Ok(judged) if judged.again => "what was asked for is not there yet",
+                            Ok(_) => "not admitted; its record says why",
+                            Err(why) => why,
+                        };
+                        println!("provable admit --due: {target} at {commit} ({branch}, earlier): {came}");
+                    }
                     let mut all = true;
                     for (target, judged) in &targets {
                         let came = match judged {

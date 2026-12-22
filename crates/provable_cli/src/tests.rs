@@ -24429,7 +24429,7 @@ fn a_target_that_judges_a_branch_is_admitted_at_each_commit_that_lands_there() {
     // not made yet, which a machine of that system may still do.
     comes.borrow_mut().insert("box", judged(Ended::Admitted, false));
     comes.borrow_mut().insert("mac", judged(Ended::Refused, true));
-    let Looked::Admitted { commit, targets } = look(&nix, &options("main"), &mut admit).unwrap() else {
+    let Looked::Admitted { commit, targets, .. } = look(&nix, &options("main"), &mut admit).unwrap() else {
         panic!()
     };
     assert_eq!(commit, first);
@@ -24503,7 +24503,7 @@ fn a_target_that_judges_a_branch_is_admitted_at_each_commit_that_lands_there() {
     let second = lands("two");
     comes.borrow_mut().insert("box", judged(Ended::Refused, false));
     comes.borrow_mut().remove("mac");
-    let Looked::Admitted { commit, targets } = look(&nix, &options("main"), &mut admit).unwrap() else {
+    let Looked::Admitted { commit, targets, .. } = look(&nix, &options("main"), &mut admit).unwrap() else {
         panic!()
     };
     assert_eq!(commit, second);
@@ -24526,6 +24526,114 @@ fn a_target_that_judges_a_branch_is_admitted_at_each_commit_that_lands_there() {
         Looked::NoTarget { commit: second }
     );
     assert!(took(&asked).is_empty());
+}
+
+/// What a gate asked another machine for is admitted when it comes, though the branch moved
+/// on since (docs/design.md, The gate). The sequence is one that was seen: each commit's part
+/// was made a little after the gate had given it up, and by then the branch named another,
+/// so that none was ever admitted.
+#[test]
+fn what_was_asked_for_is_admitted_when_it_comes_though_the_branch_moved_on() {
+    use crate::admit::Ended;
+    use crate::landed::{Asks, Judged, Looked, Options, look};
+    let all = tempfile::tempdir().unwrap();
+    let all_path = all.path().canonicalize().unwrap();
+    let git = |dir: &Path, args: &[&str]| {
+        let mut with = vec!["-c", "user.name=test", "-c", "user.email=test@example.invalid"];
+        with.extend(args);
+        run_in(dir, "git", &with).trim().to_owned()
+    };
+    let upstream = all_path.join("upstream");
+    fs::create_dir(&upstream).unwrap();
+    git(&upstream, &["init", "-q", "-b", "main"]);
+    let lands = |text: &str| {
+        git(&upstream, &["commit", "-q", "--allow-empty", "-m", text]);
+        git(&upstream, &["rev-parse", "HEAD"])
+    };
+    let one = lands("one");
+    let work = all_path.join("work");
+    git(&all_path, &["clone", "-q", upstream.to_str().unwrap(), "work"]);
+    let nix = FakeNix::new(&all_path.join("store"), vec![]);
+    let target = crate::nix::Target {
+        on: Some(crate::nix::OnBranch { branch: "main".into() }),
+        ..Default::default()
+    };
+    nix.targets.borrow_mut().insert("mac".into(), target);
+
+    // The commits the other machine has made its part of, and each admission asked for.
+    let made = RefCell::new(std::collections::BTreeSet::<String>::new());
+    let asked = RefCell::new(vec![]);
+    let mut admit = |checkout: &Path, target: &str, asks: Asks| {
+        assert_eq!(target, "mac");
+        let commit = git(checkout, &["rev-parse", "HEAD"]);
+        asked.borrow_mut().push((commit.clone(), asks));
+        Ok(match made.borrow().contains(&commit) {
+            true => Judged {
+                ended: Ended::Admitted,
+                again: false,
+            },
+            false => Judged {
+                ended: Ended::Refused,
+                again: true,
+            },
+        })
+    };
+    let clock = std::cell::Cell::new(0i64);
+    // A look so many seconds after the one before: what was asked for, in order.
+    let mut looks = |later: i64| {
+        clock.set(clock.get() + later);
+        let options = Options {
+            flake: work.clone(),
+            state: all_path.join("state"),
+            remote: "origin".into(),
+            branch: "main".into(),
+            now: clock.get(),
+        };
+        let looked = look(&nix, &options, &mut admit).unwrap();
+        (looked, std::mem::take(&mut *asked.borrow_mut()))
+    };
+    let (others, nobody) = (
+        |commit: &String| (commit.clone(), Asks::Others),
+        |commit: &String| (commit.clone(), Asks::Nobody),
+    );
+
+    // Asked for and not there in time. It is made, and the branch has moved: it is admitted
+    // all the same, and then the newer one is asked for.
+    assert_eq!(looks(0).1, [others(&one)]);
+    made.borrow_mut().insert(one.clone());
+    let two = lands("two");
+    let (looked, did) = looks(60);
+    assert_eq!(did, [nobody(&one), others(&two)]);
+    assert!(matches!(looked, Looked::Admitted { commit, .. } if commit == two));
+
+    // It is slower than several moves. The one it has in its hands is the oldest, and the
+    // next it takes is the newest: those are looked for, and no machine is asked for them.
+    let three = lands("three");
+    assert_eq!(looks(60).1, [nobody(&two), others(&three)]);
+    let four = lands("four");
+    assert_eq!(looks(60).1, [nobody(&three), nobody(&two), others(&four)]);
+    let five = lands("five");
+    made.borrow_mut().insert(two.clone());
+    assert_eq!(looks(120).1, [nobody(&four), nobody(&two), others(&five)]);
+
+    // The branch rests. The newer is made: the older ones are of no use then, and once all is
+    // admitted a look does nothing.
+    made.borrow_mut().insert(five.clone());
+    assert_eq!(looks(900).1, [nobody(&four), others(&five)]);
+    assert!(matches!(looks(900), (Looked::Settled { commit }, did) if commit == five && did.is_empty()));
+
+    // One that never comes is let go after a while, and the branch's own commit is not.
+    let six = lands("six");
+    assert_eq!(looks(60).1, [others(&six)]);
+    let seven = lands("seven");
+    let later: Vec<_> = (0..12).flat_map(|_| looks(900).1).collect();
+    assert_eq!(later.iter().filter(|did| **did == nobody(&six)).count(), 8);
+    assert_eq!(later.iter().filter(|did| **did == others(&seven)).count(), 12);
+
+    // The branch is put on another line: what waited on the old one is not looked for.
+    git(&upstream, &["reset", "-q", "--hard", &five]);
+    let other = lands("another line");
+    assert_eq!(looks(900).1, [others(&other)]);
 }
 
 /// provable's Git runs no program the repository names (docs/design.md, The gate). Every hook

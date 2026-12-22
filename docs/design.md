@@ -584,7 +584,9 @@ declared: the wait, the recheck, where it lands.
   silent miss. Sharing is done at the gate because that is where a pass first matters to
   another machine, and most passes are of trees nobody commits.
 - **Another system is asked, not logged in to.** The gate writes a signed request where its
-  channel is, and the machine that proves for it answers there (Executors).
+  channel is, and the machine that proves for it answers there (Executors). What it asked
+  for is admitted when it comes, though the branch has moved on since: a branch that moves
+  faster than a machine builds would otherwise admit nothing.
 - **Both machines judge by one set of rules.** Keys are computed by provable, so a repository
   that builds provable has every machine use the one the commit builds. Otherwise a commit
   that changes how keys are made could never be admitted.
