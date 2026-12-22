@@ -1546,7 +1546,7 @@ fn parse_as(mut args: impl Iterator<Item = String>, shown: bool) -> Result<Reque
     let (mut flake, mut state, mut words, mut rest) = (PathBuf::from("."), None, vec![], vec![]);
     let (mut cache_root, mut budget, mut rev) = (None, None, None);
     let mut lean: Option<PathBuf> = None;
-    let mut wait = std::time::Duration::ZERO;
+    let mut wait = None;
     let mut hints: Vec<String> = vec![];
     let (mut format, mut within, mut deferred) = (None, vec![], false);
     let mut recheck = false;
@@ -1610,11 +1610,11 @@ fn parse_as(mut args: impl Iterator<Item = String>, shown: bool) -> Result<Reque
             }
             "--wait" if matches!(command.as_str(), "judge" | "admit" | "take") => {
                 let seconds = args.next().ok_or("--wait needs a number of seconds")?;
-                wait = std::time::Duration::from_secs(
-                    seconds
-                        .parse()
-                        .map_err(|_| format!("--wait {seconds:?} is not a number of seconds"))?,
-                );
+                let seconds: u64 = seconds
+                    .parse()
+                    .map_err(|_| format!("--wait {seconds:?} is not a number of seconds"))?;
+                // None said is as long as the target declares.
+                wait = (seconds > 0).then(|| std::time::Duration::from_secs(seconds));
             }
             "--cache"
                 if matches!(
@@ -4418,6 +4418,7 @@ fn main() -> ExitCode {
             }
         }
         Request::Landed(looking, mut options) => {
+            use provable_cli::landed::{Asks, Looked};
             warn_if_stale(&NixCli);
             options.interrupted = match provable_supervise::interrupt_flag() {
                 Ok(flag) => flag,
@@ -4430,14 +4431,17 @@ fn main() -> ExitCode {
             let state = options.state.clone();
             // Each target is admitted as `provable admit` admits one, in the checkout made
             // for the look, with this repository's records.
-            let mut admit_there = |checkout: &std::path::Path, target: &str| {
+            let mut admit_there = |checkout: &std::path::Path, target: &str, asks: Asks| {
                 let there = AdmitOptions {
                     flake: checkout.into(),
                     target: target.to_owned(),
                     state: options.state.clone(),
                     cache: options.cache.clone(),
                     binary_cache: options.binary_cache.clone(),
-                    wait: options.wait,
+                    wait: match asks {
+                        Asks::Others => options.wait,
+                        Asks::Nobody => Some(std::time::Duration::ZERO),
+                    },
                     hints: options.hints.clone(),
                     interrupted: options.interrupted.clone(),
                     jobs: options.jobs,
@@ -4448,6 +4452,7 @@ fn main() -> ExitCode {
                 // with no new commit. What no machine could make (a build that reads the
                 // flake's revision), or one answered that it could not, is not waited for,
                 // and asking again would end the same.
+                // Where nobody was asked or waited for now, it may come all the same.
                 let mut elsewhere = false;
                 let mut said = |step: Step| match step {
                     Step::OffLine { off, .. } => eprintln!("provable admit --due: {target}: {}", off.said()),
@@ -4458,10 +4463,11 @@ fn main() -> ExitCode {
                     Step::Gated(report) => {
                         let unmet: Vec<_> = report.admission.requirements.iter().filter(|r| !r.met).collect();
                         let may_come = |on: &str| {
-                            report
-                                .waited
-                                .iter()
-                                .any(|wait| wait.system == on && !wait.held && wait.said.is_none())
+                            asks == Asks::Nobody
+                                || report
+                                    .waited
+                                    .iter()
+                                    .any(|wait| wait.system == on && !wait.held && wait.said.is_none())
                         };
                         elsewhere =
                             !unmet.is_empty() && unmet.iter().all(|r| r.system != system && may_come(&r.system));
@@ -4478,7 +4484,6 @@ fn main() -> ExitCode {
                 };
                 Ok(provable_cli::landed::Judged { ended, again })
             };
-            use provable_cli::landed::Looked;
             let looked = provable_cli::landed::look(&NixCli, &looking, &mut admit_there);
             provable_cli::check::publish_status(&options.cache.root, &options.state);
             let branch = format!("{} of {}", looking.branch, looking.remote);

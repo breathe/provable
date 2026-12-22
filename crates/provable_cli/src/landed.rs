@@ -42,6 +42,15 @@ pub fn pause(tries: u32) -> i64 {
     (60i64 << tries.saturating_sub(1).min(4)).min(900)
 }
 
+/// Whom an admission asks for what another system's machine makes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Asks {
+    /// The machines that make it, which are then waited for.
+    Others,
+    /// Nobody: what is there is judged, and nothing is waited for.
+    Nobody,
+}
+
 /// How one target's admission ended, and whether asking again could end otherwise with no
 /// new commit.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -109,7 +118,7 @@ fn kept_as(branch: &str) -> String {
 pub fn look(
     nix: &dyn Nix,
     options: &Options,
-    admit: &mut dyn FnMut(&Path, &str) -> Result<Judged, String>,
+    admit: &mut dyn FnMut(&Path, &str, Asks) -> Result<Judged, String>,
 ) -> Result<Looked, String> {
     let folder = options.state.join("landed");
     fs::create_dir_all(&folder).map_err(|e| format!("{}: {e}", folder.display()))?;
@@ -172,7 +181,7 @@ pub fn look(
             if settled.contains(name) || asked.get(name).is_some_and(|before| due_in(before) > 0) {
                 continue;
             }
-            let judged = admit(&checkout, name);
+            let judged = admit(&checkout, name, Asks::Others);
             match judged.as_ref().is_ok_and(|judged| !judged.again) {
                 true => {
                     settled.push(name.clone());

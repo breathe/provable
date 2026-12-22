@@ -27,7 +27,7 @@ pub struct AdmitOptions {
     pub cache: CacheConfig,
     pub binary_cache: CacheOverride,
     /// How long the gate waits for another system's builds (see `GateOptions::wait`).
-    pub wait: std::time::Duration,
+    pub wait: Option<std::time::Duration>,
     /// The machines the gate tells to look (see `GateOptions::hints`).
     pub hints: Vec<String>,
     pub interrupted: Arc<AtomicBool>,

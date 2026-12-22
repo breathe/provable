@@ -12619,7 +12619,7 @@ fn the_gate_asks_for_and_waits_for_another_systems_builds() {
                     ..Default::default()
                 },
                 cache_root: cache.path().into(),
-                wait: std::time::Duration::from_millis(wait),
+                wait: Some(std::time::Duration::from_millis(wait)),
                 wait_poll: std::time::Duration::from_millis(10),
                 publish: true,
                 hints: vec![],
@@ -19263,7 +19263,7 @@ fn a_refusal_read_once_is_asked_again_and_stays_on_record() {
                 routes: routes.clone(),
             },
             cache_root: cache.path().into(),
-            wait: std::time::Duration::from_millis(wait),
+            wait: Some(std::time::Duration::from_millis(wait)),
             wait_poll: std::time::Duration::from_millis(10),
             publish,
             hints: vec![],
@@ -19611,7 +19611,8 @@ fn the_gate_waits_for_another_systems_passes() {
                     routes: routes.clone(),
                 },
                 cache_root: cache.path().into(),
-                wait: std::time::Duration::from_millis(wait),
+                // None said is as long as the target declares.
+                wait: (wait > 0).then(|| std::time::Duration::from_millis(wait)),
                 wait_poll: std::time::Duration::from_millis(10),
                 publish: true,
                 hints: vec![],
@@ -24415,7 +24416,7 @@ fn a_target_that_judges_a_branch_is_admitted_at_each_commit_that_lands_there() {
     // the commit the checkout it was given is at.
     let comes = RefCell::new(std::collections::BTreeMap::<&str, Judged>::new());
     let asked = RefCell::new(vec![]);
-    let mut admit = |checkout: &Path, target: &str| {
+    let mut admit = |checkout: &Path, target: &str, _: crate::landed::Asks| {
         asked
             .borrow_mut()
             .push((target.to_owned(), git(checkout, &["rev-parse", "HEAD"])));

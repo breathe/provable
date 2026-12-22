@@ -40,8 +40,9 @@ pub struct GateOptions {
     /// The cache folder, where the roots that hold a channel's offers are.
     pub cache_root: PathBuf,
     /// How long to wait for a required build of another system that the binary cache
-    /// lacks, once the machines that build it have been asked; none: judge at once.
-    pub wait: std::time::Duration,
+    /// lacks, once the machines that build it have been asked; zero: ask none, and judge at
+    /// once. As long as the target declares, when it is not said.
+    pub wait: Option<std::time::Duration>,
     /// How long between looks at the cache while waiting.
     pub wait_poll: std::time::Duration,
     /// Whether an admitted commit moves the target's channel. A machine that only makes its
@@ -299,11 +300,6 @@ fn failed_here(state: &Path, name: &str) -> Option<String> {
 /// requirement by it.
 const UNREADABLE_PASS: &str = "its pass cannot be read: ";
 
-/// The wait a gate was told on its command line; none when it was told none.
-fn wait_told(options: &GateOptions) -> Option<std::time::Duration> {
-    (!options.wait.is_zero()).then_some(options.wait)
-}
-
 pub fn gate(nix: &dyn Nix, options: &GateOptions) -> Result<GateReport, String> {
     gate_onto(nix, options, None)
 }
@@ -362,7 +358,7 @@ pub fn gate_onto(nix: &dyn Nix, options: &GateOptions, onto: Option<&crate::nix:
     // gate that publishes nothing makes its own system's part for a gate elsewhere, which
     // is the one that waits: were both to wait, each for the other's passes before sharing
     // its own, neither would have them until one gave up. So it never waits, and never asks.
-    let wait = match (options.publish, wait_told(options)) {
+    let wait = match (options.publish, options.wait) {
         (false, _) => std::time::Duration::ZERO,
         (true, Some(told)) => told,
         (true, None) => std::time::Duration::from_secs(target.wait.unwrap_or(0)),
