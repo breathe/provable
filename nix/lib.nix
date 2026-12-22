@@ -352,10 +352,41 @@ rec {
         );
       jq = "${pkgs.jq}/bin/jq";
       core = "${pkgs.coreutils}/bin";
+      # Cargo's description of the workspace, without what no test run reads: for each package
+      # only what others link, so not its programs, examples, tests or build script.
+      described = pkgs.writeText "provable-cargo-described.jq" ''
+        .metadata = null
+        | .packages |= map(.metadata = null
+          | .targets |= map(select(.kind - ["bin", "example", "test", "bench", "custom-build"] != [])))
+      '';
+      # And of that, what one `$package`'s binary is built from: itself, what it needs, and the
+      # workspace's other members by name and by which needs which, so that a nextest filter
+      # over the workspace says of it what it said. A binary's description is part of its key,
+      # and what changes in a crate it does not need is no reason to run its tests.
+      describedFor = pkgs.writeText "provable-cargo-described-for.jq" ''
+        def set: map({key: ., value: true}) | from_entries;
+        (.workspace_members | set) as $ours
+        | (.resolve.nodes | map({key: .id, value: .dependencies}) | from_entries) as $needs
+        | ({seen: ([$package] | set), next: [$package]}
+          | until(.next == [];
+              .seen as $seen
+              | ([.next[] | $needs[.][]] | unique | map(select($seen[.] | not))) as $new
+              | {seen: ($seen + ($new | set)), next: $new})
+          | .seen) as $built
+        | .packages |= map(select($built[.id] or $ours[.id])
+          | if .id == $package then .
+            else {id, name, version, source, manifest_path, edition, dependencies, features, targets} end
+          | if $built[.id] then . else .features = {} | .dependencies |= map(select(.path)) end)
+        | .resolve.nodes |= map(select($built[.id] or $ours[.id])
+          | if $built[.id] then .
+            else .features = []
+              | .dependencies |= map(select($ours[.]))
+              | .deps |= map(select($ours[.pkg])) end)
+      '';
       # Builds the test binaries, then lays each out in a folder of its own under OUT, as
       # nextest runs a binary built elsewhere: the binary and what its package built beside
       # it at their places in the target folder, nextest's list cut down to that binary, and
-      # Cargo's description of the workspace.
+      # Cargo's description of what it is built from.
       compile = pkgs.writeShellScript "provable-cargo-compile" ''
         set -euo pipefail
         # The sources at the kept folder's stable path, which `kept`, run first, wrote.
@@ -380,6 +411,7 @@ rec {
             --args "$target_real" "$target" "$source_real" "$PWD" \
             > "$TMPDIR/$said.placed.json"
         done
+        ${jq} -f ${described} "$TMPDIR/cargo.placed.json" > "$TMPDIR/cargo.described.json"
         ${jq} -r '."rust-binaries" | keys[]' "$TMPDIR/binaries.json" | while IFS= read -r id; do
           name=''${id//::/.}
           item="$OUT/''${name//\//-}"
@@ -394,9 +426,13 @@ rec {
             ${core}/mkdir -p "$item/target/$(${core}/dirname "$path")"
             ${core}/cp -R "$target/$path" "$item/target/$path"
           done
-          ${jq} --arg id "$id" '."rust-binaries" |= {($id): .[$id]}' \
+          # What was built for other packages is neither laid out here nor said to be.
+          placed=$(${jq} -r --arg id "$id" '."rust-binaries"[$id]."package-id"' "$TMPDIR/binaries.placed.json")
+          ${jq} --arg id "$id" --arg package "$placed" '."rust-binaries" |= {($id): .[$id]}
+            | ."rust-build-meta" |= (
+                (."non-test-binaries", ."build-script-out-dirs") |= with_entries(select(.key == $package)))' \
             "$TMPDIR/binaries.placed.json" > "$item/binaries.json"
-          ${core}/cp "$TMPDIR/cargo.placed.json" "$item/cargo.json"
+          ${jq} --arg package "$placed" -f ${describedFor} "$TMPDIR/cargo.described.json" > "$item/cargo.json"
           # A binary that still names a folder of the slot (a path taken in as text when it
           # compiled, `env!("CARGO_MANIFEST_DIR")`) is of this checkout, and no other
           # checkout's build of the same source has its key. Said, not refused.

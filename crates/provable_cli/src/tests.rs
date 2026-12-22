@@ -5143,8 +5143,8 @@ fn real_nix_a_large_workspaces_description_is_placed_at_once() {
     // What must come through as it was: quotes, a backslash, letters that are not ASCII.
     let kept = r#"it says "é" and C:\temp"#;
     let mut manifest = format!(
-        "[package]\nname = \"sample\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n\
-         [features]\nnever = []\n\n[package.metadata.sample]\nkept = '{kept}'\nfiller = \"{}\"\n",
+        "[package]\nname = \"sample\"\nversion = \"0.1.0\"\nedition = \"2021\"\ndescription = '{kept}'\n\n\
+         [features]\nnever = []\n\n[package.metadata.sample]\nfiller = \"{}\"\n",
         "x".repeat(3_000_000)
     );
     for example in 0..1_500 {
@@ -5246,12 +5246,15 @@ fn real_nix_a_large_workspaces_description_is_placed_at_once() {
         assert_eq!(cargo["workspace_root"], "/provable/source");
         assert_eq!(cargo["target_directory"], "/provable/target");
         let package = &cargo["packages"][0];
-        assert_eq!(package["metadata"]["sample"]["kept"], kept);
-        let placed = package["targets"].as_array().unwrap().iter();
-        assert_eq!(
-            placed.filter(|t| t["src_path"] == "/provable/source/never.rs").count(),
-            1_500
-        );
+        assert_eq!(package["description"], kept);
+        // Of its targets, only what others link: no test run reads the 1,500 examples.
+        let targets: Vec<&str> = package["targets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|target| target["src_path"].as_str().unwrap())
+            .collect();
+        assert_eq!(targets, ["/provable/source/src/lib.rs"]);
         let binaries: serde_json::Value =
             serde_json::from_str(&fs::read_to_string(item.join("binaries.json")).unwrap()).unwrap();
         assert_eq!(binaries["rust-binaries"].as_object().unwrap().len(), 1);
@@ -5444,6 +5447,29 @@ fn real_nix_a_cargo_test_binary_is_of_its_source_alone() {
     assert_eq!(named[0]["binary"], "anchored", "{named:?}");
     let log = fs::read_to_string(first.run_dir.join("logs/compile.log")).unwrap();
     assert!(log.contains("test binary anchored names"), "{log}");
+
+    // The other crate gains a program and an example, and says more of itself: the first
+    // needs none of it, so its binary and what is said of it are the same, and its tests are
+    // not run again.
+    let anchored = two.path().join("crate/anchored");
+    for made in ["src/bin/shown.rs", "examples/tried.rs"] {
+        fs::create_dir_all(anchored.join(made).parent().unwrap()).unwrap();
+        fs::write(anchored.join(made), "fn main() {}\n").unwrap();
+    }
+    fs::write(
+        anchored.join("Cargo.toml"),
+        "[package]\nname = \"anchored\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\
+         description = \"said now\"\n\n[features]\nmore = []\n",
+    )
+    .unwrap();
+    let grown = check(&NixCli, &options(two.path(), state_two.path())).unwrap();
+    assert!(grown.all_passed(), "{grown:#?}");
+    assert_eq!(step(&grown, "compile").state, State::Succeeded, "{grown:#?}");
+    assert_eq!(step(&grown, "tests.sample").state, State::Reused, "{grown:#?}");
+    assert_ne!(
+        step(&grown, "tests.anchored").key,
+        step(&elsewhere, "tests.anchored").key
+    );
 }
 
 /// Real Nix, provable used by another project: a tiny Rust crate's flake takes provable's
