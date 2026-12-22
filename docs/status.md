@@ -54,7 +54,7 @@ as the design says.
 | Builds | The stamp for each deployment, and a lock for each: there is one lock for a commit and system. |
 | A target's channel | A check's outputs are not pushed to a binary cache, so an offer of them installs only where the check ran. |
 | A repository takes what an input's gate admitted | An input that publishes no channel. A take is made for every move of the channel: one that gives the repository nothing new is not left out. |
-| Deployments | `provable deploy undo`. An approval is made on the machine that deploys, and cannot be carried from another. A deployment declared in the modules neither publishes what it verified nor follows what another did. |
+| Deployments | `provable deploy undo`. A command cannot say that it is not to be called again or that what it did can be undone: every one that was cut short is called again. An approval is made on the machine that deploys, and cannot be carried from another. A deployment declared in the modules neither publishes what it verified nor follows what another did. |
 | Where one change stands | A board that stays current as records change, or covers several repositories. Who takes what is written twice, in each lock file and in the machine's own file. A machine is asked over SSH, and one that cannot be reached so shares no signed note of where a change stands there. |
 | Converging | None of it. `provable show change --wait`, `deploy wait` and a hint each do a part. |
 

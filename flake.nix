@@ -324,6 +324,10 @@
         }
         // lib.optionalAttrs pkgs.stdenv.hostPlatform.isDarwin {
           enclave-key = self.packages.${pkgs.stdenv.hostPlatform.system}.enclave-key;
+          # Kept in the binary cache, so they can be read when where they were published is
+          # gone. That is a copy for whoever may read the cache: a cache open to anyone is no
+          # place for them.
+          papers = self.packages.${pkgs.stdenv.hostPlatform.system}.papers;
         }
         // lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
           tpm-key = self.packages.${pkgs.stdenv.hostPlatform.system}.tpm-key;
@@ -394,6 +398,7 @@
         builds.aarch64-darwin = [
           "provable"
           "enclave-key"
+          "papers"
         ];
         builds.x86_64-linux = [
           "provable"
@@ -510,6 +515,7 @@
                 }
               );
           default = provable;
+          papers = import ./nix/papers.nix { inherit pkgs; };
         }
         // lib.optionalAttrs pkgs.stdenv.hostPlatform.isDarwin {
           # The Mac's hardware key program (hardware/enclave_key.swift): it links only what the

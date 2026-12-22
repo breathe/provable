@@ -7,7 +7,8 @@ others.
 
 This page says how that question sits beside the published account of build systems,
 *Build systems à la carte* (Mokhov, Mitchell and Peyton Jones, 2018), which terms carry
-over, where provable adds something, and what is proved. [design.md](design.md) says what
+over, where provable adds something, and what is proved. What changes the world is no
+computation, and [rests on other papers](#changing-the-world). [design.md](design.md) says what
 provable does and why; where this page needs a rule of the design it names the section
 and does not repeat it.
 
@@ -175,6 +176,37 @@ deleted: that they were made, and passed, is still so. A judgement can therefore
 where a fresh run would have to make the outputs again. Two questions are kept apart
 throughout, *is it known?* and *is it here?*, and only a step that will read the bytes asks
 the second.
+
+## Changing the world
+
+In a build system what is stored can always be made again, so doing something twice costs
+time and nothing else. An effect may not be repeatable or undoable, and can end half done.
+What provable says of transactions (design.md, The model) rests on other papers, each for
+one question. `nix build .#papers` gives all of them, with their words as text.
+
+| Question | Source | What it says | In provable |
+|---|---|---|---|
+| When may something that cannot be undone be done? | Gray, *The transaction concept*, 1981 | Only once the transaction is committed, and under a name, so that a second try of it is known and dropped | A commit is admitted before it is deployed; an approval is of one id |
+| What if whoever did it is gone? | Lampson and Sturgis, *Crash recovery*, 1979 | It usually cannot be found out whether an action completed, so it must be one that can be done again | The beginning is recorded first; settling twice does no more than settling once |
+| Who recovers? | Candea and Fox, *Crash-only software*, 2003 | Starting is recovering, so the code that recovers is not kept for rare days | A run that comes anyway settles; one that waits beside the effect only makes it sooner |
+| What if the one who is gone is still at it? | Burrows, *The Chubby lock service*, 2006 | Holding a lock does not stop what its last holder sent; what is changed has to be told whose turn it is, or time left for it to arrive | A turn is held for as long as what was started runs |
+| How is it known to have worked? | Saltzer, Reed and Clark, *End-to-end arguments*, 1984 | Only the ends can tell; what lies between can make it likelier | A deployment is confirmed by its verify, never by its command's exit |
+| What of a change in several steps? | Garcia-Molina and Salem, *Sagas*, 1987 | Each step stands when it is done. Then either the rest are done too, or each that was is made up for by another, which does not bring back what was before | A change taken by several repositories goes forward: a channel does not move back, and what was wrong is mended by the next commit |
+| What may be said without hearing from everyone? | Hellerstein and Alvaro, *Keeping CALM*, 2019 | What more facts cannot make untrue | Records are only added, and may be read in any order; a judgement of what is so now says when it was made and what could not be seen |
+
+**Where provable departs from them.** A database can undo what it did and knows each thing it
+changed. A command that changes a machine promises neither, so there is a third end,
+*uncertain*. Against that, provable can often look where Lampson and Sturgis could not: an
+effect that leaves its own name behind, as a push leaves its commit on the branch, says for
+itself whether it was done. Looking says only what is so by then, though. While something
+that was started may still act, it is not an end.
+
+**A thing done, a thing so and a thing known are three.** A deployment was kept; the machine
+has drifted since; nobody can reach it to see. All three may hold at once, so no one word
+says how a deployment stands.
+
+None of this is proved here beyond who may change a running service
+([proofs/service.lean](../proofs/service.lean)).
 
 ## What another build system does well
 

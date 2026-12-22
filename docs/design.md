@@ -88,6 +88,9 @@ holds was cut short, and to **settle** it is due:
   way to settle is followed: a service is started; an infrastructure change is planned
   again, and neither repeated nor undone without a decision. What cannot be told stays
   uncertain, and is held for a person.
+- **Once it can no longer act.** What was started may go on after whoever started it is
+  gone, so the turn is held for as long as it runs. Where something already asked for may
+  still arrive, looking tells what is so now and not how it ended.
 - **Again, if need be.** Settling can be cut short as well. The transaction is then still
   open, so settling twice must do no more than settling once.
 
@@ -642,6 +645,11 @@ runs the commit, only those commands know.
 
 - **The command answers** done, not yet, failed, or held. provable retries the middle two and
   records each change of answer, not each try.
+- **A command says what may be done when it was cut short.** It is taken to be one that can
+  be called again, doing no more than once, unless it says that it is not. It says too
+  whether what it did can be undone. Settling does by itself only what was said; an act that
+  can be neither repeated nor undone is looked at, and held for a person where that does not
+  tell how it ended.
 - **Verified is not deployed.** The verify looks again, after each deployment and on an
   interval, since a place can change. What it proved can be published, signed, and another
   deployment can follow that instead of the channel: one machine goes first and the rest
