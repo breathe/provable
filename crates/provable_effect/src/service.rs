@@ -977,6 +977,62 @@ const STOPPED: &str = "stopped";
 /// The effect of a deployment on a service: it is stopped, and what it runs is replaced.
 pub const REPLACED: &str = "replaced";
 
+/// The effect of a configuration on a service: it is stopped where it must be, and started
+/// as it is declared now.
+const RESTARTED: &str = "restarted";
+
+/// The service this machine declares under `label`; none when it declares none.
+fn registered_as(label: &str) -> Result<Option<Registered>, String> {
+    let folder = folder()?;
+    let entries = match fs::read_dir(&folder) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(format!("{}: {error}", folder.display())),
+    };
+    for entry in entries {
+        let path = entry.map_err(|error| format!("{}: {error}", folder.display()))?.path();
+        let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+            continue;
+        };
+        if let Some(service) = name.strip_suffix(".json").map(registered).transpose()?.flatten()
+            && service.label == label
+        {
+            return Ok(Some(service));
+        }
+    }
+    Ok(None)
+}
+
+/// Do `restart` to what launchd or systemd knows as `label`, for `by`: a transaction, when
+/// it is a service this machine declares, so that one cut short is settled by whoever next
+/// has its turn. Whoever calls has the turn, and nobody lent it: what a deployment or a check
+/// does while it holds the turn is part of its own transaction.
+///
+/// What was cut short before is settled after it and not before: the restart is what may
+/// mend a service that does not start as it was declared then. One that fails stays open.
+pub fn restarting<T>(
+    label: &str,
+    by: &str,
+    restart: impl FnOnce() -> Result<T, Failed>,
+) -> Result<Result<T, Failed>, String> {
+    let Some(service) = registered_as(label)? else {
+        return Ok(restart());
+    };
+    let open = transactions(&service.name)?
+        .begin(RESTARTED, by)
+        .map_err(|why| format!("{label} was not restarted, since that could not be recorded: {why}"))?;
+    let done = restart();
+    if done.is_ok() {
+        open.end(End::Kept, "it is as it is declared now", None)?;
+        match settle(&service, by) {
+            Ok(Some(settled)) => eprintln!("provable: {settled}"),
+            Ok(None) => {}
+            Err(why) => eprintln!("provable: {why}"),
+        }
+    }
+    Ok(done)
+}
+
 /// What is done to the service `name`, each a transaction: `<folder>/transactions/<name>/`.
 pub fn transactions(name: &str) -> Result<Transactions, String> {
     Transactions::new(folder()?.join("transactions"), name)

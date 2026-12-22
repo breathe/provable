@@ -3297,7 +3297,7 @@ fn main() -> ExitCode {
             }
         }
         Request::Service(request) => {
-            use provable_effect::service::{Agent, Did, Hands, Launchctl, remove, restart};
+            use provable_effect::service::{Agent, Did, Hands, Launchctl, remove, restart, restarting};
             // A person's agents are loaded into their own session, and kept where launchd
             // looks for them.
             let own = |domain: Option<String>| {
@@ -3373,7 +3373,18 @@ fn main() -> ExitCode {
                         program,
                         within,
                     };
-                    restart(&Launchctl, &agent, &hands).map(|did| {
+                    let change = || restart(&Launchctl, &agent, &hands);
+                    let done = match holding {
+                        true => change(),
+                        false => match restarting(&label, "provable machine service", change) {
+                            Ok(done) => done,
+                            Err(why) => {
+                                eprintln!("provable machine service: {why}");
+                                return ExitCode::from(2);
+                            }
+                        },
+                    };
+                    done.map(|did| {
                         let took: Vec<String> = did
                             .took
                             .iter()

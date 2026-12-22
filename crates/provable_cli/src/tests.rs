@@ -21384,6 +21384,32 @@ fn what_was_cut_short_on_a_service_is_settled_by_whoever_next_has_its_turn() {
     assert_eq!(settle().unwrap().unwrap().end, End::Undone);
     assert_eq!(said(), ["start"]);
 
+    // A configuration restarts it, as a transaction of its own, and after it what had been
+    // cut short is settled: the service is seen to run, and is not started again.
+    cut_short();
+    let restarted = service::restarting(&name, "a configuration", || {
+        assert_eq!(service::transactions(&name).unwrap().open().unwrap().len(), 2);
+        fs::write(&runs, "yes\n").unwrap();
+        Ok(())
+    });
+    assert!(restarted.unwrap().is_ok() && said().is_empty());
+    assert!(service::transactions(&name).unwrap().open().unwrap().is_empty());
+    // One that fails is left open, and the next job starts the service.
+    let failed = service::restarting(&name, "a configuration", || -> Result<(), _> {
+        fs::write(&runs, "no\n").unwrap();
+        Err(service::Failed {
+            stage: service::Stage::Swap,
+            why: "no room".into(),
+        })
+    });
+    assert_eq!(failed.unwrap().unwrap_err().why, "no room");
+    let settled = settle().unwrap().expect("it was open");
+    assert_eq!(
+        (settled.end, settled.began.effect.as_str()),
+        (End::Uncertain, "restarted")
+    );
+    assert_eq!(said(), ["start"]);
+
     // The next to borrow it settles it first, and then borrows a service that runs.
     cut_short();
     let borrowed = service::borrow(&name, Mode::Stopped, "check next in run S", &mut |_| {}).unwrap();
@@ -21401,6 +21427,9 @@ fn what_was_cut_short_on_a_service_is_settled_by_whoever_next_has_its_turn() {
         [
             job.clone(),
             job.clone(),
+            job.clone(),
+            Some("a configuration".to_owned()),
+            None,
             job,
             Some("check next in run S".to_owned()),
             None

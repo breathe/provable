@@ -406,7 +406,7 @@ A channel's ref is a flake that others take as an input
 | `provable/machine.json` in `XDG_CONFIG_HOME`, or `~/.config` | What the machine knows of itself, for when no variable says; written by its configuration | `provable.machine` | [machine.rs](../crates/provable_cli/src/machine.rs) |
 | `<user>/provable-service/<name>.json` | A service a check may borrow; written by the machine's configuration | `provable.service` | [service.rs](../crates/provable_effect/src/service.rs) |
 | `<user>/provable-service/<label>.lock` | Who has the service's turn, or had it last | | [service.rs](../crates/provable_effect/src/service.rs) |
-| `<user>/provable-service/transactions/<name>/<time>-<pid>.began.json`, `….ended.json` | A check's stop of the service or a deployment's replacing it: recorded before it is done, and how it ended | `provable.transaction`, `provable.transaction_end` | [transaction.rs](../crates/provable_steps/src/transaction.rs) |
+| `<user>/provable-service/transactions/<name>/<time>-<pid>.began.json`, `….ended.json` | A check's stop of the service, a deployment's replacing it or a configuration's restart of it: recorded before it is done, and how it ended | `provable.transaction`, `provable.transaction_end` | [transaction.rs](../crates/provable_steps/src/transaction.rs) |
 | `<user>/provable-turns/` | The machine's jobs that want a turn or have one; replaced | `provable.turn` | [turn.rs](../crates/provable_cli/src/turn.rs) |
 | `~/.local/state/provable-marks/<sha256>.json` | Where a marker was planted | `provable.marker` | [marks.rs](../crates/provable_cli/src/marks.rs) |
 | `/etc/provable/root.json` | What the machine declares of root | | [root.rs](../crates/provable_cli/src/root.rs) |
