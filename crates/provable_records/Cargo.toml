@@ -10,7 +10,8 @@ license.workspace = true
 
 [dependencies]
 serde.workspace = true
-serde_json.workspace = true
+# Without the feature a number of 17 digits is read back as its neighbour.
+serde_json = { workspace = true, features = ["float_roundtrip"] }
 
 [dev-dependencies]
 tempfile.workspace = true

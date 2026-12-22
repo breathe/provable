@@ -45,6 +45,27 @@ fn decode_refuses_another_schema_or_none() {
     assert_eq!(decode::<Pass>(&encode(&pass).unwrap()).unwrap(), pass);
 }
 
+/// A record read back is the record that was written, to the last bit of each number: over
+/// times of the sizes a step measures, which are sums and products and so rarely short.
+#[test]
+fn a_record_read_back_is_the_one_written() {
+    #[derive(Debug, PartialEq, Serialize, Deserialize)]
+    struct Took {
+        seconds: f64,
+    }
+    impl Schema for Took {
+        const SCHEMA: &'static str = "test.took.v1";
+    }
+    // The two a step's record was seen to lose, then a spread of others.
+    let seen = [0.0027078749999999998, 0.0023843749999999998];
+    let others = (1..20_000u64).map(|n| (n * 7_919 + n * n) as f64 * 1e-9);
+    for seconds in seen.into_iter().chain(others) {
+        let took = Took { seconds };
+        let read: Took = decode(&encode(&took).unwrap()).unwrap();
+        assert_eq!(read, took);
+    }
+}
+
 #[test]
 fn names_are_plain_relative_paths() {
     for good in ["a", "verdicts/abc.json", "runs/2026-11-23/step_01.json"] {
