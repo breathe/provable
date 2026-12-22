@@ -22750,6 +22750,82 @@ fn the_event_tools_change_only_when_it_is_meant() {
     );
 }
 
+/// The other half: those sources are all of provable that a Cargo test's command holds. An
+/// edit to any other crate leaves the command, and so the key, as it was, and an edit to
+/// one of the two changes it.
+#[test]
+fn real_nix_only_the_event_tools_of_provable_are_in_a_cargo_tests_command() {
+    let nixpkgs = std::env::var("PROVABLE_TEST_NIXPKGS")
+        .expect("PROVABLE_TEST_NIXPKGS names a nixpkgs source; the development shell sets it");
+    let repository =
+        Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("Cargo and nextest set it when a test runs"))
+            .join("../..")
+            .canonicalize()
+            .unwrap();
+    let system = NixCli.system().unwrap();
+    let kept = tempfile::tempdir().unwrap();
+    // Nix reads no path through a symbolic link, which macOS's temporary folder is behind.
+    let work = kept.path().canonicalize().unwrap();
+    // provable's crates as they are, with a line more in one, and in the other.
+    let crates = |name: &str, edited: Option<&str>| {
+        let folder = work.join(name);
+        fs::create_dir_all(folder.join("provable_cli/src")).unwrap();
+        fs::write(folder.join("provable_cli/src/lib.rs"), "// Any other crate.\n").unwrap();
+        for name in ["provable_events", "provable_event_tools"] {
+            fs::create_dir(folder.join(name)).unwrap();
+            copy_tree(&repository.join("crates").join(name), &folder.join(name));
+        }
+        if let Some(edited) = edited {
+            let file = folder.join(edited).join("src/lib.rs");
+            let text = fs::read_to_string(&file).unwrap();
+            fs::write(&file, text + "\n// Another line.\n").unwrap();
+        }
+        folder.display().to_string()
+    };
+    let (as_it_is, cli, events, tools) = (
+        crates("as_it_is", None),
+        crates("cli", Some("provable_cli")),
+        crates("events", Some("provable_events")),
+        crates("tools", Some("provable_event_tools")),
+    );
+    let sample = work.join("sample");
+    fs::create_dir(&sample).unwrap();
+    fs::write(
+        sample.join("Cargo.lock"),
+        "version = 4\n\n[[package]]\nname = \"sample\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    let expression = format!(
+        r#"let
+  pkgs = import {nixpkgs} {{ system = {system:?}; }};
+  command = crates: ((import {}/nix/lib.nix {{ inherit (pkgs) lib; inherit crates; }}).cargo {{
+    inherit pkgs;
+    src = {};
+    shell = pkgs.mkShell {{ packages = [ pkgs.cargo ]; }};
+  }}).tests.command;
+in map command [ {as_it_is} {cli} {events} {tools} ]"#,
+        repository.display(),
+        sample.display()
+    );
+    let said = run_in(
+        &work,
+        "nix",
+        &[
+            "--extra-experimental-features",
+            "nix-command",
+            "eval",
+            "--impure",
+            "--json",
+            "--expr",
+            &expression,
+        ],
+    );
+    let commands: Vec<serde_json::Value> = serde_json::from_str(&said).unwrap();
+    assert_eq!(commands[0], commands[1], "only provable's own command changed");
+    assert_ne!(commands[0], commands[2]);
+    assert_ne!(commands[0], commands[3]);
+}
+
 /// The event tools, and the collector, are each built as a package in a workspace of its
 /// own, whose manifest says of the workspace what the repository's says: every line of it
 /// but its members is a line of the repository's `Cargo.toml`, and its members are the two
