@@ -16,7 +16,7 @@
 //! is not made to wait.
 
 use crate::kernel::Kernel;
-use provable_observe::ask::{OBSERVE, OBSERVE_WITH_USAGE};
+use provable_observe::ask::{COUNT, OBSERVE, OBSERVE_WITH_USAGE, RENEW};
 use provable_observe::usage::{Counts, Usage};
 use provable_observe::watch::Watch;
 use provable_observe::{line, now_ms};
@@ -139,6 +139,8 @@ struct Asker {
     marked: Instant,
     /// What the tree uses, for an asker that asked, and when it was last said.
     usage: Option<(Usage, Instant)>,
+    /// Whether the asker wants that said now.
+    count: bool,
 }
 
 /// Why a watch ended. `None` when there is no one to tell.
@@ -340,10 +342,12 @@ fn begin<S: Source>(mut stream: UnixStream, source: &mut Result<S, String>, opti
         marks: 0,
         marked: Instant::now(),
         usage: usage.map(|counts| (Usage::begin(counts, from_ms), Instant::now())),
+        count: false,
     })
 }
 
-/// Read what the asker says without waiting: each `r` renews its lease.
+/// Read what the asker says without waiting: `RENEW` renews its lease, and `COUNT` asks
+/// what the tree has used up to now.
 fn heard(asker: &mut Asker, backstop: Duration) -> Result<(), Ended> {
     let mut said = [0u8; 256];
     loop {
@@ -359,10 +363,12 @@ fn heard(asker: &mut Asker, backstop: Duration) -> Result<(), Ended> {
         match count {
             0 => return Err(Some("lease")),
             count if count > 0 => {
-                if said[..count as usize].contains(&b'r') {
+                let said = &said[..count as usize];
+                if said.contains(&RENEW) {
                     asker.until = Instant::now() + backstop;
                     asker.warned = false;
                 }
+                asker.count |= said.contains(&COUNT);
             }
             _ => {
                 return match std::io::Error::last_os_error().kind() {
@@ -405,12 +411,13 @@ fn written<S: Source>(asker: &mut Asker, source: &mut S, mark: bool) -> Result<(
 }
 
 /// Say what the tree used since it was last said: when that is `USAGE_EVERY` ago, or now
-/// with `last`, at the end of a watch.
+/// when the asker asked, or with `last`, at the end of a watch.
 fn used<S: Source>(asker: &mut Asker, source: &mut S, last: bool) -> Result<(), Ended> {
+    let asked = std::mem::take(&mut asker.count);
     let Some((usage, said)) = &mut asker.usage else {
         return Ok(());
     };
-    if !last && said.elapsed() < USAGE_EVERY {
+    if !last && !asked && said.elapsed() < USAGE_EVERY {
         return Ok(());
     }
     *said = Instant::now();
@@ -418,7 +425,7 @@ fn used<S: Source>(asker: &mut Asker, source: &mut S, last: bool) -> Result<(), 
         return Ok(());
     };
     let mut out = vec![];
-    usage.take(&mut out, counts, now_ms());
+    usage.take(&mut out, counts, now_ms(), asked);
     if out.is_empty() {
         return Ok(());
     }

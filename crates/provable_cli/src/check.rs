@@ -219,7 +219,7 @@ pub struct Tally {
 
 /// A pass run again: `rechecks/<key>/<run>.json`. Reuse claims that a check with a pass
 /// under its key would pass if it ran; this is one observation of that claim.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, serde::Deserialize)]
 pub struct Recheck {
     pub key: String,
     pub check: String,
@@ -248,7 +248,7 @@ impl Schema for Recheck {
 }
 
 /// What has been observed of a key since its pass: each run of the check under it again.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Observed {
     /// How many times it ran again, and how many of those its command failed.
     pub runs: usize,

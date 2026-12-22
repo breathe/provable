@@ -18370,7 +18370,7 @@ fn a_run_says_what_the_machines_observer_saw_of_each_step() {
         store.path(),
         "observer",
         &[
-            r#"append $4 {"kind":"observer","name":"scripted","version":"3","ready":true,"covers":["fork","open","look"]}"#,
+            r#"append $4 {"kind":"observer","name":"scripted","version":"3","ready":true,"covers":["fork","open","look","usage"],"usage":{"every_ms":1000,"energy":"package"}}"#,
             "parent logs $4",
             &proves,
             "await $logs/logs/unit.log",
@@ -18390,6 +18390,10 @@ fn a_run_says_what_the_machines_observer_saw_of_each_step() {
             "sleep 1.6",
             // Nothing more happens in the tree it follows: it says how far it has written.
             r#"append $4 {"kind":"mark","at_ms":$NOW_MS}"#,
+            // And what the tree used up to now: 3 of its 4 s were the step's, and 1 this
+            // process's. The step waits for it, though its events are all written.
+            "sleep 0.2",
+            r#"append $4 {"kind":"usage","at_ms":$NOW_MS,"over_ms":1000,"cpu_us":4000000,"machine_cpu_us":8000000,"energy_uj":20000000,"package_uj":40000000,"pids":[[$2,1000000],[4242,2000000],[777,1000000]]}"#,
             "await-input",
             r#"append $4 {"kind":"observed","from_ms":0,"to_ms":$NOW_MS,"events":5}"#,
         ],
@@ -18423,7 +18427,29 @@ fn a_run_says_what_the_machines_observer_saw_of_each_step() {
         (2, 4, 2, 1),
         "{seen:?}"
     );
-    assert_eq!(seen.covers, ["fork", "open", "look"]);
+    assert_eq!(seen.covers, ["fork", "open", "look", "usage"]);
+    // What its processes used: their part of the time, and that part of the energy.
+    let used = seen.used.as_ref().unwrap();
+    assert_eq!(
+        (used.cpu_seconds, used.machine_cpu_seconds, used.energy_joules),
+        (3.0, 8.0, Some(15.0)),
+        "{used:?}"
+    );
+    assert_eq!(
+        (used.drawn_joules, used.energy_by.as_str(), used.whole),
+        (Some(40.0), "package", true)
+    );
+    // `provable show costs` says it where the system says none of its own.
+    let costs = crate::costs::costs(state.path(), 10);
+    let unit_costs = costs.checks.iter().find(|check| check.check == "unit").unwrap();
+    assert!(
+        unit_costs
+            .energy_joules
+            .is_some_and(|joules| match cfg!(target_os = "macos") {
+                true => joules < 15.0,
+                false => joules == 15.0,
+            })
+    );
     // What the step read of its inputs is what the observer saw it open or ask about in
     // the folder its command worked in, in place of what access times showed (nothing: the
     // command reads no file), and is kept for the check's next run to predict from.
@@ -18666,7 +18692,8 @@ fn a_run_asks_the_machines_collector_and_goes_on_without_one() {
         let mut write = |line: serde_json::Value| asker.write_all(format!("{line}\n").as_bytes());
         write(
             serde_json::json!({"kind":"observer","name":"provable-collector","version":"7","ready":true,
-            "covers":["fork","open"],"follows":["descendants"]}),
+            "covers":["fork","open","usage"],"follows":["descendants"],
+            "usage":{"every_ms":60000,"energy":"none"}}),
         )
         .unwrap();
         let pid: i64 = root.parse().unwrap();
@@ -18700,6 +18727,13 @@ fn a_run_asks_the_machines_collector_and_goes_on_without_one() {
         write(serde_json::json!({"kind":"open","at_ms":now,"pid":4242,"path":"/etc/hosts","mode":"r"})).unwrap();
         std::thread::sleep(std::time::Duration::from_millis(1200));
         write(serde_json::json!({"kind":"mark","at_ms":provable_observe::now_ms()})).unwrap();
+        // The step has ended, and the run asks what was used up to then: it is told.
+        let mut asks = [0u8; 1];
+        asker.read_exact(&mut asks).unwrap();
+        assert_eq!(asks, [provable_observe::ask::COUNT]);
+        let used = serde_json::json!({"kind":"usage","at_ms":provable_observe::now_ms(),"over_ms":1200,
+            "cpu_us":300_000,"machine_cpu_us":900_000,"pids":[[4242,250_000],[pid,50_000]]});
+        asker.write_all(format!("{used}\n").as_bytes()).unwrap();
         // The lease: nothing more is said by the run, and then its side closes.
         let mut rest = vec![];
         asker.read_to_end(&mut rest).unwrap();
@@ -18710,7 +18744,7 @@ fn a_run_asks_the_machines_collector_and_goes_on_without_one() {
     });
     let ran = crate::check::check_observed(&nix, &options, Some(&asked)).unwrap();
     let (words, rest) = collector.join().unwrap();
-    assert_eq!(words[..2], ["observe".to_owned(), std::process::id().to_string()]);
+    assert_eq!(words[..2], ["observe+usage".to_owned(), std::process::id().to_string()]);
     assert!(
         words[2..]
             .iter()
@@ -18730,6 +18764,9 @@ fn a_run_asks_the_machines_collector_and_goes_on_without_one() {
         ("provable-collector", "7", 1, 1),
         "{seen:?}"
     );
+    // The step's part of what was counted. This machine counts no energy, and none is said.
+    let used = seen.used.unwrap();
+    assert_eq!((used.cpu_seconds, used.energy_joules, used.whole), (0.25, None, true));
     assert_eq!(seen.paths, [("/etc/hosts".to_owned(), "r".to_owned())]);
     let said = fs::read_to_string(ran.run_dir.join("observed.jsonl")).unwrap();
     assert!(said.lines().last().unwrap().contains(r#""ended":"lease""#), "{said}");

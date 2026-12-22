@@ -21,7 +21,7 @@ with subtest("a real run of provable is observed"):
     print(json.dumps(step, indent=1))
     observed = step["output"]["observed"]
     assert observed["observer"] == "provable-collector", observed
-    assert observed["covers"] == ["fork", "exec", "exit", "open", "look"], observed
+    assert observed["covers"] == ["fork", "exec", "exit", "open", "look", "usage"], observed
     assert observed["follows"] == ["descendants"], observed
     # The proof: a file named `probe_` and 234 letters, in the run's folder, whole.
     assert observed["proven_path_bytes"] > 240, observed
@@ -40,6 +40,19 @@ with subtest("a real run of provable is observed"):
     assert observed["looks"] > 0, observed
     assert "s" in paths.get("/etc/passwd", ""), paths
     assert paths.get("/etc/observed_looked") == "?", paths
+    # What it used: counted by the collector to the step's end, and near what the system
+    # itself counts for the command. The step is a loop that holds a processor for part of a
+    # second, which is over before the collector's own next count.
+    used, counted = observed["used"], step["output"]["usage"]
+    seconds = counted["user_seconds"] + counted["system_seconds"]
+    assert used["whole"] is True, used
+    assert seconds > 0.1 and abs(used["cpu_seconds"] - seconds) <= 0.1 + 0.2 * seconds, (used, counted)
+    assert used["cpu_seconds"] <= used["machine_cpu_seconds"], used
+    assert used["energy_by"] in ("none", "package", "cores"), used
+    if used["energy_by"] == "none":
+        assert "energy_joules" not in used and "drawn_joules" not in used, used
+    else:
+        assert used["energy_joules"] <= used["drawn_joules"], used
     # What it read of its inputs is known from what was seen, a file only asked about too.
     assert step["output"]["inputs_read"]["by"] == "observer", step["output"]["inputs_read"]
 

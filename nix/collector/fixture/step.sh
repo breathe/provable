@@ -25,5 +25,9 @@ echo "$name $word" > written.txt
 [ -e word.txt ]
 [ -e no_folder/deeper/file ] || true
 
+# A processor held for part of a second.
+count=0
+while [ "$count" -lt 200000 ]; do count=$((count + 1)); done
+
 # A program started.
 /run/current-system/sw/bin/true

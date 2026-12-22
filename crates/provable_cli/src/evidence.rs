@@ -39,7 +39,7 @@ pub struct Options {
 }
 
 /// A pass, as a chain holds it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct PassLink {
     /// The key the admission names for the check.
     pub named: String,
@@ -78,7 +78,7 @@ pub struct PassLink {
 }
 
 /// One thing the target requires of the commit, as the admission lists it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct RequirementLink {
     /// Its kind, system and name, as one name.
     pub name: String,
@@ -101,7 +101,7 @@ pub struct ChannelLink {
 }
 
 /// The records behind one commit of one target.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Chain {
     pub target: String,
     pub commit: String,

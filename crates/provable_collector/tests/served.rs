@@ -494,6 +494,30 @@ fn a_watch_asked_what_the_tree_uses_says_it_as_it_goes_and_at_its_end() {
     assert_eq!(said.last().unwrap()["kind"], "observed");
 }
 
+/// A run asks for a count as each step ends, so that a step's last part of a second is
+/// counted as its own: it is answered, and answered when nothing was used too.
+#[test]
+fn a_count_that_is_asked_for_is_said() {
+    let daemon = Daemon::start("count", LONG, Some(Ok(())));
+    let me = std::process::id();
+    let (mut lease, asker) = daemon.ask_with("observed.jsonl", me, true);
+    let used = || of_kind(&daemon.lines("observed.jsonl"), "usage").len();
+    until("the first line", || !daemon.lines("observed.jsonl").is_empty());
+    // Nothing the tree did is counted, so no line comes of itself, however long it waits:
+    // each that comes is the answer.
+    for asked in 1..=5 {
+        lease.write_all(b"{\"count\":true}\n").unwrap();
+        until("the count that was asked for", || used() == asked);
+    }
+    let said = daemon.lines("observed.jsonl");
+    assert!(
+        of_kind(&said, "usage").iter().all(|line| line["cpu_us"] == 0),
+        "{said:?}"
+    );
+    drop(lease);
+    asker.join().unwrap().unwrap();
+}
+
 #[test]
 fn a_watch_that_did_not_ask_what_the_tree_uses_is_told_nothing_of_it() {
     let daemon = Daemon::start("no-usage", LONG, Some(Ok(())));

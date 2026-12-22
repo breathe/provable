@@ -178,10 +178,11 @@ impl Usage {
     }
 
     /// Take `counts` at `at_ms` and write what the tree used since the last taking. A
-    /// stretch in which the tree did not run has no line: nothing is its.
-    pub fn take(&mut self, out: &mut Vec<u8>, counts: Counts, at_ms: i64) {
+    /// stretch in which the tree did not run has no line, since nothing is its, unless the
+    /// count was `asked` for: whoever asked waits for the answer.
+    pub fn take(&mut self, out: &mut Vec<u8>, counts: Counts, at_ms: i64, asked: bool) {
         let used = used(&self.before, &counts);
-        if used.cpu_us > 0 || !used.pids.is_empty() {
+        if asked || used.cpu_us > 0 || !used.pids.is_empty() {
             line::usage(out, at_ms, at_ms - self.at_ms, &used);
         }
         self.before = counts;
@@ -288,14 +289,25 @@ mod tests {
     fn a_stretch_in_which_the_tree_did_not_run_has_no_line() {
         let mut usage = Usage::begin(counts(&[], &[[0, 0]]), 1_000);
         let mut out = vec![];
-        usage.take(&mut out, counts(&[], &[[5_000_000, 0]]), 2_000);
+        usage.take(&mut out, counts(&[], &[[5_000_000, 0]]), 2_000, false);
         assert!(out.is_empty());
-        usage.take(&mut out, counts(&[(7, 2_000_000)], &[[9_000_000, 2_000_000]]), 3_500);
+        usage.take(
+            &mut out,
+            counts(&[(7, 2_000_000)], &[[9_000_000, 2_000_000]]),
+            3_500,
+            false,
+        );
         let said: serde_json::Value = serde_json::from_slice(&out).unwrap();
         assert_eq!(
             said,
             serde_json::json!({"kind": "usage", "at_ms": 3_500, "over_ms": 1_500, "cpu_us": 2_000,
                 "machine_cpu_us": 4_000, "pids": [[7, 2_000]]})
         );
+        // One that was asked for is said all the same.
+        out.clear();
+        let still = usage.before.clone();
+        usage.take(&mut out, still, 3_600, true);
+        let said: serde_json::Value = serde_json::from_slice(&out).unwrap();
+        assert_eq!((&said["cpu_us"], &said["at_ms"]), (&0.into(), &3_600.into()));
     }
 }

@@ -36,6 +36,10 @@
 //!   - `{"kind":"mark","at_ms":…}` when everything before that time has been written, for
 //!     one that writes only the events of the tree it follows: a step is read once
 //!     something later than its end is written, and a quiet tree writes nothing later;
+//!   - `{"kind":"usage","at_ms":…,"cpu_us":…,"machine_cpu_us":…,"pids":[[PID,US],…]}`, with
+//!     `"energy_uj"` and `"cores_uj"` or `"package_uj"`, for one that covers `usage`: what
+//!     the tree used since the last such line. Provable writes `{"count":true}` on the pipe
+//!     as each step's command ends, and such an observer answers with one at once;
 //!   - last, `{"kind":"observed","from_ms":…,"to_ms":…,"events":…,"ended":…}`, where
 //!     `ended` is why it stopped: `lease`, or what stopped it while its lease was held.
 //!
@@ -93,6 +97,28 @@ pub enum Line {
         /// Which processes it follows: `descendants`, and what else it said.
         #[serde(default)]
         follows: Vec<String>,
+        /// How it reckons what the tree uses, when it covers that (`usage`).
+        #[serde(default)]
+        usage: Option<Reckoned>,
+    },
+    /// What the tree used in the time before `at_ms` since the last such line: processor
+    /// time in all and by process, in microseconds, and energy in microjoules.
+    Usage {
+        at_ms: i64,
+        #[serde(default)]
+        cpu_us: u64,
+        #[serde(default)]
+        machine_cpu_us: u64,
+        /// The tree's part of the energy, and what it is a part of: what the cores drew
+        /// where each is counted, or the package.
+        #[serde(default)]
+        energy_uj: Option<u64>,
+        #[serde(default)]
+        cores_uj: Option<u64>,
+        #[serde(default)]
+        package_uj: Option<u64>,
+        #[serde(default)]
+        pids: Vec<(i64, u64)>,
     },
     Fork {
         at_ms: i64,
@@ -163,6 +189,35 @@ pub enum Line {
     },
 }
 
+/// How an observer that covers `usage` reckons the tree's energy, as its first line says.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Reckoned {
+    /// What the energy is divided from: `cores`, `package`, or `none` where the processor
+    /// counts none.
+    #[serde(default)]
+    pub energy: String,
+}
+
+/// What a step's processes used, as an observer that covers `usage` counted it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct Used {
+    /// How long they ran, over every processor.
+    pub cpu_seconds: f64,
+    /// How long anything on the machine ran, over the stretches in which they did.
+    pub machine_cpu_seconds: f64,
+    /// Their part of the processor's energy, reckoned from their part of the time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub energy_joules: Option<f64>,
+    /// What that is a part of: all that was drawn over the same stretches, by what
+    /// `energy_by` names (`cores`, or the whole `package`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drawn_joules: Option<f64>,
+    /// `none` where the machine's processor counts no energy, and so none is said.
+    pub energy_by: String,
+    /// Whether it is all of it: counted up to the step's end, with nothing lost.
+    pub whole: bool,
+}
+
 /// The opens of files the operating system shipped: the system's `build`, how many, and
 /// how many by folder.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -189,7 +244,7 @@ pub struct Unplaced {
 pub const UNPLACED_LIMIT: usize = 40;
 
 /// What a step record says of what was observed of it (`output.observed`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct Observed {
     /// The observer, as it named itself, its version, and the kinds of event it said it
     /// writes: a kind it does not cover is not seen, and its absence here says nothing.
@@ -258,6 +313,9 @@ pub struct Observed {
     /// Lines of the observer's that could not be read.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub unread: usize,
+    /// What the step's processes used, where the observer covers that (`usage`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub used: Option<Used>,
 }
 
 fn is_zero(count: &usize) -> bool {
@@ -270,36 +328,53 @@ fn is_zero(count: &usize) -> bool {
 /// line on the pipe (`{"renew":true}`) moves that time on. A run that is alive says so
 /// more often than any such time, so one never stops under a run that still wants it;
 /// one that is stopped, and says nothing, is let go of.
+///
+/// The run may also ask on it for a count of what the tree has used up to now
+/// (`{"count":true}`), of an observer that covers `usage`.
 struct Lease {
-    closing: Option<std::sync::mpsc::Sender<()>>,
+    asking: Option<std::sync::mpsc::Sender<()>>,
     kept: Option<std::thread::JoinHandle<()>>,
 }
 
 impl Lease {
     fn keep<W: std::io::Write + Send + 'static>(mut pipe: W, every: Duration) -> Lease {
-        let (closing, closed) = std::sync::mpsc::channel::<()>();
+        use std::sync::mpsc::RecvTimeoutError::{Disconnected, Timeout};
+        let (asking, asked) = std::sync::mpsc::channel::<()>();
         let kept = std::thread::spawn(move || {
-            while closed.recv_timeout(every) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+            let mut renewed = Instant::now();
+            loop {
+                // Counts asked for do not put the renewal off.
+                let line: &[u8] = match asked.recv_timeout(every.saturating_sub(renewed.elapsed())) {
+                    Ok(()) => b"{\"count\":true}\n",
+                    Err(Timeout) => {
+                        renewed = Instant::now();
+                        b"{\"renew\":true}\n"
+                    }
+                    Err(Disconnected) => break,
+                };
                 // An observer that is gone has closed its end: there is no lease to keep.
-                if pipe
-                    .write_all(b"{\"renew\":true}\n")
-                    .and_then(|()| pipe.flush())
-                    .is_err()
-                {
+                if pipe.write_all(line).and_then(|()| pipe.flush()).is_err() {
                     break;
                 }
             }
         });
         Lease {
-            closing: Some(closing),
+            asking: Some(asking),
             kept: Some(kept),
+        }
+    }
+
+    /// Ask for a count now. An observer that is gone is found out by what it wrote.
+    fn count(&self) {
+        if let Some(asking) = &self.asking {
+            let _ = asking.send(());
         }
     }
 }
 
 impl Drop for Lease {
     fn drop(&mut self) {
-        drop(self.closing.take());
+        drop(self.asking.take());
         if let Some(kept) = self.kept.take() {
             let _ = kept.join();
         }
@@ -392,7 +467,7 @@ impl Asked {
                     out: out.to_owned(),
                     under,
                     socket: socket.clone(),
-                    usage: false,
+                    usage: true,
                 };
                 let (lease, pipe) = std::io::pipe().map_err(|error| format!("a pipe: {error}"))?;
                 let asking = std::thread::spawn(move || crate::ask::run(&asked, lease));
@@ -413,6 +488,8 @@ pub struct Observer {
     pub version: String,
     pub covers: Vec<String>,
     pub follows: Vec<String>,
+    /// What it reckons the tree's energy from, when it covers `usage`.
+    energy_by: Option<String>,
     /// The length of the path it reported whole before any step.
     pub proven_path_bytes: usize,
     /// How long it took to say it was ready: a part of the run with a measured length.
@@ -471,6 +548,7 @@ impl Observer {
                 ready: true,
                 covers,
                 follows,
+                usage,
                 ..
             }) => match proven(&out) {
                 Ok(proven_path_bytes) => Ok(Observer {
@@ -480,6 +558,10 @@ impl Observer {
                     read_to: std::cell::Cell::new(0),
                     name,
                     version,
+                    energy_by: covers
+                        .iter()
+                        .any(|kind| kind == crate::line::USAGE)
+                        .then(|| usage.map_or_else(|| crate::usage::BY_NOTHING.into(), |usage| usage.energy)),
                     covers,
                     follows,
                     proven_path_bytes,
@@ -524,8 +606,17 @@ impl Observer {
         // those of the step before it, and a run's file may hold millions of lines.
         let began = Instant::now();
         let from = self.read_to.get();
-        let (lines, behind) = loop {
+        // What the step used is counted now, and not at the observer's next second: the
+        // count that says it is the first made after the step's end.
+        if let (Some(_), Some(lease)) = (&self.energy_by, &self.lease) {
+            lease.count();
+        }
+        let (lines, behind, counted) = loop {
             let (lines, places) = read_from(&self.out, from);
+            let counted = self.energy_by.is_none()
+                || lines
+                    .iter()
+                    .any(|line| matches!(line, Ok(Line::Usage { at_ms, .. }) if *at_ms >= ended_ms));
             let later = lines.iter().position(|line| match line {
                 Ok(
                     Line::Fork { at_ms, .. }
@@ -550,8 +641,8 @@ impl Observer {
                     ended.unwrap_or_else(|| "it did not say why".into())
                 ));
             }
-            if reached || began.elapsed() > CATCH_UP {
-                break (lines, !reached);
+            if (reached && counted) || began.elapsed() > CATCH_UP {
+                break (lines, !reached, counted);
             }
             std::thread::sleep(POLL);
         };
@@ -592,6 +683,20 @@ impl Observer {
         observed.covers = self.covers.clone();
         observed.follows = self.follows.clone();
         observed.behind = behind;
+        match (&self.energy_by, &mut observed.used) {
+            (Some(by), Some(used)) => {
+                used.energy_by = by.clone();
+                used.whole = counted && !observed.lost && !behind && observed.unread == 0;
+            }
+            // One that does not say it covers this is not read as though it did.
+            (None, _) => observed.used = None,
+            (Some(by), None) => {
+                observed.used = Some(Used {
+                    energy_by: by.clone(),
+                    ..Used::default()
+                });
+            }
+        }
         // What it opened or asked about in the folder its command works in is all of it
         // only when nothing of the step's was lost, late or unplaced there.
         let within = (inputs.is_some() && within.whole && !observed.lost && !behind && observed.unread == 0)
@@ -769,6 +874,50 @@ pub struct Places<'a> {
 pub struct Within {
     pub paths: BTreeSet<String>,
     pub whole: bool,
+}
+
+/// What `processes` used, from the counts in `lines`: their part of what the tree used is
+/// their part of the time it ran. A stretch in which none of them ran is none of theirs.
+/// It is asked once all of the step's processes are known, since a count may hold one whose
+/// start is written after it. None when no count holds any of them.
+fn used_by(lines: &[Result<Line, ()>], processes: &BTreeSet<i64>) -> Option<Used> {
+    let add = |sum: &mut Option<f64>, microjoules: f64| *sum = Some(sum.unwrap_or(0.0) + microjoules / 1e6);
+    let mut all: Option<Used> = None;
+    for line in lines.iter().flatten() {
+        let Line::Usage {
+            cpu_us,
+            machine_cpu_us,
+            energy_uj,
+            cores_uj,
+            package_uj,
+            pids,
+            ..
+        } = line
+        else {
+            continue;
+        };
+        let own: u64 = pids
+            .iter()
+            .filter(|(pid, _)| processes.contains(pid))
+            .map(|(_, ran)| ran)
+            .sum();
+        if own == 0 {
+            continue;
+        }
+        // The tree's time as it is counted by processor, or by process: the two are read
+        // one after the other, and a part is never more than the whole.
+        let tree = pids.iter().map(|(_, ran)| ran).sum::<u64>().max(*cpu_us);
+        let used = all.get_or_insert_default();
+        used.cpu_seconds += own as f64 / 1e6;
+        used.machine_cpu_seconds += *machine_cpu_us as f64 / 1e6;
+        if let Some(energy) = energy_uj {
+            add(&mut used.energy_joules, *energy as f64 * own as f64 / tree as f64);
+        }
+        if let Some(drawn) = cores_uj.or(*package_uj) {
+            add(&mut used.drawn_joules, drawn as f64);
+        }
+    }
+    all
 }
 
 /// [`attributed`], of a step whose reads of its inputs are not asked about.
@@ -963,6 +1112,7 @@ pub fn attributed(
         }
     }
     observed.processes = processes.len();
+    observed.used = used_by(lines, &processes);
     let mut kinds: Vec<Unplaced> = unplaced
         .into_iter()
         .map(|((program, path), (opens, failed))| Unplaced {
@@ -1258,6 +1408,61 @@ not a line
         let open = attribute(&said, 1, 100, 200, &places(None), 400);
         assert_eq!(open.refused, 0);
         assert_eq!(listed(&open).len(), 4);
+    }
+
+    /// What a step used is its own processes' part of each count: of the time as counted,
+    /// and of the tree's energy by their part of the tree's time. Another step's processes
+    /// and provable's own, in the same second, take theirs; a second in which none of the
+    /// step's ran adds nothing, to what was drawn either.
+    #[test]
+    fn a_steps_energy_is_its_processes_part_of_the_time_the_tree_ran() {
+        let said = lines(
+            r#"{"kind":"fork","at_ms":50,"pid":7,"ppid":1}
+{"kind":"fork","at_ms":100,"pid":10,"ppid":1}
+{"kind":"fork","at_ms":110,"pid":11,"ppid":10}
+{"kind":"usage","at_ms":150,"over_ms":100,"cpu_us":4000000,"machine_cpu_us":9000000,"energy_uj":8000000,"cores_uj":20000000,"package_uj":50000000,"pids":[[7,1000000],[10,2000000],[11,1000000]]}
+{"kind":"usage","at_ms":160,"over_ms":10,"cpu_us":500000,"machine_cpu_us":500000,"energy_uj":900000,"cores_uj":900000,"pids":[[1,500000]]}
+{"kind":"usage","at_ms":205,"over_ms":45,"cpu_us":1000000,"machine_cpu_us":2000000,"energy_uj":3000000,"cores_uj":4000000,"pids":[[1,500000],[11,500000]]}
+"#,
+        );
+        let places = Places {
+            own: &[],
+            system: &[],
+            not_system: &[],
+            hidden: None,
+        };
+        let used = attribute(&said, 1, 100, 200, &places, 400).used.unwrap();
+        // 3 of the 4 s and 6 of the 8 J; nothing; half of 1 s and of 3 J.
+        assert_eq!((used.cpu_seconds, used.machine_cpu_seconds), (3.5, 11.0));
+        assert_eq!((used.energy_joules, used.drawn_joules), (Some(7.5), Some(24.0)));
+        // Where nothing counts energy, the time is said and no energy is.
+        let said = lines(
+            r#"{"kind":"fork","at_ms":100,"pid":10,"ppid":1}
+{"kind":"usage","at_ms":150,"cpu_us":1000000,"machine_cpu_us":2000000,"pids":[[10,1000000]]}
+"#,
+        );
+        let used = attribute(&said, 1, 100, 200, &places, 400).used.unwrap();
+        assert_eq!(
+            (used.cpu_seconds, used.energy_joules, used.drawn_joules),
+            (1.0, None, None)
+        );
+    }
+
+    /// A count is asked for at once, and asking for counts does not put a renewal off.
+    #[test]
+    fn a_count_is_asked_for_at_once_and_the_lease_is_renewed_all_the_same() {
+        let (mut read, write) = std::io::pipe().unwrap();
+        let lease = Lease::keep(write, Duration::from_millis(50));
+        let began = Instant::now();
+        while began.elapsed() < Duration::from_millis(300) {
+            lease.count();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        drop(lease);
+        let mut said = String::new();
+        std::io::Read::read_to_string(&mut read, &mut said).unwrap();
+        assert!(said.starts_with("{\"count\":true}\n"), "{said}");
+        assert!(said.contains("{\"renew\":true}\n"), "{said}");
     }
 
     /// A lease is renewed for as long as it is held, by a line on its pipe each time, and

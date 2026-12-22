@@ -53,6 +53,10 @@ pub struct CheckCost {
     pub processor_seconds: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub memory_peak_bytes: Option<u64>,
+    /// The processor's energy for one run, as a mean over the runs that say it: as the
+    /// system said it, or as the machine's observer reckoned it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub energy_joules: Option<f64>,
     /// Its tests, when its command said how each ended.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tests: Option<TestsCost>,
@@ -121,6 +125,7 @@ pub fn costs(state: &Path, runs: usize) -> Costs {
     let mut suites: BTreeMap<String, (Sum, Sum)> = BTreeMap::new();
     let mut tests: BTreeMap<(String, String), Sum> = BTreeMap::new();
     let mut used: BTreeMap<String, (Sum, u64)> = BTreeMap::new();
+    let mut energy: BTreeMap<String, Sum> = BTreeMap::new();
     for run in &newest {
         let run_dir = folder.join(run);
         let Ok(steps) = fs::read_dir(run_dir.join("steps")) else {
@@ -153,6 +158,14 @@ pub fn costs(state: &Path, runs: usize) -> Costs {
                 let (processor, memory) = used.entry(check.to_owned()).or_default();
                 processor.add(usage.user_seconds + usage.system_seconds);
                 *memory = usage.memory_peak_bytes.max(*memory);
+            }
+            // The observer's is a part when it was not counted to the step's end.
+            let reckoned = &record["output"]["observed"]["used"];
+            if let Some(joules) = record["output"]["usage"]["energy_joules"]
+                .as_f64()
+                .or_else(|| reckoned["energy_joules"].as_f64().filter(|_| reckoned["whole"] == true))
+            {
+                energy.entry(check.to_owned()).or_default().add(joules);
             }
             let Ok(events) = fs::read_to_string(crate::events::file(&run_dir, check)) else {
                 continue;
@@ -217,6 +230,7 @@ pub fn costs(state: &Path, runs: usize) -> Costs {
                 max_seconds: ran.max,
                 processor_seconds: used.get(&check).map(|(processor, _)| processor.mean()),
                 memory_peak_bytes: used.get(&check).map(|(_, memory)| *memory),
+                energy_joules: energy.get(&check).map(Sum::mean),
                 tests,
                 check,
             }
@@ -251,8 +265,12 @@ pub fn said(costs: &Costs, state: &Path) -> Vec<String> {
         if let (Some(processor), Some(memory)) = (check.processor_seconds, check.memory_peak_bytes)
             && check.mean_seconds >= SAID_FROM
         {
+            let energy = check
+                .energy_joules
+                .map(|joules| format!(" and {joules:.0} J"))
+                .unwrap_or_default();
             lines.push(format!(
-                "            {processor:.1}s of processor time a run, {} of memory at most",
+                "            {processor:.1}s of processor time{energy} a run, {} of memory at most",
                 crate::usage::size(memory)
             ));
         }

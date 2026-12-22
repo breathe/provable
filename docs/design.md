@@ -1661,6 +1661,15 @@ addresses) is the observer's, below, and is asked for.
   so fifty times a second; on Linux several files each, so four times, where only a peak
   of memory between two can be missed. Read four times a second on macOS, the script of
   nine was covered to 46%.
+- **Energy on Linux is reckoned, by the observer.** There the processor counts its energy
+  for a core or for the whole package, never for a process, and reading the count takes a
+  privilege. So a step says its energy only in a run that is observed, and says it with
+  what was observed (`observed.used`), apart from what the system measured: the collector
+  divides what was drawn by who ran, second by second, and the step's is its processes'
+  part of the time. The step says what was divided and by which count, so the reckoning can
+  be judged. The run asks for a count as each step's command ends, so a step's last part
+  of a second is its own and nothing waits a second for it. Where no counter is, the time
+  is said and the energy is not.
 - **The same while it runs and after.** A command that runs for a second or more leaves a
   history as it goes: a line a second, then further apart, each a sixtieth of the run from
   the last, so an hour leaves some three hundred lines and nothing has to be cut. `provable

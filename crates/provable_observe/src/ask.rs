@@ -2,7 +2,8 @@
 //! what the collector answers to the run's file as it comes. It has no privilege.
 //!
 //! The run holds a lease, a pipe:
-//! - a line on the pipe renews the lease, and is passed on to the collector;
+//! - a line on the pipe renews the lease, or asks for a count of what the tree has used up
+//!   to now (`{"count":true}`), and is passed on to the collector;
 //! - the pipe's end closes it: the collector is told, writes its last line, and this ends.
 //!
 //! It always leaves the file saying what happened. Where the collector cannot be reached,
@@ -49,6 +50,25 @@ fn request(asked: &Asked) -> Vec<u8> {
     }
     said.push(0);
     said
+}
+
+/// What an asker says once it is watched for, a byte each: that it is alive, and that it
+/// wants what the tree has used counted now.
+pub const RENEW: u8 = b'r';
+pub const COUNT: u8 = b'c';
+
+/// The bytes that pass on each whole line the run wrote on its lease, which are taken from
+/// `said`: `{"count":true}` asks for a count, and any other line renews.
+fn passed_on(said: &mut Vec<u8>) -> Vec<u8> {
+    let whole = said.iter().rposition(|byte| *byte == b'\n').map_or(0, |end| end + 1);
+    said.drain(..whole)
+        .collect::<Vec<u8>>()
+        .split_inclusive(|byte| *byte == b'\n')
+        .map(|line| match Written::holds(line, b"\"count\"") {
+            true => COUNT,
+            false => RENEW,
+        })
+        .collect()
 }
 
 /// What has been written to the file, as far as this needs to know: how its first line
@@ -138,13 +158,15 @@ pub fn run(asked: &Asked, lease: impl Read + Send + 'static) -> Result<(), Strin
         .map_err(|error| format!("{}: {error}", asked.socket.display()))?;
     std::thread::spawn(move || {
         let mut lease = lease;
-        let mut said = [0u8; 256];
+        let mut some = [0u8; 256];
+        let mut said = vec![];
         loop {
-            match lease.read(&mut said) {
+            match lease.read(&mut some) {
                 Ok(0) => break,
                 Ok(count) => {
-                    let renewals = said[..count].iter().filter(|byte| **byte == b'\n').count();
-                    if renewals > 0 && to_collector.write_all(&vec![b'r'; renewals]).is_err() {
+                    said.extend(&some[..count]);
+                    let words = passed_on(&mut said);
+                    if !words.is_empty() && to_collector.write_all(&words).is_err() {
                         break;
                     }
                 }
@@ -200,6 +222,16 @@ mod tests {
         assert_eq!(request(&asked), b"observe\x0041\0/scratch\0/cache dir\0\0");
         let with_usage = Asked { usage: true, ..asked };
         assert_eq!(request(&with_usage), b"observe+usage\x0041\0/scratch\0/cache dir\0\0");
+    }
+
+    #[test]
+    fn each_whole_line_of_the_lease_is_passed_on_as_what_it_asks() {
+        let mut said = b"{\"renew\":true}\n{\"count\":true}\n{\"cou".to_vec();
+        assert_eq!(passed_on(&mut said), [RENEW, COUNT]);
+        assert!(passed_on(&mut said).is_empty());
+        said.extend(b"nt\":true}\n");
+        assert_eq!(passed_on(&mut said), [COUNT]);
+        assert!(said.is_empty());
     }
 
     #[test]
