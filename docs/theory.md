@@ -102,6 +102,15 @@ that another machine ran already, and that run is needed. So for provable:
 The missing work may be a compilation, a test, a second machine's run, a signature, or
 nothing.
 
+What it is to accept evidence is the subject of another paper, Lampson, Abadi, Burrows and
+Wobber, *Authentication in distributed systems*, 1992. A key *says* a statement, wherever
+the statement was fetched from, and that counts only if the key *speaks for* someone the
+reader already believes. A pin is that relation in its narrow form, for one kind of
+statement about one project. A new key is let in by a key that is believed saying so, never
+by its own word, and two keys that must both sign are one principal made of two. The paper
+limits a grant by its lifetime. provable's pins do not run out: one ends when it is taken
+off the list, and a reader that has not seen the list since still believes it.
+
 ### What is proved
 
 [proofs/rebuild.lean](../proofs/rebuild.lean) states these of a small model of a run, in

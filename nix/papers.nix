@@ -11,6 +11,11 @@ let
       url = "https://www.microsoft.com/en-us/research/uploads/prod/2018/03/build-systems.pdf";
       hash = "sha256-1sF1pIzJCMo/GF4ftGIOMnjFZVIYrGh9g9+n9AViTt4=";
     };
+    authentication = {
+      # Lampson, Abadi, Burrows and Wobber, Authentication in distributed systems, 1992.
+      url = "https://bwlampson.site/45-AuthenticationTheoryAndPractice/Acrobat.pdf";
+      hash = "sha256-2UrW6cX8YQI4Ars83idrc2yib0odiuAmwhrWLOltSFY=";
+    };
     transaction_concept = {
       # Gray, The transaction concept: virtues and limitations, 1981.
       url = "https://www.cs.purdue.edu/homes/bb/cs542-06Spr-bb/TCVL-Gray-81.pdf";
