@@ -208,8 +208,9 @@ impl Meter {
             used.disk_read_bytes = used.disk_read_bytes.max(read);
             used.disk_written_bytes = used.disk_written_bytes.max(written);
         } else {
-            used.disk_read_bytes = self.seen.values().map(|counts| counts.disk_read).sum();
-            used.disk_written_bytes = self.seen.values().map(|counts| counts.disk_written).sum();
+            let all = |of: fn(&Counts) -> u64| self.seen.values().map(of).sum();
+            used.disk_read_bytes = used.disk_read_bytes.max(all(|counts| counts.disk_read));
+            used.disk_written_bytes = used.disk_written_bytes.max(all(|counts| counts.disk_written));
             let seconds = used.user_seconds + used.system_seconds;
             let own: f64 = self.seen.values().map(Counts::own).sum();
             used.covered = Some(if seconds > 0.0 { (own / seconds).min(1.0) } else { 1.0 });

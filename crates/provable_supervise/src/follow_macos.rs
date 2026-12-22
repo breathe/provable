@@ -192,7 +192,7 @@ fn unit() -> f64 {
 
 /// `rusage_info_v6` of `<sys/resource.h>` as an array: an id of 16 bytes, then 44 counts,
 /// then 12 kept for later, each 8 bytes.
-const USAGE_WORDS: usize = 2 + 44 + 12;
+pub(crate) const USAGE_WORDS: usize = 2 + 44 + 12;
 const USAGE_VERSION: i32 = 6;
 
 /// What process `pid` has used, while it runs or has ended and is not reaped: the system
@@ -202,11 +202,13 @@ pub fn read(pid: i32) -> Option<Counts> {
     // SAFETY: `words` is as large as the structure this version writes, is aligned as it is
     // (its widest field is a `u64`), and outlives the call.
     let failed = unsafe { proc_pid_rusage(pid, USAGE_VERSION, words.as_mut_ptr().cast()) };
-    if failed != 0 {
-        return None;
-    }
+    (failed == 0).then(|| counts(&words))
+}
+
+/// What the system's counts say.
+pub(crate) fn counts(words: &[u64; USAGE_WORDS]) -> Counts {
     let seconds = |at: usize| words[at] as f64 * unit();
-    Some(Counts {
+    Counts {
         user: seconds(2),
         system: seconds(3),
         // What the system's own tools show as a process's memory: with what it asked of the
@@ -215,7 +217,10 @@ pub fn read(pid: i32) -> Option<Counts> {
         waited_user: seconds(12),
         waited_system: seconds(13),
         disk_read: words[18],
-        disk_written: words[19],
+        // The system gives this as all disk traffic less what was read, two counts it does not
+        // change together: read between the two, it is below zero, as a huge number. The next
+        // reading has it right.
+        disk_written: u64::try_from(words[19].cast_signed()).unwrap_or(0),
         energy: Some(words[42] as f64 / 1e9),
-    })
+    }
 }

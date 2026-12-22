@@ -406,6 +406,20 @@ fn children_too_short_to_read_are_in_the_time() {
     }
 }
 
+/// The system works out what a process wrote from two counts it does not change together, so
+/// a reading made between the two is below zero. That is nothing written yet, and not more
+/// than any disk holds.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_count_read_below_zero_is_nothing_written() {
+    let mut words = [0; crate::follow::USAGE_WORDS];
+    (words[18], words[19]) = (8192, 4096_u64.wrapping_sub(8192));
+    let between = crate::follow::counts(&words);
+    assert_eq!((between.disk_read, between.disk_written), (8192, 0));
+    words[19] = 4096;
+    assert_eq!(crate::follow::counts(&words).disk_written, 4096);
+}
+
 /// A command that was stopped used what it used.
 #[test]
 fn a_stopped_command_says_what_it_used() {
