@@ -111,6 +111,9 @@ pub struct GateReport {
     /// (`claims/<commit>/<run>.json`), or why it could not be judged; none when it was not
     /// admitted or claims nothing.
     pub claims: Option<Result<crate::claims::Judgement, String>>,
+    /// A line of the commit's message that says a kind of change and is not read as a claim,
+    /// and why, admitted or not; an error when the message could not be read. Refuses nothing.
+    pub unread_claim: Result<Option<String>, String>,
     /// The run that was of this commit's tree before it was a commit, and how much of what
     /// the target requires it proved: said, and no part of the judgement.
     pub earlier: Option<crate::earlier::Earlier>,
@@ -1226,6 +1229,7 @@ pub fn gate(nix: &dyn Nix, options: &GateOptions) -> Result<GateReport, String> 
     Ok(GateReport {
         earlier,
         claims,
+        unread_claim: crate::claims::unread_of(&options.flake, &commit),
         answered,
         recheck_after: target.recheck_after,
         landed,

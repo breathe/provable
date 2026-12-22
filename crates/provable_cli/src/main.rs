@@ -3045,6 +3045,11 @@ fn say_gated(report: &provable_cli::gate::GateReport, state: &std::path::Path) -
         }
         Some(Err(why)) => println!("claims: not judged: {why}"),
     }
+    match &report.unread_claim {
+        Ok(None) => {}
+        Ok(Some(said)) => println!("claims: warning: {said}"),
+        Err(why) => println!("claims: the commit's message could not be read: {why}"),
+    }
     // Where the admitted commit landed, when the target says where one does.
     let landed = match &report.landed {
         None => true,
@@ -4395,6 +4400,10 @@ fn main() -> ExitCode {
                     return ExitCode::from(2);
                 }
             };
+            // Said first as well as by the gate: until it lands, the message can be amended.
+            if let Ok(Some(said)) = provable_cli::claims::unread_of(&options.flake, &subject.commit) {
+                println!("claims: warning: {said}");
+            }
             options.of = provable_cli::subject::Of::Rev(subject.commit.clone());
             options.interrupted = match provable_supervise::interrupt_flag() {
                 Ok(flag) => flag,

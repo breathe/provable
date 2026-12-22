@@ -35,6 +35,8 @@ that prove for this repository, and waits for them as --wait or the target says.
 A commit that claims something in its trailers (`Change:`, `Test:`, `Measure:`) has each
 claim judged from the records. For a `fix`, its test is also run on the parent's code, to
 see it fail there. A claim refuses a commit only when the target says so (`claims`).
+Trailers are the message's last paragraph, every line of it `Name: value`. A `Change:`
+anywhere else is not read, and a warning says so.
 
 A commit that is not admitted may still have left builds in the binary cache.
 

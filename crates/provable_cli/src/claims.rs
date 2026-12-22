@@ -90,6 +90,34 @@ pub fn trailers(message: &str) -> Vec<(String, String)> {
     }
 }
 
+/// The line of `message` that says a kind of change and is not read as a claim: a `Change:`
+/// outside the last paragraph (a blank line before a later trailer puts it there), or in a
+/// last paragraph that has a line which is not `Name: value`. Only a line that says kinds
+/// and nothing else, so prose is not taken for one; none when a claim is read.
+pub fn unread(message: &str) -> Option<&str> {
+    if !claims(message).changes.is_empty() {
+        return None;
+    }
+    message.trim().lines().skip(1).map(str::trim).find(|line| {
+        line.split_once(':').is_some_and(|(key, value)| {
+            key.eq_ignore_ascii_case("change")
+                && value
+                    .split(',')
+                    .all(|kind| KINDS.iter().any(|known| kind.trim().eq_ignore_ascii_case(known)))
+        })
+    })
+}
+
+/// `unread` of a commit's message, in words for a person.
+pub fn unread_of(repository: &Path, commit: &str) -> Result<Option<String>, String> {
+    let message = git(repository, &["log", "-1", "--format=%B", commit])?;
+    Ok(unread(&message).map(|line| {
+        format!(
+            "\"{line}\" is not read as a claim: trailers are the message's last paragraph, every line of it `Name: value`, with no blank line between them"
+        )
+    }))
+}
+
 /// The names a `Test:` trailer lists: one, or several separated by commas. A comma inside
 /// brackets is part of a name, as in a test's parameters (`test_sum[1, 2]`).
 fn listed(value: &str) -> Vec<String> {

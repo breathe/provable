@@ -3988,6 +3988,52 @@ fn a_target_that_requires_its_claims_refuses_a_commit_they_do_not_hold_for() {
     let free = gate(&nix, &options(true)).unwrap();
     assert!(free.admission.admitted && claims_requirement(&free).is_none());
     assert_eq!(free.claims.unwrap().unwrap().verdicts[0].kind, "feature");
+    assert_eq!(free.unread_claim, Ok(None));
+
+    // A blank line before the last trailer: nothing is claimed, and that is said.
+    let unread = gated(
+        "Add\n\nChange: feature\nTest: old\n\nCo-Authored-By: A <a@b.invalid>",
+        true,
+    );
+    assert!(unread.admission.admitted && unread.claims.is_none());
+    let said = unread.unread_claim.unwrap().unwrap();
+    assert!(said.starts_with("\"Change: feature\" is not read as a claim"), "{said}");
+}
+
+/// A `Change:` that is not read as a claim is found wherever it was written, and only one
+/// that says a kind: a claim that is read, and prose, are not taken for one.
+#[test]
+fn a_change_line_that_is_not_read_is_found() {
+    use crate::claims::{KINDS, claims, unread};
+    for kind in KINDS {
+        let line = format!("Change: {kind}");
+        for message in [
+            // A blank line before the last trailer.
+            format!("S\n\nWhy.\n\n{line}\nTest: t\n\nCo-Authored-By: A <a@b.invalid>"),
+            // A line of the last paragraph that is no trailer.
+            format!("S\n\nWhy it is so,\nin words.\n{line}\nTest: t"),
+            format!("S\n\n{line}\nRule: one that goes on\n  over the line"),
+            // No blank line after the subject.
+            format!("S\n{line}"),
+        ] {
+            assert!(claims(&message).is_empty(), "{message}");
+            assert_eq!(unread(&message), Some(line.as_str()), "{message}");
+        }
+        for message in [
+            format!("S\n\n{line}\nCo-Authored-By: A <a@b.invalid>"),
+            format!("S\n\nWhy.\n\n{line}\n"),
+            // The subject, and prose.
+            format!("{line}\n\nWhy."),
+            format!("S\n\nChange: {kind} the lock, then go on.\n\nSigned-off-by: A"),
+            "S\n\nWhy.".to_owned(),
+        ] {
+            assert_eq!(unread(&message), None, "{message}");
+        }
+    }
+    assert_eq!(
+        unread("S\n\nchange: Fix, feature\n\nSigned-off-by: A"),
+        Some("change: Fix, feature")
+    );
 }
 
 /// The gate evaluates at the commit, runs nothing, and admits only on evidence: a pass under

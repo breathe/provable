@@ -497,6 +497,8 @@ it. A claim is a prediction, tested by steps that run anyway.
 
 - **Claims are optional, and a kind exists only because provable can test it.** A target
   chooses whether to refuse a contradicted claim, or to require each to be borne out.
+- **A claim that is not read is said.** One written where trailers are not read would look
+  like a commit that claims nothing.
 - **Seeing a fix fail first** means running its test on the parent's code, so provable must
   tell the test from the code and run one alone. A repository that does not declare how is
   not refused. Its fixes are judged with the first half unobserved, and the record says what
