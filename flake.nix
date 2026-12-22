@@ -28,6 +28,8 @@
         "aarch64-darwin"
       ];
       forSystems = f: nixpkgs.lib.genAttrs systems (system: f nixpkgs.legacyPackages.${system});
+      # A public key kept in a file, as a target names it.
+      key = file: lib.removeSuffix "\n" (builtins.readFile file);
       lib = nixpkgs.lib;
 
       # The one Rust toolchain (cargo, rustc, clippy, rustfmt) the shell and the package use.
@@ -459,24 +461,30 @@
             ./templates
           ];
         };
-        channelAuthority = "provable-channel";
-        # And co-signed by a post-quantum key the same hardware holds (ML-DSA-65), over the
+        # Signed by the key of whichever machine gates: `this-machine` is each machine's name,
+        # in its routes, for its own. And co-signed by a post-quantum key the same hardware holds (ML-DSA-65), over the
         # record, the generated flake and the count of the channel's moves: the commit's own
         # signature is of an algorithm a quantum computer breaks, and this one is not. A
         # taker that names both keys requires both.
-        channelCosigner = "provable-channel-pq";
+        channelAuthority = "this-machine";
+        channelCosigner = "this-machine-pq";
+        # The two machines that may gate: a key each one's hardware holds, and its co-signing
+        # key (a TPM has no post-quantum signature of its own, so it seals that one).
         channelKeys = [
+          (key ./keys/machine_1.pub)
+          (key ./keys/machine_1_mldsa65.pub)
+          (key ./keys/machine_2.pub)
+          (key ./keys/machine_2_mldsa65.pub)
+          # The keys before those, until what they signed is replaced.
           "ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBOYT7AVBWVlgO/7MUmGjg5Pgk7legTAQPoj7EXoaIJv8D4aAApEvX22RL72UZyhCcL42E6pDXymDjkRtWONNYq0="
-          (lib.removeSuffix "\n" (builtins.readFile ./keys/channel_mldsa65.pub))
-          # A second machine that may gate: the key its TPM holds, and its co-signing key,
-          # which the TPM seals (a TPM has no post-quantum signature of its own).
+          (key ./keys/channel_mldsa65.pub)
           "ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBJ6ZO3ipIHNeDd0tdZFD1/pO2HhR0JHYCb2V9fUh2kf8s74Pu+e5lXcVY0ySl6oG6z3b8gJtX+AWFs0GlCUPA/Y="
-          (lib.removeSuffix "\n" (builtins.readFile ./keys/channel_mldsa65_2.pub))
+          (key ./keys/channel_mldsa65_2.pub)
         ];
         # Either machine may gate, and neither can run the other's checks: a gate shares the
         # passes it made beside the builds, signed by its post-quantum key, and takes the
         # ones the other shared, when one of these keys signed them.
-        passAuthority = "provable-channel-pq";
+        passAuthority = "this-machine-pq";
         # A gate told no wait waits this long for the Linux machine's checks and builds; an
         # admit starts a recheck behind itself; and an admitted commit lands on main.
         wait = 900;
@@ -488,8 +496,10 @@
           branch = "main";
         };
         passKeys = [
-          (lib.removeSuffix "\n" (builtins.readFile ./keys/channel_mldsa65.pub))
-          (lib.removeSuffix "\n" (builtins.readFile ./keys/channel_mldsa65_2.pub))
+          (key ./keys/machine_1_mldsa65.pub)
+          (key ./keys/machine_2_mldsa65.pub)
+          (key ./keys/channel_mldsa65.pub)
+          (key ./keys/channel_mldsa65_2.pub)
         ];
       };
 

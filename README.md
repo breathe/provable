@@ -293,9 +293,10 @@ key is not the one the flake pins, so give its public half for the read-back (`-
 "$(cat ~/.cache/provable/keys/provable-local-1.pub)"`). A machine that keeps no key in a
 file names a routes file in `PROVABLE_AUTHORITIES` instead, with `provable-build` sealed to
 its hardware (`provable authority seal`), and for the flake's other authorities
-`provable-channel`, a key the hardware holds (`provable authority make-key`), which signs
-the channel of admitted commits before the gate pushes it to `origin`, and
-`provable-channel-pq`, the post-quantum key that co-signs it. On a machine without
+`this-machine`, a key the machine's hardware holds (`provable authority make-key`), which
+signs the channel of admitted commits before the gate pushes it to `origin`, and
+`this-machine-pq`, the post-quantum key that co-signs it and signs the passes the machine
+shares. One pair serves every project the machine works for. On a machine without
 the channel's key the gate still judges and records; it says the channel did not move.
 
 Then prove, commit, build and push, and judge the commit, running nothing:
