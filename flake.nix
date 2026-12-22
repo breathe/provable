@@ -462,10 +462,10 @@
           ];
         };
         # Signed by the key of whichever machine gates: `this-machine` is each machine's name,
-        # in its routes, for its own. And co-signed by a post-quantum key the same hardware holds (ML-DSA-65), over the
-        # record, the generated flake and the count of the channel's moves: the commit's own
-        # signature is of an algorithm a quantum computer breaks, and this one is not. A
-        # taker that names both keys requires both.
+        # in its routes, for its own. And co-signed by a post-quantum key the same hardware
+        # holds (ML-DSA-65), over the record, the generated flake and the count of the
+        # channel's moves: the commit's own signature is of an algorithm a quantum computer
+        # breaks, and this one is not. A taker that names both keys requires both.
         channelAuthority = "this-machine";
         channelCosigner = "this-machine-pq";
         # The two machines that may gate: a key each one's hardware holds, and its co-signing
@@ -475,11 +475,6 @@
           (key ./keys/machine_1_mldsa65.pub)
           (key ./keys/machine_2.pub)
           (key ./keys/machine_2_mldsa65.pub)
-          # The keys before those, until what they signed is replaced.
-          "ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBOYT7AVBWVlgO/7MUmGjg5Pgk7legTAQPoj7EXoaIJv8D4aAApEvX22RL72UZyhCcL42E6pDXymDjkRtWONNYq0="
-          (key ./keys/channel_mldsa65.pub)
-          "ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBJ6ZO3ipIHNeDd0tdZFD1/pO2HhR0JHYCb2V9fUh2kf8s74Pu+e5lXcVY0ySl6oG6z3b8gJtX+AWFs0GlCUPA/Y="
-          (key ./keys/channel_mldsa65_2.pub)
         ];
         # Either machine may gate, and neither can run the other's checks: a gate shares the
         # passes it made beside the builds, signed by its post-quantum key, and takes the
@@ -498,6 +493,7 @@
         passKeys = [
           (key ./keys/machine_1_mldsa65.pub)
           (key ./keys/machine_2_mldsa65.pub)
+          # They sign nothing now. A pass they signed is taken while its key stands.
           (key ./keys/channel_mldsa65.pub)
           (key ./keys/channel_mldsa65_2.pub)
         ];
