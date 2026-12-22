@@ -1419,6 +1419,16 @@ fn check_begun(
             if let Err(error) = crate::events::say(&run_dir, &spec.name, ended) {
                 record.output.insert("event_error".into(), error.to_string().into());
             }
+            // The numbers its command sent, kept when its events are gone; before its record
+            // too, for the same reason.
+            if !record.processes.is_empty() {
+                let kept = serde_json::to_value(&record)
+                    .map_err(|error| error.to_string())
+                    .and_then(|record| crate::measured::keep(&state, &record));
+                if let Err(error) = kept {
+                    record.output.insert("measurement_error".into(), error.into());
+                }
+            }
             let bytes = record.encode().map_err(|e| format!("check {}: {e}", spec.name))?;
             store
                 .create(&record_name, &bytes)

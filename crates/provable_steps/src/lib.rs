@@ -7,8 +7,10 @@
 //! rules, and a record that breaks them is never written.
 //!
 //! The sequence runner that declares steps and writes these records comes next; this crate
-//! starts with the record it writes. An effect is recorded as a [`transaction`].
+//! starts with the record it writes. An effect is recorded as a [`transaction`], and what was
+//! read of a step as a [`measurement`].
 
+pub mod measurement;
 pub mod transaction;
 
 use provable_records::Schema;
@@ -195,6 +197,8 @@ pub struct StepRecord {
     /// - `summary`: the line the check wrote of what it found; `summary_withheld`: why it is
     ///   not kept.
     /// - `event_error`: why one of provable's own events could not be written.
+    /// - `measurement_error`: why the numbers its command sent could not be kept as a
+    ///   [`measurement::Measurement`].
     ///
     /// What it left:
     /// - `outputs`: those it holds, made or reused (`path`, `manifest`, `root`), or, for a

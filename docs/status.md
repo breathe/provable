@@ -25,7 +25,7 @@ as the design says.
 
 | Section | What is not built |
 |---|---|
-| The model | A step's record says its kind as `build`, `test`, `change` or `read`, not as computation, observation or effect, and names no resource. An observation leaves no measurement record of its own kind, and nothing ends a measurement when an effect touches its resource. Rule 5 is held by nothing. A check's kind is not worked out from what it declares: one that declares a network, or runs on a schedule, leaves a pass as a computation does. What is done to a service is recorded as a transaction and settled when it is cut short; a take, a deployment that replaces no service and a restart by a configuration are not: each records only how it ended, in its own form, so one that was killed half way is not found open. |
+| The model | A step's record says its kind as `build`, `test`, `change` or `read`, not as computation, observation or effect, and names no resource. Nothing ends a measurement when an effect touches its resource. Rule 5 is held by nothing. A check's kind is not worked out from what it declares: one that declares a network, or runs on a schedule, leaves a pass as a computation does. What is done to a service is recorded as a transaction and settled when it is cut short; a take, a deployment that replaces no service and a restart by a configuration are not: each records only how it ended, in its own form, so one that was killed half way is not found open. |
 | A run's subject | Passes made in one checkout are not found from another of the same repository on the same machine. |
 | Checks keyed by what they consume | On Linux `lib.cargo`'s checks do not yet build with the slot shown at fixed paths, so on both systems a binary that takes a path in as text when it compiles (`env!("CARGO_MANIFEST_DIR")`) is of its checkout, and is said to be. A miss names files, not the package they are in, and says that the shell changed but not what in it. The event tools, which are provable's own build, are in the key of each Cargo test and of each check that names them: a change to them runs those again. |
 | What reuse assumes | A recheck runs behind a run that asks for it, and not on a machine that is idle between requests. |
@@ -40,7 +40,7 @@ as the design says.
 
 | Section | What is not built |
 |---|---|
-| One evidence model | Its rules are not held by tests, and records do not share the fields it names. No projection is named or versioned, and no measurement states its conditions. A contradiction found after a commit was admitted is not recorded against that commit. |
+| One evidence model | Its rules are not held by tests, and records do not share the fields it names. Only the numbers a check sends are kept as a measurement: what the supervisor and the observer read of a step is still in the step's record, with no projection, version or conditions, and how long each test took is only in the events. A contradiction found after a commit was admitted is not recorded against that commit. |
 | What a step used | A build entry's step does not say, since Nix's daemon starts what it runs. The network is not counted on macOS. A check cannot declare a bound, and no schedule reads what a step's earlier runs held. |
 | An observer of what a step's processes do | On macOS there is no collector of provable's: the observer there is a program outside provable. Two runs that ask one observer do not take turns on macOS. |
 | Marked data | What a build made and what a deployment's command left are not searched. |

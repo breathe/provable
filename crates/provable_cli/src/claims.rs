@@ -431,20 +431,32 @@ impl Readings {
 
 /// What the runs here read of each measure, on the parent's inputs and on the commit's.
 struct Found {
-    series: Vec<MeasureSeen>,
+    series: Vec<Series>,
     /// The checks that ran on either, whether or not they sent a reading.
     checks: std::collections::BTreeSet<String>,
+    /// Why a step's measurement could not be read, for each that could not.
+    unread: Vec<String>,
+}
+
+/// The readings of one measure under conditions that agree.
+struct Series {
+    seen: MeasureSeen,
+    /// Those conditions, when the check was read under others too.
+    under: Option<String>,
 }
 
 /// The readings of every measure a check sent in a run on `commit`'s inputs or `parent`'s.
 /// A check's inputs at a commit are the keys of its steps whose run was at that commit with
 /// nothing changed in the tree; every step under one of those keys, at whatever commit or
 /// none, read the same inputs, and its readings count. A step reused or not started read
-/// nothing.
+/// nothing. Readings are compared only where their conditions agree
+/// (`provable_steps::measurement`).
 fn found(state: &Path, parent: Option<&str>, commit: &str) -> Found {
+    use provable_steps::measurement::Conditions;
     use std::collections::{BTreeMap, BTreeSet};
-    struct Step {
-        run: std::path::PathBuf,
+    struct Step<'a> {
+        state: &'a Path,
+        record: serde_json::Value,
         check: String,
         key: String,
         revision: Option<String>,
@@ -453,11 +465,11 @@ fn found(state: &Path, parent: Option<&str>, commit: &str) -> Found {
     let mut steps = vec![];
     // The branch's runs, and those `provable prove --due` made on a parent's code for its readings
     // (`crate::due::parent_readings`).
-    let roots = [state.join("runs"), crate::due::parent_state(state).join("runs")];
-    for run in roots
-        .iter()
-        .flat_map(|root| std::fs::read_dir(root).into_iter().flatten().flatten())
-    {
+    let of_parent = crate::due::parent_state(state);
+    for (state, run) in [state, &of_parent].into_iter().flat_map(|state| {
+        let runs = std::fs::read_dir(state.join("runs"));
+        runs.into_iter().flatten().flatten().map(move |run| (state, run))
+    }) {
         for file in std::fs::read_dir(run.path().join("steps"))
             .into_iter()
             .flatten()
@@ -476,11 +488,12 @@ fn found(state: &Path, parent: Option<&str>, commit: &str) -> Found {
                 continue;
             };
             steps.push(Step {
-                run: run.path(),
+                state,
                 check: check.to_owned(),
                 key: key.to_owned(),
                 revision: record["output"]["source"]["revision"].as_str().map(str::to_owned),
                 dirty: record["output"]["source"]["dirty"] != false,
+                record,
             });
         }
     }
@@ -493,9 +506,16 @@ fn found(state: &Path, parent: Option<&str>, commit: &str) -> Found {
     };
     let (at_commit, at_parent) = (keys_at(Some(commit)), keys_at(parent));
     let mut checks = BTreeSet::new();
-    // By check and measure: the readings on the parent's inputs, on the commit's, the unit.
-    type Sides = (Vec<f64>, Vec<f64>, Option<String>);
-    let mut read: BTreeMap<(String, String), Sides> = BTreeMap::new();
+    let mut unread = vec![];
+    // By check and measure, for each of the conditions it was read under: the readings on
+    // the parent's inputs, on the commit's, the unit.
+    #[derive(Default)]
+    struct Sides {
+        parent: Vec<f64>,
+        commit: Vec<f64>,
+        unit: Option<String>,
+    }
+    let mut read: BTreeMap<(String, String), Vec<(Conditions, Sides)>> = BTreeMap::new();
     for step in &steps {
         let id = (step.check.clone(), step.key.clone());
         let (on_parent, on_commit) = (at_parent.contains(&id), at_commit.contains(&id));
@@ -503,33 +523,49 @@ fn found(state: &Path, parent: Option<&str>, commit: &str) -> Found {
             continue;
         }
         checks.insert(step.check.clone());
-        let events = step.run.join("events").join(format!("{}.jsonl", step.check));
-        for line in std::fs::read_to_string(events).unwrap_or_default().lines() {
-            let Ok(sent) = serde_json::from_str::<serde_json::Value>(line) else {
-                continue;
-            };
-            if sent["by"] != "command" {
+        let measurement = match crate::measured::of(step.state, &step.record) {
+            Ok(Some(measurement)) => measurement,
+            Ok(None) => continue,
+            Err(why) => {
+                unread.push(why);
                 continue;
             }
-            let Ok(provable_events::measuring::MeasureEvent::Measure { name, value, unit }) =
-                serde_json::from_value(sent["event"].clone())
-            else {
-                continue;
+        };
+        for value in measurement.values {
+            let under = read.entry((step.check.clone(), value.name)).or_default();
+            let at = match under.iter().position(|(known, _)| known.agree(&measurement.conditions)) {
+                Some(at) => at,
+                None => {
+                    under.push((measurement.conditions.clone(), Sides::default()));
+                    under.len() - 1
+                }
             };
-            let entry = read.entry((step.check.clone(), name)).or_default();
+            let sides = &mut under[at].1;
             if on_parent {
-                entry.0.push(value);
+                sides.parent.extend(&value.readings);
             }
             if on_commit {
-                entry.1.push(value);
+                sides.commit.extend(&value.readings);
             }
-            entry.2 = entry.2.take().or(unit);
+            sides.unit = sides.unit.take().or(value.unit);
         }
     }
     let shared: BTreeSet<&String> = at_commit.intersection(&at_parent).map(|(check, _)| check).collect();
     let series = read
         .into_iter()
-        .map(|((check, measure), (parent, commit, unit))| {
+        .flat_map(|(named, mut under)| {
+            let several = under.len() > 1;
+            // Read under some conditions on both sides, those on one side alone have nothing
+            // to be compared with, and say nothing.
+            let compared = |(_, sides): &(Conditions, Sides)| !sides.parent.is_empty() && !sides.commit.is_empty();
+            if under.iter().any(compared) {
+                under.retain(compared);
+            }
+            under
+                .into_iter()
+                .map(move |(conditions, sides)| (named.clone(), several.then(|| conditions.said()), sides))
+        })
+        .map(|((check, measure), under, Sides { parent, commit, unit })| {
             let (at_parent, at_commit) = (Readings::of(&parent), Readings::of(&commit));
             let same_inputs = shared.contains(&check);
             let enough = at_parent.n >= READINGS && at_commit.n >= READINGS && !same_inputs;
@@ -539,7 +575,7 @@ fn found(state: &Path, parent: Option<&str>, commit: &str) -> Found {
                 _ => None,
             };
             let change = moved.as_ref().and_then(|_| Moved::of(&at_parent, &at_commit));
-            MeasureSeen {
+            let seen = MeasureSeen {
                 check,
                 measure,
                 unit,
@@ -548,10 +584,11 @@ fn found(state: &Path, parent: Option<&str>, commit: &str) -> Found {
                 same_inputs,
                 moved,
                 change,
-            }
+            };
+            Series { seen, under }
         })
         .collect();
-    Found { series, checks }
+    Found { series, checks, unread }
 }
 
 /// Which way a claimed measure is said to move, from the last word of `Measure:`: `down`
@@ -582,10 +619,12 @@ fn by_measures(kind: &str, named: &[String], found: &Found) -> Verdict {
     let (mut moved, mut against, mut short) = (false, false, false);
     for claimed in named {
         let (name, way) = measure_claimed(claimed);
-        let matching: Vec<&MeasureSeen> = found
+        let matching: Vec<&Series> = found
             .series
             .iter()
-            .filter(|s| s.measure == name || s.check == name || format!("{}.{}", s.check, s.measure) == name)
+            .filter(|Series { seen: s, .. }| {
+                s.measure == name || s.check == name || format!("{}.{}", s.check, s.measure) == name
+            })
             .collect();
         if matching.is_empty() {
             short = true;
@@ -596,10 +635,11 @@ fn by_measures(kind: &str, named: &[String], found: &Found) -> Verdict {
                 false => format!("no check here read {name} on the parent's or the commit's inputs"),
             });
         }
-        for series in matching {
+        for Series { seen: series, under } in matching {
             let unit = series.unit.as_deref();
+            let under = under.as_ref().map(|under| format!(" ({under})")).unwrap_or_default();
             let both = format!(
-                "{}.{} {} at the parent, {} here",
+                "{}.{}{under} {} at the parent, {} here",
                 series.check,
                 series.measure,
                 series.at_parent.said(unit),
@@ -632,6 +672,14 @@ fn by_measures(kind: &str, named: &[String], found: &Found) -> Verdict {
             said.push(format!("{both}: {outcome}"));
             seen.push(series.clone());
         }
+    }
+    // What could not be read might have been a reading of any of them.
+    if let Some(why) = found.unread.first() {
+        short = true;
+        said.push(format!(
+            "{} of the measurements could not be read, the first: {why}",
+            found.unread.len()
+        ));
     }
     let bearing = if against {
         Bearing::NotBorneOut

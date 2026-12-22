@@ -2694,7 +2694,7 @@ fn the_reference_names_every_record_and_where_it_is_defined() {
     let mut sources = sources!(
         admit audit authorities brought build cache change channel check claims collect confine
         costs deploy detached due earlier events evidence gate help hint hold holds hook inline_tests
-        keys landed machine marks nix objects offered old_runs project reach reads recheck red root roots run
+        keys landed machine marks measured nix objects offered old_runs project reach reads recheck red root roots run
         sample schedule scratch shared shell signal status stderr subject take tree turn
         usage
     );
@@ -2731,6 +2731,10 @@ fn the_reference_names_every_record_and_where_it_is_defined() {
         (
             "crates/provable_steps/src/lib.rs",
             include_str!("../../provable_steps/src/lib.rs"),
+        ),
+        (
+            "crates/provable_steps/src/measurement.rs",
+            include_str!("../../provable_steps/src/measurement.rs"),
         ),
         (
             "crates/provable_steps/src/transaction.rs",
@@ -27216,6 +27220,119 @@ fn a_measures_claim_short_of_readings_on_the_parent_is_given_them_by_due() {
     assert_eq!(verdict.bearing, Bearing::Unobserved, "{verdict:?}");
 }
 
+/// What a check measured stands without the events it was made from: a claim is judged the
+/// same once they are gone. And readings are compared only where their conditions agree:
+/// those the check took alone on the machine say nothing beside those it took sharing it.
+#[test]
+fn a_measurement_outlives_its_recording_and_is_compared_under_its_own_conditions() {
+    use crate::claims::{Bearing, judge};
+    use provable_steps::measurement::Measurement;
+    let repo = tempfile::tempdir().unwrap();
+    let store = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let git = |args: &[&str]| {
+        let mut with = vec!["-c", "user.name=test", "-c", "user.email=test@example.invalid"];
+        with.extend(args);
+        run_in(repo.path(), "git", &with).trim().to_owned()
+    };
+    git(&["init", "-q", "-b", "main"]);
+    git(&["commit", "-q", "--allow-empty", "-m", "Start"]);
+    let parent = git(&["rev-parse", "HEAD"]);
+    git(&[
+        "commit",
+        "-q",
+        "--allow-empty",
+        "-m",
+        "Wake less\n\nChange: performance\nMeasure: wakeups down",
+    ]);
+    let commit = git(&["rev-parse", "HEAD"]);
+    let admitted = state.path().join("admissions/main").join(&commit);
+    fs::create_dir_all(&admitted).unwrap();
+    fs::write(admitted.join("run0.json"), r#"{"admitted":true,"requirements":[]}"#).unwrap();
+    let src = store.path().join("src");
+    fs::create_dir(&src).unwrap();
+    let measuring = |name: &str, wakeups: &str, alone: bool| Spec {
+        always: true,
+        alone,
+        ..spec(
+            "idle",
+            &acts(
+                store.path(),
+                name,
+                &[&format!("event measure name=wakeups value:={wakeups} unit=/s")],
+            ),
+            &src,
+        )
+    };
+    let nix = FakeNix::new(store.path(), vec![]);
+    let cache = tempfile::tempdir().unwrap();
+    let options = Options {
+        flake: repo.path().into(),
+        state: state.path().into(),
+        only: vec!["idle".into()],
+        cache: CacheConfig {
+            root: cache.path().into(),
+            ..no_cache()
+        },
+        interrupted: Default::default(),
+        recheck: false,
+        jobs: 1,
+        select: Default::default(),
+        of: Default::default(),
+    };
+    let mut runs = vec![];
+    let mut read = |at: &str, name: &str, wakeups: &str, alone: bool| {
+        *nix.specs.borrow_mut() = vec![measuring(name, wakeups, alone)];
+        *nix.head.borrow_mut() = Some(at.to_owned());
+        for _ in 0..3 {
+            let ran = check(&nix, &options).unwrap();
+            assert_eq!(states(&ran), [("idle".into(), State::Succeeded)]);
+            runs.push(ran.run_dir);
+        }
+    };
+    let said = || {
+        let verdict = judge(state.path(), repo.path(), "main", &commit).unwrap().verdicts[0].clone();
+        (verdict.bearing, verdict.said)
+    };
+
+    // Alone at the parent and sharing the machine at the commit: lower, and not compared.
+    read(&parent, "before", "12", true);
+    read(&commit, "after", "6", false);
+    let (bearing, why) = said();
+    assert_eq!(bearing, Bearing::Unobserved, "{why}");
+    assert!(
+        why.contains("idle.wakeups (alone on the machine) 12/s (3) at the parent, no reading here: too few readings"),
+        "{why}"
+    );
+    // Alone at both, that is what the claim is judged by.
+    read(&commit, "after_alone", "9", true);
+    let borne = (
+        Bearing::BorneOut,
+        "idle.wakeups (alone on the machine) 12/s (3) at the parent, 9/s (3) here: down by about 25%".to_owned(),
+    );
+    assert_eq!(said(), borne);
+
+    let kept: Measurement =
+        provable_records::decode(&fs::read(runs[0].join("measurements/idle.sent.json")).unwrap()).unwrap();
+    assert_eq!(kept.conditions.alone, Some(true));
+    assert_eq!(kept.values[0].readings, [12.0]);
+    assert!(kept.span.is_some() && kept.of.key.is_some());
+    assert!(state.path().join(kept.recording.unwrap()).is_file());
+    for run in &runs {
+        fs::remove_dir_all(run.join("events")).unwrap();
+    }
+    assert_eq!(said(), borne);
+    // One that is there and cannot be read is not taken for a check that read nothing.
+    fs::write(runs[0].join("measurements/idle.sent.json"), "{").unwrap();
+    assert!(
+        said()
+            .1
+            .contains("1 of the measurements could not be read, the first: runs/"),
+        "{}",
+        said().1
+    );
+}
+
 /// How the readings decide a measure's claim: the way it moved against the way claimed, a
 /// spread they overlap in, inputs the commit did not change, a check that sends no reading,
 /// and a fix proven by a measure rather than a test. A step at no commit, or with changes
@@ -27256,12 +27373,20 @@ fn a_measures_claim_is_judged_by_the_readings_on_either_side() {
             };
             fs::write(
                 run.join("steps").join(format!("01_{check}.json")),
-                format!(r#"{{"step":"{check}","key":"{key}","state":"Failed","output":{{"source":{source}}}}}"#),
+                format!(
+                    r#"{{"run":"run{n:03}","step":"{check}","key":"{key}","state":"Failed","output":{{"source":{source}}}}}"#
+                ),
             )
             .unwrap();
             let reading = match check {
                 "silent" => String::new(),
-                _ => format!(r#"{{"by":"command","event":{{"kind":"measure","name":"wakeups","value":{value}}}}}"#),
+                _ => format!(
+                    "{}\n",
+                    serde_json::json!({
+                        "at": "2026-01-01T00:00:00.000Z", "log_bytes": 0, "by": "command",
+                        "event": { "kind": "measure", "name": "wakeups", "value": value },
+                    })
+                ),
             };
             fs::write(run.join("events").join(format!("{check}.jsonl")), reading).unwrap();
         }
