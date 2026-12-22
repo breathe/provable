@@ -304,23 +304,18 @@ pub struct Source {
     pub dirty: bool,
 }
 
-/// Whether `error` is a record of an earlier pass schema, which an earlier provable wrote.
-/// Such a pass binds a key this provable no longer computes, so it is never reused or
-/// compared with.
-fn earlier_pass_schema(error: &provable_records::Error) -> bool {
+/// Whether `error` is a pass of a schema this provable does not read, which an earlier or a
+/// later provable wrote. Such a pass is not compared with: a checkout is worked in by more
+/// than one provable, and what another wrote of one check says nothing against running this
+/// one. Under the very key that is asked for, it is an error still ([`find_pass`]).
+fn another_pass_schema(error: &provable_records::Error) -> bool {
     match error {
         provable_records::Error::Schema { found: Some(found), .. } => found
             .trim_matches('"')
             .strip_prefix("provable.pass.v")
-            .and_then(|v| v.parse::<u32>().ok())
-            .is_some_and(|v| Some(v) < current_pass_schema()),
+            .is_some_and(|version| version.parse::<u32>().is_ok()),
         _ => false,
     }
-}
-
-/// The number of the pass schema this provable writes.
-fn current_pass_schema() -> Option<u32> {
-    Pass::SCHEMA.strip_prefix("provable.pass.v")?.parse().ok()
 }
 
 const VERDICTS: &str = "verdicts";
@@ -395,14 +390,14 @@ pub fn record_pass(store: &dyn Store, pass: &Pass) -> Result<Created, provable_r
     }
 }
 
-/// The newest stored pass of `check`, by its `at`.
+/// The newest stored pass of `check`, by its `at`, of those this provable reads.
 pub fn newest_pass(store: &dyn Store, check: &str) -> Result<Option<Pass>, provable_records::Error> {
     let mut newest: Option<Pass> = None;
     for name in store.list(&Name::new(VERDICTS).expect("a plain name"))? {
         let pass = match provable_records::read::<Pass>(store, &name) {
             Ok(Some(pass)) => pass,
             Ok(None) => continue,
-            Err(error) if earlier_pass_schema(&error) => continue,
+            Err(error) if another_pass_schema(&error) => continue,
             Err(error) => return Err(error),
         };
         if pass.key_inputs.check == check && newest.as_ref().is_none_or(|n| pass.at > n.at) {

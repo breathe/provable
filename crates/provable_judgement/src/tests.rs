@@ -368,12 +368,20 @@ fn a_miss_names_the_fields_that_moved_and_the_files_that_changed_from_records_al
         );
     }
     assert!(provable_records::decode::<Pass>(old_schema.as_bytes()).is_err());
-    records
-        .create(
-            &provable_records::Name::new(format!("verdicts/{}.json", "0".repeat(64))).unwrap(),
-            old_schema.as_bytes(),
-        )
-        .unwrap();
+    // A pass of a schema before those, or of one a later provable writes, stops no check
+    // from being explained; under the key that is asked for, it is said.
+    let later = old_schema.replace("provable.pass.v9", "provable.pass.v9999");
+    for (key, unread) in [("0", &old_schema), ("1", &later)] {
+        let key = key.repeat(64);
+        records
+            .create(
+                &provable_records::Name::new(format!("verdicts/{key}.json")).unwrap(),
+                unread.as_bytes(),
+            )
+            .unwrap();
+        let key: Key = serde_json::from_value(key.into()).unwrap();
+        assert!(find_pass(&records, &key).is_err());
+    }
     assert!(matches!(
         explain(&records, &shelled, &old_manifest).unwrap(),
         Reuse::Miss { .. }
