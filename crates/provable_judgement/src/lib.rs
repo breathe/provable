@@ -19,11 +19,15 @@
 //! changed, from the manifests alone.
 
 mod admission;
+mod claims;
 mod explain;
 mod manifest;
+mod measures;
 mod standing;
 mod target;
 
+pub use claims::{AgainstParent, Changed, Observed, TestSeen, TestsSeen, Verdict, judge_claim, names_test};
+pub use measures::{How, MeasureSeen, Measured, Moved, READINGS, Read, Readings, Series, series};
 pub use standing::{Found, Missing, Since, judge_build, judge_missing, judge_pass, short, since};
 pub use target::{
     Bearing, BuildOffer, CheckOffer, ClaimsRequired, HeldBuild, LockedAuthority, Verifies, endorsed, judge_authorities,

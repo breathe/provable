@@ -407,10 +407,10 @@ const MAY_DEPEND_ON: &[(&str, &[&str])] = &[
     ("provable-event-tools", &["provable-events"]),
     ("provable-supervise", &[]),
     ("provable-trust", &[]),
-    ("provable-steps", &["provable-records", "provable-supervise"]),
-    // Deciding runs nothing: records, and nothing that starts a process, opens a
-    // connection or holds a credential.
-    ("provable-judgement", &["provable-records"]),
+    ("provable-steps", &["provable-records"]),
+    // Deciding runs nothing: records and what they mean, and nothing that starts a process,
+    // opens a connection or holds a credential, here or in what it depends on.
+    ("provable-judgement", &["provable-records", "provable-steps"]),
     // What reads the kernel does nothing else, and nothing below names it: a run reaches it
     // through its socket.
     ("provable-observe", &[]),
@@ -581,8 +581,10 @@ fn nothing_here_starts_a_process_or_opens_a_connection() {
     let sources = [
         ("lib.rs", include_str!("lib.rs")),
         ("admission.rs", include_str!("admission.rs")),
+        ("claims.rs", include_str!("claims.rs")),
         ("explain.rs", include_str!("explain.rs")),
         ("manifest.rs", include_str!("manifest.rs")),
+        ("measures.rs", include_str!("measures.rs")),
         ("standing.rs", include_str!("standing.rs")),
         ("target.rs", include_str!("target.rs")),
     ];

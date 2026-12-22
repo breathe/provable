@@ -518,6 +518,7 @@ name = "provable-judgement"
 version = "0.0.0"
 dependencies = [
  "provable-records",
+ "provable-steps",
  "serde",
  "serde_json",
  "sha2",
