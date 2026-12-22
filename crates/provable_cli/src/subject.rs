@@ -15,7 +15,6 @@
 
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 /// What a snapshot's commit says, with [`EMAIL`] and a date of 0: how one is told from a
 /// commit someone made, whoever names it.
@@ -140,7 +139,7 @@ impl Drop for Copy {
 
 /// `git` in `dir`, with `index` as its index when given: what it printed, trimmed.
 fn git(dir: &Path, index: Option<&Path>, arguments: &[&str]) -> Result<String, String> {
-    let mut command = Command::new("git");
+    let mut command = crate::git::command();
     command.arg("-C").arg(dir).args(arguments);
     if let Some(index) = index {
         command.env("GIT_INDEX_FILE", index);
@@ -259,7 +258,7 @@ pub fn take(flake: &Path, of: &Of) -> Result<Option<Subject>, String> {
     {
         return committed(head.clone(), asked).map(Some);
     }
-    let mut command = Command::new("git");
+    let mut command = crate::git::command();
     command
         .arg("-C")
         .arg(&top)

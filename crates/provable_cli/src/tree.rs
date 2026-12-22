@@ -8,14 +8,13 @@
 
 use sha2::{Digest, Sha256};
 use std::path::Path;
-use std::process::Command;
 use std::time::UNIX_EPOCH;
 
 /// The key of the repository holding `flake`, or `None` when `flake` is in no Git
 /// repository or Git cannot say: then nothing is remembered and every use evaluates.
 pub fn key(flake: &Path) -> Option<String> {
     let top = flake.ancestors().find(|dir| dir.join(".git").exists())?;
-    let output = Command::new("git")
+    let output = crate::git::command()
         .arg("-C")
         .arg(top)
         // A status that only reads: it must work where the repository cannot be written.

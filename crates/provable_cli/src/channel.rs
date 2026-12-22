@@ -578,7 +578,7 @@ fn git_push(repository: &Path, arguments: &[&str], turn: Option<&Turn>) -> Resul
 }
 
 fn git_given(repository: &Path, arguments: &[&str], stdin: Stdio, input: Option<&[u8]>) -> Result<String, String> {
-    let mut command = Command::new("git");
+    let mut command = crate::git::command();
     command
         .arg("-C")
         .arg(repository)
@@ -717,7 +717,7 @@ fn cosigned_by(flake: &Path, target: &str, at: &str, keys: &[String]) -> Result<
 /// The file `file` of the commit `at`, byte for byte: a signature is over what the file
 /// hashes to, and [`git`] trims what it reads.
 fn bytes_at(repository: &Path, at: &str, file: &str) -> Result<Vec<u8>, String> {
-    let output = Command::new("git")
+    let output = crate::git::command()
         .arg("-C")
         .arg(repository)
         .args(["show", &format!("{at}:{file}")])
@@ -966,7 +966,7 @@ pub fn sign_commit(
     helper: &provable_trust::hardware::Helper,
     handle: &Path,
 ) -> Result<String, String> {
-    let output = Command::new("git")
+    let output = crate::git::command()
         .arg("-C")
         .arg(repository)
         .args(["cat-file", "commit", unsigned])

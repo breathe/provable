@@ -2701,7 +2701,7 @@ fn the_reference_names_every_record_and_where_it_is_defined() {
     }
     let mut sources = sources!(
         admit audit authorities brought build cache change channel check claims collect confine
-        costs deploy detached due earlier events evidence gate help hint hold holds hook inline_tests
+        costs deploy detached due earlier events evidence gate git help hint hold holds hook inline_tests
         keys landed machine marks measured nix objects offered old_runs project reach reads recheck red root roots run
         sample schedule scratch shared shell signal status stderr subject take tree turn
         usage
@@ -2719,6 +2719,14 @@ fn the_reference_names_every_record_and_where_it_is_defined() {
         modules,
         "the modules this test reads against lib.rs"
     );
+    // And one of them alone starts Git, so what it says of every call is so.
+    let git: Vec<&str> = [("crates/provable_cli/src/main.rs", include_str!("main.rs"))]
+        .iter()
+        .chain(&sources)
+        .filter(|(_, text)| text.contains(r#"Command::new("git")"#))
+        .map(|(path, _)| *path)
+        .collect();
+    assert_eq!(git, ["crates/provable_cli/src/git.rs"], "who starts Git");
     sources.extend([
         (
             "crates/provable_judgement/src/lib.rs",

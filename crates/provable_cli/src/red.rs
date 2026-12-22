@@ -421,7 +421,7 @@ fn observe(
 }
 
 pub(crate) fn git(dir: &Path, environment: &[(&str, &std::ffi::OsStr)], arguments: &[&str]) -> Result<String, String> {
-    let output = std::process::Command::new("git")
+    let output = crate::git::command()
         .arg("-C")
         .arg(dir)
         .args(arguments)

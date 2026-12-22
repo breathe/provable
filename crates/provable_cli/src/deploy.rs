@@ -2177,7 +2177,7 @@ fn is_ancestor(repository: &str, commit: &str, of: &str) -> Result<bool, String>
     if commit == of {
         return Ok(true);
     }
-    let status = std::process::Command::new("git")
+    let status = crate::git::command()
         .args(["-C", repository, "merge-base", "--is-ancestor", commit, of])
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())

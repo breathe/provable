@@ -202,7 +202,7 @@ fn only_here<'a>(repository: &Path, target: &str, channels: &'a [Published]) -> 
 }
 
 fn git(dir: &Path, arguments: &[&str]) -> Result<String, String> {
-    let output = std::process::Command::new("git")
+    let output = crate::git::command()
         .arg("-C")
         .arg(dir)
         .args(arguments)

@@ -56,7 +56,7 @@ const ACCEPTED: &str = "refs/provable/accepted";
 const READING: &str = "refs/provable/reading";
 
 fn git(dir: &Path, arguments: &[&str]) -> Result<String, String> {
-    let output = std::process::Command::new("git")
+    let output = crate::git::command()
         .arg("-C")
         .arg(dir)
         .args(arguments)

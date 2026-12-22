@@ -21,6 +21,7 @@ pub mod earlier;
 pub mod events;
 pub mod evidence;
 pub mod gate;
+pub mod git;
 pub mod help;
 pub mod hint;
 pub mod hold;

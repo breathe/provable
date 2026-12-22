@@ -639,7 +639,7 @@ fn only_pins_moved(diff: &str) -> bool {
 }
 
 fn git(dir: &Path, arguments: &[&str]) -> Result<String, String> {
-    let output = std::process::Command::new("git")
+    let output = crate::git::command()
         .arg("-C")
         .arg(dir)
         .args(arguments)

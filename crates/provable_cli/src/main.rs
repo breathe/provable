@@ -678,7 +678,7 @@ fn authority_audit(routes: Option<PathBuf>, flake: &std::path::Path, state: Opti
             continue;
         };
         if provable_cli::channel::signed_by(flake, &at, &[public]).unwrap_or(false) {
-            let when = std::process::Command::new("git")
+            let when = provable_cli::git::command()
                 .arg("-C")
                 .arg(flake)
                 .args(["log", "-1", "--format=%cI", &at])
@@ -3964,7 +3964,7 @@ fn main() -> ExitCode {
                 eprintln!("provable show change: {what}");
                 ExitCode::from(2)
             };
-            let resolved = std::process::Command::new("git")
+            let resolved = provable_cli::git::command()
                 .arg("-C")
                 .arg(&flake)
                 .args(["rev-parse", "--verify", "--quiet", &format!("{commit}^{{commit}}")])
@@ -4005,7 +4005,7 @@ fn main() -> ExitCode {
             let deploy = provable_cli::deploy::default_root();
             // Who takes this repository, and by which keys, as the machine's file says: a
             // file that cannot be read is said and names none.
-            let remotes: Vec<String> = std::process::Command::new("git")
+            let remotes: Vec<String> = provable_cli::git::command()
                 .arg("-C")
                 .arg(&flake)
                 .args(["config", "--get-regexp", r"^remote\..*\.url$"])

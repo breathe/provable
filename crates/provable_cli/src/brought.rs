@@ -13,7 +13,6 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 /// What a commit of another repository brings.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -34,7 +33,7 @@ pub enum Brought {
 pub struct Fetched(RefCell<BTreeMap<PathBuf, Result<(), String>>>);
 
 fn git(folder: &Path, arguments: &[&str]) -> Result<String, String> {
-    let output = Command::new("git")
+    let output = crate::git::command()
         .arg("-C")
         .arg(folder)
         .args(arguments)
