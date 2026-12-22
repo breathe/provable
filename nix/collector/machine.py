@@ -63,7 +63,7 @@ with subtest("a file copied without a byte of it being read is still seen to be 
         "(sleep 4 | python3 /etc/ask.py observe $$ /tmp/copied.jsonl &) ; "
         "until grep -q ready /tmp/copied.jsonl 2>/dev/null; do sleep 0.1; done; "
         "cp --reflink=always source cloned && cp --reflink=never source copied && "
-        "until grep -q observed /tmp/copied.jsonl; do sleep 0.1; done'"
+        "until test -e /tmp/copied.jsonl.whole; do sleep 0.1; done'"
     )
     copied = lines_of("/tmp/copied.jsonl")
     sources = [line for line in copied if line["kind"] == "open" and line["path"] == "/mnt/shared/source"]
@@ -82,7 +82,7 @@ with subtest("a watch that asks what the tree uses is told how long it ran"):
         "(sleep 5 | python3 /etc/ask.py observe+usage $$ /tmp/used.jsonl &) ; "
         "until grep -q ready /tmp/used.jsonl 2>/dev/null; do sleep 0.1; done; "
         "timeout 2 sh -c \"while :; do :; done\" & timeout 1 sh -c \"while :; do :; done\" ; wait; "
-        "until grep -q observed /tmp/used.jsonl; do sleep 0.1; done'"
+        "until test -e /tmp/used.jsonl.whole; do sleep 0.1; done'"
     )
     used = lines_of("/tmp/used.jsonl")
     print([line for line in used if line["kind"] in ("observer", "usage", "observed")])
@@ -138,7 +138,7 @@ with subtest("what a tree has from another machine and gives it is counted to th
         "(sleep 6 | python3 /etc/ask.py observe+usage $$ /tmp/moved.jsonl &) ; "
         "until grep -q ready /tmp/moved.jsonl 2>/dev/null; do sleep 0.1; done; "
         "python3 /etc/moved.py use 10.99.0.2 fd99::2; "
-        "until grep -q observed /tmp/moved.jsonl; do sleep 0.1; done'"
+        "until test -e /tmp/moved.jsonl.whole; do sleep 0.1; done'"
     )
     moved = lines_of("/tmp/moved.jsonl")
     print(said, [line for line in moved if line["kind"] in ("observer", "usage", "observed")])

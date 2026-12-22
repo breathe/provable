@@ -3,7 +3,8 @@
     ask.py observe|observe+usage PROCESS OUT
 
 Standard input is the lease: each line renews it, and its end closes it. What the collector
-answers is written to OUT as it comes.
+answers is written to OUT as it comes, which may be part of a line. Once all of it is there,
+OUT.whole is made: whoever reads the lines waits for that.
 """
 
 import os
@@ -29,3 +30,4 @@ threading.Thread(target=lease, daemon=True).start()
 with open(out, "wb", buffering=0) as file:
     while some := collector.recv(1 << 16):
         file.write(some)
+open(f"{out}.whole", "wb").close()
