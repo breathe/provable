@@ -53,13 +53,15 @@ the background, and when such a run fails the pass is no longer reused. Of a res
 nothing is predicted, so a measurement of it is of that moment.
 
 A step is **due** when the recorded evidence does not cover the present: no pass under the
-current key, no measurement fresh enough, a resource not at what it should be. Nothing
-runs for any other reason.
+current key, no measurement fresh enough, a resource not at what it should be. Only what is
+due is waited for. The one other thing that runs is the trying again of passes, behind the
+work anyone waits on.
 
 A **target** names what a change must have: which steps, on which systems, and whose
 evidence counts. **Admitting** a commit to a target is a judgement: it reads the evidence
-and admits the commit, or says what is missing. An admitted commit is published on the
-target's **channel**, a signed pointer that only moves forward; moving it is an effect.
+and admits the commit, or says what is missing. A target may have a **channel**, a signed
+pointer that only moves forward, where admitted commits are published; moving it is an
+effect.
 
 Whatever depends on a channel **takes** it: it observes the channel and commits the move
 of its lock, which is a change there and goes through the same model. A **deploy** brings a
@@ -71,11 +73,10 @@ A take and a deploy are each a **transaction**: an effect, the observation that 
 it, and how it ended, which is one of kept, undone, or uncertain. An effect alone promises
 nothing of the kind, since it can end half done.
 
-**What the shape is for.** Feedback that is fast, and a failure that explains itself. Fast,
-because only what is due runs, and a key says what a change can reach. Explained, because
-each record answers one question. Why did a check run again? Its key names the field that
-moved and the files behind it. Why was a change refused? The judgement lists every
-requirement and what met it. What changed this machine? An act names the judgement that
+**What the shape is for.** Feedback that is fast, since only what is due is waited for, and a
+failure that explains itself, since each record answers one question. Why did a check run
+again? Its key names the field that moved and the files behind it. Why was a change
+refused? The judgement lists every requirement and what met it. What changed this machine? An act names the judgement that
 allowed it. How long it takes to go from "it failed" to "I can say why", from records
 alone, is what the design is held to ([time_to_explain.md](time_to_explain.md)).
 
@@ -116,10 +117,11 @@ proof never holds up the next change, and the next change never spoils a proof.
   is the same commit. It makes passes as any run does, and never a lock, an admission or a
   channel's move.
 - **The subject says what a run was of; the key says what may be reused.** A key holds no
-  commit, branch, checkout or time. So a commit of what was proven finds every pass, and
-  reworded, reordered or squashed commits rerun nothing where a tree comes out the same. A
-  pass names the commit it was first made at as evidence, and never says "this tree was
-  proven".
+  commit, branch, checkout or time of its own. So a commit of what was proven, or one
+  reworded or squashed to the same tree, reuses each pass whose key still matches. That is
+  all of them, but for a check whose flake gives it the revision: there the revision is an
+  input like any other. A pass names the commit it was first made at as evidence, and never
+  says "this tree was proven".
 - **What a run reads is held from garbage collection until it ends**, and the hold goes with
   the process. A recheck that starts after a snapshot is gone says so and does nothing. It
   never takes `HEAD` instead.
@@ -133,18 +135,23 @@ what it consumes is source or another check's outputs.** There is no hand-writte
 files per test and no selection of tests from a diff. Each of those can reuse a pass whose
 inputs changed.
 
-Take X, with a check that compiles its tests and checks that run them. The test programs
-are the compile's **outputs**, each test program is a member of a **family** keyed by its
-own bytes, and a fixture is **data** that one member declares:
+Say X has three crates that do not use one another, with one test program each. One check
+compiles the programs, which are its **outputs**. Another runs them, as a **family**: a
+member for each program, keyed by that program's bytes. The third program also reads a
+fixture, which its member declares. All use one shell:
 
-| What changed | Compile | Tests of the crate that changed | Other tests | The test that reads the fixture |
+| What changed | Compile | First crate's tests | Second crate's tests | Third's, with the fixture |
 |---|---|---|---|---|
 | Nothing | reused | reused | reused | reused |
 | A document | reused | reused | reused | reused |
-| Code in one crate | runs | runs | reused | reused |
+| The first crate's code | runs | runs | reused | reused |
 | An edit that leaves the programs' bytes alike | runs | reused | reused | reused |
 | The fixture | reused | reused | reused | runs |
-| The compiler | runs | runs | runs | runs |
+| The compiler, in the shell | runs | runs | runs | runs |
+
+Had the second crate used the first, its program would hold the first's code, and an edit to
+the first would run its tests too. [examples/reuse](../examples/reuse) is a small flake to
+watch this on, and a test holds what it says to the code.
 
 The fourth row is **early cutoff**: a step above ran again and made the same bytes, so
 nothing below it runs. It is why a check is keyed by its producer's outputs and not by its
@@ -162,12 +169,14 @@ producer's sources.
 - **A family is never empty in silence.** Its members are what its producer made. A producer
   that makes none, or a declaration for a member that is not there, fails.
 - **A pass outlives its outputs.** It says that they were made and passed, which stays true
-  after they are deleted. They are made again only when a step will read them. If they come
-  out different, that is recorded and what consumes them is keyed by the new ones.
+  after they are deleted. They are made again only when the bytes are needed: a check that
+  may run reads them, a channel offers them here, or someone names their producer. That a
+  target requires the pass is not a need for the bytes. If they come out different, that is
+  recorded and what consumes them is keyed by the new ones.
 - **A test program is of its source alone.** It must not depend on what was built before it
   or where, or each checkout and each edit undone gives new bytes and reruns every test. So
-  checks build whole and not incrementally, and paths are mapped to fixed ones. A person's
-  own builds stay incremental.
+  provable's Cargo checks build whole unless a flake asks for incremental builds, and map
+  paths to fixed ones. A person's own builds stay incremental.
 
 ### What reuse assumes
 
@@ -211,8 +220,8 @@ runs again for nothing. provable measures that and does not act on it:
   the same, and then run. The counts of seconds spent this way, and of predictions that were
   wrong, say where a narrower key is worth declaring.
 - "Not read" is weak evidence: asking whether a file exists does not read it, nor does a
-  copy that shares its blocks, and a build that finds its work done opens no source. So nothing is predicted for a check that keeps
-  a cache unless an observer saw what it asked about, and no pass is ever reused on a
+  copy that shares its blocks, and a build that finds its work done opens no source. So
+  nothing is predicted for a check that keeps a cache unless an observer saw what it asked about, and no pass is ever reused on a
   prediction alone. That would need the counts to show the prediction holds, check by check.
 
 ### What confines a check
@@ -333,9 +342,7 @@ as a session names it, is held for that session, and a newer session takes nothi
 
 ### One evidence model
 
-provable keeps a theory of a repository and the evidence for and against it. The theory
-says what a change can affect. Measurements test it, judgements decide from both, and acts
-change the world on a judgement's word. The four kinds impose rules:
+The four kinds of record (The model) impose rules:
 
 - A judgement reads records only, and can be made again from them.
 - A key holds no measurement but the outputs it consumes, each named, and the system.
@@ -351,11 +358,12 @@ Records are JSON files written once and never edited. A database or an index onl
 them and can be deleted and made again.
 
 **What was found is recorded; what is done about it is a target's to ask.** A marker in a
-log, a read outside a key, a pass contradicted later: each is written down by whatever saw
-it and refuses nothing by itself.
+log, a read outside a key: each is written down by whatever saw it and refuses nothing by
+itself. A failed rerun is different. It ends the reuse of that pass, for every later run and
+gate, but does not undo what was admitted on it before.
 
-**Evidence must not slow the answer.** A run gives its judgement from predicted reuse and
-the checks the change affects, saying each as it ends. What a change claims to do is tried
+**Evidence must not slow the answer.** A run answers from the passes whose keys match and the
+checks whose keys moved, saying each as it ends. What a change claims to do is tried
 first, then what failed last, then what most work waits on. Assurance (rechecks, watched
 runs) goes behind, and what it finds reaches the next judgement. A contradiction found after
 a commit was admitted is recorded against it and shown wherever that commit went. It rolls
@@ -510,15 +518,17 @@ every path a commit's evaluation names, signed by a trusted key, it is built.
 - **The cache is asked every time.** Nix remembers what a cache held, which is wrong once
   one has been emptied. A push is confirmed by reading it back.
 - **Only what is declared is built or pushed.**
-- **Locks are read and never written** by a check, a build or a gate. A missing lock is an
-  error and not something the run repairs. `provable take` is the one thing that moves one.
+- **`flake.lock` is read and never written** by a check, a build or a gate. A missing one is
+  an error and not something the run repairs. `provable take` is the one thing that moves
+  it. What a build does write is a build lock: a record, for one commit, of the exact store
+  paths a deployment of it runs, so a deploy builds nothing.
 
 ### The gate
 
 `provable admit TARGET` is the whole of landing a commit, and its exit status the whole
-answer: it proves what is due, judges, publishes, and pushes the branch. What the person
-typing once had to know is declared: the wait, the recheck, where it lands. When a filter was
-piped after the old command, the filter's exit status hid a failed check.
+answer: it proves what is due and judges, then publishes where the target has a channel and
+pushes the branch where the target says it lands. What the person typing once had to know is
+declared: the wait, the recheck, where it lands.
 
 - **The judgement runs nothing.** It evaluates the commit and looks for the passes and builds
   it names. Whatever was made earlier from the same content counts. Anything missing is
@@ -542,8 +552,9 @@ paths, with the hash of what each holds.
 
 - **Signed.** Being able to write the ref is not authority to move it. A consumer pins the
   keys it accepts and takes nothing else, wherever it read the ref.
-- **Forward only.** Admitting an older commit leaves the channel where it is. Going back is
-  the consumer's act.
+- **Forward only.** It moves only to a descendant of the commit it names. Admitting an older
+  commit, or one on another line of history, leaves it where it is. Going back is the
+  consumer's act.
 - **Exact bytes.** A consumer gets the path that was admitted, and never a rebuild of it. If
   it is gone, that fails and says so.
 - **It names no cache.** An address is one machine's word for a place. Published, it sent
@@ -616,7 +627,8 @@ a notice there, since nobody opens the log of a pass.
 ### Converging
 
 **Converged** is a state: every repository that takes a channel has taken its newest admitted
-commit, and every deployment runs it. Reaching it is ordinary work: where a take is held, the
+commit, and every deployment runs it. One that left out a move which changes nothing it uses
+counts as having taken it. Reaching it is ordinary work: where a take is held, the
 fix is a commit, in one repository or the other.
 
 `provable converge` is one turn of that loop. It says what stands between here and converged,
@@ -638,8 +650,8 @@ its own.
 - **One scheduler decides what starts.** It is a function of the declared steps, what has
   ended and what runs, and for each step that may not start it says why: a step, a resource,
   or capacity. Steps that need nothing of each other run at once.
-- **A change is the only trigger**: a commit, a channel that moved, or a time that passed.
-  The keys say what it reaches.
+- **Three things trigger work**: a commit, a channel that moved, and a time that passed. The
+  keys say what each reaches.
 - **Work whose result should be evidence is declared**, and so is scheduled and recorded.
   What the machine does by itself is observed, and said to be the world's.
 
