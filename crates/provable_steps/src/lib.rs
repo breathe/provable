@@ -114,7 +114,114 @@ pub struct StepRecord {
     /// The record name of the pass a `Reused` step stands on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reused_from: Option<String>,
-    /// Small facts the step passes on. Never logs.
+    /// What was observed of the step, by name. Never logs. Each is said as soon as it is
+    /// known, so a step that ended early holds what it got to, and one that is absent did
+    /// not apply. A type named here says what its fields are.
+    ///
+    /// Of the run, the same in each of its steps:
+    /// - `source`: the commit the flake was at (`provable_judgement::Source`).
+    /// - `evaluation_seconds`: the run's evaluation of the flake, before any step.
+    /// - `waited_for_run_seconds`: how long the run waited for another in the same checkout;
+    ///   `run_lock_error`: why that lock could not be taken.
+    ///
+    /// Why it ran or did not, and when:
+    /// - `reuse`: what was found under its key, and when nothing was, what moved it
+    ///   (`provable_judgement::Reuse`); `reuse_summary`: the same in a line.
+    /// - `selected`: the tests it was told to run, when not all (`selectTests`).
+    /// - `turn`: the wait for another run of the same check of the same inputs
+    ///   (`waited_seconds`, `waited_for`), or why the turn could not be had (`untaken`).
+    /// - `predicted`: that it is expected to end as its last pass did, said before its
+    ///   command runs (`provable_cli::reads::Predicted`).
+    /// - `scheduled`: `waited_seconds` from when every check it follows had ended to its
+    ///   start, each reason it waited (`waited_for`), the steps that ran `beside` it when it
+    ///   started, and the run's `capacity`.
+    /// - `on`: for a check that runs of itself, how often (`every`, in seconds); for one that
+    ///   runs only when named, `named`.
+    /// - `recheck`: for a pass run again, the run that made it (`pass_run`) and whether this
+    ///   one `agreed`; `recheck_error`: why that could not be recorded.
+    ///
+    /// What it was given:
+    /// - `consumes`: by variable, the outputs of other checks (`check`, `path`, `manifest`,
+    ///   and `step`, the record of the step that made or reused them in this run).
+    /// - `item`: for a member of a family, its item (`provable_judgement::Item`), with where
+    ///   it is in the producer's outputs (`from`) and the producer's `step`.
+    /// - `shell`: the store path of its development shell.
+    /// - `host`: the `home` folder and the `path` a host check was given.
+    /// - `confined`: what kept its command to its own folders. `provable`: a sandbox profile
+    ///   on macOS, namespaces on Linux; `inherited`: the sandbox provable itself runs in,
+    ///   which forbids another; `none`: nothing. A host check says nothing.
+    /// - `network`: `cut` by that confinement, `declared` by the check, or `open`. When a
+    ///   check whose network was cut fails and its log shows it reached for one, its cause
+    ///   lists the lines (`details.network_refused`).
+    /// - `reads`: of the home folder of whoever ran provable, `home_hidden` when that
+    ///   confinement hid it and `open` when nothing did. When a check it was hidden from
+    ///   fails and its log names a path there, its cause lists the lines
+    ///   (`details.home_refused`).
+    /// - `gpu`: the graphics processors it was given (`devices`), and where its shaders are
+    ///   kept between runs (`shader_cache`).
+    /// - `machine`: the machine's lock, when the step held it alone (`exclusive`) or waited
+    ///   for one that did (`waited_seconds`, `waited_for`), or why it was not held
+    ///   (`unheld`).
+    /// - `exclusive`: each machine-wide lock it held: `name`, and when it waited for one,
+    ///   `waited_seconds` and the `holder` it waited for.
+    /// - `borrows`: each service it `held` (`service`, `mode`, and `here`: whether this
+    ///   machine declares it), and what is wrong with any that was not given back as it was
+    ///   (`not_returned`), which fails the step.
+    ///
+    /// What its command did:
+    /// - `phases`: each part of the step in order, with its `seconds`.
+    /// - `supervision`: how its processes were held together, and how they ended
+    ///   (`provable_supervise::Supervision`).
+    /// - `usage`: the processor, memory, disk and energy they used
+    ///   (`provable_supervise::Usage`), or why that is `unobserved`.
+    /// - `quiet_seconds`: the longest the command went without adding to its log, which a
+    ///   later run's silence is compared with.
+    /// - `inputs_read`: how many `files` its inputs hold and how many it `read`; `by`
+    ///   `observer` when one saw it and not the files' access times, and then whether files
+    ///   asked about and not opened count (`looks`); or why it is `unobserved`.
+    ///   `inputs_read_error`: why what it read could not be kept for a prediction.
+    /// - `observed`: what the machine's observer saw of it (`provable_observe::run::Observed`),
+    ///   or why it was `not_observed`.
+    /// - `store`: what the Nix store gained and lost during each part of the step
+    ///   (`realise`, its inputs; `prepare`, its shell and copies; `command`), by whoever:
+    ///   how many `paths` and `bytes`, `from` where, the `largest`, what was `removed` and
+    ///   what it `held` after; or why it is `unread`. Nothing is decided by it.
+    /// - `stderr`: what a check that declares `silent` wrote there, when it wrote any
+    ///   (`provable_cli::stderr::Wrote`).
+    /// - `marks`: what it left was scanned for marked data, and what was seen
+    ///   (`provable_judgement::Scanned`). No step fails for it.
+    /// - `summary`: the line the check wrote of what it found; `summary_withheld`: why it is
+    ///   not kept.
+    /// - `event_error`: why one of provable's own events could not be written.
+    ///
+    /// What it left:
+    /// - `outputs`: those it holds, made or reused (`path`, `manifest`, `root`), or, for a
+    ///   pass that stands without them, `held` false. With them, what its root let go
+    ///   (`released`), others let go for the budget (`evicted`), and when the bytes were not
+    ///   the ones its pass names: `made_again` (a recheck's, set aside), `remade` (they stand
+    ///   for the pass's from now on) and `differs_from_pass`.
+    /// - `generated`: the `files` a check with `generates` wrote, when all equal the
+    ///   committed ones.
+    /// - `cache`: its `slot`, what bringing that up to date wrote (`synced`), the `bytes` it
+    ///   held at the end, the `budget` and `slot_limit`, and what was `reset` or `evicted`.
+    /// - `scratch`: the scratch folder it `kept`, and any it `removed` or that had `expired`.
+    /// - `roots`: the folder that keeps what it needs from collection (`root`), and those let
+    ///   go for being unused (`expired`).
+    ///
+    /// A build entry's step says instead:
+    /// - `drv`, `outputs` and `binary_cache`: what is built, and where it is kept.
+    /// - `missing`: the outputs that cache lacked.
+    /// - `fetched_first`: what was fetched before the machine was held (`derivations`,
+    ///   `seconds`), or why nothing was (`not`).
+    /// - `built`: each derivation built and the machine that built it (null: this one);
+    ///   `substituted`: each path fetched, and from where.
+    /// - `pushed`: that it was; `read_back`: `verified` when the cache then gave it, signed.
+    /// - `read_back_before_push` and `read_back_after_push`: what was wrong with what the
+    ///   cache held; `signed_in_place`: that signing what it held put that right.
+    /// - `machine` and `quiet_seconds`, as a check's.
+    ///
+    /// And a collection of the store: `collection` (`provable_cli::collect::Collection`),
+    /// or the runs that kept it from starting (`held_by`); and `store`.
     #[serde(default)]
     pub output: BTreeMap<String, serde_json::Value>,
     #[serde(default)]

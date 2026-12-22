@@ -2662,6 +2662,149 @@ fn the_reference_names_every_option_of_the_modules() {
     }
 }
 
+/// Under Files, docs/reference.md has a row for every schema the code keeps a file of,
+/// naming the source file that defines it, and no others.
+#[test]
+fn the_reference_names_every_record_and_where_it_is_defined() {
+    use std::collections::BTreeSet;
+    let reference = include_str!("../../../docs/reference.md");
+    let files = &reference[reference.find("## Files").unwrap()..reference.find("### The routes file").unwrap()];
+    // This crate's modules, all of them, and the other crates' files that define a record
+    // or describe a file, each as the test was compiled with it.
+    macro_rules! sources {
+        ($($module:ident)*) => {
+            vec![$((
+                concat!("crates/provable_cli/src/", stringify!($module), ".rs"),
+                include_str!(concat!(stringify!($module), ".rs")),
+            )),*]
+        };
+    }
+    let mut sources = sources!(
+        admit audit authorities brought build cache change channel check claims collect confine
+        costs deploy detached due earlier events evidence gate hint hold holds hook inline_tests
+        keys landed machine marks nix objects offered reach reads recheck red root roots run
+        sample schedule scratch service shared shell signal status stderr subject take tree turn
+        usage
+    );
+    let modules: BTreeSet<String> = include_str!("lib.rs")
+        .lines()
+        .filter_map(|line| line.strip_prefix("pub mod ")?.strip_suffix(';'))
+        .map(|module| format!("crates/provable_cli/src/{module}.rs"))
+        .collect();
+    assert_eq!(
+        sources
+            .iter()
+            .map(|(path, _)| path.to_string())
+            .collect::<BTreeSet<_>>(),
+        modules,
+        "the modules this test reads against lib.rs"
+    );
+    sources.extend([
+        (
+            "crates/provable_judgement/src/lib.rs",
+            include_str!("../../provable_judgement/src/lib.rs"),
+        ),
+        (
+            "crates/provable_judgement/src/admission.rs",
+            include_str!("../../provable_judgement/src/admission.rs"),
+        ),
+        (
+            "crates/provable_judgement/src/manifest.rs",
+            include_str!("../../provable_judgement/src/manifest.rs"),
+        ),
+        (
+            "crates/provable_observe/src/run.rs",
+            include_str!("../../provable_observe/src/run.rs"),
+        ),
+        (
+            "crates/provable_steps/src/lib.rs",
+            include_str!("../../provable_steps/src/lib.rs"),
+        ),
+    ]);
+    // Documents a command prints, which no file holds: its `--json` describes them.
+    let printed = ["provable.change", "provable.costs", "provable.keys"];
+    let mut defined = BTreeSet::new();
+    for (path, code) in &sources {
+        for line in code.lines() {
+            let Some((_, schema)) = line
+                .split_once("SCHEMA: &")
+                .and_then(|(_, of)| of.split_once("= \"provable."))
+            else {
+                continue;
+            };
+            let (schema, _) = schema.rsplit_once(".v").expect("a schema has a version");
+            let schema = format!("provable.{schema}");
+            if printed.contains(&schema.as_str()) {
+                continue;
+            }
+            assert!(
+                files
+                    .lines()
+                    .any(|row| row.contains(&format!("`{schema}`")) && row.contains(&format!("](../{path})"))),
+                "no row under Files for {schema}, with {path}"
+            );
+            defined.insert(schema);
+        }
+    }
+    let named: BTreeSet<String> = files
+        .lines()
+        .filter(|line| line.starts_with('|'))
+        .flat_map(|row| row.split('`').skip(1).step_by(2))
+        .filter(|word| word.starts_with("provable.") && !word.contains('/'))
+        .map(str::to_owned)
+        .collect();
+    assert_eq!(defined, named, "schemas in the code against docs/reference.md, Files");
+    for link in files
+        .split("](../")
+        .skip(1)
+        .filter_map(|rest| rest.split_once(')'))
+        .map(|(link, _)| link)
+    {
+        assert!(
+            sources.iter().any(|(path, _)| *path == link),
+            "{link} is named under Files and is not there"
+        );
+    }
+}
+
+/// What a step's record holds under `output` is described where the record is defined: each
+/// name the code writes, and no other.
+#[test]
+fn a_steps_record_describes_every_output_it_holds() {
+    use std::collections::BTreeSet;
+    let steps = include_str!("../../provable_steps/src/lib.rs");
+    let described = &steps[steps.find("/// What was observed of the step, by name.").unwrap()..];
+    let described = &described[..described.find("pub output:").unwrap()];
+    let code: String = [
+        include_str!("check.rs"),
+        include_str!("build.rs"),
+        include_str!("collect.rs"),
+    ]
+    .concat()
+    .split_whitespace()
+    .collect();
+    let written: BTreeSet<&str> = code
+        .split("output.insert(\"")
+        .skip(1)
+        .filter_map(|rest| rest.split('"').next())
+        .collect();
+    assert!(written.len() > 40, "{written:?}");
+    for name in &written {
+        assert!(
+            described.contains(&format!("`{name}`")),
+            "output.{name} is not described"
+        );
+    }
+    let begun: BTreeSet<&str> = described
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("/// - "))
+        .filter_map(|line| line.split(':').next())
+        .flat_map(|names| names.split('`').skip(1).step_by(2))
+        .collect();
+    let unwritten: Vec<_> = begun.difference(&written).collect();
+    assert!(unwritten.is_empty(), "described and never written: {unwritten:?}");
+}
+
 /// docs/reference.md lists exactly the options, `PROVABLE_` variables and check attributes
 /// the code has: one missing from either side fails.
 #[test]
