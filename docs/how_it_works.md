@@ -173,13 +173,14 @@ decides from its own records.
 |---|---|
 | `provable prove` | Prove here what a change made due: its checks and its builds. |
 | `provable admit TARGET` | Judge a commit and publish it, proving first what is due; or say what it waits on. |
+| `provable ask TARGET [CHECK ...]` | Ask other machines for evidence of a commit, and go on. |
 | `provable take INPUT` | Move this repository's lock file to what an input's channel admitted, through its own gate. |
 | `provable deploy NAME` | Bring what a deployment looks after to the admitted commit and verify it; `verify` and `undo` are its two halves by name. |
 | `provable gate` | One turn of this repository's gate: take each input whose channel moved, prove what has come due, admit each target whose branch moved. What a machine that gates the repository runs. |
 | `provable status` | Where each repository and this machine stand. |
 | `provable show change [COMMIT]` | Where one change stands, stage by stage, and what holds it. |
 | `provable show board > board.html` | The same for the newest changes, as one page: a row a change, a column a stage. |
-| `provable show due`, `taken`, `costs`, `keys`, `signal`, `evidence` | What the records say: what is due, how each take ended, where time goes, how right the keys are, how long runs take to answer, the chain behind an admission. |
+| `provable show due`, `taken`, `costs`, `keys`, `signal`, `evidence` | What the records say: what a commit still lacks and what of it is asked for, how each take ended, where time goes, how right the keys are, how long runs take to answer, the chain behind an admission. |
 | `provable shell` | The project's own environment. |
 
 Setting a machine or a project up uses `provable authority` (keys the hardware holds) and

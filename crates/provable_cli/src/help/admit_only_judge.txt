@@ -16,6 +16,9 @@ from the nearest pass. A required build is met when the binary cache holds it, s
   --taking                Judge nothing. Say to a gate elsewhere, where passes are shared,
                           that this machine has begun its system's part
   --waits WHY             As --taking, but that it has the request and waits for its turn
+  --request COMMIT        The request this is for, by its own commit, when it names checks:
+                          what is said to the gate elsewhere is of those checks and of this
+                          request. Only with --no-channel, --taking or --waits
   --wait SECONDS          As for `provable admit`
   --hint HOST:PORT        As for `provable admit`
   --flake DIR             The flake, in a Git repository. Default: .

@@ -2700,9 +2700,9 @@ fn the_reference_names_every_record_and_where_it_is_defined() {
         };
     }
     let mut sources = sources!(
-        admit answer audit authorities brought build cache change channel check claims collect confine
+        admit answer ask audit authorities brought build cache change channel check claims collect confine
         costs deploy detached due earlier events evidence gate git help hint hold holds hook inline_tests
-        keys landed machine marks measured nix objects offered old_runs passes project reach reads recheck red root roots run
+        keys landed machine marks measured nix objects offered old_runs outstanding passes project reach reads recheck red root roots run
         sample schedule scratch shared shell signal status stderr subject take tree turn
         usage
     );
@@ -12955,6 +12955,56 @@ fn real_nix_a_machine_answers_each_signed_request() {
     assert_eq!(look(), Came::Nothing, "both are answered");
     called();
 
+    // One asked for a check by name, for later use, and a gate waits for all of a commit.
+    // The gate's goes first. The other is then answered for that check and no build, each
+    // word of it said of the request and not of the commit.
+    let part = |commit: &str| {
+        let to = Publication {
+            project: Some("app"),
+            remote: Some(remote.to_str().unwrap()),
+            key: Some(&key),
+            keys: &pinned,
+            ..Default::default()
+        };
+        crate::channel::ask(publisher.path(), "main", commit, &["slow".into()], &[], &to).unwrap()
+    };
+    let slow = part(&ids[2]);
+    ask(&ids[4]);
+    let of_it = |line: String| {
+        line.replace(
+            &format!("--rev {}", ids[2]),
+            &format!("--rev {} --request {slow}", ids[2]),
+        )
+    };
+    assert_eq!(look(), Came::Proved(ids[4].clone()));
+    let mut expected = whole(&ids[4]);
+    expected.insert(0, of_it(waits(&ids[2], crate::turn::ANOTHER)));
+    assert_eq!(called(), expected);
+    assert_eq!(look(), Came::Proved(ids[2].clone()));
+    assert_eq!(
+        called(),
+        [
+            of_it(took(&ids[2])),
+            checks("machine's", &ids[2]).replace("--target main", "--target main slow"),
+            of_it(judges("machine's", &ids[2])),
+        ]
+    );
+    // One that names a check and stands where a request for all does would have the gate
+    // that waits there read the one as the other: it is refused.
+    let misplaced = part(&ids[3]);
+    let own = format!("refs/provable/requests/main/{}", ids[3]);
+    let its = git(&["for-each-ref", "--format=%(refname)", &format!("{own}.*")]);
+    git(&[
+        "push",
+        "--quiet",
+        remote.to_str().unwrap(),
+        &format!("{misplaced}:{own}"),
+        &format!(":{its}"),
+    ]);
+    let Came::Refused(why) = look() else { panic!() };
+    assert!(why.contains("is not where such a request stands"), "{why}");
+    assert_eq!(called(), Vec::<String>::new());
+
     // A repository checked by a provable it builds itself: that one runs the checks and
     // judges, once it is built.
     fs::create_dir_all(publisher.path().join("own/bin")).unwrap();
@@ -19297,7 +19347,7 @@ fn a_refusal_read_once_is_asked_again_and_stays_on_record() {
         let its_turn = || {
             *nix.system.borrow_mut() = "other-system".into();
             assert_eq!(
-                crate::gate::taking(&nix, &options(there.path(), 0, false)),
+                crate::gate::taking(&nix, &options(there.path(), 0, false), None),
                 Ok(true),
                 "each asking is taken"
             );
@@ -19397,6 +19447,220 @@ fn a_refusal_read_once_is_asked_again_and_stays_on_record() {
             ["other-system.2.json", "other-system.3.json", "other-system.json"]
         );
     }
+}
+
+/// Evidence may be asked for and not waited for, a check at a time, and what is outstanding
+/// is told apart: of the checks a target requires of another system, one named in a request
+/// goes from not asked, to asked, to waiting, to taken, to refused, and asked for again to
+/// passed, while the other stays not asked for. What a machine says of the one is not taken
+/// for all of the commit. A later commit that needs it anew says how long ago it passed.
+#[test]
+fn a_check_asked_for_is_told_apart_from_one_put_off() {
+    use crate::ask::{ask, withdraw};
+    use crate::gate::{GateOptions, gate_request, taking, waiting};
+    use crate::nix::{CacheOverride, Target};
+    use crate::outstanding::{State, outstanding, said};
+    let store = tempfile::tempdir().unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    let shared = tempfile::tempdir().unwrap();
+    let keys = tempfile::tempdir().unwrap();
+    let repo = tempfile::tempdir().unwrap();
+    let elsewhere = tempfile::tempdir().unwrap();
+    let (here, there) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    run_in(elsewhere.path(), "git", &["init", "-q", "--bare", "remote.git"]);
+    let first = commits(repo.path(), &["one"]).remove(0);
+    let (channel_key, channel_public) = ssh_key(keys.path(), "channel");
+    let helper = post_quantum_helper(keys.path());
+    let made = provable_trust::hardware::Helper {
+        program: helper.clone(),
+    };
+    let (handle, passes_public) = made.make_key_of("mldsa65").unwrap();
+    let kept = keys.path().join("passes.handle");
+    fs::write(&kept, handle).unwrap();
+    fs::set_permissions(&kept, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
+    let written = keys.path().join("routes.json");
+    let routes = serde_json::json!({
+        "schema": "provable.routes.v1",
+        "helper": helper,
+        "authorities": {
+            "channel": { "domain": "home", "form": "file", "source": channel_key },
+            "passes": { "domain": "home", "form": "hardware", "source": kept },
+        },
+    });
+    fs::write(&written, routes.to_string()).unwrap();
+    let routes = provable_trust::Routes::read(&written).unwrap();
+
+    // The slow check fails while the flag is there, which its key does not hold.
+    let source = |name: &str| {
+        let src = store.path().join(name);
+        fs::create_dir(&src).unwrap();
+        fs::write(src.join("a.txt"), name).unwrap();
+        src
+    };
+    let flag = store.path().join("flag");
+    fs::write(&flag, "").unwrap();
+    let pass = acts(store.path(), "pass", &[]);
+    let tool = acts(store.path(), "tool", &["file $1 absent"]);
+    let specs = |src: &Path| {
+        let slow = Spec {
+            command: vec![tool.clone(), flag.display().to_string()],
+            realise: vec![],
+            ..spec("slow", &tool, src)
+        };
+        vec![spec("own", &pass, src), spec("quick", &pass, src), slow]
+    };
+    let nix = FakeNix::new(store.path(), specs(&source("src")));
+    *nix.head.borrow_mut() = Some(first.clone());
+    let target = Target {
+        checks: [
+            ("test-system".to_owned(), vec!["own".to_owned()]),
+            ("other-system".to_owned(), vec!["quick".to_owned(), "slow".to_owned()]),
+        ]
+        .into(),
+        project: Some("app".into()),
+        channel_keys: vec![channel_public],
+        channel_authority: Some("channel".into()),
+        channel_remote: Some(elsewhere.path().join("remote.git").display().to_string()),
+        pass_keys: vec![passes_public],
+        pass_authority: Some("passes".into()),
+        ..Default::default()
+    };
+    nix.targets.borrow_mut().insert("main".into(), target);
+    let options = |state: &Path| GateOptions {
+        flake: repo.path().into(),
+        state: state.into(),
+        target: "main".into(),
+        commit: None,
+        cache: CacheOverride {
+            url: Some(format!("file://{}", shared.path().display())),
+            public_keys: vec!["test-1:key".into()],
+            routes: routes.clone(),
+        },
+        cache_root: cache.path().into(),
+        wait: None,
+        wait_poll: Default::default(),
+        publish: false,
+        hints: vec![],
+    };
+    let (mine, its) = (options(here.path()), options(there.path()));
+    let asks = |checks: &[&str]| {
+        let checks: Vec<String> = checks.iter().map(|check| check.to_string()).collect();
+        ask(&nix, &mine, &checks)
+    };
+    // Where the quick and the slow check stand.
+    let due = || {
+        let due = outstanding(&nix, &mine).unwrap();
+        assert_eq!(due.unread, Vec::<String>::new());
+        let of = |name: &str| due.steps.iter().find(|step| step.name == name).unwrap().clone();
+        assert_eq!(of("own").state, State::Here);
+        (of("quick"), of("slow"))
+    };
+    // The other machine does `what`.
+    let there_is = |what: &dyn Fn()| {
+        *nix.system.borrow_mut() = "other-system".into();
+        what();
+        *nix.system.borrow_mut() = "test-system".into();
+    };
+    // It takes the request at `at`, runs the slow check, and answers.
+    let answers = |at: &str| {
+        there_is(&|| {
+            let run = Options {
+                flake: repo.path().into(),
+                state: there.path().into(),
+                only: vec!["slow".into()],
+                cache: no_cache(),
+                interrupted: Default::default(),
+                recheck: false,
+                jobs: 1,
+                select: Default::default(),
+                of: Default::default(),
+            };
+            check(&nix, &run).unwrap();
+            let judged = gate_request(&nix, &its, at).unwrap();
+            assert_eq!(judged.answered, Some(Ok(true)), "{:#?}", judged.admission);
+        });
+    };
+
+    let (quick, slow) = due();
+    assert_eq!((&quick.state, &slow.state), (&State::NotAsked, &State::NotAsked));
+    assert_eq!(slow.last, None);
+    // What cannot be asked for says why, and asks nothing.
+    assert!(asks(&["other"]).unwrap_err().contains("requires no check named"));
+    assert!(asks(&["own"]).unwrap_err().contains("provable prove own"));
+
+    let asked = asks(&["slow"]).unwrap();
+    assert_eq!(asked.commit, first);
+    assert_eq!(asked.of, [("other-system".to_owned(), vec!["slow".to_owned()])].into());
+    let (quick, slow) = due();
+    assert_eq!(quick.state, State::NotAsked);
+    assert!(matches!(slow.state, State::Asked { .. }), "{slow:?}");
+    assert_eq!(asks(&["slow"]).unwrap().at, asked.at, "it is asked for already");
+
+    let at = asked.at.as_str();
+    there_is(&|| assert_eq!(waiting(&nix, &its, Some(at), "two jobs run there"), Ok(true)));
+    let slow = due().1;
+    assert!(
+        matches!(&slow.state, State::Waits { on, .. } if on == "two jobs run there"),
+        "{slow:?}"
+    );
+    there_is(&|| assert_eq!(taking(&nix, &its, Some(at)), Ok(true)));
+    let slow = due().1;
+    assert!(matches!(slow.state, State::Taken { .. }), "{slow:?}");
+
+    // Refused there: that is of the slow check alone, and is said of nothing else.
+    answers(at);
+    let (quick, slow) = due();
+    assert_eq!(quick.state, State::NotAsked);
+    assert!(matches!(slow.state, State::Refused { .. }), "{slow:?}");
+    let word_of = |about: &str| shared.path().join("provable/answers/main").join(about);
+    let answer = fs::read_to_string(word_of(at).join("other-system.json")).unwrap();
+    assert!(answer.contains("slow") && !answer.contains("quick"), "{answer}");
+    assert!(!word_of(&first).exists(), "a gate would take it for the whole commit's");
+
+    // Asked for again it is another request, and what was wrong there is mended.
+    let again = asks(&["slow"]).unwrap();
+    assert_ne!(again.at, asked.at);
+    assert!(matches!(due().1.state, State::Asked { .. }));
+    fs::remove_file(&flag).unwrap();
+    answers(&again.at);
+    let (quick, slow) = due();
+    assert_eq!((quick.state, slow.state), (State::NotAsked, State::Passed));
+
+    // The next commit changes what they read. The slow check passed one commit ago, and the
+    // quick one never did.
+    *nix.specs.borrow_mut() = specs(&source("src2"));
+    let second = commits_more(repo.path(), "two");
+    *nix.head.borrow_mut() = Some(second.clone());
+    let (quick, slow) = due();
+    assert_eq!((quick.state, quick.last), (State::NotAsked, None));
+    assert_eq!((slow.state, slow.last), (State::NotAsked, Some((first.clone(), 1))));
+    let lines = said("main", &outstanding(&nix, &mine).unwrap());
+    assert_eq!(
+        lines,
+        [
+            format!("main at {second}: 0 of the 3 checks it requires have passed"),
+            "not asked: quick (other-system); no earlier pass is known".to_owned(),
+            format!(
+                "not asked: slow (other-system); passed one commit ago, at {}",
+                &first[..12]
+            ),
+            "due here: own (test-system); no earlier pass is known".to_owned(),
+        ]
+    );
+
+    // A request for all of it stands beside one for a part, and each is withdrawn alone.
+    asks(&["slow"]).unwrap();
+    asks(&[]).unwrap();
+    let states = || {
+        let (quick, slow) = due();
+        [quick, slow].map(|step| matches!(step.state, State::Asked { .. }))
+    };
+    assert_eq!(states(), [true, true]);
+    assert_eq!(withdraw(&nix, &mine, &[]), Ok((second.clone(), true)));
+    assert_eq!(states(), [false, true]);
+    assert_eq!(withdraw(&nix, &mine, &["slow".into()]), Ok((second.clone(), true)));
+    assert_eq!(states(), [false, false]);
+    assert_eq!(withdraw(&nix, &mine, &["slow".into()]), Ok((second, false)));
 }
 
 /// Reuse claims that a check with a pass under its key would pass if it ran. `--recheck`
@@ -19822,8 +20086,8 @@ fn the_gate_waits_for_another_systems_passes() {
     // machine is not taken for one that is away.
     let on = "2 jobs run there and it is next";
     *nix.system.borrow_mut() = "other-system".into();
-    assert_eq!(crate::gate::waiting(&nix, &taking, on), Ok(true));
-    assert_eq!(crate::gate::waiting(&nix, &taking, "another reason"), Ok(false));
+    assert_eq!(crate::gate::waiting(&nix, &taking, None, on), Ok(true));
+    assert_eq!(crate::gate::waiting(&nix, &taking, None, "another reason"), Ok(false));
     *nix.system.borrow_mut() = "test-system".into();
     let report = gated(state.path(), here.path(), &gating_routes, 50);
     assert_eq!(report.waited[0].taken, None);
@@ -19836,8 +20100,8 @@ fn the_gate_waits_for_another_systems_passes() {
         "{why}"
     );
     *nix.system.borrow_mut() = "other-system".into();
-    assert_eq!(crate::gate::taking(&nix, &taking), Ok(true));
-    assert_eq!(crate::gate::taking(&nix, &taking), Ok(false), "said once");
+    assert_eq!(crate::gate::taking(&nix, &taking, None), Ok(true));
+    assert_eq!(crate::gate::taking(&nix, &taking, None), Ok(false), "said once");
     *nix.system.borrow_mut() = "test-system".into();
     let report = gated(state.path(), here.path(), &gating_routes, 50);
     assert!(!report.admission.admitted && !report.waited[0].held);

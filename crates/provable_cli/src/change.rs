@@ -184,6 +184,14 @@ fn furthest(repository: &Path, target: &str, channels: &[Published]) -> String {
     furthest
 }
 
+/// The commits `target`'s channel has named, as its remotes and this checkout have it, newest
+/// first.
+pub fn admitted(repository: &Path, target: &str) -> Vec<String> {
+    let reference = furthest(repository, target, &published(repository));
+    let moves = moves(repository, target, &reference).unwrap_or_default();
+    moves.into_iter().map(|(_, _, admitted)| admitted).collect()
+}
+
 /// The remotes that have a channel of `target` and have not the move this checkout's own is
 /// at: what that move says is known here alone.
 fn only_here<'a>(repository: &Path, target: &str, channels: &'a [Published]) -> Vec<&'a str> {

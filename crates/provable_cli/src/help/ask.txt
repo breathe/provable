@@ -1,0 +1,24 @@
+Asks the machines of other systems to prove a commit, and does not wait. It makes the
+request `provable admit` makes, signed as the target's channel is, where that is published.
+A machine that proves for the repository answers it when it next looks, after what a gate
+waits for. `provable show due TARGET` says what became of it.
+
+What is asked for is evidence and changes nothing a target requires. A pass that comes of it
+serves each later commit whose key for the check is the same.
+
+  TARGET                  The target whose machines are asked
+  CHECK ...               Only these, of the checks it requires of another system. Without
+                          names: all it requires of other systems, and their builds
+  --withdraw              Withdraw the request made here for the same checks instead. One is
+                          withdrawn of itself once its commit or a later one is admitted, or
+                          after a week
+  --rev COMMIT            The commit. Default: HEAD
+  --hint HOST:PORT        As for `provable admit`
+  --flake DIR             The flake, in a Git repository. Default: .
+  --binary-cache URL      As for `provable prove --builds`, as are the next two
+  --public-key KEY        A key that what is in the cache may be signed by
+  --authority NAME=FILE   How this machine has an authority
+
+What is asked for already is not asked again, unless a machine refused it.
+
+Exit status: 0 when it is asked for, or withdrawn; 2 when it could not be.

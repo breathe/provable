@@ -1262,7 +1262,7 @@ pub fn requested(repository: &Path, project: &str, target: &str, at: &str, keys:
     if pinned.is_empty() || !signed_by(repository, at, &pinned)? {
         return Err(format!("{at} is not signed by a key named for it"));
     }
-    let record = bytes_at(repository, at, "wanted.json")?;
+    let (record, wanted) = request_at(repository, at)?;
     if keys.iter().any(|key| cosigns(key)) {
         let held = git(repository, &["show", &format!("{at}:wanted.sig")], None)
             .ok()
@@ -1277,7 +1277,6 @@ pub fn requested(repository: &Path, project: &str, target: &str, at: &str, keys:
             return Err(format!("{at} is not co-signed by a co-signing key named for it"));
         }
     }
-    let wanted: Wanted = provable_records::decode(&record).map_err(|e| format!("{at}: its record: {e}"))?;
     if let Some(why) = project::refused(project, wanted.project.as_deref()) {
         return Err(format!("{at} {why}"));
     }
@@ -1291,10 +1290,42 @@ pub fn requested(repository: &Path, project: &str, target: &str, at: &str, keys:
     Ok(parent)
 }
 
+/// The request at `at`: its record's bytes, and what it asks for.
+fn request_at(repository: &Path, at: &str) -> Result<(Vec<u8>, Request), String> {
+    let of_checks = git(repository, &["cat-file", "-e", &format!("{at}:request.json")], None).is_ok();
+    let file = if of_checks { "request.json" } else { "wanted.json" };
+    let record = bytes_at(repository, at, file)?;
+    let wrong = |e: provable_records::Error| format!("{at}: its record: {e}");
+    let request = match of_checks {
+        true => provable_records::decode(&record).map_err(wrong)?,
+        false => provable_records::decode::<Wanted>(&record).map_err(wrong)?.into(),
+    };
+    Ok((record, request))
+}
+
+/// The checks the request at `at` names; none: it asks for all the target requires. Whose
+/// the request is, [`requested`] says.
+pub fn named_checks(repository: &Path, at: &str) -> Result<Vec<String>, String> {
+    Ok(request_at(repository, at)?.1.checks)
+}
+
 /// Where the request to prove `commit` for `target` stands: a ref of its own, so that of two
 /// gates that ask at once neither replaces the other's.
 pub fn request_reference(target: &str, commit: &str) -> String {
     format!("refs/provable/requests/{target}/{commit}")
+}
+
+/// Where a request for only `checks` of `commit` stands: beside the one for all of it, a ref
+/// for each set of checks.
+fn checks_reference(target: &str, commit: &str, checks: &[String]) -> String {
+    use sha2::Digest as _;
+    let whole = request_reference(target, commit);
+    if checks.is_empty() {
+        return whole;
+    }
+    let set = sha2::Sha256::digest(checks.join("\n").as_bytes());
+    let set: String = set[..6].iter().map(|b| format!("{b:02x}")).collect();
+    format!("{whole}.{set}")
 }
 
 /// How long a request stands whose commit was never admitted, nor one after it.
@@ -1320,23 +1351,157 @@ pub fn withdraw(flake: &Path, target: &str, admitted: &str, remote: &str) -> Res
         .lines()
         .filter_map(|line| line.split_once(' '))
         .filter(|(reference, made)| {
-            let commit = reference.rsplit('/').next().unwrap_or_default();
+            let name = reference.rsplit('/').next().unwrap_or_default();
+            let commit = name.split('.').next().unwrap_or_default();
             made.parse::<i64>()
                 .is_ok_and(|made| now - made > REQUEST_STANDS_SECONDS)
                 || git(flake, &["merge-base", "--is-ancestor", commit, admitted], None).is_ok()
         })
         .map(|(reference, _)| reference)
         .collect();
+    drop_requests(flake, &over, remote)
+}
+
+/// A request that stands where a target's channel is published.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Standing {
+    /// Its own commit.
+    pub at: String,
+    pub commit: String,
+    /// The checks it names; none: all the target requires.
+    pub checks: Vec<String>,
+    /// When it was made, in seconds since 1970.
+    pub made: i64,
+}
+
+impl Standing {
+    /// What a machine's word of it is kept under, in the place of a commit: the commit, or,
+    /// of one that names checks, the request.
+    pub fn about(&self) -> &str {
+        if self.checks.is_empty() { &self.commit } else { &self.at }
+    }
+
+    /// When it was made, for a person.
+    pub fn said_when(&self) -> String {
+        let made = std::time::Duration::from_secs(self.made.max(0) as u64);
+        provable_steps::timestamp(std::time::UNIX_EPOCH + made)
+    }
+}
+
+/// Every request for `target` that stands at `remote` and one of `keys` made, read into the
+/// refs of the same names here.
+pub fn requests(
+    flake: &Path,
+    project: &str,
+    target: &str,
+    remote: &str,
+    keys: &[String],
+) -> Result<Vec<Standing>, String> {
+    let all = format!("refs/provable/requests/{target}/*");
+    let same = format!("+{all}:{all}");
+    git(
+        flake,
+        &["fetch", "--quiet", "--no-tags", "--prune", remote, &same],
+        None,
+    )
+    .map_err(|why| format!("{remote} could not be read: {why}"))?;
+    let listed = git(
+        flake,
+        &[
+            "for-each-ref",
+            "--format=%(objectname) %(committerdate:unix)",
+            &format!("refs/provable/requests/{target}/"),
+        ],
+        None,
+    )?;
+    Ok(listed
+        .lines()
+        .filter_map(|line| {
+            let (at, made) = line.split_once(' ')?;
+            Some(Standing {
+                at: at.to_owned(),
+                commit: requested(flake, project, target, at, keys).ok()?,
+                checks: named_checks(flake, at).ok()?,
+                made: made.parse().ok()?,
+            })
+        })
+        .collect())
+}
+
+/// The commits before `commit`, the nearest first, at most `count`.
+pub fn before(flake: &Path, commit: &str, count: usize) -> Vec<String> {
+    let count = format!("--max-count={count}");
+    git(flake, &["rev-list", &count, "--skip=1", commit], None)
+        .unwrap_or_default()
+        .lines()
+        .map(str::to_owned)
+        .collect()
+}
+
+/// This repository's request for `checks` of `commit`, for all of it when none is named: its
+/// own commit, when there is one.
+pub fn standing(flake: &Path, target: &str, commit: &str, checks: &[String]) -> Option<String> {
+    let reference = checks_reference(target, commit, &in_order(checks));
+    git(flake, &["rev-parse", "--verify", "--quiet", &reference], None).ok()
+}
+
+/// Withdraw this repository's request for `checks` of `commit` (for all of it when none is
+/// named). Whether there was one.
+pub fn unask(flake: &Path, target: &str, commit: &str, checks: &[String], remote: &str) -> Result<bool, String> {
+    if standing(flake, target, commit, checks).is_none() {
+        return Ok(false);
+    }
+    let reference = checks_reference(target, commit, &in_order(checks));
+    drop_requests(flake, &[&reference], remote).map(|_| true)
+}
+
+/// Remove the requests at `over`, where they were asked and then here. How many.
+fn drop_requests(flake: &Path, over: &[&str], remote: &str) -> Result<usize, String> {
     if over.is_empty() {
         return Ok(0);
     }
     let mut push = vec!["push", "--quiet", remote, "--delete"];
-    push.extend(&over);
+    push.extend(over);
     git(flake, &push, None).map_err(|error| format!("requests could not be withdrawn from {remote}: {error}"))?;
-    for reference in &over {
+    for reference in over {
         git(flake, &["update-ref", "-d", reference], None)?;
     }
     Ok(over.len())
+}
+
+/// What a machine is asked to prove of a commit: `request.json` on a request's ref. One for
+/// all a target requires is still written as [`Wanted`], which every machine reads.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Request {
+    /// The project that asks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+    pub target: String,
+    pub commit: String,
+    /// The checks asked for, of those the target requires, in order. None named: all the
+    /// target requires, and its builds.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub checks: Vec<String>,
+}
+
+impl Schema for Request {
+    const SCHEMA: &'static str = "provable.request.v1";
+}
+
+impl From<Wanted> for Request {
+    fn from(wanted: Wanted) -> Request {
+        Request {
+            project: wanted.project,
+            target: wanted.target,
+            commit: wanted.commit,
+            checks: vec![],
+        }
+    }
+}
+
+/// Names as a request has them: each once, in order.
+fn in_order(checks: &[String]) -> Vec<String> {
+    checks.iter().cloned().collect::<BTreeSet<_>>().into_iter().collect()
 }
 
 /// What a gate wants built: `wanted.json` on a request's ref.
@@ -1372,7 +1537,21 @@ impl OfProject for Wanted {
 /// `after` says each refusal the commit is asked again after: such a request is another
 /// one, for the same commit, which a machine that answered the one before has not seen.
 pub fn want(flake: &Path, target: &str, commit: &str, after: &[String], to: &Publication) -> Result<String, String> {
-    let reference = request_reference(target, commit);
+    ask(flake, target, commit, &[], after, to)
+}
+
+/// [`want`], of only `checks` of the commit, on a ref of its own: for all of it when none is
+/// named.
+pub fn ask(
+    flake: &Path,
+    target: &str,
+    commit: &str,
+    checks: &[String],
+    after: &[String],
+    to: &Publication,
+) -> Result<String, String> {
+    let checks = in_order(checks);
+    let reference = checks_reference(target, commit, &checks);
     let Some(remote) = to.remote else {
         return Err(format!(
             "{reference} has nowhere to be asked: the target names no channelRemote"
@@ -1397,9 +1576,13 @@ pub fn want(flake: &Path, target: &str, commit: &str, after: &[String], to: &Pub
         target: target.to_owned(),
         commit: commit.to_owned(),
     };
+    let what = match checks.as_slice() {
+        [] => "builds".to_owned(),
+        checks => checks.join(", "),
+    };
     let message = match after {
-        [] => format!("{target}: builds wanted for {commit}"),
-        after => format!("{target}: builds wanted for {commit} again: {}", after.join("; ")),
+        [] => format!("{target}: {what} wanted for {commit}"),
+        after => format!("{target}: {what} wanted for {commit} again: {}", after.join("; ")),
     };
     let says = |at: &str| git(flake, &["log", "-1", "--format=%B", at], None).unwrap_or_default();
     // Asked already: the ref here moves only once a request was pushed, so one that names
@@ -1407,16 +1590,25 @@ pub fn want(flake: &Path, target: &str, commit: &str, after: &[String], to: &Pub
     // published. A gate that asks again for the same commit (one that waited in vain and
     // looks again) signs nothing and pushes nothing.
     if let Ok(at) = git(flake, &["rev-parse", "--verify", "--quiet", &reference], None)
-        && let Ok(standing) = git(flake, &["show", &format!("{at}:wanted.json")], None)
-        && provable_records::decode::<Wanted>(standing.as_bytes()).is_ok_and(|standing| standing == wanted)
-        && requested(flake, project, target, &at, to.keys).is_ok()
+        && requested(flake, project, target, &at, to.keys).is_ok_and(|asked| asked == commit)
+        && named_checks(flake, &at).is_ok_and(|named| named == checks)
         && (after.is_empty() || says(&at).trim() == message)
     {
         return Ok(at);
     }
-    let record = project::encode(&wanted)?;
+    let (file, record) = match checks.is_empty() {
+        true => ("wanted.json", project::encode(&wanted)?),
+        false => {
+            let request = Request {
+                checks,
+                ..wanted.into()
+            };
+            let record = provable_records::encode(&request).map_err(|e| e.to_string())?;
+            ("request.json", record)
+        }
+    };
     let blob = |bytes: &[u8]| git(flake, &["hash-object", "-w", "--stdin"], Some(bytes));
-    let mut listed = format!("100644 blob {}\twanted.json\n", blob(&record)?);
+    let mut listed = format!("100644 blob {}\t{file}\n", blob(&record)?);
     if let Some((helper, handle, public)) = &cosigner {
         let signature = helper.sign_bytes(handle, &request_cosigned(target, &record))?;
         let (algorithm, key) = public.split_once(' ').unwrap_or((public.as_str(), ""));

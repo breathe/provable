@@ -14,8 +14,11 @@ as the design says.
   state folder's `verdicts` is a link to its `passes`, until no provable in use stores a pass
   there; and a verify command is given its report's file as `PROVABLE_QUALIFY_REPORT` too,
   until none reads that.
-- The commands do not yet follow the stages as how_it_works.md says. Nothing shows what
-  is due (`show due`). `provable deploy NAME` is `deploy want` then `deploy run`.
+- A request for all a target requires is still a record of its own, `provable.wanted`, beside
+  `provable.request`, until every machine that proves reads the second.
+- The commands do not yet follow the stages as how_it_works.md says. `provable show due` does
+  not look at the builds a target requires. `provable deploy NAME` is `deploy want` then
+  `deploy run`.
 - A step's record says `change` and `read`. The goal is the model's names and no others:
   each is renamed, every repository that uses it is moved to the new name, and the old name
   is then removed, not kept beside it.
@@ -62,8 +65,8 @@ as the design says.
 | Section | What is not built |
 |---|---|
 | Every action a step | One schedule holds a run's checks, and one the three tasks of `admit` (checks, builds, the gate) or of a look. A build's entries, a channel's move, a take and a deployment are not steps of it. A check runs on a schedule or when named, and not on a commit or a channel's move. |
-| Executors | Only a machine that proves for a gate elsewhere has the shape of a request, a taking and an answer, and only for all that a target requires of a system: a request cannot name one step. A gate that is told a later commit was admitted meanwhile still waits for its own. It says once that a request waits, and not for how long; one that comes while it is at another commit of the same repository is told so only when it is done with that. A machine of a target that pins no `passKeys` gives no answer, so a build that failed there is not asked for again. A hint starts a machine's look and not its gates. Root has a protocol of its own, and a machine's status is asked over SSH and not signed. No executor says what it can run or when it was last heard from. |
-| Evidence gathered later | A request is made only by an admission that waits for it, and for all a target requires of a system. Nothing shows what is asked for beside what is not. No machine can be reserved. Passes are not shared between two checkouts on one machine. |
+| Executors | Only a machine that proves for a gate elsewhere has the shape of a request, a taking and an answer, and a request can name checks and not builds. A gate that is told a later commit was admitted meanwhile still waits for its own. It says once that a request waits, and not for how long; one that comes while it is at another commit of the same repository is told so only when it is done with that. A machine of a target that pins no `passKeys` gives no answer, so a build that failed there is not asked for again. A hint starts a machine's look and not its gates. Root has a protocol of its own, and a machine's status is asked over SSH and not signed. No executor says what it can run or when it was last heard from. |
+| Evidence gathered later | A check of this machine's own system cannot be asked for: it is run here or not at all. No machine can be reserved. Passes are not shared between two checkouts on one machine. |
 | What a machine is for | Which inputs a gate takes is declared to the machine with their keys, and not read from the flake, so an input the flake gains is not taken until the machine's configuration names it. Nothing says that a repository has work that starts of itself and no machine gating it, nor when a gate's job last ran to its end. A machine that proves for a gate elsewhere runs three commands from its program's own text, where a gate's turn is one. |
 | Restarting a service | On macOS only. A verify does not count that the service runs the expected build. |
 | Root on a machine | An owner's machine finds a waiting request at its next look and is not told at once. |

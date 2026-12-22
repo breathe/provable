@@ -73,6 +73,14 @@ struct Request {
     reference: String,
 }
 
+impl Request {
+    /// Whether it asks for the checks it names and not for all: its ref is named for the
+    /// commit and those. Nobody waits for one, as a gate does for all.
+    fn names_checks(&self) -> bool {
+        self.reference.rsplit('/').next().is_some_and(|name| name.contains('.'))
+    }
+}
+
 impl Proves {
     fn file(&self, what: &str) -> PathBuf {
         self.state.join(format!("{}.{what}", self.name))
@@ -170,8 +178,8 @@ impl Proves {
         ))
     }
 
-    /// `provable admit --only-judge` of `commit`, checked out at `checkout`.
-    fn judges(&self, provable: &Path, checkout: &Checkout, commit: &str) -> Command {
+    /// `provable admit --only-judge` of `commit`, checked out at `checkout`, for `request`.
+    fn judges(&self, provable: &Path, checkout: &Checkout, commit: &str, request: &Request) -> Command {
         let mut command = Command::new(provable);
         command
             .args(["admit", "--only-judge", "--flake"])
@@ -180,6 +188,9 @@ impl Proves {
             .arg(self.file("records"))
             .args(["--rev", commit])
             .stdin(Stdio::null());
+        if request.names_checks() {
+            command.args(["--request", &request.at]);
+        }
         command
     }
 }
@@ -276,15 +287,22 @@ pub fn answer(proves: &Proves, mut say: impl FnMut(&str)) -> Result<Came, String
         Err(why) => return Ok(Came::Later(why)),
     };
     let answered = proves.listed("answered");
-    let open: Vec<&Request> = standing
+    let mut open: Vec<&Request> = standing
         .iter()
         .filter(|request| !answered.contains(&request.at))
         .collect();
+    // What a gate waits for goes before what was asked for later use, here and among the
+    // machine's jobs.
+    open.sort_by_key(|request| request.names_checks());
     let Some((request, after)) = open.split_first() else {
         return Ok(Came::Nothing);
     };
+    let turns = turn::Asked {
+        asked: !request.names_checks(),
+        ..proves.turn.clone()
+    };
     // A look that finds something asked for takes its turn, or says that it waits for one.
-    let held = match turn::turn(&proves.turn)? {
+    let held = match turn::turn(&turns)? {
         Ok(held) => held,
         // An earlier start of this job is at one of them, and tells the others.
         Err(Wait::Resource { held_by, .. }) if held_by == proves.turn.name => {
@@ -292,9 +310,9 @@ pub fn answer(proves: &Proves, mut say: impl FnMut(&str)) -> Result<Came, String
             return Ok(Came::Waits { told: 0 });
         }
         Err(wait) => {
-            say(&format!("it waits: {}", turn::said(&proves.turn, &wait)));
+            say(&format!("it waits: {}", turn::said(&turns, &wait)));
             return Ok(Came::Waits {
-                told: tell(proves, &open, &turn::told(&proves.turn, &wait), &standing, &mut say),
+                told: tell(proves, &open, &turn::told(&turns, &wait), &standing, &mut say),
             });
         }
     };
@@ -317,7 +335,7 @@ fn tell(proves: &Proves, open: &[&Request], on: &str, standing: &[Request], say:
         let status = Checkout::new(proves, "waits", &commit).map(|checkout| {
             ended(
                 proves
-                    .judges(&proves.provable, &checkout, &commit)
+                    .judges(&proves.provable, &checkout, &commit, request)
                     .args(["--waits", on, &proves.target]),
             )
         });
@@ -355,13 +373,17 @@ fn prove(proves: &Proves, request: &Request, standing: &[Request], say: &mut imp
         }
         Ok(Ok(commit)) => commit,
     };
+    let named = crate::channel::named_checks(&proves.file("git"), &request.at)?;
+    if named.is_empty() == request.names_checks() {
+        return refuse(format!("{} is not where such a request stands", request.reference));
+    }
     let checkout = Checkout::new(proves, "checkout", &commit)?;
     say(&format!("proving {commit}, which {} asks for", request.reference));
     // First that it is taken: the gate that asked then knows a machine is working on it. Not
     // being able to say so is no reason not to.
     let taking = ended(
         proves
-            .judges(&proves.provable, &checkout, &commit)
+            .judges(&proves.provable, &checkout, &commit, request)
             .args(["--taking", &proves.target]),
     );
     if taking != 0 {
@@ -379,7 +401,11 @@ fn prove(proves: &Proves, request: &Request, standing: &[Request], say: &mut imp
             .stdin(Stdio::null());
         ended(&mut command)
     };
-    let builds = run(&proves.provable, &["--builds"]);
+    // A request that names checks asks for those, and for no build.
+    let builds = match named.is_empty() {
+        true => run(&proves.provable, &["--builds"]),
+        false => 0,
+    };
     let mut unbuilt = (builds != 0).then(|| format!("its builds ended with {builds}"));
     let mut judge = proves.provable.clone();
     if unbuilt.is_none() {
@@ -395,7 +421,11 @@ fn prove(proves: &Proves, request: &Request, standing: &[Request], say: &mut imp
         ));
     }
     let checks = match unbuilt {
-        None => run(&judge, &["--target", &proves.target]),
+        None => {
+            let mut words = vec!["--target", proves.target.as_str()];
+            words.extend(named.iter().map(String::as_str));
+            run(&judge, &words)
+        }
         Some(_) => 0,
     };
     // Judged whatever came before, publishing nothing: that shares the passes made here,
@@ -406,7 +436,7 @@ fn prove(proves: &Proves, request: &Request, standing: &[Request], say: &mut imp
     let beside = judged.try_clone().map_err(|error| error.to_string())?;
     let shares = ended(
         proves
-            .judges(&judge, &checkout, &commit)
+            .judges(&judge, &checkout, &commit, request)
             .args(["--no-channel", &proves.target])
             .stdout(judged)
             .stderr(beside),

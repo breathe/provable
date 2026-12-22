@@ -12,7 +12,8 @@ passes.
                           Without names: every check but those that run on a schedule or
                           only when named (`on`)
   --target TARGET         Only the checks this target requires on this system, as `admit`
-                          runs them. When it requires none, nothing runs. Not with CHECK
+                          runs them; with CHECK, those of them named. When it requires
+                          none, nothing runs
   --staged                Prove the index exactly, a partly staged file as it is staged
   --rev REV               Prove the commit REV names now
   --flake DIR             The flake. Default: .

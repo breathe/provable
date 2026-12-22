@@ -1,0 +1,26 @@
+Says where each check a target requires of a commit stands. It judges as the gate does, from
+the passes here and those shared, and runs and records nothing. It reads the requests that
+stand where the target's channel is published.
+
+Those that have passed are counted. Each other is:
+
+  due here    of this machine's system: `provable prove` runs it
+  not asked   of another system, and nobody has asked for it (`provable ask`)
+  asked       and no machine has said it has the request
+  waits       a machine has the request and it is not its turn there
+  taken       a machine is working on it, or stopped before it answered
+  refused     a machine answered that it does not pass there, and why
+
+and says how many commits ago it last passed, by an admission or a machine's answer.
+
+  TARGET                  The target
+  --rev COMMIT            The commit. Default: HEAD
+  --flake DIR             The flake, in a Git repository. Default: .
+  --state DIR             Where passes are read. Default: .provable in the flake
+  --binary-cache URL      As for `provable prove --builds`, as are the next two
+  --public-key KEY        A key that what is in the cache may be signed by
+  --authority NAME=FILE   How this machine has an authority
+
+The builds a target requires are not looked at.
+
+Exit status: 0 when every check has passed; 1 when one has not; 2 when it cannot be told.

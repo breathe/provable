@@ -3,6 +3,7 @@
 
 pub mod admit;
 pub mod answer;
+pub mod ask;
 pub mod audit;
 pub mod authorities;
 pub mod brought;
@@ -38,6 +39,7 @@ pub mod nix;
 pub mod objects;
 pub mod offered;
 pub mod old_runs;
+pub mod outstanding;
 pub mod passes;
 pub mod project;
 pub mod reach;

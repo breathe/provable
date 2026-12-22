@@ -333,6 +333,216 @@ pub fn gate(nix: &dyn Nix, options: &GateOptions) -> Result<GateReport, String> 
 /// `gate`, for a caller that pushes the admitted commit to `onto` itself, as a take does: the
 /// channel moves only with that branch. Without one, the target's own `land` says it.
 pub fn gate_onto(nix: &dyn Nix, options: &GateOptions, onto: Option<&crate::nix::Land>) -> Result<GateReport, String> {
+    gate_of(nix, options, onto, None)
+}
+
+/// `gate`, for a machine that proves for a gate elsewhere, of what the request at `request`
+/// asks for: a request that names checks is answered for those, and by itself.
+pub fn gate_request(nix: &dyn Nix, options: &GateOptions, request: &str) -> Result<GateReport, String> {
+    gate_of(nix, options, None, Some(request))
+}
+
+/// Whether a request that names `named` asks for the check `name`: by its own name, or a
+/// member of a family by the family's. One that names none asks for all.
+pub(crate) fn names(named: &[String], name: &str) -> bool {
+    let asks = |asked: &String| {
+        name.strip_prefix(asked.as_str())
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+    };
+    named.is_empty() || named.iter().any(asks)
+}
+
+/// What a machine's word of its part of a commit is of, in the place of the commit: the
+/// commit itself, or a request that named checks, so that what is said of those is not taken
+/// for all the target requires. And the checks it named.
+fn about(options: &GateOptions, commit: &str, request: Option<&str>) -> Result<(String, Vec<String>), String> {
+    let named = match request {
+        Some(at) => crate::channel::named_checks(&options.flake, at)?,
+        None => vec![],
+    };
+    Ok(match (request, named.is_empty()) {
+        (Some(at), false) => (at.to_owned(), named),
+        _ => (commit.to_owned(), named),
+    })
+}
+
+/// The pass of each required check that is no family, by system and name, with its outputs:
+/// what the channel may offer.
+type Passed = BTreeMap<(String, String), (String, Option<provable_judgement::Outputs>)>;
+
+/// What the checks a target requires of a commit are judged from.
+pub(crate) struct Judging<'a> {
+    pub nix: &'a dyn Nix,
+    /// The flake at the commit.
+    pub at: &'a str,
+    pub commit: &'a str,
+    pub target: &'a crate::nix::Target,
+    pub local_system: &'a str,
+    /// This machine's own records.
+    pub store: &'a DirectoryStore,
+    /// Those, then what is shared.
+    pub records: &'a Shared<'a>,
+    pub place: Option<&'a Place>,
+    /// Why what is shared cannot be read, when it cannot.
+    pub unshared: Option<&'a str>,
+}
+
+impl Judging<'_> {
+    /// Each check the target requires, of every system: whether it is met by a pass there
+    /// is, and why not. Nothing runs and nothing is written.
+    pub fn checks(&self) -> Result<(Vec<Requirement>, Passed), String> {
+        let Judging {
+            nix,
+            target,
+            commit,
+            store,
+            records,
+            place,
+            ..
+        } = *self;
+        let mut requirements = vec![];
+        let mut passed: Passed = BTreeMap::new();
+        for (system, names) in &target.checks {
+            let specs = nix.checks_at(self.at, system)?;
+            // What each check consumes must be well formed before any key can be known.
+            let ordered = order(&specs);
+            for name in names {
+                let unmet = |name: &str| Requirement {
+                    kind: "check",
+                    system: system.clone(),
+                    name: name.to_owned(),
+                    ..Default::default()
+                };
+                let Some((declared, item)) = named(&specs, name) else {
+                    let mut requirement = unmet(name);
+                    requirement.why = Some(format!("no check {name:?} is declared for {system} at {commit}"));
+                    requirements.push(requirement);
+                    continue;
+                };
+                // A consumer's key holds its producers' outputs, which their passes name, and a
+                // family's members are the items of its producer's outputs, which that pass's
+                // manifest lists: nothing runs to learn either. A family is required member by
+                // member.
+                let known = ordered.clone().and_then(|_| {
+                    let consumed = consumed_from_passes(records, nix.store(), &specs, system, declared)?;
+                    if declared.each.is_empty() {
+                        return Ok((consumed, vec![(declared.clone(), None)]));
+                    }
+                    let members: Vec<_> = members_from_passes(records, nix.store(), &specs, system, declared)?
+                        .into_iter()
+                        .filter(|member| item.is_none_or(|item| member.item.name == item))
+                        .map(|member| (member_spec(declared, &member), Some(member.item)))
+                        .collect();
+                    if members.is_empty() {
+                        return Err(format!("{} has no such item", declared.name));
+                    }
+                    Ok((consumed, members))
+                });
+                let (consumed, units) = match known {
+                    Ok(known) => known,
+                    Err(why) => {
+                        let mut requirement = unmet(name);
+                        requirement.why = Some(format!("its key cannot be known: {why}"));
+                        requirements.push(requirement);
+                        continue;
+                    }
+                };
+                for (spec, item) in &units {
+                    let mut requirement = unmet(&spec.name);
+                    let key_inputs = crate::check::key_inputs(spec, system, consumed.clone(), item.clone());
+                    let key = match key_inputs.key(nix.store()) {
+                        Ok(key) => key,
+                        Err(error) => {
+                            requirement.why = Some(format!("it cannot be keyed: {error}"));
+                            requirements.push(requirement);
+                            continue;
+                        }
+                    };
+                    let found = find_pass(records, &key);
+                    // What was seen of the key since its pass: this machine's runs of it
+                    // again, and, for a pass taken from another machine, the runs shared
+                    // beside it, each signed by a pinned key. A pass made elsewhere is run
+                    // again elsewhere, so this machine's own state says nothing of it. Each
+                    // run once, in the order they began (a run's id begins with its time).
+                    let mut runs: BTreeMap<String, crate::check::Recheck> =
+                        crate::check::rechecks(store, &key.to_string())
+                            .into_iter()
+                            .map(|(_, recheck)| (recheck.run.clone(), recheck))
+                            .collect();
+                    let here: std::collections::BTreeSet<String> = runs.keys().cloned().collect();
+                    let mut unseen = None;
+                    if let (Some(_), Some(place)) = (records.taken(&pass_name(&key)), place) {
+                        match place.observed(&key.to_string()) {
+                            Ok(shared) => {
+                                for recheck in shared {
+                                    runs.entry(recheck.run.clone()).or_insert(recheck);
+                                }
+                            }
+                            Err(why) => unseen = Some(why),
+                        }
+                    }
+                    let seen = since(runs.into_values().map(|recheck| (recheck.run, recheck.agreed)));
+                    match found {
+                        // What the pass and the runs since come to is the judgement crate's
+                        // to say; finding them was this function's.
+                        Ok(Some(pass)) => {
+                            requirement = judge_pass(
+                                requirement,
+                                &Found {
+                                    check: &spec.name,
+                                    key: &key,
+                                    pass: &pass,
+                                    since: &seen,
+                                    here: &here,
+                                    unseen: unseen.as_deref(),
+                                    signed_by: records.taken(&pass_name(&key)),
+                                    shared_in: place.map(|place| place.url.as_str()),
+                                    host: spec.host,
+                                    require_confined: target.require_confined,
+                                },
+                            );
+                            if requirement.met && item.is_none() {
+                                let named = (pass_name(&key).to_string(), pass.outputs.clone());
+                                passed.insert((system.clone(), spec.name.clone()), named);
+                            }
+                        }
+                        Ok(None) => {
+                            // The gate builds nothing, so inputs that are a derivation's output may
+                            // not be in the store to compare.
+                            let explained = Manifest::of(Path::new(&spec.inputs))
+                                .map_err(|error| format!("its inputs {} cannot be read: {error}", spec.inputs))
+                                .and_then(|manifest| {
+                                    explain(store, &key_inputs, &manifest)
+                                        .map_err(|error| format!("earlier passes unreadable: {error}"))
+                                });
+                            requirement = judge_missing(
+                                requirement,
+                                &Missing {
+                                    key: &key,
+                                    explained,
+                                    system,
+                                    local_system: self.local_system,
+                                    shared_in: place.map(|place| place.url.as_str()),
+                                    unshared: self.unshared,
+                                },
+                            );
+                        }
+                        Err(error) => requirement.why = Some(format!("{UNREADABLE_PASS}{error}")),
+                    }
+                    requirements.push(requirement);
+                }
+            }
+        }
+        Ok((requirements, passed))
+    }
+}
+
+fn gate_of(
+    nix: &dyn Nix,
+    options: &GateOptions,
+    onto: Option<&crate::nix::Land>,
+    request: Option<&str>,
+) -> Result<GateReport, String> {
     let resolved = nix.resolve(&options.flake)?;
     let commit = match (&options.commit, &resolved.head) {
         (Some(commit), _) => commit.clone(),
@@ -435,151 +645,23 @@ pub fn gate_onto(nix: &dyn Nix, options: &GateOptions, onto: Option<&crate::nix:
         .map(|(place, _)| place);
     // The passes: this machine's own, then those shared.
     let records = Shared::new(&store, place);
-    // The pass of each required check that is no family, with its outputs: what the
-    // channel may offer.
-    type Passed = BTreeMap<(String, String), (String, Option<provable_judgement::Outputs>)>;
+    let judging = Judging {
+        nix,
+        at: &at,
+        commit: &commit,
+        target,
+        local_system: &local_system,
+        store: &store,
+        records: &records,
+        place,
+        unshared: match &sharing {
+            Some(Err(why)) => Some(why.as_str()),
+            _ => None,
+        },
+    };
     // Judged again while a wait for another system's passes lasts: what is shared is read
     // anew each time.
-    let judge_checks = || -> Result<(Vec<Requirement>, Passed), String> {
-        let mut requirements = vec![];
-        let mut passed: Passed = BTreeMap::new();
-        for (system, names) in &target.checks {
-            let specs = nix.checks_at(&at, system)?;
-            // What each check consumes must be well formed before any key can be known.
-            let ordered = order(&specs);
-            for name in names {
-                let unmet = |name: &str| Requirement {
-                    kind: "check",
-                    system: system.clone(),
-                    name: name.to_owned(),
-                    ..Default::default()
-                };
-                let Some((declared, item)) = named(&specs, name) else {
-                    let mut requirement = unmet(name);
-                    requirement.why = Some(format!("no check {name:?} is declared for {system} at {commit}"));
-                    requirements.push(requirement);
-                    continue;
-                };
-                // A consumer's key holds its producers' outputs, which their passes name, and a
-                // family's members are the items of its producer's outputs, which that pass's
-                // manifest lists: nothing runs to learn either. A family is required member by
-                // member.
-                let known = ordered.clone().and_then(|_| {
-                    let consumed = consumed_from_passes(&records, nix.store(), &specs, system, declared)?;
-                    if declared.each.is_empty() {
-                        return Ok((consumed, vec![(declared.clone(), None)]));
-                    }
-                    let members: Vec<_> = members_from_passes(&records, nix.store(), &specs, system, declared)?
-                        .into_iter()
-                        .filter(|member| item.is_none_or(|item| member.item.name == item))
-                        .map(|member| (member_spec(declared, &member), Some(member.item)))
-                        .collect();
-                    if members.is_empty() {
-                        return Err(format!("{} has no such item", declared.name));
-                    }
-                    Ok((consumed, members))
-                });
-                let (consumed, units) = match known {
-                    Ok(known) => known,
-                    Err(why) => {
-                        let mut requirement = unmet(name);
-                        requirement.why = Some(format!("its key cannot be known: {why}"));
-                        requirements.push(requirement);
-                        continue;
-                    }
-                };
-                for (spec, item) in &units {
-                    let mut requirement = unmet(&spec.name);
-                    let key_inputs = crate::check::key_inputs(spec, system, consumed.clone(), item.clone());
-                    let key = match key_inputs.key(nix.store()) {
-                        Ok(key) => key,
-                        Err(error) => {
-                            requirement.why = Some(format!("it cannot be keyed: {error}"));
-                            requirements.push(requirement);
-                            continue;
-                        }
-                    };
-                    let found = find_pass(&records, &key);
-                    // What was seen of the key since its pass: this machine's runs of it
-                    // again, and, for a pass taken from another machine, the runs shared
-                    // beside it, each signed by a pinned key. A pass made elsewhere is run
-                    // again elsewhere, so this machine's own state says nothing of it. Each
-                    // run once, in the order they began (a run's id begins with its time).
-                    let mut runs: BTreeMap<String, crate::check::Recheck> =
-                        crate::check::rechecks(&store, &key.to_string())
-                            .into_iter()
-                            .map(|(_, recheck)| (recheck.run.clone(), recheck))
-                            .collect();
-                    let here: std::collections::BTreeSet<String> = runs.keys().cloned().collect();
-                    let mut unseen = None;
-                    if let (Some(_), Some(place)) = (records.taken(&pass_name(&key)), place) {
-                        match place.observed(&key.to_string()) {
-                            Ok(shared) => {
-                                for recheck in shared {
-                                    runs.entry(recheck.run.clone()).or_insert(recheck);
-                                }
-                            }
-                            Err(why) => unseen = Some(why),
-                        }
-                    }
-                    let seen = since(runs.into_values().map(|recheck| (recheck.run, recheck.agreed)));
-                    match found {
-                        // What the pass and the runs since come to is the judgement crate's
-                        // to say; finding them was this function's.
-                        Ok(Some(pass)) => {
-                            requirement = judge_pass(
-                                requirement,
-                                &Found {
-                                    check: &spec.name,
-                                    key: &key,
-                                    pass: &pass,
-                                    since: &seen,
-                                    here: &here,
-                                    unseen: unseen.as_deref(),
-                                    signed_by: records.taken(&pass_name(&key)),
-                                    shared_in: place.map(|place| place.url.as_str()),
-                                    host: spec.host,
-                                    require_confined: target.require_confined,
-                                },
-                            );
-                            if requirement.met && item.is_none() {
-                                let named = (pass_name(&key).to_string(), pass.outputs.clone());
-                                passed.insert((system.clone(), spec.name.clone()), named);
-                            }
-                        }
-                        Ok(None) => {
-                            // The gate builds nothing, so inputs that are a derivation's output may
-                            // not be in the store to compare.
-                            let explained = Manifest::of(Path::new(&spec.inputs))
-                                .map_err(|error| format!("its inputs {} cannot be read: {error}", spec.inputs))
-                                .and_then(|manifest| {
-                                    explain(&store, &key_inputs, &manifest)
-                                        .map_err(|error| format!("earlier passes unreadable: {error}"))
-                                });
-                            requirement = judge_missing(
-                                requirement,
-                                &Missing {
-                                    key: &key,
-                                    explained,
-                                    system,
-                                    local_system: &local_system,
-                                    shared_in: place.map(|place| place.url.as_str()),
-                                    unshared: match &sharing {
-                                        Some(Err(why)) => Some(why.as_str()),
-                                        _ => None,
-                                    },
-                                },
-                            );
-                        }
-                        Err(error) => requirement.why = Some(format!("{UNREADABLE_PASS}{error}")),
-                    }
-                    requirements.push(requirement);
-                }
-            }
-        }
-
-        Ok((requirements, passed))
-    };
+    let judge_checks = || judging.checks();
     let (mut checked, mut passed) = judge_checks()?;
 
     let mut locks = vec![];
@@ -1380,10 +1462,12 @@ pub fn gate_onto(nix: &dyn Nix, options: &GateOptions, onto: Option<&crate::nix:
     let answered = match (options.publish, &sharing, &target.pass_authority) {
         (false, Some(Ok((place, writes))), Some(authority)) => {
             Some(pass_signer(options, authority).and_then(|signer| {
+                let (about, named) = about(options, &commit, request)?;
+                let asked_for = |r: &Requirement| named.is_empty() || r.kind == "check" && names(&named, &r.name);
                 let unmet: Vec<crate::shared::Unmet> = admission
                     .requirements
                     .iter()
-                    .filter(|r| !r.met && r.system == local_system && r.kind != "channel")
+                    .filter(|r| !r.met && r.system == local_system && r.kind != "channel" && asked_for(r))
                     .map(|r| crate::shared::Unmet {
                         kind: r.kind.into(),
                         name: r.name.clone(),
@@ -1402,7 +1486,7 @@ pub fn gate_onto(nix: &dyn Nix, options: &GateOptions, onto: Option<&crate::nix:
                     place,
                     writes.as_ref(),
                     &signer,
-                    (&options.target, &commit, &local_system),
+                    (&options.target, &about, &local_system),
                     admission.at.clone(),
                     unmet,
                 )
@@ -1459,42 +1543,45 @@ pub fn gate_onto(nix: &dyn Nix, options: &GateOptions, onto: Option<&crate::nix:
 /// that asked reads while it waits. It judges nothing and runs nothing. Whether the note was
 /// written: not when one is there already, and not for a target that names no one to sign
 /// shared passes, which has no gate elsewhere reading them.
-pub fn taking(nix: &dyn Nix, options: &GateOptions) -> Result<bool, String> {
-    says(nix, options, crate::shared::working)
+pub fn taking(nix: &dyn Nix, options: &GateOptions, request: Option<&str>) -> Result<bool, String> {
+    says(nix, options, request, crate::shared::working)
 }
 
 /// Say, where [`taking`] does, that this machine has the request and waits for its turn,
 /// and what it waits on.
-pub fn waiting(nix: &dyn Nix, options: &GateOptions, on: &str) -> Result<bool, String> {
-    says(nix, options, |place, writes, signer, part, at| {
+pub fn waiting(nix: &dyn Nix, options: &GateOptions, request: Option<&str>, on: &str) -> Result<bool, String> {
+    says(nix, options, request, |place, writes, signer, part, at| {
         crate::shared::waiting(place, writes, signer, part, at, on.to_owned())
     })
 }
 
-/// Have `say` keep a signed note about this machine's part of the commit.
-fn says(
-    nix: &dyn Nix,
-    options: &GateOptions,
-    say: impl FnOnce(&Place, Option<&provable_trust::Acquired>, &Signer, (&str, &str, &str), String) -> Result<bool, String>,
-) -> Result<bool, String> {
+/// The commit `options` names, by its id; the flake at it; and the target as it declares it.
+pub(crate) fn target_at(nix: &dyn Nix, options: &GateOptions) -> Result<(String, String, crate::nix::Target), String> {
     let resolved = nix.resolve(&options.flake)?;
     let commit = options
         .commit
         .clone()
         .or(resolved.head.clone())
-        .ok_or_else(|| format!("{} has no commit to take a request for", options.flake.display()))?;
+        .ok_or_else(|| format!("{} has no commit", options.flake.display()))?;
     let subject = nix.subject(&options.flake, &crate::subject::Of::Rev(commit.clone()))?;
     let commit = subject.map_or(commit, |subject| subject.commit);
     let at = at_commit(&resolved.reference, &commit);
-    let targets = nix.targets(&at)?;
-    let Some(target) = targets.get(&options.target) else {
-        return Err(format!("no target named {:?} at {commit}", options.target));
-    };
-    let (Some(authority), false) = (&target.pass_authority, target.pass_keys.is_empty()) else {
-        return Ok(false);
-    };
-    let system = nix.system()?;
-    let declared = nix.builds(&at, &system).ok().and_then(|builds| builds.binary_cache);
+    let target = nix.targets(&at)?.remove(&options.target);
+    let target = target.ok_or_else(|| format!("no target named {:?} at {commit}", options.target))?;
+    Ok((commit, at, target))
+}
+
+/// Where `target`'s passes are shared, as this machine has it, and how it writes there.
+pub(crate) fn place_of(
+    nix: &dyn Nix,
+    options: &GateOptions,
+    at: &str,
+    target: &crate::nix::Target,
+) -> Result<(Place, Result<Option<provable_trust::Acquired>, String>), String> {
+    let declared = nix
+        .builds(at, &nix.system()?)
+        .ok()
+        .and_then(|builds| builds.binary_cache);
     let applied = options.cache.apply(declared, nix)?;
     let place = Place {
         objects: crate::objects::Objects::of(&applied.cache.url)?,
@@ -1503,27 +1590,43 @@ fn says(
         keys: target.pass_keys.clone(),
         project: target.project.clone(),
     };
-    let writes = applied.cache.writes?;
+    Ok((place, applied.cache.writes))
+}
+
+/// Have `say` keep a signed note about this machine's part of the commit.
+fn says(
+    nix: &dyn Nix,
+    options: &GateOptions,
+    request: Option<&str>,
+    say: impl FnOnce(&Place, Option<&provable_trust::Acquired>, &Signer, (&str, &str, &str), String) -> Result<bool, String>,
+) -> Result<bool, String> {
+    let (commit, at, target) = target_at(nix, options)?;
+    let (Some(authority), false) = (&target.pass_authority, target.pass_keys.is_empty()) else {
+        return Ok(false);
+    };
+    let system = nix.system()?;
+    let (place, writes) = place_of(nix, options, &at, &target)?;
+    let writes = writes?;
     let signer = pass_signer(options, authority)?;
     say(
         &place,
         writes.as_ref(),
         &signer,
-        (&options.target, &commit, &system),
+        (&options.target, &about(options, &commit, request)?.0, &system),
         timestamp(SystemTime::now()),
     )
 }
 
 /// The keys a gate signs with, as this machine has them: the authority the target names (a key file, a key its hardware holds, or a sealed key,
 /// unsealed until this value goes), and the co-signer the target names.
-struct Signers {
+pub(crate) struct Signers {
     /// The channel's authority; a sealed key stays unsealed for as long as this is.
     held: Option<crate::channel::Held>,
     cosign: Option<(PathBuf, PathBuf)>,
 }
 
 impl Signers {
-    fn publication<'a>(&'a self, target: &'a crate::nix::Target) -> Publication<'a> {
+    pub(crate) fn publication<'a>(&'a self, target: &'a crate::nix::Target) -> Publication<'a> {
         Publication {
             project: target.project.as_deref(),
             remote: target.channel_remote.as_deref(),
@@ -1543,7 +1646,7 @@ impl Signers {
     }
 }
 
-fn signers(options: &GateOptions, target: &crate::nix::Target) -> Result<Signers, String> {
+pub(crate) fn signers(options: &GateOptions, target: &crate::nix::Target) -> Result<Signers, String> {
     use provable_trust::Form;
     let routes = &options.cache.routes;
     let held = match &target.channel_authority {

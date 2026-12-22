@@ -24,6 +24,7 @@ every input, is an error that says to run `nix flake lock`, and the command exit
 | `provable prove --builds` | Builds and pushes the flake's build entries | [prove_builds.txt](../crates/provable_cli/src/help/prove_builds.txt) |
 | `provable prove --due` | Runs the checks whose scheduled time has come | [prove_due.txt](../crates/provable_cli/src/help/prove_due.txt) |
 | `provable prove --recheck --budget` | Tries stored passes again, for a length of time | [prove_recheck_budget.txt](../crates/provable_cli/src/help/prove_recheck_budget.txt) |
+| `provable ask` | Asks other machines for evidence of a commit, and does not wait | [ask.txt](../crates/provable_cli/src/help/ask.txt) |
 | `provable admit` | Takes a commit through everything a target requires, and lands it | [admit.txt](../crates/provable_cli/src/help/admit.txt) |
 | `provable admit --only-judge` | Judges a commit from the evidence there is | [admit_only_judge.txt](../crates/provable_cli/src/help/admit_only_judge.txt) |
 | `provable admit --due` | Admits what a branch brings to the targets that judge it | [admit_due.txt](../crates/provable_cli/src/help/admit_due.txt) |
@@ -34,6 +35,7 @@ every input, is an error that says to run `nix flake lock`, and the command exit
 | `provable status` | Says where repositories and this machine stand | [status.txt](../crates/provable_cli/src/help/status.txt) |
 | `provable show change` | Says where one commit stands, stage by stage | [show_change.txt](../crates/provable_cli/src/help/show_change.txt) |
 | `provable show board` | Prints a page of where the newest changes stand | [show_board.txt](../crates/provable_cli/src/help/show_board.txt) |
+| `provable show due` | Says what a commit still lacks, and what of it is asked for | [show_due.txt](../crates/provable_cli/src/help/show_due.txt) |
 | `provable show taken` | Says how far each repository is with an input | [show_taken.txt](../crates/provable_cli/src/help/show_taken.txt) |
 | `provable show costs` | Says where the time of a repository's checks goes | [show_costs.txt](../crates/provable_cli/src/help/show_costs.txt) |
 | `provable show keys` | Says how right each check's key has been | [show_keys.txt](../crates/provable_cli/src/help/show_keys.txt) |
@@ -382,6 +384,7 @@ No branch, so no push or branch listing carries them.
 | `refs/provable/channel/<target>` | The channel: `channel.json`, a generated `flake.nix`, and the co-signature `channel.sig` | `provable.channel`, `provable.cosignature` | [channel.rs](../crates/provable_cli/src/channel.rs) |
 | `refs/provable/source/<target>` | The admitted commit the channel names | | [channel.rs](../crates/provable_cli/src/channel.rs) |
 | `refs/provable/requests/<target>/<commit>` | A commit a gate asks other machines to prove | `provable.wanted` | [channel.rs](../crates/provable_cli/src/channel.rs) |
+| `refs/provable/requests/<target>/<commit>.<checks>` | Checks of a commit that other machines are asked to prove, by a digest of their names. What a machine says of it is kept under the request's own id in the place of `<commit>` | `provable.request` | [channel.rs](../crates/provable_cli/src/channel.rs) |
 | `refs/provable/verified/<target>/<deployment>` | What a deployment proved | `provable.verified` | [channel.rs](../crates/provable_cli/src/channel.rs) |
 | `refs/provable/taken/<input>` | What a repository says of its takes of an input | `provable.took` | [channel.rs](../crates/provable_cli/src/channel.rs) |
 | `refs/provable/seen/<digest>/<input>` | Another repository's taken ref, as last fetched | | [change.rs](../crates/provable_cli/src/change.rs) |

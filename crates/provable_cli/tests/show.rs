@@ -53,7 +53,7 @@ fn show_is_each_report_under_one_name() {
         assert_eq!(refused.status.code(), Some(2), "{refused:?}");
         let (_, error) = said(&refused);
         assert!(
-            error.contains("provable show: it shows one of taken, costs, keys, signal, evidence"),
+            error.contains("provable show: it shows one of due, taken, costs, keys, signal, evidence"),
             "{error}"
         );
         // And with the command's own lines of the usage text, not every command's.

@@ -21,6 +21,9 @@ Built today, on macOS and Linux:
 - **A gate** (`provable admit`): a commit is admitted from passes and
   what a binary cache holds, running nothing; passes are shared between machines, signed;
   `show evidence` reads the chain behind an admitted commit.
+- **Evidence gathered later** (`provable ask`): another machine is asked for the checks named,
+  and nobody waits; `show due` says what a commit still lacks, what of it is asked for, and
+  how many commits it has been put off.
 - **Builds** (`provable prove --builds`): built, pushed to a binary cache, read back and locked.
 - **One word for a machine's upkeep** (`provable machine`): the commands a machine's jobs run
   and a person seldom types (`answer`, `gc`, `hint`, `service`, `turn`) are

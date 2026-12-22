@@ -68,7 +68,7 @@ fn brief() -> bool {
 
 /// What `provable show` shows, beside a change and the board: each reads records and is
 /// typed only after `show`.
-const SHOWN: &[&str] = &["taken", "costs", "keys", "signal", "evidence"];
+const SHOWN: &[&str] = &["due", "taken", "costs", "keys", "signal", "evidence"];
 
 /// The word a machine's upkeep commands are under: `provable machine gc`. No person types them
 /// in ordinary use, and under one word the commands a person does type are the ones left
@@ -117,10 +117,12 @@ const USAGE: &str = "usage, what a person types:
        provable gate                         one turn of this repository's gate: take, prove what is due, admit what its branch brings
        provable status [DIR ...]            where each repository and this machine stand
        provable show change [COMMIT]         where one change stands, stage by stage, and what holds it
+       provable ask TARGET [CHECK ...]       ask other machines for evidence of a commit, and go on
+       provable show due TARGET              what a commit still lacks, what of it is asked for, and since when it is put off
        provable show taken|costs|keys|signal|evidence ...   what the records say, one view at a time
        provable shell [-- COMMAND ...]       the project's own environment
 every command and its options; most are run by the jobs a machine keeps, and seldom typed:
-       provable prove [--flake DIR] [--state DIR] [--cache DIR] [--staged | --rev REV] [--brief] [--cache-budget SIZE] [--cache-slot-limit SIZE] [--recheck] [--then-recheck] [--observe | --observer PROGRAM] [--jobs N] [--target TARGET | CHECK ...]
+       provable prove [--flake DIR] [--state DIR] [--cache DIR] [--staged | --rev REV] [--brief] [--cache-budget SIZE] [--cache-slot-limit SIZE] [--recheck] [--then-recheck] [--observe | --observer PROGRAM] [--jobs N] [--target TARGET] [CHECK ...]
        provable prove --due [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--jobs N]
        provable prove --recheck --budget SECONDS [--flake DIR] [--state DIR] [--cache DIR] [--observe | --observer PROGRAM] [--brief]
        provable run [--flake DIR] [--state DIR] [--cache DIR] CHECK [-- COMMAND ...]
@@ -129,9 +131,11 @@ every command and its options; most are run by the jobs a machine keeps, and sel
        provable shell-hook bash|fish|zsh [--cache DIR] DIR ...
        provable shell [--flake DIR] [--cache DIR] [SHELL] [-- COMMAND ...]
        provable prove --builds [--flake DIR] [--state DIR] [--staged | --rev REV] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [ENTRY ...]
-       provable admit --only-judge [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--rev COMMIT] [--no-channel] [--taking | --waits WHY] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--wait SECONDS] [--hint HOST:PORT ...] TARGET
+       provable admit --only-judge [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--rev COMMIT] [--no-channel] [--taking | --waits WHY] [--request COMMIT] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--wait SECONDS] [--hint HOST:PORT ...] TARGET
        provable take [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--branch BRANCH] [--remote REMOTE] [--channel TARGET] --project PROJECT [--signed-by KEY ...] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--wait SECONDS] [--hint HOST:PORT ...] [--jobs N] INPUT TARGET
        provable gate [--flake DIR] [--remote REMOTE] [--branch BRANCH] [--target TARGET] [--wait SECONDS] [--input INPUT --project PROJECT [--channel TARGET] [--signed-by KEY ...]] ...
+       provable ask [--withdraw] [--flake DIR] [--rev COMMIT] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--hint HOST:PORT ...] TARGET [CHECK ...]
+       provable show due [--flake DIR] [--state DIR] [--rev COMMIT] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] TARGET
        provable show taken [--json] INPUT [DIR ...]
        provable status [--json] [--cache DIR] [DIR ...]
        provable show costs [--state DIR] [--runs N] [--json]
@@ -274,10 +278,16 @@ enum Request {
     Build(BuildOptions),
     /// Take the newest admitted commit of an input through this repository's own target.
     Take(provable_cli::take::TakeOptions, AdmitOptions),
-    Judge(GateOptions),
+    /// Judge a commit; for a machine that proves for a gate elsewhere, of the request given.
+    Judge(GateOptions, Option<String>),
+    /// Ask other machines for checks of a commit, or withdraw what was asked.
+    Ask(GateOptions, Vec<String>, bool),
+    /// Where each check a target requires of a commit stands: `show due`.
+    Outstanding(GateOptions),
     /// Say only that this machine has taken a request for its part of a commit.
     /// Or, given what it waits on, that it has the request and has not begun.
-    Taking(GateOptions, Option<String>),
+    /// Last, the request it is, when that names checks.
+    Taking(GateOptions, Option<String>, Option<String>),
     /// The records behind a commit, read together; and a file to write the chain to as a
     /// Lean term.
     /// The options, the file Lean is given the chain in, and whether it is said as JSON.
@@ -1009,17 +1019,28 @@ fn parse_gate(mut args: impl Iterator<Item = String>) -> Result<Request, String>
     Ok(Request::Gate(turn))
 }
 
+/// Whether `command` reads or writes the binary cache, so takes the options that say how this
+/// machine has it.
+fn uses_cache(command: &str) -> bool {
+    matches!(command, "build" | "judge" | "admit" | "take" | "ask" | "outstanding")
+}
+
 /// `shown` says the words came after `show`: a view is read only there.
 fn parse_as(mut args: impl Iterator<Item = String>, shown: bool) -> Result<Request, String> {
     let first = args.next();
-    if let Some(view) = first.as_deref().filter(|word| SHOWN.contains(word) && !shown) {
+    if let Some(view) = first
+        .as_deref()
+        .filter(|word| SHOWN.contains(word) && *word != "due" && !shown)
+    {
         return Err(format!("unknown command {view:?}: it is provable show {view}\n{USAGE}"));
     }
     let command = match first {
+        Some(c) if c == "outstanding" && shown => c,
         Some(c)
             if matches!(
                 c.as_str(),
-                "prove"
+                "ask"
+                    | "prove"
                     | "due"
                     | "recheck"
                     | "build"
@@ -1101,6 +1122,8 @@ fn parse_as(mut args: impl Iterator<Item = String>, shown: bool) -> Result<Reque
                         SHOWN.join(", ")
                     )
                 })?;
+            // `due` alone is a run's name, of `prove --due`.
+            let view = if view == "due" { "outstanding".to_owned() } else { view };
             let rest: Vec<String> = std::iter::once(view).chain(args).collect();
             return parse_as(rest.into_iter(), true);
         }
@@ -1605,6 +1628,8 @@ fn parse_as(mut args: impl Iterator<Item = String>, shown: bool) -> Result<Reque
     let mut staged = false;
     let mut taking = false;
     let mut waits: Option<String> = None;
+    let mut for_request: Option<String> = None;
+    let mut withdraws = false;
     let mut shared = false;
     let mut evidence_json = false;
     let mut given_routes: Vec<String> = vec![];
@@ -1616,27 +1641,41 @@ fn parse_as(mut args: impl Iterator<Item = String>, shown: bool) -> Result<Reque
             "--state"
                 if matches!(
                     command.as_str(),
-                    "prove" | "due" | "recheck" | "build" | "judge" | "admit" | "take" | "evidence" | "run" | "update"
+                    "prove"
+                        | "due"
+                        | "recheck"
+                        | "build"
+                        | "judge"
+                        | "admit"
+                        | "take"
+                        | "evidence"
+                        | "run"
+                        | "update"
+                        | "outstanding"
                 ) =>
             {
                 state = Some(PathBuf::from(args.next().ok_or("--state needs a directory")?))
             }
-            "--binary-cache" if matches!(command.as_str(), "build" | "judge" | "admit" | "take") => {
+            "--binary-cache" if uses_cache(&command) => {
                 binary_cache.url = Some(args.next().ok_or("--binary-cache needs a Nix store URL")?)
             }
-            "--public-key" if matches!(command.as_str(), "build" | "judge" | "admit" | "take") => binary_cache
+            "--public-key" if uses_cache(&command) => binary_cache
                 .public_keys
                 .push(args.next().ok_or("--public-key needs a key, name:base64")?),
-            "--authority" if matches!(command.as_str(), "build" | "judge" | "admit" | "take") => {
+            "--authority" if uses_cache(&command) => {
                 given_routes.push(args.next().ok_or("--authority needs NAME=FILE")?)
             }
             "--no-channel" if command == "judge" => publish = false,
             "--taking" if command == "judge" => taking = true,
+            "--request" if command == "judge" => {
+                for_request = Some(args.next().ok_or("--request needs the request's commit")?)
+            }
+            "--withdraw" if command == "ask" => withdraws = true,
             "--waits" if command == "judge" => waits = Some(args.next().ok_or("--waits needs what it waits on")?),
             "--rev"
                 if matches!(
                     command.as_str(),
-                    "prove" | "build" | "recheck" | "admit" | "judge" | "evidence"
+                    "prove" | "build" | "recheck" | "admit" | "judge" | "evidence" | "ask" | "outstanding"
                 ) =>
             {
                 rev = Some(args.next().ok_or("--rev needs a commit")?)
@@ -1645,7 +1684,7 @@ fn parse_as(mut args: impl Iterator<Item = String>, shown: bool) -> Result<Reque
             "--shared" if command == "evidence" => shared = true,
             "--json" if command == "evidence" => evidence_json = true,
             "--lean" if command == "evidence" => lean = Some(PathBuf::from(args.next().ok_or("--lean needs a file")?)),
-            "--hint" if matches!(command.as_str(), "judge" | "admit" | "take") => {
+            "--hint" if matches!(command.as_str(), "judge" | "admit" | "take" | "ask") => {
                 hints.push(args.next().ok_or("--hint needs HOST:PORT")?)
             }
             "--wait" if matches!(command.as_str(), "judge" | "admit" | "take") => {
@@ -1760,11 +1799,11 @@ fn parse_as(mut args: impl Iterator<Item = String>, shown: bool) -> Result<Reque
     }
     // A machine's binary cache, when no flag names one: a Nix store URL, which may carry the
     // signing key as `secret-key=FILE`.
-    if binary_cache.url.is_none() && matches!(command.as_str(), "build" | "judge" | "admit" | "take") {
+    if binary_cache.url.is_none() && uses_cache(&command) {
         binary_cache.url = provable_cli::machine::told(BINARY_CACHE_VARIABLE);
     }
     // How this machine has each authority: the variable's routes, then the flags' over them.
-    if matches!(command.as_str(), "build" | "judge" | "admit" | "take") {
+    if uses_cache(&command) {
         let named = provable_cli::machine::told(AUTHORITIES_VARIABLE).unwrap_or_default();
         // The variable holds the routes themselves, or names the file a machine wrote them in.
         binary_cache.routes = if named.starts_with('/') && !named.contains('=') {
@@ -1812,11 +1851,6 @@ fn parse_as(mut args: impl Iterator<Item = String>, shown: bool) -> Result<Reque
     match command.as_str() {
         "prove" => {
             let state = state.unwrap_or_else(|| flake.join(".provable"));
-            if of_target.is_some() && !words.is_empty() {
-                return Err(format!(
-                    "provable prove takes a target or checks by name, not both\n{USAGE}"
-                ));
-            }
             Ok(Request::Check(
                 Options {
                     flake,
@@ -1902,12 +1936,38 @@ fn parse_as(mut args: impl Iterator<Item = String>, shown: bool) -> Result<Reque
                 };
                 match (taking, waits) {
                     (true, Some(_)) => Err(format!("a request is taken or waits, not both\n{USAGE}")),
-                    (false, None) => Ok(Request::Judge(options)),
-                    (_, waits) => Ok(Request::Taking(options, waits)),
+                    (false, None) if for_request.is_some() && publish => {
+                        Err(format!("--request needs --no-channel, --taking or --waits\n{USAGE}"))
+                    }
+                    (false, None) => Ok(Request::Judge(options, for_request)),
+                    (_, waits) => Ok(Request::Taking(options, waits, for_request)),
                 }
             }
             Err(_) => Err(format!("provable admit --only-judge takes one target\n{USAGE}")),
         },
+        "ask" | "outstanding" => {
+            let mut words = words.into_iter();
+            let (Some(target), checks) = (words.next(), words.collect::<Vec<_>>()) else {
+                return Err(format!("it takes a target\n{USAGE}"));
+            };
+            let options = GateOptions {
+                state: state.unwrap_or_else(|| flake.join(".provable")),
+                flake,
+                target,
+                commit: rev,
+                cache: binary_cache,
+                cache_root: cache.root,
+                wait: None,
+                wait_poll: Default::default(),
+                publish: false,
+                hints,
+            };
+            match (command.as_str(), checks.is_empty()) {
+                ("ask", _) => Ok(Request::Ask(options, checks, withdraws)),
+                (_, true) => Ok(Request::Outstanding(options)),
+                (_, false) => Err(format!("provable show due takes one target\n{USAGE}")),
+            }
+        }
         "evidence" => match <[String; 1]>::try_from(words) {
             Ok([target]) => Ok(Request::Evidence(
                 provable_cli::evidence::Options {
@@ -2974,6 +3034,49 @@ fn say_evidence(chain: &provable_cli::evidence::Chain) -> ExitCode {
     if whole { ExitCode::SUCCESS } else { ExitCode::from(1) }
 }
 
+/// Ask for `checks`, or withdraw that they were asked for, and say what was done.
+fn say_asked(options: &GateOptions, checks: &[String], withdraws: bool) -> ExitCode {
+    let target = &options.target;
+    let of = match checks {
+        [] => "all that other systems are to prove".to_owned(),
+        checks => checks.join(", "),
+    };
+    let done = if withdraws {
+        provable_cli::ask::withdraw(&NixCli, options, checks).map(|(commit, was)| match was {
+            true => println!("withdrawn: {of}, of {commit} for {target}"),
+            false => println!("nothing to withdraw: {of}, of {commit} for {target}, is not asked for here"),
+        })
+    } else {
+        provable_cli::ask::ask(&NixCli, options, checks).map(|asked| {
+            for (system, checks) in &asked.of {
+                let what = if checks.is_empty() {
+                    "its builds".to_owned()
+                } else {
+                    checks.join(", ")
+                };
+                println!(
+                    "asked: a machine of {system} for {what}, of {} for {target}",
+                    asked.commit
+                );
+            }
+            println!("request: {}", asked.at);
+            for (machine, told) in provable_cli::hint::send(&options.hints) {
+                if let Err(why) = told {
+                    println!("hint: {machine} could not be told to look ({why}); it looks by itself on its interval");
+                }
+            }
+            println!("where it stands: provable show due {target} --rev {}", asked.commit);
+        })
+    };
+    match done {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(why) => {
+            eprintln!("provable ask: {why}");
+            ExitCode::from(2)
+        }
+    }
+}
+
 /// The gate's answer, said; its exit status.
 fn say_gated(report: &provable_cli::gate::GateReport, state: &std::path::Path) -> ExitCode {
     let admission = &report.admission;
@@ -3866,7 +3969,18 @@ fn main() -> ExitCode {
                         );
                         return ExitCode::SUCCESS;
                     }
-                    Ok(required) => {
+                    Ok(mut required) => {
+                        if !options.only.is_empty() {
+                            required.checks.retain(|check| options.only.contains(check));
+                        }
+                        if required.checks.is_empty() {
+                            println!(
+                                "provable prove: the target {target} requires none of {} of {}",
+                                options.only.join(", "),
+                                required.system
+                            );
+                            return ExitCode::SUCCESS;
+                        }
                         options.only = required.checks;
                         offered = Some(required.offered);
                     }
@@ -4228,11 +4342,30 @@ fn main() -> ExitCode {
                 ExitCode::from(2)
             }
         },
-        Request::Taking(options, waits) => {
+        Request::Ask(options, checks, withdraws) => say_asked(&options, &checks, withdraws),
+        Request::Outstanding(options) => match provable_cli::outstanding::outstanding(&NixCli, &options) {
+            Ok(outstanding) => {
+                use provable_cli::outstanding::{State, said};
+                for line in said(&options.target, &outstanding) {
+                    println!("{line}");
+                }
+                let passed = outstanding.steps.iter().all(|step| step.state == State::Passed);
+                ExitCode::from(u8::from(!passed))
+            }
+            Err(message) => {
+                eprintln!("provable show due: {message}");
+                ExitCode::from(2)
+            }
+        },
+        Request::Taking(options, waits, request) => {
+            let request = request.as_deref();
             let (told, what) = match &waits {
-                None => (provable_cli::gate::taking(&NixCli, &options), "took the request"),
+                None => (
+                    provable_cli::gate::taking(&NixCli, &options, request),
+                    "took the request",
+                ),
                 Some(on) => (
-                    provable_cli::gate::waiting(&NixCli, &options, on),
+                    provable_cli::gate::waiting(&NixCli, &options, request, on),
                     "has the request and waits for its turn",
                 ),
             };
@@ -4253,7 +4386,10 @@ fn main() -> ExitCode {
                 }
             }
         }
-        Request::Judge(options) => match gate(&NixCli, &options) {
+        Request::Judge(options, request) => match match &request {
+            None => gate(&NixCli, &options),
+            Some(request) => provable_cli::gate::gate_request(&NixCli, &options, request),
+        } {
             Ok(report) => say_gated(&report, &options.state),
             Err(message) => {
                 eprintln!("provable admit: {message}");
