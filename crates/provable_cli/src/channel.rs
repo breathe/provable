@@ -1256,14 +1256,8 @@ pub fn request_cosigned(target: &str, record: &[u8]) -> Vec<u8> {
 /// proven, when one of `keys` asked: the request's commit is signed by one of its SSH keys,
 /// and, where a co-signing key is named, its record is co-signed by that key
 /// (`wanted.sig`), as a channel's is; and the record names the request's parent, the
-/// commit, and `project` when one is given. Why not, otherwise.
-pub fn requested(
-    repository: &Path,
-    project: Option<&str>,
-    target: &str,
-    at: &str,
-    keys: &[String],
-) -> Result<String, String> {
+/// commit, and `project`. Why not, otherwise.
+pub fn requested(repository: &Path, project: &str, target: &str, at: &str, keys: &[String]) -> Result<String, String> {
     let pinned: Vec<String> = keys.iter().filter(|key| !cosigns(key)).cloned().collect();
     if pinned.is_empty() || !signed_by(repository, at, &pinned)? {
         return Err(format!("{at} is not signed by a key named for it"));
@@ -1340,6 +1334,11 @@ pub fn want(flake: &Path, target: &str, commit: &str, after: &[String], to: &Pub
             "{reference} has nowhere to be asked: the target names no channelRemote"
         ));
     };
+    let Some(project) = to.project else {
+        return Err(format!(
+            "{reference} is not asked: the flake declares no provable.project, so no builder could tell whose it is"
+        ));
+    };
     let signing = signer_for(to, &reference)?;
     if signing.is_none() || !to.keys.iter().any(|key| !cosigns(key)) {
         return Err(format!(
@@ -1350,7 +1349,7 @@ pub fn want(flake: &Path, target: &str, commit: &str, after: &[String], to: &Pub
     // decision too, of what a machine builds.
     let cosigner = cosigner_for(to, &reference)?;
     let wanted = Wanted {
-        project: to.project.map(str::to_owned),
+        project: Some(project.to_owned()),
         target: target.to_owned(),
         commit: commit.to_owned(),
     };
@@ -1366,7 +1365,7 @@ pub fn want(flake: &Path, target: &str, commit: &str, after: &[String], to: &Pub
     if let Ok(at) = git(flake, &["rev-parse", "--verify", "--quiet", &reference], None)
         && let Ok(standing) = git(flake, &["show", &format!("{at}:wanted.json")], None)
         && provable_records::decode::<Wanted>(standing.as_bytes()).is_ok_and(|standing| standing == wanted)
-        && requested(flake, to.project, target, &at, to.keys).is_ok()
+        && requested(flake, project, target, &at, to.keys).is_ok()
         && (after.is_empty() || says(&at).trim() == message)
     {
         return Ok(at);

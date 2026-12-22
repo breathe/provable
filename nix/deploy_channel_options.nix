@@ -29,9 +29,8 @@ lib.mkOption {
             description = "The Git repository the channel is published in, as Git reaches it from this machine: the publisher's own, or where its gate pushes the channel (`channelRemote`).";
           };
           project = lib.mkOption {
-            type = lib.types.nullOr lib.types.str;
-            default = null;
-            description = "The project whose channel it is, by the name its flake declares (`provable.project`): a channel of another project, or of none, is refused, though a key of `signedBy` signed it. `null`: any project's is believed, which is safe only while no key of `signedBy` signs for another project, and is warned of.";
+            type = lib.types.str;
+            description = "The project whose channel it is, by the name its flake declares (`provable.project`): a channel of another project, or of none, is refused, though a key of `signedBy` signed it.";
           };
           target = lib.mkOption {
             type = lib.types.str;

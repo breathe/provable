@@ -31,7 +31,7 @@ fn git(dir: &Path, arguments: &[&str]) -> String {
 /// says `admitted` offers the system `path` as `system`, signed with `key` when one is given.
 fn channel_commit(repository: &Path, parent: Option<&str>, admitted: &str, path: &str, key: Option<&Path>) -> String {
     let channel = Channel {
-        project: None,
+        project: Some("configuration".into()),
         target: "machine".into(),
         commit: admitted.into(),
         source: None,
@@ -136,6 +136,8 @@ fn a_deployment_wants_what_its_channel_offers_and_only_what_was_signed_and_comes
                     name,
                     "--channel",
                     &url,
+                    "--project",
+                    "configuration",
                     "--target",
                     "machine",
                     "--system",

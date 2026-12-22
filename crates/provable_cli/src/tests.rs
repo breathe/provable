@@ -11556,11 +11556,11 @@ fn ssh_key(dir: &Path, name: &str) -> (PathBuf, String) {
 }
 
 /// A machine signs for every project with one pair of keys, so a good signature does not
-/// say whose a record is: the record does. Whoever follows a project by its name refuses
-/// what the same key signed for another project, or signed naming none, where it would
-/// otherwise have taken it: a channel read for the first time, a request to prove, and what
-/// another machine says of its part of a commit both projects have. A project whose flake
-/// declares no name writes the records an earlier provable reads.
+/// say whose a record is: the record does. Whoever follows a project names it, and refuses
+/// what the same key signed for another project, or signed naming none: a channel read for
+/// the first time, a request to prove, and what another machine says of its part of a commit
+/// both projects have. A project whose flake declares no name asks no machine to prove for
+/// it, since none could tell whose the request is.
 #[test]
 fn what_a_machine_signs_for_one_project_is_not_taken_for_anothers() {
     use crate::channel::{Channel, Offer, Publication, Published, System, publish, requested, want};
@@ -11575,7 +11575,8 @@ fn what_a_machine_signs_for_one_project_is_not_taken_for_anothers() {
     fs::create_dir(&path).unwrap();
 
     // Two projects and one that declares no name, each with its repository, and each with a
-    // channel and a request of one commit, all signed by the machine's one key.
+    // channel of one commit and what became of asking for it, all signed by the machine's
+    // one key.
     let of = |project: Option<&str>| {
         let repo = tempfile::tempdir().unwrap();
         let remote = repo.path().join("remote.git");
@@ -11613,30 +11614,23 @@ fn what_a_machine_signs_for_one_project_is_not_taken_for_anothers() {
         };
         let published = publish(&nix, repo.path(), cache.path(), &channel, "main at one", &to).unwrap();
         assert!(matches!(published, Published::Moved { .. }), "{published:?}");
-        let asked = want(repo.path(), "main", &commit, &[], &to).unwrap();
-        let written = |file: &str| -> serde_json::Value {
-            serde_json::from_str(&run_in(repo.path(), "git", &["show", file])).unwrap()
-        };
-        let schemas = [
-            written("refs/provable/channel/main:channel.json")["schema"].clone(),
-            written(&format!("{asked}:wanted.json"))["schema"].clone(),
-        ];
-        (repo, remote, commit, asked, schemas)
+        let asked = want(repo.path(), "main", &commit, &[], &to);
+        (repo, remote, commit, asked)
     };
     let app = of(Some("app"));
     let other = of(Some("other"));
     let unnamed = of(None);
-    assert_eq!(app.4, ["provable.channel.v6", "provable.wanted.v2"]);
-    assert_eq!(unnamed.4, ["provable.channel.v5", "provable.wanted.v1"]);
+    let refused = unnamed.3.as_ref().unwrap_err();
+    assert!(refused.contains("declares no provable.project"), "{refused}");
 
     // A deployment that has followed nothing yet, which nothing but the name protects.
-    let follow = |remote: &Path, project: Option<&str>| {
+    let follow = |remote: &Path, project: &str| {
         let fresh = tempfile::tempdir().unwrap();
         crate::offered::read(
             fresh.path(),
             &crate::offered::From {
                 url: remote.display().to_string(),
-                project: project.map(str::to_owned),
+                project: project.to_owned(),
                 target: "main".into(),
                 offer: "tool".into(),
                 system: "test-system".into(),
@@ -11645,24 +11639,23 @@ fn what_a_machine_signs_for_one_project_is_not_taken_for_anothers() {
         )
         .map(|offered| offered.unwrap().commit)
     };
-    assert_eq!(follow(&app.1, Some("app")).unwrap(), app.2);
-    assert_eq!(follow(&other.1, None).unwrap(), other.2);
-    let refused = follow(&other.1, Some("app")).unwrap_err();
+    assert_eq!(follow(&app.1, "app").unwrap(), app.2);
+    assert_eq!(follow(&other.1, "other").unwrap(), other.2);
+    let refused = follow(&other.1, "app").unwrap_err();
     assert!(
         refused.contains("is of the project \"other\" and not of \"app\""),
         "{refused}"
     );
-    let refused = follow(&unnamed.1, Some("app")).unwrap_err();
+    let refused = follow(&unnamed.1, "app").unwrap_err();
     assert!(refused.contains("names no project"), "{refused}");
 
     // A machine that proves when asked.
-    let asked = |(repo, _, _, at, _): &(tempfile::TempDir, PathBuf, String, String, _), project: Option<&str>| {
-        requested(repo.path(), project, "main", at, &pinned)
+    let asked = |(repo, _, _, at): &(tempfile::TempDir, PathBuf, String, Result<String, String>), project: &str| {
+        requested(repo.path(), project, "main", at.as_ref().unwrap(), &pinned)
     };
-    assert_eq!(asked(&app, Some("app")).unwrap(), app.2);
-    assert_eq!(asked(&other, None).unwrap(), other.2);
-    assert!(asked(&other, Some("app")).unwrap_err().contains("is of the project"));
-    assert!(asked(&unnamed, Some("app")).unwrap_err().contains("names no project"));
+    assert_eq!(asked(&app, "app").unwrap(), app.2);
+    assert_eq!(asked(&other, "other").unwrap(), other.2);
+    assert!(asked(&other, "app").unwrap_err().contains("is of the project"));
 
     // A machine's word of its part of a commit that two projects have (one began as a copy
     // of the other), beside the builds they share.
@@ -12145,6 +12138,7 @@ fn a_request_to_prove_is_co_signed_as_its_channel_is() {
             commit,
             after,
             &Publication {
+                project: Some("app"),
                 remote: Some(remote),
                 key: Some(with),
                 keys,
@@ -12158,9 +12152,9 @@ fn a_request_to_prove_is_co_signed_as_its_channel_is() {
     // Asked with both keys: a machine that names both builds the commit asked for, and so
     // does one that names only the SSH key.
     let at = ask(&ids[0], &key, &both, true).unwrap();
-    assert_eq!(requested(repo.path(), None, "main", &at, &both), Ok(ids[0].clone()));
+    assert_eq!(requested(repo.path(), "app", "main", &at, &both), Ok(ids[0].clone()));
     assert_eq!(
-        requested(repo.path(), None, "main", &at, &classical),
+        requested(repo.path(), "app", "main", &at, &classical),
         Ok(ids[0].clone())
     );
     // Asked as the same request again: nothing is signed, nothing moves.
@@ -12170,19 +12164,19 @@ fn a_request_to_prove_is_co_signed_as_its_channel_is() {
     let after = ["there refused it at 2026-12-22T00:00:00.000Z".to_owned()];
     let again = ask_after(&ids[0], &after, &key, &both, true).unwrap();
     assert_ne!(again, at);
-    assert_eq!(requested(repo.path(), None, "main", &again, &both), Ok(ids[0].clone()));
+    assert_eq!(requested(repo.path(), "app", "main", &again, &both), Ok(ids[0].clone()));
     assert_eq!(ask_after(&ids[0], &after, &key, &both, true).unwrap(), again);
     assert_eq!(ask(&ids[0], &key, &both, true).unwrap(), again);
     // Of another target, the co-signature is not over it, and the record names another.
-    assert!(requested(repo.path(), None, "other", &at, &both).is_err());
+    assert!(requested(repo.path(), "app", "other", &at, &both).is_err());
 
     // Asked with the SSH key alone: a machine that names the co-signing key builds nothing.
     let unsigned = ask(&ids[1], &key, &classical, false).unwrap();
     assert_eq!(
-        requested(repo.path(), None, "main", &unsigned, &classical),
+        requested(repo.path(), "app", "main", &unsigned, &classical),
         Ok(ids[1].clone())
     );
-    let refused = requested(repo.path(), None, "main", &unsigned, &both).unwrap_err();
+    let refused = requested(repo.path(), "app", "main", &unsigned, &both).unwrap_err();
     assert!(
         refused.contains("not co-signed by a co-signing key named for it"),
         "{refused}"
@@ -12193,7 +12187,7 @@ fn a_request_to_prove_is_co_signed_as_its_channel_is() {
 
     // Signed by a key the target does not pin: refused, whatever it holds.
     let forged = ask(&ids[1], &other, &[other_public], false).unwrap();
-    let refused = requested(repo.path(), None, "main", &forged, &both).unwrap_err();
+    let refused = requested(repo.path(), "app", "main", &forged, &both).unwrap_err();
     assert!(refused.contains("not signed by a key named for it"), "{refused}");
 }
 
@@ -12259,6 +12253,7 @@ fn a_channel_is_co_signed_by_a_post_quantum_key_the_hardware_holds() {
             channel_keys: pinned.iter().map(|key| key.to_string()).collect(),
             channel_authority: Some("channel".into()),
             channel_cosigner: cosigner.map(str::to_owned),
+            project: Some("app".into()),
             ..Default::default()
         };
         nix.targets.borrow_mut().insert("main".into(), target);
@@ -12429,7 +12424,7 @@ fn a_channel_is_co_signed_by_a_post_quantum_key_the_hardware_holds() {
     // the move: the admitted commit and the offer's path, as the record names them.
     let reads = |keys: &[&String]| crate::offered::From {
         url: repo.path().display().to_string(),
-        project: None,
+        project: "app".into(),
         target: "main".into(),
         offer: "tool".into(),
         system: "test-system".into(),
@@ -12604,6 +12599,7 @@ fn the_gate_asks_for_and_waits_for_another_systems_builds() {
             channel_remote: Some(remote.display().to_string()),
             channel_keys: pinned.iter().map(|key| key.to_string()).collect(),
             channel_authority: Some("channel".into()),
+            project: Some("app".into()),
             ..Default::default()
         };
         nix.targets.borrow_mut().insert("main".into(), target);
@@ -12736,6 +12732,7 @@ fn real_nix_a_builder_builds_what_a_signed_request_asks_for() {
     let pinned = [public.clone()];
     let ask = |commit: &str, with: &Path| {
         let to = Publication {
+            project: Some("app"),
             remote: Some(remote.to_str().unwrap()),
             key: Some(with),
             keys: if with == key { &pinned } else { &[] },
@@ -12800,7 +12797,7 @@ fn real_nix_a_builder_builds_what_a_signed_request_asks_for() {
     let expression = format!(
         r#"let pkgs = import {nixpkgs} {{ system = {system:?}; }}; in
            import {helpers}/prove.nix {{ inherit pkgs; lib = pkgs.lib; }} {{
-             name = "app"; url = "{remote}"; signedBy = [ "{public} someone" ];
+             name = "app"; url = "{remote}"; project = "app"; signedBy = [ "{public} someone" ];
              provable = "{stub}"; routes = "/routes.json"; binaryCache = "file:///cache";
            }}"#,
         helpers = helpers.display(),
@@ -14962,7 +14959,6 @@ fn real_nix_a_nixos_machine_deploys_what_a_channel_names_with_no_lock_to_move() 
   lib = evaluated.pkgs.lib;
   package = name: builtins.head (builtins.filter (p: p.name == name) config.environment.systemPackages);
 in {{
-  warned = builtins.filter (lib.hasPrefix "provable.") config.warnings;
   failed = map (a: a.message) (builtins.filter (a: !a.assertion && lib.hasPrefix "provable" a.message) config.assertions);
   all = (package "provable-look").text;
   program = (package "provable-deploy-system").text;
@@ -14971,6 +14967,15 @@ in {{
   timer = config.systemd.user.timers.provable-deploy-system.timerConfig;
   looks = config.systemd.user.timers.provable-look.timerConfig.OnUnitActiveSec;
   sudo = builtins.filter (rule: rule.users == [ "me" ]) config.security.sudo.extraRules;
+  # Whether the program of each thing followed can be built: with its project named, without.
+  follows = map (project: lib.mapAttrs (program: option: let
+    machine = (evaluated.extendModules {{ modules = [ {{ provable = option; }} ]; }}).config;
+    built = builtins.head (builtins.filter (p: p.name == program) machine.environment.systemPackages);
+  in (builtins.tryEval (builtins.deepSeq built.text true)).success) {{
+    provable-deploy-app.deploy.app = {{ url = "/app"; command = "/bin/install"; }} // project;
+    provable-prove-app.prove.app = {{ url = "/app"; signedBy = [ "ssh-ed25519 AAAA" ]; }} // project;
+    provable-gate-app.gate.app = {{ path = "/app"; inputs.dep = project; }};
+  }}) [ {{ project = "app"; }} {{ }} ];
 }}"#,
             helpers = helpers.display()
         );
@@ -14993,27 +14998,12 @@ in {{
     let bin = "/run/current-system/sw/bin";
     assert_eq!(declared["failed"], serde_json::json!([]));
 
-    // What is followed by its project's name is warned of nowhere; each thing followed
-    // without one is, by the option to set.
-    assert_eq!(declared["warned"], serde_json::json!([]));
-    let unnamed = evaluate(
-        r#"provable.deploy.app = { url = "/app"; command = "/bin/install"; };
-        provable.prove.app = { url = "/app"; signedBy = [ "ssh-ed25519 AAAA" ]; };
-        provable.gate.app = { path = "/app"; inputs.dep = { }; inputs.lib.project = "lib"; };"#,
-    );
-    let warned: Vec<&str> = unnamed["warned"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|said| said.as_str().unwrap().split_once(" is not set").unwrap().0)
-        .collect();
+    // Nothing is followed without saying whose it is: a machine's configuration that leaves
+    // the project out does not build.
+    let programs = |built: bool| serde_json::json!({ "provable-deploy-app": built, "provable-prove-app": built, "provable-gate-app": built });
     assert_eq!(
-        warned,
-        [
-            "provable.deploy.app.project",
-            "provable.prove.app.project",
-            "provable.gate.app.inputs.dep.project"
-        ]
+        declared["follows"],
+        serde_json::json!([programs(true), programs(false)])
     );
 
     // Each look asks the channel, and switches to nothing itself.
@@ -15093,7 +15083,7 @@ fn real_nix_the_nixos_module_runs_as_one_user_with_one_root_command() {
         provable.user = "me";
         provable.flake.path = "/home/me/configuration";
         provable.deploy.app = {{
-          url = "https://host/owner/app";
+          url = "https://host/owner/app"; project = "app";
           signedBy = [ "ssh-ed25519 AAAA" ];
           command = "/bin/install-app";
           verify = "/bin/verify-app"; verifyInterval = 7200;
@@ -15104,11 +15094,11 @@ fn real_nix_the_nixos_module_runs_as_one_user_with_one_root_command() {
         }};
         provable.gate.tool = {{
           path = "/home/me/tool";
-          inputs.dep.signedBy = [ "ssh-ed25519 AAAA" ];
-          inputs.other = {{ channel = "release"; }};
+          inputs.dep = {{ project = "dep"; signedBy = [ "ssh-ed25519 AAAA" ]; }};
+          inputs.other = {{ project = "other"; channel = "release"; }};
           wait = 120;
         }};
-        provable.prove.far = {{ url = "/srv/git/far"; signedBy = [ "ssh-ed25519 AAAA" ]; }};
+        provable.prove.far = {{ url = "/srv/git/far"; project = "far"; signedBy = [ "ssh-ed25519 AAAA" ]; }};
         provable.hint.listen = "100.64.0.7:7411";
       }})
     ];
@@ -15240,7 +15230,8 @@ in {{
     assert!(
         gate.contains(
             "provable gate --flake /home/me/tool --remote origin --branch main --target main --wait 120 \
-             --input dep --channel main --signed-by 'ssh-ed25519 AAAA' --input other --channel release || status=$?"
+             --input dep --channel main --project dep --signed-by 'ssh-ed25519 AAAA' --input other --channel release \
+             --project other || status=$?"
         ),
         "{gate}"
     );
@@ -15607,7 +15598,6 @@ fn real_nix_the_home_manager_module_declares_an_agent_for_each_deployment() {
     options.home.activation = any;
     options.launchd.agents = any;
     options.assertions = lib.mkOption {{ type = lib.types.listOf lib.types.anything; default = [ ]; }};
-    options.warnings = lib.mkOption {{ type = lib.types.listOf lib.types.str; default = [ ]; }};
   }};
   config = (lib.evalModules {{
     specialArgs = {{ inherit pkgs lib; }};
@@ -15619,8 +15609,8 @@ fn real_nix_the_home_manager_module_declares_an_agent_for_each_deployment() {
         path = "/nix/store/x-app"; commit = "c0ffee"; command = "/bin/install-app"; retryInterval = 900;
         verify = "/bin/verify-app"; verifyInterval = 7200;
       }};
-      provable.deploy.tool = {{ url = "/other"; target = "release"; command = "/bin/install-tool"; interval = 600; }};
-      provable.gate.far = {{ path = "/far"; inputs.provable = {{ }}; }};
+      provable.deploy.tool = {{ url = "/other"; project = "other"; target = "release"; command = "/bin/install-tool"; interval = 600; }};
+      provable.gate.far = {{ path = "/far"; inputs.provable.project = "provable"; }};
     }} ];
   }}).config;
 in {{
@@ -15637,7 +15627,7 @@ in {{
       specialArgs = {{ inherit pkgs lib; }};
       modules = [ home {helpers}/home_manager.nix {{
         home.homeDirectory = "/home/me";
-        provable.deploy.tool = {{ url = "/other"; command = "/bin/install-tool"; }};
+        provable.deploy.tool = {{ url = "/other"; project = "other"; command = "/bin/install-tool"; }};
         provable.package = pkgs.writeShellScriptBin "provable" "";
         provable.hint.listen = "127.0.0.1:7411";
         provable.namedAgents = true;
@@ -15900,20 +15890,20 @@ fn real_nix_the_home_manager_module_evaluates_in_home_manager() {
       }};
       # And proves for one whose gate asks, when it does.
       provable.prove.tool = {{
-        url = "/srv/git/tool"; signedBy = [ "ssh-ed25519 AAAA someone" ];
+        url = "/srv/git/tool"; project = "tool"; signedBy = [ "ssh-ed25519 AAAA someone" ];
       }};
       # And gates three repositories: two take one input, a third takes another and that
       # one too, and the first is looked at more often.
-      provable.gate.one = {{ path = "/Users/me/one"; inputs.dep = {{ }}; interval = 20; }};
-      provable.gate.two = {{ path = "/Users/me/two"; inputs.dep = {{ }}; }};
-      provable.gate.three = {{ path = "/Users/me/three"; inputs.other = {{ }}; }};
+      provable.gate.one = {{ path = "/Users/me/one"; inputs.dep.project = "dep"; interval = 20; }};
+      provable.gate.two = {{ path = "/Users/me/two"; inputs.dep.project = "dep"; }};
+      provable.gate.three = {{ path = "/Users/me/three"; inputs.other.project = "other"; }};
       # And is told to look, on an address of its own.
       provable.hint.listen = "127.0.0.1:7411";
       # And collects a binary cache, as an authority that may delete from it.
       provable.gc = {{ binaryCache = "s3://cache?endpoint=http://cache.example"; cacheAuthority = "cache-collect"; }};
       # And deploys what a channel names, with no input that names the channel.
       provable.deploy.home = {{
-        url = "https://git.example/me/configuration"; target = "mac"; command = "/bin/activate";
+        url = "https://git.example/me/configuration"; project = "configuration"; target = "mac"; command = "/bin/activate";
         # Its verify observes the machine, so launchd starts it, where there is one (the
         # module refuses it elsewhere).
         verify = "/bin/look-around"; verifyDetached = pkgs.stdenv.hostPlatform.isDarwin;
@@ -16027,7 +16017,7 @@ in {{
     assert!(
         gate.contains(
             "provable gate --flake /Users/me/one --remote origin --branch main --target main --wait 900 \
-             --input dep --channel main || status=$?"
+             --input dep --channel main --project dep || status=$?"
         ),
         "{gate}"
     );
@@ -19241,6 +19231,7 @@ fn a_refusal_read_once_is_asked_again_and_stays_on_record() {
             } else {
                 Default::default()
             },
+            project: Some("app".into()),
             channel_keys: vec![channel_public.clone()],
             channel_authority: Some("channel".into()),
             channel_remote: Some(remote.clone()),
@@ -24825,7 +24816,8 @@ fn a_repository_takes_what_an_inputs_gate_admitted_through_its_own_gate() {
         git(&publisher, &["commit", "-q", "-m", text]);
         let admitted = git(&publisher, &["rev-parse", "HEAD"]);
         git(&publisher, &["checkout", "-q", "-B", "channel"]);
-        fs::write(publisher.join("channel.json"), format!(r#"{{"commit":"{admitted}"}}"#)).unwrap();
+        let record = format!(r#"{{"project":"dep","commit":"{admitted}"}}"#);
+        fs::write(publisher.join("channel.json"), record).unwrap();
         git(&publisher, &["add", "channel.json"]);
         git(&publisher, &["commit", "-q", "-m", "channel"]);
         git(&publisher, &["update-ref", "refs/provable/channel/main", "HEAD"]);
@@ -24887,7 +24879,7 @@ fn a_repository_takes_what_an_inputs_gate_admitted_through_its_own_gate() {
         branch: "main".into(),
         remote: "origin".into(),
         channel: "main".into(),
-        project: None,
+        project: "dep".into(),
         signed_by: vec![],
     };
     let remote_main = || git(&origin, &["rev-parse", "refs/heads/main"]);
@@ -25315,15 +25307,20 @@ fn a_repository_takes_what_an_inputs_gate_admitted_through_its_own_gate() {
     );
     assert_eq!((takes(state.path(), "dep").len(), begun.exists()), (count + 1, false));
 
-    // Nor is one that does not say it is of the project followed: this one's flake declares
-    // no name, so its record names none.
-    let named = TakeOptions {
-        project: Some("dep".into()),
+    // A channel of another project than the one followed is not taken.
+    let another = TakeOptions {
+        project: "app".into(),
         ..options
     };
-    let refused = take(&nix, &named, &mut ends(Ended::Admitted, &[])).unwrap_err();
-    assert!(refused.contains("names no project"), "{refused}");
-    let options = TakeOptions { project: None, ..named };
+    let refused = take(&nix, &another, &mut ends(Ended::Admitted, &[])).unwrap_err();
+    assert!(
+        refused.contains("is of the project \"dep\" and not of \"app\""),
+        "{refused}"
+    );
+    let options = TakeOptions {
+        project: "dep".into(),
+        ..another
+    };
 
     // A channel commit no named key signed is not taken.
     let pinned = TakeOptions {

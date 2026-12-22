@@ -38,8 +38,6 @@ let
     (toString deployment.timeout)
     "--retry-interval"
     (toString deployment.retryInterval)
-  ]
-  ++ lib.optionals (deployment.project != null) [
     "--project"
     deployment.project
   ]

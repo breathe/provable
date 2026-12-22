@@ -71,8 +71,6 @@ pkgs.writeShellScriptBin "provable-gate-${name}" ''
             input
             "--channel"
             of.channel
-          ]
-          ++ lib.optionals (of.project != null) [
             "--project"
             of.project
           ]

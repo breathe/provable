@@ -130,8 +130,8 @@ every command and its options; most are run by the jobs a machine keeps, and sel
        provable shell [--flake DIR] [--cache DIR] [SHELL] [-- COMMAND ...]
        provable prove --builds [--flake DIR] [--state DIR] [--staged | --rev REV] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [ENTRY ...]
        provable admit --only-judge [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--rev COMMIT] [--no-channel] [--taking] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--wait SECONDS] [--hint HOST:PORT ...] TARGET
-       provable take [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--branch BRANCH] [--remote REMOTE] [--channel TARGET] [--project PROJECT] [--signed-by KEY ...] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--wait SECONDS] [--hint HOST:PORT ...] [--jobs N] INPUT TARGET
-       provable gate [--flake DIR] [--remote REMOTE] [--branch BRANCH] [--target TARGET] [--wait SECONDS] [--input INPUT [--channel TARGET] [--project PROJECT] [--signed-by KEY ...]] ...
+       provable take [--flake DIR] [--state DIR] [--cache DIR] [--brief] [--branch BRANCH] [--remote REMOTE] [--channel TARGET] --project PROJECT [--signed-by KEY ...] [--binary-cache URL] [--public-key KEY ...] [--authority NAME=FILE ...] [--wait SECONDS] [--hint HOST:PORT ...] [--jobs N] INPUT TARGET
+       provable gate [--flake DIR] [--remote REMOTE] [--branch BRANCH] [--target TARGET] [--wait SECONDS] [--input INPUT --project PROJECT [--channel TARGET] [--signed-by KEY ...]] ...
        provable show taken [--json] INPUT [DIR ...]
        provable status [--json] [--cache DIR] [DIR ...]
        provable show costs [--state DIR] [--runs N] [--json]
@@ -150,7 +150,7 @@ every command and its options; most are run by the jobs a machine keeps, and sel
        provable show signal [--flake DIR] [--state DIR] [--runs N] [--json]
        provable admit --due [--remote REMOTE] [--branch BRANCH] [the options of admit]
        provable deploy want NAME [--repository DIR] --target TARGET --commit COMMIT --path PATH --command PROGRAM [--verify PROGRAM [--verify-detached]] [--qualified-authority NAME] [--routes FILE] [--qualified-remote REMOTE] [--approved-by KEY ...] [--approve-authority NAME] [--service NAME] [--from STORE] [--cache-authority NAME] [--log FILE] [--timeout SECONDS] [--retry-interval SECONDS]
-       provable deploy want NAME --channel URL [--project PROJECT] --target TARGET --offer OFFER --system SYSTEM [--signed-by KEY ...] --command PROGRAM [the rest as above, but --commit and --path]
+       provable deploy want NAME --channel URL --project PROJECT --target TARGET --offer OFFER --system SYSTEM [--signed-by KEY ...] --command PROGRAM [the rest as above, but --commit and --path]
        provable deploy run NAME [--force] [--agent]
        provable deploy approve NAME --id ID [--for SECONDS] [--authority NAME] [--routes FILE]
        provable deploy bless NAME --scope SCOPE [--for SECONDS] [--authority NAME] [--routes FILE]
@@ -167,7 +167,7 @@ every command and its options; most are run by the jobs a machine keeps, and sel
        provable authority endorse NAME --by AUTHORITY [--flake DIR] [--routes FILE]
        provable machine hint send HOST:PORT ...
        provable machine hint drain
-       provable machine request --repository DIR [--project PROJECT] --target TARGET --at COMMIT [--signed-by KEY ...]
+       provable machine request --repository DIR --project PROJECT --target TARGET --at COMMIT [--signed-by KEY ...]
        provable machine turn NAME [--asked] [--holds NAME ...] [--capacity COUNT] [--interval SECONDS] [--turns DIR] -- COMMAND ...
        provable mark new [--marks DIR] [--planted WORDS]
        provable mark plant [--marks DIR] [--planted WORDS] FILE
@@ -238,7 +238,7 @@ enum Request {
     /// for (`provable machine request`).
     Requested {
         repository: PathBuf,
-        project: Option<String>,
+        project: String,
         target: String,
         at: String,
         signed_by: Vec<String>,
@@ -784,7 +784,6 @@ fn parse_deploy(mut args: impl Iterator<Item = String>) -> Result<Request, Strin
             ));
         }
         Some(url) => {
-            let project = value.remove("project");
             let mut need = |key: &str| {
                 value
                     .remove(key)
@@ -792,7 +791,7 @@ fn parse_deploy(mut args: impl Iterator<Item = String>) -> Result<Request, Strin
             };
             Some(provable_cli::offered::From {
                 url,
-                project,
+                project: need("project")?,
                 offer: need("offer")?,
                 system: need("system")?,
                 target: value
@@ -962,8 +961,9 @@ struct GateInput {
     name: String,
     /// The target of the input's whose channel is read.
     channel: String,
-    /// The project that channel must name, when one is given.
-    project: Option<String>,
+    /// The project that channel must name. Empty until it is read: `--project` follows
+    /// `--input`, and a turn with an input that has none is refused.
+    project: String,
     /// The keys it must be signed by.
     signed_by: Vec<String>,
 }
@@ -991,7 +991,7 @@ fn parse_gate(mut args: impl Iterator<Item = String>) -> Result<Request, String>
             "--input" => turn.inputs.push(GateInput {
                 name: value("--input")?,
                 channel: "main".into(),
-                project: None,
+                project: String::new(),
                 signed_by: vec![],
             }),
             of @ ("--channel" | "--project" | "--signed-by") => {
@@ -999,12 +999,18 @@ fn parse_gate(mut args: impl Iterator<Item = String>) -> Result<Request, String>
                 let input = turn.inputs.last_mut().ok_or_else(|| no_input(of))?;
                 match of {
                     "--channel" => input.channel = said,
-                    "--project" => input.project = Some(said),
+                    "--project" => input.project = said,
                     _ => input.signed_by.push(said),
                 }
             }
             other => return Err(wrong(&format!("unexpected {other:?}"))),
         }
+    }
+    if let Some(input) = turn.inputs.iter().find(|input| input.project.is_empty()) {
+        return Err(wrong(&format!(
+            "--input {} needs --project, the name that input's flake declares (provable.project)",
+            input.name
+        )));
     }
     Ok(Request::Gate(turn))
 }
@@ -1434,7 +1440,7 @@ fn parse_as(mut args: impl Iterator<Item = String>, shown: bool) -> Result<Reque
             let needs = |flag: &str| wrong(&format!("it needs {flag}"));
             return Ok(Request::Requested {
                 repository: repository.ok_or_else(|| needs("--repository"))?,
-                project,
+                project: project.ok_or_else(|| needs("--project"))?,
                 target: target.ok_or_else(|| needs("--target"))?,
                 at: at.ok_or_else(|| needs("--at"))?,
                 signed_by,
@@ -1892,7 +1898,9 @@ fn parse_as(mut args: impl Iterator<Item = String>, shown: bool) -> Result<Reque
                         branch: take_branch,
                         remote: take_remote,
                         channel: take_channel,
-                        project: take_project,
+                        project: take_project.ok_or(format!(
+                            "provable take needs --project, the name the input's flake declares (provable.project)\n{USAGE}"
+                        ))?,
                         signed_by: take_signed_by,
                     },
                     AdmitOptions {
@@ -3586,9 +3594,7 @@ fn main() -> ExitCode {
                 part.extend(["--branch".into(), turn.branch.clone()]);
                 part.extend(["--remote".into(), turn.remote.clone()]);
                 part.extend(["--channel".into(), input.channel.clone()]);
-                if let Some(project) = &input.project {
-                    part.extend(["--project".into(), project.clone()]);
-                }
+                part.extend(["--project".into(), input.project.clone()]);
                 if let Some(wait) = &turn.wait {
                     part.extend(["--wait".into(), wait.clone()]);
                 }
@@ -3643,7 +3649,7 @@ fn main() -> ExitCode {
             target,
             at,
             signed_by,
-        } => match provable_cli::channel::requested(&repository, project.as_deref(), &target, &at, &signed_by) {
+        } => match provable_cli::channel::requested(&repository, &project, &target, &at, &signed_by) {
             Ok(commit) => {
                 println!("{commit}");
                 ExitCode::SUCCESS

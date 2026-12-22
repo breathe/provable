@@ -31,6 +31,8 @@ fn real_nix_a_turn_of_the_gate_tries_each_part_in_order_whatever_became_of_the_o
         folder.path().to_str().unwrap(),
         "--input",
         "dep",
+        "--project",
+        "dep",
         "--signed-by",
         "ssh-ed25519 AAAA",
         "--input",
@@ -69,6 +71,21 @@ fn a_turn_of_the_gate_is_refused_when_what_it_is_told_cannot_be_read() {
         ),
         (&["gate", "main"][..], "unexpected \"main\""),
         (&["gate", "--input"][..], "--input needs a value"),
+        // An input is followed by its project's name, whichever of them leaves it out.
+        (
+            &[
+                "gate",
+                "--flake",
+                "/nowhere",
+                "--input",
+                "dep",
+                "--input",
+                "other",
+                "--project",
+                "other",
+            ][..],
+            "--input dep needs --project",
+        ),
     ] {
         let output = run(arguments);
         let said = String::from_utf8(output.stderr).unwrap();

@@ -6,8 +6,7 @@
 //! is another's or says nobody's, though a key it pins signed it.
 //!
 //! A flake that declares no name has its records written in the version before they named
-//! one, which an earlier provable reads: a project is named once all that follow it can
-//! read the version that says so.
+//! one, and nothing can follow it: it admits its own commits, and that is all.
 
 use provable_records::Schema;
 use serde::Serialize;
@@ -46,12 +45,12 @@ pub fn misnamed(name: &str) -> Option<String> {
 }
 
 /// Why a record that names the project `named` is refused by what follows `followed`, or
-/// `None` when it is taken. What names no project it follows takes any.
-pub fn refused(followed: Option<&str>, named: Option<&str>) -> Option<String> {
-    match (followed?, named) {
-        (followed, Some(named)) if named == followed => None,
-        (followed, Some(named)) => Some(format!("is of the project {named:?} and not of {followed:?}")),
-        (followed, None) => Some(format!(
+/// `None` when it is taken.
+pub fn refused(followed: &str, named: Option<&str>) -> Option<String> {
+    match named {
+        Some(named) if named == followed => None,
+        Some(named) => Some(format!("is of the project {named:?} and not of {followed:?}")),
+        None => Some(format!(
             "names no project, and {followed:?} is what is followed: its flake declares no provable.project, or it was signed before it did"
         )),
     }

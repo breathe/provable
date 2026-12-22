@@ -45,8 +45,8 @@ pub struct TakeOptions {
     pub remote: String,
     /// The publisher's target, whose channel says what it admitted.
     pub channel: String,
-    /// The publisher's project, which its channel must name; none: any is taken.
-    pub project: Option<String>,
+    /// The publisher's project, which its channel must name.
+    pub project: String,
     /// SSH public keys, one of which must have signed the channel's commit for it to be
     /// taken; none: any commit the ref names is.
     pub signed_by: Vec<String>,
@@ -803,7 +803,7 @@ pub fn take(
     let record = git(&holding, &["show", &format!("{channel_commit}:channel.json")])?;
     let record: serde_json::Value =
         serde_json::from_str(&record).map_err(|e| format!("channel.json of {channel_commit}: {e}"))?;
-    if let Some(why) = crate::project::refused(options.project.as_deref(), record["project"].as_str()) {
+    if let Some(why) = crate::project::refused(&options.project, record["project"].as_str()) {
         return Err(format!(
             "{reference} of {url} names {channel_commit}, which {why} (--project); not taking it"
         ));

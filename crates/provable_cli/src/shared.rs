@@ -116,6 +116,12 @@ pub struct Place {
 }
 
 impl Place {
+    /// Why what names the project `named` is no word on this one's, or `None` when it is. A
+    /// project that declares no name has none to ask for.
+    fn of_another(&self, named: Option<&str>) -> Option<String> {
+        project::refused(self.project.as_deref()?, named)
+    }
+
     /// The pinned key that is `public`, when one is.
     fn pinned(&self, public: &str) -> bool {
         self.keys.iter().any(|line| {
@@ -648,7 +654,7 @@ impl Place {
         if (answer.target.as_str(), answer.commit.as_str(), answer.system.as_str()) != (target, commit, system) {
             return Err(format!("{at} answers for another target, commit or system"));
         }
-        if let Some(why) = project::refused(self.project.as_deref(), answer.project()) {
+        if let Some(why) = self.of_another(answer.project()) {
             return Err(format!("{at} {why}"));
         }
         if answer.algorithm != COSIGN || !self.pinned(&answer.public) {
@@ -739,7 +745,7 @@ impl Place {
         {
             return Err(format!("{at} is of another target, commit or system"));
         }
-        if let Some(why) = project::refused(self.project.as_deref(), working.project()) {
+        if let Some(why) = self.of_another(working.project()) {
             return Err(format!("{at} {why}"));
         }
         if working.algorithm != COSIGN || !self.pinned(&working.public) {

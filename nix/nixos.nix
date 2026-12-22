@@ -234,7 +234,6 @@ in
     lib.mkIf
       (cfg.gate != { } || cfg.prove != { } || cfg.deployments != { } || cfg.deploy != { } || collects)
       {
-        warnings = import ./unnamed.nix { inherit lib; } cfg;
         assertions = [
           (own.clash deployments cfg.deploy)
         ]

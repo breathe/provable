@@ -243,7 +243,7 @@ not starting with `.`:
 
 | Attribute | Required | Meaning |
 |---|---|---|
-| `provable.project` | no | The project's name: letters, digits, `-`, `_` and `.`. What is signed of its targets names it, and what follows it (the `project` of a `provable.deploy`, `provable.prove` or gate's input) refuses another's. Declare it once all that follow the project run a provable that knows it: a record that names a project is of a version an earlier one cannot read. |
+| `provable.project` | no | The project's name: letters, digits, `-`, `_` and `.`. What is signed of its targets names it, and what follows it (the `project` of a `provable.deploy`, `provable.prove` or gate's input) refuses another's. Without it the project admits its own commits, and that is all: nothing can follow it, and no machine is asked to prove for it. |
 | `provable.targets.<name>.checks.<system>` | no | Check names that must have passed at the commit, on that system. A family's name requires every member, listed from its producer's pass; `<check>.<item>` requires one. |
 | `provable.targets.<name>.builds.<system>` | no | Build entries the binary cache must hold for the commit, on that system. |
 | `provable.targets.<name>.channel.<system>` | no | What the target's channel offers on that system: an attribute set of an offer's name and what it is. `"<check>"` is the outputs of a check, for example `{ app = "release"; }`: the check is one the target requires there, and declares `outputs`. `{ build = "<entry>"; }` is the output `out` of a build entry, for example `{ tool = { build = "tool"; }; }`: the entry is one the target requires there. See `provable admit --only-judge`. |
