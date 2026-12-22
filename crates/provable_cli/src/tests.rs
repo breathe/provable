@@ -7816,6 +7816,41 @@ fn a_due_look_collects_the_store_as_a_step_after_its_checks() {
     );
 }
 
+/// Runs that wait out one collection all go on when it ends: each holds the store with the
+/// others, and none waits for another of them to finish.
+#[test]
+fn runs_that_waited_for_one_collection_go_on_together() {
+    let cache = tempfile::tempdir().unwrap();
+    let collecting = crate::roots::collecting(cache.path(), "a collection").unwrap().unwrap();
+    let (says, held) = std::sync::mpsc::channel();
+    let runs: Vec<_> = (0..3)
+        .map(|run| {
+            let (cache, says) = (cache.path().to_path_buf(), says.clone());
+            let (finish, finished) = std::sync::mpsc::channel::<()>();
+            let run = std::thread::spawn(move || {
+                let store = crate::roots::store(&cache, &format!("run r{run}")).unwrap();
+                says.send(store.waited.is_some()).unwrap();
+                // It keeps the store until every run has it.
+                let _ = finished.recv();
+            });
+            (run, finish)
+        })
+        .collect();
+    // Each is waiting by now, on a machine that is not very slow; one that is not yet asks
+    // later and shares the store as well.
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    assert!(held.try_recv().is_err(), "a run began during a collection");
+    drop(collecting);
+    for nth in 1..=runs.len() {
+        held.recv_timeout(std::time::Duration::from_secs(30))
+            .unwrap_or_else(|_| panic!("only {} runs hold the store", nth - 1));
+    }
+    for (run, finish) in runs {
+        drop(finish);
+        run.join().unwrap();
+    }
+}
+
 /// The race of a collection against a run: what a run has made and not yet rooted is held
 /// by the store's lock, which the run takes before it evaluates. A collection begun while
 /// the run realises what it needs does not run, and names the run.

@@ -833,7 +833,17 @@ pub fn store(cache: &Path, holder: &str) -> io::Result<Store> {
             };
             eprintln!("provable: waiting for the store's garbage collection to end ({by})");
             let since = std::time::Instant::now();
-            lock.lock_shared()?;
+            // Asked for again rather than waited for: of several that wait to share a lock,
+            // macOS wakes one when it is free, and the next only when that one lets it go,
+            // so runs that waited out one collection would then run one after another.
+            loop {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+                match lock.try_lock_shared() {
+                    Ok(()) => break,
+                    Err(fs::TryLockError::WouldBlock) => {}
+                    Err(fs::TryLockError::Error(error)) => return Err(error),
+                }
+            }
             let seconds = since.elapsed().as_secs_f64();
             eprintln!("provable: the garbage collection ended; waited {seconds:.0}s for it");
             waited = Some(seconds);
