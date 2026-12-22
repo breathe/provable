@@ -27389,7 +27389,9 @@ fn a_measurement_outlives_its_recording_and_is_compared_under_its_own_conditions
     let (bearing, why) = said();
     assert_eq!(bearing, Bearing::Unobserved, "{why}");
     assert!(
-        why.contains("idle.wakeups (alone on the machine) 12/s (3) at the parent, no reading here: too few readings"),
+        why.contains(
+            "idle.wakeups (alone on the machine) 12/s (3) at the parent, no reading here: on the other side it was read otherwise"
+        ),
         "{why}"
     );
     // Alone at both, that is what the claim is judged by.
@@ -27410,6 +27412,17 @@ fn a_measurement_outlives_its_recording_and_is_compared_under_its_own_conditions
         fs::remove_dir_all(run.join("events")).unwrap();
     }
     assert_eq!(said(), borne);
+    // The parent's made by another version of the computation, and nothing left to make them
+    // again from: another number, not compared.
+    for run in &runs[..3] {
+        let file = run.join("measurements/idle.sent.json");
+        let mut older: Measurement = provable_records::decode(&fs::read(&file).unwrap()).unwrap();
+        older.projection.version = 0;
+        fs::write(&file, provable_records::encode(&older).unwrap()).unwrap();
+    }
+    let (bearing, why) = said();
+    assert_eq!(bearing, Bearing::Unobserved, "{why}");
+    assert!(why.contains("by version 0 of sent) 12/s (3) at the parent"), "{why}");
     // One that is there and cannot be read is not taken for a check that read nothing.
     fs::write(runs[0].join("measurements/idle.sent.json"), "{").unwrap();
     assert!(
@@ -27447,7 +27460,8 @@ fn a_measures_claim_is_judged_by_the_readings_on_either_side() {
         id
     };
     // Steps of `check` under `key`, at `at` (none: no commit) and dirty or not, each reading
-    // these values of `wakeups`.
+    // these values of `wakeups`, in `unit`.
+    let unit = std::cell::Cell::new(None::<&str>);
     let mut n = 0;
     let mut steps = |check: &str, key: &str, at: Option<&str>, dirty: bool, values: &[f64]| {
         for value in values {
@@ -27472,7 +27486,7 @@ fn a_measures_claim_is_judged_by_the_readings_on_either_side() {
                     "{}\n",
                     serde_json::json!({
                         "at": "2026-01-01T00:00:00.000Z", "log_bytes": 0, "by": "command",
-                        "event": { "kind": "measure", "name": "wakeups", "value": value },
+                        "event": { "kind": "measure", "name": "wakeups", "value": value, "unit": unit.get() },
                     })
                 ),
             };
@@ -27531,6 +27545,36 @@ fn a_measures_claim_is_judged_by_the_readings_on_either_side() {
             "idle.wakeups 13–15 (6) at the parent, 6–7 (3) here: down by about 54% (46–60%)".into()
         )
     );
+    // Read in other units, the numbers are not compared: 100 ms and then 0.2 s is no gain,
+    // and nothing says what a number without a unit is.
+    for (before, after, said_before, said_after) in [
+        (Some("ms"), Some("s"), "(in ms)", "(in s)"),
+        (Some("ms"), None, "(in ms)", "(in a unit it does not say)"),
+    ] {
+        let slow = commit("Wait");
+        unit.set(before);
+        steps(
+            "wait",
+            &format!("before{}", after.is_some()),
+            Some(&slow),
+            false,
+            &[100.0, 100.0, 100.0],
+        );
+        let quick = commit("Wait less\n\nChange: performance\nMeasure: wait.wakeups down");
+        unit.set(after);
+        steps(
+            "wait",
+            &format!("after{}", after.is_some()),
+            Some(&quick),
+            false,
+            &[0.2, 0.2, 0.2],
+        );
+        let (bearing, why) = said(&quick);
+        assert_eq!(bearing, Bearing::Unobserved, "{why}");
+        assert!(why.contains(said_before) && why.contains(said_after), "{why}");
+        assert!(why.contains("only readings made alike are compared"), "{why}");
+    }
+    unit.set(None);
     // A check that ran and sent no reading: unobserved, saying how it would be read.
     commit("Quiet");
     let unread = commit("Quieter\n\nChange: performance\nMeasure: silent");

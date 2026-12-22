@@ -438,21 +438,55 @@ struct Found {
     unread: Vec<String>,
 }
 
-/// The readings of one measure under conditions that agree.
+/// The readings of one measure that were read alike.
 struct Series {
     seen: MeasureSeen,
-    /// Those conditions, when the check was read under others too.
-    under: Option<String>,
+    /// How they were, when others of the measure were read otherwise.
+    alike: Option<String>,
+}
+
+/// How a reading was made: two are compared only when it is the same for both. What was
+/// read in another unit, under other conditions or by another computation is another
+/// number, whatever its name.
+struct Alike {
+    conditions: provable_steps::measurement::Conditions,
+    unit: Option<String>,
+    projection: provable_steps::measurement::Projection,
+}
+
+impl Alike {
+    fn compares(&self, other: &Alike) -> bool {
+        self.conditions.agree(&other.conditions) && self.unit == other.unit && self.projection == other.projection
+    }
+
+    /// In words, what sets it apart from `others`; none when nothing does.
+    fn apart(&self, others: &[Alike]) -> Option<String> {
+        let mut said = vec![];
+        if others.iter().any(|other| !self.conditions.agree(&other.conditions)) {
+            said.push(self.conditions.said());
+        }
+        if others.iter().any(|other| self.unit != other.unit) {
+            said.push(match &self.unit {
+                Some(unit) => format!("in {unit}"),
+                None => "in a unit it does not say".into(),
+            });
+        }
+        if others.iter().any(|other| self.projection != other.projection) {
+            said.push(format!(
+                "by version {} of {}",
+                self.projection.version, self.projection.name
+            ));
+        }
+        (!said.is_empty()).then(|| said.join(", "))
+    }
 }
 
 /// The readings of every measure a check sent in a run on `commit`'s inputs or `parent`'s.
 /// A check's inputs at a commit are the keys of its steps whose run was at that commit with
 /// nothing changed in the tree; every step under one of those keys, at whatever commit or
 /// none, read the same inputs, and its readings count. A step reused or not started read
-/// nothing. Readings are compared only where their conditions agree
-/// (`provable_steps::measurement`).
+/// nothing. Readings are compared only where they were read alike ([`Alike`]).
 fn found(state: &Path, parent: Option<&str>, commit: &str) -> Found {
-    use provable_steps::measurement::Conditions;
     use std::collections::{BTreeMap, BTreeSet};
     struct Step<'a> {
         state: &'a Path,
@@ -507,15 +541,10 @@ fn found(state: &Path, parent: Option<&str>, commit: &str) -> Found {
     let (at_commit, at_parent) = (keys_at(Some(commit)), keys_at(parent));
     let mut checks = BTreeSet::new();
     let mut unread = vec![];
-    // By check and measure, for each of the conditions it was read under: the readings on
-    // the parent's inputs, on the commit's, the unit.
-    #[derive(Default)]
-    struct Sides {
-        parent: Vec<f64>,
-        commit: Vec<f64>,
-        unit: Option<String>,
-    }
-    let mut read: BTreeMap<(String, String), Vec<(Conditions, Sides)>> = BTreeMap::new();
+    // By check and measure, for each way it was read: the readings on the parent's inputs,
+    // and on the commit's.
+    type Sides = (Vec<f64>, Vec<f64>);
+    let mut read: BTreeMap<(String, String), Vec<(Alike, Sides)>> = BTreeMap::new();
     for step in &steps {
         let id = (step.check.clone(), step.key.clone());
         let (on_parent, on_commit) = (at_parent.contains(&id), at_commit.contains(&id));
@@ -532,40 +561,47 @@ fn found(state: &Path, parent: Option<&str>, commit: &str) -> Found {
             }
         };
         for value in measurement.values {
-            let under = read.entry((step.check.clone(), value.name)).or_default();
-            let at = match under.iter().position(|(known, _)| known.agree(&measurement.conditions)) {
+            let alike = Alike {
+                conditions: measurement.conditions.clone(),
+                unit: value.unit,
+                projection: measurement.projection.clone(),
+            };
+            let ways = read.entry((step.check.clone(), value.name)).or_default();
+            let at = match ways.iter().position(|(known, _)| known.compares(&alike)) {
                 Some(at) => at,
                 None => {
-                    under.push((measurement.conditions.clone(), Sides::default()));
-                    under.len() - 1
+                    ways.push((alike, Sides::default()));
+                    ways.len() - 1
                 }
             };
-            let sides = &mut under[at].1;
+            let (parent, commit) = &mut ways[at].1;
             if on_parent {
-                sides.parent.extend(&value.readings);
+                parent.extend(&value.readings);
             }
             if on_commit {
-                sides.commit.extend(&value.readings);
+                commit.extend(&value.readings);
             }
-            sides.unit = sides.unit.take().or(value.unit);
         }
     }
     let shared: BTreeSet<&String> = at_commit.intersection(&at_parent).map(|(check, _)| check).collect();
     let series = read
         .into_iter()
-        .flat_map(|(named, mut under)| {
-            let several = under.len() > 1;
-            // Read under some conditions on both sides, those on one side alone have nothing
-            // to be compared with, and say nothing.
-            let compared = |(_, sides): &(Conditions, Sides)| !sides.parent.is_empty() && !sides.commit.is_empty();
-            if under.iter().any(compared) {
-                under.retain(compared);
-            }
-            under
+        .flat_map(|(named, ways)| {
+            let (alike, sides): (Vec<Alike>, Vec<Sides>) = ways.into_iter().unzip();
+            let apart: Vec<Option<String>> = alike.iter().map(|one| one.apart(&alike)).collect();
+            // Read alike on both sides in some way, those on one side alone have nothing to
+            // be compared with, and say nothing.
+            let compared = |(parent, commit): &Sides| !parent.is_empty() && !commit.is_empty();
+            let any = sides.iter().any(compared);
+            alike
                 .into_iter()
-                .map(move |(conditions, sides)| (named.clone(), several.then(|| conditions.said()), sides))
+                .zip(apart)
+                .zip(sides)
+                .filter(|(_, sides)| !any || compared(sides))
+                .map(|((alike, apart), sides)| (named.clone(), alike.unit, apart, sides))
+                .collect::<Vec<_>>()
         })
-        .map(|((check, measure), under, Sides { parent, commit, unit })| {
+        .map(|((check, measure), unit, alike, (parent, commit))| {
             let (at_parent, at_commit) = (Readings::of(&parent), Readings::of(&commit));
             let same_inputs = shared.contains(&check);
             let enough = at_parent.n >= READINGS && at_commit.n >= READINGS && !same_inputs;
@@ -585,7 +621,7 @@ fn found(state: &Path, parent: Option<&str>, commit: &str) -> Found {
                 moved,
                 change,
             };
-            Series { seen, under }
+            Series { seen, alike }
         })
         .collect();
     Found { series, checks, unread }
@@ -635,11 +671,11 @@ fn by_measures(kind: &str, named: &[String], found: &Found) -> Verdict {
                 false => format!("no check here read {name} on the parent's or the commit's inputs"),
             });
         }
-        for Series { seen: series, under } in matching {
+        for Series { seen: series, alike } in matching {
             let unit = series.unit.as_deref();
-            let under = under.as_ref().map(|under| format!(" ({under})")).unwrap_or_default();
+            let how = alike.as_ref().map(|how| format!(" ({how})")).unwrap_or_default();
             let both = format!(
-                "{}.{}{under} {} at the parent, {} here",
+                "{}.{}{how} {} at the parent, {} here",
                 series.check,
                 series.measure,
                 series.at_parent.said(unit),
@@ -647,6 +683,9 @@ fn by_measures(kind: &str, named: &[String], found: &Found) -> Verdict {
             );
             let outcome = if series.same_inputs {
                 "the check read the same inputs at both, so the commit changed nothing it measures".to_owned()
+            } else if alike.is_some() && (series.at_parent.n == 0 || series.at_commit.n == 0) {
+                short = true;
+                "on the other side it was read otherwise, and only readings made alike are compared".to_owned()
             } else if series.at_parent.n < READINGS || series.at_commit.n < READINGS {
                 short = true;
                 format!("too few readings, {READINGS} on each side are compared")

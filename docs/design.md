@@ -390,9 +390,10 @@ there. So a measurement says enough by itself:
 - the conditions: the machine, the services borrowed and how, and what else ran;
 - the projection and its version, and the recording it read.
 
-Two measurements are compared only where their conditions agree, and one whose conditions
-were not recorded says so. None stands in for a run, as a pass does; a judgement may rest on
-one that is recent enough for what it asks.
+Two measurements are compared only where their conditions agree and their unit and
+projection are the same, and one whose conditions were not recorded says so. None stands in
+for a run, as a pass does; a judgement may rest on one that is recent enough for what it
+asks.
 
 **What was found is recorded; what is done about it is a target's to ask.** A marker in a
 log, a read outside a key: each is written down by whatever saw it and refuses nothing by
