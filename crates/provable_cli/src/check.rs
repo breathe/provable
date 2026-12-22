@@ -1013,6 +1013,9 @@ fn check_begun(
 
     let store = DirectoryStore::new(&state);
     let run_dir = state.join("runs").join(&run);
+    // Before anything names the run, so nothing can take the folder before it is held.
+    let _folder =
+        scratch::RunFolder::hold(&run).map_err(|error| format!("{}: {error}", scratch::run_folder(&run).display()))?;
     // The run says what it is before any step, so a reader that started it can find it while
     // it runs, before any step has a log (`provable sample`).
     let begun = crate::sample::RunRecord {
@@ -1055,9 +1058,7 @@ fn check_begun(
         let started = provable_observe::run::Observer::start(asked, &run_dir, &{
             // The folders the run's steps make programs in: the run's scratch, and the
             // cache with their build folders and outputs.
-            let scratch = scratch::temporary().join(format!("{}{run}", scratch::RUN_PREFIX));
-            let _ = fs::create_dir_all(&scratch);
-            [scratch, options.cache.root.clone()]
+            [scratch::run_folder(&run), options.cache.root.clone()]
         })
         .map_err(|why| format!("{asked}: {why}"));
         match &started {
@@ -1377,15 +1378,13 @@ fn check_begun(
                 );
             }
             // What the step left of its scratch folder is kept, and named so that it can be
-            // removed later; a run's folder with nothing left in it goes now.
+            // removed later.
             let folder = scratch_folder(&run, &spec.name);
             if folder.exists() {
                 scratched.insert("kept".into(), folder.display().to_string().into());
                 if let Err(error) = scratch::remember(&kept, &folder) {
                     scratched.insert("unnamed".into(), error.to_string().into());
                 }
-            } else if let Some(run_folder) = folder.parent() {
-                let _ = fs::remove_dir(run_folder);
             }
             if !scratched.is_empty() {
                 record.output.insert("scratch".into(), scratched.into());
@@ -2657,9 +2656,7 @@ fn generated(name: &str, folder: &Path, inputs: &Path, committed: &Manifest) -> 
 
 /// The scratch folder of the step `name` of `run`, under the system's temporary folder.
 fn scratch_folder(run: &str, name: &str) -> PathBuf {
-    scratch::temporary()
-        .join(format!("{}{run}", scratch::RUN_PREFIX))
-        .join(name)
+    scratch::run_folder(run).join(name)
 }
 
 /// What `spec`'s key binds on `system`, given the outputs it consumes and, for a member of a

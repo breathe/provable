@@ -14,8 +14,6 @@ use std::time::{Duration, SystemTime};
 pub const TTL: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
 const SCRATCH: &str = "scratch";
-/// What starts the name of the folder, under the temporary folder, that holds a run's
-/// scratch folders. Only a folder inside one of these is ever removed.
 /// The system's temporary folder, with its symbolic links resolved: a sandbox compares
 /// resolved paths, and a tool that sets aside a temporary folder by its unresolved name (Nix
 /// leaves `/var/folders/...` for `/tmp` on macOS) keeps to the one it is given.
@@ -24,7 +22,39 @@ pub fn temporary() -> PathBuf {
     folder.canonicalize().unwrap_or(folder)
 }
 
+/// What starts the name of the folder, under the temporary folder, that holds a run's
+/// scratch folders. Only a folder inside one of these is ever removed.
 pub const RUN_PREFIX: &str = "provable-";
+
+/// The folder that holds the scratch folders of `run`.
+pub fn run_folder(run: &str) -> PathBuf {
+    temporary().join(format!("{RUN_PREFIX}{run}"))
+}
+
+/// A run's folder while the run lasts. A file of the run's own is in it, so it is never
+/// empty: whoever removes a scratch folder tries the run's folder after it (`forget`), and
+/// one removed between two steps, or as a step makes its folder there, is one the step
+/// cannot use. Once dropped, it is gone unless a step's scratch folder is kept in it.
+pub struct RunFolder(PathBuf);
+
+/// The file that keeps it. No check has its name, which would not start with a dot.
+const HELD: &str = ".run";
+
+impl RunFolder {
+    pub fn hold(run: &str) -> io::Result<RunFolder> {
+        let folder = run_folder(run);
+        fs::create_dir_all(&folder)?;
+        fs::write(folder.join(HELD), "")?;
+        Ok(RunFolder(folder))
+    }
+}
+
+impl Drop for RunFolder {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(self.0.join(HELD));
+        let _ = fs::remove_dir(&self.0);
+    }
+}
 
 /// The file naming the kept scratch folder of `check` of `flake`.
 pub fn kept(cache: &Path, flake: &Path, check: &str) -> PathBuf {

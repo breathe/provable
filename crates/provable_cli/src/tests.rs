@@ -25371,6 +25371,72 @@ fn the_order_keeps_what_a_check_needs_whatever_was_recorded() {
     });
 }
 
+/// Nothing takes a run's folder away while the run lasts, however often it is tried: a step
+/// that ended, or another run that let a kept scratch folder go, tries it whenever nothing
+/// may be left there. Here one does nothing else, and every step has its folder all the same.
+#[test]
+fn a_runs_folder_is_there_for_each_step_however_often_its_removal_is_tried() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let store = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
+    let src = store.path().join("src");
+    fs::create_dir(&src).unwrap();
+    fs::write(src.join("a.txt"), "one").unwrap();
+    let passes = acts(store.path(), "passes", &["say passed"]);
+    let names: Vec<String> = (0..24).map(|n| format!("step{n:02}")).collect();
+    let nix = FakeNix::new(
+        store.path(),
+        names.iter().map(|name| spec(name, &passes, &src)).collect(),
+    );
+    let options = Options {
+        flake: PathBuf::from("."),
+        state: state.path().into(),
+        only: vec![],
+        cache: no_cache(),
+        interrupted: Default::default(),
+        recheck: false,
+        jobs: 4,
+        select: Default::default(),
+        of: Default::default(),
+    };
+    let done = AtomicBool::new(false);
+    let report = std::thread::scope(|threads| {
+        threads.spawn(|| {
+            // The run is known by its record, which is there before its first step.
+            let runs = state.path().join("runs");
+            let run = || {
+                let run = fs::read_dir(&runs).ok()?.next()?.ok()?;
+                run.path().join("run.json").exists().then_some(())?;
+                run.file_name().into_string().ok()
+            };
+            let mut folder = None;
+            while !done.load(Ordering::Relaxed) {
+                match &folder {
+                    None => folder = run().map(|run| crate::scratch::temporary().join(format!("provable-{run}"))),
+                    Some(folder) => drop(fs::remove_dir(folder)),
+                }
+            }
+        });
+        let report = check(&nix, &options);
+        done.store(true, Ordering::Relaxed);
+        report.unwrap()
+    });
+    let failed: Vec<_> = report
+        .outcomes
+        .iter()
+        .filter_map(|outcome| outcome.record.cause.as_ref())
+        .map(|cause| &cause.summary)
+        .collect();
+    assert_eq!(failed, Vec::<&String>::new());
+    assert_eq!(report.outcomes.len(), names.len());
+    // And it is gone once the run is over.
+    assert!(
+        !crate::scratch::temporary()
+            .join(format!("provable-{}", report.run))
+            .exists()
+    );
+}
+
 /// Steps that need nothing of each other run at once, as many as the run allows; two that
 /// keep their folders in one cache slot never do, the second waiting for the first. Each
 /// step's record says what ran beside it and what it waited for.
