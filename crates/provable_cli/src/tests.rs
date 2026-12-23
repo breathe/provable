@@ -809,7 +809,10 @@ fn a_pass_is_reused_a_failure_runs_again_and_a_changed_input_is_named() {
     )
     .unwrap();
     assert_eq!(stored_pass["schema"], "provable.pass.v13");
-    assert_eq!(stored_pass["key_inputs"]["runner"], crate::check::RUNNER);
+    assert_eq!(
+        stored_pass["key_inputs"]["runner"],
+        crate::check::runner("test-system", false)
+    );
     assert_eq!(stored_pass["source"], stored.output["source"]);
     assert!(
         Path::new(stored_pass["provable"].as_str().unwrap()).is_file(),
@@ -9973,7 +9976,8 @@ fn the_sandbox_profile_names_only_the_checks_folders() {
 
 /// A check reaches no network unless it declares one: under provable's profile, a service
 /// of the machine outside its folders does not answer it, while its own loopback does, and
-/// the same command with `network = true` reaches both. The record says which it was, and
+/// the same command with `network = true` reaches both (on Linux the machine's loopback; the
+/// service's socket is a file, and not there). The record says which it was, and
 /// the declaration is in the key.
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 #[test]
@@ -10024,8 +10028,8 @@ fn a_check_reaches_no_network_unless_it_declares_one() {
     assert_eq!(record.kind, provable_steps::Kind::Computation);
     match (record.output["confined"].as_str().unwrap(), service.is_ok()) {
         // In namespaces of its own (Linux), a check has a loopback of its own: the test's
-        // listener, on the machine's loopback, does not answer it. The service's socket is
-        // a file, which namespaces do not hide, so it is never reached for here.
+        // listener, on the machine's loopback, does not answer it, and the service is never
+        // reached for.
         ("provable", _) if cfg!(target_os = "linux") => {
             assert_eq!(said, "cut");
             assert_eq!(record.state, State::Failed, "{record:#?}");
@@ -10056,13 +10060,17 @@ fn a_check_reaches_no_network_unless_it_declares_one() {
         _ => assert_eq!(said, "open"),
     }
 
-    // Declared: the same command reaches both, the record says so, and the key differs.
+    // Declared: the same command reaches the network, the record says so, and the key differs.
     *nix.specs.borrow_mut() = vec![declared(true)];
     let report = check(&nix, &options).unwrap();
     let record = &report.outcomes[0].record;
     assert_eq!(record.output["network"], "declared");
     assert_eq!(record.kind, provable_steps::Kind::Observation);
-    if record.output["confined"] == "provable" && service.is_ok() {
+    if cfg!(target_os = "linux") && record.output["confined"] == "provable" {
+        // Loopback answered (not 3), and the service, whose socket is in a folder the check
+        // is not shown, did not.
+        assert_eq!(record.cause.as_ref().unwrap().details["exit_code"], 6, "{record:#?}");
+    } else if record.output["confined"] == "provable" && service.is_ok() {
         assert_eq!(record.state, State::Succeeded, "{record:#?}");
     }
     let key = |network: bool| {
@@ -20999,22 +21007,35 @@ fn a_service_is_restarted_in_stages_that_are_each_confirmed() {
 }
 
 /// What a check is started behind on Linux: what is named of the machine, read-only, and
-/// nothing else of it; a `/dev` and a `/proc` of its own, each of its folders to write, a
+/// nothing else of it, with the files it is given in place of the machine's; one user and
+/// one name; a `/dev` and a `/proc` of its own, each of its folders to write, a
 /// process namespace, and, with its
 /// network cut, a network namespace; then the command, after `--`.
 #[test]
 fn the_namespaces_of_a_check_hold_only_its_folders_to_write() {
-    use crate::confine::{SHOWN, SHOWN_WITH_GPU, SHOWN_WITH_NETWORK, namespaces};
+    use crate::confine::{GIVEN, SHOWN, SHOWN_WITH_GPU, SHOWN_WITH_NETWORK, namespaces};
     let folders = [PathBuf::from("/scratch/run"), PathBuf::from("/slot")];
     let store = [PathBuf::from("/elsewhere/store")];
-    let start = namespaces("/store/bin/bwrap", &folders, true, false, &store);
+    let given = Some(Path::new("/given"));
+    let start = namespaces("/store/bin/bwrap", &folders, true, false, &store, given);
     let named = |paths: &[&str]| -> Vec<String> {
         let each = paths.iter().flat_map(|path| ["--ro-bind-try", path, path]);
         each.map(str::to_owned).collect()
     };
     let mut expected = vec!["/store/bin/bwrap", "--die-with-parent", "--unshare-pid"];
+    expected.extend(["--unshare-user", "--uid", "1000", "--gid", "100"]);
+    expected.extend(["--unshare-uts", "--hostname", "localhost"]);
     let shown = named(SHOWN);
     expected.extend(shown.iter().map(String::as_str));
+    for (file, path) in [
+        ("/given/etc_passwd", "/etc/passwd"),
+        ("/given/etc_group", "/etc/group"),
+        ("/given/etc_hosts", "/etc/hosts"),
+        ("/given/etc_nsswitch.conf", "/etc/nsswitch.conf"),
+        ("/given/etc_nix_nix.conf", "/etc/nix/nix.conf"),
+    ] {
+        expected.extend(["--ro-bind", file, path]);
+    }
     expected.extend(["--dev", "/dev", "--proc", "/proc"]);
     expected.extend(["--ro-bind-try", "/elsewhere/store", "/elsewhere/store"]);
     expected.extend(["--bind", "/scratch/run", "/scratch/run", "--bind", "/slot", "/slot"]);
@@ -21034,15 +21055,24 @@ fn the_namespaces_of_a_check_hold_only_its_folders_to_write() {
     for wide in ["/", "/etc", "/home", "/run", "/tmp", "/var", "/nix", "/nix/var"] {
         assert!(!SHOWN.contains(&wide), "{wide}");
     }
-    // A check that declares a network keeps the machine's, and sees how it looks names up.
-    let open = namespaces("/store/bin/bwrap", &folders, false, false, &[]);
+    // No file is both the machine's and given.
+    assert!(GIVEN.iter().all(|(path, _)| !SHOWN.contains(path)));
+    // A check that declares a network keeps the machine's, and sees how it looks names up:
+    // of that it is given nothing, and it is still the one user.
+    let open = namespaces("/store/bin/bwrap", &folders, false, false, &[], given);
     assert!(!open.contains(&"--unshare-net".to_owned()) && open.last().unwrap() == "--");
     let has = |words: &[String], paths: &[&str]| words.windows(paths.len() * 3).any(|some| some == named(paths));
     assert!(has(&open, SHOWN_WITH_NETWORK) && !has(&start, SHOWN_WITH_NETWORK));
+    let gives = |path: &str| {
+        open.windows(2)
+            .any(|two| two[0].starts_with("/given/") && two[1] == path)
+    };
+    assert!(gives("/etc/passwd") && gives("/etc/nix/nix.conf"), "{open:?}");
+    assert!(!gives("/etc/hosts") && !gives("/etc/nsswitch.conf"), "{open:?}");
     // A check that declares it uses the graphics processor has the machine's render
     // devices in its `/dev`, laid over it; one that does not has none of them.
     assert!(!start.iter().any(|word| word.contains("dri")), "{start:?}");
-    let rendering = namespaces("/store/bin/bwrap", &folders, true, true, &[]);
+    let rendering = namespaces("/store/bin/bwrap", &folders, true, true, &[], None);
     assert!(has(&rendering, SHOWN_WITH_GPU));
     let devices = rendering.iter().position(|word| word == "--dev").unwrap();
     assert_eq!(
@@ -21069,6 +21099,52 @@ fn the_namespaces_of_a_check_hold_only_its_folders_to_write() {
     fs::create_dir_all(nodes.path().join("card1/device")).unwrap();
     assert_eq!(crate::confine::gpus(nodes.path()), ["1002:1586", "10de:2684"]);
     assert!(crate::confine::gpus(&nodes.path().join("none")).is_empty());
+}
+
+/// On Linux a check has files of provable's in place of the machine's own, and runs as one
+/// user on a machine of one name: what it reads there is the same whoever runs it, wherever.
+/// It cannot write them there. What it makes is still the caller's own.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_check_is_given_the_same_user_and_settings_on_every_machine() {
+    use crate::confine::{Confinement, GIVEN, give};
+    use std::os::unix::fs::MetadataExt as _;
+    let own = tempfile::tempdir().unwrap();
+    let own = own.path().canonicalize().unwrap();
+    let given = own.join("given");
+    give(&given).unwrap();
+    let confinement = Confinement::of(false, std::slice::from_ref(&own), false, false, &[], Some(&given));
+    // Nested in a sandbox that allows none of provable's own, nothing is given.
+    let Confinement::Provable { .. } = confinement else {
+        assert_eq!(confinement.reads(), Some("open"));
+        return;
+    };
+    let sh = |script: &str| {
+        let ran = confinement
+            .command("/bin/sh", &["-c".to_owned(), script.to_owned()])
+            .output()
+            .unwrap();
+        (ran.status.success(), String::from_utf8(ran.stdout).unwrap())
+    };
+    let read = |file: &str| sh(&format!("while read -r line; do echo \"$line\"; done < {file}")).1;
+    for (path, text) in GIVEN {
+        assert_eq!(&read(path), text, "{path}");
+        assert!(!sh(&format!("echo more >> {path}")).0, "{path} was written");
+    }
+    assert_eq!(read("/proc/sys/kernel/hostname"), "localhost\n");
+    let status = read("/proc/self/status");
+    let number = |name: &str| {
+        let line = status.lines().find_map(|line| line.strip_prefix(name)).unwrap();
+        line.split_whitespace().next().unwrap().to_owned()
+    };
+    let (user, group) = (number("Uid:"), number("Gid:"));
+    // Who that is, the files say.
+    let passwd = GIVEN[0].1;
+    assert!(passwd.contains(&format!("\ncheck:x:{user}:{group}:")), "{user} {group}");
+    assert!(GIVEN[1].1.contains(&format!(":{group}:")), "{group}");
+    assert!(sh(&format!("[ -O {0} ] && echo made > {0}/made", own.display())).0);
+    let (made, mine) = (fs::metadata(own.join("made")).unwrap(), fs::metadata(&own).unwrap());
+    assert_eq!((made.uid(), made.gid()), (mine.uid(), mine.gid()));
 }
 
 /// A check finds nothing of the machine but what is named: a setting left in a folder above
@@ -21098,7 +21174,7 @@ fn a_check_finds_nothing_in_the_folders_above_its_own() {
             .output();
         command.unwrap().status.success()
     };
-    let confinement = Confinement::of(false, std::slice::from_ref(&own), false, false, &[]);
+    let confinement = Confinement::of(false, std::slice::from_ref(&own), false, false, &[], None);
     let exists = |folder: &Path, setting: &str| format!("file {} exists", folder.join(setting).display());
     let found = settings.map(|setting| holds(&confinement, exists(&above, setting)));
     assert_eq!(
@@ -21117,7 +21193,8 @@ fn a_check_finds_nothing_in_the_folders_above_its_own() {
                 format!("write {} more", own.join("made").display())
             ));
             // What was asked to be readable is, and not written.
-            let shown = Confinement::of(false, std::slice::from_ref(&own), false, false, &[above.join(".cargo")]);
+            let readable = [above.join(".cargo")];
+            let shown = Confinement::of(false, std::slice::from_ref(&own), false, false, &readable, None);
             let setting = above.join(settings[0]);
             assert!(holds(&shown, format!("file {} exists", setting.display())));
             assert!(!holds(&shown, format!("write {} more", setting.display())));
@@ -21131,7 +21208,10 @@ fn a_check_finds_nothing_in_the_folders_above_its_own() {
             ] {
                 assert!(!holds(&confinement, format!("file {file} exists")), "{file}");
             }
+            // Who the user is, where a system lets that be only the machine's own file.
+            #[cfg(target_os = "macos")]
             assert!(holds(&confinement, "file /etc/passwd exists".into()));
+            assert!(holds(&confinement, "file /bin/sh exists".into()));
         }
         _ => assert!(found == [true; 4] && confinement.reads() == Some("open")),
     }
@@ -21154,7 +21234,7 @@ fn a_check_reads_nothing_of_the_home_folder_but_its_own_folders() {
     fs::write(own.join("note"), "mine\n").unwrap();
     let tool = test_tool_as(&own, "tool");
     let theirs = test_tool_as(&home, "theirs");
-    let confinement = Confinement::of(false, std::slice::from_ref(&own), false, false, &[]);
+    let confinement = Confinement::of(false, std::slice::from_ref(&own), false, false, &[], None);
     let holds = |step: String| {
         confinement
             .command(tool.to_str().unwrap(), &["--steps".to_owned(), step])
@@ -21939,7 +22019,7 @@ fn a_confined_command_places_its_events_in_a_log_kept_in_the_hidden_home_folder(
     )
     .unwrap();
     let tool = test_tool_as(&own, "tool");
-    let confinement = Confinement::of(false, std::slice::from_ref(&own), false, false, &[]).seeing(&log_path);
+    let confinement = Confinement::of(false, std::slice::from_ref(&own), false, false, &[], None).seeing(&log_path);
     let steps = ["--steps", "say before", "event progress done:=1 of:=2", "say after"].map(str::to_owned);
     let ran = confinement
         .command(tool.to_str().unwrap(), &steps)

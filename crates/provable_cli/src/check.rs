@@ -54,7 +54,15 @@ use std::time::{Duration, Instant, SystemTime};
 /// observe changes: its environment, its working directory, how its program is found, where it may write,
 /// what it may reach. A
 /// pass made under another contract is then not reused.
-pub const RUNNER: u32 = 5;
+const RUNNER: u32 = 5;
+
+/// The runner contract of a check on `system`: one number for all, but for a confined check
+/// on Linux, which since 6 finds files of provable's in place of the machine's own
+/// (`confine::GIVEN`) and runs as one user on a machine of one name.
+pub fn runner(system: &str, host: bool) -> u32 {
+    let given = system.ends_with("-linux") && !host;
+    if given { 6 } else { RUNNER }
+}
 
 #[derive(Clone)]
 pub struct Options {
@@ -2786,7 +2794,7 @@ pub fn key_inputs(spec: &Spec, system: &str, consumes: BTreeMap<String, Consumed
         gpu: spec.gpu,
         borrows: spec.borrows.clone(),
         selected: spec.selected.clone(),
-        runner: RUNNER,
+        runner: runner(system, spec.host),
     }
 }
 
@@ -3420,7 +3428,11 @@ pub fn prepare(
     (|| -> std::io::Result<()> {
         fs::create_dir_all(scratch.parent().expect("a scratch folder has a parent"))?;
         fs::create_dir(scratch)?;
-        fs::create_dir(&tmp)
+        fs::create_dir(&tmp)?;
+        match spec.host {
+            true => Ok(()),
+            false => crate::confine::give(&scratch.join("given")),
+        }
     })()
     .map_err(|error| {
         refused(
@@ -3646,7 +3658,8 @@ pub fn prepare(
     // store is read wherever it is.
     let store = PathBuf::from(nix.store());
     let readable = std::slice::from_ref(&store);
-    let confinement = Confinement::of(spec.host, &writable, spec.network, spec.gpu, readable);
+    let given = scratch.join("given");
+    let confinement = Confinement::of(spec.host, &writable, spec.network, spec.gpu, readable, Some(&given));
     if let Some(config) = confinement.nix_config(environment.get(crate::confine::NIX_CONFIG).map(String::as_str)) {
         environment.insert(crate::confine::NIX_CONFIG.into(), config);
     }

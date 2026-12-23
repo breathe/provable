@@ -218,7 +218,7 @@ the key is enough to break it. What the proof is for is the list it forces:
 |---|---|
 | (A) The command's result follows from the answers it gets. | Nothing. A test that races passes sometimes, and its pass means "passed once". |
 | (B) The key fixes the answers to what it covers. | Nix, for a path named by content. For a built tool, two machines agree only as far as its build repeats. |
-| (C) The command asked nothing the key does not cover. | In part, by confinement (What confines a check), and by running a check again when the machine's system is updated. Not covered: the few files of the machine a check is shown, the clock, random numbers and the hardware. |
+| (C) The command asked nothing the key does not cover. | In part, by confinement (What confines a check), and by running a check again when the machine's system is updated. Not covered: the system's programs and libraries, on macOS the few settings of the machine a check is shown, the clock, random numbers and the hardware. |
 
 So a pass can be wrong, and provable looks for it rather than assuming not:
 
@@ -278,14 +278,18 @@ home folder of its own.
 | **Writes and signals** | Only its own folders and processes | The same |
 | **Network** | Cut, but for the machine's loopback: a service listening there can answer | Cut: its loopback is its own |
 | **Unix sockets of the machine** | Refused, but for the Nix daemon's | Not there, but for the Nix daemon's |
-| **Files of the machine** | Not there, but for what is named | The same |
+| **Files of the machine** | Not there, but for what is named | The same, and its settings are replaced |
+| **Who it runs as** | Whoever runs provable | One user, on a machine of one name |
 
 - **What is hidden is absent, not refused.** A tool looks for its settings in every folder
   above the one it works in, and finds none. That is one answer on every machine, so the
   key covers it, where a machine's own answer would be in no key.
-- **What is named is short**: the Nix store, the system's programs and libraries, and the
-  files of `/etc` without which a program cannot say who it runs as. A check that declares a
-  network or a graphics processor sees what goes with that.
+- **What is named is short**: the Nix store, and the system's programs and libraries. A
+  check that declares a network or a graphics processor sees what goes with that.
+- **A file no program does without is provable's, not the machine's**: who the check runs
+  as, what the loopback is called, how Nix's command is set. The rules a check runs by are
+  in its key, so these are too. A sandbox profile cannot put one file in another's place, so
+  on macOS a check reads the machine's.
 - **Loopback stays** because tests start servers there. The Nix daemon stays because
   provable's own tests drive real Nix.
 - **A refusal is explained.** A failed check that reached for the network, or for a file the

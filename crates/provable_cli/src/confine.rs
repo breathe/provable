@@ -53,11 +53,19 @@ impl Confinement {
     /// What confines a check that may write under each of `writable`, folders that exist,
     /// that declares it reaches a network or does not, that declares it uses the machine's
     /// graphics processor or does not, and that reads each of `readable` (the Nix store).
-    pub fn of(host: bool, writable: &[PathBuf], network: bool, gpu: bool, readable: &[PathBuf]) -> Confinement {
+    /// `given` is the folder [`give`] filled, whose files it has in place of the machine's.
+    pub fn of(
+        host: bool,
+        writable: &[PathBuf],
+        network: bool,
+        gpu: bool,
+        readable: &[PathBuf],
+        given: Option<&Path>,
+    ) -> Confinement {
         if host {
             return Confinement::Host;
         }
-        platform::confinement(writable, network, gpu, readable)
+        platform::confinement(writable, network, gpu, readable, given)
     }
 
     /// What a step record says of the check's network; nothing for a host check. `cut`:
@@ -189,7 +197,8 @@ const LINKS_ON_MACOS: &[&str] = &["/etc", "/private/etc/resolv.conf", "/tmp", "/
 /// Whether a check of this system sees `path` of the machine, whatever it declares.
 pub fn shows(path: &Path) -> bool {
     if !cfg!(target_os = "macos") {
-        return SHOWN.iter().any(|shown| path.starts_with(shown));
+        return SHOWN.iter().any(|shown| path.starts_with(shown))
+            || GIVEN.iter().any(|(given, _)| path == Path::new(given));
     }
     // There a path is judged by where it leads.
     let path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
@@ -295,7 +304,7 @@ mod platform {
         Confinement, NIX_DAEMON_SOCKET, SANDBOX_EXEC, SHOWN_ON_MACOS, SHOWN_ON_MACOS_WITH_GPU,
         SHOWN_ON_MACOS_WITH_NETWORK, profile, resolved,
     };
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
     use std::process::{Command, Stdio};
     use std::sync::OnceLock;
 
@@ -317,7 +326,14 @@ mod platform {
         })
     }
 
-    pub fn confinement(writable: &[PathBuf], network: bool, gpu: bool, readable: &[PathBuf]) -> Confinement {
+    /// A profile hides a file and cannot put another in its place, so nothing is `_given`.
+    pub fn confinement(
+        writable: &[PathBuf],
+        network: bool,
+        gpu: bool,
+        readable: &[PathBuf],
+        _given: Option<&Path>,
+    ) -> Confinement {
         match applies() {
             Err(why) => Confinement::Inherited { why: why.clone() },
             Ok(()) => {
@@ -414,9 +430,8 @@ pub fn gpus(nodes: &std::path::Path) -> Vec<String> {
 /// What a check sees of a Linux machine, each where the machine has it, read-only. The Nix
 /// store, its daemon and its database, which says of the store what the daemon does; the
 /// system's own programs and libraries, which on most systems are what `/bin/sh` and a
-/// program built elsewhere run on, and are in no key; who the user is; what the loopback is
-/// called; and the settings Nix's command reads. A file not here is not there, and that is
-/// the same answer on every machine.
+/// program built elsewhere run on, and are in no key. A file neither here nor in `GIVEN` is
+/// not there, and that is the same answer on every machine.
 pub const SHOWN: &[&str] = &[
     "/nix/store",
     "/nix/var/nix/daemon-socket",
@@ -426,18 +441,60 @@ pub const SHOWN: &[&str] = &[
     "/lib64",
     "/usr",
     "/etc/alternatives",
-    "/etc/group",
-    "/etc/hosts",
     "/etc/ld.so.cache",
-    "/etc/nix/nix.conf",
-    "/etc/nix/registry.json",
-    "/etc/nsswitch.conf",
-    "/etc/passwd",
 ];
+
+/// Who a check runs as on Linux, by number: one user and one group whoever runs provable.
+/// The machine's own is behind them, so what that user may open, a check may.
+const USER: &str = "1000";
+const GROUP: &str = "100";
+
+/// What a check on Linux finds in place of the machine's own files, the same on every
+/// machine: who it runs as, what the loopback is called, how a name is looked up, and the
+/// settings Nix's command reads. How Nix builds is the daemon's to say, by its own.
+/// A change to any of this raises `check::runner`, which is what of it a key holds.
+pub const GIVEN: &[(&str, &str)] = &[
+    (
+        "/etc/passwd",
+        "root:x:0:0:root:/var/empty:/bin/sh\n\
+         check:x:1000:100:check:/var/empty:/bin/sh\n\
+         nobody:x:65534:65534:nobody:/var/empty:/bin/sh\n",
+    ),
+    ("/etc/group", "root:x:0:\nusers:x:100:\nnogroup:x:65534:\n"),
+    ("/etc/hosts", "127.0.0.1 localhost\n::1 localhost\n"),
+    ("/etc/nsswitch.conf", "passwd: files\ngroup: files\nhosts: files dns\n"),
+    (
+        "/etc/nix/nix.conf",
+        "experimental-features = nix-command flakes\nmax-jobs = auto\n",
+    ),
+];
+
+/// Those of `GIVEN` that a check which declares a network has as the machine does: a name is
+/// then looked up as it is there.
+const LOOKUPS: &[&str] = &["/etc/hosts", "/etc/nsswitch.conf"];
+
+/// Where in the folder of what is given the file that stands for `path` is.
+fn given_as(folder: &Path, path: &str) -> PathBuf {
+    folder.join(path.trim_start_matches('/').replace('/', "_"))
+}
+
+/// Write what a check is given in place of the machine's files into `folder`, which it
+/// makes. On a system whose confinement can put nothing in a file's place it makes nothing.
+pub fn give(folder: &Path) -> std::io::Result<()> {
+    if !cfg!(target_os = "linux") {
+        return Ok(());
+    }
+    std::fs::create_dir(folder)?;
+    GIVEN
+        .iter()
+        .try_for_each(|(path, text)| std::fs::write(given_as(folder, path), text))
+}
 
 /// What a check that declares a network sees as well: how a name is looked up, and whom the
 /// system trusts. `/etc/static` is where the links of NixOS's certificates lead.
 pub const SHOWN_WITH_NETWORK: &[&str] = &[
+    "/etc/hosts",
+    "/etc/nsswitch.conf",
     "/etc/pki",
     "/etc/resolv.conf",
     "/etc/ssl",
@@ -452,15 +509,26 @@ pub const SHOWN_WITH_GPU: &[&str] = &["/etc/vulkan", "/run/opengl-driver", "/sys
 
 /// The words a command is started behind on Linux: `bwrap`, bubblewrap, and what it is
 /// told. Its filesystem holds what is named above and each of `readable`, read-only, a
-/// `/dev` and a `/proc` of the command's own, and each of `writable` to write. The folders
+/// `/dev` and a `/proc` of the command's own, each of `writable` to write, and in place of
+/// the machine's files those in the folder `given`. The folders
 /// above those are there and hold nothing else, and nothing can be made in them. The
-/// command is alone in a process
-/// namespace, so it can signal only what it started, and it ends when provable does; and
+/// command runs as one user on a machine of one name, whoever and wherever it is. It is
+/// alone in a process namespace, so it can signal only what it started, and it ends when
+/// provable does; and
 /// with `cut` it has a network namespace of its own, which holds a loopback and nothing
 /// else. With `gpu`, the machine's render devices (`/dev/dri`) are put in
 /// that `/dev`, where there are any: without, a command finds no graphics processor.
-pub fn namespaces(bwrap: &str, writable: &[PathBuf], cut: bool, gpu: bool, readable: &[PathBuf]) -> Vec<String> {
+pub fn namespaces(
+    bwrap: &str,
+    writable: &[PathBuf],
+    cut: bool,
+    gpu: bool,
+    readable: &[PathBuf],
+    given: Option<&Path>,
+) -> Vec<String> {
     let mut start: Vec<String> = [bwrap, "--die-with-parent", "--unshare-pid"].map(str::to_owned).into();
+    start.extend(["--unshare-user", "--uid", USER, "--gid", GROUP].map(str::to_owned));
+    start.extend(["--unshare-uts", "--hostname", "localhost"].map(str::to_owned));
     let mut shown = SHOWN.to_vec();
     if !cut {
         shown.extend(SHOWN_WITH_NETWORK);
@@ -471,6 +539,12 @@ pub fn namespaces(bwrap: &str, writable: &[PathBuf], cut: bool, gpu: bool, reada
     // `try`, since a machine has only some of them.
     for path in shown {
         start.extend(["--ro-bind-try", path, path].map(str::to_owned));
+    }
+    for (path, _) in GIVEN.iter().filter(|(path, _)| cut || !LOOKUPS.contains(path)) {
+        if let Some(folder) = given {
+            let file = given_as(folder, path).display().to_string();
+            start.extend(["--ro-bind".to_owned(), file, (*path).to_owned()]);
+        }
     }
     start.extend(["--dev", "/dev", "--proc", "/proc"].map(str::to_owned));
     if gpu {
@@ -501,7 +575,7 @@ pub fn namespaces(bwrap: &str, writable: &[PathBuf], cut: bool, gpu: bool, reada
 #[cfg(target_os = "linux")]
 mod platform {
     use super::{Confinement, namespaces, resolved};
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
     use std::process::{Command, Stdio};
     use std::sync::OnceLock;
 
@@ -515,7 +589,7 @@ mod platform {
         static APPLIES: OnceLock<Result<&'static str, Option<String>>> = OnceLock::new();
         APPLIES.get_or_init(|| {
             let bwrap = BWRAP.filter(|bwrap| !bwrap.is_empty()).ok_or(None)?;
-            let mut start = namespaces(bwrap, &[], true, false, &[]);
+            let mut start = namespaces(bwrap, &[], true, false, &[], None);
             start.push("/bin/sh".into());
             start.extend(["-c".to_owned(), ":".to_owned()]);
             let output = Command::new(&start[0])
@@ -531,12 +605,18 @@ mod platform {
         })
     }
 
-    pub fn confinement(writable: &[PathBuf], network: bool, gpu: bool, readable: &[PathBuf]) -> Confinement {
+    pub fn confinement(
+        writable: &[PathBuf],
+        network: bool,
+        gpu: bool,
+        readable: &[PathBuf],
+        given: Option<&Path>,
+    ) -> Confinement {
         match applies() {
             Err(None) => Confinement::None,
             Err(Some(why)) => Confinement::Inherited { why: why.clone() },
             Ok(bwrap) => Confinement::Provable {
-                start: namespaces(bwrap, &resolved(writable), !network, gpu, &resolved(readable)),
+                start: namespaces(bwrap, &resolved(writable), !network, gpu, &resolved(readable), given),
                 network_cut: !network,
             },
         }
@@ -546,9 +626,15 @@ mod platform {
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
 mod platform {
     use super::Confinement;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
 
-    pub fn confinement(_writable: &[PathBuf], _network: bool, _gpu: bool, _readable: &[PathBuf]) -> Confinement {
+    pub fn confinement(
+        _writable: &[PathBuf],
+        _network: bool,
+        _gpu: bool,
+        _readable: &[PathBuf],
+        _given: Option<&Path>,
+    ) -> Confinement {
         Confinement::None
     }
 }

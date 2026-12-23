@@ -28,7 +28,7 @@ by a sandbox profile on macOS and by namespaces on Linux:
 | Writes | Only its scratch and kept folders. | Only those; the rest of what it sees is read-only. |
 | Signals | None to a process outside the sandbox. | It is alone in a process namespace. |
 | Network, unless the check declares it | Every address but the machine's loopback is denied. | A network of its own, with a loopback that is its alone. |
-| Files of the machine, the home folder of whoever runs provable among them | Are not there, to read or to start, but for the Nix store, the system's programs and libraries, and the few files of `/etc` that say who the user is, what the loopback is called and how Nix is set. | The same. |
+| Files of the machine, the home folder of whoever runs provable among them | Are not there, to read or to start, but for the Nix store, the system's programs and libraries, and the few files of `/etc` that say who the user is, what the loopback is called and how Nix is set. | The same, but those few files of `/etc` are provable's own, one user and one name for every machine. |
 
 This is a guard against a check that depends on the machine by accident. It is not a
 boundary against a hostile check:
