@@ -492,6 +492,10 @@ fn package_and_dependencies(manifest: &str) -> (String, Vec<String>) {
 const MANIFESTS: &[(&str, &str)] = &[
     ("crates/provable_cli", include_str!("../../provable_cli/Cargo.toml")),
     (
+        "crates/provable_computation",
+        include_str!("../../provable_computation/Cargo.toml"),
+    ),
+    (
         "crates/provable_effect",
         include_str!("../../provable_effect/Cargo.toml"),
     ),

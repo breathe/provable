@@ -303,9 +303,9 @@ is in [design.md](design.md), Resources and cleanup.
 | `runs/<run>/run.json` | What the run is of, and the checks or builds it means to run | `provable.run` | [runs.rs](../crates/provable_steps/src/runs.rs) |
 | `runs/<run>/stopped.json` | Why a run ended with no report | `provable.run_stopped` | [runs.rs](../crates/provable_steps/src/runs.rs) |
 | `runs/<run>/steps/NN_<check>.json` | How one check, family member, build entry or collection of the store ended, and what was observed of it | `provable.step` | [provable_steps](../crates/provable_steps/src/lib.rs) |
-| `runs/<run>/logs/<check>.log` | What the command printed, after one header line, and nothing else | | [events.rs](../crates/provable_cli/src/events.rs) |
-| `runs/<run>/events/<check>.jsonl` | What changed while the step ran, a line for each; added to | | [events.rs](../crates/provable_cli/src/events.rs) |
-| `runs/<run>/usage/<check>.jsonl` | What the command had used of the machine as it ran; added to | | [usage.rs](../crates/provable_cli/src/usage.rs) |
+| `runs/<run>/logs/<check>.log` | What the command printed, after one header line, and nothing else | | [events.rs](../crates/provable_computation/src/events.rs) |
+| `runs/<run>/events/<check>.jsonl` | What changed while the step ran, a line for each; added to | | [events.rs](../crates/provable_computation/src/events.rs) |
+| `runs/<run>/usage/<check>.jsonl` | What the command had used of the machine as it ran; added to | | [usage.rs](../crates/provable_computation/src/usage.rs) |
 | `runs/<run>/observed.jsonl` | What the observer wrote, removed after the run when over 1 MiB | | [observer.rs](../crates/provable_observation/src/observer.rs) |
 | `runs/<run>/measurements/<check>.<projection>.json` | What was read of the check's command, and under what conditions; stands when what it was made from is gone | `provable.measurement` | [measurement.rs](../crates/provable_steps/src/measurement.rs) |
 | `runs/<run>/removed.json` | That the run's logs, events and usage went, and by which rule | `provable.run_removed` | [runs.rs](../crates/provable_steps/src/runs.rs) |
@@ -341,7 +341,7 @@ checkout on the machine shares it.
 
 | Path | Holds | Schema | Described in |
 |---|---|---|---|
-| `<slot>-<shell hash>-<flake hash>/` | A slot: what a check with `cache` keeps between runs | | [cache.rs](../crates/provable_cli/src/cache.rs) |
+| `<slot>-<shell hash>-<flake hash>/` | A slot: what a check with `cache` keeps between runs | | [cache.rs](../crates/provable_computation/src/cache.rs) |
 | `roots/shell-<hash>/` | A development shell, its environment, and the sessions that use it (`session.json`) | `provable.session` | [run.rs](../crates/provable_cli/src/run.rs) |
 | `roots/provable-<hash>/` | A `provable` that sessions name | | [roots.rs](../crates/provable_cli/src/roots.rs) |
 | `roots/check-<check>-<hash>/` | A check's shell, and what its `env` names in the store | | [roots.rs](../crates/provable_cli/src/roots.rs) |
@@ -358,7 +358,7 @@ checkout on the machine shares it.
 | `locks/run-<flake hash>` | The lock of a checkout, held by its run | | [roots.rs](../crates/provable_cli/src/roots.rs) |
 | `locks/recheck-<flake hash>` | The lock of a recheck, by which the next run stops it | | [recheck.rs](../crates/provable_cli/src/recheck.rs) |
 | `locks/exclusive-<name>` | A lock checks name in `exclusive` | | [roots.rs](../crates/provable_cli/src/roots.rs) |
-| `scratch/<check>-<flake hash>` | Where the scratch folder of a failed step was kept | | [scratch.rs](../crates/provable_cli/src/scratch.rs) |
+| `scratch/<check>-<flake hash>` | Where the scratch folder of a failed step was kept | | [scratch.rs](../crates/provable_computation/src/scratch.rs) |
 | `status.json` | The status of every repository here, for a program that shows it; replaced | `provable.status` | [status.rs](../crates/provable_cli/src/status.rs) |
 | `status/repositories/<id>` | One repository that has run checks here | | [status.rs](../crates/provable_cli/src/status.rs) |
 | `root/pending/<host>.json` | What waits for root on another machine; replaced | | [root.rs](../crates/provable_cli/src/root.rs) |

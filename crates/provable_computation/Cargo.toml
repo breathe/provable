@@ -1,0 +1,25 @@
+[package]
+name = "provable-computation"
+description = "Runs a check or a build, confined, against what it declares"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+repository.workspace = true
+license.workspace = true
+
+[dependencies]
+provable-events.workspace = true
+provable-records.workspace = true
+provable-steps.workspace = true
+provable-supervise.workspace = true
+rustix.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

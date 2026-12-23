@@ -208,7 +208,7 @@ pub struct StepRecord {
     ///   how many `paths` and `bytes`, `from` where, the `largest`, what was `removed` and
     ///   what it `held` after; or why it is `unread`. Nothing is decided by it.
     /// - `stderr`: what a check that declares `silent` wrote there, when it wrote any
-    ///   (`provable_cli::stderr::Wrote`).
+    ///   (`provable_computation::stderr::Wrote`).
     /// - `marks`: what it left was scanned for marked data, and what was seen
     ///   (`provable_judgement::Scanned`). No step fails for it.
     /// - `summary`: the line the check wrote of what it found; `summary_withheld`: why it is

@@ -25,12 +25,13 @@ provable-steps.workspace = true
 provable-supervise.workspace = true
 provable-trust.workspace = true
 provable-judgement.workspace = true
+provable-computation.workspace = true
 provable-effect.workspace = true
 provable-observation.workspace = true
 provable-observe.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-rustix = { version = "1", features = ["fs", "process"] }
+rustix.workspace = true
 # Checks an ML-DSA-65 signature here, in code fixed when provable is built: no program found
 # on PATH has a say in whether a signature holds.
 ml-dsa = { version = "0.1", default-features = false, features = ["alloc"] }

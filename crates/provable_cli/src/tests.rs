@@ -2746,11 +2746,10 @@ fn the_reference_names_every_record_and_where_it_is_defined() {
         };
     }
     let mut sources = sources!(
-        admit answer ask attempt audit authorities brought build cache change channel check claims collect confine
-        costs crates deploy detached due earlier events evidence gate git help hint hold holds hook inline_tests
+        admit answer ask attempt audit authorities brought build change channel check claims collect
+        costs crates deploy due earlier evidence gate git help hint hold holds hook inline_tests
         keys landed machine marks measured nix objects offered old_runs outstanding passes project reach reads recheck red root roots run
-        sample schedule scratch shared shell signal status stderr subject take tree turn
-        usage
+        sample schedule shared shell signal status subject take tree turn
     );
     let modules: BTreeSet<String> = include_str!("lib.rs")
         .lines()
@@ -2774,6 +2773,34 @@ fn the_reference_names_every_record_and_where_it_is_defined() {
         .collect();
     assert_eq!(git, ["crates/provable_cli/src/git.rs"], "who starts Git");
     sources.extend([
+        (
+            "crates/provable_computation/src/cache.rs",
+            include_str!("../../provable_computation/src/cache.rs"),
+        ),
+        (
+            "crates/provable_computation/src/confine.rs",
+            include_str!("../../provable_computation/src/confine.rs"),
+        ),
+        (
+            "crates/provable_computation/src/detached.rs",
+            include_str!("../../provable_computation/src/detached.rs"),
+        ),
+        (
+            "crates/provable_computation/src/events.rs",
+            include_str!("../../provable_computation/src/events.rs"),
+        ),
+        (
+            "crates/provable_computation/src/scratch.rs",
+            include_str!("../../provable_computation/src/scratch.rs"),
+        ),
+        (
+            "crates/provable_computation/src/stderr.rs",
+            include_str!("../../provable_computation/src/stderr.rs"),
+        ),
+        (
+            "crates/provable_computation/src/usage.rs",
+            include_str!("../../provable_computation/src/usage.rs"),
+        ),
         (
             "crates/provable_judgement/src/lib.rs",
             include_str!("../../provable_judgement/src/lib.rs"),
@@ -3040,11 +3067,11 @@ fn the_reference_names_every_variable_and_attribute() {
         include_str!("run.rs"),
         include_str!("shell.rs"),
         include_str!("hook.rs"),
-        include_str!("cache.rs"),
+        include_str!("../../provable_computation/src/cache.rs"),
         include_str!("nix.rs"),
         include_str!("deploy.rs"),
         include_str!("hold.rs"),
-        include_str!("confine.rs"),
+        include_str!("../../provable_computation/src/confine.rs"),
         include_str!("machine.rs"),
         include_str!("recheck.rs"),
         include_str!("../../provable_effect/src/service.rs"),
@@ -3232,7 +3259,7 @@ fn the_front_pages_name_the_commands_and_the_confinement_the_code_has() {
         .collect();
     assert_eq!(named, commands, "the README's opening against the usage text");
 
-    let confine = include_str!("confine.rs");
+    let confine = include_str!("../../provable_computation/src/confine.rs");
     let said = |field: &str| -> BTreeSet<&str> {
         // "`output.<field>` is `a`, `b` or `c`", to the end of its clause, which may be
         // on the next line: the words in code style there.

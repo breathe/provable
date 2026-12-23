@@ -8,6 +8,7 @@ members = [
   "crates/provable_supervise",
   "crates/provable_trust",
   "crates/provable_judgement",
+  "crates/provable_computation",
   "crates/provable_effect",
   "crates/provable_observation",
   "crates/provable_observe",
@@ -30,9 +31,11 @@ provable-steps = { path = "crates/provable_steps" }
 provable-supervise = { path = "crates/provable_supervise" }
 provable-trust = { path = "crates/provable_trust" }
 provable-judgement = { path = "crates/provable_judgement" }
+provable-computation = { path = "crates/provable_computation" }
 provable-effect = { path = "crates/provable_effect" }
 provable-observation = { path = "crates/provable_observation" }
 provable-observe = { path = "crates/provable_observe" }
+rustix = { version = "1", features = ["fs", "process"] }
 sha2 = "0.10"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

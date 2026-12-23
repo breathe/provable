@@ -324,7 +324,7 @@ fn slot_bytes(dir: &Path) -> u64 {
     }
 }
 
-pub(crate) fn size(path: &Path) -> u64 {
+pub fn size(path: &Path) -> u64 {
     let Ok(meta) = fs::symlink_metadata(path) else {
         return 0;
     };
