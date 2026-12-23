@@ -416,7 +416,7 @@ pub fn tell_input(cache: &Path, consumer: &Path, target: &str, record: &TakeReco
         },
         said: record.said.clone(),
     };
-    let from = crate::roots::digest(&told.consumer);
+    let from = provable_records::digest(&told.consumer);
     let mut written = vec![];
     for folder in crate::status::registered(cache) {
         let state = folder.join(".provable");

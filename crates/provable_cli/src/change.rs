@@ -696,7 +696,7 @@ pub fn change(asked: &Asked) -> Change {
         // its newest word, which is remembered from now on. Whoever can push to a
         // repository can write its taken ref; only who holds the key can sign what is on
         // it, and after the first reading only that key's word is taken.
-        let pin = Name::new(format!("takers/{}.json", crate::roots::digest(address))).ok();
+        let pin = Name::new(format!("takers/{}.json", provable_records::digest(address))).ok();
         let store = DirectoryStore::new(asked.state);
         let remembered: Option<TakerKey> = pin
             .as_ref()

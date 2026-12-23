@@ -4,9 +4,8 @@
 //! still in the Nix store. A manifest is stored once under the hash of its record, so passes
 //! of the same tree share it.
 
-use provable_records::{Created, Name, Schema, Store};
+use provable_records::{Created, Name, Schema, Store, hash};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::fs;
 use std::io;
@@ -29,10 +28,6 @@ pub struct Manifest {
 
 impl Schema for Manifest {
     const SCHEMA: &'static str = "provable.manifest.v1";
-}
-
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 impl Manifest {
@@ -71,7 +66,7 @@ impl Manifest {
     /// The name this manifest is stored at: `manifests/<sha256 of its record>.json`.
     pub fn name(&self) -> Result<Name, provable_records::Error> {
         let bytes = provable_records::encode(self)?;
-        Ok(Name::new(format!("{MANIFESTS}/{}.json", hex(&Sha256::digest(&bytes)))).expect("lower-case hex"))
+        Ok(Name::new(format!("{MANIFESTS}/{}.json", hash(bytes))).expect("lower-case hex"))
     }
 }
 
@@ -106,7 +101,7 @@ fn walk(root: &Path, relative: &str, into: &mut BTreeMap<String, Entry>) -> io::
     } else {
         use std::os::unix::fs::PermissionsExt;
         Entry::File {
-            sha256: hex(&Sha256::digest(fs::read(&path)?)),
+            sha256: hash(fs::read(&path)?),
             executable: meta.permissions().mode() & 0o111 != 0,
         }
     };

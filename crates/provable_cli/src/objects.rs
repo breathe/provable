@@ -177,10 +177,9 @@ impl Objects {
         }
         match sends {
             Some(Sends::Bytes(bytes)) => {
-                use sha2::Digest as _;
                 let body = private.0.join("body");
                 fs::write(&body, bytes).map_err(|e| format!("{}: {e}", body.display()))?;
-                let digest: String = sha2::Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect();
+                let digest = provable_records::hash(bytes);
                 config.push_str(&format!(
                     "request = \"PUT\"\ndata-binary = \"@{}\"\nheader = \"Content-Type: application/json\"\nheader = \"x-amz-content-sha256: {digest}\"\n",
                     quoted(&body.display().to_string())

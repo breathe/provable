@@ -124,13 +124,7 @@ impl Copy {
             lines: seen.newlines + u64::from(seen.last != Some(b'\n')),
             bytes: seen.bytes,
             first,
-            digest: seen
-                .digest
-                .clone()
-                .finalize()
-                .iter()
-                .map(|byte| format!("{byte:02x}"))
-                .collect(),
+            digest: provable_records::hex(&seen.digest.clone().finalize()),
         })
     }
 }

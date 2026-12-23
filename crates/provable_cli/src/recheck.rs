@@ -37,7 +37,7 @@ pub fn budget(ran: Duration) -> Duration {
 pub(crate) fn lock_file(cache: &Path, flake: &Path) -> PathBuf {
     cache.join("locks").join(format!(
         "recheck-{}",
-        crate::roots::digest(&flake.display().to_string())
+        provable_records::digest(&flake.display().to_string())
     ))
 }
 

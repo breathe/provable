@@ -393,7 +393,7 @@ pub fn shader_cache(root: &Path) -> Option<(String, PathBuf)> {
     let base = PathBuf::from(String::from_utf8_lossy(&output.stdout).trim())
         .canonicalize()
         .ok()?;
-    let suffix = format!("provable-{}", crate::roots::digest(&root.display().to_string()));
+    let suffix = format!("provable-{}", provable_records::digest(&root.display().to_string()));
     let folder = base.join(&suffix);
     Some((suffix, folder))
 }

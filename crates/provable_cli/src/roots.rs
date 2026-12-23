@@ -11,8 +11,8 @@
 //! a `provable` that sessions name), so Nix may collect what they held.
 
 use crate::nix::{Nix, ShellRef};
+use provable_records::digest;
 use serde::Serialize;
-use sha2::{Digest, Sha256};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -41,15 +41,6 @@ const CHANNEL_PREFIX: &str = "channel-";
 const BYTES: &str = "bytes";
 /// The profile a shell root holds, as `nix print-dev-env --profile` makes it.
 pub const SHELL_PROFILE: &str = "shell";
-
-/// A short, stable name for `text`: the first 16 hex digits of its SHA-256.
-pub(crate) fn digest(text: &str) -> String {
-    Sha256::digest(text.as_bytes())
-        .iter()
-        .take(8)
-        .map(|b| format!("{b:02x}"))
-        .collect()
-}
 
 /// The root folder of the shell at `attribute` of `flake`: one per project and shell.
 pub fn shell_root(cache: &Path, flake: &Path, attribute: &str) -> PathBuf {

@@ -21,12 +21,11 @@
 use crate::objects::Objects;
 use crate::project::{self, OfProject};
 use provable_judgement::Pass;
-use provable_records::{Created, Error, Name, Schema, Store};
+use provable_records::{Created, Error, Name, Schema, Store, hash};
 use provable_trust::Acquired;
 use provable_trust::algorithms::COSIGN;
 use provable_trust::hardware::{Helper, base64};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest as _, Sha256};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -50,14 +49,10 @@ impl Schema for SharedPass {
     const SCHEMA: &'static str = "provable.shared_pass.v1";
 }
 
-fn hex(bytes: &[u8]) -> String {
-    Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
-}
-
 /// What a shared pass's signature is over: the key and the SHA-256 of the pass record, each
 /// on a line.
 pub fn signed(key: &str, record: &[u8]) -> Vec<u8> {
-    format!("provable-pass-v1\n{key}\n{}\n", hex(record)).into_bytes()
+    format!("provable-pass-v1\n{key}\n{}\n", hash(record)).into_bytes()
 }
 
 /// The object a record of this folder is shared as, when it is one that is shared: a pass
@@ -141,7 +136,7 @@ impl Place {
         };
         let at = self.objects.named(&object);
         if !pass {
-            return if hex(&bytes) == hash {
+            return if provable_records::hash(&bytes) == hash {
                 Ok(Some(Taken {
                     record: bytes,
                     signed: None,
@@ -426,7 +421,7 @@ impl Schema for SharedRecheck {
 /// What a shared recheck's signature is over: the pass's key, the run, and the SHA-256 of
 /// the record, each on a line.
 pub fn signed_recheck(key: &str, run: &str, record: &[u8]) -> Vec<u8> {
-    format!("provable-recheck-v1\n{key}\n{run}\n{}\n", hex(record)).into_bytes()
+    format!("provable-recheck-v1\n{key}\n{run}\n{}\n", hash(record)).into_bytes()
 }
 
 /// What this machine has shared already, so that a gate asks the cache only about what is
@@ -614,7 +609,7 @@ impl Answer {
             self.commit,
             self.system,
             self.at,
-            hex(&unmet)
+            hash(&unmet)
         )
         .into_bytes()
     }
@@ -863,7 +858,7 @@ impl Waiting {
             self.commit,
             self.system,
             self.at,
-            hex(self.on.as_bytes())
+            hash(self.on.as_bytes())
         )
         .into_bytes()
     }

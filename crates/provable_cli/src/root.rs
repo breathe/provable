@@ -84,7 +84,7 @@ impl Request {
             .map_err(|e| format!("a nonce: {e}"))?;
         let issued = now();
         Ok(Request {
-            id: nonce.iter().map(|b| format!("{b:02x}")).collect(),
+            id: provable_records::hex(&nonce),
             machine: machine.to_owned(),
             command: command.to_vec(),
             asked_by: asked_by.to_owned(),
@@ -528,7 +528,7 @@ impl Service {
                 let name = format!(
                     "grants/{}-{}.json",
                     grant.issued,
-                    crate::roots::digest(&grant.signed.signature)
+                    provable_records::digest(&grant.signed.signature)
                 );
                 match create(&self.state, &name, &grant) {
                     Ok(()) => Answer::Granted(name),

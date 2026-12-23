@@ -66,7 +66,7 @@ pub fn key(flake: &Path) -> Option<String> {
         let path = top.join(std::str::from_utf8(path).ok()?);
         feed(stat(&path).as_bytes());
     }
-    Some(digest.finalize().iter().map(|byte| format!("{byte:02x}")).collect())
+    Some(provable_records::hex(&digest.finalize()))
 }
 
 /// A file's size and time of change, as Git itself tells a changed file from an unchanged

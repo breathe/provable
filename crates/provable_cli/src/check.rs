@@ -3386,7 +3386,7 @@ pub fn prepare(
     let named = store_paths(spec.env.values(), nix.store());
     if !named.is_empty() {
         let folder = check_root(&cache.root, flake, name);
-        let link = format!("{ENV_LINK}{}", roots::digest(&named.join("\n")));
+        let link = format!("{ENV_LINK}{}", provable_records::digest(&named.join("\n")));
         phases
             .time("env", || roots::hold(nix, &folder, ENV_LINK, &link, &named))
             .map_err(|error| {

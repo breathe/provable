@@ -23529,7 +23529,7 @@ fn the_event_tools_change_only_when_it_is_meant() {
         include_str!("../../provable_event_tools/tests/programs.rs"),
     ];
     assert_eq!(
-        crate::roots::digest(&sources.join("\0")),
+        provable_records::digest(&sources.join("\0")),
         "30225758e02fa32f",
         "the event tools changed: every Cargo test of every project that takes this runs again. If that is worth it, \
          write the new digest here; if only provable needs the change, make it in provable"

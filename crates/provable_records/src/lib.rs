@@ -10,9 +10,11 @@
 //! [`decode`] checks before it reads anything else.
 
 mod directory;
+mod hash;
 mod name;
 
 pub use directory::DirectoryStore;
+pub use hash::{digest, hash, hex};
 pub use name::Name;
 
 use serde::Serialize;

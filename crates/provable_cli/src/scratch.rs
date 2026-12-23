@@ -60,7 +60,7 @@ impl Drop for RunFolder {
 pub fn kept(cache: &Path, flake: &Path, check: &str) -> PathBuf {
     cache.join(SCRATCH).join(format!(
         "{check}-{}",
-        crate::roots::digest(&flake.display().to_string())
+        provable_records::digest(&flake.display().to_string())
     ))
 }
 

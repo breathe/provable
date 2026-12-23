@@ -15,9 +15,8 @@
 //! another form, is not seen. Nothing here refuses or stops anything: a finding is
 //! recorded, and what is done about one is for whoever reads it.
 
-use provable_records::{DirectoryStore, Name, Schema};
+use provable_records::{DirectoryStore, Name, Schema, hash};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest as _, Sha256};
 use std::fs;
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
@@ -60,14 +59,6 @@ pub fn default_root() -> Option<PathBuf> {
     std::env::var_os("HOME")
         .filter(|home| !home.is_empty())
         .map(|home| PathBuf::from(home).join(".local/state/provable-marks"))
-}
-
-/// A marker's hash.
-pub fn hash(marker: &str) -> String {
-    Sha256::digest(marker.as_bytes())
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
 }
 
 /// The marker these 17 bytes spell: five bits to a character.

@@ -48,7 +48,6 @@ pub use manifest::{Entry, Manifest, read_manifest, record_manifest};
 
 use provable_records::{Created, Name, Schema, Store};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::fmt;
 
@@ -193,8 +192,7 @@ impl KeyInputs {
             }
         }
         let bytes = provable_records::encode(self).map_err(|e| Unkeyable(e.to_string()))?;
-        let digest = Sha256::digest(&bytes);
-        Ok(Key(digest.iter().map(|b| format!("{b:02x}")).collect()))
+        Ok(Key(provable_records::hash(bytes)))
     }
 }
 

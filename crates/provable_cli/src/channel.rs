@@ -17,9 +17,9 @@
 use crate::git::{has, is_after};
 use crate::nix::{Land, Nix, Turn};
 use crate::project::{self, OfProject};
-use crate::roots::{Released, digest, mark_used};
+use crate::roots::{Released, mark_used};
 use provable_judgement::{MayLand, MayMove, Move, judge_move};
-use provable_records::Schema;
+use provable_records::{Schema, digest, hash};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -931,12 +931,10 @@ fn cosigns(key: &str) -> bool {
 /// of `channel.json` and of `flake.nix`, each on a line. A consumer makes the same bytes
 /// from the commit it was offered.
 pub fn cosigned(target: &str, moves: u64, record: &[u8], flake: &[u8]) -> Vec<u8> {
-    use sha2::Digest as _;
-    let hex = |bytes: &[u8]| -> String { sha2::Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect() };
     format!(
         "provable-channel-v1\n{target}\n{moves}\n{}\n{}\n",
-        hex(record),
-        hex(flake)
+        hash(record),
+        hash(flake)
     )
     .into_bytes()
 }
@@ -1240,12 +1238,7 @@ fn cosigner_for(
 /// What a request's co-signature is over (`wanted.sig`): the request's record, for
 /// `target`. Not what a channel's is over, so neither stands for the other.
 pub fn request_cosigned(target: &str, record: &[u8]) -> Vec<u8> {
-    use sha2::Digest as _;
-    let hex: String = sha2::Sha256::digest(record)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
-    format!("provable-request-v1\n{target}\n{hex}\n").into_bytes()
+    format!("provable-request-v1\n{target}\n{}\n", hash(record)).into_bytes()
 }
 
 /// The commit a request at `at`, on `target`'s wanted ref in `repository`, asks to have
@@ -1315,13 +1308,11 @@ pub fn request_reference(target: &str, commit: &str) -> String {
 /// Where a request for only `checks` of `commit` stands: beside the one for all of it, a ref
 /// for each set of checks.
 fn checks_reference(target: &str, commit: &str, checks: &[String]) -> String {
-    use sha2::Digest as _;
     let whole = request_reference(target, commit);
     if checks.is_empty() {
         return whole;
     }
-    let set = sha2::Sha256::digest(checks.join("\n").as_bytes());
-    let set: String = set[..6].iter().map(|b| format!("{b:02x}")).collect();
+    let set = &hash(checks.join("\n"))[..12];
     format!("{whole}.{set}")
 }
 

@@ -107,7 +107,7 @@ impl Slot {
             .and_then(|n| n.to_str())
             .and_then(|n| n.split('-').next())
             .unwrap_or("no_shell");
-        let checkout = crate::roots::digest(&flake.display().to_string());
+        let checkout = provable_records::digest(&flake.display().to_string());
         config.root.join(format!("{check}-{shell}-{checkout}"))
     }
 

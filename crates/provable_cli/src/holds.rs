@@ -55,7 +55,7 @@ pub struct Holds {
 
 /// The object a gate's holds are kept as.
 pub fn object(repository: &str, target: &str) -> String {
-    format!("provable/holds/{}/{target}.json", crate::roots::digest(repository))
+    format!("provable/holds/{}/{target}.json", provable_records::digest(repository))
 }
 
 /// Write what `target`'s channel holds, as the repository holding `flake` has it, to
@@ -251,7 +251,10 @@ struct Memo {
 
 /// The folder of one cache's collections under `cache` (the machine's cache folder).
 pub fn folder(cache: &Path, url: &str) -> PathBuf {
-    cache.join("collections").join("cache").join(crate::roots::digest(url))
+    cache
+        .join("collections")
+        .join("cache")
+        .join(provable_records::digest(url))
 }
 
 fn read_memo(folder: &Path) -> Memo {

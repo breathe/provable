@@ -641,12 +641,7 @@ pub fn publish(cache: &Path, state: &Path) -> Result<PathBuf, String> {
         && let Some(folder) = state.parent()
     {
         let folder = folder.display().to_string();
-        use sha2::Digest as _;
-        let id: String = sha2::Sha256::digest(folder.as_bytes())
-            .iter()
-            .take(8)
-            .map(|b| format!("{b:02x}"))
-            .collect();
+        let id = provable_records::digest(&folder);
         let entry = registry.join(id);
         if fs::read_to_string(&entry).ok().as_deref() != Some(folder.as_str()) {
             fs::write(&entry, &folder).map_err(|e| io(&entry, e))?;

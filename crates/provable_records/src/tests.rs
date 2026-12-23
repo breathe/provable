@@ -184,3 +184,12 @@ fn concurrent_writers_of_one_name_leave_exactly_one_record() {
         }
     }
 }
+
+/// The names made from a hash are kept on disk and in shared records: they stay as they are.
+#[test]
+fn a_hash_is_spelled_as_records_already_name_things_by_it() {
+    let whole = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+    assert_eq!(crate::hash("abc"), whole);
+    assert_eq!(crate::digest("abc"), whole[..16]);
+    assert_eq!(crate::hex(&[0, 10, 255]), "000aff");
+}
