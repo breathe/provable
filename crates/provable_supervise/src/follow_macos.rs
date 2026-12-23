@@ -184,15 +184,15 @@ pub fn name(pid: i32) -> String {
     String::from_utf8_lossy(&buffer[..written]).into_owned()
 }
 
-/// The name of the machine's processor.
-pub fn processor_name() -> Option<String> {
+/// What the kernel says under `name`, when that is text.
+pub fn said(name: &std::ffi::CStr) -> Option<String> {
     let mut buffer = [0u8; 256];
     let mut length = buffer.len();
-    // SAFETY: the name ends in a zero; `buffer` is valid for writes of `length` bytes, and
+    // SAFETY: `name` ends in a zero; `buffer` is valid for writes of `length` bytes, and
     // both outlive the call; nothing is set (`new` is null).
     let failed = unsafe {
         sysctlbyname(
-            c"machdep.cpu.brand_string".as_ptr(),
+            name.as_ptr(),
             buffer.as_mut_ptr().cast(),
             &mut length,
             std::ptr::null(),

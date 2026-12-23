@@ -320,11 +320,15 @@ pub struct Recheck {
     /// held here, with the run of the pass again, so that it goes where that goes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub observed: Option<provable_observation::observer::Observed>,
+    /// The version of the system it ran on, as a pass says its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub system_version: Option<String>,
 }
 
 impl Schema for Recheck {
-    const SCHEMA: &'static str = "provable.recheck.v2";
-    const BEFORE: &'static [&'static str] = &["provable.recheck.v1"];
+    const SCHEMA: &'static str = "provable.recheck.v3";
+    /// v2 says nothing of the system's version, and v1 nothing of an observer either.
+    const BEFORE: &'static [&'static str] = &["provable.recheck.v2", "provable.recheck.v1"];
 }
 
 /// What has been observed of a key since its pass: each run of the check under it again.
@@ -438,7 +442,10 @@ fn observed_reads(
 /// in its cause. A step that reused or had no pass is left.
 fn rechecked(store: &Records, run: &str, record: &mut StepRecord, now: &mut Tally) -> Result<(), String> {
     let reuse = record.output.get("reuse").cloned().unwrap_or_default();
-    if !matches!(reuse["outcome"].as_str(), Some("recheck" | "contradicted")) {
+    if !matches!(
+        reuse["outcome"].as_str(),
+        Some("recheck" | "contradicted" | "system_updated")
+    ) {
         return Ok(());
     }
     let (Some(key), Some(pass_run)) = (record.key.clone(), reuse["run"].as_str().map(str::to_owned)) else {
@@ -468,6 +475,7 @@ fn rechecked(store: &Records, run: &str, record: &mut StepRecord, now: &mut Tall
             .get("observed")
             .filter(|said| said.get("not_observed").is_none())
             .and_then(|said| serde_json::from_value(said.clone()).ok()),
+        system_version: record.observed("ran_on")["version"].as_str().map(str::to_owned),
     };
     record
         .output
@@ -476,10 +484,22 @@ fn rechecked(store: &Records, run: &str, record: &mut StepRecord, now: &mut Tall
     provable_records::create(store, &name, &observed).map_err(|e| format!("{name}: {e}"))?;
     if failed {
         now.contradicted += 1;
+        // The one thing known to differ, when it does: the first place to look.
+        let updated = match (reuse["outcome"].as_str(), reuse["now"].as_str()) {
+            (Some("system_updated"), Some(version)) => format!(
+                " This was its first run on {version}; {}.",
+                reuse["was"]
+                    .as_str()
+                    .map_or("its pass does not say what it was made on".into(), |was| format!(
+                        "its pass was made on {was}"
+                    ))
+            ),
+            _ => String::new(),
+        };
         if let Some(cause) = &mut record.cause {
             cause.summary = format!(
                 "{} passed in run {pass_run} and failed now under the same key, so what it does is not fixed by what \
-                 its key holds; its pass is not taken again until it passes under this key. {}",
+                 its key holds; its pass is not taken again until it passes under this key.{updated} {}",
                 record.step, cause.summary
             );
             cause.details["contradicts"] = json!({ "pass_run": pass_run, "key": key });
@@ -1245,8 +1265,7 @@ fn check_begun(
                 // run none is made again: that is not what the run is for.
                 let demanded = spec.outputs.is_some()
                     && until.is_none()
-                    && demanded(&store, nix.store(), &specs, &system, offered, &complete, &rechecks)
-                        .contains(&spec.name);
+                    && demanded(nix, &store, &specs, &system, offered, &complete, &rechecks).contains(&spec.name);
                 let sender = sender.clone();
                 let (store, confined_only, flake_dir, run, run_dir, system, source, provable) = (
                     &store,
@@ -1673,7 +1692,7 @@ fn one(
     // A pass is looked for, and when none stands the key's turn is taken and it is looked
     // for again: another run may have made one since, or while this one waited for it to.
     // With the turn held no other step runs what this one is about to.
-    let (remake, earlier_run, earlier_outputs, contradicted, again) = loop {
+    let (remake, earlier_run, earlier_outputs, contradicted, updated, again) = loop {
         let found = match find_pass(store, &key) {
             Ok(found) => found,
             Err(error) => {
@@ -1706,7 +1725,12 @@ fn one(
         let contradicted = earlier_run
             .as_ref()
             .and_then(|_| observed(store, &key.to_string()).newest_failed);
-        let again = !spec.always && earlier_run.is_some() && (recheck || contradicted.is_some());
+        // Behind another run a check runs again because it is asked to, and for nothing else.
+        let updated = found
+            .as_ref()
+            .filter(|_| until.is_none())
+            .and_then(|found| system_updated(nix, store, spec, found));
+        let again = !spec.always && earlier_run.is_some() && (recheck || contradicted.is_some() || updated.is_some());
         // Behind another run nothing runs for the first time, and nothing starts late: what such
         // a run is for is trying passes, in the time it was given.
         if let Some(within) = until {
@@ -1801,7 +1825,7 @@ fn one(
         }
         // One that runs whatever passes there are has none to wait for.
         if turn.is_some() || spec.always || recheck {
-            break (remake, earlier_run, earlier_outputs, contradicted, again);
+            break (remake, earlier_run, earlier_outputs, contradicted, updated, again);
         }
         let asked = Instant::now();
         let purpose = format!("check {} in run {run}", spec.name);
@@ -1846,7 +1870,7 @@ fn one(
                 record
                     .output
                     .insert("turn".into(), json!({ "untaken": error.to_string() }));
-                break (remake, earlier_run, earlier_outputs, contradicted, again);
+                break (remake, earlier_run, earlier_outputs, contradicted, updated, again);
             }
         }
     };
@@ -1882,13 +1906,14 @@ fn one(
         None if again => {
             let pass = pass_name(&key).to_string();
             let run = earlier_run.clone().unwrap_or_default();
-            match &contradicted {
-                Some(by) => Reuse::Contradicted {
+            match (&contradicted, updated) {
+                (Some(by), _) => Reuse::Contradicted {
                     pass,
                     run,
                     by: by.clone(),
                 },
-                None => Reuse::Recheck { pass, run },
+                (None, Some((was, now))) => Reuse::SystemUpdated { pass, run, was, now },
+                (None, None) => Reuse::Recheck { pass, run },
             }
         }
         None => match phases.time("explain", || explain(store, &key_inputs, &manifest)) {
@@ -2324,7 +2349,11 @@ fn one(
         .insert("usage".into(), crate::usage::recorded(supervision.usage.as_ref()));
     record.output.insert(
         "ran_on".into(),
-        json!({ "system": system, "processor": provable_supervise::processor() }),
+        json!({
+            "system": system,
+            "version": nix.system_version(),
+            "processor": provable_supervise::processor(),
+        }),
     );
     // What it said it found, whatever comes of the step: a measurement that failed or
     // could not observe now says why in its numbers as much as one that passed.
@@ -2508,6 +2537,7 @@ fn one(
                             .map(|events| crate::events::outcomes(&events))
                             .unwrap_or_default(),
                     ),
+                    system_version: nix.system_version(),
                 },
             )
         });
@@ -2774,30 +2804,47 @@ fn outputs_held(outputs: &Outputs, root: &Path, released: Option<Released>) -> s
     held
 }
 
+/// For a confined check whose `pass` is found on a machine with a version of the system it
+/// has not passed on: the version the pass was made on, when it says, and the machine's. A
+/// host check asks more of the machine than a version says, and says so by being one.
+fn system_updated(nix: &dyn Nix, store: &Records, spec: &Spec, pass: &Pass) -> Option<(Option<String>, String)> {
+    if spec.host {
+        return None;
+    }
+    let now = nix.system_version()?;
+    if pass.system_version.as_ref() == Some(&now) || store.passed_on(&pass.key.to_string(), &now) {
+        return None;
+    }
+    Some((pass.system_version.clone(), now))
+}
+
 /// The checks that have a pass whose outputs the store no longer has and that must make
 /// them again: one named on the command line (`asked`), and one whose outputs a check that
 /// may run consumes. Read from records and the store, as they are when it is asked. A check
 /// may run when it or a member of it has no pass or one that is not taken (its newest run
-/// failed, or `rechecks` says that it is to be tried again), when a check it consumes from
-/// may run (its outputs are then not known yet), or when it is itself to make its outputs
-/// again. One of `ended` ran in this run or was reused, and does not run again. `specs` are
-/// in an [`order`].
+/// failed, it has not passed on the system's version, or `rechecks` says that it is to be
+/// tried again), when a check it consumes from may run (its outputs are then not known yet),
+/// or when it is itself to make its outputs again. One of `ended` ran in this run or was
+/// reused, and does not run again. `specs` are in an [`order`].
 fn demanded(
-    store: &dyn Store,
-    nix_store: &str,
+    nix: &dyn Nix,
+    store: &Records,
     specs: &[Spec],
     system: &str,
     asked: &[String],
     ended: &BTreeSet<String>,
     rechecks: &dyn Fn(&String) -> bool,
 ) -> BTreeSet<String> {
+    let nix_store = nix.store();
     let (mut may_run, mut gone) = (BTreeSet::new(), BTreeSet::new());
     for spec in specs {
         let over = ended.contains(&spec.name);
         // The pass under a key, when it is one that would be taken.
         let taken = |key: &provable_judgement::Key| {
             let pass = find_pass(store, key).ok()??;
-            (over || observed(store, &key.to_string()).newest_failed.is_none()).then_some(pass)
+            let stands = observed(store, &key.to_string()).newest_failed.is_none()
+                && system_updated(nix, store, spec, &pass).is_none();
+            (over || stands).then_some(pass)
         };
         let stands = || -> Option<bool> {
             if !over && (spec.always || rechecks(&spec.name)) {

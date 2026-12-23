@@ -22,7 +22,7 @@ mod follow;
 mod processor;
 mod usage;
 
-pub use processor::processor;
+pub use processor::{processor, system_version};
 pub use usage::{Meter, Usage};
 
 use rustix::process::{

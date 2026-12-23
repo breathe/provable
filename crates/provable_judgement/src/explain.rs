@@ -15,6 +15,15 @@ pub enum Reuse {
     /// A pass is stored under the key, and a later run, `by`, failed under the same key:
     /// the pass says what happened once, so the check runs.
     Contradicted { pass: String, run: String, by: String },
+    /// A pass is stored under the key, and the check has not passed on the version of the
+    /// system this machine has `now`: it runs once more there. `was` is the version the pass
+    /// was made on, when it says.
+    SystemUpdated {
+        pass: String,
+        run: String,
+        was: Option<String>,
+        now: String,
+    },
     /// The check has no stored pass at all.
     FirstRun,
     /// The check declares `always`: it reads what its key does not hold, so it runs every
@@ -145,6 +154,13 @@ impl Reuse {
             Reuse::Recheck { run, .. } => format!("ran: asked to run again, to recheck its pass from run {run}"),
             Reuse::Contradicted { run, by, .. } => {
                 format!("ran: its pass from run {run} was contradicted by run {by}, which failed under the same key")
+            }
+            Reuse::SystemUpdated { run, was, now, .. } => {
+                let was = match was {
+                    Some(was) => format!("was made on {was}"),
+                    None => "does not say what system it was made on".to_owned(),
+                };
+                format!("ran: it has not passed on {now}, which this machine has now; its pass from run {run} {was}")
             }
             Reuse::FirstRun => "ran: no earlier pass".into(),
             Reuse::Always => "ran: it runs every time (always)".into(),

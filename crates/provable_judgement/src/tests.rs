@@ -42,6 +42,7 @@ fn pass(key_inputs: KeyInputs, store: &str, at: &str) -> Pass {
         network: None,
         marks: None,
         tests: None,
+        system_version: None,
     }
 }
 
@@ -355,11 +356,12 @@ fn a_miss_names_the_fields_that_moved_and_the_files_that_changed_from_records_al
 
     let old_schema = String::from_utf8(provable_records::encode(&older).unwrap())
         .unwrap()
-        .replace("provable.pass.v12", "provable.pass.v9");
+        .replace("provable.pass.v13", "provable.pass.v9");
     assert!(old_schema.contains("provable.pass.v9"));
-    // The two versions before this one differ only by what a pass may lack (how its tests
-    // ended, what was seen of marked data), and are still passes: read, with that absent.
-    for version in ["provable.pass.v10", "provable.pass.v11"] {
+    // The three versions before this one differ only by what a pass may lack (its system's
+    // version, how its tests ended, what was seen of marked data), and are still passes:
+    // read, with that absent.
+    for version in ["provable.pass.v10", "provable.pass.v11", "provable.pass.v12"] {
         let before = old_schema.replace("provable.pass.v9", version);
         let read: Pass = provable_records::decode(before.as_bytes()).unwrap();
         assert_eq!(

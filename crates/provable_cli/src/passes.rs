@@ -131,6 +131,22 @@ impl Records {
         &self.own
     }
 
+    /// Whether the check of `key` has passed on `version` of the system, in this checkout or
+    /// another on this machine: when it first passed, or when it ran again.
+    pub fn passed_on(&self, key: &str, version: &str) -> bool {
+        let Ok(name) = Name::new(format!("{NOW}/{key}.json")) else {
+            return false;
+        };
+        let on = |said: &Option<String>| said.as_deref() == Some(version);
+        let in_one = |store: &DirectoryStore| {
+            matches!(provable_records::read::<Pass>(store, &name), Ok(Some(pass)) if on(&pass.system_version))
+                || crate::check::rechecks(store, key)
+                    .into_iter()
+                    .any(|(_, recheck)| recheck.agreed && on(&recheck.system_version))
+        };
+        in_one(&self.own) || self.others.iter().any(|other| in_one(&DirectoryStore::new(other)))
+    }
+
     /// Copy here the pass under `key`, from the first other checkout that has it whole. None
     /// is taken while the newest run under the key failed in any of them. What cannot be
     /// read there is not there: the check then runs, as it would have.

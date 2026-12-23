@@ -218,7 +218,7 @@ the key is enough to break it. What the proof is for is the list it forces:
 |---|---|
 | (A) The command's result follows from the answers it gets. | Nothing. A test that races passes sometimes, and its pass means "passed once". |
 | (B) The key fixes the answers to what it covers. | Nix, for a path named by content. For a built tool, two machines agree only as far as its build repeats. |
-| (C) The command asked nothing the key does not cover. | In part, by confinement (What confines a check). Not covered: the few files of the machine a check is shown, the clock, random numbers, the kernel and the hardware. |
+| (C) The command asked nothing the key does not cover. | In part, by confinement (What confines a check), and by running a check again when the machine's system is updated. Not covered: the few files of the machine a check is shown, the clock, random numbers and the hardware. |
 
 So a pass can be wrong, and provable looks for it rather than assuming not:
 
@@ -226,6 +226,14 @@ So a pass can be wrong, and provable looks for it rather than assuming not:
   ended the same. It runs behind other work, in a small share of the time, and stops when
   someone starts a run: nobody waits for it. It is the one test of the conclusion itself,
   so it finds what no confinement would.
+- **An updated system is tried once.** A confined check asks the kernel, and on macOS the
+  system's own libraries, whose version no path names. So a pass says which version it was
+  made on, and a run on a version the check has not passed on runs it once more. A host
+  check asks far more of the machine than that, and is not run again for it. The version is
+  not in the key, because a gate works out the keys of every system it judges: with it, a
+  gate would have to ask each machine what it runs, and one update there would leave every
+  pass unfound. A gate that runs nothing takes a pass made on an earlier version, until a
+  run on the new one fails.
 - **The newest run under a key decides.** Why the newest and not any: one failure that did
   not repeat would otherwise hold up whoever commits next, over a check that has nothing to
   do with their change.

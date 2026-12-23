@@ -701,6 +701,11 @@ pub trait Nix: Sync {
     /// The store directory, for example `/nix/store`.
     fn store(&self) -> &str;
     fn system(&self) -> Result<String, String>;
+    /// The version of the system this machine runs, when it says: not of Nix, and asked here
+    /// because a test gives a machine by giving this.
+    fn system_version(&self) -> Option<String> {
+        provable_supervise::system_version()
+    }
     /// The checks `flake` declares for `system`, sorted by name.
     fn checks(&self, flake: &Path, system: &str) -> Result<Vec<Spec>, String>;
     /// Build or substitute `installables`.

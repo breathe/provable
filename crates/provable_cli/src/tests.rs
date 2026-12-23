@@ -70,6 +70,8 @@ struct FakeNix {
     arrives: SharedCell<Option<(usize, String)>>,
     /// The system this machine is.
     system: Shared<String>,
+    /// And that system's version.
+    system_version: Shared<Option<String>>,
     /// After that many more evaluations of a commit's checks, what another machine shared
     /// (the first folder) is in this machine's cache (the second).
     shares: SharedCell<Option<(usize, PathBuf, PathBuf)>>,
@@ -143,6 +145,7 @@ impl FakeNix {
             outputs: Default::default(),
             arrives: Default::default(),
             system: Shared::new("test-system".into()),
+            system_version: Shared::new(Some("Test 1".into())),
             shares: Default::default(),
             head: Default::default(),
             dirty: Default::default(),
@@ -218,6 +221,9 @@ impl Nix for FakeNix {
     }
     fn system(&self) -> Result<String, String> {
         Ok(self.system.borrow().clone())
+    }
+    fn system_version(&self) -> Option<String> {
+        self.system_version.borrow().clone()
     }
     fn checks(&self, flake: &Path, _: &str) -> Result<Vec<Spec>, String> {
         if let Some(by_commit) = self.by_commit.borrow().as_ref() {
@@ -802,7 +808,7 @@ fn a_pass_is_reused_a_failure_runs_again_and_a_changed_input_is_named() {
         .unwrap(),
     )
     .unwrap();
-    assert_eq!(stored_pass["schema"], "provable.pass.v12");
+    assert_eq!(stored_pass["schema"], "provable.pass.v13");
     assert_eq!(stored_pass["key_inputs"]["runner"], crate::check::RUNNER);
     assert_eq!(stored_pass["source"], stored.output["source"]);
     assert!(
@@ -6315,7 +6321,7 @@ fn a_checks_latest_outputs_are_held_and_the_ones_it_lets_go_are_deleted() {
         serde_json::from_slice(&fs::read(state.path().join(format!("passes/{key}.json"))).unwrap()).unwrap()
     };
     let pass = stored_pass(&key);
-    assert_eq!(pass["schema"], "provable.pass.v12");
+    assert_eq!(pass["schema"], "provable.pass.v13");
     assert_eq!(pass["key_inputs"]["outputs"], "OUT");
     assert_eq!(pass["outputs"]["path"], made.to_str().unwrap());
     let manifest = fs::read_to_string(state.path().join(pass["outputs"]["manifest"].as_str().unwrap())).unwrap();
@@ -6852,7 +6858,7 @@ fn a_check_consumes_another_checks_outputs_and_runs_again_only_when_they_differ(
     let key = first.outcomes[1].record.key.clone().unwrap();
     let pass: serde_json::Value =
         serde_json::from_slice(&fs::read(state.path().join(format!("passes/{key}.json"))).unwrap()).unwrap();
-    assert_eq!(pass["schema"], "provable.pass.v12");
+    assert_eq!(pass["schema"], "provable.pass.v13");
     assert_eq!(pass["key_inputs"]["consumes"]["OBJECTS"]["path"], made["path"]);
 
     let second = check(&nix, &options).unwrap();
@@ -8576,7 +8582,7 @@ fn a_family_is_one_step_for_each_item_and_each_runs_again_only_when_its_item_dif
     let key_a = member.record.key.clone().unwrap();
     let pass: serde_json::Value =
         serde_json::from_slice(&fs::read(state.path().join(format!("passes/{key_a}.json"))).unwrap()).unwrap();
-    assert_eq!(pass["schema"], "provable.pass.v12");
+    assert_eq!(pass["schema"], "provable.pass.v13");
     assert_eq!(pass["key_inputs"]["check"], "a_tests.a");
     assert_eq!(pass["key_inputs"]["item"]["manifest"], item["manifest"]);
 
@@ -9243,7 +9249,7 @@ fn generated_content_must_be_what_is_committed_and_update_writes_it() {
     let key = pin.key.clone().unwrap();
     let pass: serde_json::Value =
         serde_json::from_slice(&fs::read(state.path().join(format!("passes/{key}.json"))).unwrap()).unwrap();
-    assert_eq!(pass["schema"], "provable.pass.v12");
+    assert_eq!(pass["schema"], "provable.pass.v13");
     assert_eq!(pass["key_inputs"]["generates"], "GENERATED");
 
     // It runs every time, pass or no pass, and says so; the other check is reused.
@@ -17882,6 +17888,7 @@ fn a_gate_takes_the_passes_another_machine_shared_signed() {
             agreed,
             outputs_agreed: None,
             observed: None,
+            system_version: None,
         };
         provable_records::create(&DirectoryStore::new(first.path()), &name, &observed).unwrap();
         name
@@ -19853,7 +19860,7 @@ fn a_recheck_runs_a_pass_again_and_records_whether_it_held() {
     let recorded: serde_json::Value =
         serde_json::from_slice(&fs::read(state.path().join(format!("rechecks/{key}/{}.json", held.run))).unwrap())
             .unwrap();
-    assert_eq!(recorded["schema"], "provable.recheck.v2");
+    assert_eq!(recorded["schema"], "provable.recheck.v3");
     // No observer watched it, and it says nothing of one.
     assert!(recorded.get("observed").is_none(), "{recorded}");
     assert_eq!(recorded["pass_run"], first.run.as_str());
@@ -24528,6 +24535,7 @@ fn the_records_behind_an_admitted_commit_are_read_as_one_chain() {
             agreed,
             outputs_agreed: None,
             observed: None,
+            system_version: None,
         };
         provable_records::create(&DirectoryStore::new(state.path()), &name, &observed).unwrap();
     };
@@ -26694,6 +26702,180 @@ fn an_exclusive_check_runs_alone_on_the_machine_and_says_what_it_waited_for() {
     assert_eq!(fs::read_dir(cache.path().join("machine/waiting")).unwrap().count(), 0);
 }
 
+/// A confined check runs once more when the machine's system is another version than any it
+/// has passed on, under the same key: the pass and the runs since say which. It is tried
+/// once for the machine, whichever checkout asks, and what it finds decides as any run of a
+/// pass again does. A host check is not run again for it, and the gate, which runs nothing
+/// and asks no machine, takes the pass.
+#[test]
+fn a_confined_check_runs_once_more_when_the_machines_system_is_updated() {
+    use crate::gate::{GateOptions, gate};
+    let store = tempfile::tempdir().unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    let (first, second) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let src = store.path().join("src");
+    fs::create_dir(&src).unwrap();
+    fs::write(src.join("a.txt"), "one\n").unwrap();
+    // What it reads stands for what a check asks of the system: it is in no key.
+    let flag = store.path().join("flag");
+    let asks = acts(store.path(), "asks", &["file $1 absent"]);
+    let make = acts(store.path(), "make", &["take line a.txt", "write $OUT/copy.txt $line"]);
+    let unit = |name: &str| Spec {
+        command: vec![asks.clone(), flag.display().to_string()],
+        realise: vec![],
+        ..spec(name, &asks, &src)
+    };
+    let nix = FakeNix::new(
+        store.path(),
+        vec![
+            Spec {
+                outputs: Some("OUT".into()),
+                ..spec("make", &make, &src)
+            },
+            Spec {
+                consumes: [("MADE".to_owned(), "make".to_owned())].into(),
+                ..unit("unit")
+            },
+            Spec {
+                host: true,
+                ..unit("host")
+            },
+        ],
+    );
+    *nix.head.borrow_mut() = Some("c0ffee".into());
+    let target = crate::nix::Target {
+        checks: [("test-system".to_owned(), vec!["unit".to_owned()])].into(),
+        ..Default::default()
+    };
+    nix.targets.borrow_mut().insert("main".into(), target);
+    let on = |version: &str| *nix.system_version.borrow_mut() = Some(version.into());
+    let run = |checkout: &Path| {
+        let report = check(
+            &nix,
+            &Options {
+                flake: checkout.into(),
+                state: checkout.join(".provable"),
+                only: vec![],
+                cache: CacheConfig {
+                    root: cache.path().into(),
+                    budget: None,
+                    slot_limit: crate::cache::DEFAULT_SLOT_LIMIT,
+                },
+                interrupted: Default::default(),
+                recheck: false,
+                jobs: 1,
+                select: Default::default(),
+                of: Default::default(),
+            },
+        )
+        .unwrap();
+        let ended = report.outcomes.into_iter();
+        ended
+            .map(|outcome| (outcome.name, outcome.record))
+            .collect::<std::collections::BTreeMap<_, _>>()
+    };
+    let all_are = |records: &std::collections::BTreeMap<String, provable_steps::StepRecord>, state: State| {
+        assert!(records.values().all(|record| record.state == state), "{records:#?}");
+    };
+    let admitted = || {
+        gate(
+            &nix,
+            &GateOptions {
+                flake: first.path().into(),
+                state: first.path().join(".provable"),
+                target: "main".into(),
+                commit: None,
+                cache: Default::default(),
+                cache_root: cache.path().into(),
+                wait: Default::default(),
+                wait_poll: Default::default(),
+                publish: true,
+                hints: vec![],
+            },
+        )
+        .unwrap()
+        .admission
+        .admitted
+    };
+
+    let made = run(first.path());
+    all_are(&made, State::Succeeded);
+    assert_eq!(made["unit"].output["ran_on"]["version"], "Test 1");
+    all_are(&run(first.path()), State::Reused);
+
+    // Updated. The gate takes what there is, and a run tries each confined check once: also
+    // the producer whose outputs are gone, whose consumer is to run too.
+    on("Test 2");
+    assert!(admitted());
+    let outputs = made["make"].output["outputs"]["path"].as_str().unwrap().to_owned();
+    fs::remove_dir_all(&outputs).unwrap();
+    let again = run(first.path());
+    for name in ["make", "unit"] {
+        let record = &again[name];
+        assert_eq!(record.state, State::Succeeded, "{record:#?}");
+        assert_eq!(record.key, made[name].key);
+        let reuse = &record.output["reuse"];
+        assert_eq!(
+            [&reuse["outcome"], &reuse["was"], &reuse["now"]],
+            ["system_updated", "Test 1", "Test 2"]
+        );
+        assert_eq!(record.output["recheck"]["agreed"], true);
+    }
+    assert_eq!(
+        again["unit"].output["reuse_summary"],
+        format!(
+            "ran: it has not passed on Test 2, which this machine has now; its pass from run {} was made on Test 1",
+            made["unit"].run
+        )
+    );
+    assert_eq!(again["host"].state, State::Reused);
+    all_are(&run(first.path()), State::Reused);
+    // It has been tried on this machine, so not again from another checkout, nor on going
+    // back to the version before.
+    all_are(&run(second.path()), State::Reused);
+    on("Test 1");
+    all_are(&run(first.path()), State::Reused);
+
+    // The next one answers the check otherwise: it fails, the update is named, and neither a
+    // run nor the gate takes the pass until it passes.
+    on("Test 3");
+    fs::write(&flag, "").unwrap();
+    let broken = run(first.path());
+    assert_eq!(broken["make"].state, State::Succeeded);
+    let cause = broken["unit"].cause.as_ref().unwrap();
+    assert!(
+        cause.code == "check_failed"
+            && cause
+                .summary
+                .contains("This was its first run on Test 3; its pass was made on Test 1."),
+        "{cause:?}"
+    );
+    assert!(!admitted());
+    fs::remove_file(&flag).unwrap();
+    let mended = run(first.path());
+    assert_eq!(mended["unit"].output["reuse"]["outcome"], "contradicted");
+    all_are(&run(first.path()), State::Reused);
+    assert!(admitted());
+
+    // A pass from before passes said is tried once; where the system does not say its
+    // version nothing is known to have changed.
+    let kept = first
+        .path()
+        .join(".provable/passes")
+        .join(format!("{}.json", made["unit"].key.as_ref().unwrap()));
+    let mut pass: serde_json::Value = serde_json::from_slice(&fs::read(&kept).unwrap()).unwrap();
+    pass["schema"] = "provable.pass.v12".into();
+    pass.as_object_mut().unwrap().remove("system_version").unwrap();
+    fs::remove_file(&kept).unwrap();
+    fs::write(&kept, serde_json::to_vec(&pass).unwrap()).unwrap();
+    *nix.system_version.borrow_mut() = None;
+    all_are(&run(first.path()), State::Reused);
+    on("Test 4");
+    let tried = run(first.path());
+    assert_eq!(tried["unit"].output["reuse"]["was"], serde_json::Value::Null);
+    all_are(&run(first.path()), State::Reused);
+}
+
 /// A pass made in one checkout is found from every other on the machine, since its key says
 /// all that was run: a producer's with the outputs it names, and its consumer's. It says
 /// where it was made, a gate there admits on it, and it stands when that checkout is gone.
@@ -28826,6 +29008,7 @@ fn an_admitted_commits_claims_are_judged_from_its_and_its_parents_passes() {
                 network: None,
                 marks: None,
                 tests: None,
+                system_version: None,
             };
             // Every other pass says its tests, and the run that made it is gone or was
             // another machine's; the rest are from before a pass did, and their runs are here.
@@ -28838,7 +29021,7 @@ fn an_admitted_commits_claims_are_judged_from_its_and_its_parents_passes() {
                 let events = state.join("runs").join(&run).join("events");
                 fs::create_dir_all(&events).unwrap();
                 fs::write(events.join("tests.jsonl"), &lines).unwrap();
-                encoded(&pass).replace("provable.pass.v12", "provable.pass.v11")
+                encoded(&pass).replace("provable.pass.v13", "provable.pass.v11")
             };
             fs::create_dir_all(state.join("passes")).unwrap();
             fs::write(state.join("passes").join(format!("{key}.json")), written).unwrap();
