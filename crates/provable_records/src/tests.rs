@@ -45,6 +45,36 @@ fn decode_refuses_another_schema_or_none() {
     assert_eq!(decode::<Pass>(&encode(&pass).unwrap()).unwrap(), pass);
 }
 
+/// A later version of a record is refused whole, though every field this one knows is
+/// there, and the refusal says that a later program wrote it and what to read it with. An
+/// earlier version, or another type, is not said to be a later one.
+#[test]
+fn a_later_version_is_refused_and_said_to_be_one() {
+    let refusal = |schema: &str| {
+        let bytes = format!("{{\"schema\":\"{schema}\",\"zeta\":1,\"alpha\":\"a\"}}");
+        let error = decode::<Pass>(bytes.as_bytes()).unwrap_err();
+        assert!(matches!(&error, Error::Schema { found: Some(found), .. } if found == schema));
+        error.to_string()
+    };
+    for later in ["test.pass.v2", "test.pass.v10"] {
+        let said = refusal(later);
+        assert!(
+            said.contains(&format!("a {later}, which a later provable wrote")),
+            "{said}"
+        );
+        assert!(
+            said.contains("none after test.pass.v1") && said.contains("read it with that provable"),
+            "{said}"
+        );
+    }
+    for other in ["test.pass.v0", "test.other.v2", "test.pass", "test.pass.vx"] {
+        assert_eq!(
+            refusal(other),
+            format!("record schema is {other}, expected test.pass.v1")
+        );
+    }
+}
+
 /// A record read back is the record that was written, to the last bit of each number: over
 /// times of the sizes a step measures, which are sums and products and so rarely short.
 #[test]

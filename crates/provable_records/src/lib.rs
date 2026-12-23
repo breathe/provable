@@ -70,6 +70,16 @@ pub enum Error {
     },
 }
 
+/// Whether `found` is a later version than `expected` of the same type. What a later one
+/// says that `expected` does not, this program cannot know, so it is never read in part.
+fn later(found: &str, expected: &str) -> bool {
+    let parts = |schema: &str| {
+        let (of, version) = schema.rsplit_once(".v")?;
+        Some((of.to_owned(), version.parse::<u32>().ok()?))
+    };
+    matches!((parts(found), parts(expected)), (Some((a, found)), Some((b, expected))) if a == b && found > expected)
+}
+
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -78,7 +88,15 @@ impl fmt::Display for Error {
             Error::Schema {
                 expected,
                 found: Some(found),
-            } => write!(f, "record schema is {found:?}, expected {expected:?}"),
+            } if later(found, expected) => write!(
+                f,
+                "it is a {found}, which a later provable wrote, and this one reads none after {expected}: \
+                 read it with that provable or a later one. This says nothing against what it records"
+            ),
+            Error::Schema {
+                expected,
+                found: Some(found),
+            } => write!(f, "record schema is {found}, expected {expected}"),
             Error::Schema { expected, found: None } => write!(f, "record has no schema field, expected {expected:?}"),
             Error::Json(error) => write!(f, "record JSON: {error}"),
             Error::Io { op, path, source } => write!(f, "{op} {}: {source}", path.display()),
@@ -127,6 +145,10 @@ pub fn decode<T: DeserializeOwned + Schema>(bytes: &[u8]) -> Result<T, Error> {
         Some(serde_json::Value::String(schema)) if schema == T::SCHEMA || T::BEFORE.contains(&schema.as_str()) => {
             serde_json::from_value(value).map_err(Error::Json)
         }
+        Some(serde_json::Value::String(schema)) => Err(Error::Schema {
+            expected: T::SCHEMA,
+            found: Some(schema),
+        }),
         Some(other) => Err(Error::Schema {
             expected: T::SCHEMA,
             found: Some(other.to_string()),

@@ -20140,6 +20140,34 @@ fn the_gate_waits_for_another_systems_passes() {
         "{waited:?}"
     );
 
+    // Nor is one a later provable wrote: refused, since what it says that this one does not
+    // know cannot be weighed, and said to be that, with what to read it with. The machine
+    // that made it was not silent, and is not said to have been. Whoever is told only that
+    // the commit was refused is told this too.
+    let later = tempfile::tempdir().unwrap();
+    copy_tree(its_state.path(), later.path());
+    let stored = fs::read_dir(later.path().join("passes"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap();
+    let mut record: serde_json::Value = serde_json::from_slice(&fs::read(stored.path()).unwrap()).unwrap();
+    record["schema"] = "provable.pass.v999".into();
+    fs::remove_file(stored.path()).unwrap();
+    fs::write(stored.path(), record.to_string()).unwrap();
+    let nowhere = tempfile::tempdir().unwrap();
+    let report = gated(later.path(), nowhere.path(), &gating_routes, 60_000);
+    assert!(!report.admission.admitted, "{:#?}", report.admission);
+    let why = report.admission.requirements[0].why.clone().unwrap();
+    assert!(
+        why.contains("a provable.pass.v999, which a later provable wrote") && !why.contains("no machine of"),
+        "{why}"
+    );
+    assert_eq!(
+        report.unmet().unwrap(),
+        format!("check other-system/{}: {why}", report.admission.requirements[0].name)
+    );
+
     // A target may say how long its gates wait, for a gate told nothing: a fresh machine,
     // told no wait, still waits and is admitted on the pass that is shared.
     nix.targets.borrow_mut().get_mut("main").unwrap().wait = Some(30);
@@ -25550,6 +25578,7 @@ fn a_repository_takes_what_an_inputs_gate_admitted_through_its_own_gate() {
                 run: Some("run-1".into()),
                 failed: failed.clone(),
                 unpublished: None,
+                unmet: matches!(ended, Ended::Refused).then(|| "check a/unit: its reason".to_owned()),
             })
         }
     };
@@ -25636,6 +25665,24 @@ fn a_repository_takes_what_an_inputs_gate_admitted_through_its_own_gate() {
         "{settled:?}"
     );
     assert!(!begun.exists());
+    // One the gate refuses says what was not met, which is what a later look repeats while
+    // the commit is held.
+    let elsewhere = tempfile::tempdir().unwrap();
+    let there = TakeOptions {
+        state: elsewhere.path().into(),
+        ..options.clone()
+    };
+    let Took::Tried(record) = take(&nix, &there, &mut ends(Ended::Refused, &[])).unwrap() else {
+        panic!("not tried");
+    };
+    assert!(matches!(record.ended, TakeEnded::GateRefused { .. }), "{record:?}");
+    assert!(
+        record
+            .said
+            .contains("the gate did not admit the commit: check a/unit: its reason;"),
+        "{}",
+        record.said
+    );
     let Took::Tried(record) = take(
         &nix,
         &options,

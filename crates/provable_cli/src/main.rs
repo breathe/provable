@@ -4493,6 +4493,7 @@ fn main() -> ExitCode {
                 let mut run = None;
                 let mut failed = vec![];
                 let mut unpublished = None;
+                let mut unmet = None;
                 let mut may_land = None;
                 let mut said = |step: Step| match step {
                     Step::OffLine { off, .. } => unpublished = Some(off.said()),
@@ -4511,6 +4512,7 @@ fn main() -> ExitCode {
                     }
                     Step::Gated(report) => {
                         unpublished = report.unpublished();
+                        unmet = report.unmet();
                         let judged = &report.admission;
                         may_land = provable_judgement::judge_landing(&judged.commit, &judged.requirements);
                         let _ = say_gated(report, &state);
@@ -4529,6 +4531,7 @@ fn main() -> ExitCode {
                     run,
                     failed,
                     unpublished,
+                    unmet,
                 })
             };
             use provable_cli::take::Took;

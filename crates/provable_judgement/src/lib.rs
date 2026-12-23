@@ -328,7 +328,6 @@ pub struct Source {
 fn another_pass_schema(error: &provable_records::Error) -> bool {
     match error {
         provable_records::Error::Schema { found: Some(found), .. } => found
-            .trim_matches('"')
             .strip_prefix("provable.pass.v")
             .is_some_and(|version| version.parse::<u32>().is_ok()),
         _ => false,

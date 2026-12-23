@@ -34,6 +34,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
+#[derive(Clone)]
 pub struct TakeOptions {
     /// A checkout of the repository that takes: asked for its remote and its objects, and
     /// never written to.
@@ -63,6 +64,8 @@ pub struct Taken {
     pub failed: Vec<String>,
     /// Why the channel of an admitted commit did not move, when it did not.
     pub unpublished: Option<String>,
+    /// What was not met, when the gate refused it (`GateReport::unmet`).
+    pub unmet: Option<String>,
 }
 
 /// One take, as it ended: `takes/<input>/<at>-<commit>.json`.
@@ -1089,9 +1092,10 @@ pub fn take(
             Ended::Refused => (
                 TakeEnded::GateRefused { commit: commit_made },
                 format!(
-                    "with {} at {} the gate did not admit the commit",
+                    "with {} at {} the gate did not admit the commit{}",
                     options.input,
-                    short(&commit)
+                    short(&commit),
+                    taken.unmet.map(|what| format!(": {what}")).unwrap_or_default()
                 ),
             ),
         })

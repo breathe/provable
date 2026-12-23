@@ -134,6 +134,19 @@ impl GateReport {
             _ => None,
         }
     }
+
+    /// What was not met, for whoever is told only that the commit was refused: the first,
+    /// with its reason, and how many more there are.
+    pub fn unmet(&self) -> Option<String> {
+        let mut unmet = self.admission.requirements.iter().filter(|r| !r.met);
+        let first = unmet.next()?;
+        let why = first.why.as_deref().unwrap_or("not met");
+        let more = match unmet.count() {
+            0 => String::new(),
+            n => format!(" (and {n} more not met)"),
+        };
+        Some(format!("{} {}/{}: {why}{more}", first.kind, first.system, first.name))
+    }
 }
 
 /// A wait for the builds of a system this machine is not.
@@ -813,10 +826,12 @@ fn gate_of(
                 ));
             } else if requirement.system != local_system
                 && !said.contains_key(&requirement.system)
+                && !settled_unread(&unread, &requirement.system)
                 && let Some(why) = &mut requirement.why
             {
                 // No answer came: whether a machine ever took the request says which kind
-                // of silence it was.
+                // of silence it was. A machine whose pass is there and cannot be read here
+                // was not silent.
                 let system = &requirement.system;
                 why.push_str("; ");
                 why.push_str(&silence(
