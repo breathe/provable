@@ -297,7 +297,7 @@ is in [design.md](design.md), Resources and cleanup.
 | `verdicts` | A link to `passes`, which had that name | | [passes.rs](../crates/provable_cli/src/passes.rs) |
 | `remade/<key>/<run>.json` | The outputs that stand for a pass's from that run on | `provable.remade` | [provable_judgement](../crates/provable_judgement/src/lib.rs) |
 | `manifests/<sha256>.json` | What a tree of inputs or outputs holds, shared by the passes that name it | `provable.manifest` | [manifest.rs](../crates/provable_judgement/src/manifest.rs) |
-| `rechecks/<key>/<run>.json` | A pass run again, and whether it agreed | `provable.recheck` | [check.rs](../crates/provable_cli/src/check.rs) |
+| `rechecks/<key>/<run>.json` | A pass run again, and whether it agreed | `provable.recheck` | [recheck.rs](../crates/provable_judgement/src/recheck.rs) |
 | `reads/<check>.json` | What the check's newest observed run read of its inputs; replaced | `provable.reads` | [reads.rs](../crates/provable_cli/src/reads.rs) |
 | `runs/<run>/beginning.json` | That a run's process began, before it evaluated the flake | `provable.run_beginning` | [runs.rs](../crates/provable_steps/src/runs.rs) |
 | `runs/<run>/run.json` | What the run is of, and the checks or builds it means to run | `provable.run` | [runs.rs](../crates/provable_steps/src/runs.rs) |

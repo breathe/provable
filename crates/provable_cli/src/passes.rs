@@ -140,7 +140,7 @@ impl Records {
         let on = |said: &Option<String>| said.as_deref() == Some(version);
         let in_one = |store: &DirectoryStore| {
             matches!(provable_records::read::<Pass>(store, &name), Ok(Some(pass)) if on(&pass.system_version))
-                || crate::check::rechecks(store, key)
+                || provable_judgement::rechecks(store, key)
                     .into_iter()
                     .any(|(_, recheck)| recheck.agreed && on(&recheck.system_version))
         };
@@ -163,7 +163,7 @@ impl Records {
         }
         if others
             .iter()
-            .any(|theirs| crate::check::observed(theirs, key).newest_failed.is_some())
+            .any(|theirs| provable_judgement::seen_since(theirs, key).newest_failed.is_some())
         {
             return Ok(false);
         }

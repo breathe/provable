@@ -2814,6 +2814,10 @@ fn the_reference_names_every_record_and_where_it_is_defined() {
             include_str!("../../provable_judgement/src/manifest.rs"),
         ),
         (
+            "crates/provable_judgement/src/recheck.rs",
+            include_str!("../../provable_judgement/src/recheck.rs"),
+        ),
+        (
             "crates/provable_observation/src/observer.rs",
             include_str!("../../provable_observation/src/observer.rs"),
         ),
@@ -2912,6 +2916,7 @@ fn a_steps_record_describes_every_output_it_holds() {
         include_str!("check.rs"),
         include_str!("build.rs"),
         include_str!("collect.rs"),
+        include_str!("../../provable_judgement/src/recheck.rs"),
     ]
     .concat()
     .split_whitespace()
@@ -17925,7 +17930,7 @@ fn a_gate_takes_the_passes_another_machine_shared_signed() {
     // once, and the second's evidence counts the runs it finds signed by a pinned key.
     let observes = |run: &str, key: &str, agreed: bool| {
         let name = provable_records::Name::new(format!("rechecks/{key}/{run}.json")).unwrap();
-        let observed = crate::check::Recheck {
+        let observed = provable_judgement::Recheck {
             key: key.into(),
             check: "compile".into(),
             pass_run: ran.run.clone(),
@@ -19843,8 +19848,8 @@ fn a_check_asked_for_is_told_apart_from_one_put_off() {
 /// and that pass is not reused here again.
 #[test]
 fn a_recheck_runs_a_pass_again_and_records_whether_it_held() {
-    use crate::check::{Tally, observed, tally};
     use crate::gate::{GateOptions, gate};
+    use provable_judgement::{Tally, seen_since, tally};
     let store = tempfile::tempdir().unwrap();
     let state = tempfile::tempdir().unwrap();
     let src = store.path().join("src");
@@ -19934,7 +19939,7 @@ fn a_recheck_runs_a_pass_again_and_records_whether_it_held() {
     assert_eq!(caught.rechecked, Some((tallied(1, 1), tallied(2, 1))));
     assert_eq!(tally(state.path()), tallied(2, 1));
     let store_of = provable_records::DirectoryStore::new(state.path());
-    let seen = observed(&store_of, &key);
+    let seen = seen_since(&store_of, &key);
     assert_eq!((seen.runs, seen.failed), (2, 1));
     assert_eq!(seen.newest_failed.as_deref(), Some(caught.run.as_str()));
 
@@ -19991,7 +19996,7 @@ fn a_recheck_runs_a_pass_again_and_records_whether_it_held() {
     // That run is one more observation, and the newest: the pass is taken again, by a
     // check and by the gate, which says what the pass has been seen to do.
     assert_eq!(tally(state.path()), tallied(3, 1));
-    assert_eq!(observed(&store_of, &key).newest_failed, None);
+    assert_eq!(seen_since(&store_of, &key).newest_failed, None);
     assert_eq!(states(&run(false)), [("unit".into(), State::Reused)]);
     let admitted = gated();
     assert!(admitted.admitted, "{admitted:#?}");
@@ -21782,15 +21787,15 @@ fn a_run_says_what_the_machines_observer_saw_of_each_step() {
     assert_eq!(unit_step.record.output["reuse"]["outcome"], "recheck", "{unit_step:#?}");
     let key = unit_step.record.key.clone().unwrap().to_string();
     let records = DirectoryStore::new(state.path());
-    let seen = crate::check::observed(&records, &key);
-    assert_eq!((seen.runs, seen.watched), (1, 1));
-    let watched = seen.newest_watched.unwrap();
+    let again = provable_judgement::rechecks(&records, &key);
+    assert_eq!(again.len(), 1);
+    let watched = again[0].1.observed.as_ref().unwrap();
     assert_eq!(watched.observer, "scripted");
     assert!(
         watched.paths.contains(&("/etc/hosts".to_owned(), "r".to_owned())),
         "{watched:?}"
     );
-    let before: crate::check::Recheck = provable_records::decode(
+    let before: provable_judgement::Recheck = provable_records::decode(
         format!(
             r#"{{"schema":"provable.recheck.v1","key":"{key}","check":"unit","pass_run":"a","run":"b","state":"Succeeded","agreed":true}}"#
         )
@@ -24771,7 +24776,7 @@ fn the_records_behind_an_admitted_commit_are_read_as_one_chain() {
     // though no record of it changed. It passes again: whole, with the failure counted.
     let again = |run: &str, agreed: bool| {
         let name = provable_records::Name::new(format!("rechecks/{}/{run}.json", link.named)).unwrap();
-        let observed = crate::check::Recheck {
+        let observed = provable_judgement::Recheck {
             key: link.named.clone(),
             check: "unit".into(),
             pass_run: link.run.clone().unwrap(),

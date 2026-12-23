@@ -25,6 +25,7 @@ mod explain;
 mod manifest;
 mod metrics;
 mod moving;
+mod recheck;
 mod standing;
 mod stopping;
 mod taking;
@@ -34,6 +35,7 @@ pub use claims::{AgainstParent, Changed, JudgedClaim, Observed, TestSeen, TestsS
 pub use deploying::{Because, Came, Due, MayDeploy, MayNotDeploy, NotDue, Place, judge_due, judge_putting_back};
 pub use metrics::{How, Measured, MetricSeen, Moved, READINGS, Read, Readings, Series, Unseen, series};
 pub use moving::{MayMove, Move, Named, judge_move};
+pub use recheck::{Recheck, Tally, rechecked, rechecks, seen_since, tally};
 pub use standing::{Found, Missing, Since, judge_build, judge_missing, judge_pass, short, since};
 pub use stopping::{Answer, MayNotStop, MayStop, judge_going_back, judge_stop};
 pub use taking::{Fetched, MayLand, NotTaken, Offer, judge_landing};

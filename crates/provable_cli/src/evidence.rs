@@ -18,7 +18,7 @@
 //! ([`lean`]).
 
 use crate::channel;
-use crate::check::{rechecks, summed};
+use crate::shared::Runs;
 use provable_judgement::{Admission, Pass};
 use provable_records::{DirectoryStore, Name, Schema, Store};
 use serde::{Deserialize, Serialize};
@@ -394,26 +394,10 @@ pub fn gather_at(options: &Options, commit: String) -> Result<Chain, String> {
                     .clone()
                     .and_then(|record| provable_records::read::<Pass>(&store, &record).map_err(|e| e.to_string()));
                 // What was seen of it since: this machine's runs of it again, and, asked to,
-                // those other machines shared signed; each run once, in the order they
-                // began (a run's id begins with its time).
-                let mut runs: std::collections::BTreeMap<String, crate::check::Recheck> = rechecks(&store, key)
-                    .into_iter()
-                    .map(|(_, recheck)| (recheck.run.clone(), recheck))
-                    .collect();
-                let here = runs.len();
-                let mut unseen = None;
-                if let Some(place) = &place {
-                    match place.observed(key) {
-                        Ok(shared) => {
-                            for recheck in shared {
-                                runs.entry(recheck.run.clone()).or_insert(recheck);
-                            }
-                        }
-                        Err(why) => unseen = Some(why),
-                    }
-                }
-                let elsewhere = runs.len() - here;
-                let seen = summed(runs.into_values());
+                // those other machines shared signed.
+                let again = Runs::of(&store, key, place.as_ref());
+                let seen = again.since();
+                let watched = || again.runs.values().filter_map(|recheck| recheck.observed.as_ref());
                 let (mut held, mut unread) = match record {
                     Ok(held) => (held, None),
                     Err(why) => (None, Some(why)),
@@ -457,16 +441,16 @@ pub fn gather_at(options: &Options, commit: String) -> Result<Chain, String> {
                     marks: held.as_ref().and_then(|pass| pass.marks.clone()),
                     run: held.as_ref().map(|pass| pass.run.clone()),
                     held: held.map(|pass| pass.key.to_string()),
-                    watched: seen.watched,
-                    observed: seen.newest_watched.clone(),
+                    watched: watched().count(),
+                    observed: watched().next_back().cloned(),
                     runs: seen.runs,
                     failed: seen.failed,
                     newest_failed: seen.newest_failed.is_some(),
                     signed_by: required.signed_by.clone(),
                     unread,
                     read_from,
-                    elsewhere,
-                    unseen,
+                    elsewhere: again.runs.len() - again.here.len(),
+                    unseen: again.unseen.clone(),
                 }
             });
             RequirementLink {

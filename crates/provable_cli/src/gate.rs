@@ -15,11 +15,11 @@ use crate::check::run_id;
 use crate::check::{consumed_from_passes, member_spec, members_from_passes, named};
 use crate::nix::{CacheOverride, Nix, Offered, at_commit};
 use crate::order::order;
-use crate::shared::{Place, Shared, Sharing, Signer, share};
+use crate::shared::{Place, Runs, Shared, Sharing, Signer, share};
 use provable_judgement::{
     Admission, BuildOffer, CheckOffer, Found, HeldBuild, Manifest, Missing, Refusal, Requirement, SharedFrom,
     WaitedFor, admits, explain, find_pass, judge_authorities, judge_build, judge_build_offer, judge_check_offer,
-    judge_claims, judge_landing, judge_lock, judge_missing, judge_pass, pass_name, since,
+    judge_claims, judge_landing, judge_lock, judge_missing, judge_pass, pass_name,
 };
 use provable_records::Name;
 use provable_steps::{State, runs, timestamp};
@@ -503,27 +503,10 @@ impl Judging<'_> {
                     let found = find_pass(records, &key);
                     // What was seen of the key since its pass: this machine's runs of it
                     // again, and, for a pass taken from another machine, the runs shared
-                    // beside it, each signed by a pinned key. A pass made elsewhere is run
-                    // again elsewhere, so this machine's own state says nothing of it. Each
-                    // run once, in the order they began (a run's id begins with its time).
-                    let mut runs: BTreeMap<String, crate::check::Recheck> =
-                        crate::check::rechecks(store, &key.to_string())
-                            .into_iter()
-                            .map(|(_, recheck)| (recheck.run.clone(), recheck))
-                            .collect();
-                    let here: std::collections::BTreeSet<String> = runs.keys().cloned().collect();
-                    let mut unseen = None;
-                    if let (Some(_), Some(place)) = (records.taken(&pass_name(&key)), place) {
-                        match place.observed(&key.to_string()) {
-                            Ok(shared) => {
-                                for recheck in shared {
-                                    runs.entry(recheck.run.clone()).or_insert(recheck);
-                                }
-                            }
-                            Err(why) => unseen = Some(why),
-                        }
-                    }
-                    let seen = since(runs.into_values().map(|recheck| (recheck.run, recheck.agreed)));
+                    // beside it, each signed by a pinned key.
+                    let taken = records.taken(&pass_name(&key)).and(place);
+                    let again = Runs::of(store, &key.to_string(), taken);
+                    let seen = again.since();
                     match found {
                         // What the pass and the runs since come to is the judgement crate's
                         // to say; finding them was this function's.
@@ -535,8 +518,8 @@ impl Judging<'_> {
                                     key: &key,
                                     pass: &pass,
                                     since: &seen,
-                                    here: &here,
-                                    unseen: unseen.as_deref(),
+                                    here: &again.here,
+                                    unseen: again.unseen.as_deref(),
                                     signed_by: records.taken(&pass_name(&key)),
                                     shared_in: place.map(|place| place.url.as_str()),
                                     host: spec.host,

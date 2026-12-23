@@ -594,6 +594,7 @@ fn nothing_here_starts_a_process_or_opens_a_connection() {
         ("manifest.rs", include_str!("manifest.rs")),
         ("metrics.rs", include_str!("metrics.rs")),
         ("moving.rs", include_str!("moving.rs")),
+        ("recheck.rs", include_str!("recheck.rs")),
         ("standing.rs", include_str!("standing.rs")),
         ("stopping.rs", include_str!("stopping.rs")),
         ("taking.rs", include_str!("taking.rs")),

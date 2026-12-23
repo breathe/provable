@@ -20,14 +20,14 @@
 
 use crate::objects::Objects;
 use crate::project::{self, OfProject};
-use provable_judgement::Pass;
+use provable_judgement::{Pass, Recheck, Since, rechecks, since};
 use provable_records::{Created, Error, Name, Schema, Store, hash};
 use provable_trust::Acquired;
 use provable_trust::algorithms::COSIGN;
 use provable_trust::hardware::{Helper, base64};
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 /// A pass as it is shared: the record a machine made, and that machine's signature.
@@ -450,7 +450,7 @@ pub fn share_rechecks(
     let mut written = 0;
     for pass in passes {
         let Some((_, true, key)) = object(pass) else { continue };
-        for (name, recheck) in crate::check::rechecks(local, &key) {
+        for (name, recheck) in rechecks(local, &key) {
             let mark = Name::new(format!("shared/{name}")).map_err(|e| e.to_string())?;
             if local.read(&mark).map_err(|e| format!("{mark}: {e}"))?.is_some() {
                 continue;
@@ -489,7 +489,7 @@ impl Place {
     /// Each run of the pass under `key` again that is shared, checked: signed by a pinned
     /// key, for that key and run. One that is there and cannot be taken is said, never
     /// passed over: what it says might be that the pass failed.
-    pub fn observed(&self, key: &str) -> Result<Vec<crate::check::Recheck>, String> {
+    fn observed(&self, key: &str) -> Result<Vec<Recheck>, String> {
         let mut seen = vec![];
         for name in self
             .objects
@@ -508,7 +508,7 @@ impl Place {
                     short(&shared.public)
                 ));
             }
-            let recheck: crate::check::Recheck = provable_records::decode(shared.record.as_bytes())
+            let recheck: Recheck = provable_records::decode(shared.record.as_bytes())
                 .map_err(|e| format!("{at} holds no recheck: {e}"))?;
             if shared.key != key || recheck.key != key || recheck.run != shared.run {
                 return Err(format!("{at} holds a recheck of another pass or run"));
@@ -526,6 +526,42 @@ impl Place {
             seen.push(recheck);
         }
         Ok(seen)
+    }
+}
+
+/// Every run of a check again under a key: this machine's and those other machines shared.
+pub struct Runs {
+    /// Each once, by its run, so in the order they began: a run's id begins with its time.
+    pub runs: BTreeMap<String, Recheck>,
+    /// The runs among them that this machine made.
+    pub here: BTreeSet<String>,
+    /// Why those of other machines could not be read, when they could not.
+    pub unseen: Option<String>,
+}
+
+impl Runs {
+    /// The runs of `key` recorded in `store`, and those shared in `place`, when one is given.
+    /// A pass made elsewhere is run again elsewhere, so this machine's own say nothing of it.
+    pub fn of(store: &dyn Store, key: &str, place: Option<&Place>) -> Runs {
+        let own = rechecks(store, key).into_iter().map(|(_, recheck)| recheck);
+        let mut runs: BTreeMap<String, Recheck> = own.map(|recheck| (recheck.run.clone(), recheck)).collect();
+        let here = runs.keys().cloned().collect();
+        let mut unseen = None;
+        match place.map(|place| place.observed(key)) {
+            Some(Ok(shared)) => {
+                for recheck in shared {
+                    runs.entry(recheck.run.clone()).or_insert(recheck);
+                }
+            }
+            Some(Err(why)) => unseen = Some(why),
+            None => {}
+        }
+        Runs { runs, here, unseen }
+    }
+
+    /// What they come to.
+    pub fn since(&self) -> Since {
+        since(self.runs.values().map(|recheck| (recheck.run.clone(), recheck.agreed)))
     }
 }
 

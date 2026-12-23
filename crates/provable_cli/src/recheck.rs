@@ -9,10 +9,11 @@
 //! It is given a length of time, a share of what the run took, and spends it where an
 //! answer is worth most: on checks whose pass has failed a recheck before, then on checks
 //! never tried again, then on the ones tried least. What it finds is read by the next run
-//! and the next gate (`check::observed`): the newest run under a key decides.
+//! and the next gate (`provable_judgement::since`): the newest run under a key decides.
 
-use crate::check::{Options, Recheck, Report, Tally, Within, check_within};
+use crate::check::{Options, Report, Within, check_within};
 use crate::nix::Nix;
+use provable_judgement::{Recheck, Tally};
 use provable_observation::observer::Asked;
 use std::collections::BTreeMap;
 use std::fs;
