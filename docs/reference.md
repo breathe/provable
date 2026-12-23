@@ -303,7 +303,7 @@ is in [design.md](design.md), Resources and cleanup.
 | `runs/<run>/logs/<check>.log` | What the command printed, after one header line, and nothing else | | [events.rs](../crates/provable_cli/src/events.rs) |
 | `runs/<run>/events/<check>.jsonl` | What changed while the step ran, a line for each; added to | | [events.rs](../crates/provable_cli/src/events.rs) |
 | `runs/<run>/usage/<check>.jsonl` | What the command had used of the machine as it ran; added to | | [usage.rs](../crates/provable_cli/src/usage.rs) |
-| `runs/<run>/observed.jsonl` | What the observer wrote, removed after the run when over 1 MiB | | [provable_observe](../crates/provable_observe/src/run.rs) |
+| `runs/<run>/observed.jsonl` | What the observer wrote, removed after the run when over 1 MiB | | [observer.rs](../crates/provable_observation/src/observer.rs) |
 | `runs/<run>/measurements/<check>.<projection>.json` | What was read of the check's command, and under what conditions; stands when what it was made from is gone | `provable.measurement` | [measurement.rs](../crates/provable_steps/src/measurement.rs) |
 | `runs/<run>/removed.json` | That the run's logs, events and usage went, and by which rule | `provable.run_removed` | [runs.rs](../crates/provable_steps/src/runs.rs) |
 | `old_runs` | When old runs were last looked at, by its modification time; replaced | | [old_runs.rs](../crates/provable_cli/src/old_runs.rs) |

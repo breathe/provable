@@ -2771,8 +2771,8 @@ fn the_reference_names_every_record_and_where_it_is_defined() {
             include_str!("../../provable_judgement/src/manifest.rs"),
         ),
         (
-            "crates/provable_observe/src/run.rs",
-            include_str!("../../provable_observe/src/run.rs"),
+            "crates/provable_observation/src/observer.rs",
+            include_str!("../../provable_observation/src/observer.rs"),
         ),
         (
             "crates/provable_steps/src/lib.rs",
@@ -20361,7 +20361,7 @@ fn a_recheck_behind_a_run_tries_passes_in_the_time_it_is_given() {
     // Only `first` has a pass.
     assert!(check(&nix, &options(&["first"])).unwrap().all_passed());
     let mut reports = vec![];
-    let observer = provable_observe::run::Asked::Program(store.path().join("no_observer"));
+    let observer = provable_observation::observer::Asked::Program(store.path().join("no_observer"));
     let watched = std::cell::RefCell::new(vec![]);
     let behind = |seconds: u64, reports: &mut Vec<Vec<(String, State)>>| {
         run(
@@ -21264,7 +21264,7 @@ fn a_run_says_what_the_machines_observer_saw_of_each_step() {
     // is read knowing nothing more is coming for it.
     // Once it is ready this process opens a file with a long name beside `$4`, and the
     // observer has to say so with the path whole before the run takes it as its observer.
-    let probe = provable_observe::run::probe_name();
+    let probe = provable_observation::observer::probe_name();
     let proves = format!(r#"append $4 {{"kind":"open","at_ms":$NOW_MS,"pid":$2,"path":"$logs/{probe}","mode":"r"}}"#);
     let observer = acts(
         store.path(),
@@ -21300,14 +21300,14 @@ fn a_run_says_what_the_machines_observer_saw_of_each_step() {
     );
     let state = tempfile::tempdir().unwrap();
     let nix = FakeNix::new(store.path(), specs());
-    let program = |path: &str| Some(provable_observe::run::Asked::Program(path.into()));
+    let program = |path: &str| Some(provable_observation::observer::Asked::Program(path.into()));
     let ran = crate::check::check_observed(&nix, &options(state.path()), program(&observer).as_ref()).unwrap();
     assert_eq!(
         states(&ran),
         [("later".into(), State::Succeeded), ("unit".into(), State::Succeeded)],
         "{ran:#?}"
     );
-    let observed = |name: &str| -> provable_observe::run::Observed {
+    let observed = |name: &str| -> provable_observation::observer::Observed {
         let outcome = ran.outcomes.iter().find(|outcome| outcome.name == name).unwrap();
         serde_json::from_value(outcome.record.output["observed"].clone()).unwrap()
     };
@@ -21564,7 +21564,7 @@ fn a_run_asks_the_machines_collector_and_goes_on_without_one() {
     let mut socket: PathBuf = here.strip_prefix(shared).unwrap().iter().map(|_| "..").collect();
     socket.push(there.strip_prefix(shared).unwrap());
     socket.push("s");
-    let asked = provable_observe::run::Asked::Collector(socket.clone());
+    let asked = provable_observation::observer::Asked::Collector(socket.clone());
 
     let ran = crate::check::check_observed(&nix, &options, Some(&asked)).unwrap();
     assert_eq!(states(&ran), [("unit".into(), State::Succeeded)], "{ran:#?}");
@@ -21620,7 +21620,7 @@ fn a_run_asks_the_machines_collector_and_goes_on_without_one() {
                 }
             }
         };
-        let probe = found(&provable_observe::run::probe_name());
+        let probe = found(&provable_observation::observer::probe_name());
         write(serde_json::json!({"kind":"open","at_ms":provable_observe::now_ms(),"pid":pid,"path":probe,"mode":"r"}))
             .unwrap();
         // The log of this run, which is the one the probe was in.
@@ -21658,7 +21658,7 @@ fn a_run_asks_the_machines_collector_and_goes_on_without_one() {
         "{words:?}"
     );
     assert!(rest.is_empty(), "a run this short renews nothing");
-    let seen: provable_observe::run::Observed =
+    let seen: provable_observation::observer::Observed =
         serde_json::from_value(ran.outcomes[0].record.output["observed"].clone()).unwrap();
     assert_eq!(
         (
@@ -21686,7 +21686,7 @@ fn a_run_asks_the_machines_collector_and_goes_on_without_one() {
 #[test]
 fn whatever_an_observer_writes_is_read_and_nothing_of_the_steps_own_is_listed() {
     use proptest::prelude::*;
-    use provable_observe::run::{Line, PATH_LIMIT, Places, UNPLACED_LIMIT, attributed};
+    use provable_observation::observer::{Line, PATH_LIMIT, Places, UNPLACED_LIMIT, attributed};
     let pid = || 1i64..6;
     let path = || {
         prop_oneof![

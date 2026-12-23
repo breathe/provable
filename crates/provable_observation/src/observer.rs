@@ -3,7 +3,7 @@
 //!
 //! The provable that runs a check has no such privilege. `provable prove --observe` asks
 //! the machine's collector, a service with that one privilege and nothing else to do
-//! (`provable_collector`), over its socket (`crate::ask`). `provable prove
+//! (`provable_collector`), over its socket (`provable_observe::ask`). `provable prove
 //! --observer PROGRAM` starts a program of the machine's own instead, for a system provable
 //! has no collector for. Both write the same lines to the run's file, and this is all that
 //! is asked of a program:
@@ -416,7 +416,7 @@ impl Asked {
     /// This machine's collector, when it has one: what asks for a watch without being told
     /// to asks only then. Whether it answers is found by asking it.
     pub fn collector_here() -> Option<Asked> {
-        let socket = Path::new(crate::SOCKET);
+        let socket = Path::new(provable_observe::SOCKET);
         socket.exists().then(|| Asked::Collector(socket.into()))
     }
 }
@@ -493,7 +493,7 @@ impl Asked {
                 Ok((Writer::Program(child), Box::new(pipe)))
             }
             Asked::Collector(socket) => {
-                let asked = crate::ask::Asked {
+                let asked = provable_observe::ask::Asked {
                     root: std::process::id(),
                     out: out.to_owned(),
                     under,
@@ -501,7 +501,7 @@ impl Asked {
                     usage: true,
                 };
                 let (lease, pipe) = std::io::pipe().map_err(|error| format!("a pipe: {error}"))?;
-                let asking = std::thread::spawn(move || crate::ask::run(&asked, lease));
+                let asking = std::thread::spawn(move || provable_observe::ask::run(&asked, lease));
                 Ok((Writer::Asking(Some(asking)), Box::new(pipe)))
             }
         }
@@ -589,12 +589,15 @@ impl Observer {
                     read_to: std::cell::Cell::new(0),
                     name,
                     version,
-                    counts: covers.iter().any(|kind| kind == crate::line::USAGE).then(|| {
-                        usage.unwrap_or_else(|| Reckoned {
-                            energy: crate::usage::BY_NOTHING.into(),
-                            network: false,
-                        })
-                    }),
+                    counts: covers
+                        .iter()
+                        .any(|kind| kind == provable_observe::line::USAGE)
+                        .then(|| {
+                            usage.unwrap_or_else(|| Reckoned {
+                                energy: provable_observe::usage::BY_NOTHING.into(),
+                                network: false,
+                            })
+                        }),
                     covers,
                     follows,
                     proven_path_bytes,

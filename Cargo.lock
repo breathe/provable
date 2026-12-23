@@ -460,6 +460,7 @@ dependencies = [
  "provable-effect",
  "provable-events",
  "provable-judgement",
+ "provable-observation",
  "provable-observe",
  "provable-records",
  "provable-steps",
@@ -527,12 +528,20 @@ dependencies = [
 ]
 
 [[package]]
-name = "provable-observe"
+name = "provable-observation"
 version = "0.0.0"
 dependencies = [
+ "provable-observe",
  "serde",
  "serde_json",
  "tempfile",
+]
+
+[[package]]
+name = "provable-observe"
+version = "0.0.0"
+dependencies = [
+ "serde_json",
 ]
 
 [[package]]

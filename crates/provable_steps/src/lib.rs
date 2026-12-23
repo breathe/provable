@@ -195,7 +195,7 @@ pub struct StepRecord {
     ///   `observer` when one saw it and not the files' access times, and then whether files
     ///   asked about and not opened count (`looks`); or why it is `unobserved`.
     ///   `inputs_read_error`: why what it read could not be kept for a prediction.
-    /// - `observed`: what the machine's observer saw of it (`provable_observe::run::Observed`),
+    /// - `observed`: what the machine's observer saw of it (`provable_observation::observer::Observed`),
     ///   or why it was `not_observed`.
     /// - `store`: what the Nix store gained and lost during each part of the step
     ///   (`realise`, its inputs; `prepare`, its shell and copies; `command`), by whoever:

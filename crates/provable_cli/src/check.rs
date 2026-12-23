@@ -319,7 +319,7 @@ pub struct Recheck {
     /// `observe`): the files its processes opened outside the step's own folders. It is
     /// held here, with the run of the pass again, so that it goes where that goes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub observed: Option<provable_observe::run::Observed>,
+    pub observed: Option<provable_observation::observer::Observed>,
 }
 
 impl Schema for Recheck {
@@ -338,7 +338,7 @@ pub struct Observed {
     pub newest_failed: Option<String>,
     /// How many of those runs an observer watched, and what the newest of them saw.
     pub watched: usize,
-    pub newest_watched: Option<provable_observe::run::Observed>,
+    pub newest_watched: Option<provable_observation::observer::Observed>,
 }
 
 /// What `rechecks/<key>/` holds, read in the order the runs began. A record that cannot be
@@ -720,7 +720,7 @@ pub(crate) fn check_within(
     nix: &dyn Nix,
     options: &Options,
     until: Option<Within>,
-    observer: Option<&provable_observe::run::Asked>,
+    observer: Option<&provable_observation::observer::Asked>,
 ) -> Result<Report, String> {
     // The run says that it is beginning before it evaluates the flake, which is where a
     // run's first seconds go: a reader waiting for it finds it then, and how long each
@@ -738,7 +738,7 @@ pub(crate) fn check_within(
 struct Manner<'a> {
     until: Option<Within<'a>>,
     /// Who watches what the run's processes do.
-    observer: Option<&'a provable_observe::run::Asked>,
+    observer: Option<&'a provable_observation::observer::Asked>,
     /// The checks whose outputs the run is to leave in the store; the checks named, when
     /// nothing says.
     kept: Option<&'a [String]>,
@@ -750,7 +750,7 @@ struct Manner<'a> {
 pub fn check_observed(
     nix: &dyn Nix,
     options: &Options,
-    observer: Option<&provable_observe::run::Asked>,
+    observer: Option<&provable_observation::observer::Asked>,
 ) -> Result<Report, String> {
     let manner = Manner {
         observer,
@@ -766,7 +766,7 @@ pub fn check_required(
     nix: &dyn Nix,
     options: &Options,
     offered: &[String],
-    observer: Option<&provable_observe::run::Asked>,
+    observer: Option<&provable_observation::observer::Asked>,
 ) -> Result<Report, String> {
     let manner = Manner {
         observer,
@@ -1057,7 +1057,7 @@ fn check_begun(
     // to the run's end. One that cannot watch does not stop the run; each step says why
     // it was not observed.
     let observing = observer.map(|asked| {
-        let started = provable_observe::run::Observer::start(asked, &run_dir, &{
+        let started = provable_observation::observer::Observer::start(asked, &run_dir, &{
             // The folders the run's steps make programs in: the run's scratch, and the
             // cache with their build folders and outputs.
             [scratch::run_folder(&run), options.cache.root.clone()]

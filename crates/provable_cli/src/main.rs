@@ -14,7 +14,7 @@ use provable_cli::nix::{CacheOverride, Nix, NixCli};
 use provable_cli::run::{
     RunOptions, SHELL_VARIABLE, prepare_run, session, shell_env, stale_shell, start, start_session, update,
 };
-use provable_observe::run::Asked;
+use provable_observation::observer::Asked;
 use std::path::PathBuf;
 
 /// The variable naming this machine's binary cache for `build` and `gate`.

@@ -40,7 +40,7 @@ passes.
   --observe               Have this machine's collector (`provable.collector`) record what
                           the checks' processes read and used. Linux only
   --observer PROGRAM      Have PROGRAM do so instead. What it is told and must write is in
-                          crates/provable_observe/src/run.rs
+                          crates/provable_observation/src/observer.rs
 
 A run that cannot be observed says why and goes on unobserved.
 

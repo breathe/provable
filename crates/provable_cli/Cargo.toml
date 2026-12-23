@@ -26,7 +26,8 @@ provable-supervise.workspace = true
 provable-trust.workspace = true
 provable-judgement.workspace = true
 provable-effect.workspace = true
-provable-observe = { workspace = true, features = ["run"] }
+provable-observation.workspace = true
+provable-observe.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 rustix = { version = "1", features = ["fs", "process"] }

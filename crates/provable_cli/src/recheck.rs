@@ -13,7 +13,7 @@
 
 use crate::check::{Options, Recheck, Report, Tally, Within, check_within};
 use crate::nix::Nix;
-use provable_observe::run::Asked;
+use provable_observation::observer::Asked;
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::{Read, Seek, Write};

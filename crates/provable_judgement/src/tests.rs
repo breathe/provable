@@ -502,6 +502,10 @@ const MANIFESTS: &[(&str, &str)] = &[
     ),
     ("crates/provable_judgement", include_str!("../Cargo.toml")),
     (
+        "crates/provable_observation",
+        include_str!("../../provable_observation/Cargo.toml"),
+    ),
+    (
         "crates/provable_observe",
         include_str!("../../provable_observe/Cargo.toml"),
     ),
@@ -555,13 +559,9 @@ fn each_crate_depends_only_on_what_the_design_lets_its_kind() {
         }
     }
 
-    // The collector takes `provable-observe` as it is, with none of its features: the run's
-    // side, and the parser it takes, are no part of the program with the privilege. The
-    // workspace names the crate with none either, and it has none by default.
-    let collector = include_str!("../../provable_collector/Cargo.toml");
-    assert!(collector.contains("\nprovable-observe.workspace = true\n"));
-    assert!(workspace.contains("\nprovable-observe = { path = \"crates/provable_observe\" }\n"));
-    assert!(!include_str!("../../provable_observe/Cargo.toml").contains("\ndefault ="));
+    // A parser is no part of the program with the privilege: what it is built from takes
+    // nothing at all.
+    assert!(!include_str!("../../provable_observe/Cargo.toml").contains("\n[dependencies]"));
 
     // The table's own reading of a manifest, on one that has what it must not count.
     let (package, dependencies) = package_and_dependencies(

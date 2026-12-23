@@ -11,7 +11,7 @@
 //! kept, and is made when it is asked for.
 
 use provable_events::measuring::MetricEvent;
-use provable_observe::run::Used;
+use provable_observation::observer::Used;
 use provable_records::{DirectoryStore, Name};
 use provable_steps::measurement::{Conditions, How, Measurement, Of, Projection, SENT, Span, Value};
 use provable_steps::runs::Run;

@@ -9,17 +9,14 @@
 //! - `usage`: what the tree uses, from counts of time and energy to lines.
 //! - `ask`: a run's side: it asks the machine's collector to watch, and writes what the
 //!   collector answers to the run's file.
-//! - `run`: a run's side too: an observer proven before it is believed, its lease, and each
-//!   step's part of what it wrote. It reads the lines back, which takes a parser: it is
-//!   built with the feature `run`, which a collector goes without, so that the program with
-//!   the privilege holds none of it.
+//!
+//! Reading the lines back takes a parser, and is `provable_observation::observer`'s: the
+//! program with the privilege holds none of it.
 
 pub mod ask;
 pub mod line;
 pub mod path;
 pub mod record;
-#[cfg(feature = "run")]
-pub mod run;
 pub mod usage;
 pub mod watch;
 
