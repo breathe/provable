@@ -306,10 +306,10 @@ pub struct Observed {
     /// among `outside`, since they are the system's build and not this machine's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub system: Option<System>,
-    /// How many opens and looks the step's confinement refused: those that failed in the
-    /// folder it hid from the step (the home folder of whoever ran provable). Not among
-    /// `outside` or `paths`: the answer is "refused" whatever the folder holds, so it is
-    /// one the key need not fix.
+    /// How many opens and looks the step's confinement refused: those that failed of what it
+    /// hid from the step (the home folder of whoever ran provable, or all of the machine but
+    /// what is named). Not among `outside` or `paths`: the answer is the same whatever is
+    /// there, so it is one the key need not fix.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub refused: usize,
     /// How many opens were of a path the observer could not make whole.

@@ -167,10 +167,12 @@ pub struct StepRecord {
     /// - `network`: `cut` by that confinement, `declared` by the check, or `open`. When a
     ///   check whose network was cut fails and its log shows it reached for one, its cause
     ///   lists the lines (`details.network_refused`).
-    /// - `reads`: of the home folder of whoever ran provable, `home_hidden` when that
-    ///   confinement hid it and `open` when nothing did. When a check it was hidden from
-    ///   fails and its log names a path there, its cause lists the lines
-    ///   (`details.home_refused`).
+    /// - `reads`: what of the machine it could read, beside the store and its own folders.
+    ///   `named`: only the files provable names (Linux); `home_hidden`: all but the home
+    ///   folder of whoever ran provable (macOS); `open`: nothing was hidden. When a check
+    ///   that was hidden something fails and its log names a path there, its cause lists the
+    ///   lines (`details.home_refused`, or `details.not_shown` for one elsewhere on the
+    ///   machine).
     /// - `gpu`: the graphics processors it was given (`devices`), and where its shaders are
     ///   kept between runs (`shader_cache`).
     /// - `machine`: the machine's lock, when the step held it alone (`exclusive`) or waited

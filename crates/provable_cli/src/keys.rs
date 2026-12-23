@@ -67,8 +67,8 @@ pub struct Seen {
     pub outside_opens: usize,
     pub outside: BTreeMap<String, usize>,
     pub system_opens: usize,
-    /// And the reads their confinement refused, in the folder it hid from them: no key
-    /// need hold those, since the answer is the same whatever is there.
+    /// And the reads that failed of what their confinement hid from them: no key need hold
+    /// those, since the answer is the same whatever is there.
     pub refused: usize,
     /// Too wide, in the runs read: the steps that ran predicted to end as their last pass
     /// did, how many did not, and the seconds their commands took.
@@ -261,7 +261,7 @@ pub fn said(keys: &Keys, state: &Path) -> Vec<String> {
     }
     if all.refused > 0 {
         lines.push(format!(
-            "  and {} reads of the home folder that confinement refused, whatever is there",
+            "  and {} reads of what confinement hides, refused whatever is there",
             all.refused
         ));
     }

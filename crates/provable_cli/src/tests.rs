@@ -9702,11 +9702,11 @@ fn a_check_whose_network_is_cut_still_has_the_nix_daemon_substitute() {
     // what it asks for. Nix's command, finding no network of its own, turned the daemon's
     // fetching off, so on a machine whose garbage had been collected every check that
     // asked Nix for a build failed: what was gone had to be built from source, offline.
-    use crate::confine::Confinement;
+    use crate::confine::{Confinement, Reads};
     let cut = Confinement::Provable {
         start: vec![],
         network_cut: true,
-        home_hidden: true,
+        reads: Reads::HomeHidden,
     };
     assert_eq!(cut.nix_config(None).as_deref(), Some("substitute = true"));
     // Said first, so a setting the check's own shell gives still decides.
@@ -9718,7 +9718,7 @@ fn a_check_whose_network_is_cut_still_has_the_nix_daemon_substitute() {
     let open = Confinement::Provable {
         start: vec![],
         network_cut: false,
-        home_hidden: true,
+        reads: Reads::HomeHidden,
     };
     let inherited = Confinement::Inherited {
         why: "a sandbox".into(),
@@ -20967,45 +20967,55 @@ fn a_service_is_restarted_in_stages_that_are_each_confirmed() {
     );
 }
 
-/// What a check is started behind on Linux: the whole filesystem read-only, a `/dev` and a
-/// `/proc` of its own, each of its folders to write, a process namespace, and, with its
+/// What a check is started behind on Linux: what is named of the machine, read-only, and
+/// nothing else of it; a `/dev` and a `/proc` of its own, each of its folders to write, a
+/// process namespace, and, with its
 /// network cut, a network namespace; then the command, after `--`.
 #[test]
 fn the_namespaces_of_a_check_hold_only_its_folders_to_write() {
+    use crate::confine::{SHOWN, SHOWN_WITH_GPU, SHOWN_WITH_NETWORK, namespaces};
     let folders = [PathBuf::from("/scratch/run"), PathBuf::from("/slot")];
-    let start = crate::confine::namespaces("/store/bin/bwrap", &folders, true, false, None);
-    assert_eq!(
-        start,
-        [
-            "/store/bin/bwrap",
-            "--die-with-parent",
-            "--unshare-pid",
-            "--ro-bind",
-            "/",
-            "/",
-            "--dev",
-            "/dev",
-            "--proc",
-            "/proc",
-            "--bind",
-            "/scratch/run",
-            "/scratch/run",
-            "--bind",
-            "/slot",
-            "/slot",
-            "--unshare-net",
-            "--"
-        ]
-    );
-    // A check that declares a network keeps the machine's.
-    let open = crate::confine::namespaces("/store/bin/bwrap", &folders, false, false, None);
+    let store = [PathBuf::from("/elsewhere/store")];
+    let start = namespaces("/store/bin/bwrap", &folders, true, false, &store);
+    let named = |paths: &[&str]| -> Vec<String> {
+        let each = paths.iter().flat_map(|path| ["--ro-bind-try", path, path]);
+        each.map(str::to_owned).collect()
+    };
+    let mut expected = vec!["/store/bin/bwrap", "--die-with-parent", "--unshare-pid"];
+    let shown = named(SHOWN);
+    expected.extend(shown.iter().map(String::as_str));
+    expected.extend(["--dev", "/dev", "--proc", "/proc"]);
+    expected.extend(["--ro-bind-try", "/elsewhere/store", "/elsewhere/store"]);
+    expected.extend(["--bind", "/scratch/run", "/scratch/run", "--bind", "/slot", "/slot"]);
+    expected.extend([
+        "--dir",
+        "/tmp",
+        "--dir",
+        "/var/empty",
+        "--remount-ro",
+        "/",
+        "--unshare-net",
+        "--",
+    ]);
+    assert_eq!(start, expected);
+    // Nothing that holds more than its name says: not the machine's whole tree, its
+    // settings, or a folder of people's.
+    for wide in ["/", "/etc", "/home", "/run", "/tmp", "/var", "/nix", "/nix/var"] {
+        assert!(!SHOWN.contains(&wide), "{wide}");
+    }
+    // A check that declares a network keeps the machine's, and sees how it looks names up.
+    let open = namespaces("/store/bin/bwrap", &folders, false, false, &[]);
     assert!(!open.contains(&"--unshare-net".to_owned()) && open.last().unwrap() == "--");
+    let has = |words: &[String], paths: &[&str]| words.windows(paths.len() * 3).any(|some| some == named(paths));
+    assert!(has(&open, SHOWN_WITH_NETWORK) && !has(&start, SHOWN_WITH_NETWORK));
     // A check that declares it uses the graphics processor has the machine's render
     // devices in its `/dev`, laid over it; one that does not has none of them.
     assert!(!start.iter().any(|word| word.contains("dri")), "{start:?}");
-    let rendering = crate::confine::namespaces("/store/bin/bwrap", &folders, true, true, None);
+    let rendering = namespaces("/store/bin/bwrap", &folders, true, true, &[]);
+    assert!(has(&rendering, SHOWN_WITH_GPU));
+    let devices = rendering.iter().position(|word| word == "--dev").unwrap();
     assert_eq!(
-        rendering[6..13],
+        rendering[devices..devices + 7],
         [
             "--dev",
             "/dev",
@@ -21028,26 +21038,6 @@ fn the_namespaces_of_a_check_hold_only_its_folders_to_write() {
     fs::create_dir_all(nodes.path().join("card1/device")).unwrap();
     assert_eq!(crate::confine::gpus(nodes.path()), ["1002:1586", "10de:2684"]);
     assert!(crate::confine::gpus(&nodes.path().join("none")).is_empty());
-    // With a folder hidden: an empty one in its place, before what is put back inside it.
-    let hidden = crate::confine::Hidden {
-        folder: PathBuf::from("/home/someone"),
-        but: vec![PathBuf::from("/home/someone/store")],
-    };
-    let hiding = crate::confine::namespaces("/store/bin/bwrap", &folders, false, false, Some(&hidden));
-    assert_eq!(
-        hiding[10..19],
-        [
-            "--tmpfs",
-            "/home/someone",
-            "--ro-bind",
-            "/home/someone/store",
-            "/home/someone/store",
-            "--bind",
-            "/scratch/run",
-            "/scratch/run",
-            "--bind"
-        ]
-    );
     // Nothing is hidden where hiding the folder would hide the system, or there is none.
     assert_eq!(crate::confine::Hidden::home(Some(Path::new("/")), &[], &[]), None);
     assert_eq!(crate::confine::Hidden::home(None, &[], &[]), None);
@@ -21061,6 +21051,59 @@ fn the_namespaces_of_a_check_hold_only_its_folders_to_write() {
         (hides.folder, hides.but),
         (home.path().canonicalize().unwrap(), vec![resolved])
     );
+}
+
+/// On Linux a check finds nothing of the machine but what is named: a setting left in a
+/// folder above its own, where a tool looks for one, is not there, and neither is what lies
+/// beside it. So it gets one answer on every machine, which is what lets its key say nothing
+/// of it. And it makes nothing there.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_check_finds_nothing_in_the_folders_above_its_own() {
+    use crate::confine::Confinement;
+    let above = tempfile::tempdir().unwrap();
+    let above = above.path().canonicalize().unwrap();
+    let own = above.join("project/own");
+    fs::create_dir_all(&own).unwrap();
+    fs::create_dir(above.join(".cargo")).unwrap();
+    let setting = above.join(".cargo/config.toml");
+    fs::write(&setting, "[build]\n").unwrap();
+    let tool = test_tool_as(&own, "tool");
+    let holds = |confinement: &Confinement, step: String| {
+        let command = confinement
+            .command(tool.to_str().unwrap(), &["--steps".to_owned(), step])
+            .output();
+        command.unwrap().status.success()
+    };
+    let confinement = Confinement::of(false, std::slice::from_ref(&own), false, false, &[], None);
+    let finds = holds(&confinement, format!("file {} exists", setting.display()));
+    match confinement {
+        Confinement::Provable { .. } => {
+            assert_eq!(confinement.reads(), Some("named"));
+            assert!(!finds, "a setting above the check's folder was found");
+            assert!(!holds(&confinement, "file /etc/machine-id exists".into()));
+            assert!(!holds(
+                &confinement,
+                format!("write {} more", above.join("made").display())
+            ));
+            assert!(holds(
+                &confinement,
+                format!("write {} more", own.join("made").display())
+            ));
+            // What was asked to be readable is, and not written.
+            let shown = Confinement::of(
+                false,
+                std::slice::from_ref(&own),
+                false,
+                false,
+                &[above.join(".cargo")],
+                None,
+            );
+            assert!(holds(&shown, format!("file {} exists", setting.display())));
+            assert!(!holds(&shown, format!("write {} more", setting.display())));
+        }
+        _ => assert!(finds && confinement.reads() == Some("open")),
+    }
 }
 
 /// A check reads nothing of the home folder of whoever runs provable but its own folders:
@@ -21079,7 +21122,7 @@ fn a_check_reads_nothing_of_the_home_folder_but_its_own_folders() {
     fs::write(own.join("note"), "mine\n").unwrap();
     let tool = test_tool_as(&own, "tool");
     let hidden = Hidden::home(Some(&home), &[], &[]).unwrap();
-    let confinement = Confinement::of(false, std::slice::from_ref(&own), false, false, Some(&hidden));
+    let confinement = Confinement::of(false, std::slice::from_ref(&own), false, false, &[], Some(&hidden));
     let holds = |step: String| {
         confinement
             .command(tool.to_str().unwrap(), &["--steps".to_owned(), step])
@@ -21096,7 +21139,7 @@ fn a_check_reads_nothing_of_the_home_folder_but_its_own_folders() {
         && holds(format!("file {} exists", home.join("secret").display()));
     match confinement {
         Confinement::Provable { .. } => {
-            assert_eq!(confinement.reads(), Some("home_hidden"));
+            assert_eq!(confinement.reads(), Some(HIDES));
             assert!(!reads_home, "a file of the home folder was read");
             assert!(!lists_home, "a file of the home folder was found");
         }
@@ -21108,6 +21151,14 @@ fn a_check_reads_nothing_of_the_home_folder_but_its_own_folders() {
         }
     }
 }
+
+/// What a record says of a check's reads under provable's confinement on this system.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+const HIDES: &str = if cfg!(target_os = "macos") {
+    "home_hidden"
+} else {
+    "named"
+};
 
 /// Marked data: a string planted where nothing a flake declares should consume it. A step
 /// whose command prints one has it in its record, by hash and place, whatever became of the
@@ -21375,16 +21426,19 @@ fn a_run_says_what_the_machines_observer_saw_of_each_step() {
     // The path it was proven to report whole is longer than any the step opened.
     assert!(seen.proven_path_bytes > 240 && seen.longer == 0, "{seen:?}");
     assert!(!ran.run_dir.join(&probe).exists());
-    assert_eq!(
-        seen.paths,
-        [
-            ("/etc/hosts".to_owned(), "r".to_owned()),
-            ("/etc/resolv.conf".to_owned(), "s".to_owned()),
-            ("/etc/services".to_owned(), "r".to_owned()),
-            ("/home/someone/.netrc".to_owned(), "-".to_owned())
-        ],
-        "{seen:?}"
-    );
+    // A file that was not there is among what it reached for, unless its confinement shows
+    // it only what is named: that answer is then the same on every machine, and is counted
+    // apart.
+    let named = unit.record.output["reads"] == "named";
+    let mut paths = vec![
+        ("/etc/hosts".to_owned(), "r".to_owned()),
+        ("/etc/resolv.conf".to_owned(), "s".to_owned()),
+        ("/etc/services".to_owned(), "r".to_owned()),
+    ];
+    if !named {
+        paths.push(("/home/someone/.netrc".to_owned(), "-".to_owned()));
+    }
+    assert_eq!((&seen.paths, seen.refused), (&paths, usize::from(named)), "{seen:?}");
     // `provable show keys` counts it: of the two steps one was watched, and it reached outside
     // what its key holds, by the folders the files are in.
     let keys = crate::keys::keys(state.path(), 50);
@@ -21854,7 +21908,8 @@ fn a_confined_command_places_its_events_in_a_log_kept_in_the_hidden_home_folder(
     .unwrap();
     let tool = test_tool_as(&own, "tool");
     let hidden = Hidden::home(Some(&home), &[], &[]).unwrap();
-    let confinement = Confinement::of(false, std::slice::from_ref(&own), false, false, Some(&hidden)).seeing(&log_path);
+    let confinement =
+        Confinement::of(false, std::slice::from_ref(&own), false, false, &[], Some(&hidden)).seeing(&log_path);
     let steps = ["--steps", "say before", "event progress done:=1 of:=2", "say after"].map(str::to_owned);
     let ran = confinement
         .command(tool.to_str().unwrap(), &steps)
@@ -21931,7 +21986,7 @@ fn a_check_that_reads_the_home_folder_fails_saying_it_is_hidden() {
     // The path is in the home folder and in none of the check's own folders, wherever this
     // test runs: where provable hid the home folder, the step says so.
     match record.output["reads"].as_str().unwrap() {
-        "home_hidden" => {
+        HIDES => {
             assert!(
                 cause.summary.contains("could not read a path in the home folder")
                     && cause.summary.contains("`host = true`")

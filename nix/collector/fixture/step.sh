@@ -3,8 +3,8 @@
 # one thing a step may do with a file.
 set -u
 
-# A file of the machine's, outside the step's own folders, read.
-read -r name < /etc/machine-id
+# A file of the machine's that a check is shown, outside the step's own folders, read.
+read -r name < /etc/group
 
 # A file looked for by its whole name, and not there.
 read -r _ < /etc/observed_absent || true
@@ -29,5 +29,5 @@ echo "$name $word" > written.txt
 count=0
 while [ "$count" -lt 200000 ]; do count=$((count + 1)); done
 
-# A program started.
-/run/current-system/sw/bin/true
+# A program started: one the system has for every check.
+/usr/bin/env > /dev/null

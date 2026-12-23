@@ -640,6 +640,31 @@ fn reached_into_home(log: &Path, home: &Path, own: &[PathBuf]) -> Vec<String> {
         .collect()
 }
 
+/// The first lines of a log, three at most, that say a path was not there, where this
+/// machine has it and a check is not shown it (`confine::SHOWN`).
+fn reached_for_the_machine(log: &Path) -> Vec<String> {
+    let text = fs::read(log)
+        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+        .unwrap_or_default();
+    let unshown = |path: &str| {
+        let path = Path::new(path);
+        path.parent().is_some()
+            && !crate::confine::SHOWN.iter().any(|shown| path.starts_with(shown))
+            && !["/dev", "/proc"].iter().any(|own| path.starts_with(own))
+            && path.exists()
+    };
+    text.lines()
+        .filter(|line| {
+            line.to_lowercase().contains("no such file or directory")
+                && line
+                    .split(|c: char| c.is_whitespace() || "'\"`‘’“”:,;()".contains(c))
+                    .any(|word| word.starts_with('/') && unshown(word))
+        })
+        .take(3)
+        .map(|line| line.trim().chars().take(300).collect())
+        .collect()
+}
+
 /// What a step's command said of its tests, for the cause of a step that did not pass: the
 /// tests that failed and the ones that started and never finished, as details and as
 /// words. None when it said nothing of any, or none failed and all finished.
@@ -1333,13 +1358,15 @@ fn check_begun(
                         // The folder the command worked in, as the system names it.
                         let worked = PathBuf::from(&process.directory);
                         let worked = worked.canonicalize().unwrap_or(worked);
-                        // The home folder, where the step's confinement hid it: a read
-                        // there that failed is one it refused.
-                        let hidden = (record.output.get("reads").and_then(|reads| reads.as_str())
-                            == Some("home_hidden"))
-                        .then(|| std::env::var_os("HOME").map(PathBuf::from))
-                        .flatten()
-                        .map(|home| home.canonicalize().unwrap_or(home));
+                        // What the step's confinement hid: a read there that failed is one
+                        // it refused. The home folder, or all but what is named.
+                        let hidden = match record.output.get("reads").and_then(|reads| reads.as_str()) {
+                            Some("named") => Some(PathBuf::from("/")),
+                            Some("home_hidden") => std::env::var_os("HOME")
+                                .map(PathBuf::from)
+                                .map(|home| home.canonicalize().unwrap_or(home)),
+                            _ => None,
+                        };
                         match observer.step(started, ended, &own, Some(&worked), hidden.as_deref()) {
                             Ok((observed, within)) => {
                                 // What the step read of its inputs, as the observer saw
@@ -2505,7 +2532,15 @@ fn one(
     // And one that provable hid the home folder from, whose log says a path there could not
     // be read: the tool's line names the path and not that provable hid it.
     let hid = match (prepared.confinement.reads(), &prepared.hidden_home) {
-        (Some("home_hidden"), Some((home, own))) if reached.is_empty() => reached_into_home(&log_path, home, own),
+        (Some("home_hidden" | "named"), Some((home, own))) if reached.is_empty() => {
+            reached_into_home(&log_path, home, own)
+        }
+        _ => vec![],
+    };
+    // And one that saw only what provable names of the machine, whose log says it did not
+    // find a path that is there: the reader would find it, and wonder.
+    let unshown = match prepared.confinement.reads() {
+        Some("named") if reached.is_empty() && hid.is_empty() => reached_for_the_machine(&log_path),
         _ => vec![],
     };
     let summary = if !hid.is_empty() {
@@ -2514,6 +2549,13 @@ fn one(
              check reads only its own folders (what is there is in no key; a check that needs the machine as it \
              is declares `host = true`): {}; see {log_relative}",
             spec.name, hid[0]
+        )
+    } else if !unshown.is_empty() {
+        format!(
+            "{} ended with {ended}, and its log says it did not find a path that this machine has and a check \
+             is not shown (what is there is in no key; a check that needs the machine as it is declares \
+             `host = true`): {}; see {log_relative}",
+            spec.name, unshown[0]
         )
     } else if reached.is_empty() {
         format!("{} ended with {ended}{and_tests}; see {log_relative}", spec.name)
@@ -2535,6 +2577,9 @@ fn one(
     }
     if !hid.is_empty() {
         details["home_refused"] = json!(hid);
+    }
+    if !unshown.is_empty() {
+        details["not_shown"] = json!(unshown);
     }
     if let Some((tests, _)) = &tests {
         details["tests"] = tests.clone();
@@ -3550,12 +3595,13 @@ pub fn prepare(
     // there is in no key. The store is read wherever it is.
     let home = std::env::var_os("HOME").map(PathBuf::from);
     let store = PathBuf::from(nix.store());
+    let readable = std::slice::from_ref(&store);
     let hidden = crate::confine::Hidden::home(
         home.as_deref(),
-        std::slice::from_ref(&store),
+        readable,
         &[Path::new("/nix/store"), Path::new("/usr"), Path::new("/bin")],
     );
-    let confinement = Confinement::of(spec.host, &writable, spec.network, spec.gpu, hidden.as_ref());
+    let confinement = Confinement::of(spec.host, &writable, spec.network, spec.gpu, readable, hidden.as_ref());
     if let Some(config) = confinement.nix_config(environment.get(crate::confine::NIX_CONFIG).map(String::as_str)) {
         environment.insert(crate::confine::NIX_CONFIG.into(), config);
     }

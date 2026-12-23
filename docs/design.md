@@ -218,7 +218,7 @@ the key is enough to break it. What the proof is for is the list it forces:
 |---|---|
 | (A) The command's result follows from the answers it gets. | Nothing. A test that races passes sometimes, and its pass means "passed once". |
 | (B) The key fixes the answers to what it covers. | Nix, for a path named by content. For a built tool, two machines agree only as far as its build repeats. |
-| (C) The command asked nothing the key does not cover. | In part, by confinement (What confines a check). Not covered: files outside the store and the home folder, the clock, random numbers, the kernel and the hardware. |
+| (C) The command asked nothing the key does not cover. | In part, by confinement (What confines a check). Not covered: the few files of the machine a check is shown, the clock, random numbers, the kernel and the hardware. |
 
 So a pass can be wrong, and provable looks for it rather than assuming not:
 
@@ -269,15 +269,20 @@ home folder of its own.
 |---|---|---|
 | **Writes and signals** | Only its own folders and processes | The same |
 | **Network** | Cut, but for the machine's loopback: a service listening there can answer | Cut: its loopback is its own |
-| **Unix sockets of the machine** | Refused, but for the Nix daemon's | Reachable, since a socket is a file |
-| **The caller's home folder** | Cannot be read | Is not there |
-| **Other files of the machine** | Readable | Readable, never writable |
+| **Unix sockets of the machine** | Refused, but for the Nix daemon's | Not there, but for the Nix daemon's |
+| **Files of the machine** | Not there, but for what is named | The same |
 
+- **What is hidden is absent, not refused.** A tool looks for its settings in every folder
+  above the one it works in, and finds none. That is one answer on every machine, so the
+  key covers it, where a machine's own answer would be in no key.
+- **What is named is short**: the Nix store, the system's programs and libraries, and the
+  files of `/etc` without which a program cannot say who it runs as. A check that declares a
+  network or a graphics processor sees what goes with that.
 - **Loopback stays** because tests start servers there. The Nix daemon stays because
   provable's own tests drive real Nix.
-- **A refusal is explained.** A failed check that reached for the network or the home folder
-  says so, quotes the line, and names the attribute that would allow it. The tool's own
-  message never says that provable was the cause.
+- **A refusal is explained.** A failed check that reached for the network, or for a file the
+  machine has and it is not shown, says so, quotes the line, and names the attribute that
+  would allow it. The tool's own message never says that provable was the cause.
 - **A pass says how it was confined.** Inside a sandbox that forbids another, such as an
   agent's session, provable cannot apply its own. A target can require passes made under
   provable's confinement, and a flake can refuse to run its checks without it, so that a

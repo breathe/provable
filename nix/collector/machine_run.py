@@ -36,17 +36,18 @@ with subtest("a real run of provable is observed"):
     assert not observed["lost"] and not observed["behind"], observed
     assert observed.get("unread", 0) == 0, observed
     paths = {path: how for path, how in observed["paths"]}
-    # A file of the machine's own, outside the store and the step's folders.
-    assert "r" in paths.get("/etc/machine-id", ""), paths
+    # A file of the machine's own that a check is shown.
+    assert "r" in paths.get("/etc/group", ""), paths
     # Nothing in the store is listed: a link into it is reported as the file it leads to.
     assert not [path for path in paths if "-" in path.split("/")[1][:33] and len(path.split("/")[1]) > 33], paths
-    # Looked for and not there, by the name as it was asked: no file was there to follow a
-    # link to.
-    assert paths.get("/etc/observed_absent") == "?", paths
+    # Looked for and not there, opened or only asked about: a check is not shown the machine's
+    # files, so that is one answer on every machine. It is counted, and is not among what
+    # the step reached.
+    assert not [path for path in paths if path.startswith("/etc/observed_")], paths
+    assert observed["refused"] >= 2, observed
     # Asked about and not opened: one that was there, and one that was not.
     assert observed["looks"] > 0, observed
     assert "s" in paths.get("/etc/passwd", ""), paths
-    assert paths.get("/etc/observed_looked") == "?", paths
     # What it used: counted by the collector to the step's end, and near what the system
     # itself counts for the command. The step is a loop that holds a processor for part of a
     # second, which is over before the collector's own next count. The collector counts how
@@ -83,7 +84,7 @@ with subtest("the collector wrote each thing the step did, and ended with the le
     programs = [line["path"] for line in lines if line["kind"] == "exec"]
     print(programs)
     assert any(path.endswith("/step.sh") or path.endswith("/sh") or "/bash" in path for path in programs), programs
-    assert any(path.endswith("/bin/true") or "coreutils" in path for path in programs), programs
+    assert any(path.endswith("/bin/env") or "coreutils" in path for path in programs), programs
     assert all(path.startswith("/") for path in programs), programs
     # A file asked for from the folder the step ran in is placed under that folder.
     below = [line for line in opens if line["path"].endswith("/below/absent")]
