@@ -37,6 +37,13 @@ const WARNING: Duration = Duration::from_secs(30);
 const ASKER: Duration = Duration::from_secs(10);
 /// How often the daemon looks at its clock when nothing happens.
 const TURN: Duration = Duration::from_millis(100);
+/// How long records gather after a look that found some, before the next look. A turn costs
+/// much more than a record does: a tree that opens thousands of files in a second is written
+/// in hundreds of turns, and not in one for each file. What the asker says is still heard at
+/// once. It is also how long after a count that was asked for a mark is written, and so is
+/// longer than `MARK_BEFORE_MS`: that mark is of a time after the asker asked.
+const GATHER: Duration = Duration::from_millis(3);
+const _: () = assert!(GATHER.as_millis() as i64 > MARK_BEFORE_MS);
 /// How long after a mark of a quiet tree a second is written.
 const MARK_AGAIN: Duration = Duration::from_secs(1);
 /// How long before the look that found nothing waiting a mark is of: longer than a
@@ -141,6 +148,11 @@ struct Asker {
     usage: Option<(Usage, Instant)>,
     /// Whether the asker wants that said now.
     count: bool,
+    /// Whether the last look found records: the next is then left a while to find more.
+    gathers: bool,
+    /// From when a mark is owed to an asker that asked for a count: it wants to know that it
+    /// was told everything up to when it asked.
+    owed: Option<Instant>,
 }
 
 /// Why a watch ended. `None` when there is no one to tell.
@@ -162,18 +174,20 @@ pub fn run<S: Source>(options: &Options, mut source: Result<S, String>, stop: &A
     let mut asker: Option<Asker> = None;
     while !stop.load(Ordering::Relaxed) {
         let mut waited = vec![poll_in(listener.as_raw_fd())];
+        let mut wait = TURN;
+        let mut heard = false;
         if let (Some(asker), Ok(source)) = (&asker, &source) {
             waited.push(poll_in(asker.stream.as_raw_fd()));
+            // While records gather, only someone who has something to say is waited for.
+            heard = asker.gathers && waits(&mut waited, GATHER);
             waited.push(poll_in(source.waits_on()));
+            if let Some(owed) = asker.owed {
+                wait = TURN.min(owed.saturating_duration_since(Instant::now()));
+            }
         }
-        // SAFETY: `waited` is a list of this function's own, of the length given.
-        unsafe {
-            libc::poll(
-                waited.as_mut_ptr(),
-                waited.len() as libc::nfds_t,
-                TURN.as_millis() as i32,
-            )
-        };
+        if !heard {
+            waits(&mut waited, wait);
+        }
         while let Ok((stream, _)) = listener.accept() {
             if asker.is_some() {
                 refuse(stream, "it watches another run now, and watches one at a time");
@@ -201,6 +215,14 @@ fn poll_in(fd: RawFd) -> libc::pollfd {
         events: libc::POLLIN,
         revents: 0,
     }
+}
+
+/// Wait until one of `waited` has something to read, for no longer than `wait`: whether one
+/// has.
+fn waits(waited: &mut [libc::pollfd], wait: Duration) -> bool {
+    let ms = wait.as_micros().div_ceil(1_000) as i32;
+    // SAFETY: `waited` is a list of the caller's own, of the length given.
+    unsafe { libc::poll(waited.as_mut_ptr(), waited.len() as libc::nfds_t, ms) > 0 }
 }
 
 /// Tell an asker why it is not watched for, in the one line it gets.
@@ -343,6 +365,8 @@ fn begin<S: Source>(mut stream: UnixStream, source: &mut Result<S, String>, opti
         marked: Instant::now(),
         usage: usage.map(|counts| (Usage::begin(counts, from_ms), Instant::now())),
         count: false,
+        gathers: false,
+        owed: None,
     })
 }
 
@@ -388,13 +412,16 @@ fn heard(asker: &mut Asker, backstop: Duration) -> Result<(), Ended> {
 /// has no more to say. A mark is written when a look finds nothing waiting, once after the
 /// tree last did anything and once more a little later, and not again until it does
 /// something: a quiet tree does not fill the file. The mark's time is a little before the
-/// look, since a record's time is taken a moment before the record is written.
+/// look, since a record's time is taken a moment before the record is written. One is
+/// written besides for each count the asker asked for, of a time after it asked.
 fn written<S: Source>(asker: &mut Asker, source: &mut S, mark: bool) -> Result<(), Ended> {
+    let owed = asker.owed.is_some_and(|from| from <= Instant::now());
     let clock = Clock::read();
     let looked_ms = now_ms();
     let mut said = vec![];
     let watch = &mut asker.watch;
     let records = source.read(&mut |bytes| watch.record(&mut said, clock.at_ms(bytes), bytes));
+    asker.gathers = records > 0;
     // What was dropped is said before the records read with it: a reader stops at the first
     // thing later than what it reads for, and must have met this by then.
     let mut out = vec![];
@@ -402,10 +429,13 @@ fn written<S: Source>(asker: &mut Asker, source: &mut S, mark: bool) -> Result<(
     out.extend(said);
     if records > 0 || !out.is_empty() {
         asker.marks = 0;
-    } else if mark && (asker.marks == 0 || (asker.marks == 1 && asker.marked.elapsed() >= MARK_AGAIN)) {
+    } else if mark && (owed || asker.marks == 0 || (asker.marks == 1 && asker.marked.elapsed() >= MARK_AGAIN)) {
         line::mark(&mut out, looked_ms - MARK_BEFORE_MS);
-        asker.marks += 1;
+        asker.marks = asker.marks.saturating_add(1);
         asker.marked = Instant::now();
+        if owed {
+            asker.owed = None;
+        }
     }
     if out.is_empty() {
         return Ok(());
@@ -440,7 +470,11 @@ fn used<S: Source>(asker: &mut Asker, source: &mut S, last: bool) -> Result<(), 
 fn turn<S: Source>(asker: &mut Asker, source: &mut S, backstop: Duration) -> Result<(), Ended> {
     let closed = heard(asker, backstop);
     written(asker, source, true)?;
+    let asked = asker.count;
     used(asker, source, false)?;
+    if asked {
+        asker.owed = Some(Instant::now() + GATHER);
+    }
     closed?;
     let now = Instant::now();
     if now >= asker.until {

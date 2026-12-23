@@ -18,7 +18,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// What stands for the kernel: the test puts records in, and sees what is followed.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 struct Stood {
     records: Arc<Mutex<VecDeque<Vec<u8>>>>,
     dropped: Arc<AtomicU64>,
@@ -26,12 +26,29 @@ struct Stood {
     /// Whether the watch asked what the tree uses, and the counters as they are now.
     usage: Arc<Mutex<bool>>,
     counts: Arc<Mutex<Counts>>,
+    /// How often the daemon has looked for records.
+    looks: Arc<AtomicU64>,
+    /// Something to wait on, which can be read while a record waits.
+    waits: Arc<(OwnedFd, OwnedFd)>,
+}
+
+impl Stood {
+    fn new() -> Stood {
+        let (read, write) = std::io::pipe().unwrap();
+        Stood {
+            records: Arc::default(),
+            dropped: Arc::default(),
+            followed: Arc::default(),
+            usage: Arc::default(),
+            counts: Arc::default(),
+            looks: Arc::default(),
+            waits: Arc::new((read.into(), write.into())),
+        }
+    }
 }
 
 struct Fake {
     stood: Stood,
-    /// Something to wait on, which nothing is ever written to.
-    quiet: (OwnedFd, OwnedFd),
 }
 
 impl Source for Fake {
@@ -51,10 +68,18 @@ impl Source for Fake {
         *self.stood.followed.lock().unwrap() = None;
     }
     fn waits_on(&self) -> RawFd {
-        self.quiet.0.as_raw_fd()
+        self.stood.waits.0.as_raw_fd()
     }
     fn read(&mut self, read: &mut dyn FnMut(&[u8])) -> usize {
-        let waiting: Vec<Vec<u8>> = self.stood.records.lock().unwrap().drain(..).collect();
+        self.stood.looks.fetch_add(1, Ordering::Relaxed);
+        let mut records = self.stood.records.lock().unwrap();
+        let waiting: Vec<Vec<u8>> = records.drain(..).collect();
+        // One byte stands for however many wait.
+        if !waiting.is_empty() {
+            let read = std::fs::File::from(self.stood.waits.0.try_clone().unwrap()).read(&mut [0u8]);
+            assert_eq!(read.unwrap(), 1);
+        }
+        drop(records);
         for record in &waiting {
             read(record);
         }
@@ -81,7 +106,7 @@ impl Daemon {
         let _ = std::fs::remove_dir_all(&folder);
         std::fs::create_dir_all(&folder).unwrap();
         let socket = folder.join("s");
-        let stood = Stood::default();
+        let stood = Stood::new();
         let stop = Arc::new(AtomicBool::new(false));
         let served = source.map(|source| {
             let options = Options {
@@ -89,13 +114,7 @@ impl Daemon {
                 backstop,
                 version: "7".into(),
             };
-            let fake = source.map(|()| Fake {
-                stood: stood.clone(),
-                quiet: {
-                    let (read, write) = std::io::pipe().unwrap();
-                    (read.into(), write.into())
-                },
-            });
+            let fake = source.map(|()| Fake { stood: stood.clone() });
             let stop = stop.clone();
             let served = std::thread::spawn(move || serve::run(&options, fake, &stop));
             until("the daemon listens", || socket.exists());
@@ -139,7 +158,12 @@ impl Daemon {
     }
 
     fn send(&self, kind: u32, pid: u32, other: u32, name: &[u8]) {
-        self.stood.records.lock().unwrap().push_back(record::write(&Record {
+        let mut records = self.stood.records.lock().unwrap();
+        if records.is_empty() {
+            let write = std::fs::File::from(self.stood.waits.1.try_clone().unwrap()).write(&[1]);
+            assert_eq!(write.unwrap(), 1);
+        }
+        records.push_back(record::write(&Record {
             ktime_ns: 0,
             kind,
             pid,
@@ -549,6 +573,60 @@ fn a_count_that_is_asked_for_is_said() {
     );
     drop(lease);
     asker.join().unwrap().unwrap();
+}
+
+/// A run asks for a count as a step ends, and then waits for something later than that end.
+/// A tree that has gone quiet has nothing later to tell, and its marks may all be written.
+#[test]
+fn a_count_that_is_asked_for_is_followed_by_a_mark_later_than_the_asking() {
+    let daemon = Daemon::start("count-mark", LONG, Some(Ok(())));
+    let (mut lease, asker) = daemon.ask_with("observed.jsonl", std::process::id(), true);
+    let marks = || {
+        of_kind(&daemon.lines("observed.jsonl"), "mark")
+            .iter()
+            .map(|line| line["at_ms"].as_i64().unwrap())
+            .collect::<Vec<i64>>()
+    };
+    until("the marks of a quiet tree", || marks().len() == 2);
+    for _ in 0..3 {
+        let asked_ms = provable_observe::now_ms();
+        lease.write_all(b"{\"count\":true}\n").unwrap();
+        until("a later mark", || marks().last().unwrap() > &asked_ms);
+    }
+    drop(lease);
+    asker.join().unwrap().unwrap();
+}
+
+/// A turn of the daemon costs much more than a record does, so a tree that does thousands of
+/// things in a second is not given a turn for each.
+#[test]
+fn records_that_come_close_together_are_read_together() {
+    let daemon = Daemon::start("together", LONG, Some(Ok(())));
+    let (lease, asker) = daemon.ask("observed.jsonl", std::process::id());
+    until("the first line", || !daemon.lines("observed.jsonl").is_empty());
+    let before = daemon.stood.looks.load(Ordering::Relaxed);
+    let began = Instant::now();
+    let mut sent = 0;
+    while began.elapsed() < Duration::from_millis(300) {
+        sent += 1;
+        daemon.send(record::EXIT, sent, 0, b"");
+        std::thread::sleep(Duration::from_micros(50));
+    }
+    let took = began.elapsed();
+    let looks = daemon.stood.looks.load(Ordering::Relaxed) - before;
+    drop(lease);
+    asker.join().unwrap().unwrap();
+    // Each is written, in the order it was sent.
+    let said = daemon.lines("observed.jsonl");
+    let exits: Vec<u64> = of_kind(&said, "exit")
+        .iter()
+        .map(|line| line["pid"].as_u64().unwrap())
+        .collect();
+    assert_eq!(exits, (1..=u64::from(sent)).collect::<Vec<_>>());
+    assert!(
+        u128::from(looks) <= took.as_millis() / 3 + 10,
+        "{looks} looks for {sent} records in {took:?}"
+    );
 }
 
 #[test]

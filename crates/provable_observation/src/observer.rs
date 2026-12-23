@@ -74,7 +74,29 @@ const CATCH_UP: Duration = Duration::from_secs(2);
 const LAST: Duration = Duration::from_secs(5);
 /// How often a run renews its lease on its observer.
 const RENEW: Duration = Duration::from_secs(60);
-const POLL: Duration = Duration::from_millis(20);
+
+/// The waits between looks at what an observer wrote. Every step waits for its observer,
+/// which mostly answers within a few milliseconds, so the first waits are short. One that
+/// takes longer is looked at less often.
+struct Looks {
+    next: Duration,
+}
+
+impl Looks {
+    const LONGEST: Duration = Duration::from_millis(20);
+
+    fn begin() -> Looks {
+        Looks {
+            next: Duration::from_millis(1),
+        }
+    }
+
+    fn wait(&mut self) {
+        std::thread::sleep(self.next);
+        self.next = (self.next * 2).min(Looks::LONGEST);
+    }
+}
+
 /// The largest an observer's file is kept past its run: 1 MiB.
 pub const KEPT_BYTES: u64 = 1 << 20;
 /// The most paths one step's record lists.
@@ -420,6 +442,7 @@ impl Observer {
             .collect();
         let (mut writer, pipe) = asked.begin(&out, under)?;
         let mut ended = None;
+        let mut looks = Looks::begin();
         let said = loop {
             let first = fs::read_to_string(&out).unwrap_or_default();
             if let Some(line) = first.lines().next().filter(|_| first.contains('\n')) {
@@ -437,7 +460,7 @@ impl Observer {
             if began.elapsed() > READY {
                 break Err(format!("it had not said it was ready after {} s", READY.as_secs()));
             }
-            std::thread::sleep(POLL);
+            looks.wait();
         };
         let stop = |mut writer: Writer, pipe: Pipe, why: String| {
             drop(pipe);
@@ -513,34 +536,40 @@ impl Observer {
         // Only what it wrote since the step before is read: a step's events come after
         // those of the step before it, and a run's file may hold millions of lines.
         let began = Instant::now();
-        let from = self.read_to.get();
         // What the step used is counted now, and not at the observer's next second: the
         // count that says it is the first made after the step's end.
         if let (Some(_), Some(lease)) = (&self.counts, &self.lease) {
             lease.count();
         }
-        let (lines, behind, counted) = loop {
-            let (lines, places) = read_from(&self.out, from);
-            let counted = self.counts.is_none()
-                || lines
-                    .iter()
-                    .any(|line| matches!(line, Ok(Line::Usage { at_ms, .. }) if *at_ms >= ended_ms));
-            let later = lines.iter().position(|line| match line {
-                Ok(
-                    Line::Fork { at_ms, .. }
-                    | Line::Open { at_ms, .. }
-                    | Line::Look { at_ms, .. }
-                    | Line::Lost { at_ms, .. }
-                    | Line::Mark { at_ms },
-                ) => *at_ms > ended_ms,
-                Ok(Line::Observed { .. }) => true,
-                _ => false,
-            });
-            let reached = later.is_some();
+        let mut written = Written::from(self.read_to.get());
+        let mut looks = Looks::begin();
+        let mut counted = self.counts.is_none();
+        // The first line that is of something later than the step's end.
+        let mut later = None;
+        let behind = loop {
+            let seen = written.lines.len();
+            written.read(&self.out);
+            for (at, line) in written.lines.iter().enumerate().skip(seen) {
+                counted |= matches!(line, Ok(Line::Usage { at_ms, .. }) if *at_ms >= ended_ms);
+                let is_later = match line {
+                    Ok(
+                        Line::Fork { at_ms, .. }
+                        | Line::Open { at_ms, .. }
+                        | Line::Look { at_ms, .. }
+                        | Line::Lost { at_ms, .. }
+                        | Line::Mark { at_ms },
+                    ) => *at_ms > ended_ms,
+                    Ok(Line::Observed { .. }) => true,
+                    _ => false,
+                };
+                if is_later && later.is_none() {
+                    later = Some(at);
+                }
+            }
             // The next step is read from the first thing later than this one's end.
             self.read_to
-                .set(later.map_or(places.last().copied().unwrap_or(from), |later| places[later]));
-            if let Some(ended) = lines.iter().find_map(|line| match line {
+                .set(later.map_or(written.to, |later| written.places[later]));
+            if let Some(ended) = written.lines[seen..].iter().find_map(|line| match line {
                 Ok(Line::Observed { ended }) => Some(ended.clone()),
                 _ => None,
             }) {
@@ -549,11 +578,12 @@ impl Observer {
                     ended.unwrap_or_else(|| "it did not say why".into())
                 ));
             }
-            if (reached && counted) || began.elapsed() > CATCH_UP {
-                break (lines, !reached, counted);
+            if (later.is_some() && counted) || began.elapsed() > CATCH_UP {
+                break later.is_none();
             }
-            std::thread::sleep(POLL);
+            looks.wait();
         };
+        let lines = written.lines;
         let places = Places {
             own,
             system: SYSTEM,
@@ -616,17 +646,17 @@ impl Observer {
     pub fn end(mut self) -> bool {
         drop(self.lease.take());
         let began = Instant::now();
+        let mut looks = Looks::begin();
         while self.writer.ended().is_none() {
             if began.elapsed() > LAST {
                 self.writer.stop();
                 break;
             }
-            std::thread::sleep(POLL);
+            looks.wait();
         }
-        let said_its_last = matches!(
-            read_from(&self.out, self.read_to.get()).0.last(),
-            Some(Ok(Line::Observed { .. }))
-        );
+        let mut written = Written::from(self.read_to.get());
+        written.read(&self.out);
+        let said_its_last = matches!(written.lines.last(), Some(Ok(Line::Observed { .. })));
         // Each step holds its part. Every event of a run can be large, and is the run's
         // alone: past the limit it is removed with the run's end, so none accrues per run.
         if fs::metadata(&self.out).is_ok_and(|file| file.len() > KEPT_BYTES) {
@@ -658,17 +688,20 @@ fn proven(out: &Path) -> Result<usize, String> {
     let opened = fs::File::open(&probe);
     let root = i64::from(std::process::id());
     let began = Instant::now();
+    let mut written = Written::from(0);
+    let mut looks = Looks::begin();
+    // The nearest thing it said of this process: the open itself, or one of a path that
+    // starts as the probe's does and is not it.
+    let mut near: Option<(String, bool)> = None;
     let found = loop {
-        // The nearest thing it said of this process: the open itself, or one of a path
-        // that starts as the probe's does and is not it.
-        let mut near: Option<(String, bool)> = None;
-        for line in read(out).into_iter().flatten() {
-            if let Line::Open {
+        written.read(out);
+        for line in written.lines.drain(..) {
+            if let Ok(Line::Open {
                 pid,
                 path: said,
                 resolved,
                 ..
-            } = line
+            }) = line
                 && pid == root
                 && (said == path || said.contains("/probe_p"))
             {
@@ -680,8 +713,8 @@ fn proven(out: &Path) -> Result<usize, String> {
         }
         match near {
             Some((_, true)) => break Ok(path.len()),
-            near if began.elapsed() > CATCH_UP => break Err(near),
-            _ => std::thread::sleep(POLL),
+            _ if began.elapsed() > CATCH_UP => break Err(near),
+            _ => looks.wait(),
         }
     };
     let _ = fs::remove_file(&probe);
@@ -700,31 +733,43 @@ fn proven(out: &Path) -> Result<usize, String> {
     })
 }
 
-/// Each whole line of the observer's file, read or not.
-fn read(out: &Path) -> Vec<Result<Line, ()>> {
-    read_from(out, 0).0
+/// What has been read of the observer's file: each look reads only what was written since
+/// the one before it.
+struct Written {
+    /// Each whole line, read or not.
+    lines: Vec<Result<Line, ()>>,
+    /// Where in the file each begins.
+    places: Vec<u64>,
+    /// Where the last whole line ends: the next look begins there.
+    to: u64,
 }
 
-/// Each whole line of the observer's file from the byte `from`, which is the start of a
-/// line, read or not; and where in the file each begins, with where the last ends after.
-fn read_from(out: &Path, from: u64) -> (Vec<Result<Line, ()>>, Vec<u64>) {
-    use std::io::{Read, Seek, SeekFrom};
-    let mut bytes = vec![];
-    let _ = fs::File::open(out).and_then(|mut file| {
-        file.seek(SeekFrom::Start(from))?;
-        file.read_to_end(&mut bytes)
-    });
-    let whole = bytes.iter().rposition(|byte| *byte == b'\n').map_or(0, |end| end + 1);
-    let mut lines = vec![];
-    let mut places = vec![];
-    let mut at = from;
-    for line in bytes[..whole].split_inclusive(|byte| *byte == b'\n') {
-        places.push(at);
-        at += line.len() as u64;
-        lines.push(serde_json::from_slice(line).map_err(|_| ()));
+impl Written {
+    /// Nothing yet, to be read from the byte `from`, which is the start of a line.
+    fn from(from: u64) -> Written {
+        Written {
+            lines: vec![],
+            places: vec![],
+            to: from,
+        }
     }
-    places.push(at);
-    (lines, places)
+
+    /// Add the whole lines written since. A line that is not yet whole is left for the next
+    /// look.
+    fn read(&mut self, out: &Path) {
+        use std::io::{Read, Seek, SeekFrom};
+        let mut bytes = vec![];
+        let _ = fs::File::open(out).and_then(|mut file| {
+            file.seek(SeekFrom::Start(self.to))?;
+            file.read_to_end(&mut bytes)
+        });
+        let whole = bytes.iter().rposition(|byte| *byte == b'\n').map_or(0, |end| end + 1);
+        for line in bytes[..whole].split_inclusive(|byte| *byte == b'\n') {
+            self.places.push(self.to);
+            self.to += line.len() as u64;
+            self.lines.push(serde_json::from_slice(line).map_err(|_| ()));
+        }
+    }
 }
 
 /// The folder a path is counted under: its first two parts.
@@ -1435,6 +1480,35 @@ not a line
         std::io::Read::read_to_string(&mut read, &mut said).unwrap();
         assert!(said.starts_with("{\"count\":true}\n"), "{said}");
         assert!(said.contains("{\"renew\":true}\n"), "{said}");
+    }
+
+    /// Every step waits for its observer, and a step may open many thousands of files: what
+    /// one look read, the next does not read again.
+    #[test]
+    fn each_line_is_read_once_and_a_part_of_one_is_left_until_it_is_whole() {
+        let folder = std::env::temp_dir().join(format!("read-once-{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        let out = folder.join("observed.jsonl");
+        let mark = |at_ms: i64| format!("{{\"kind\":\"mark\",\"at_ms\":{at_ms}}}\n");
+        let all: String = (1..=40).map(mark).collect();
+        // However the lines come to be in the file: whole, or cut anywhere.
+        for size in [1, 7, mark(1).len(), all.len()] {
+            fs::write(&out, "").unwrap();
+            let mut written = Written::from(0);
+            for piece in all.as_bytes().chunks(size) {
+                let mut file = fs::File::options().append(true).open(&out).unwrap();
+                std::io::Write::write_all(&mut file, piece).unwrap();
+                written.read(&out);
+            }
+            let expected: Vec<Result<Line, ()>> = (1..=40).map(|at_ms| Ok(Line::Mark { at_ms })).collect();
+            assert_eq!(written.lines, expected, "in pieces of {size}");
+            assert_eq!(written.to, all.len() as u64);
+            // Each place is where a line begins: reading from it gives that line first.
+            let mut from = Written::from(written.places[20]);
+            from.read(&out);
+            assert_eq!(from.lines, expected[20..]);
+        }
+        fs::remove_dir_all(&folder).unwrap();
     }
 
     /// A lease is renewed for as long as it is held, by a line on its pipe each time, and
